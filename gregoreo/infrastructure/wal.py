@@ -1,0 +1,131 @@
+import fcntl
+import mmap
+import os
+import struct
+import zlib
+from collections.abc import Iterator
+
+MAX_PAYLOAD_SIZE = 1 << 16
+# CHECKSUM|LEN|LSN|TYPE
+_HEADER = struct.Struct("<IIQB")
+# LSN|TYPE
+_SEED = struct.Struct("<QB")
+
+
+class WalCorrupted(Exception):
+    pass
+
+
+class _InvalidRecord(Exception):
+    def __init__(self, offset: int) -> None:
+        self.offset = offset
+
+
+def _checksum(payload: bytes, rtype: int, lsn: int) -> int:
+    return zlib.crc32(payload, zlib.crc32(_SEED.pack(lsn, rtype)))
+
+
+class WriteAheadLog:
+    """Append-only log of typed byte records. Knows nothing about the domain.
+
+    `recover` runs once at startup: it validates the whole file, cuts off a
+    torn tail and establishes the write position. Until then `append` and
+    `read` refuse to run, so nothing is ever written after a torn record.
+    """
+
+    def __init__(self, path: str | os.PathLike) -> None:
+        self._fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o644)
+        self._lsn: int | None = None
+
+    @property
+    def end(self) -> int:
+        """Offset just past the last durable record."""
+        if self._lsn is None:
+            raise RuntimeError("WAL not recovered yet")
+        return self._lsn
+
+    def close(self) -> None:
+        os.close(self._fd)
+
+    def append(self, rtype: int, payload: bytes) -> int:
+        """Write one record durably; returns its LSN once it is on disk."""
+        lsn = self.end
+        if len(payload) > MAX_PAYLOAD_SIZE:
+            raise ValueError("WAL - payload too large")
+        header = _HEADER.pack(_checksum(payload, rtype, lsn), len(payload), lsn, rtype)
+        wrote = os.pwritev(self._fd, [header, payload], lsn)
+        if wrote < len(header) + len(payload):
+            raise OSError("WAL - short write")
+        fcntl.fcntl(self._fd, fcntl.F_FULLFSYNC)
+        self._lsn = lsn + wrote
+        return lsn
+
+    def recover(self) -> Iterator[tuple[int, int, bytes]]:
+        """Yield (lsn, rtype, payload) of every valid record, then cut off a torn tail."""
+        self._lsn = None
+        size = os.fstat(self._fd).st_size
+        end = size
+        try:
+            yield from self._scan(0, size)
+        except _InvalidRecord as invalid:
+            # Every append is synced before the next one starts, so a torn
+            # write is always the last thing in the file. If any valid record
+            # follows the invalid one, this was not a torn write: it is
+            # corruption of acknowledged data, and truncating would lose it.
+            if self._valid_record_after(invalid.offset, size):
+                raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+            self._truncate(invalid.offset)
+            end = invalid.offset
+        self._lsn = end
+
+    def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
+        """Yield (lsn, rtype, payload) of durable records from `start`; never modifies the file."""
+        try:
+            yield from self._scan(start, self.end)
+        except _InvalidRecord as invalid:
+            raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+
+    def _valid_record_after(self, offset: int, size: int) -> bool:
+        """Whether any valid record starts after `offset`.
+
+        The length of the invalid record can't be trusted, so there is no way
+        to jump over it. Instead, every later position is tried as the start
+        of a record: since a record's LSN is its own offset, a header whose
+        LSN equals its position and whose checksum matches is a real record,
+        not a coincidence. Only runs when recovery hits an invalid record.
+        """
+        if size - offset <= _HEADER.size:
+            return False
+        with mmap.mmap(self._fd, size, access=mmap.ACCESS_READ) as data:
+            for pos in range(offset + 1, size - _HEADER.size + 1):
+                checksum, length, lsn, rtype = _HEADER.unpack_from(data, pos)
+                if lsn != pos or length > MAX_PAYLOAD_SIZE:
+                    continue
+                start = pos + _HEADER.size
+                if start + length > size:
+                    continue
+                if checksum == _checksum(data[start:start + length], rtype, lsn):
+                    return True
+        return False
+
+    def _scan(self, start: int, stop: int) -> Iterator[tuple[int, int, bytes]]:
+        offset = start
+        while offset < stop:
+            header = os.pread(self._fd, _HEADER.size, offset)
+            if len(header) < _HEADER.size:
+                raise _InvalidRecord(offset)
+            checksum, length, lsn, rtype = _HEADER.unpack(header)
+            payload = os.pread(self._fd, min(length, MAX_PAYLOAD_SIZE), offset + _HEADER.size)
+            valid = (
+                offset == lsn
+                and MAX_PAYLOAD_SIZE >= length == len(payload)
+                and checksum == _checksum(payload, rtype, lsn)
+            )
+            if not valid:
+                raise _InvalidRecord(offset)
+            yield lsn, rtype, payload
+            offset += _HEADER.size + length
+
+    def _truncate(self, offset: int) -> None:
+        os.ftruncate(self._fd, offset)
+        fcntl.fcntl(self._fd, fcntl.F_FULLFSYNC)
