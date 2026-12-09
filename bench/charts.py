@@ -182,6 +182,11 @@ def _place(fig, ax, fmt: Format, labels: list[Label]) -> None:
                     fontsize=9 * fmt.scale, **common)  # fmt: skip
 
 
+def _times(ratio: float) -> str:
+    """A ratio for a title: 0.49x, 3.2x, 21x, 103x."""
+    return f"{ratio:.2g}x" if ratio < 10 else f"{ratio:,.0f}x"
+
+
 def _value(ax, fmt: Format, x, y, text: str, dy: float = 7, ha: str = "center") -> None:
     ax.annotate(
         text,
@@ -313,7 +318,7 @@ def chart_cost(rows, meta, fmt):
         f"Push evaluates every sample: at K={top['k']} it costs "
         f"{top['eval_us_per_sample']:.3g} µs per sample, "
         f"{top['eval_us_per_sample'] / slow['eval_us_per_sample']:.0f}x a {intervals[-1]} s "
-        f"poll and {top['eval_us_per_sample'] / fast['eval_us_per_sample']:.2g}x a "
+        f"poll and {_times(top['eval_us_per_sample'] / fast['eval_us_per_sample'])} a "
         f"{intervals[0]} s poll"
     )
     subtitle = (
@@ -598,7 +603,7 @@ def chart_mixed(rows, meta, fmt):
     title = (
         f"With {top['k']:,} varied checks a series matches {top['checks_per_series']:.2g} "
         f"of them, yet push pays {top['eval_us_per_sample']:.3g} µs per sample, "
-        f"{ratio:.2g}x a {mid} s poll: every sample visits every check"
+        f"{_times(ratio)} a {mid} s poll: every sample visits every check"
     )
     subtitle = (
         f"Check evaluation wall time per ingested sample with a mixed, selective rule set; "
@@ -611,8 +616,6 @@ def chart_mixed(rows, meta, fmt):
     ax.plot(xs, ys, "-", color=PUSH, lw=2, zorder=3)
     for r in push:
         _marker(ax, r["k"], r["eval_us_per_sample"], PUSH)
-        _value(ax, fmt, r["k"], r["eval_us_per_sample"],
-               f"{r['checks_per_series']:.2g} match / series", dy=10)  # fmt: skip
     labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.3g} µs", PUSH))
     worst = sorted(
         select(rows, scenario="steady", mode="memory", n=n, model="push"), key=lambda r: r["k"]
@@ -640,10 +643,13 @@ def chart_mixed(rows, meta, fmt):
     ks = sorted({r["k"] for r in sel} | {r["k"] for r in worst})
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xticks(ks, [f"{k:,}" for k in ks])
+    matches = {r["k"]: r["checks_per_series"] for r in push}
+    ax.set_xticks(
+        ks, [f"{k:,}\n({matches[k]:.2g} match)" if k in matches else f"{k:,}" for k in ks]
+    )
     ax.minorticks_off()
     ax.set_xlim(ks[0] / 1.4, ks[-1] * 1.4)
-    ax.set_xlabel("checks K in the rule set (log scale)")
+    ax.set_xlabel("checks K in the rule set (log scale; checks a series matches, on average)")
     ax.set_ylabel("evaluation cost per sample (log scale)")
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g} µs"))
     _place(fig, ax, fmt, labels)
