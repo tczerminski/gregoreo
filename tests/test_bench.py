@@ -93,6 +93,27 @@ def test_an_anomaly_between_two_ticks_is_missed_by_poll_but_not_by_push():
     assert [d.fired is not None for d in push.detections()] == [True]
 
 
+def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(monkeypatch):
+    import gregoreo.infrastructure.wal as wal_module
+
+    workload = Workload.generate("steady", n=50, duration=60, seed=3)
+    syncs = []
+    original = wal_module.sync
+    monkeypatch.setattr(wal_module, "sync", lambda fd: (syncs.append(fd), original(fd)))
+    batched = run_push(workload, "wal-batch", k=2)
+    [poll] = run_poll(workload, "wal-batch", (2,), (1,))
+    memory = run_push(workload, "memory", k=2)
+    assert batched.transitions == memory.transitions
+    # Poll lists a tick's transitions check by check, push sample by sample.
+    assert sorted(poll.transitions) == sorted(memory.transitions)
+    # One sync per scrape in each of the two write passes, plus one per
+    # Delivered record after a scrape that produced a transition.
+    delivering = len({t for _, t, *_ in batched.transitions})
+    assert len(syncs) == 2 * workload.duration + delivering
+    latencies = [d.latency_ns for d in batched.detections() if d.fired]
+    assert latencies and all(lat >= 0 for lat in latencies)
+
+
 def test_wal_mode_measures_its_syncs():
     workload = Workload("steady", n=1, duration=6, seed=0, anomalies=(Anomaly(0, 3, 2),))
     push = run_push(workload, "wal", k=1)

@@ -175,11 +175,19 @@ def _caveats(rows: list[dict], meta: dict, validation: dict | None) -> list[str]
             "selective."
         )
 
-    if any(r["mode"] == "wal" for r in main):
+    if any(r["mode"] in ("wal", "wal-batch") for r in main):
         out.append(
-            "- **No evaluation cost per sample in WAL mode.** Push's evaluation cost is a "
-            "difference of two write times; with a sync per sample, run-to-run variation of "
-            "the syncs dwarfs it, so it is left empty."
+            "- **No evaluation cost per sample in WAL modes.** Push's evaluation cost is a "
+            "difference of two write times; run-to-run variation of the syncs dwarfs it, so "
+            "it is left empty."
+        )
+    if any(r["mode"] == "wal-batch" for r in main):
+        out.append(
+            "- **Group commit trades latency for syncs.** In `wal-batch` each scrape is one "
+            "`append_batch`: one sync per scrape (a scrape over 64 KiB is split into several "
+            "records, each synced), and checks see a sample only once its batch is durable. "
+            "Push latency and processing there are the whole batch's wall time, so they grow "
+            "with N, unlike in the other modes, where they are one append's."
         )
 
     few = sorted({(r["mode"], r["n"], r["interval"], r["ticks"]) for r in main

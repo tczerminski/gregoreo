@@ -175,7 +175,7 @@ def _timed_sync(result_box: list[int]) -> Iterator[None]:
 def _store(mode: str, checks, notifier) -> Iterator[TimeSeriesStore]:
     if mode == "memory":
         yield TimeSeriesStore(MemoryEventLog(), checks, notifier)
-    elif mode == "wal":
+    elif mode in ("wal", "wal-batch"):
         with (
             tempfile.TemporaryDirectory(prefix="gregoreo-bench-") as d,
             open_store(os.path.join(d, "wal.bin"), checks, notifier) as store,
@@ -214,6 +214,24 @@ def run_push(workload: Workload, mode: str, k: int) -> RunResult:
         for t in range(workload.duration):
             values = workload.scrape(t)  # generating data is not measured
             seen, s0 = len(recorder.transitions), synced[0]
+            if mode == "wal-batch":
+                batch = [(labels[i], t, value) for i, value in enumerate(values)]
+                c0 = cpu()
+                w0 = perf()
+                store.append_batch(batch)
+                w1 = perf()
+                result.write_cpu_ns += cpu() - c0
+                # With group commit a sample's decision waits for its whole
+                # batch: the latency of an anomaly is the batch's wall time,
+                # all of it processing, none of it queued behind other appends.
+                for tr in recorder.transitions[seen:]:
+                    result.transitions.append(_key(tr))
+                    if tr.check == REFERENCE_CHECK:
+                        _note(result, tr, t, w1 - w0, w1 - w0)
+                result.write_ns += w1 - w0
+                result.sync_ns += synced[0] - s0
+                result.timeline.append((t, w1 - w0, 0))
+                continue
             c0 = cpu()
             w0 = perf()
             for i, value in enumerate(values):
@@ -261,17 +279,25 @@ def run_poll(
         for t in range(workload.duration):
             values = workload.scrape(t)
             s0 = synced[0]
-            c0 = cpu()
-            w0 = perf()
-            for i, value in enumerate(values):
-                # The same per-append instrumentation as push, so the no-check
-                # write time is a fair baseline for push's evaluation cost.
-                a0 = perf()
-                store.append(labels[i], t, value)
-                a1 = perf()
-                if a1 < a0:
-                    raise AssertionError("perf_counter went backwards")
-            w1 = perf()
+            if mode == "wal-batch":
+                batch = [(labels[i], t, value) for i, value in enumerate(values)]
+                c0 = cpu()
+                w0 = perf()
+                store.append_batch(batch)
+                w1 = perf()
+            else:
+                c0 = cpu()
+                w0 = perf()
+                for i, value in enumerate(values):
+                    # The same per-append instrumentation as push, so the
+                    # no-check write time is a fair baseline for push's
+                    # evaluation cost.
+                    a0 = perf()
+                    store.append(labels[i], t, value)
+                    a1 = perf()
+                    if a1 < a0:
+                        raise AssertionError("perf_counter went backwards")
+                w1 = perf()
             write_cpu = cpu() - c0
             for result in results:
                 result.write_ns += w1 - w0

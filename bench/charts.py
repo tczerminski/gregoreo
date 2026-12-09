@@ -717,6 +717,68 @@ def chart_wal(rows, meta, fmt):
     return fig, title
 
 
+def chart_group_commit(rows, meta, fmt):
+    batch = sorted(
+        select(rows, scenario="steady", mode="wal-batch", model="push", k=1), key=lambda r: r["n"]
+    )
+    if len(batch) < 2:
+        return None
+    memory = sorted(
+        select(rows, scenario="steady", mode="memory", model="push", k=1), key=lambda r: r["n"]
+    )
+    single = one(rows, scenario="steady", mode="wal", model="push", k=1)
+    first, last = batch[0], batch[-1]
+
+    def per_sample(r):
+        return r["write_us_per_sample"] / 1000  # ms
+
+    title = "Syncing once per scrape"
+    if single:
+        title += (
+            f" cuts a WAL append from {_ms(per_sample(single))} to {_ms(per_sample(first))} "
+            f"per sample at N={first['n']:,}"
+        )
+    title += (
+        f" and {_ms(per_sample(last))} at N={last['n']:,}; push then fires "
+        f"{_ms(last['latency_p50_ms'])} after the sample, once its scrape is on disk"
+    )
+    subtitle = (
+        f"Append wall time per sample (encoding, sync, registry, K=1 check, delivery); steady "
+        f"scenario, push. Group commit: one append_batch per scrape, so one sync per scrape "
+        f"(a scrape over 64 KiB is split into several synced records). "
+        f"Sync: {meta['sync_method']}."
+    )
+    fig, ax = _frame(fmt, title, subtitle, meta)
+    labels = []
+    xs, ys = [r["n"] for r in batch], [per_sample(r) for r in batch]
+    ax.plot(xs, ys, "-", color=PUSH, lw=2, zorder=3)
+    for x, y in zip(xs, ys, strict=True):
+        _marker(ax, x, y, PUSH)
+    labels.append(Label(xs[-1], ys[-1], f"WAL, sync per scrape: {_ms(ys[-1])}", PUSH))
+    if memory:
+        mx, my = [r["n"] for r in memory], [per_sample(r) for r in memory]
+        ax.plot(mx, my, "--", color=INK_2, lw=1.5, zorder=2)
+        labels.append(Label(mx[-1], my[-1], f"memory, no sync: {_ms(my[-1])}", INK_2))
+    if single:
+        y = per_sample(single)
+        ax.plot(single["n"], y, "o", ms=10, mfc="white", mec=PUSH, mew=2, zorder=4)
+        ax.annotate(
+            f"WAL, sync per sample: {_ms(y)}", (single["n"], y), xytext=(10, 0),
+            textcoords="offset points", va="center", color=INK, fontsize=8.5 * fmt.scale,
+        )  # fmt: skip
+    ns = sorted({r["n"] for r in batch + memory})
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xticks(ns, [f"{n:,}" for n in ns])
+    ax.minorticks_off()
+    ax.set_xlim(ns[0] / 1.5, ns[-1] * 1.5)
+    ax.set_xlabel("series N, samples per scrape (log scale)")
+    ax.set_ylabel("append wall time per sample (log scale)")
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _ms(v)))
+    _place(fig, ax, fmt, labels)
+    return fig, title
+
+
 def render(results: Path) -> list[tuple[str, str]]:
     """Render every chart the data supports; write SUMMARY.md. Returns (name, title)."""
     rows, timeline, meta, validation = load(results)
@@ -730,6 +792,7 @@ def render(results: Path) -> list[tuple[str, str]]:
         ("timeline-storm", lambda fmt: chart_timeline(rows, timeline, meta, fmt, "storm")),
         ("missed", lambda fmt: chart_missed(rows, meta, fmt)),
         ("wal", lambda fmt: chart_wal(rows, meta, fmt)),
+        ("group-commit", lambda fmt: chart_group_commit(rows, meta, fmt)),
     ]
     rendered: list[tuple[str, str]] = []
     for name, draw in charts:

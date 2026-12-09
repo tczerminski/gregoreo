@@ -20,6 +20,10 @@ class Preset:
     memory_durations: dict[int, int]  # N -> seconds of data time, memory mode
     wal_durations: dict[int, int]  # N -> seconds of data time, wal mode
     wal_ks: tuple[int, ...]
+    # Group commit (mode wal-batch): the WAL with one append_batch per scrape.
+    batch_durations: dict[int, int]  # N -> seconds of data time
+    batch_ks: tuple[int, ...]
+    batch_max_n_bursts: int  # spike and storm in wal-batch only up to this N, K=1
     spike_max_n_memory: int  # spike multiplies series by 10: skip it above this N
     wal_spike_ks: tuple[int, ...]  # K values that also run the spike in wal mode
     spike_max_k_large_n: int  # spike at N > 100 in memory mode only up to this K
@@ -34,6 +38,7 @@ class Preset:
         d = asdict(self)
         d["memory_durations"] = {str(k): v for k, v in self.memory_durations.items()}
         d["wal_durations"] = {str(k): v for k, v in self.wal_durations.items()}
+        d["batch_durations"] = {str(k): v for k, v in self.batch_durations.items()}
         return d
 
 
@@ -45,6 +50,9 @@ FULL = Preset(
     memory_durations={100: 600, 1000: 180, 10000: 60},
     wal_durations={100: 120},
     wal_ks=(1, 10, 100),
+    batch_durations={100: 120, 1000: 120, 10000: 60},
+    batch_ks=(1, 10, 100),
+    batch_max_n_bursts=1000,
     spike_max_n_memory=1000,
     wal_spike_ks=(1,),
     spike_max_k_large_n=10,
@@ -64,6 +72,9 @@ FULL = Preset(
         "minutes), and only with K=1 in WAL mode.",
         "Mixed (varied, selective checks) runs in memory mode only, N in {1000, 10000}, "
         "K in {10, 100, 1000}.",
+        "Group commit (wal-batch: one append_batch, so one sync, per scrape) runs steady "
+        "at N in {100, 1000, 10000} (120, 120, 60 s of data), K in {1, 10, 100}; spike and "
+        "storm only up to N=1000 and with K=1.",
     ),
 )
 
@@ -75,6 +86,9 @@ QUICK = Preset(
     memory_durations={100: 300, 1000: 60},
     wal_durations={100: 30},
     wal_ks=(1,),
+    batch_durations={100: 30, 1000: 30},
+    batch_ks=(1,),
+    batch_max_n_bursts=0,
     spike_max_n_memory=1000,
     wal_spike_ks=(),
     spike_max_k_large_n=10,
@@ -87,6 +101,7 @@ QUICK = Preset(
         "Data time: memory N=100 300 s, N=1000 60 s; WAL N=100 30 s, K=1, no spike. "
         "With 30-60 s of data a 60 s poll ticks once.",
         "Mixed: memory mode, N=1000, K in {10, 100}.",
+        "Group commit (wal-batch): steady only, N in {100, 1000}, 30 s, K=1.",
     ),
 )
 
@@ -112,17 +127,20 @@ def plan(preset: Preset) -> tuple[list[Job], list[str]]:
     for mode, durations, ks in (
         ("memory", preset.memory_durations, preset.ks),
         ("wal", preset.wal_durations, preset.wal_ks),
+        ("wal-batch", preset.batch_durations, preset.batch_ks),
     ):
         for n, duration in durations.items():
             for scenario in preset.scenarios:
                 run_ks = ks
                 if scenario == "mixed":
-                    if mode == "wal" or n not in preset.mixed_ns:
+                    if mode != "memory" or n not in preset.mixed_ns:
                         skipped.append(f"mixed {mode} N={n}")
                         continue
                     jobs.append(Job(scenario, mode, n, duration, preset.mixed_ks))
                     continue
-                if scenario == "spike":
+                if mode == "wal-batch" and scenario in ("spike", "storm"):
+                    run_ks = (1,) if n <= preset.batch_max_n_bursts else ()
+                elif scenario == "spike":
                     if mode == "memory" and n > preset.spike_max_n_memory:
                         run_ks = ()
                     elif mode == "memory" and n > 100:
