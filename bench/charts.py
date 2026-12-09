@@ -364,12 +364,18 @@ def chart_utilization(rows, meta, fmt):
     wal_rows = select(rows, scenario="steady", mode="wal", model="push")
     wal = min(wal_rows, key=lambda r: r["k"]) if wal_rows else None
     top = push[-1]
-    title = f"At N={top['n']:,} and K={k}, push keeps {top['utilization']:.2g} of a core busy"
+    u = top["utilization"]
+    poll_fast = next(
+        (r for r in sel if r["model"] == "poll" and r["n"] == top["n"] and r["interval"] == 1),
+        None,
+    )
+    title = f"At N={top['n']:,} and K={k}, push needs {u:.2f} busy s per second of data"
+    if u >= 0.8:
+        title += ": at the real-time limit"
+    if poll_fast:
+        title += f" (polling every second: {poll_fast['utilization']:.2f})"
     if wal:
-        title += (
-            f"; a WAL that syncs every sample needs {wal['utilization']:.2g} at only "
-            f"N={wal['n']} (K={wal['k']})"
-        )
+        title += f"; a WAL syncing every sample needs {wal['utilization']:.2f} at only N={wal['n']}"
     subtitle = (
         "Utilization: processing wall time (writes + evaluation) per second of data time; "
         f"steady scenario, K={k} checks, memory mode unless marked. At 1.0 the system falls "
@@ -381,7 +387,7 @@ def chart_utilization(rows, meta, fmt):
     ax.plot(xs, ys, "-", color=PUSH, lw=2, zorder=3)
     for x, y in zip(xs, ys, strict=True):
         _marker(ax, x, y, PUSH)
-    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.2g}", PUSH))
+    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.2f}", PUSH))
     for interval in intervals:
         pr = sorted(
             [r for r in sel if r["model"] == "poll" and r["interval"] == interval],
@@ -392,7 +398,7 @@ def chart_utilization(rows, meta, fmt):
         ax.plot(px, py, "-", color=colour, lw=2, zorder=3)
         for x, y in zip(px, py, strict=True):
             _marker(ax, x, y, colour, POLL_MARKERS.get(interval, "o"))
-        labels.append(Label(px[-1], py[-1], f"poll every {interval} s: {py[-1]:.2g}", colour))
+        labels.append(Label(px[-1], py[-1], f"poll every {interval} s: {py[-1]:.2f}", colour))
     if wal:
         ax.plot(wal["n"], wal["utilization"], "o", ms=10, mfc="white", mec=PUSH, mew=2, zorder=4)
         ax.annotate(
