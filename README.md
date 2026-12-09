@@ -121,7 +121,33 @@ gregoreo/
 │   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, Transition
 ├── infrastructure/    # WriteAheadLog (bytes on disk), WalEventLog (events <-> records)
 └── application/       # TimeSeriesStore (the write path), Notifier
+bench/                 # push vs poll benchmark, not part of the package
 ```
+
+## Benchmark: push vs poll
+
+`bench/` compares checks evaluated in the write path (push) with a
+Prometheus-like evaluator that polls the store every T seconds (poll). Both
+run the same `ThresholdCheck` over the same seeded data; only the evaluation
+model differs.
+
+```sh
+uv run python -m bench run --preset quick   # about a minute; a smoke test
+uv run python -m bench run --preset full    # about half an hour
+uv run python -m bench validate bench/results/<run>   # one minute in real time
+uv run python -m bench charts bench/results/<run>     # re-render charts and SUMMARY.md
+```
+
+Each run writes `bench/results/<UTC timestamp>/`: `results.csv` (one row per
+configuration), `timeline.csv` (per second, spike and storm), `meta.json`
+(commit, sync method, Python, OS, CPU, preset, seed, caps), `charts/` (SVG
+and 2x PNG, plus 16:9 slide variants) and `SUMMARY.md`.
+
+Data time is virtual: nothing sleeps, and latency is data-time delay plus
+the measured processing time. `validate` checks that against a real-time
+run; it also shows that a process sleeping between scrapes processes
+several times slower than the busy loop, so push's microsecond latencies
+are lower bounds. Read the caveats in `SUMMARY.md` before quoting a number.
 
 ## Development
 
