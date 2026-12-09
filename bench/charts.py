@@ -187,11 +187,13 @@ def _times(ratio: float) -> str:
     return f"{ratio:.2g}x" if ratio < 10 else f"{ratio:,.0f}x"
 
 
-def _value(ax, fmt: Format, x, y, text: str, dy: float = 7, ha: str = "center") -> None:
+def _value(
+    ax, fmt: Format, x, y, text: str, dy: float = 7, ha: str = "center", dx: float = 0
+) -> None:
     ax.annotate(
         text,
         (x, y),
-        xytext=(0, dy),
+        xytext=(dx, dy),
         textcoords="offset points",
         ha=ha,
         va="bottom" if dy >= 0 else "top",
@@ -280,7 +282,17 @@ def chart_latency(rows, meta, fmt):
         for p, y in zip(polls, ys, strict=True):
             _marker(ax, p["interval"], y, poll_colour(p["interval"]),
                     POLL_MARKERS.get(p["interval"], "o"))  # fmt: skip
-            if p is not polls[-1]:
+            if p is polls[-1]:
+                continue
+            # Median and p99 within 3x share one label: on a log axis they sit
+            # too close for two. Below and to the right of the point, clear of
+            # poll's lines rising to the right and of the axis on the left.
+            lo, hi = p["latency_p50_ms"], p["latency_p99_ms"]
+            if hi < 3 * lo:
+                if q == "p50":
+                    text = f"median {_ms(lo)}, p99 {_ms(hi)}"
+                    _value(ax, fmt, p["interval"], y, text, dy=-1, dx=12, ha="left")
+            else:
                 _value(ax, fmt, p["interval"], y, _ms(y), dy=8 if q == "p99" else -9)
         labels.append(Label(xs[-1], ys[-1], f"poll, {name}: {_ms(ys[-1])}", POLL[15]))
         push_y = push[f"latency_{q}_ms"]
