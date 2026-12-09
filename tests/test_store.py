@@ -171,7 +171,9 @@ def test_latest_intersects_every_label_of_the_matcher(path):
             {"job": "api", "metric": "cpu"},
             {"job": "api", "metric": "cpu", "zone": "a"},
         ]
-        assert matched({"job": "api", "zone": "a"}) == [{"job": "api", "metric": "cpu", "zone": "a"}]
+        assert matched({"job": "api", "zone": "a"}) == [
+            {"job": "api", "metric": "cpu", "zone": "a"}
+        ]
         assert matched({"job": "api", "zone": "b"}) == []
         assert matched({"job": "web"}) == []
 
