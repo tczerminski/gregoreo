@@ -134,3 +134,23 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
         pass
     assert rebuilt[0].states() == live[0].states()
     assert restart_notifier.sent == []
+
+
+def test_subscribed_check_and_plain_projection_both_work(path):
+    class Counter:  # a projection without drain
+        def __init__(self) -> None:
+            self.samples = 0
+
+        def apply(self, entry) -> None:
+            self.samples += type(entry.event).__name__ == "SampleAppended"
+
+    notifier = RecordingNotifier()
+    with open_store(path, notifier=notifier) as store:
+        store.append(CPU, timestamp=1, value=0.5)
+        counter, check = Counter(), ThresholdCheck("cpu_high", CPU, threshold=0.9)
+        store.subscribe(counter)
+        store.subscribe(check)
+        lsn = store.append(CPU, timestamp=2, value=1.0)
+
+    assert counter.samples == 2
+    assert [(t.check, t.to_state, t.lsn) for t in notifier.sent] == [("cpu_high", FIRING, lsn)]

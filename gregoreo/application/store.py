@@ -40,6 +40,7 @@ class TimeSeriesStore:
         self._log = log
         self._registry = SeriesRegistry()
         self._projections = list(projections)
+        self._checks = [p for p in self._projections if isinstance(p, Check)]
         self._notifier = notifier if notifier is not None else _Silent()
         for entry in self._log.recover():
             self._dispatch(entry)
@@ -63,9 +64,10 @@ class TimeSeriesStore:
         """Attach a new projection: warm it up from history, then keep it live."""
         for entry in self._log.read():
             projection.apply(entry)
+        self._projections.append(projection)
         if isinstance(projection, Check):
             projection.drain()  # decisions about the past: discard
-        self._projections.append(projection)
+            self._checks.append(projection)
 
     def _dispatch(self, entry: Recorded) -> None:
         self._registry.apply(entry.event)
@@ -73,7 +75,7 @@ class TimeSeriesStore:
             projection.apply(entry)
 
     def _drain_checks(self) -> list[Transition]:
-        return [t for p in self._projections if isinstance(p, Check) for t in p.drain()]
+        return [t for check in self._checks for t in check.drain()]
 
     def close(self) -> None:
         self._log.close()

@@ -12,6 +12,33 @@ _HEADER = struct.Struct("<IIQB")
 _SEED = struct.Struct("<QB")
 
 
+if hasattr(fcntl, "F_FULLFSYNC"):
+    SYNC_METHOD = "F_FULLFSYNC"
+
+    def sync(fd: int) -> None:
+        """Make a file's data durable.
+
+        macOS needs F_FULLFSYNC: a plain fsync hands the data to the drive but
+        does not make the drive flush its own write cache.
+        """
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+else:
+    SYNC_METHOD = "fdatasync"
+
+    def sync(fd: int) -> None:
+        """Make a file's data durable (and the metadata needed to read it back)."""
+        os.fdatasync(fd)
+
+
+def sync_directory(path: str | os.PathLike) -> None:
+    """Make changes to a directory's entries (e.g. a rename) durable."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 class WalCorrupted(Exception):
     pass
 
@@ -56,7 +83,7 @@ class WriteAheadLog:
         wrote = os.pwritev(self._fd, [header, payload], lsn)
         if wrote < len(header) + len(payload):
             raise OSError("WAL - short write")
-        fcntl.fcntl(self._fd, fcntl.F_FULLFSYNC)
+        sync(self._fd)
         self._lsn = lsn + wrote
         return lsn
 
@@ -128,4 +155,4 @@ class WriteAheadLog:
 
     def _truncate(self, offset: int) -> None:
         os.ftruncate(self._fd, offset)
-        fcntl.fcntl(self._fd, fcntl.F_FULLFSYNC)
+        sync(self._fd)

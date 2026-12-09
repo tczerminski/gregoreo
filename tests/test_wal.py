@@ -88,3 +88,18 @@ def test_recover_truncates_garbage_after_last_record(path, wal):
 
     assert list(wal.recover()) == [(first, 0, b"first")]
     assert os.path.getsize(path) == good_end
+
+
+def test_sync_method_matches_the_platform():
+    import fcntl
+
+    from gregoreo.infrastructure.wal import SYNC_METHOD
+
+    expected = "F_FULLFSYNC" if hasattr(fcntl, "F_FULLFSYNC") else "fdatasync"
+    assert SYNC_METHOD == expected
+
+
+def test_sync_directory_accepts_a_directory(tmp_path):
+    from gregoreo.infrastructure.wal import sync_directory
+
+    sync_directory(tmp_path)  # must not raise
