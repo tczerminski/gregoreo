@@ -19,20 +19,14 @@ import gregoreo.infrastructure.cursor as cursor_module
 import gregoreo.infrastructure.wal as wal_module
 from bench.memlog import MemoryEventLog
 from bench.poll import PollingEvaluator
-from bench.workload import THRESHOLD, Anomaly, Workload
+from bench.rules import REFERENCE_CHECK, make_rules
+from bench.workload import Anomaly, Workload
 from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.application.delivery import MemoryCursor
-from gregoreo.domain.checks import CheckState, ThresholdCheck, Transition
+from gregoreo.domain.checks import CheckState, Transition
 
-MATCHER = {"job": "bench"}
 MODES = ("memory", "wal")
-REFERENCE_CHECK = "c000"  # all K checks are identical; latency is read from the first
-
-
-def make_checks(k: int) -> list[ThresholdCheck]:
-    """K identical checks matching every series, for_duration=0: latency is pure detection."""
-    return [ThresholdCheck(f"c{i:03d}", MATCHER, threshold=THRESHOLD) for i in range(k)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +205,10 @@ def run_push(workload: Workload, mode: str, k: int) -> RunResult:
     labels = workload.labels
     perf, cpu = time.perf_counter_ns, time.process_time_ns
     gc.collect()
-    with _timed_sync(synced), _store(mode, make_checks(k), recorder) as store:
+    with (
+        _timed_sync(synced),
+        _store(mode, [r.check for r in make_rules(workload, k)], recorder) as store,
+    ):
         for t in range(workload.duration):
             values = workload.scrape(t)  # generating data is not measured
             seen, s0 = len(recorder.transitions), synced[0]
@@ -252,7 +249,7 @@ def run_poll(
     gc.collect()
     with _timed_sync(synced), _store(mode, (), None) as store:
         evaluators = [
-            PollingEvaluator(store, make_checks(k), MATCHER, interval) for k, interval in pairs
+            PollingEvaluator(store, make_rules(workload, k), interval) for k, interval in pairs
         ]
         for t in range(workload.duration):
             values = workload.scrape(t)

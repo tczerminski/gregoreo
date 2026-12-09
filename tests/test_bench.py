@@ -11,7 +11,7 @@ def decisions(result):
     return sorted(result.transitions)
 
 
-@pytest.mark.parametrize("scenario", ["steady", "spike", "storm"])
+@pytest.mark.parametrize("scenario", ["steady", "spike", "storm", "mixed"])
 def test_poll_every_scrape_makes_exactly_the_decisions_push_makes(scenario):
     workload = Workload.generate(scenario, n=30, duration=120, seed=7)
     assert workload.anomalies, "the workload must have something to detect"
@@ -127,3 +127,16 @@ def test_every_merged_anomaly_started_while_its_alert_was_firing():
     merged = [(p, d) for p in polls for d in p.detections() if d.status == "merged"]
     assert merged, "the workload must produce merges for this test to mean anything"
     assert all(p.firing_at(d.anomaly.series, d.anomaly.start) for p, d in merged)
+
+
+def test_mixed_checks_select_parts_of_the_series():
+    from bench.rules import REFERENCE_CHECK, checks_per_series, make_rules
+
+    workload = Workload.generate("mixed", n=400, duration=10, seed=2)
+    rules = make_rules(workload, 100)
+
+    assert rules[0].check.name == REFERENCE_CHECK and rules[0].matcher == {}
+    assert len({r.check.name for r in rules}) == 100
+    assert {type(r.check).__name__ for r in rules} == {"ThresholdCheck", "NOfMCheck"}
+    assert 1 < checks_per_series(workload, rules) < 20  # far fewer than K
+    assert [r.matcher for r in make_rules(workload, 100)] == [r.matcher for r in rules]

@@ -1,11 +1,12 @@
 """A Prometheus-like polling evaluator over the same check state machine."""
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 
+from bench.rules import Rule
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
-from gregoreo.domain.checks import SeriesCheck, Transition
+from gregoreo.domain.checks import Transition
 
 
 class PollingEvaluator:
@@ -18,19 +19,12 @@ class PollingEvaluator:
     positions. Like a rule group, checks run one after another on each tick.
     """
 
-    def __init__(
-        self,
-        store: TimeSeriesStore,
-        checks: Sequence[SeriesCheck],
-        matcher: Mapping[str, str],
-        interval: int,
-    ) -> None:
+    def __init__(self, store: TimeSeriesStore, rules: Sequence[Rule], interval: int) -> None:
         self.store = store
-        self.checks = list(checks)
-        self.matcher = dict(matcher)
+        self.rules = list(rules)
         self.interval = interval
         self.query_ns = 0  # wall time spent in store.latest, the rest is evaluation
-        self._known: list[set[SeriesId]] = [set() for _ in self.checks]
+        self._known: list[set[SeriesId]] = [set() for _ in self.rules]
         self._seq = -1
 
     def due(self, t: int) -> bool:
@@ -38,9 +32,10 @@ class PollingEvaluator:
 
     def tick(self, t: int) -> list[Transition]:
         out: list[Transition] = []
-        for check, known in zip(self.checks, self._known, strict=True):
+        for rule, known in zip(self.rules, self._known, strict=True):
+            check = rule.check
             q0 = time.perf_counter_ns()
-            rows = self.store.latest(self.matcher)
+            rows = self.store.latest(rule.matcher)
             self.query_ns += time.perf_counter_ns() - q0
             for series_id, labels, sample in rows:
                 if series_id not in known:

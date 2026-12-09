@@ -31,7 +31,7 @@ def _key_table(rows: list[dict]) -> list[str]:
         "of which merged | latency p50 | latency p99 | utilization | peak 1 s | eval µs/sample |",
         "|---|---|--:|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|",
     ]
-    order = {"steady": 0, "spike": 1, "storm": 2}
+    order = {"steady": 0, "spike": 1, "storm": 2, "mixed": 3}
     for r in sorted(
         _main(rows),
         key=lambda r: (order[r["scenario"]], r["mode"], r["n"], r["k"], r["model"] != "push",
@@ -160,6 +160,18 @@ def _caveats(rows: list[dict], meta: dict, validation: dict | None) -> list[str]
             "series have no new samples, but their last sample is still the latest at or "
             "before each tick, so poll evaluates them; Prometheus would mark them stale after "
             "5 minutes. No spike series has an anomaly, so no decision changes."
+        )
+
+    mixed = [r for r in main if r["scenario"] == "mixed" and r["model"] == "push"]
+    if mixed:
+        top = max(mixed, key=lambda r: (r["k"], r["n"]))
+        out.append(
+            "- **Mixed checks are one synthetic rule set.** Most select one job and metric, "
+            "a few a whole metric, a handful every series (see `bench/rules.py`); at "
+            f"K={top['k']} a series matches {top['checks_per_series']:.3g} checks on average. "
+            "Push hands every sample to every check and each one discards what it does not "
+            "track, so its cost grows with K, not with the checks that match; poll pays per "
+            "matching series per tick. A real rule set may be more or less selective."
         )
 
     if any(r["mode"] == "wal" for r in main):

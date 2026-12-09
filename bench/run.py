@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bench.presets import Job, Preset, plan
+from bench.rules import checks_per_series, make_rules
 from bench.runner import RunResult, run_poll, run_push
 from bench.workload import Workload
 from gregoreo.infrastructure.wal import SYNC_METHOD
@@ -26,7 +27,7 @@ COLUMNS = [
     "queue_p50_ms", "queue_p99_ms",
     "write_ms", "sync_ms", "eval_ms", "query_ms", "write_cpu_ms", "eval_cpu_ms",
     "utilization", "peak_utilization_1s", "write_us_per_sample", "eval_us_per_sample",
-    "transitions", "by_duration",
+    "transitions", "checks_per_series", "by_duration",
 ]  # fmt: skip
 TIMELINE_COLUMNS = [
     "scenario", "mode", "n", "k", "model", "interval", "t", "write_ms", "eval_ms", "utilization",
@@ -80,6 +81,7 @@ def row(result: RunResult, repeat: int) -> dict:
         "write_us_per_sample": result.write_ns / w.samples / 1e3,
         "eval_us_per_sample": None,  # filled in by attach_eval_cost
         "transitions": len(result.transitions),
+        "checks_per_series": round(checks_per_series(w, make_rules(w, result.k)), 3),
         "by_duration": json.dumps(_by_duration(detections), separators=(",", ":")),
     }  # fmt: skip
 
@@ -200,7 +202,7 @@ def run(preset: Preset, out_root: Path = RESULTS) -> Path:
             results = execute(job, preset)
             for r in results:
                 rows.append(row(r, job.repeat))
-                if job.scenario != "steady" and job.repeat == 0:
+                if job.scenario in ("spike", "storm") and job.repeat == 0:
                     for t, wr, ev in r.timeline:
                         timeline.writerow([
                             job.scenario, job.mode, job.n, r.k, r.model, r.interval, t,

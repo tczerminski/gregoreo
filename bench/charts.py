@@ -581,6 +581,75 @@ def chart_missed(rows, meta, fmt):
     return fig, title
 
 
+def chart_mixed(rows, meta, fmt):
+    sel = select(rows, scenario="mixed", mode="memory")
+    if not sel:
+        return None
+    n = max(r["n"] for r in sel)
+    sel = [r for r in sel if r["n"] == n]
+    push = sorted([r for r in sel if r["model"] == "push"], key=lambda r: r["k"])
+    if len(push) < 2:
+        return None
+    intervals = sorted({r["interval"] for r in sel if r["model"] == "poll"})
+    top = push[-1]
+    poll_top = {r["interval"]: r for r in sel if r["model"] == "poll" and r["k"] == top["k"]}
+    mid = 15 if 15 in poll_top else intervals[-1]
+    ratio = top["eval_us_per_sample"] / poll_top[mid]["eval_us_per_sample"]
+    title = (
+        f"With {top['k']:,} varied checks a series matches {top['checks_per_series']:.2g} "
+        f"of them, yet push pays {top['eval_us_per_sample']:.3g} µs per sample, "
+        f"{ratio:.2g}x a {mid} s poll: every sample visits every check"
+    )
+    subtitle = (
+        f"Check evaluation wall time per ingested sample with a mixed, selective rule set; "
+        f"N={n:,}, memory mode. Dashed: push with K identical checks that all match every "
+        "series (steady scenario), where available."
+    )
+    fig, ax = _frame(fmt, title, subtitle, meta)
+    labels = []
+    xs, ys = [r["k"] for r in push], [r["eval_us_per_sample"] for r in push]
+    ax.plot(xs, ys, "-", color=PUSH, lw=2, zorder=3)
+    for r in push:
+        _marker(ax, r["k"], r["eval_us_per_sample"], PUSH)
+        _value(ax, fmt, r["k"], r["eval_us_per_sample"],
+               f"{r['checks_per_series']:.2g} match / series", dy=10)  # fmt: skip
+    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.3g} µs", PUSH))
+    worst = sorted(
+        select(rows, scenario="steady", mode="memory", n=n, model="push"), key=lambda r: r["k"]
+    )
+    if len(worst) >= 2:
+        ax.plot([r["k"] for r in worst], [r["eval_us_per_sample"] for r in worst], "--",
+                color=PUSH, lw=1.5, zorder=2)  # fmt: skip
+        ax.annotate(
+            "push, every check matches\nevery series (steady)",
+            (worst[-1]["k"], worst[-1]["eval_us_per_sample"]), xytext=(-6, 6),
+            textcoords="offset points", ha="right", va="bottom", color=INK_2,
+            fontsize=8 * fmt.scale,
+        )  # fmt: skip
+    for interval in intervals:
+        pr = sorted(
+            [r for r in sel if r["model"] == "poll" and r["interval"] == interval],
+            key=lambda r: r["k"],
+        )
+        colour = poll_colour(interval)
+        px, py = [r["k"] for r in pr], [r["eval_us_per_sample"] for r in pr]
+        ax.plot(px, py, "-", color=colour, lw=2, zorder=3)
+        for x, y in zip(px, py, strict=True):
+            _marker(ax, x, y, colour, POLL_MARKERS.get(interval, "o"))
+        labels.append(Label(px[-1], py[-1], f"poll every {interval} s: {py[-1]:.3g} µs", colour))
+    ks = sorted({r["k"] for r in sel} | {r["k"] for r in worst})
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_xticks(ks, [f"{k:,}" for k in ks])
+    ax.minorticks_off()
+    ax.set_xlim(ks[0] / 1.4, ks[-1] * 1.4)
+    ax.set_xlabel("checks K in the rule set (log scale)")
+    ax.set_ylabel("evaluation cost per sample (log scale)")
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g} µs"))
+    _place(fig, ax, fmt, labels)
+    return fig, title
+
+
 def chart_wal(rows, meta, fmt):
     wal_rows = select(rows, scenario="steady", mode="wal")
     if not wal_rows:
@@ -637,6 +706,7 @@ def render(results: Path) -> list[tuple[str, str]]:
     charts: list[tuple[str, Callable]] = [
         ("latency", lambda fmt: chart_latency(rows, meta, fmt)),
         ("cost", lambda fmt: chart_cost(rows, meta, fmt)),
+        ("mixed", lambda fmt: chart_mixed(rows, meta, fmt)),
         ("utilization", lambda fmt: chart_utilization(rows, meta, fmt)),
         ("timeline-spike", lambda fmt: chart_timeline(rows, timeline, meta, fmt, "spike")),
         ("timeline-storm", lambda fmt: chart_timeline(rows, timeline, meta, fmt, "storm")),

@@ -8,7 +8,8 @@ import random
 from dataclasses import dataclass, field
 from functools import cached_property
 
-SCENARIOS = ("steady", "spike", "storm")
+SCENARIOS = ("steady", "spike", "storm", "mixed")
+JOBS, METRICS = 20, 10  # mixed: series i is job i % JOBS, metric (i // JOBS) % METRICS
 THRESHOLD = 0.9
 DURATIONS = (2, 5, 10, 30, 120)  # anomaly lengths in seconds; some shorter than 15 s and 60 s polls
 SPIKE_FACTOR = 10
@@ -41,6 +42,8 @@ class Workload:
     steady: a fraction of series get anomalies of known lengths at known times.
     spike:  as steady, plus SPIKE_FACTOR x the series for SPIKE_LENGTH seconds.
     storm:  as steady, plus half of the series crossing the threshold in one scrape.
+    mixed:  as steady, but series carry job, metric and instance labels, so checks
+            can select a part of them (see bench.rules).
     """
 
     scenario: str
@@ -100,6 +103,8 @@ class Workload:
 
     @cached_property
     def labels(self) -> list[dict[str, str]]:
+        if self.scenario == "mixed":
+            return [mixed_labels(i) for i in range(self.max_series)]
         return [{"job": "bench", "series": str(i)} for i in range(self.max_series)]
 
     @cached_property
@@ -122,3 +127,13 @@ class Workload:
     @property
     def samples(self) -> int:
         return sum(self.series_at(t) for t in range(self.duration))
+
+
+def mixed_labels(i: int) -> dict[str, str]:
+    """Series i of the mixed scenario: every (job, metric) pair has N / 200 instances."""
+    return {
+        "job": f"j{i % JOBS:02d}",
+        "metric": f"m{(i // JOBS) % METRICS}",
+        "instance": f"i{i // (JOBS * METRICS)}",
+        "series": str(i),
+    }

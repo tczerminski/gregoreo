@@ -25,17 +25,8 @@ import time
 from pathlib import Path
 
 from bench.poll import PollingEvaluator
-from bench.runner import (
-    MATCHER,
-    REFERENCE_CHECK,
-    Detection,
-    _Recorder,
-    _series,
-    _store,
-    make_checks,
-    run_poll,
-    run_push,
-)
+from bench.rules import REFERENCE_CHECK, make_rules
+from bench.runner import Detection, _Recorder, _series, _store, run_poll, run_push
 from bench.workload import Workload
 from gregoreo.domain.checks import CheckState
 
@@ -66,7 +57,7 @@ def _sleep_until(deadline_ns: int) -> int:
 
 def _real_push(workload: Workload, start_ns: int) -> _RealRun:
     run, recorder = _RealRun(), _Recorder()
-    with _store("memory", make_checks(K), recorder) as store:
+    with _store("memory", [r.check for r in make_rules(workload, K)], recorder) as store:
         for t in range(workload.duration):
             values = workload.scrape(t)
             due = start_ns + t * 1_000_000_000
@@ -84,7 +75,7 @@ def _real_push(workload: Workload, start_ns: int) -> _RealRun:
 def _real_poll(workload: Workload, start_ns: int) -> _RealRun:
     run = _RealRun()
     with _store("memory", (), None) as store:
-        evaluator = PollingEvaluator(store, make_checks(K), MATCHER, INTERVAL)
+        evaluator = PollingEvaluator(store, make_rules(workload, K), INTERVAL)
         for t in range(workload.duration):
             values = workload.scrape(t)
             due = start_ns + t * 1_000_000_000
