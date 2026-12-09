@@ -12,7 +12,10 @@ def main() -> None:
     run_p.add_argument("--no-charts", action="store_true", help="skip rendering charts")
     charts_p = sub.add_parser("charts", help="render charts and SUMMARY.md for a results dir")
     charts_p.add_argument("results", type=Path)
-    sub.add_parser("validate", help="check the virtual clock against a real-time run")
+    validate_p = sub.add_parser("validate", help="check the virtual clock against real time")
+    validate_p.add_argument(
+        "results", type=Path, nargs="?", help="results dir to save validate.json into"
+    )
     args = parser.parse_args()
 
     if args.command == "run":
@@ -30,7 +33,7 @@ def main() -> None:
     elif args.command == "validate":
         from bench.validate import validate
 
-        raise SystemExit(0 if validate() else 1)
+        raise SystemExit(0 if validate(args.results) else 1)
 
 
 if __name__ == "__main__":
