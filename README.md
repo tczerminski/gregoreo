@@ -71,6 +71,19 @@ Early. What exists today:
   `(check, series_id, lsn)`. The first start on an existing log sends no
   history, and a check warming up from history sends nothing about the past.
 
+- **Quarantine** — a projection (a check included) whose `apply()` raises
+  is taken out of dispatch and listed in `store.quarantined` with the LSN of
+  the record and the error; `append()` succeeds and the other checks carry
+  on. Decisions it made from earlier records are still delivered; whatever
+  the failing record produced is dropped, since its state may be half
+  updated. Replay hits the same record, so the projection is quarantined at
+  the same LSN again and the store always starts. Quarantine is derived
+  state, not written to the log. This determinism holds for deterministic
+  failures — a bug, or data a check can't handle. An environmental error
+  (out of memory, say) may not happen again on replay, and then the state
+  after a restart differs from the state before it. Errors in the series
+  registry stay fatal: they mean the log itself is inconsistent.
+
 ```python
 from gregoreo import open_store
 from gregoreo.domain.checks import ThresholdCheck

@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
 from typing import Protocol
 
 from gregoreo.application.delivery import DeliveryCursor, MemoryCursor, Notifier, Silent
@@ -16,6 +17,15 @@ class EventLog(Protocol):
     def close(self) -> None: ...
 
 
+@dataclass(frozen=True)
+class Quarantine:
+    """A projection taken out of dispatch because `apply` raised at `lsn`."""
+
+    projection: Projection
+    lsn: int
+    error: Exception
+
+
 class TimeSeriesStore:
     """The write path: the log is the single source of truth, everything else is derived.
 
@@ -28,6 +38,13 @@ class TimeSeriesStore:
     cursor remembers the LSN up to which everything was delivered. On restart
     the log rebuilds every decision, and those past the cursor are owed again.
     Warming up a new check discards its decisions: they are about the past.
+
+    A projection whose `apply` raises is quarantined: taken out of dispatch
+    and its state no longer trusted. Decisions it made from earlier records
+    are still delivered; whatever the failing record produced is dropped. Replay
+    hits the same record, so the projection is quarantined at the same LSN
+    again and the store always starts. The registry is not a projection: an
+    error there means the log itself is inconsistent, and stays fatal.
     """
 
     def __init__(self, log: EventLog, projections: Iterable[Projection] = (),
@@ -41,6 +58,8 @@ class TimeSeriesStore:
         self._checks = [p for p in self._projections if isinstance(p, Check)]
         self._notifier = notifier if notifier is not None else Silent()
         self._cursor = cursor if cursor is not None else MemoryCursor()
+        self._quarantined: list[Quarantine] = []
+        self._salvaged: list[Transition] = []  # from quarantined checks, not yet drained
 
         last_lsn = -1
         for entry in self._log.recover():
@@ -104,22 +123,50 @@ class TimeSeriesStore:
         """Transitions not yet accepted by the notifier, in LSN order."""
         return tuple(self._pending)
 
+    @property
+    def quarantined(self) -> tuple[Quarantine, ...]:
+        return tuple(self._quarantined)
+
     def subscribe(self, projection: Projection) -> None:
         """Attach a new projection: warm it up from history, then keep it live."""
         for entry in self._log.read():
-            projection.apply(entry)
+            try:
+                projection.apply(entry)
+            except Exception as error:
+                self._quarantine(projection, entry.lsn, error)
+                return
         self._projections.append(projection)
         if isinstance(projection, Check):
             projection.drain()  # decisions about the past: discard
             self._checks.append(projection)
 
     def _dispatch(self, entry: Recorded) -> None:
-        self._registry.apply(entry.event)
-        for projection in self._projections:
-            projection.apply(entry)
+        self._registry.apply(entry.event)  # fatal on error: see the class docstring
+        for projection in tuple(self._projections):
+            try:
+                projection.apply(entry)
+            except Exception as error:
+                self._quarantine(projection, entry.lsn, error)
+
+    def _quarantine(self, projection: Projection, lsn: int, error: Exception) -> None:
+        name = getattr(projection, "name", type(projection).__name__)
+        logger.error("projection %s quarantined at LSN %d", name, lsn, exc_info=error)
+        # By identity: two projections may well compare equal.
+        self._projections = [p for p in self._projections if p is not projection]
+        if any(c is projection for c in self._checks):
+            self._checks = [c for c in self._checks if c is not projection]
+            # Decisions from records before the failing one came from a sound
+            # state and keep their place in delivery; whatever the failing
+            # record produced is dropped with the half-updated state.
+            try:
+                self._salvaged += [t for t in projection.drain() if t.lsn < lsn]
+            except Exception:
+                logger.exception("could not drain quarantined check %s", name)
+        self._quarantined.append(Quarantine(projection, lsn, error))
 
     def _drain_checks(self) -> list[Transition]:
-        return [t for check in self._checks for t in check.drain()]
+        salvaged, self._salvaged = self._salvaged, []
+        return salvaged + [t for check in self._checks for t in check.drain()]
 
     def close(self) -> None:
         self._log.close()
