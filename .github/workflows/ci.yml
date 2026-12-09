@@ -42,3 +42,15 @@ jobs:
         run: uv run --locked python -c "from gregoreo.infrastructure.wal import SYNC_METHOD; print(SYNC_METHOD)"
       - name: Tests
         run: uv run --locked pytest
+
+  bench-smoke:
+    # The full benchmarks run only on master (bench.yml); this catches a broken
+    # benchmark on the PR that breaks it, in about a minute.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Push vs poll, quick preset
+        run: uv run --locked python -m bench run --preset quick

@@ -1,0 +1,114 @@
+{
+  "commit": "4d7ab4f",
+  "sync_method": "F_FULLFSYNC",
+  "python": "3.13.3",
+  "python_implementation": "CPython",
+  "os": "Darwin 25.6.0",
+  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
+  "cpu": "Apple M3 Pro",
+  "cpu_count": 12,
+  "preset": {
+    "name": "full",
+    "seed": 42,
+    "ks": [
+      1,
+      10,
+      100
+    ],
+    "intervals": [
+      1,
+      15,
+      60
+    ],
+    "memory_durations": {
+      "100": 600,
+      "1000": 180,
+      "10000": 60
+    },
+    "wal_durations": {
+      "100": 120
+    },
+    "wal_ks": [
+      1,
+      10,
+      100
+    ],
+    "batch_durations": {
+      "100": 120,
+      "1000": 120,
+      "10000": 60
+    },
+    "batch_ks": [
+      1,
+      10,
+      100
+    ],
+    "batch_max_n_bursts": 1000,
+    "spike_max_n_memory": 1000,
+    "wal_spike_ks": [
+      1
+    ],
+    "spike_max_k_large_n": 10,
+    "mixed_ks": [
+      10,
+      100,
+      1000
+    ],
+    "mixed_ns": [
+      1000,
+      10000
+    ],
+    "noise_repeats": 3,
+    "noise_config": [
+      "steady",
+      "memory",
+      1000,
+      10
+    ],
+    "scenarios": [
+      "steady",
+      "spike",
+      "storm",
+      "mixed"
+    ],
+    "caps": [
+      "Data time shrinks with N (memory: N=100 600 s, N=1000 180 s, N=10000 60 s): N=10000 x K=100 costs about 1 s of CPU per second of data for push and 2.5 s for the three pollers.",
+      "With 60 s of data, N=10000 sees a single 60 s poll tick: its utilization is right on average, its latency and miss statistics come from smaller N.",
+      "WAL mode runs only N=100 (120 s of data): one sync per sample makes N=1000 already slower than real time on a laptop SSD.",
+      "Spike (10x series for 30 s) runs up to N=1000 in memory mode (N=10000 would mean 100k series), at N=1000 only up to K=10 (K=100 alone took six minutes), and only with K=1 in WAL mode.",
+      "Mixed (varied, selective checks) runs in memory mode only, N in {1000, 10000}, K in {10, 100, 1000}.",
+      "Group commit (wal-batch: one append_batch, so one sync, per scrape) runs steady at N in {100, 1000, 10000} (120, 120, 60 s of data), K in {1, 10, 100}; spike and storm only up to N=1000 and with K=1."
+    ]
+  },
+  "seed": 42,
+  "skipped": [
+    "mixed memory N=100",
+    "spike memory N=1000 K=100",
+    "spike memory N=10000 K=1",
+    "spike memory N=10000 K=10",
+    "spike memory N=10000 K=100",
+    "spike wal N=100 K=10",
+    "spike wal N=100 K=100",
+    "mixed wal N=100",
+    "spike wal-batch N=100 K=10",
+    "spike wal-batch N=100 K=100",
+    "storm wal-batch N=100 K=10",
+    "storm wal-batch N=100 K=100",
+    "mixed wal-batch N=100",
+    "spike wal-batch N=1000 K=10",
+    "spike wal-batch N=1000 K=100",
+    "storm wal-batch N=1000 K=10",
+    "storm wal-batch N=1000 K=100",
+    "mixed wal-batch N=1000",
+    "spike wal-batch N=10000 K=1",
+    "spike wal-batch N=10000 K=10",
+    "spike wal-batch N=10000 K=100",
+    "storm wal-batch N=10000 K=1",
+    "storm wal-batch N=10000 K=10",
+    "storm wal-batch N=10000 K=100",
+    "mixed wal-batch N=10000"
+  ],
+  "started_utc": "2026-12-09T12:27:08.156209+00:00",
+  "finished_utc": "2026-12-09T12:53:28.377019+00:00",
+  "runtime_s": 1576.1
+}

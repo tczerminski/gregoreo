@@ -22,6 +22,10 @@ def main() -> None:
     stack_p.add_argument("--preset", choices=("quick", "full"), default="quick")
     stack_report_p = sub.add_parser("stack-report", help="charts and STACK.md for a stack run")
     stack_report_p.add_argument("results", type=Path)
+    publish_p = sub.add_parser(
+        "publish", help="copy a run's SVG charts and report to docs/bench/ for the README"
+    )
+    publish_p.add_argument("results", type=Path)
     args = parser.parse_args()
 
     if args.command == "run":
@@ -46,6 +50,13 @@ def main() -> None:
         from bench.stack_report import render as render_stack
 
         render_stack(args.results)
+    elif args.command == "publish":
+        from bench.publish import DOCS, publish
+
+        # A stack run's directory starts with "stack-"; the README links both under fixed paths.
+        kind = "stack" if args.results.name.startswith("stack-") else "push-poll"
+        for path in publish(args.results, DOCS / kind):
+            print(path)
     elif args.command == "validate":
         from bench.validate import validate
 

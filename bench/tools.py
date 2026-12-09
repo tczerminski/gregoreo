@@ -32,6 +32,18 @@ _PINNED = {
             "0100eddd8506d0f20a8b017147e39aabf8338c5d5053519b514fa51dd3fdeb81",
         ),
     },
+    # CI runs the benchmark on GitHub's ubuntu-latest (x86-64): see
+    # .github/workflows/bench.yml and ADR 0016.
+    "linux-amd64": {
+        "victoria-metrics-prod": (
+            f"victoria-metrics-linux-amd64-{VERSION}.tar.gz",
+            "5018ff8b29c76a9cb798ddee9d0e7f191679c2b41498973039252a10381e2737",
+        ),
+        "vmalert-prod": (
+            f"vmutils-linux-amd64-{VERSION}.tar.gz",
+            "a24b9ba3a27d2db3f7f97613addfc10f95ae726d520e25e55e76490494032255",
+        ),
+    },
 }
 
 

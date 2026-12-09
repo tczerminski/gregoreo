@@ -144,7 +144,7 @@ def _git(*args: str) -> str:
         return "unknown"
 
 
-def _cpu_model() -> str:
+def cpu_model() -> str:
     try:
         if sys.platform == "darwin":
             return subprocess.run(
@@ -169,7 +169,7 @@ def machine_meta() -> dict:
         "python_implementation": platform.python_implementation(),
         "os": f"{platform.system()} {platform.release()}",
         "platform": platform.platform(),
-        "cpu": _cpu_model(),
+        "cpu": cpu_model(),
         "cpu_count": os.cpu_count(),
     }
 

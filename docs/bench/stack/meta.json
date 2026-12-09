@@ -1,0 +1,113 @@
+{
+  "preset": "full",
+  "commit": "34534bf",
+  "victoriametrics": "v1.158.0",
+  "python": "3.13.3",
+  "machine": "arm64",
+  "cpu": "Apple M3 Pro",
+  "os": "Darwin 25.6.0",
+  "scrape_s": 10,
+  "workload_ticks": 30,
+  "warmup_s": 30,
+  "seed": 7,
+  "plan": [
+    {
+      "system": "vm",
+      "n": 10000,
+      "k": 0,
+      "interval": 0,
+      "tuned": false
+    },
+    {
+      "system": "gregoreo",
+      "n": 10000,
+      "k": 0,
+      "interval": 0,
+      "tuned": false
+    },
+    {
+      "system": "vm",
+      "n": 10000,
+      "k": 10,
+      "interval": 15,
+      "tuned": false
+    },
+    {
+      "system": "vm",
+      "n": 10000,
+      "k": 10,
+      "interval": 60,
+      "tuned": false
+    },
+    {
+      "system": "gregoreo",
+      "n": 10000,
+      "k": 10,
+      "interval": 0,
+      "tuned": false
+    },
+    {
+      "system": "vm",
+      "n": 10000,
+      "k": 100,
+      "interval": 15,
+      "tuned": false
+    },
+    {
+      "system": "vm",
+      "n": 10000,
+      "k": 100,
+      "interval": 60,
+      "tuned": false
+    },
+    {
+      "system": "gregoreo",
+      "n": 10000,
+      "k": 100,
+      "interval": 0,
+      "tuned": false
+    },
+    {
+      "system": "vm",
+      "n": 100000,
+      "k": 0,
+      "interval": 0,
+      "tuned": false
+    },
+    {
+      "system": "gregoreo",
+      "n": 100000,
+      "k": 0,
+      "interval": 0,
+      "tuned": false
+    },
+    {
+      "system": "vm",
+      "n": 100000,
+      "k": 100,
+      "interval": 15,
+      "tuned": false
+    },
+    {
+      "system": "vm",
+      "n": 100000,
+      "k": 100,
+      "interval": 60,
+      "tuned": false
+    },
+    {
+      "system": "gregoreo",
+      "n": 100000,
+      "k": 100,
+      "interval": 0,
+      "tuned": false
+    },
+    {
+      "system": "vm",
+      "n": 10000,
+      "k": 100,
+      "interval": 15,
+      "tuned": true
+    }
+  ]
+}

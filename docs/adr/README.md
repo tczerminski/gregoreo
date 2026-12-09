@@ -20,3 +20,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0013 | [Group commit as one WAL record per batch](0013-group-commit-one-record-per-batch.md) | Accepted |
 | 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted |
 | 0015 | [HTTP ingestion: Prometheus' text format, one request per batch](0015-http-ingestion-prometheus-text.md) | Accepted |
+| 0016 | [Benchmarks run in CI; the README shows the latest master's charts](0016-benchmarks-in-ci-charts-in-the-readme.md) | Accepted |

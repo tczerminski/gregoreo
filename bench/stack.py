@@ -44,6 +44,7 @@ match gregoreo's only roughly, and latency is read from c000 only.
 
 import csv
 import json
+import os
 import platform
 import re
 import socket
@@ -62,6 +63,7 @@ from pathlib import Path
 import psutil
 
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
+from bench.run import cpu_model
 from bench.tools import VERSION, binary
 from bench.workload import Workload
 from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
@@ -475,10 +477,9 @@ def run_stack(preset: StackPreset) -> Path:
         "victoriametrics": VERSION,
         "python": platform.python_version(),
         "machine": platform.machine(),
-        "cpu": subprocess.run(
-            ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True
-        ).stdout.strip()
-        or platform.processor(),
+        # The same CPU name as the push-vs-poll runs; sysctl alone exists only on macOS.
+        "cpu": cpu_model(),
+        "cpu_count": os.cpu_count(),
         "os": f"{platform.system()} {platform.release()}",
         "scrape_s": SCRAPE_S,
         "workload_ticks": preset.ticks,

@@ -1,0 +1,93 @@
+name: Benchmark
+
+# Runs both benchmarks on every change to master that can move their numbers,
+# and commits the charts to docs/bench/ for the README (ADR 0016).
+#
+# Not on pull requests: the full presets take hours (the stack runs in real
+# time). ci.yml runs the quick push-vs-poll preset on every PR instead, so a
+# broken benchmark is caught before it reaches master.
+on:
+  push:
+    branches: [master]
+    paths:
+      - "gregoreo/**"
+      - "bench/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/bench.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One benchmark at a time: two runs on the same master would race to commit
+# charts, and only the newest commit's numbers matter.
+concurrency:
+  group: bench
+  cancel-in-progress: true
+
+jobs:
+  push-poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Push vs poll, full preset
+        run: uv run --locked python -m bench run --preset full
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: push-poll
+          path: bench/results/
+          if-no-files-found: error
+
+  stack:
+    runs-on: ubuntu-latest
+    # Real time: about 1 h 40 min on a laptop, whatever the machine.
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: gregoreo vs VictoriaMetrics + vmalert, full preset
+        run: uv run --locked python -m bench stack --preset full
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: stack
+          path: bench/results/
+          if-no-files-found: error
+
+  publish:
+    needs: [push-poll, stack]
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: bench/results/
+          merge-multiple: true
+      - name: Copy charts to docs/bench
+        run: |
+          for run in bench/results/*/; do
+            uv run --locked python -m bench publish "$run"
+          done
+      - name: Commit charts
+        # A push with GITHUB_TOKEN starts no workflows, so this can't loop.
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/bench
+          git diff --cached --quiet && exit 0
+          git commit -m "Updates benchmark charts from ${GITHUB_SHA::7}"
+          git pull --rebase origin master
+          git push origin HEAD:master
