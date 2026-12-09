@@ -156,6 +156,11 @@ run; it also shows that a process sleeping between scrapes processes
 several times slower than the busy loop, so push's microsecond latencies
 are lower bounds. Read the caveats in `SUMMARY.md` before quoting a number.
 
+## Design decisions
+
+Why gregoreo is shaped this way, including the options it didn't take, is in
+[docs/adr](docs/adr/README.md), one record per decision.
+
 ## Development
 
 Requires Python 3.13 and [uv](https://docs.astral.sh/uv/).
