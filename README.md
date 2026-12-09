@@ -34,11 +34,17 @@ Early. What exists today:
   labels (including series that appear later, with no reload) and keeps a
   per-series state of OK, PENDING or FIRING as plain data. Every state change
   is a transition that names the LSN of the sample that caused it, so any
-  decision can be reproduced by replaying the log up to that point. Two
-  types exist: `ThresholdCheck` (above a threshold for a duration, measured
-  in data time — sample timestamps, never the wall clock) and `NOfMCheck`
-  (at least n of the last m samples above a threshold). A new type only
-  defines its initial state and how one sample moves it.
+  decision can be reproduced by replaying the log up to that point. A new
+  check type only defines its initial state and how one sample moves it.
+  Two types exist:
+  - `ThresholdCheck` — fires once the value has stayed above a threshold
+    for `for_duration`, and resolves once it has stayed at or below it for
+    `resolve_for`. Durations are data time (sample timestamps), never the
+    wall clock. With `max_gap`, a sample arriving after a longer silence
+    restarts any running clock: the silence can't count towards a duration.
+    A gap never changes the state by itself.
+  - `NOfMCheck` — fires while at least n of the last m samples are above a
+    threshold. It has no gap rule yet.
 - **Notifications** — only on the live path. Decisions are derived data and
   are not written to the log; a restart or a check warming up from history
   rebuilds them and discards them instead of notifying again.
@@ -51,14 +57,16 @@ class Print:
     def notify(self, transition):
         print(transition)
 
-cpu_high = ThresholdCheck("cpu_high", {"__name__": "cpu"}, threshold=0.9, for_duration=30)
+cpu_high = ThresholdCheck("cpu_high", {"__name__": "cpu"}, threshold=0.9,
+                          for_duration=30, resolve_for=30, max_gap=60)
 with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
     store.append({"__name__": "cpu", "host": "a"}, timestamp=100, value=0.95)  # OK -> PENDING
     store.append({"__name__": "cpu", "host": "a"}, timestamp=130, value=0.97)  # PENDING -> FIRING
 ```
 
-Not there yet: resolve debounce, absence-of-data alerts, snapshots, WAL
-segments, group commit, sharding, check versions in the log.
+Not there yet: absence-of-data alerts (a wall-clock based system alert, not
+a check), a gap rule for `NOfMCheck`, snapshots, WAL segments, group commit,
+sharding, check versions in the log.
 
 ## Layout
 
