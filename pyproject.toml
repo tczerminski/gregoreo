@@ -11,10 +11,17 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 [dependency-groups]
+bench = [
+    "matplotlib>=3.11.2",
+]
 dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
+
+[tool.uv]
+# `uv run python -m bench ...` needs the charting libraries; they are never runtime deps.
+default-groups = ["dev", "bench"]
 
 [tool.ruff]
 line-length = 100
