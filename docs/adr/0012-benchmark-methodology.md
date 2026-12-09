@@ -1,6 +1,6 @@
 # 12. Push vs poll benchmark on a virtual clock, validated in real time
 
-- Status: Accepted
+- Status: Accepted; its push-vs-poll *cost* comparison is superseded by ADR 0014
 - Date: 2026-12-09
 - Commits: 673e7e5, 38d4b37, ecd18f7, b193d96
 

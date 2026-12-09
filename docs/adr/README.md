@@ -16,5 +16,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0009 | [Delivery position is a DELIVERED record in the WAL; the store is one file](0009-delivered-records-in-the-wal.md) | Accepted |
 | 0010 | [latest() answers from an inverted label index](0010-inverted-label-index-for-reads.md) | Accepted |
 | 0011 | [Route samples only to the projections that select their series](0011-route-samples-per-series.md) | Accepted |
-| 0012 | [Push vs poll benchmark on a virtual clock, validated in real time](0012-benchmark-methodology.md) | Accepted |
-| 0013 | [Group commit as one WAL record per batch](0013-group-commit-one-record-per-batch.md) | Accepted, not implemented |
+| 0012 | [Push vs poll benchmark on a virtual clock, validated in real time](0012-benchmark-methodology.md) | Accepted; cost comparison superseded by 0014 |
+| 0013 | [Group commit as one WAL record per batch](0013-group-commit-one-record-per-batch.md) | Accepted |
+| 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted |
+| 0015 | [HTTP ingestion: Prometheus' text format, one request per batch](0015-http-ingestion-prometheus-text.md) | Accepted |

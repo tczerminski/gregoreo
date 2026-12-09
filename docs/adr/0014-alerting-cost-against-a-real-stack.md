@@ -1,0 +1,70 @@
+# 14. Measured against a real VictoriaMetrics + vmalert, stack against stack
+
+- Status: Accepted
+- Date: 2026-12-09
+- Supersedes: the push-vs-poll cost comparison of ADR 0012
+
+## Context
+
+ADR 0012's poll runs in gregoreo's own process and asks the store with a
+function call. That is the cheapest poll there could be. A real poller is
+another process (vmalert, Prometheus' rule manager) with its own CPU and
+memory. It sends every rule's query over HTTP, and the TSDB parses,
+evaluates and serializes each one. Removing all of that is the point of
+gregoreo, so it must be measured, not assumed. "Performance" here means the
+whole stack's footprint (CPU and RAM), not microseconds per sample in one
+process.
+
+## Options
+
+- Keep the in-process poll and add a cost model for HTTP and JSON. That
+  means guessed constants, and it is still not vmalert.
+- Our own poller as a separate process over localhost HTTP. It is more
+  honest, but it is still our implementation, and the question "and real
+  vmalert?" stays open.
+- Real VictoriaMetrics single-node + vmalert:
+  - natively, as pinned binaries with checked SHA-256;
+  - or in Docker, which on macOS means a VM with another kernel and disk.
+    That is a less fair comparison with gregoreo running natively.
+- What to compare:
+  - whole processes, which mostly measures Go's ingestion against Python's;
+  - or only the alerting part, where each side subtracts its own run without
+    alerting.
+
+## Decision
+
+- `python -m bench stack` runs native, pinned VictoriaMetrics and vmalert
+  (bench/tools.py) next to gregoreo as its own process. Everything runs in
+  real time on the mixed workload, with one scrape every 10 s.
+- **The whole stack first.** gregoreo replaces both the TSDB and the rule
+  engine. The headline numbers compare gregoreo's one process with
+  VictoriaMetrics + vmalert together: CPU, RSS and disk.
+- The first version compared only the alerting part (with minus without)
+  and was corrected. Subtracting the TSDB hides what gregoreo is meant to
+  save. The alerting part stays, but only as a breakdown in the table.
+- **Same input path.** Both stacks receive identical POSTs of every scrape
+  in the Prometheus text format (ADR 0015). Parsing is paid on both sides,
+  and the generator lives in the harness, outside both.
+- Storage alone (K=0) is measured too, so a total can be read as storing
+  plus alerting. That part is mostly Python against Go, and is labelled so.
+- CPU (user + system) comes from the OS. RSS is sampled every second; the
+  median is used. Every run lasts the same time, because a TSDB's RSS grows
+  with its caches. Disk usage is measured after a clean shutdown.
+- Detection latency is measured end to end:
+  - vmalert: until its alert reaches a minimal Alertmanager stand-in;
+  - gregoreo: until the notifier is called.
+- vmalert runs with VictoriaMetrics' defaults (30 s latency offset and eval
+  delay), plus one run tuned to 1 s.
+- The in-process poll stays as a model of *when* a poller looks (latency,
+  misses) and leaves the cost charts.
+
+## Consequences
+
+- The cost claim rests on the real competitor, not on our model of it.
+- Python vs Go: a faster language would shrink gregoreo's side, not
+  vmalert's. This is stated next to the numbers.
+- gregoreo keeps every sample in memory and its WAL is uncompressed;
+  VictoriaMetrics keeps compressed data on disk. The totals show the cost
+  of that, and it grows with time.
+- A full run takes about 1 h 40 min.
+- Measured: see below.

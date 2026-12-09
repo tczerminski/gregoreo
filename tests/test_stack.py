@@ -66,3 +66,25 @@ def test_plans_measure_a_baseline_for_every_n():
         for n in preset.ns:
             assert StackConfig("vm", n, 0) in plan
             assert StackConfig("gregoreo", n, 0) in plan
+
+
+def test_gregoreo_node_scales_durations_to_milliseconds():
+    from bench.stack_node import scaled
+
+    check = ThresholdCheck("c1", {"job": "j01"}, threshold=0.9, for_duration=3, resolve_for=5)
+    out = scaled(Rule(check, {"job": "j01"}), 10_000)
+    assert (out.name, out.threshold, out.for_duration, out.resolve_for) == (
+        "c1",
+        0.9,
+        30_000,
+        50_000,
+    )
+    n_of_m = NOfMCheck("c2", {}, threshold=0.9, n=3, m=5)
+    assert scaled(Rule(n_of_m, {}), 10_000) is n_of_m
+
+
+def test_gregoreo_node_scales_every_rule_of_the_mixed_set():
+    from bench.stack_node import scaled
+
+    workload = Workload.generate("mixed", 1000, 30, 7)
+    assert len([scaled(r, 10_000) for r in make_rules(workload, 100)]) == 100

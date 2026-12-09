@@ -1,0 +1,322 @@
+"""Charts and STACK.md for a `python -m bench stack` results dir.
+
+gregoreo replaces a TSDB *and* a rule engine, so every number is first a
+whole stack's: gregoreo's one process against VictoriaMetrics + vmalert
+together. Storage alone (K=0) is shown next to it, so a total can be read as
+storing + alerting; the alerting part alone (with - without) is in the table.
+
+CPU and memory are two charts, not one with two axes: different units, and
+neither is the other's context. Latency is a dot plot on a log axis: the
+setups differ by three orders of magnitude, and bars on a log scale would
+start at an arbitrary value.
+"""
+
+import csv
+import json
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
+
+from bench.charts import BLOG, INK_2, POLL, PUSH, RULE, SLIDE, _frame, _marker, _save
+
+VM_ALONE = POLL[1]  # the lightest orange: the same family as vmalert, without it
+VMALERT_TUNED = "#6b3a1d"  # darker than every poll orange: the same family, another setting
+PROCS = {"gregoreo": ("gregoreo",), "vm": ("vm", "vmalert")}
+
+
+def load(results: Path) -> tuple[list[dict], dict]:
+    rows = []
+    with open(results / "stack.csv") as f:
+        for row in csv.DictReader(f):
+            for key, value in row.items():
+                if value in ("", None):
+                    row[key] = None
+                elif key == "system":
+                    continue
+                elif value in ("True", "False"):
+                    row[key] = value == "True"
+                else:
+                    try:
+                        row[key] = int(value)
+                    except ValueError:
+                        row[key] = float(value)
+            rows.append(row)
+    meta = json.loads((results / "meta.json").read_text())
+    meta["sync_method"] = f"VictoriaMetrics {meta['victoriametrics']}"
+    meta["preset"] = {"name": f"stack {meta['preset']}"}
+    return rows, meta
+
+
+def _setup(r: dict) -> str:
+    if r["system"] == "gregoreo":
+        return "gregoreo"
+    if not r["k"]:
+        return "VictoriaMetrics alone"
+    tuned = ", latency offset 1 s" if r["tuned"] else ""
+    return f"VictoriaMetrics + vmalert every {r['interval']} s{tuned}"
+
+
+def stacks(rows: list[dict]) -> list[dict]:
+    """One row per run: the whole stack's CPU (cores), RSS and disk (MiB), and its alerting part."""
+    totals = []
+    for r in rows:
+        procs = [p for p in PROCS[r["system"]] if r.get(f"{p}_cpu") is not None]
+        totals.append(
+            {
+                "setup": _setup(r),
+                "system": r["system"],
+                "n": r["n"],
+                "k": r["k"],
+                "interval": r["interval"],
+                "tuned": r["tuned"],
+                "cpu": sum(r[f"{p}_cpu"] for p in procs),
+                "rss_mib": sum(r[f"{p}_rss_mib"] for p in procs),
+                "parts": {p: (r[f"{p}_cpu"], r[f"{p}_rss_mib"]) for p in procs},
+                "disk_mib": r.get("disk_mib"),
+                "anomalies": r.get("anomalies"),
+                "detected": r.get("detected"),
+                "latency_p50_s": r.get("latency_p50_s"),
+                "latency_p99_s": r.get("latency_p99_s"),
+            }
+        )
+    base = {(t["system"], t["n"]): t for t in totals if t["k"] == 0}
+    for t in totals:
+        b = base.get((t["system"], t["n"]))
+        t["alerting_cpu"] = t["cpu"] - b["cpu"] if b and t["k"] else None
+        t["alerting_rss_mib"] = t["rss_mib"] - b["rss_mib"] if b and t["k"] else None
+    return totals
+
+
+def _colour(t: dict) -> str:
+    if t["system"] == "gregoreo":
+        return PUSH
+    if not t["k"]:
+        return VM_ALONE
+    if t["tuned"]:
+        return VMALERT_TUNED
+    return POLL.get(t["interval"], POLL[60])
+
+
+def _cores(v: float) -> str:
+    return f"{v * 1000:.3g} millicores" if abs(v) < 1 else f"{v:.3g} cores"
+
+
+def _order(t: dict) -> tuple:
+    return (t["system"] != "gregoreo", t["k"] > 0, t["interval"] or 0, t["tuned"])
+
+
+def _bars(totals, key: str, unit, title: str, subtitle: str, meta, fmt):
+    """Horizontal bars, one group per (N, K), one bar per stack; tuned runs left out."""
+    totals = [t for t in totals if not t["tuned"]]
+    groups = sorted({(t["n"], t["k"]) for t in totals})
+    fig, ax = _frame(fmt, title, subtitle, meta, left=0.2, right=0.95)
+    per_group = max(sum(1 for t in totals if (t["n"], t["k"]) == g) for g in groups)
+    height = 0.8 / per_group
+    biggest = max(t[key] for t in totals)
+    for gi, g in enumerate(groups):
+        members = sorted((t for t in totals if (t["n"], t["k"]) == g), key=_order)
+        for si, t in enumerate(members):
+            y = gi + (si - (len(members) - 1) / 2) * height
+            ax.barh(y, t[key], height=height - 0.04, color=_colour(t), zorder=3)
+            ax.annotate(
+                unit(t[key]), (t[key], y), xytext=(4, 0), textcoords="offset points",
+                va="center", ha="left", color=INK_2, fontsize=8 * fmt.scale,
+            )  # fmt: skip
+    ax.set_yticks(
+        range(len(groups)),
+        [f"N={n:,}\n{'storage only' if not k else f'K={k} checks'}" for n, k in groups],
+    )
+    ax.invert_yaxis()
+    ax.set_xlim(0, biggest * 1.3)
+    ax.axvline(0, color=RULE, lw=1, zorder=2)
+    ax.grid(axis="x", color="#eeeeee", zorder=0)
+    legend = sorted({(_order(t), t["setup"], _colour(t)) for t in totals})
+    # Above the plot, not inside it: bars of any length would run under a legend.
+    ax.legend(
+        [plt.Rectangle((0, 0), 1, 1, color=c) for _, _, c in legend],
+        [s for _, s, _ in legend], frameon=False, loc="lower left", bbox_to_anchor=(0, 1.01),
+        ncol=2, fontsize=8.5 * fmt.scale, labelcolor=INK_2, borderaxespad=0,
+    )  # fmt: skip
+    return fig, ax
+
+
+def _headline(totals):
+    """The largest N with checks: gregoreo and the fastest-evaluating vmalert at the same K."""
+    g = max(
+        (t for t in totals if t["system"] == "gregoreo" and t["k"]), key=lambda t: (t["n"], t["k"])
+    )
+    same = (g["n"], g["k"])
+    vms = [
+        t for t in totals
+        if t["system"] == "vm" and t["k"] and not t["tuned"] and (t["n"], t["k"]) == same
+    ]  # fmt: skip
+    return g, min(vms, key=lambda t: t["interval"])
+
+
+def chart_cpu(totals, meta, fmt):
+    if not any(t["k"] for t in totals):
+        return None
+    g, vm = _headline(totals)
+    title = (
+        f"With N={g['n']:,} series and K={g['k']} checks, gregoreo uses "
+        f"{_cores(g['cpu'])} of CPU; VictoriaMetrics + vmalert every {vm['interval']} s use "
+        f"{_cores(vm['cpu'])}"
+    )
+    subtitle = (
+        "CPU (user + system) of every process of the stack, from the OS, over the run. Both "
+        "receive the same scrapes over HTTP (Prometheus text format); mixed workload, one "
+        f"scrape every {meta['scrape_s']} s, real time. 'storage only': no checks / no vmalert."
+    )
+    fig, ax = _bars(totals, "cpu", _cores, title, subtitle, meta, fmt)
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v * 1000:g}"))
+    ax.set_xlabel("CPU of the whole stack (millicores: 1/1000 of a core)")
+    return fig, title
+
+
+def chart_rss(totals, meta, fmt):
+    if not any(t["k"] for t in totals):
+        return None
+    g, vm = _headline(totals)
+    title = (
+        f"With N={g['n']:,} and K={g['k']}, gregoreo holds {g['rss_mib']:.3g} MiB in memory; "
+        f"VictoriaMetrics + vmalert every {vm['interval']} s hold {vm['rss_mib']:.3g} MiB"
+    )
+    subtitle = (
+        "Median resident memory (RSS) over the run, summed over the stack's processes. "
+        "gregoreo keeps every sample in memory; VictoriaMetrics keeps them on disk, "
+        "compressed, and caches."
+    )
+    fig, ax = _bars(totals, "rss_mib", lambda v: f"{v:.3g} MiB", title, subtitle, meta, fmt)
+    ax.set_xlabel("memory of the whole stack (MiB)")
+    return fig, title
+
+
+def chart_latency(totals, meta, fmt):
+    sel = [t for t in totals if t["latency_p50_s"] is not None]
+    if not sel:
+        return None
+    tuned = [t for t in sel if t["tuned"]]
+    n, k = max((t["n"], t["k"]) for t in (tuned or sel))
+    sel = sorted([t for t in sel if (t["n"], t["k"]) == (n, k)], key=lambda t: t["latency_p50_s"])
+    g = next(t for t in sel if t["system"] == "gregoreo")
+    slow = sel[-1]
+    title = (
+        f"gregoreo alerts {_s(g['latency_p50_s'])} after the anomalous sample is due; "
+        f"{slow['setup']} alert {_s(slow['latency_p50_s'])} after it (medians)"
+    )
+    subtitle = (
+        f"Detection latency of the reference rule (global threshold, no `for`), N={n:,}, "
+        f"K={k}: from the sample's due time, through HTTP ingestion, to the notifier call "
+        "(gregoreo) or the alert reaching an Alertmanager stand-in (vmalert). Dot: median; "
+        "line: to p99."
+    )
+    fig, ax = _frame(fmt, title, subtitle, meta, left=0.42, right=0.95)
+    for y, t in enumerate(sel):
+        colour = _colour(t)
+        ax.plot([t["latency_p50_s"], t["latency_p99_s"]], [y, y], color=colour, lw=2, zorder=3)
+        _marker(ax, t["latency_p50_s"], y, colour)
+        missed = t["anomalies"] - t["detected"]
+        note = f"  missed {missed} of {t['anomalies']}" if missed else ""
+        ax.annotate(
+            f"{_s(t['latency_p50_s'])}{note}", (t["latency_p99_s"], y), xytext=(6, 0),
+            textcoords="offset points", va="center", color=INK_2, fontsize=8.5 * fmt.scale,
+        )  # fmt: skip
+    ax.set_yticks(range(len(sel)), [t["setup"] for t in sel])
+    ax.invert_yaxis()
+    ax.set_xscale("log")
+    ax.set_xlim(min(t["latency_p50_s"] for t in sel) / 3, max(t["latency_p99_s"] for t in sel) * 8)
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: _s(v)))
+    ax.set_xlabel("detection latency (log scale)")
+    ax.grid(axis="x", color="#eeeeee", zorder=0)
+    return fig, title
+
+
+def _s(v: float) -> str:
+    return f"{v * 1000:.3g} ms" if v < 1 else f"{v:.3g} s"
+
+
+def _m(v: float | None) -> str:
+    return "-" if v is None else f"{v * 1000:.3g}"
+
+
+def write_report(results: Path, rows, totals, meta, rendered) -> None:
+    lines = [
+        "# gregoreo vs VictoriaMetrics + vmalert: the whole stack",
+        "",
+        f"Preset `{meta['preset']['name']}`, gregoreo `{meta['commit']}`, "
+        f"VictoriaMetrics {meta['victoriametrics']}, Python {meta['python']}, {meta['cpu']}, "
+        f"{meta['os']}. Mixed workload, one scrape every {meta['scrape_s']} s sent over HTTP "
+        f"to both stacks, {meta['workload_ticks']} scrapes with anomalies and a quiet tail; "
+        f"CPU and RSS read after a {meta['warmup_s']} s warm-up.",
+        "",
+        "| stack | N | K | CPU (millicores) | processes | RSS (MiB) | processes | disk (MiB) "
+        "| alerting CPU | alerting RSS (MiB) | detected | latency p50 | p99 |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for t in sorted(totals, key=lambda t: (t["n"], t["k"], *_order(t))):
+        multi = len(t["parts"]) > 1
+        cpu_parts = " + ".join(f"{p} {c * 1000:.3g}" for p, (c, _) in t["parts"].items())
+        rss_parts = " + ".join(f"{p} {m:.4g}" for p, (_, m) in t["parts"].items())
+        lat50 = _s(t["latency_p50_s"]) if t["latency_p50_s"] is not None else "-"
+        lat99 = _s(t["latency_p99_s"]) if t["latency_p99_s"] is not None else "-"
+        found = f"{t['detected']}/{t['anomalies']}" if t["anomalies"] else "-"
+        alerting_rss = "-" if t["alerting_rss_mib"] is None else f"{t['alerting_rss_mib']:.3g}"
+        lines.append(
+            f"| {t['setup']} | {t['n']:,} | {t['k']} | {t['cpu'] * 1000:.3g} | "
+            f"{cpu_parts if multi else ''} | {t['rss_mib']:.4g} | {rss_parts if multi else ''} | "
+            f"{t['disk_mib']} | {_m(t['alerting_cpu'])} | {alerting_rss} | {found} | "
+            f"{lat50} | {lat99} |"
+        )
+    lines += [
+        "",
+        "*Alerting* = the same stack with checks / vmalert minus without (K=0): the part "
+        "of the total that alerting adds. Values near zero, negative ones included, are "
+        "within the noise of two separate runs.",
+        "",
+        "## Caveats",
+        "",
+        "- **Python against Go.** gregoreo is Python; VictoriaMetrics and vmalert are Go. "
+        "Storage alone (K=0) is mostly that difference: parsing text and appending in "
+        "Python against Go. A faster language would shrink gregoreo's side, not the other.",
+        "- **gregoreo keeps every sample in memory** (the registry; no eviction, no "
+        "compression yet), so its RSS grows with the run; VictoriaMetrics keeps samples "
+        "on disk, compressed. Longer runs would widen that gap.",
+        "- **Disk** is measured after a clean shutdown: gregoreo's WAL is uncompressed, "
+        "VictoriaMetrics' storage compressed.",
+        "- **vmalert defaults.** VictoriaMetrics hides samples newer than "
+        "`-search.latencyOffset` (30 s) and vmalert queries `-rule.evalDelay` (30 s) in the "
+        "past, to avoid incomplete data; `latency offset 1 s` sets both to 1 s.",
+        "- **One machine, loopback only.** A real deployment puts a network, and often more "
+        "hops (vmselect, a load balancer), between vmalert and the data.",
+        "- **gregoreo's endpoint** answers after the checks have run (one request at a "
+        "time); VictoriaMetrics answers once the samples are buffered.",
+    ]
+    if rendered:
+        lines += ["", "## Charts", ""]
+        lines += [f"- `charts/{name}.svg`: {title}" for name, title in rendered]
+    (results / "STACK.md").write_text("\n".join(lines) + "\n")
+
+
+def render(results: Path) -> None:
+    rows, meta = load(results)
+    totals = stacks(rows)
+    out = results / "charts"
+    rendered = []
+    for name, draw in (
+        ("stack-cpu", chart_cpu),
+        ("stack-memory", chart_rss),
+        ("stack-latency", chart_latency),
+    ):
+        title = None
+        for fmt in (BLOG, SLIDE):
+            drawn = draw(totals, meta, fmt)
+            if drawn is None:
+                break
+            fig, title = drawn
+            _save(fig, out, name, fmt, title)
+        if title:
+            print(f"  {name}: {title}")
+            rendered.append((name, title))
+    write_report(results, rows, totals, meta, rendered)
+    print(f"charts in {out}, report in {results / 'STACK.md'}")

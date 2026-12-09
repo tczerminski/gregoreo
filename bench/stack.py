@@ -1,21 +1,23 @@
-"""`python -m bench stack`: the cost of alerting, gregoreo vs VictoriaMetrics + vmalert.
+"""`python -m bench stack`: gregoreo vs VictoriaMetrics + vmalert, as real processes.
 
 Why this exists. The virtual-clock benchmark compares push with a poll that
 runs in the same process and queries the store with a function call: the most
-flattering poll there could be. A real polling setup is another process
-(vmalert, Prometheus' rule manager) with its own CPU and memory, that sends
-every rule's query over HTTP to the TSDB, which parses, evaluates and
-serializes it. That is what gregoreo removes, so that is what is measured.
+flattering poll there could be. A real polling setup is a TSDB plus another
+process (vmalert, Prometheus' rule manager) with its own CPU and memory, that
+sends every rule's query over HTTP to the TSDB, which parses, evaluates and
+serializes it. gregoreo replaces both the TSDB and the rule engine, so the
+comparison is stack against stack.
 
-What is compared: the cost of *alerting*, not of storing.
-- VictoriaMetrics: run once without vmalert (the baseline) and once with
-  vmalert evaluating K rules. Alerting cost = vmalert's CPU and RSS + what
-  the queries add to VictoriaMetrics (with - without).
-- gregoreo: run once without checks and once with the same K checks.
-  Alerting cost = with - without.
-Comparing the whole processes would mostly compare Go's ingestion with
-Python's; subtracting each side's own baseline leaves the part that differs
-between the designs. Every process's absolute numbers are kept too.
+What is compared:
+- The whole stacks, first: gregoreo's one process against VictoriaMetrics +
+  vmalert together (CPU, RSS, disk). Both get the same samples the same way:
+  the harness POSTs every scrape, in Prometheus' text format with timestamps,
+  to /api/v1/import/prometheus of either (gregoreo.infrastructure.http_ingest).
+- Storage alone (K=0: VictoriaMetrics without vmalert, gregoreo without
+  checks), so the totals can be split into storing and alerting. This part is
+  mostly Go against Python, and is reported as such.
+- Alerting alone, as a breakdown: VictoriaMetrics with vmalert - without,
+  plus vmalert; gregoreo with checks - without.
 
 Workload: the mixed scenario (job, metric and instance labels; checks that
 select a part of the series, see bench.rules), one scrape every SCRAPE_S
@@ -313,6 +315,52 @@ def _summarize(latencies: list[float | None]) -> dict:
     }
 
 
+def _disk_mib(path: Path) -> float:
+    return round(sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) / 2**20, 1)
+
+
+def _drive(import_url: str, workload: Workload, ticks: int, meter: "_Meter") -> tuple[float, dict]:
+    """Send every scrape to `import_url` in real time; measure from WARMUP_S to the end.
+
+    Both stacks are driven by this one function: the same body, the same
+    timestamps, the same endpoint path, one POST per scrape (as vmagent or a
+    Prometheus remote write would batch). Returns tick 0's wall time and
+    the meter's numbers.
+    """
+    prefixes = [_selector(labels) for labels in workload.labels]
+    t0 = time.time() + 2
+    late = []
+    for t in range(ticks):
+        due = t0 + t * SCRAPE_S
+        _sleep_until(due)
+        late.append(time.time() - due)
+        if t == WARMUP_S // SCRAPE_S:
+            meter.start()
+        ms = int(due * 1000)
+        # Building the body is the harness's cost, not either stack's.
+        values = workload.scrape(t)
+        body = "\n".join(f"{prefixes[i]} {v!r} {ms}" for i, v in enumerate(values))
+        req = urllib.request.Request(import_url, data=body.encode(), method="POST")
+        with urllib.request.urlopen(req, timeout=60) as r:
+            r.read()
+    _sleep_until(t0 + ticks * SCRAPE_S)
+    row = meter.stop()
+    late.sort()
+    row["generator_late_p99_s"] = round(late[int(0.99 * (len(late) - 1))], 4)
+    return t0, row
+
+
+def _stop_all(procs: dict[str, subprocess.Popen]) -> None:
+    for p in procs.values():
+        if p.poll() is None:
+            p.terminate()
+    for p in procs.values():
+        try:
+            p.wait(30)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
 def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ticks: int) -> dict:
     vm_port = _free_port()
     vm_url = f"http://127.0.0.1:{vm_port}"
@@ -355,51 +403,28 @@ def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ti
             procs["vmalert"] = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
             _wait_healthy(f"http://127.0.0.1:{alert_port}")
 
-        prefixes = [_selector(labels) for labels in workload.labels]
-        import_url = f"{vm_url}/api/v1/import/prometheus"
-        t0 = time.time() + 2
         meter = _Meter({name: p.pid for name, p in procs.items()})
-        late = []
-        for t in range(ticks):
-            due = t0 + t * SCRAPE_S
-            _sleep_until(due)
-            late.append(time.time() - due)
-            if t == WARMUP_S // SCRAPE_S:
-                meter.start()
-            ms = int(due * 1000)
-            values = workload.scrape(t)
-            body = "\n".join(f"{prefixes[i]} {v!r} {ms}" for i, v in enumerate(values))
-            req = urllib.request.Request(import_url, data=body.encode(), method="POST")
-            with urllib.request.urlopen(req, timeout=30) as r:
-                r.read()
-        _sleep_until(t0 + ticks * SCRAPE_S)
-        row = meter.stop()
+        t0, row = _drive(f"{vm_url}/api/v1/import/prometheus", workload, ticks, meter)
         if receiver is not None:
             row |= _summarize(match_detections(workload, t0, SCRAPE_S, receiver.alerts()))
-        row["generator_late_p99_s"] = round(sorted(late)[int(0.99 * (len(late) - 1))], 4)
         for name, p in procs.items():
             if p.poll() is not None:
                 raise RuntimeError(f"{name} exited early, see {d}")
-        return row
     finally:
-        for p in procs.values():
-            p.terminate()
-        for p in procs.values():
-            try:
-                p.wait(10)
-            except subprocess.TimeoutExpired:
-                p.kill()
+        _stop_all(procs)
         if receiver is not None:
             receiver.shutdown()
             receiver.server_close()
         for log in logs:
             log.close()
+    # After a clean shutdown: VictoriaMetrics flushes its in-memory parts then.
+    row["disk_mib"] = _disk_mib(d / "vm-data")
+    return row
 
 
 def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict:
-    t0 = time.time() + 8  # time to import and build the workload before tick 0
-    end = t0 + ticks * SCRAPE_S
-    out = d / "gregoreo.json"
+    port = _free_port()
+    out = d / "fired.json"
     (d / "wal").mkdir()
     args = [
         sys.executable,
@@ -408,38 +433,31 @@ def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> 
         f"--n={cfg.n}",
         f"--k={cfg.k}",
         f"--duration={workload.duration}",
-        f"--ticks={ticks}",
         f"--scrape={SCRAPE_S}",
         f"--seed={SEED}",
-        f"--t0={t0}",
-        f"--until={end + 1}",
+        f"--port={port}",
         f"--wal={d / 'wal'}",
         f"--out={out}",
     ]
     with open(d / "gregoreo.log", "w") as log:
-        proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, cwd=Path.cwd())
+        procs = {"gregoreo": subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)}
         try:
-            meter = _Meter({"gregoreo": proc.pid})
-            _sleep_until(t0 + WARMUP_S)
-            if proc.poll() is not None:
+            _wait_healthy(f"http://127.0.0.1:{port}")
+            meter = _Meter({"gregoreo": procs["gregoreo"].pid})
+            t0, row = _drive(
+                f"http://127.0.0.1:{port}/api/v1/import/prometheus", workload, ticks, meter
+            )
+            if procs["gregoreo"].poll() is not None:
                 raise RuntimeError(f"gregoreo exited early, see {d}")
-            meter.start()
-            _sleep_until(end)
-            row = meter.stop()
-            if proc.wait(timeout=600) != 0:
-                raise RuntimeError(f"gregoreo failed, see {d}")
         finally:
-            if proc.poll() is None:
-                proc.kill()
-    result = json.loads(out.read_text())
-    late = sorted(result["late_s"])
-    row["generator_late_p99_s"] = round(late[int(0.99 * (len(late) - 1))], 4)
+            _stop_all(procs)
+    row["disk_mib"] = _disk_mib(d / "wal")
     if cfg.k:
         alerts: dict[int, list[tuple[float, float]]] = {}
-        for series, tick, wall in result["fired"]:
+        for series, ts_ms, wall in json.loads(out.read_text()):
             # A FIRING transition is its own alert instance; its "start" is
-            # the due time of the sample that fired it.
-            alerts.setdefault(series, []).append((t0 + tick * SCRAPE_S, wall))
+            # the timestamp of the sample that fired it (= its due time).
+            alerts.setdefault(series, []).append((ts_ms / 1000, wall))
         row |= _summarize(match_detections(workload, t0, SCRAPE_S, alerts))
     return row
 
@@ -480,16 +498,15 @@ def run_stack(preset: StackPreset) -> Path:
         print(f"[{i}/{len(plan)}] {cfg.name}: {ticks * SCRAPE_S} s", flush=True)
         with tempfile.TemporaryDirectory(prefix="gregoreo-stack-") as tmp:
             work = Path(tmp)
-            if cfg.system == "vm":
-                row = _run_vm(cfg, workload, rules, work, ticks)
-                for log in work.glob("*.log"):
-                    log.rename(d / log.name)
-                if (work / "rules.yml").exists():
-                    (work / "rules.yml").rename(d / "rules.yml")
-            else:
-                row = _run_gregoreo(cfg, workload, work, ticks)
-                for log in work.glob("*.log"):
-                    log.rename(d / log.name)
+            try:
+                if cfg.system == "vm":
+                    row = _run_vm(cfg, workload, rules, work, ticks)
+                else:
+                    row = _run_gregoreo(cfg, workload, work, ticks)
+            finally:
+                # Logs and rules are kept with the results, failed runs included.
+                for kept in [*work.glob("*.log"), *work.glob("rules.yml")]:
+                    kept.rename(d / kept.name)
         row = asdict(cfg) | row
         print("   ", {k: v for k, v in row.items() if k not in asdict(cfg)}, flush=True)
         rows.append(row)

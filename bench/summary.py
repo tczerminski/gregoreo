@@ -253,6 +253,12 @@ def write_summary(
         "same seeded data; `tests/test_bench.py` checks that polling at the scrape interval "
         "makes exactly push's decisions.",
         "",
+        "**Poll here is a model of when a poller looks, not of what it costs.** It runs in "
+        "the same process and queries the store with a function call: no rule engine "
+        "process, no HTTP, no query parsing or serialization, no TSDB work. Use it for "
+        "latency and misses; the cost of real polling (VictoriaMetrics + vmalert as their "
+        "own processes) is measured by `python -m bench stack`, see STACK.md there.",
+        "",
         "## Charts",
         "",
     ]
