@@ -2,6 +2,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from typing import Protocol
 
 from gregoreo.domain import DomainEvent, Labels, Projection, Recorded, Sample, SeriesRegistry
+from gregoreo.domain.checks import Check, Transition
 
 
 class EventLog(Protocol):
@@ -11,21 +12,38 @@ class EventLog(Protocol):
     def close(self) -> None: ...
 
 
+class Notifier(Protocol):
+    def notify(self, transition: Transition) -> None: ...
+
+
+class _Silent:
+    def notify(self, transition: Transition) -> None:
+        pass
+
+
 class TimeSeriesStore:
     """The write path: the log is the single source of truth, everything else is derived.
 
     Projections (check state, for instance) are fed each event right after it
     is durable, so they react to data as it arrives instead of polling for it,
     and they never see anything a crash could take back.
+
+    Checks' decisions reach the notifier only on the live path. Rebuilding
+    state from the log (on startup, or warming up a new check) reproduces the
+    same decisions and throws them away: they were already sent, or happened
+    before the check existed.
     """
 
-    def __init__(self, log: EventLog, projections: Iterable[Projection] = ()) -> None:
+    def __init__(self, log: EventLog, projections: Iterable[Projection] = (),
+                 notifier: Notifier | None = None) -> None:
         """Rebuilds the registry and all projections from the log."""
         self._log = log
         self._registry = SeriesRegistry()
         self._projections = list(projections)
+        self._notifier = notifier if notifier is not None else _Silent()
         for entry in self._log.recover():
             self._dispatch(entry)
+        self._drain_checks()  # replayed decisions: discard
 
     def append(self, labels: Mapping[str, str], timestamp: int, value: float) -> int:
         """
@@ -37,18 +55,25 @@ class TimeSeriesStore:
         for event in events:
             lsn = self._log.append(event)
             self._dispatch(Recorded(lsn, event))
+        for transition in self._drain_checks():
+            self._notifier.notify(transition)
         return lsn
 
     def subscribe(self, projection: Projection) -> None:
         """Attach a new projection: warm it up from history, then keep it live."""
         for entry in self._log.read():
             projection.apply(entry)
+        if isinstance(projection, Check):
+            projection.drain()  # decisions about the past: discard
         self._projections.append(projection)
 
     def _dispatch(self, entry: Recorded) -> None:
         self._registry.apply(entry.event)
         for projection in self._projections:
             projection.apply(entry)
+
+    def _drain_checks(self) -> list[Transition]:
+        return [t for p in self._projections if isinstance(p, Check) for t in p.drain()]
 
     def close(self) -> None:
         self._log.close()

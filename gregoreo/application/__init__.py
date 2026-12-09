@@ -1,3 +1,3 @@
-from gregoreo.application.store import EventLog, TimeSeriesStore
+from gregoreo.application.store import EventLog, Notifier, TimeSeriesStore
 
-__all__ = ["EventLog", "TimeSeriesStore"]
+__all__ = ["EventLog", "Notifier", "TimeSeriesStore"]
