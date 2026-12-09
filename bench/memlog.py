@@ -1,20 +1,30 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
-from gregoreo.application import LogEvent
-from gregoreo.domain import Recorded
+from gregoreo.application import Delivered, LogEvent
+from gregoreo.domain import DomainEvent, Recorded
 
 
 class MemoryEventLog:
     """The store's EventLog without durability: no encoding, no I/O, no history.
 
-    LSNs are sequence numbers. Nothing is kept, so there is nothing to
-    recover or read back; the benchmark never subscribes late.
+    LSNs are sequence numbers, one per event. Nothing is kept, so there is
+    nothing to recover or read back; the benchmark never subscribes late.
     """
 
     def __init__(self) -> None:
         self._lsn = -1
 
-    def append(self, event: LogEvent) -> int:
+    def encode(self, events: Sequence[DomainEvent]) -> int:
+        return len(events)  # all the memory log needs to hand out LSNs
+
+    def append_encoded(self, batch: Sequence[int]) -> Iterator[tuple[int, list[int]]]:
+        for index, count in enumerate(batch):
+            yield index, [self._next() for _ in range(count)]
+
+    def append(self, event: Delivered) -> int:
+        return self._next()
+
+    def _next(self) -> int:
         self._lsn += 1
         return self._lsn
 

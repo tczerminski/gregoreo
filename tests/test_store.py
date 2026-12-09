@@ -13,7 +13,7 @@ from gregoreo.domain import (
     SeriesDefined,
 )
 from gregoreo.infrastructure.event_log import WalEventLog
-from gregoreo.infrastructure.wal import WriteAheadLog
+from gregoreo.infrastructure.wal import HEADER_SIZE, WriteAheadLog
 
 
 class SamplesPerSeries:
@@ -69,7 +69,8 @@ def test_reopening_restores_state_and_continues_at_end(path):
     with open_store(path) as store:
         series = store._registry.get(Labels.of(cpu))
         assert series.samples == [Sample(i, i * 1.5) for i in range(10)]
-        assert store.append(cpu, timestamp=10, value=0.0) == end
+        # The next record starts at the old end; the sample is its first entry.
+        assert store.append(cpu, timestamp=10, value=0.0) == end + HEADER_SIZE
 
     assert [type(e.event) for e in _entries(path)].count(SeriesDefined) == 2
 

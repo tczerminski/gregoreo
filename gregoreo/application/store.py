@@ -1,12 +1,13 @@
 import logging
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from gregoreo.application.delivery import Delivered, Notifier, Silent
 from gregoreo.domain import (
     DomainEvent,
     Labels,
+    OutOfOrderSample,
     Projection,
     Recorded,
     Sample,
@@ -24,13 +25,33 @@ type LogEvent = DomainEvent | Delivered
 
 
 class EventLog(Protocol):
-    """Durable, ordered storage of the store's events: append returns once the
-    event is durable, with its LSN."""
+    """Durable, ordered storage of the store's events.
 
-    def append(self, event: LogEvent) -> int: ...
+    Domain events are written in batches: `encode` turns one sample's events
+    into whatever the log stores, or raises ValueError if they can't be
+    stored; `append_encoded` writes a batch of those and yields, as each part
+    becomes durable, the LSN of every event. `append` writes one Delivered.
+    """
+
+    def encode(self, events: Sequence[DomainEvent]) -> Any: ...
+    def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]: ...
+    def append(self, event: Delivered) -> int: ...
     def recover(self) -> Iterator[Recorded[LogEvent]]: ...
     def read(self, start: int = 0) -> Iterator[Recorded[LogEvent]]: ...
     def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class BatchResult:
+    """What became of each sample of a batch, by its index in the batch.
+
+    `lsns[i]` is the LSN of sample i, or None if it was rejected; `rejected`
+    lists (i, error) for those, in batch order. A rejected sample left no
+    trace: nothing of it was written or applied.
+    """
+
+    lsns: tuple[int | None, ...]
+    rejected: tuple[tuple[int, Exception], ...]
 
 
 @dataclass(frozen=True)
@@ -140,23 +161,73 @@ class TimeSeriesStore:
     def append(self, labels: Mapping[str, str], timestamp: int, value: float) -> int:
         """
         Append a sample, defining the series first if it is new.
-        Returns the LSN of the sample record.
+        Returns the LSN of the sample; raises if the sample is rejected.
+
+        A batch of one: one record and one sync per call. Use append_batch to
+        pay one sync for many samples.
+        """
+        result = self.append_batch([(labels, timestamp, value)])
+        if result.rejected:
+            raise result.rejected[0][1]
+        lsn = result.lsns[0]
+        assert lsn is not None
+        return lsn
+
+    def append_batch(self, samples: Iterable[tuple[Mapping[str, str], int, float]]) -> BatchResult:
+        """Append many samples with one write and one sync (group commit).
+
+        Every sample is validated first; a sample out of order (also against
+        an earlier one of the same series in this batch) or one the log can't
+        encode is rejected and reported, and the rest are written. Checks see
+        the samples once they are durable, in batch order, and transitions
+        are delivered once for the whole batch.
         """
         # Decide (record), make durable (log), then change state (dispatch):
         # nothing in memory ever reflects an event a crash could take back,
-        # and a rejected sample (out of order, labels too long) leaves no
-        # trace anywhere. Checks run here, in the write path, instead of a
-        # separate evaluator polling the store: that is the point of gregoreo
-        # (decisions as soon as data arrives, from exactly that data), and the
-        # benchmark is there to say what it costs.
-        events = self._registry.record(Labels.of(labels), Sample(timestamp, value))
-        lsn = -1
-        for event in events:
-            lsn = self._log.append(event)
-            self._dispatch(Recorded(lsn, event))
-        self._pending.extend(sorted(self._drain_checks(), key=_by_lsn))
-        self.deliver()
-        return lsn
+        # and a rejected sample leaves no trace anywhere. Checks run here, in
+        # the write path, instead of a separate evaluator polling the store:
+        # that is the point of gregoreo (decisions as soon as data arrives,
+        # from exactly that data), and the benchmark is there to say what it
+        # costs.
+        #
+        # docs/adr/0013. The batch is explicit, chosen by the caller (a
+        # scrape, a remote-write request), rather than formed in the
+        # background from concurrent appends within a time window: no threads,
+        # the same input always makes the same records, and "returned" still
+        # means "durable". The price: checks see a sample only once its whole
+        # batch is durable, so push latency grows by the time to write the
+        # rest of the batch. Bad samples are rejected one by one rather than
+        # failing the batch, as Prometheus does, so one stale sample doesn't
+        # lose a scrape.
+        batch = self._registry.batch()
+        accepted: list[tuple[int, list[DomainEvent]]] = []
+        encoded: list[Any] = []
+        rejected: list[tuple[int, Exception]] = []
+        count = 0
+        for index, (labels, timestamp, value) in enumerate(samples):
+            count += 1
+            try:
+                events = batch.record(Labels.of(labels), Sample(timestamp, value))
+            except (OutOfOrderSample, ValueError) as error:
+                rejected.append((index, error))
+                continue
+            try:
+                encoded.append(self._log.encode(events))
+            except ValueError as error:
+                batch.undo()  # its definition must not be used by later samples
+                rejected.append((index, error))
+                continue
+            accepted.append((index, events))
+        lsns: list[int | None] = [None] * count
+        if accepted:
+            for position, event_lsns in self._log.append_encoded(encoded):
+                index, events = accepted[position]
+                for event, lsn in zip(events, event_lsns, strict=True):
+                    self._dispatch(Recorded(lsn, event))
+                lsns[index] = event_lsns[-1]
+            self._pending.extend(sorted(self._drain_checks(), key=_by_lsn))
+            self.deliver()
+        return BatchResult(tuple(lsns), tuple(rejected))
 
     def deliver(self) -> None:
         """Notify pending transitions in LSN order, stopping at the first failure.

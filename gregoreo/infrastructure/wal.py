@@ -22,6 +22,9 @@ MAX_PAYLOAD_SIZE = 1 << 16
 # middle (see _valid_record_after). It also lets a reader seek straight to
 # an LSN without an index. Cost: 8 bytes per record.
 _HEADER = struct.Struct("<IIQB")
+# Where a record's payload starts, relative to its LSN: lets a caller address
+# a position inside a payload (an event within a batch) as an offset in the file.
+HEADER_SIZE = _HEADER.size
 # LSN|TYPE
 #
 # The CRC covers the LSN and type as well as the payload, so a valid record

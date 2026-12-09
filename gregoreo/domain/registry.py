@@ -2,7 +2,7 @@ from collections.abc import Mapping
 
 from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined
 from gregoreo.domain.labels import Labels
-from gregoreo.domain.series import Sample, Series, SeriesId
+from gregoreo.domain.series import OutOfOrderSample, Sample, Series, SeriesId
 
 
 class UnknownSeries(Exception):
@@ -50,17 +50,12 @@ class SeriesRegistry:
         return out
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
-        series = self._by_labels.get(labels)
-        if series is not None:
-            series.ensure_accepts(sample)
-            return [SampleAppended(series.id, sample)]
-        # max + 1 is O(N) per new series, O(N^2) for a burst of new series:
-        # the benchmark's spike spends most of its time here. Kept for now on
-        # purpose, measured and reported rather than fixed in passing; a
-        # counter rebuilt on replay is the obvious fix. IDs are never reused
-        # only because series are never deleted.
-        series_id = SeriesId(max(self._by_id, default=0) + 1)
-        return [SeriesDefined(series_id, labels), SampleAppended(series_id, sample)]
+        """The events one sample produces; changes no state (see RecordBatch)."""
+        return self.batch().record(labels, sample)
+
+    def batch(self) -> "RecordBatch":
+        """Decide the events of several samples before any of them is applied."""
+        return RecordBatch(self)
 
     def apply(self, event: DomainEvent) -> None:
         match event:
@@ -77,3 +72,69 @@ class SeriesRegistry:
                 if series is None:
                     raise UnknownSeries(f"sample for undefined series {series_id}")
                 series.append(sample)
+
+
+class RecordBatch:
+    """Decides the events of a batch of samples without changing the registry.
+
+    The registry only changes in `apply`, after the events are durable. A
+    batch is written as a whole before anything is applied, so deciding its
+    second sample must already see what its first one would do: a new series
+    defined earlier in the batch, a later timestamp for a series that already
+    got one. This keeps those effects on the side, in the batch.
+
+    `undo` takes back the last `record`, for a sample the log then refuses to
+    encode (labels too long): it must not leave a definition behind that later
+    samples of the batch would refer to.
+    """
+
+    def __init__(self, registry: SeriesRegistry) -> None:
+        self._registry = registry
+        self._new: dict[Labels, SeriesId] = {}  # series defined in this batch
+        self._last: dict[SeriesId, int] = {}  # newest timestamp per series in this batch
+        self._next_id: int | None = None
+        self._undo: tuple | None = None
+
+    def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
+        series = self._registry._by_labels.get(labels)
+        if series is not None or labels in self._new:
+            series_id = series.id if series is not None else self._new[labels]
+            last = self._last.get(series_id)
+            if last is None and series is not None and series.samples:
+                last = series.samples[-1].timestamp
+            if last is not None and sample.timestamp <= last:
+                raise OutOfOrderSample(
+                    f"series {series_id}: sample at {sample.timestamp} is not after {last}"
+                )
+            self._undo = ("sample", series_id, self._last.get(series_id))
+            self._last[series_id] = sample.timestamp
+            return [SampleAppended(series_id, sample)]
+        if self._next_id is None:
+            # max + 1 is O(N), now once per batch rather than once per new
+            # series in it; a single-sample append still pays it per new
+            # series (the benchmark's spike shows it). A counter rebuilt on
+            # replay is the obvious fix. IDs are never reused only because
+            # series are never deleted.
+            self._next_id = max(self._registry._by_id, default=0) + 1
+        series_id = SeriesId(self._next_id)
+        self._next_id += 1
+        self._new[labels] = series_id
+        self._last[series_id] = sample.timestamp
+        self._undo = ("new", labels, series_id)
+        return [SeriesDefined(series_id, labels), SampleAppended(series_id, sample)]
+
+    def undo(self) -> None:
+        """Take back the last `record`."""
+        match self._undo:
+            case ("sample", series_id, previous):
+                if previous is None:
+                    del self._last[series_id]
+                else:
+                    self._last[series_id] = previous
+            case ("new", labels, series_id):
+                del self._new[labels]
+                del self._last[series_id]
+                self._next_id = series_id  # it was the last one handed out
+            case None:
+                raise RuntimeError("nothing to undo")
+        self._undo = None

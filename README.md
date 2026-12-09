@@ -24,8 +24,14 @@ Early. What exists today:
 - **Write-ahead log** — the single source of truth. CRC-checked records
   addressed by their byte offset (LSN), synced on every append, and a
   recovery that tells a torn write (truncated) from corruption (fatal).
+- **Group commit** — `store.append_batch(samples)` writes many samples (a
+  scrape, a remote-write request) as one record with one sync; `append()`
+  is a batch of one. Each sample still gets its own LSN, the offset of its
+  entry inside the record. Bad samples (out of order, labels the log can't
+  encode) are rejected one by one and reported in the result; the rest are
+  written. Checks see a batch's samples once it is durable.
 - **Series definitions** — samples refer to a numeric series ID introduced
-  once by a definition record; label sets are canonical, samples are
+  once by a definition entry; label sets are canonical, samples are
   strictly ordered in time per series.
 - **Projections** — materialized views fed every event right after it is
   durable, rebuilt from the log on startup, and warmed up from history when
