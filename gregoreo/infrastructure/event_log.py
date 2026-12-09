@@ -90,7 +90,7 @@ def _decode_definition(payload: bytes) -> SeriesDefined:
         for _ in range(2):
             (n,) = _U8.unpack_from(payload, pos)
             pos += _U8.size
-            raw = payload[pos:pos + n]
+            raw = payload[pos : pos + n]
             if len(raw) != n:
                 raise WalCorrupted("truncated definition")
             pair.append(raw.decode("utf-8"))

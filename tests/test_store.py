@@ -50,7 +50,11 @@ def test_append_defines_series_once(path):
         store.append({"__name__": "cpu", "host": "b"}, timestamp=1, value=3.0)
 
     assert [type(e.event) for e in _entries(path)] == [
-        SeriesDefined, SampleAppended, SampleAppended, SeriesDefined, SampleAppended,
+        SeriesDefined,
+        SampleAppended,
+        SampleAppended,
+        SeriesDefined,
+        SampleAppended,
     ]
 
 

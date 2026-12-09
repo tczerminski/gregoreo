@@ -102,7 +102,9 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
 
     [transition] = notifier.sent
     assert (transition.series_id, transition.from_state, transition.to_state) == (
-        SeriesId(1), PENDING, FIRING,
+        SeriesId(1),
+        PENDING,
+        FIRING,
     )
 
 
@@ -115,12 +117,25 @@ def test_store_without_notifier_still_drains_checks(path):
 
 def test_restart_reproduces_debounce_resolve_and_gap_state(path):
     def checks():
-        return [ThresholdCheck("cpu_high", CPU, threshold=0.9,
-                               for_duration=30, resolve_for=20, max_gap=60)]
+        return [
+            ThresholdCheck(
+                "cpu_high", CPU, threshold=0.9, for_duration=30, resolve_for=20, max_gap=60
+            )
+        ]
 
     # Breach, gap, fire, short dip, long dip with a gap in it, breach again.
-    history = [(0, 1.0), (100, 1.0), (130, 1.0), (140, 0.1), (150, 1.0),
-               (160, 0.1), (250, 0.1), (260, 0.1), (270, 0.1), (300, 1.0)]
+    history = [
+        (0, 1.0),
+        (100, 1.0),
+        (130, 1.0),
+        (140, 0.1),
+        (150, 1.0),
+        (160, 0.1),
+        (250, 0.1),
+        (260, 0.1),
+        (270, 0.1),
+        (300, 1.0),
+    ]
     live, notifier = checks(), RecordingNotifier()
     with open_store(path, projections=live, notifier=notifier) as store:
         for host in ("a", "b"):
@@ -128,7 +143,10 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
                 store.append({"__name__": "cpu", "host": host}, timestamp=ts, value=value)
     # Host a. Without the gap rule it would fire at 100 and resolve at 250.
     assert [(t.from_state, t.to_state, t.timestamp) for t in notifier.sent[:4]] == [
-        (OK, PENDING, 0), (PENDING, FIRING, 130), (FIRING, OK, 270), (OK, PENDING, 300),
+        (OK, PENDING, 0),
+        (PENDING, FIRING, 130),
+        (FIRING, OK, 270),
+        (OK, PENDING, 300),
     ]
 
     rebuilt, restart_notifier = checks(), RecordingNotifier()
@@ -174,5 +192,8 @@ def test_duplicate_check_names_are_rejected(path):
     with pytest.raises(ValueError, match="cpu_high"):
         open_store(path, projections=[check(), check()])
 
-    with open_store(path, projections=[check()]) as store, pytest.raises(ValueError, match="cpu_high"):
+    with (
+        open_store(path, projections=[check()]) as store,
+        pytest.raises(ValueError, match="cpu_high"),
+    ):
         store.subscribe(check())

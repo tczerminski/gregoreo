@@ -88,10 +88,18 @@ class SeriesCheck[S: SeriesState](ABC):
                 after = self.evaluate(before, sample)
                 self._states[series_id] = after
                 if after.state is not before.state:
-                    self._outbox.append(Transition(
-                        self.name, series_id, self._labels[series_id],
-                        before.state, after.state, entry.lsn, sample.timestamp, sample.value,
-                    ))
+                    self._outbox.append(
+                        Transition(
+                            self.name,
+                            series_id,
+                            self._labels[series_id],
+                            before.state,
+                            after.state,
+                            entry.lsn,
+                            sample.timestamp,
+                            sample.value,
+                        )
+                    )
             # Anything else (series this check doesn't track, event types it
             # doesn't know) is none of its business.
 

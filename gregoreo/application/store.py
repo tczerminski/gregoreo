@@ -47,9 +47,13 @@ class TimeSeriesStore:
     error there means the log itself is inconsistent, and stays fatal.
     """
 
-    def __init__(self, log: EventLog, projections: Iterable[Projection] = (),
-                 notifier: Notifier | None = None,
-                 cursor: DeliveryCursor | None = None) -> None:
+    def __init__(
+        self,
+        log: EventLog,
+        projections: Iterable[Projection] = (),
+        notifier: Notifier | None = None,
+        cursor: DeliveryCursor | None = None,
+    ) -> None:
         """Rebuilds the registry and all projections from the log, then
         delivers whatever was owed when the process stopped."""
         self._log = log
@@ -108,8 +112,9 @@ class TimeSeriesStore:
             try:
                 self._notifier.notify(transition)
             except Exception:
-                logger.exception("notifier failed; %d transition(s) stay pending",
-                                 len(self._pending) - sent)
+                logger.exception(
+                    "notifier failed; %d transition(s) stay pending", len(self._pending) - sent
+                )
                 break
             sent += 1
         if not sent:

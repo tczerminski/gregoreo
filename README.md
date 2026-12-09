@@ -95,12 +95,15 @@ Early. What exists today:
 from gregoreo import open_store
 from gregoreo.domain.checks import ThresholdCheck
 
+
 class Print:
     def notify(self, transition):
         print(transition)
 
-cpu_high = ThresholdCheck("cpu_high", {"__name__": "cpu"}, threshold=0.9,
-                          for_duration=30, resolve_for=30, max_gap=60)
+
+cpu_high = ThresholdCheck(
+    "cpu_high", {"__name__": "cpu"}, threshold=0.9, for_duration=30, resolve_for=30, max_gap=60
+)
 with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
     store.append({"__name__": "cpu", "host": "a"}, timestamp=100, value=0.95)  # OK -> PENDING
     store.append({"__name__": "cpu", "host": "a"}, timestamp=130, value=0.97)  # PENDING -> FIRING
@@ -127,8 +130,9 @@ Requires Python 3.13 and [uv](https://docs.astral.sh/uv/).
 ```sh
 uv run pytest
 uv run ruff check
+uv run ruff format
 ```
 
-CI runs both on every push to `master` and on pull requests; the tests run
+CI runs the tests, the linter and a formatting check on every push to `master` and on pull requests; the tests run
 on Linux and macOS, which make writes durable differently (`fdatasync` and
 `F_FULLFSYNC`).

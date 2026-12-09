@@ -90,8 +90,10 @@ def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(path, cap
 
 def test_cursor_waits_until_every_transition_of_an_lsn_is_delivered(path):
     def checks():
-        return [ThresholdCheck("cpu_high", CPU, threshold=0.9),
-                ThresholdCheck("cpu_very_high", CPU, threshold=0.95)]
+        return [
+            ThresholdCheck("cpu_high", CPU, threshold=0.9),
+            ThresholdCheck("cpu_very_high", CPU, threshold=0.95),
+        ]
 
     notifier = FlakyNotifier(fail_on_calls=(2,))  # the second check's transition fails
     with open_store(path, projections=checks(), notifier=notifier) as store:

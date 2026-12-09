@@ -14,8 +14,9 @@ class NOfMState:
 class NOfMCheck(SeriesCheck[NOfMState]):
     """Fires while at least `n` of the last `m` samples are above `threshold`."""
 
-    def __init__(self, name: str, matcher: Mapping[str, str], threshold: float,
-                 n: int, m: int) -> None:
+    def __init__(
+        self, name: str, matcher: Mapping[str, str], threshold: float, n: int, m: int
+    ) -> None:
         if not 1 <= n <= m:
             raise ValueError("need 1 <= n <= m")
         super().__init__(name, matcher)
@@ -27,6 +28,6 @@ class NOfMCheck(SeriesCheck[NOfMState]):
         return NOfMState()
 
     def evaluate(self, current: NOfMState, sample: Sample) -> NOfMState:
-        recent = (*current.recent, sample.value > self.threshold)[-self.m:]
+        recent = (*current.recent, sample.value > self.threshold)[-self.m :]
         state = CheckState.FIRING if sum(recent) >= self.n else CheckState.OK
         return NOfMState(state, recent)

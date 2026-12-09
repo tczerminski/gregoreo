@@ -65,7 +65,10 @@ def test_failing_check_is_quarantined_and_the_others_keep_working(path, caplog):
         assert (q.projection, q.lsn, type(q.error)) == (buggy, poisoned, ZeroDivisionError)
         assert "quarantined" in caplog.text
 
-    assert [(t.check, t.to_state) for t in notifier.sent] == [("cpu_high", FIRING), ("cpu_high", OK)]
+    assert [(t.check, t.to_state) for t in notifier.sent] == [
+        ("cpu_high", FIRING),
+        ("cpu_high", OK),
+    ]
 
 
 def test_quarantined_check_receives_no_further_events(path):
@@ -112,7 +115,7 @@ def test_decisions_made_before_the_failure_are_still_owed_after_restart(path):
             raise RuntimeError("notifier is down")
 
     with open_store(path, projections=[BuggyCheck()], notifier=Down()) as store:
-        fired = store.append(CPU, timestamp=1, value=1.0)        # OK -> FIRING, not delivered
+        fired = store.append(CPU, timestamp=1, value=1.0)  # OK -> FIRING, not delivered
         poisoned = store.append(CPU, timestamp=2, value=POISON)  # buggy is quarantined
         assert [t.lsn for t in store.pending] == [fired]
 

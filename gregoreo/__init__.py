@@ -8,8 +8,11 @@ from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.wal import WriteAheadLog
 
 
-def open_store(path: str | os.PathLike, projections: Iterable[Projection] = (),
-               notifier: Notifier | None = None) -> TimeSeriesStore:
+def open_store(
+    path: str | os.PathLike,
+    projections: Iterable[Projection] = (),
+    notifier: Notifier | None = None,
+) -> TimeSeriesStore:
     """Composition root: a store backed by a WAL file, recovered on construction.
 
     The delivery cursor lives next to the log, in `<path>.cursor`.

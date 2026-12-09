@@ -131,7 +131,7 @@ class WriteAheadLog:
                 start = pos + _HEADER.size
                 if start + length > size:
                     continue
-                if checksum == _checksum(data[start:start + length], rtype, lsn):
+                if checksum == _checksum(data[start : start + length], rtype, lsn):
                     return True
         return False
 

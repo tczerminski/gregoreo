@@ -30,7 +30,7 @@ _PUBLIC = {
 @dataclass(frozen=True, slots=True)
 class ThresholdState:
     phase: ThresholdPhase = ThresholdPhase.OK
-    since: int | None = None      # when the clock of a PENDING/RESOLVING phase started
+    since: int | None = None  # when the clock of a PENDING/RESOLVING phase started
     last_seen: int | None = None  # previous sample of the series, for the gap rule
 
     @property
@@ -58,9 +58,15 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
     for a wall-clock based system alert.
     """
 
-    def __init__(self, name: str, matcher: Mapping[str, str], threshold: float,
-                 for_duration: int = 0, resolve_for: int = 0,
-                 max_gap: int | None = None) -> None:
+    def __init__(
+        self,
+        name: str,
+        matcher: Mapping[str, str],
+        threshold: float,
+        for_duration: int = 0,
+        resolve_for: int = 0,
+        max_gap: int | None = None,
+    ) -> None:
         if for_duration < 0 or resolve_for < 0:
             raise ValueError("durations must not be negative")
         if max_gap is not None and max_gap <= 0:
@@ -77,32 +83,44 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
     def evaluate(self, current: ThresholdState, sample: Sample) -> ThresholdState:
         now = sample.timestamp
         above = sample.value > self.threshold
-        gap = (self.max_gap is not None and current.last_seen is not None
-               and now - current.last_seen > self.max_gap)
+        gap = (
+            self.max_gap is not None
+            and current.last_seen is not None
+            and now - current.last_seen > self.max_gap
+        )
         running = now if gap else current.since  # a running clock, restarted after a gap
 
         match current.phase, above:
             case ThresholdPhase.OK, True:
-                return self._wait(ThresholdPhase.PENDING, now, now, self.for_duration,
-                                  then=ThresholdPhase.FIRING)
+                return self._wait(
+                    ThresholdPhase.PENDING, now, now, self.for_duration, then=ThresholdPhase.FIRING
+                )
             case ThresholdPhase.PENDING, True:
-                return self._wait(ThresholdPhase.PENDING, running, now, self.for_duration,
-                                  then=ThresholdPhase.FIRING)
+                return self._wait(
+                    ThresholdPhase.PENDING,
+                    running,
+                    now,
+                    self.for_duration,
+                    then=ThresholdPhase.FIRING,
+                )
             case ThresholdPhase.FIRING, False:
-                return self._wait(ThresholdPhase.RESOLVING, now, now, self.resolve_for,
-                                  then=ThresholdPhase.OK)
+                return self._wait(
+                    ThresholdPhase.RESOLVING, now, now, self.resolve_for, then=ThresholdPhase.OK
+                )
             case ThresholdPhase.RESOLVING, False:
-                return self._wait(ThresholdPhase.RESOLVING, running, now, self.resolve_for,
-                                  then=ThresholdPhase.OK)
-            case (ThresholdPhase.OK | ThresholdPhase.PENDING), False:
+                return self._wait(
+                    ThresholdPhase.RESOLVING, running, now, self.resolve_for, then=ThresholdPhase.OK
+                )
+            case ((ThresholdPhase.OK | ThresholdPhase.PENDING), False):
                 return ThresholdState(ThresholdPhase.OK, last_seen=now)
-            case (ThresholdPhase.FIRING | ThresholdPhase.RESOLVING), True:
+            case ((ThresholdPhase.FIRING | ThresholdPhase.RESOLVING), True):
                 return ThresholdState(ThresholdPhase.FIRING, last_seen=now)
         raise AssertionError(f"unhandled {current.phase} / above={above}")
 
     @staticmethod
-    def _wait(phase: ThresholdPhase, since: int, now: int, duration: int,
-              then: ThresholdPhase) -> ThresholdState:
+    def _wait(
+        phase: ThresholdPhase, since: int, now: int, duration: int, then: ThresholdPhase
+    ) -> ThresholdState:
         """Stay in a timed phase until `duration` has passed since `since`, then move on."""
         if now - since >= duration:
             return ThresholdState(then, last_seen=now)

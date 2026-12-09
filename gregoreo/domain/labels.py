@@ -6,6 +6,7 @@ from typing import Self
 @dataclass(frozen=True, slots=True)
 class Labels:
     """Identity of a series: label pairs sorted by name, names unique."""
+
     pairs: tuple[tuple[str, str], ...]
 
     def __post_init__(self) -> None:
