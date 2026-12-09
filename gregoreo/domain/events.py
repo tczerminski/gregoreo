@@ -30,4 +30,7 @@ class Recorded[E = DomainEvent]:
     """
 
     lsn: int
+    # Generic with a default, so projections keep saying just `Recorded`
+    # (domain events only) while the log can carry application records too,
+    # without widening every projection's type to events it never gets.
     event: E

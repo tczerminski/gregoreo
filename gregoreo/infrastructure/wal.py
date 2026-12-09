@@ -5,10 +5,28 @@ import struct
 import zlib
 from collections.abc import Iterator
 
+# Why a cap at all: recovery reads a length from a header it can't trust
+# yet. Without a cap a corrupted length could make it allocate gigabytes;
+# with one, a length over the cap is simply invalid. 64 KiB is far above any
+# record we write today (a definition with many labels is a few hundred
+# bytes) and still leaves room for batched samples (group commit, below).
 MAX_PAYLOAD_SIZE = 1 << 16
 # CHECKSUM|LEN|LSN|TYPE
+#
+# The LSN is the record's own byte offset in the file, stored in the record
+# (docs/adr/0002).
+# Options were a sequence number or no LSN at all (position implied). The
+# offset wins because it makes every record self-locating: recovery can tell
+# a real record at position p (its LSN says p) from bytes that merely look
+# like a header, which is what separates a torn tail from corruption in the
+# middle (see _valid_record_after). It also lets a reader seek straight to
+# an LSN without an index. Cost: 8 bytes per record.
 _HEADER = struct.Struct("<IIQB")
 # LSN|TYPE
+#
+# The CRC covers the LSN and type as well as the payload, so a valid record
+# copied to another offset (a misdirected write, a stale block) fails the
+# check instead of being read as a record that belongs there.
 _SEED = struct.Struct("<QB")
 
 
@@ -21,12 +39,16 @@ if hasattr(fcntl, "F_FULLFSYNC"):
         macOS needs F_FULLFSYNC: a plain fsync hands the data to the drive but
         does not make the drive flush its own write cache.
         """
+        # Much slower than fsync (it is most of an append's cost, see the
+        # benchmark), but fsync alone would make "durable" a lie on macOS.
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
 else:
     SYNC_METHOD = "fdatasync"
 
     def sync(fd: int) -> None:
         """Make a file's data durable (and the metadata needed to read it back)."""
+        # fdatasync rather than fsync: it still flushes the file size (needed
+        # to read appended records back) but skips timestamps nobody reads.
         os.fdatasync(fd)
 
 
@@ -68,6 +90,10 @@ class WriteAheadLog:
         else:
             # A new file's name lives in its directory: without this, a crash
             # could lose the whole log even though every record was synced.
+            # Once, on creation: the log is never renamed or replaced, so no
+            # later directory change needs to be durable. Keeping the store to
+            # this one file (no temp files, no rename-over, no side files) is a
+            # deliberate choice for operational simplicity.
             try:
                 sync_directory(os.path.dirname(os.path.abspath(path)))
             except BaseException:
@@ -94,6 +120,16 @@ class WriteAheadLog:
         wrote = os.pwritev(self._fd, [header, payload], lsn)
         if wrote < len(header) + len(payload):
             raise OSError("WAL - short write")
+        # One sync per record, before append returns (docs/adr/0003, 0013). This is the simplest
+        # rule that makes "append returned" mean "durable", and recovery
+        # depends on it: at most the last record can be torn. The price is
+        # that the sync is nearly the whole cost of an append (about 96% with
+        # F_FULLFSYNC, see the benchmark). The way out we chose is group
+        # commit as ONE record per batch (many samples under one CRC), not
+        # several records per sync: separate records in one write could
+        # reach the disk out of order and break the torn-tail rule. Skipping
+        # the sync for "unimportant" records (Delivered, say) is out for the
+        # same reason: a later synced record after an unsynced one breaks it.
         sync(self._fd)
         self._lsn = lsn + wrote
         return lsn
@@ -112,6 +148,10 @@ class WriteAheadLog:
             # corruption of acknowledged data, and truncating would lose it.
             if self._valid_record_after(invalid.offset, size):
                 raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+            # A torn tail was never acknowledged (its append didn't return),
+            # so cutting it off loses nothing anyone was promised. The other
+            # option, refusing to start, would turn every power cut during a
+            # write into manual work.
             self._truncate(invalid.offset)
             end = invalid.offset
         self._lsn = end

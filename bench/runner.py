@@ -4,6 +4,15 @@ push: the store runs the K checks in its write path.
 poll: the store runs no checks; PollingEvaluators (one per poll interval)
       tick on the same virtual clock right after each scrape. They share one
       write pass, which is the same no-check write path for every interval.
+
+Why a virtual clock: a real-time run of 10,000 series for 10 minutes takes
+10 minutes per configuration, and its timings mix our cost with sleeping and
+the scheduler. Here data time is simulated and only processing is measured,
+so the grid fits in half an hour and every run is reproducible. The price is
+that the busy loop runs on a warm CPU: `bench validate` replays a small case
+in real time to check the virtual numbers and reports how far off they are
+(processing is several times slower after sleeps, so microsecond figures are
+lower bounds).
 """
 
 import bisect
@@ -208,6 +217,11 @@ def run_push(workload: Workload, mode: str, k: int) -> RunResult:
             c0 = cpu()
             w0 = perf()
             for i, value in enumerate(values):
+                # Push latency is the wall time of the one append that fired,
+                # as specified; the appends of the same scrape before it are
+                # reported apart (queue_ns), not hidden in either number. The
+                # poll write pass is timed the same way, so their write costs
+                # differ only by the checks.
                 a0 = perf()
                 store.append(labels[i], t, value)
                 a1 = perf()

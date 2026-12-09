@@ -78,6 +78,11 @@ class SeriesCheck[S: SeriesState](ABC):
 
     def selects(self, labels: Labels) -> bool:
         """Whether this check tracks a series with these labels (see Selective)."""
+        # The one place a check's selection is defined: apply uses it to start
+        # tracking a series, and the store uses it to route samples. Both
+        # asking the same method is what makes routing unable to change a
+        # decision. Matching is exact label equality only (no regex, no
+        # negation): enough for every rule so far, and cheap to evaluate.
         return self._matcher <= set(labels.pairs)
 
     def apply(self, entry: Recorded) -> None:
@@ -86,8 +91,14 @@ class SeriesCheck[S: SeriesState](ABC):
                 self._labels[series_id] = labels
                 self._states[series_id] = self.initial()
             case SampleAppended(series_id, sample) if series_id in self._states:
+                # Still checked, although the store routes only tracked series
+                # here: a check must give the same answer when fed the whole
+                # log by anyone (a test, a tool), routing is only an optimization.
                 if math.isnan(sample.value):
-                    return  # says nothing about any threshold: the same as no sample
+                    # NaN says nothing about any threshold: the same as no
+                    # sample. Prometheus uses NaN as a staleness marker, and
+                    # treating it as "below" would resolve alerts on no data.
+                    return
                 before = self._states[series_id]
                 after = self.evaluate(before, sample)
                 self._states[series_id] = after

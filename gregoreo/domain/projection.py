@@ -23,6 +23,9 @@ class Selective(Projection, Protocol):
     series for which `selects` is False must never change the projection's
     state, so routing it away changes nothing but the cost. Definitions still
     reach every projection.
+
+    Opt-in rather than required, so a plain view (counting every sample, for
+    instance) stays a one-method class and keeps getting everything.
     """
 
     def selects(self, labels: Labels) -> bool: ...

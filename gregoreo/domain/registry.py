@@ -24,6 +24,11 @@ class SeriesRegistry:
         self._by_labels: dict[Labels, Series] = {}
         # Inverted index for reads: label pair -> series having it, in id order
         # (a dict used as an ordered set). Updated only when a series is defined.
+        #
+        # Why: without it, latest(matcher) scanned every series, and the
+        # polling baseline was charged for work no real TSDB does, flattering
+        # push. Costs memory per label pair, and nothing per sample. Not
+        # used by the write path (push routes per series, see the store).
         self._postings: dict[tuple[str, str], dict[SeriesId, None]] = {}
 
     def get(self, labels: Labels) -> Series | None:
@@ -49,6 +54,11 @@ class SeriesRegistry:
         if series is not None:
             series.ensure_accepts(sample)
             return [SampleAppended(series.id, sample)]
+        # max + 1 is O(N) per new series, O(N^2) for a burst of new series:
+        # the benchmark's spike spends most of its time here. Kept for now on
+        # purpose, measured and reported rather than fixed in passing; a
+        # counter rebuilt on replay is the obvious fix. IDs are never reused
+        # only because series are never deleted.
         series_id = SeriesId(max(self._by_id, default=0) + 1)
         return [SeriesDefined(series_id, labels), SampleAppended(series_id, sample)]
 

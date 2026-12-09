@@ -41,8 +41,17 @@ class PollingEvaluator:
                 if series_id not in known:
                     known.add(series_id)
                     check.apply(Recorded(self._next(), SeriesDefined(series_id, labels)))
+                # Stamped with the tick time, as a rule engine evaluates "the
+                # value now" and measures `for` between its evaluations, not
+                # between samples. Polling at the scrape interval then gives
+                # exactly push's
+                # decisions (tests/test_bench.py), which is what makes every
+                # other comparison fair.
                 event = SampleAppended(series_id, Sample(t, sample.value))
                 check.apply(Recorded(self._next(), event))
+            # Each check queries on its own and there is no cache across
+            # checks: that is how a rule group evaluates, and caching would
+            # be an optimization of poll that push doesn't get either.
             out += check.drain()
         return out
 

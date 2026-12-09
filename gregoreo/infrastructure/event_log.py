@@ -18,15 +18,32 @@ from gregoreo.infrastructure.wal import WalCorrupted, WriteAheadLog
 class RecordType(IntEnum):
     SAMPLE = 0
     DEFINITION = 1
+    # Not a domain event: how far delivery of check transitions got
+    # (docs/adr/0009). It lives
+    # in the same log, not in a file of its own (we had a cursor file first:
+    # temp file, sync, rename, directory sync). One file means one durability
+    # mechanism and nothing to keep in step with the log; it also puts
+    # delivery into the same trace as the decisions. Cost: a synced record
+    # per delivery round, and log readers must skip a type that isn't data.
     DELIVERED = 2
 
 
 # SERIES_ID|TIMESTAMP|VALUE
 _SAMPLE = struct.Struct("<QQd")
 # SERIES_ID|LABELS_COUNT, then LABELS_COUNT x (NAME_LEN|NAME|VALUE_LEN|VALUE)
+#
+# Samples carry a numeric series ID, not their labels: labels are written
+# once, in the definition, so a sample record stays 24 bytes however many
+# labels the series has. The price is that a sample can't be decoded without
+# the definitions before it, which is why the registry is rebuilt first.
+# u8 lengths cap names and values at 255 bytes; Prometheus has no such
+# limit, so u16 may turn out to be the honest choice (an open question).
 _DEFINITION = struct.Struct("<QB")
 _U8 = struct.Struct("<B")
-# UP_TO (signed: -1 means nothing yet)
+# UP_TO: the highest LSN up to which every transition went out. Signed, as
+# -1 means nothing yet. A single position rather than one record per
+# transition: delivery is in LSN order, so a position says everything, and
+# the log doesn't grow with every notification.
 _DELIVERED = struct.Struct("<q")
 
 

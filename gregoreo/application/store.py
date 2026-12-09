@@ -85,6 +85,14 @@ class TimeSeriesStore:
         # Checks that got an event since the last drain, in projection order:
         # only they can have new transitions. By id, since checks may compare
         # equal; a quarantined check leaves both.
+        #
+        # Why: after routing, draining every check after every append was 72%
+        # of push's cost with 1,000 checks (a sample reached 13 of them, the
+        # drain all 1,000). Options were a "has transitions" flag on the Check
+        # protocol, which every check type would have to keep right, or the
+        # store tracking whom it dispatched to, which it knows anyway. The
+        # second keeps the protocol as it is, for the price of a set lookup
+        # per dispatched event.
         self._check_ids = {id(c) for c in self._checks}
         self._touched: dict[int, Check] = {}
         names = [c.name for c in self._checks]
@@ -94,9 +102,27 @@ class TimeSeriesStore:
         self._quarantined: list[Quarantine] = []
         self._salvaged: list[Transition] = []  # from quarantined checks, not yet drained
         # Series -> the projections its samples go to, in projection order.
+        #
+        # docs/adr/0011. Why route at all: handing every sample to every check and letting
+        # each discard what it doesn't track costs ~0.16 µs per check per
+        # sample, so a sample paid for every check in the store; with 1,000
+        # selective checks push cost more than polling every second. Options:
+        #   - match each sample against an index of check matchers: per-sample
+        #     work, and a second index to keep;
+        #   - decide once per series, when it is defined (this): a series'
+        #     labels never change, and a series gets many samples but one
+        #     definition, so the matching cost moves where it is rare.
+        # Trade-offs: a new series costs O(projections) to route, memory is a
+        # tuple per series, and a projection's selection can't change while
+        # it is live (a new matcher means a new check, warmed up from the log).
+        # Tuples, not lists: routes are read per sample and rebuilt only on
+        # subscribe or quarantine, both rare.
         self._routes: dict[SeriesId, tuple[Projection, ...]] = {}
 
         # No Delivered record yet means nothing has gone out: everything is owed.
+        # There are no logs from before delivery existed, so no "first start
+        # on an old log" case to tell apart (we had one, with a marker record,
+        # and dropped it as complexity for data that doesn't exist).
         delivered = -1
         for entry in self._log.recover():
             if isinstance(entry.event, Delivered):
@@ -116,6 +142,13 @@ class TimeSeriesStore:
         Append a sample, defining the series first if it is new.
         Returns the LSN of the sample record.
         """
+        # Decide (record), make durable (log), then change state (dispatch):
+        # nothing in memory ever reflects an event a crash could take back,
+        # and a rejected sample (out of order, labels too long) leaves no
+        # trace anywhere. Checks run here, in the write path, instead of a
+        # separate evaluator polling the store: that is the point of gregoreo
+        # (decisions as soon as data arrives, from exactly that data), and the
+        # benchmark is there to say what it costs.
         events = self._registry.record(Labels.of(labels), Sample(timestamp, value))
         lsn = -1
         for event in events:
@@ -134,6 +167,14 @@ class TimeSeriesStore:
         transition with that LSN went out; a crash before it is durable means
         re-delivery, which at-least-once allows.
         """
+        # docs/adr/0006. Why at least once and not exactly once: exactly once would need the
+        # notifier's side effect and our record of it to commit together,
+        # which a webhook or a pager can't do. So delivery may repeat, never
+        # skip, and consumers deduplicate by (check, series, lsn).
+        #
+        # Why stop at the first failure instead of skipping ahead: delivery
+        # is in LSN order, and a single position can only describe a prefix.
+        # Skipping would need a set of delivered transitions in the log.
         sent = 0
         for transition in self._pending:
             try:
@@ -147,10 +188,15 @@ class TimeSeriesStore:
         if not sent:
             return
         done, self._pending = self._pending[:sent], self._pending[sent:]
+        # One sample can make several checks change state, so several
+        # transitions share an LSN. The position may only pass an LSN once all
+        # of them went out, or a restart would lose the ones that didn't.
         owed = self._pending[0].lsn if self._pending else None
         safe = [t.lsn for t in done if owed is None or t.lsn < owed]
         if safe and safe[-1] > self._delivered:
             self._delivered = safe[-1]
+            # Once per round, not per transition: a storm of 500 alerts costs
+            # one synced record, not 500.
             self._log.append(Delivered(self._delivered))
 
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
@@ -174,7 +220,9 @@ class TimeSeriesStore:
         """Attach a new projection: warm it up from history, then keep it live."""
         if isinstance(projection, Check) and projection.name in self._check_names():
             raise ValueError(f"duplicate check name: {projection.name}")
-        wanted: dict[SeriesId, None] = {}  # routed during warm-up too, as on replay
+        # Routed during warm-up too, as on replay: the same samples reach the
+        # projection either way, so warm-up costs what replay would.
+        wanted: dict[SeriesId, None] = {}
         for entry in self._log.read():
             match entry.event:
                 case Delivered():
@@ -225,10 +273,26 @@ class TimeSeriesStore:
             self._touched[id(projection)] = projection  # type: ignore[assignment]
 
     def _quarantine(self, projection: Projection, lsn: int, error: Exception) -> None:
+        # docs/adr/0007. Why quarantine, and not the alternatives:
+        #   - fail the append: the record is already durable, so the caller
+        #     would see an error for data that was in fact stored, and one
+        #     buggy check would stop ingestion for everyone;
+        #   - fail the store (stop the shard): the same bug is hit again on
+        #     replay, so the store could never start again;
+        #   - skip the record and carry on: the check's state may be half
+        #     updated, and its later decisions would come from a state nobody
+        #     can explain.
+        # Quarantine keeps the data flowing and the other checks honest, and
+        # is deterministic for deterministic bugs: replay quarantines at the
+        # same LSN. The cost: an environmental error (out of memory) may not
+        # repeat on replay, so live and restarted states can differ, and a
+        # quarantined check stays out until it is replaced.
         name = getattr(projection, "name", type(projection).__name__)
         logger.error("projection %s quarantined at LSN %d", name, lsn, exc_info=error)
         # By identity: two projections may well compare equal.
         self._projections = [p for p in self._projections if p is not projection]
+        # O(series) per quarantine, accepted: it happens once per broken
+        # check, and keeping a reverse index for it would cost on every route.
         for series_id, route in self._routes.items():
             if any(p is projection for p in route):
                 self._routes[series_id] = tuple(p for p in route if p is not projection)
@@ -268,7 +332,10 @@ class TimeSeriesStore:
 
 def _wants(projection: Projection, labels: Labels) -> bool:
     """Whether samples of a series with these labels go to the projection."""
-    selects = getattr(projection, "selects", None)  # Selective, without a slow isinstance
+    # getattr, not isinstance(projection, Selective): isinstance against a
+    # runtime-checkable Protocol inspects every member on every call, and this
+    # runs for each projection on each new series (9,000 at once in a spike).
+    selects = getattr(projection, "selects", None)
     return selects is None or selects(labels)
 
 
