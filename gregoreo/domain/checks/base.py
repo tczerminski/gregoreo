@@ -1,3 +1,4 @@
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -44,6 +45,8 @@ class Check(Projection, Protocol):
     without notifying anyone again.
     """
 
+    name: str  # identifies the check in transitions, so unique within a store
+
     def drain(self) -> list[Transition]: ...
 
 
@@ -79,6 +82,8 @@ class SeriesCheck[S: SeriesState](ABC):
                 self._labels[series_id] = labels
                 self._states[series_id] = self.initial()
             case SampleAppended(series_id, sample) if series_id in self._states:
+                if math.isnan(sample.value):
+                    return  # says nothing about any threshold: the same as no sample
                 before = self._states[series_id]
                 after = self.evaluate(before, sample)
                 self._states[series_id] = after

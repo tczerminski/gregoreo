@@ -1,4 +1,5 @@
 import dataclasses
+import math
 
 from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
 import pytest
@@ -302,3 +303,46 @@ def test_new_check_type_needs_only_its_own_rule():
     assert moves(feed(check, log.sample(1, 1, 1.0), log.sample(1, 2, 0.0))) == [
         (OK, FIRING), (FIRING, OK),
     ]
+
+
+# --- NaN means no data ---------------------------------------------------------
+
+NAN = math.nan
+
+
+def test_nan_while_firing_does_not_start_resolving():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)  # resolve_for=0
+    feed(check, log.define(1, __name__="cpu"), log.sample(1, 0, 1.0))
+    before = check.state(SeriesId(1))
+    assert feed(check, log.sample(1, 10, NAN)) == []
+    assert check.state(SeriesId(1)) == before  # phase, clocks and last_seen untouched
+
+
+def test_nan_while_pending_neither_advances_nor_resets_the_clock():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    feed(check, log.define(1, __name__="cpu"), log.sample(1, 0, 1.0))
+    before = check.state(SeriesId(1))
+    assert feed(check, log.sample(1, 40, NAN)) == []  # 40 >= 30, yet no decision
+    assert check.state(SeriesId(1)) == before
+    assert moves(feed(check, log.sample(1, 45, 1.0))) == [(PENDING, FIRING)]  # clock kept from 0
+
+
+def test_long_nan_stretch_counts_as_silence_for_the_gap_rule():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, max_gap=60)
+    feed(check, log.define(1, __name__="cpu"), log.sample(1, 0, 1.0))
+    for ts in (50, 100, 150):  # each NaN is < max_gap after the previous one
+        feed(check, log.sample(1, ts, NAN))
+    assert feed(check, log.sample(1, 160, 1.0)) == []  # 160 since the last real sample: gap
+    assert check.state(SeriesId(1)) == ThresholdState(ThresholdPhase.PENDING, 160, 160)
+
+
+def test_n_of_m_window_does_not_move_on_nan():
+    log = Log()
+    check = NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3)
+    feed(check, log.define(1, __name__="cpu"), log.sample(1, 0, 1.0))
+    assert feed(check, log.sample(1, 1, NAN), log.sample(1, 2, NAN)) == []
+    assert check.state(SeriesId(1)).recent == (True,)
+    assert moves(feed(check, log.sample(1, 3, 1.0))) == [(OK, FIRING)]

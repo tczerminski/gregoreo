@@ -56,6 +56,9 @@ class TimeSeriesStore:
         self._registry = SeriesRegistry()
         self._projections = list(projections)
         self._checks = [p for p in self._projections if isinstance(p, Check)]
+        names = [c.name for c in self._checks]
+        if duplicates := sorted({n for n in names if names.count(n) > 1}):
+            raise ValueError(f"duplicate check names: {', '.join(duplicates)}")
         self._notifier = notifier if notifier is not None else Silent()
         self._cursor = cursor if cursor is not None else MemoryCursor()
         self._quarantined: list[Quarantine] = []
@@ -129,6 +132,8 @@ class TimeSeriesStore:
 
     def subscribe(self, projection: Projection) -> None:
         """Attach a new projection: warm it up from history, then keep it live."""
+        if isinstance(projection, Check) and projection.name in self._check_names():
+            raise ValueError(f"duplicate check name: {projection.name}")
         for entry in self._log.read():
             try:
                 projection.apply(entry)
@@ -163,6 +168,12 @@ class TimeSeriesStore:
             except Exception:
                 logger.exception("could not drain quarantined check %s", name)
         self._quarantined.append(Quarantine(projection, lsn, error))
+
+    def _check_names(self) -> set[str]:
+        """Names of active and quarantined checks: a quarantined check's
+        transitions may still be on their way, so its name stays taken."""
+        quarantined = (q.projection for q in self._quarantined)
+        return {c.name for c in (*self._checks, *quarantined) if isinstance(c, Check)}
 
     def _drain_checks(self) -> list[Transition]:
         salvaged, self._salvaged = self._salvaged, []

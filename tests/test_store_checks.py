@@ -1,7 +1,9 @@
+import math
+
 import pytest
 
 from gregoreo import open_store
-from gregoreo.domain import SeriesId
+from gregoreo.domain import Labels, SeriesId
 from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck, Transition
 from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.wal import WriteAheadLog
@@ -154,3 +156,24 @@ def test_subscribed_check_and_plain_projection_both_work(path):
 
     assert counter.samples == 2
     assert [(t.check, t.to_state, t.lsn) for t in notifier.sent] == [("cpu_high", FIRING, lsn)]
+
+
+def test_registry_still_stores_nan_samples(path):
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    with open_store(path, projections=[check]) as store:
+        store.append(CPU, timestamp=1, value=math.nan)
+        [sample] = store._registry.get(Labels.of(CPU)).samples
+        assert math.isnan(sample.value)
+    assert check.state(SeriesId(1)).last_seen is None  # the check saw no data
+
+
+def test_duplicate_check_names_are_rejected(path):
+    def check():
+        return ThresholdCheck("cpu_high", CPU, threshold=0.9)
+
+    with pytest.raises(ValueError, match="cpu_high"):
+        open_store(path, projections=[check(), check()])
+
+    with open_store(path, projections=[check()]) as store:
+        with pytest.raises(ValueError, match="cpu_high"):
+            store.subscribe(check())

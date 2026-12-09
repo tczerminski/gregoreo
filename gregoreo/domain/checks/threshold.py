@@ -76,7 +76,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
 
     def evaluate(self, current: ThresholdState, sample: Sample) -> ThresholdState:
         now = sample.timestamp
-        above = sample.value > self.threshold  # NaN is not above
+        above = sample.value > self.threshold
         gap = (self.max_gap is not None and current.last_seen is not None
                and now - current.last_seen > self.max_gap)
         running = now if gap else current.since  # a running clock, restarted after a gap

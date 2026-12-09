@@ -58,6 +58,13 @@ Early. What exists today:
     ```
   - `NOfMCheck` — fires while at least n of the last m samples are above a
     threshold. It has no gap rule yet.
+- **NaN means no data** — a NaN sample says nothing about any threshold,
+  so every check skips it: state, clocks and `last_seen` stay as they were,
+  and for the gap rule a stretch of NaNs is the same as silence. The
+  registry still stores NaN samples; this only concerns checks.
+- **Unique check names** — transitions identify a check by name, so a
+  second check with a name already taken (including by a quarantined check)
+  is rejected, both at construction and in `subscribe()`.
 - **Notifications, at least once** — decisions are derived data and are not
   written to the log. Transitions wait in `store.pending`, in LSN order,
   until the notifier accepts them; a delivery cursor (`<wal>.cursor`,

@@ -15,7 +15,12 @@ def open_store(path: str | os.PathLike, projections: Iterable[Projection] = (),
     The delivery cursor lives next to the log, in `<path>.cursor`.
     """
     cursor = FileCursor(f"{os.fspath(path)}.cursor")
-    return TimeSeriesStore(WalEventLog(WriteAheadLog(path)), projections, notifier, cursor)
+    log = WalEventLog(WriteAheadLog(path))
+    try:
+        return TimeSeriesStore(log, projections, notifier, cursor)
+    except BaseException:
+        log.close()
+        raise
 
 
 __all__ = ["Notifier", "TimeSeriesStore", "open_store"]
