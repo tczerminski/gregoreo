@@ -1,12 +1,12 @@
 {
-  "commit": "4d7ab4f",
-  "sync_method": "F_FULLFSYNC",
-  "python": "3.13.3",
+  "commit": "7e8e73a",
+  "sync_method": "fdatasync",
+  "python": "3.13.13",
   "python_implementation": "CPython",
-  "os": "Darwin 25.6.0",
-  "platform": "macOS-26.6.2-arm64-arm-64bit-Mach-O",
-  "cpu": "Apple M3 Pro",
-  "cpu_count": 12,
+  "os": "Linux 7.0.0-1020-azure",
+  "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.43",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "cpu_count": 4,
   "preset": {
     "name": "full",
     "seed": 42,
@@ -108,7 +108,7 @@
     "storm wal-batch N=10000 K=100",
     "mixed wal-batch N=10000"
   ],
-  "started_utc": "2026-12-09T12:27:08.156209+00:00",
-  "finished_utc": "2026-12-09T12:53:28.377019+00:00",
-  "runtime_s": 1576.1
+  "started_utc": "2026-12-09T20:43:56.278905+00:00",
+  "finished_utc": "2026-12-09T21:18:32.418396+00:00",
+  "runtime_s": 2076.1
 }
