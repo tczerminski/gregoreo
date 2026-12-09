@@ -1,0 +1,507 @@
+"""`python -m bench stack`: the cost of alerting, gregoreo vs VictoriaMetrics + vmalert.
+
+Why this exists. The virtual-clock benchmark compares push with a poll that
+runs in the same process and queries the store with a function call: the most
+flattering poll there could be. A real polling setup is another process
+(vmalert, Prometheus' rule manager) with its own CPU and memory, that sends
+every rule's query over HTTP to the TSDB, which parses, evaluates and
+serializes it. That is what gregoreo removes, so that is what is measured.
+
+What is compared: the cost of *alerting*, not of storing.
+- VictoriaMetrics: run once without vmalert (the baseline) and once with
+  vmalert evaluating K rules. Alerting cost = vmalert's CPU and RSS + what
+  the queries add to VictoriaMetrics (with - without).
+- gregoreo: run once without checks and once with the same K checks.
+  Alerting cost = with - without.
+Comparing the whole processes would mostly compare Go's ingestion with
+Python's; subtracting each side's own baseline leaves the part that differs
+between the designs. Every process's absolute numbers are kept too.
+
+Workload: the mixed scenario (job, metric and instance labels; checks that
+select a part of the series, see bench.rules), one scrape every SCRAPE_S
+seconds of real time, WORKLOAD_TICKS scrapes with anomalies, then a quiet
+tail long enough for the slowest setup to report the last ones. Everything
+is real time: CPU (user + system, from the OS) is read over the window from
+WARMUP_S to the end, RSS sampled every second over the same window.
+
+Detection latency: from the moment an anomaly's first sample was due to the
+moment the alert reached the receiver (vmalert -> HTTP -> a minimal
+Alertmanager stand-in here) or the notifier was called (gregoreo). Measured
+on the reference rule c000 (global, threshold 0.9, no `for`).
+
+vmalert runs with VictoriaMetrics' defaults unless `tuned`: then
+-search.latencyOffset and -rule.evalDelay are 1 s instead of 30 s. The
+defaults exist to avoid incomplete data and are what most installations run.
+
+PromQL for the rules: a threshold check is `bench_value{matcher} > t` with
+`for` and `keep_firing_for` set to its for_duration / resolve_for; an n-of-m
+check is MetricsQL's `count_gt_over_time(bench_value{matcher}[m x scrape], t)
+>= n`. The cost of evaluating them is what matters; their timing semantics
+match gregoreo's only roughly, and latency is read from c000 only.
+"""
+
+import csv
+import json
+import platform
+import re
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import psutil
+
+from bench.rules import REFERENCE_CHECK, Rule, make_rules
+from bench.tools import VERSION, binary
+from bench.workload import Workload
+from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+
+METRIC = "bench_value"
+SCRAPE_S = 10
+WORKLOAD_TICKS = 30
+WARMUP_S = 30
+SEED = 7
+DEFAULT_DELAY_S = 30  # VictoriaMetrics' -search.latencyOffset and vmalert's -rule.evalDelay
+TUNED_DELAY_S = 1
+
+
+@dataclass(frozen=True)
+class StackConfig:
+    system: str  # "vm" or "gregoreo"
+    n: int
+    k: int  # 0: storage only, no alerting (the baseline)
+    interval: int = 0  # vmalert's evaluation interval, s
+    tuned: bool = False
+
+    @property
+    def name(self) -> str:
+        tail = f"-i{self.interval}" if self.system == "vm" and self.k else ""
+        return f"{self.system}-n{self.n}-k{self.k}{tail}{'-tuned' if self.tuned else ''}"
+
+    @property
+    def tail_s(self) -> int:
+        """Quiet scrapes after the workload, so the slowest setup can report the last anomalies.
+
+        The same for every run: the RSS of a TSDB grows with its caches over
+        time, so a baseline must last as long as the run it is subtracted from.
+        """
+        return DEFAULT_DELAY_S + 60 + 20
+
+
+@dataclass(frozen=True)
+class StackPreset:
+    name: str
+    ns: tuple[int, ...]
+    ks: dict[int, tuple[int, ...]]  # n -> ks
+    intervals: tuple[int, ...]
+    tuned: tuple[tuple[int, int, int], ...]  # (n, k, interval) also run tuned
+    ticks: int = WORKLOAD_TICKS
+
+    def plan(self) -> list[StackConfig]:
+        out: list[StackConfig] = []
+        for n in self.ns:
+            out += [StackConfig("vm", n, 0), StackConfig("gregoreo", n, 0)]
+            for k in self.ks[n]:
+                out += [StackConfig("vm", n, k, i) for i in self.intervals]
+                out.append(StackConfig("gregoreo", n, k))
+        out += [StackConfig("vm", n, k, i, tuned=True) for n, k, i in self.tuned]
+        return out
+
+
+STACK_PRESETS = {
+    "quick": StackPreset("quick", (1000,), {1000: (10,)}, (15,), (), ticks=12),
+    "full": StackPreset(
+        "full",
+        (10_000, 100_000),
+        {10_000: (10, 100), 100_000: (100,)},
+        (15, 60),
+        ((10_000, 100, 15),),
+    ),
+}
+
+
+# --- rules as vmalert sees them ---------------------------------------------
+
+
+def _selector(matcher) -> str:
+    pairs = ",".join(f'{k}="{v}"' for k, v in sorted(matcher.items()))
+    return f"{METRIC}{{{pairs}}}"
+
+
+def promql_rule(rule: Rule, scrape_s: int = SCRAPE_S) -> dict[str, str]:
+    """One gregoreo check as a vmalert alerting rule."""
+    check, sel = rule.check, _selector(rule.matcher)
+    out = {"alert": check.name}
+    if isinstance(check, NOfMCheck):
+        window = check.m * scrape_s
+        out["expr"] = f"count_gt_over_time({sel}[{window}s], {check.threshold}) >= {check.n}"
+    elif isinstance(check, ThresholdCheck):
+        out["expr"] = f"{sel} > {check.threshold}"
+        if check.for_duration:
+            out["for"] = f"{check.for_duration * scrape_s}s"
+        if check.resolve_for:
+            out["keep_firing_for"] = f"{check.resolve_for * scrape_s}s"
+    else:
+        raise TypeError(f"no PromQL for {type(check).__name__}")
+    return out
+
+
+def rules_yaml(rules: list[Rule], interval: int, scrape_s: int = SCRAPE_S) -> str:
+    """vmalert's rule file: one group, as a rule file usually has (written by hand: no YAML dep)."""
+    lines = ["groups:", "  - name: bench", f"    interval: {interval}s", "    rules:"]
+    for rule in rules:
+        r = promql_rule(rule, scrape_s)
+        lines.append(f"      - alert: {r['alert']}")
+        lines.append(f"        expr: '{r['expr']}'")
+        for key in ("for", "keep_firing_for"):
+            if key in r:
+                lines.append(f"        {key}: {r[key]}")
+    return "\n".join(lines) + "\n"
+
+
+# --- detection ----------------------------------------------------------------
+
+_FRACTION = re.compile(r"(\.\d{6})\d+")
+
+
+def parse_time(value: str) -> float:
+    """RFC 3339 with up to nanoseconds (Go's format) -> epoch seconds."""
+    return datetime.fromisoformat(_FRACTION.sub(r"\1", value).replace("Z", "+00:00")).timestamp()
+
+
+def match_detections(
+    workload: Workload, t0: float, scrape_s: float, alerts: dict[int, list[tuple[float, float]]]
+) -> list[float | None]:
+    """Latency (s) per anomaly, None if missed.
+
+    `alerts[series]` lists (alert start, first time received) per alert
+    instance. An anomaly is detected by an instance that started at or after
+    the anomaly's first sample was due and before the series' next anomaly;
+    an alert still on from an earlier anomaly does not count (as `merged` in
+    the virtual-clock benchmark).
+    """
+    by_series: dict[int, list] = {}
+    for a in workload.anomalies:
+        by_series.setdefault(a.series, []).append(a)
+    out: list[float | None] = []
+    for series, anomalies in by_series.items():
+        for i, a in enumerate(anomalies):
+            due = t0 + a.start * scrape_s
+            until = t0 + anomalies[i + 1].start * scrape_s if i + 1 < len(anomalies) else 1e18
+            hits = [got for start, got in alerts.get(series, ()) if due - 1e-3 <= start < until]
+            out.append(min(hits) - due if hits else None)
+    return out
+
+
+class _Receiver(ThreadingHTTPServer):
+    """A minimal Alertmanager: records when each alert instance first arrived."""
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _ReceiverHandler)
+        self.lock = threading.Lock()
+        self.first: dict[tuple[int, float], float] = {}  # (series, alert start) -> received
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.server_address[1]}"
+
+    def alerts(self) -> dict[int, list[tuple[float, float]]]:
+        out: dict[int, list[tuple[float, float]]] = {}
+        with self.lock:
+            for (series, start), got in self.first.items():
+                out.setdefault(series, []).append((start, got))
+        return out
+
+
+class _ReceiverHandler(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:  # noqa: N802 (http.server's name)
+        got = time.time()
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.send_response(200)
+        self.end_headers()
+        server: _Receiver = self.server  # type: ignore[assignment]
+        for alert in json.loads(body or b"[]"):
+            labels = alert.get("labels", {})
+            if labels.get("alertname") != REFERENCE_CHECK or "series" not in labels:
+                continue
+            key = (int(labels["series"]), parse_time(alert["startsAt"]))
+            with server.lock:
+                server.first.setdefault(key, got)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+# --- processes and measurement -----------------------------------------------
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _wait_healthy(url: str, timeout: float = 30) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{url}/health", timeout=1) as r:
+                if r.status == 200:
+                    return
+        except OSError:
+            pass
+        time.sleep(0.2)
+    raise RuntimeError(f"{url} did not become healthy")
+
+
+class _Meter:
+    """CPU over [start(), stop()] and RSS sampled every second, per process."""
+
+    def __init__(self, procs: dict[str, int]) -> None:
+        self.procs = {name: psutil.Process(pid) for name, pid in procs.items()}
+        self.rss: dict[str, list[int]] = {name: [] for name in procs}
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._sample, daemon=True)
+
+    def _cpu(self) -> dict[str, float]:
+        return {n: sum(p.cpu_times()[:2]) for n, p in self.procs.items()}
+
+    def _sample(self) -> None:
+        while not self._stop.wait(1.0):
+            for n, p in self.procs.items():
+                self.rss[n].append(p.memory_info().rss)
+
+    def start(self) -> None:
+        self.t0, self.cpu0 = time.time(), self._cpu()
+        self._thread.start()
+
+    def stop(self) -> dict:
+        cpu1, t1 = self._cpu(), time.time()
+        self._stop.set()
+        self._thread.join()
+        window = t1 - self.t0
+        out = {"window_s": round(window, 1)}
+        for n in self.procs:
+            out[f"{n}_cpu"] = round((cpu1[n] - self.cpu0[n]) / window, 5)  # cores
+            out[f"{n}_rss_mib"] = round(statistics.median(self.rss[n]) / 2**20, 1)
+            out[f"{n}_rss_max_mib"] = round(max(self.rss[n]) / 2**20, 1)
+        return out
+
+
+def _sleep_until(deadline: float) -> None:
+    remaining = deadline - time.time()
+    if remaining > 0:
+        time.sleep(remaining)
+
+
+def _summarize(latencies: list[float | None]) -> dict:
+    got = sorted(x for x in latencies if x is not None)
+    q = statistics.quantiles(got, n=100) if len(got) >= 2 else got * 99
+    return {
+        "anomalies": len(latencies),
+        "detected": len(got),
+        "latency_p50_s": round(statistics.median(got), 3) if got else "",
+        "latency_p99_s": round(q[98], 3) if got else "",
+    }
+
+
+def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ticks: int) -> dict:
+    vm_port = _free_port()
+    vm_url = f"http://127.0.0.1:{vm_port}"
+    delay = TUNED_DELAY_S if cfg.tuned else DEFAULT_DELAY_S
+    vm_args = [
+        str(binary("victoria-metrics-prod")),
+        f"-storageDataPath={d / 'vm-data'}",
+        f"-httpListenAddr=127.0.0.1:{vm_port}",
+        "-retentionPeriod=1d",
+        "-loggerLevel=ERROR",
+    ]
+    if cfg.tuned:
+        vm_args.append(f"-search.latencyOffset={delay}s")
+    procs: dict[str, subprocess.Popen] = {}
+    receiver = None
+    logs = []
+    try:
+        log = open(d / "vm.log", "w")  # noqa: SIM115 (closed in finally)
+        logs.append(log)
+        procs["vm"] = subprocess.Popen(vm_args, stdout=log, stderr=subprocess.STDOUT)
+        _wait_healthy(vm_url)
+        if cfg.k:
+            (d / "rules.yml").write_text(rules_yaml(rules, cfg.interval))
+            receiver = _Receiver()
+            threading.Thread(target=receiver.serve_forever, daemon=True).start()
+            alert_port = _free_port()
+            args = [
+                str(binary("vmalert-prod")),
+                f"-rule={d / 'rules.yml'}",
+                f"-datasource.url={vm_url}",
+                f"-notifier.url={receiver.url}",
+                f"-evaluationInterval={cfg.interval}s",
+                f"-httpListenAddr=127.0.0.1:{alert_port}",
+                "-loggerLevel=ERROR",
+            ]
+            if cfg.tuned:
+                args.append(f"-rule.evalDelay={delay}s")
+            log = open(d / "vmalert.log", "w")  # noqa: SIM115
+            logs.append(log)
+            procs["vmalert"] = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
+            _wait_healthy(f"http://127.0.0.1:{alert_port}")
+
+        prefixes = [_selector(labels) for labels in workload.labels]
+        import_url = f"{vm_url}/api/v1/import/prometheus"
+        t0 = time.time() + 2
+        meter = _Meter({name: p.pid for name, p in procs.items()})
+        late = []
+        for t in range(ticks):
+            due = t0 + t * SCRAPE_S
+            _sleep_until(due)
+            late.append(time.time() - due)
+            if t == WARMUP_S // SCRAPE_S:
+                meter.start()
+            ms = int(due * 1000)
+            values = workload.scrape(t)
+            body = "\n".join(f"{prefixes[i]} {v!r} {ms}" for i, v in enumerate(values))
+            req = urllib.request.Request(import_url, data=body.encode(), method="POST")
+            with urllib.request.urlopen(req, timeout=30) as r:
+                r.read()
+        _sleep_until(t0 + ticks * SCRAPE_S)
+        row = meter.stop()
+        if receiver is not None:
+            row |= _summarize(match_detections(workload, t0, SCRAPE_S, receiver.alerts()))
+        row["generator_late_p99_s"] = round(sorted(late)[int(0.99 * (len(late) - 1))], 4)
+        for name, p in procs.items():
+            if p.poll() is not None:
+                raise RuntimeError(f"{name} exited early, see {d}")
+        return row
+    finally:
+        for p in procs.values():
+            p.terminate()
+        for p in procs.values():
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        if receiver is not None:
+            receiver.shutdown()
+            receiver.server_close()
+        for log in logs:
+            log.close()
+
+
+def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> dict:
+    t0 = time.time() + 8  # time to import and build the workload before tick 0
+    end = t0 + ticks * SCRAPE_S
+    out = d / "gregoreo.json"
+    (d / "wal").mkdir()
+    args = [
+        sys.executable,
+        "-m",
+        "bench.stack_node",
+        f"--n={cfg.n}",
+        f"--k={cfg.k}",
+        f"--duration={workload.duration}",
+        f"--ticks={ticks}",
+        f"--scrape={SCRAPE_S}",
+        f"--seed={SEED}",
+        f"--t0={t0}",
+        f"--until={end + 1}",
+        f"--wal={d / 'wal'}",
+        f"--out={out}",
+    ]
+    with open(d / "gregoreo.log", "w") as log:
+        proc = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, cwd=Path.cwd())
+        try:
+            meter = _Meter({"gregoreo": proc.pid})
+            _sleep_until(t0 + WARMUP_S)
+            if proc.poll() is not None:
+                raise RuntimeError(f"gregoreo exited early, see {d}")
+            meter.start()
+            _sleep_until(end)
+            row = meter.stop()
+            if proc.wait(timeout=600) != 0:
+                raise RuntimeError(f"gregoreo failed, see {d}")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    result = json.loads(out.read_text())
+    late = sorted(result["late_s"])
+    row["generator_late_p99_s"] = round(late[int(0.99 * (len(late) - 1))], 4)
+    if cfg.k:
+        alerts: dict[int, list[tuple[float, float]]] = {}
+        for series, tick, wall in result["fired"]:
+            # A FIRING transition is its own alert instance; its "start" is
+            # the due time of the sample that fired it.
+            alerts.setdefault(series, []).append((t0 + tick * SCRAPE_S, wall))
+        row |= _summarize(match_detections(workload, t0, SCRAPE_S, alerts))
+    return row
+
+
+def run_stack(preset: StackPreset) -> Path:
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    out = Path(__file__).parent / "results" / f"stack-{stamp}"
+    out.mkdir(parents=True)
+    commit = subprocess.run(
+        ["git", "describe", "--always", "--dirty"], capture_output=True, text=True
+    ).stdout.strip()
+    meta = {
+        "preset": preset.name,
+        "commit": commit,
+        "victoriametrics": VERSION,
+        "python": platform.python_version(),
+        "machine": platform.machine(),
+        "cpu": subprocess.run(
+            ["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True, text=True
+        ).stdout.strip()
+        or platform.processor(),
+        "os": f"{platform.system()} {platform.release()}",
+        "scrape_s": SCRAPE_S,
+        "workload_ticks": preset.ticks,
+        "warmup_s": WARMUP_S,
+        "seed": SEED,
+        "plan": [asdict(c) for c in preset.plan()],
+    }
+    (out / "meta.json").write_text(json.dumps(meta, indent=2))
+    rows = []
+    plan = preset.plan()
+    for i, cfg in enumerate(plan, 1):
+        workload = Workload.generate("mixed", cfg.n, preset.ticks, SEED)
+        rules = make_rules(workload, cfg.k) if cfg.k else []
+        ticks = preset.ticks + -(-cfg.tail_s // SCRAPE_S)
+        d = out / cfg.name
+        d.mkdir()
+        print(f"[{i}/{len(plan)}] {cfg.name}: {ticks * SCRAPE_S} s", flush=True)
+        with tempfile.TemporaryDirectory(prefix="gregoreo-stack-") as tmp:
+            work = Path(tmp)
+            if cfg.system == "vm":
+                row = _run_vm(cfg, workload, rules, work, ticks)
+                for log in work.glob("*.log"):
+                    log.rename(d / log.name)
+                if (work / "rules.yml").exists():
+                    (work / "rules.yml").rename(d / "rules.yml")
+            else:
+                row = _run_gregoreo(cfg, workload, work, ticks)
+                for log in work.glob("*.log"):
+                    log.rename(d / log.name)
+        row = asdict(cfg) | row
+        print("   ", {k: v for k, v in row.items() if k not in asdict(cfg)}, flush=True)
+        rows.append(row)
+        _write_csv(out / "stack.csv", rows)
+    return out
+
+
+def _write_csv(path: Path, rows: list[dict]) -> None:
+    keys: list[str] = []
+    for row in rows:
+        keys += [k for k in row if k not in keys]
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=keys)
+        w.writeheader()
+        w.writerows(rows)

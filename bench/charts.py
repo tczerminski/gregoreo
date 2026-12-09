@@ -12,7 +12,6 @@ commit, sync method, Python and machine.
 
 import csv
 import json
-import math
 import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -480,32 +479,23 @@ def chart_timeline(rows, timeline, meta, fmt, scenario):
             f"series takes {create:.2g} busy s without any checks, {with_checks:.2g} s with "
             f"push's K={k}"
         )
-        highlights = [(at[start], PUSH), (poll_at[start], poll_colour(interval))]
+        highlights = [(at[start], PUSH)]
     else:
         start = duration // 2 + 7
-        tick = math.ceil(start / interval) * interval
         baseline = sorted(t["utilization"] for t in push if t["t"] not in (0, start))
         push_base = baseline[len(baseline) // 2]
-        other_ticks = sorted(
-            t["eval_ms"] for t in poll if t["eval_ms"] and t["t"] not in (0, tick)
-        )  # t=0 is the warm-up tick that first meets every series
-        tick_base = other_ticks[len(other_ticks) // 2] / 1000 if other_ticks else float("nan")
-        storm_tick = poll_at[tick]["eval_ms"] / 1000
         what = f"half of the {n:,} series cross the threshold at t={start} s"
         title = (
             f"A storm of {n // 2:,} alerts at once barely registers: push's second goes from "
-            f"{push_base:.2g} to {at[start]['utilization']:.2g} busy s, and the next "
-            f"{interval} s poll tick costs {storm_tick:.2g} s against {tick_base:.2g} s for "
-            "an ordinary tick"
+            f"{push_base:.2g} to {at[start]['utilization']:.2g} busy s"
         )
-        highlights = [(at[start], PUSH), (poll_at[tick], poll_colour(interval))]
+        highlights = [(at[start], PUSH)]
     subtitle = (
         f"Utilization in each second of data time (writes + evaluation); N={n:,}, K={k}, "
-        f"memory mode; {what}. Poll's spikes are its ticks."
+        f"memory mode; {what}. Push only: in-process poll's ticks say nothing about a "
+        "real rule engine's cost (see the stack benchmark)."
     )
     fig, ax = _frame(fmt, title, subtitle, meta)
-    ax.plot([t["t"] for t in poll], [t["utilization"] for t in poll],
-            color=poll_colour(interval), lw=1.6, zorder=2)  # fmt: skip
     ax.plot([t["t"] for t in push], [t["utilization"] for t in push], color=PUSH, lw=1.6,
             zorder=3)  # fmt: skip
     if scenario == "spike":
@@ -520,7 +510,7 @@ def chart_timeline(rows, timeline, meta, fmt, scenario):
     for point, colour in highlights:
         _marker(ax, point["t"], point["utilization"], colour, size=7)
     last = push[-1]["t"]
-    values = [t["utilization"] for t in push + poll if t["utilization"] > 0]
+    values = [t["utilization"] for t in push if t["utilization"] > 0]
     if max(values) / min(values) > 50:
         ax.set_yscale("log")
         ax.set_ylabel("utilization in that second (log scale)")
@@ -532,7 +522,6 @@ def chart_timeline(rows, timeline, meta, fmt, scenario):
     ax.set_xlim(0, last)
     _place(fig, ax, fmt, [
         Label(last, push[-1]["utilization"], "push", PUSH),
-        Label(last, poll[-1]["utilization"], f"poll every {interval} s", poll_colour(interval)),
     ])  # fmt: skip
     return fig, title
 
@@ -607,15 +596,14 @@ def chart_mixed(rows, meta, fmt):
     push = sorted([r for r in sel if r["model"] == "push"], key=lambda r: r["k"])
     if len(push) < 2:
         return None
-    intervals = sorted({r["interval"] for r in sel if r["model"] == "poll"})
+    # In-process poll is left out on purpose: its cost here is a function
+    # call into the same process, not a rule engine querying a TSDB over HTTP;
+    # what polling really costs is measured by `python -m bench stack`.
     top = push[-1]
-    poll_top = {r["interval"]: r for r in sel if r["model"] == "poll" and r["k"] == top["k"]}
-    mid = 15 if 15 in poll_top else intervals[-1]
-    ratio = top["eval_us_per_sample"] / poll_top[mid]["eval_us_per_sample"]
     title = (
         f"With {top['k']:,} varied checks a series matches {top['checks_per_series']:.2g} "
-        f"of them; push pays {top['eval_us_per_sample']:.3g} µs per sample, "
-        f"{_times(ratio)} a {mid} s poll"
+        f"of them, so push pays {top['eval_us_per_sample']:.3g} µs per sample for "
+        f"{top['k']:,} checks"
     )
     subtitle = (
         f"Check evaluation wall time per ingested sample with a mixed, selective rule set; "
@@ -641,18 +629,7 @@ def chart_mixed(rows, meta, fmt):
             textcoords="offset points", ha="right", va="bottom", color=INK_2,
             fontsize=8 * fmt.scale,
         )  # fmt: skip
-    for interval in intervals:
-        pr = sorted(
-            [r for r in sel if r["model"] == "poll" and r["interval"] == interval],
-            key=lambda r: r["k"],
-        )
-        colour = poll_colour(interval)
-        px, py = [r["k"] for r in pr], [r["eval_us_per_sample"] for r in pr]
-        ax.plot(px, py, "-", color=colour, lw=2, zorder=3)
-        for x, y in zip(px, py, strict=True):
-            _marker(ax, x, y, colour, POLL_MARKERS.get(interval, "o"))
-        labels.append(Label(px[-1], py[-1], f"poll every {interval} s: {py[-1]:.3g} µs", colour))
-    ks = sorted({r["k"] for r in sel} | {r["k"] for r in worst})
+    ks = sorted({r["k"] for r in push} | {r["k"] for r in worst})
     ax.set_xscale("log")
     ax.set_yscale("log")
     matches = {r["k"]: r["checks_per_series"] for r in push}
@@ -785,9 +762,10 @@ def render(results: Path) -> list[tuple[str, str]]:
     out = results / "charts"
     charts: list[tuple[str, Callable]] = [
         ("latency", lambda fmt: chart_latency(rows, meta, fmt)),
-        ("cost", lambda fmt: chart_cost(rows, meta, fmt)),
         ("mixed", lambda fmt: chart_mixed(rows, meta, fmt)),
-        ("utilization", lambda fmt: chart_utilization(rows, meta, fmt)),
+        # "cost" and "utilization" compared push with an in-process poll; that
+        # poll is only a model of *when* a poller looks (latency, misses), not
+        # of what it costs, so those charts are gone (see bench/stack.py).
         ("timeline-spike", lambda fmt: chart_timeline(rows, timeline, meta, fmt, "spike")),
         ("timeline-storm", lambda fmt: chart_timeline(rows, timeline, meta, fmt, "storm")),
         ("missed", lambda fmt: chart_missed(rows, meta, fmt)),

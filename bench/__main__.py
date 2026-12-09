@@ -16,6 +16,10 @@ def main() -> None:
     validate_p.add_argument(
         "results", type=Path, nargs="?", help="results dir to save validate.json into"
     )
+    stack_p = sub.add_parser(
+        "stack", help="alerting cost: gregoreo vs VictoriaMetrics + vmalert, real processes"
+    )
+    stack_p.add_argument("--preset", choices=("quick", "full"), default="quick")
     args = parser.parse_args()
 
     if args.command == "run":
@@ -30,6 +34,10 @@ def main() -> None:
         from bench.charts import render
 
         render(args.results)
+    elif args.command == "stack":
+        from bench.stack import STACK_PRESETS, run_stack
+
+        print(run_stack(STACK_PRESETS[args.preset]))
     elif args.command == "validate":
         from bench.validate import validate
 

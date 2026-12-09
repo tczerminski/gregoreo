@@ -13,6 +13,7 @@ testpaths = ["tests"]
 [dependency-groups]
 bench = [
     "matplotlib>=3.11.2",
+    "psutil>=7",
 ]
 dev = [
     "pytest>=9.2.0",
