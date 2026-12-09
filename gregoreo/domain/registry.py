@@ -22,18 +22,27 @@ class SeriesRegistry:
     def __init__(self) -> None:
         self._by_id: dict[SeriesId, Series] = {}
         self._by_labels: dict[Labels, Series] = {}
+        # Inverted index for reads: label pair -> series having it, in id order
+        # (a dict used as an ordered set). Updated only when a series is defined.
+        self._postings: dict[tuple[str, str], dict[SeriesId, None]] = {}
 
     def get(self, labels: Labels) -> Series | None:
         return self._by_labels.get(labels)
 
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
-        """The newest sample of every series whose labels include `matcher`."""
-        wanted = matcher.items()
-        return [
-            (series.id, series.labels, series.samples[-1])
-            for series in self._by_id.values()
-            if series.samples and wanted <= set(series.labels.pairs)
-        ]
+        """The newest sample of every series whose labels include `matcher`, in id order."""
+        if not matcher:
+            candidates = self._by_id.keys()
+        else:
+            postings = sorted((self._postings.get(pair, {}) for pair in matcher.items()), key=len)
+            smallest, rest = postings[0], postings[1:]
+            candidates = [sid for sid in smallest if all(sid in p for p in rest)]
+        out = []
+        for sid in candidates:
+            series = self._by_id[sid]
+            if series.samples:
+                out.append((sid, series.labels, series.samples[-1]))
+        return out
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
         series = self._by_labels.get(labels)
@@ -51,6 +60,8 @@ class SeriesRegistry:
                 series = Series(series_id, labels)
                 self._by_id[series_id] = series
                 self._by_labels[labels] = series
+                for pair in labels.pairs:
+                    self._postings.setdefault(pair, {})[series_id] = None
             case SampleAppended(series_id, sample):
                 series = self._by_id.get(series_id)
                 if series is None:

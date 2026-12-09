@@ -319,7 +319,7 @@ def chart_cost(rows, meta, fmt):
     subtitle = (
         f"Check evaluation wall time per ingested sample; steady scenario, N={n:,}, memory "
         "mode. Push: append time minus the same appends without checks. Poll: tick time, "
-        "including its unindexed query (see SUMMARY.md)."
+        "including its indexed query."
     )
     fig, ax = _frame(fmt, title, subtitle, meta)
     labels = []

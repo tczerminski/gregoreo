@@ -139,10 +139,10 @@ def _caveats(rows: list[dict], meta: dict, validation: dict | None) -> list[str]
     if polls:
         share = sum(r["query_ms"] for r in polls) / sum(r["eval_ms"] for r in polls)
         out.append(
-            f"- **Poll's query has no index.** `TimeSeriesStore.latest` scans every series; "
-            f"over all poll runs it is {share:.0%} of evaluation time. A real TSDB answers it "
-            "from an inverted index, so poll's evaluation cost per tick is overstated by up to "
-            "that share. Each check queries on its own, as a rule in a rule group does."
+            f"- **Poll's query.** `TimeSeriesStore.latest` answers from an inverted label "
+            f"index (the intersection of each matcher pair's series); over all poll runs it is "
+            f"{share:.0%} of evaluation time. Each check queries on its own, as a rule in a "
+            "rule group does, and there is no query cache across checks."
         )
 
     spikes = [r for r in main if r["scenario"] == "spike"]

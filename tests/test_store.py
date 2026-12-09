@@ -155,3 +155,30 @@ def test_latest_is_read_only(path):
         store.latest({"__name__": "cpu"})
         assert os.path.getsize(path) == size
         assert view.counts == {1: 1}
+
+
+def test_latest_intersects_every_label_of_the_matcher(path):
+    with open_store(path) as store:
+        for job in ("api", "db"):
+            for metric in ("cpu", "mem"):
+                store.append({"job": job, "metric": metric}, timestamp=1, value=1.0)
+        store.append({"job": "api", "metric": "cpu", "zone": "a"}, timestamp=1, value=2.0)
+
+        def matched(matcher):
+            return [dict(labels.pairs) for _, labels, _ in store.latest(matcher)]
+
+        assert matched({"job": "api", "metric": "cpu"}) == [
+            {"job": "api", "metric": "cpu"},
+            {"job": "api", "metric": "cpu", "zone": "a"},
+        ]
+        assert matched({"job": "api", "zone": "a"}) == [{"job": "api", "metric": "cpu", "zone": "a"}]
+        assert matched({"job": "api", "zone": "b"}) == []
+        assert matched({"job": "web"}) == []
+
+
+def test_latest_is_rebuilt_on_recovery(path):
+    with open_store(path) as store:
+        store.append({"job": "api"}, timestamp=1, value=1.0)
+        store.append({"job": "db"}, timestamp=1, value=2.0)
+    with open_store(path) as store:
+        assert [s.value for _, _, s in store.latest({"job": "db"})] == [2.0]
