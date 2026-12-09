@@ -82,6 +82,11 @@ class TimeSeriesStore:
         self._registry = SeriesRegistry()
         self._projections = list(projections)
         self._checks = [p for p in self._projections if isinstance(p, Check)]
+        # Checks that got an event since the last drain, in projection order:
+        # only they can have new transitions. By id, since checks may compare
+        # equal; a quarantined check leaves both.
+        self._check_ids = {id(c) for c in self._checks}
+        self._touched: dict[int, Check] = {}
         names = [c.name for c in self._checks]
         if duplicates := sorted({n for n in names if names.count(n) > 1}):
             raise ValueError(f"duplicate check names: {', '.join(duplicates)}")
@@ -98,6 +103,8 @@ class TimeSeriesStore:
                 delivered = entry.event.up_to
             else:
                 self._dispatch(entry)
+        # Every check, in check order, so replay drains like the live path.
+        self._touched = {id(c): c for c in self._checks}
         replayed = sorted(self._drain_checks(), key=_by_lsn)
 
         self._delivered = delivered
@@ -188,6 +195,7 @@ class TimeSeriesStore:
         if isinstance(projection, Check):
             projection.drain()  # decisions about the past: discard
             self._checks.append(projection)
+            self._check_ids.add(id(projection))
 
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
         self._registry.apply(entry.event)  # fatal on error: see the class docstring
@@ -196,6 +204,7 @@ class TimeSeriesStore:
                 for projection in self._routes[series_id]:
                     try:
                         projection.apply(entry)
+                        self._touch(projection)
                     except Exception as error:
                         self._quarantine(projection, entry.lsn, error)
             case SeriesDefined(series_id, labels):
@@ -203,12 +212,17 @@ class TimeSeriesStore:
                 for projection in tuple(self._projections):
                     try:
                         projection.apply(entry)
+                        self._touch(projection)
                         if _wants(projection, labels):
                             route.append(projection)
                     except Exception as error:
                         self._quarantine(projection, entry.lsn, error)
                 # A projection that raised was quarantined before it could join.
                 self._routes[series_id] = tuple(route)
+
+    def _touch(self, projection: Projection) -> None:
+        if id(projection) in self._check_ids:
+            self._touched[id(projection)] = projection  # type: ignore[assignment]
 
     def _quarantine(self, projection: Projection, lsn: int, error: Exception) -> None:
         name = getattr(projection, "name", type(projection).__name__)
@@ -220,6 +234,8 @@ class TimeSeriesStore:
                 self._routes[series_id] = tuple(p for p in route if p is not projection)
         if any(c is projection for c in self._checks):
             self._checks = [c for c in self._checks if c is not projection]
+            self._check_ids.discard(id(projection))
+            self._touched.pop(id(projection), None)
             # Decisions from records before the failing one came from a sound
             # state and keep their place in delivery; whatever the failing
             # record produced is dropped with the half-updated state.
@@ -237,7 +253,8 @@ class TimeSeriesStore:
 
     def _drain_checks(self) -> list[Transition]:
         salvaged, self._salvaged = self._salvaged, []
-        return salvaged + [t for check in self._checks for t in check.drain()]
+        touched, self._touched = self._touched, {}
+        return salvaged + [t for check in touched.values() for t in check.drain()]
 
     def close(self) -> None:
         self._log.close()

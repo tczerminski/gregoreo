@@ -142,3 +142,27 @@ def test_selects_raising_quarantines_at_the_definition_live_and_on_replay(path):
     with open_store(path, projections=[broken]) as store:
         assert [q.lsn for q in store.quarantined] == [quarantine.lsn]
     assert broken.samples == [1]  # the cpu sample before mem was defined
+
+
+class CountingDrains(ThresholdCheck):
+    def __init__(self, name: str, matcher) -> None:
+        super().__init__(name, matcher, threshold=0.9)
+        self.drains = 0
+
+    def drain(self):
+        self.drains += 1
+        return super().drain()
+
+
+def test_only_checks_that_got_an_event_are_drained(path):
+    cpu, disk = (
+        CountingDrains("cpu", {"__name__": "cpu"}),
+        CountingDrains("disk", {"__name__": "disk"}),
+    )
+    with open_store(path, projections=[cpu, disk]) as store:
+        after_start = disk.drains
+        store.append(CPU_A, timestamp=0, value=1.0)  # a new series: both see its definition
+        store.append(CPU_A, timestamp=1, value=1.0)
+        store.append(CPU_A, timestamp=2, value=0.1)
+    assert disk.drains == after_start + 1
+    assert cpu.drains == after_start + 3
