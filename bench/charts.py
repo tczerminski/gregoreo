@@ -602,8 +602,8 @@ def chart_mixed(rows, meta, fmt):
     ratio = top["eval_us_per_sample"] / poll_top[mid]["eval_us_per_sample"]
     title = (
         f"With {top['k']:,} varied checks a series matches {top['checks_per_series']:.2g} "
-        f"of them, yet push pays {top['eval_us_per_sample']:.3g} µs per sample, "
-        f"{_times(ratio)} a {mid} s poll: every sample visits every check"
+        f"of them; push pays {top['eval_us_per_sample']:.3g} µs per sample, "
+        f"{_times(ratio)} a {mid} s poll"
     )
     subtitle = (
         f"Check evaluation wall time per ingested sample with a mixed, selective rule set; "

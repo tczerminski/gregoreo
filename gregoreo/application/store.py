@@ -10,6 +10,8 @@ from gregoreo.domain import (
     Projection,
     Recorded,
     Sample,
+    SampleAppended,
+    SeriesDefined,
     SeriesId,
     SeriesRegistry,
 )
@@ -54,6 +56,12 @@ class TimeSeriesStore:
     again. Warming up a new check discards its decisions: they are about the
     past.
 
+    Samples are routed: when a series is defined, the store asks each
+    projection that is Selective whether it wants the series, and from then on
+    hands that series' samples only to those that do (and to every projection
+    that is not Selective). A sample costs the checks that track its series,
+    not every check in the store. Definitions reach every projection.
+
     A projection whose `apply` raises is quarantined: taken out of dispatch
     and its state no longer trusted. Decisions it made from earlier records
     are still delivered; whatever the failing record produced is dropped. Replay
@@ -80,6 +88,8 @@ class TimeSeriesStore:
         self._notifier = notifier if notifier is not None else Silent()
         self._quarantined: list[Quarantine] = []
         self._salvaged: list[Transition] = []  # from quarantined checks, not yet drained
+        # Series -> the projections its samples go to, in projection order.
+        self._routes: dict[SeriesId, tuple[Projection, ...]] = {}
 
         # No Delivered record yet means nothing has gone out: everything is owed.
         delivered = -1
@@ -157,32 +167,57 @@ class TimeSeriesStore:
         """Attach a new projection: warm it up from history, then keep it live."""
         if isinstance(projection, Check) and projection.name in self._check_names():
             raise ValueError(f"duplicate check name: {projection.name}")
+        wanted: dict[SeriesId, None] = {}  # routed during warm-up too, as on replay
         for entry in self._log.read():
-            if isinstance(entry.event, Delivered):
-                continue
+            match entry.event:
+                case Delivered():
+                    continue
+                case SampleAppended(series_id, _) if series_id not in wanted:
+                    continue
             try:
                 projection.apply(entry)
+                match entry.event:
+                    case SeriesDefined(series_id, labels) if _wants(projection, labels):
+                        wanted[series_id] = None
             except Exception as error:
                 self._quarantine(projection, entry.lsn, error)
                 return
         self._projections.append(projection)
+        for series_id in wanted:
+            self._routes[series_id] = (*self._routes[series_id], projection)
         if isinstance(projection, Check):
             projection.drain()  # decisions about the past: discard
             self._checks.append(projection)
 
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
         self._registry.apply(entry.event)  # fatal on error: see the class docstring
-        for projection in tuple(self._projections):
-            try:
-                projection.apply(entry)
-            except Exception as error:
-                self._quarantine(projection, entry.lsn, error)
+        match entry.event:
+            case SampleAppended(series_id, _):
+                for projection in self._routes[series_id]:
+                    try:
+                        projection.apply(entry)
+                    except Exception as error:
+                        self._quarantine(projection, entry.lsn, error)
+            case SeriesDefined(series_id, labels):
+                route = []
+                for projection in tuple(self._projections):
+                    try:
+                        projection.apply(entry)
+                        if _wants(projection, labels):
+                            route.append(projection)
+                    except Exception as error:
+                        self._quarantine(projection, entry.lsn, error)
+                # A projection that raised was quarantined before it could join.
+                self._routes[series_id] = tuple(route)
 
     def _quarantine(self, projection: Projection, lsn: int, error: Exception) -> None:
         name = getattr(projection, "name", type(projection).__name__)
         logger.error("projection %s quarantined at LSN %d", name, lsn, exc_info=error)
         # By identity: two projections may well compare equal.
         self._projections = [p for p in self._projections if p is not projection]
+        for series_id, route in self._routes.items():
+            if any(p is projection for p in route):
+                self._routes[series_id] = tuple(p for p in route if p is not projection)
         if any(c is projection for c in self._checks):
             self._checks = [c for c in self._checks if c is not projection]
             # Decisions from records before the failing one came from a sound
@@ -212,6 +247,12 @@ class TimeSeriesStore:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+def _wants(projection: Projection, labels: Labels) -> bool:
+    """Whether samples of a series with these labels go to the projection."""
+    selects = getattr(projection, "selects", None)  # Selective, without a slow isinstance
+    return selects is None or selects(labels)
 
 
 def _by_lsn(transition: Transition) -> int:

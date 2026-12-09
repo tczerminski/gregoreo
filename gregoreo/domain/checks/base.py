@@ -76,9 +76,13 @@ class SeriesCheck[S: SeriesState](ABC):
     @abstractmethod
     def evaluate(self, current: S, sample: Sample) -> S: ...
 
+    def selects(self, labels: Labels) -> bool:
+        """Whether this check tracks a series with these labels (see Selective)."""
+        return self._matcher <= set(labels.pairs)
+
     def apply(self, entry: Recorded) -> None:
         match entry.event:
-            case SeriesDefined(series_id, labels) if self._matcher <= set(labels.pairs):
+            case SeriesDefined(series_id, labels) if self.selects(labels):
                 self._labels[series_id] = labels
                 self._states[series_id] = self.initial()
             case SampleAppended(series_id, sample) if series_id in self._states:

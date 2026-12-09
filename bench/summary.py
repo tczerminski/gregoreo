@@ -169,9 +169,10 @@ def _caveats(rows: list[dict], meta: dict, validation: dict | None) -> list[str]
             "- **Mixed checks are one synthetic rule set.** Most select one job and metric, "
             "a few a whole metric, a handful every series (see `bench/rules.py`); at "
             f"K={top['k']} a series matches {top['checks_per_series']:.3g} checks on average. "
-            "Push hands every sample to every check and each one discards what it does not "
-            "track, so its cost grows with K, not with the checks that match; poll pays per "
-            "matching series per tick. A real rule set may be more or less selective."
+            "Push routes a sample only to the checks that select its series (decided once, "
+            "when the series is defined), so it pays per matching check per sample; poll "
+            "pays per matching series per tick. A real rule set may be more or less "
+            "selective."
         )
 
     if any(r["mode"] == "wal" for r in main):
