@@ -15,3 +15,6 @@ wheels/
 # Tooling
 .idea/
 .pytest_cache/
+
+# Benchmark output
+bench/results/

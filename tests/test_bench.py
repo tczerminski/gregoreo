@@ -1,0 +1,100 @@
+"""The benchmark measures what it claims to: same logic, same data, honest latency."""
+
+import pytest
+
+from bench.runner import run_poll, run_push
+from bench.workload import SPIKE_FACTOR, THRESHOLD, Anomaly, Workload
+
+
+def decisions(result):
+    """(series, data time, from, to) of every transition of every check."""
+    return sorted(result.transitions)
+
+
+@pytest.mark.parametrize("scenario", ["steady", "spike", "storm"])
+def test_poll_every_scrape_makes_exactly_the_decisions_push_makes(scenario):
+    workload = Workload.generate(scenario, n=30, duration=120, seed=7)
+    assert workload.anomalies, "the workload must have something to detect"
+
+    push = run_push(workload, "memory", k=2)
+    [poll] = run_poll(workload, "memory", ks=(2,), intervals=(1,))
+
+    assert push.transitions, "push must have fired"
+    assert decisions(poll) == decisions(push)
+
+
+def test_the_same_seed_gives_the_same_workload_and_the_same_decisions():
+    a = Workload.generate("storm", n=40, duration=90, seed=3)
+    b = Workload.generate("storm", n=40, duration=90, seed=3)
+
+    assert a.anomalies == b.anomalies
+    assert all(a.scrape(t) == b.scrape(t) for t in range(a.duration))
+    assert run_push(a, "memory", 1).transitions == run_push(b, "memory", 1).transitions
+    assert Workload.generate("storm", n=40, duration=90, seed=4).anomalies != a.anomalies
+
+
+def test_anomalies_are_the_only_samples_above_the_threshold():
+    workload = Workload.generate("spike", n=20, duration=100, seed=1)
+    for t in range(workload.duration):
+        above = {i for i, v in enumerate(workload.scrape(t)) if v > THRESHOLD}
+        expected = {a.series for a in workload.anomalies if a.start <= t < a.end}
+        assert above == expected
+
+
+def test_storm_crosses_half_of_the_series_in_one_scrape():
+    workload = Workload.generate("storm", n=100, duration=120, seed=5)
+    storm = [a for a in workload.anomalies if a.kind == "storm"]
+    assert len(storm) == 50
+    assert {a.start for a in storm} == {workload.storm_start}
+    assert workload.storm_start % 15 != 0, "the storm must not start on a poll tick"
+
+
+def test_spike_multiplies_the_series_for_its_window():
+    workload = Workload.generate("spike", n=10, duration=100, seed=1)
+    window = workload.spike_window
+    assert len(window) == 30
+    assert workload.series_at(window.start) == 10 * SPIKE_FACTOR
+    assert workload.series_at(window.stop) == 10
+
+
+def tiny(*anomalies):
+    return Workload("steady", n=1, duration=50, seed=0, anomalies=anomalies)
+
+
+def test_poll_latency_is_tick_time_minus_anomaly_start_plus_that_ticks_cost():
+    workload = tiny(Anomaly(series=0, start=7, duration=20))
+    [poll] = run_poll(workload, "memory", ks=(1,), intervals=(15,))
+
+    [detection] = poll.detections()
+    assert detection.fired.timestamp == 15
+    assert detection.data_delay_s == 8
+    tick_cost = dict((t, ev) for t, _, ev in poll.timeline)[15]
+    assert detection.fired.processing_ns == tick_cost > 0
+    assert detection.latency_ns == 8 * 1_000_000_000 + tick_cost
+
+
+def test_push_latency_is_the_cost_of_the_append_that_fired():
+    workload = tiny(Anomaly(series=0, start=7, duration=20))
+    push = run_push(workload, "memory", k=1)
+
+    [detection] = push.detections()
+    assert detection.fired.timestamp == 7
+    assert detection.data_delay_s == 0
+    assert detection.latency_ns == detection.fired.processing_ns > 0
+
+
+def test_an_anomaly_between_two_ticks_is_missed_by_poll_but_not_by_push():
+    workload = tiny(Anomaly(series=0, start=31, duration=5))  # ticks at 30 and 45
+
+    [poll] = run_poll(workload, "memory", ks=(1,), intervals=(15,))
+    push = run_push(workload, "memory", k=1)
+
+    assert [d.fired for d in poll.detections()] == [None]
+    assert [d.fired is not None for d in push.detections()] == [True]
+
+
+def test_wal_mode_measures_its_syncs():
+    workload = Workload("steady", n=1, duration=6, seed=0, anomalies=(Anomaly(0, 3, 2),))
+    push = run_push(workload, "wal", k=1)
+    assert 0 < push.sync_ns <= push.write_ns
+    assert [d.fired is not None for d in push.detections()] == [True]

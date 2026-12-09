@@ -1,0 +1,244 @@
+"""Runs one configuration on the virtual clock and measures what it costs.
+
+push: the store runs the K checks in its write path.
+poll: the store runs no checks; PollingEvaluators (one per poll interval)
+      tick on the same virtual clock right after each scrape. They share one
+      write pass, which is the same no-check write path for every interval.
+"""
+
+import bisect
+import contextlib
+import gc
+import os
+import tempfile
+import time
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+
+import gregoreo.infrastructure.cursor as cursor_module
+import gregoreo.infrastructure.wal as wal_module
+from bench.memlog import MemoryEventLog
+from bench.poll import PollingEvaluator
+from bench.workload import THRESHOLD, Anomaly, Workload
+from gregoreo import open_store
+from gregoreo.application import TimeSeriesStore
+from gregoreo.application.delivery import MemoryCursor
+from gregoreo.domain.checks import CheckState, ThresholdCheck, Transition
+
+MATCHER = {"job": "bench"}
+MODES = ("memory", "wal")
+REFERENCE_CHECK = "c000"  # all K checks are identical; latency is read from the first
+
+
+def make_checks(k: int) -> list[ThresholdCheck]:
+    """K identical checks matching every series, for_duration=0: latency is pure detection."""
+    return [ThresholdCheck(f"c{i:03d}", MATCHER, threshold=THRESHOLD) for i in range(k)]
+
+
+@dataclass(frozen=True, slots=True)
+class Fired:
+    """A FIRING transition of the reference check, with what it cost to produce."""
+
+    series: int
+    timestamp: int  # data time of the sample (push) or of the tick (poll)
+    processing_ns: int  # push: the append that produced it; poll: the whole tick
+    queue_ns: int | None = None  # push only: from the start of the scrape to the end of that append
+
+
+@dataclass(frozen=True, slots=True)
+class Detection:
+    anomaly: Anomaly
+    fired: Fired | None
+
+    @property
+    def data_delay_s(self) -> int | None:
+        return None if self.fired is None else self.fired.timestamp - self.anomaly.start
+
+    @property
+    def latency_ns(self) -> int | None:
+        """Data-time delay plus measured processing time."""
+        if self.fired is None:
+            return None
+        return self.data_delay_s * 1_000_000_000 + self.fired.processing_ns
+
+
+@dataclass
+class RunResult:
+    workload: Workload
+    mode: str
+    k: int
+    model: str  # "push" or "poll"
+    interval: int  # poll interval in seconds; 0 for push
+    write_ns: int = 0  # wall time of all appends
+    write_cpu_ns: int = 0
+    sync_ns: int = 0  # part of write_ns spent in sync calls (wal mode)
+    eval_ns: int = 0  # poll: wall time of all ticks
+    eval_cpu_ns: int = 0
+    query_ns: int = 0  # poll: part of eval_ns spent in store.latest
+    fired: list[Fired] = field(default_factory=list)
+    transitions: list[tuple[int, int, str, str]] = field(default_factory=list)
+    timeline: list[tuple[int, int, int]] = field(default_factory=list)  # (t, write_ns, eval_ns)
+
+    @property
+    def processing_ns(self) -> int:
+        return self.write_ns + self.eval_ns
+
+    @property
+    def utilization(self) -> float:
+        """Processing wall time per second of data time; above 1.0 it cannot keep up."""
+        return self.processing_ns / (self.workload.duration * 1e9)
+
+    def detections(self) -> list[Detection]:
+        """Each anomaly paired with the first FIRING of its series inside its window."""
+        by_series: dict[int, list[Fired]] = {}
+        for f in sorted(self.fired, key=lambda f: f.timestamp):
+            by_series.setdefault(f.series, []).append(f)
+        out = []
+        for a in self.workload.anomalies:
+            fired = by_series.get(a.series, [])
+            i = bisect.bisect_left([f.timestamp for f in fired], a.start)
+            hit = fired[i] if i < len(fired) and fired[i].timestamp < a.end else None
+            out.append(Detection(a, hit))
+        return out
+
+
+class _Recorder:
+    def __init__(self) -> None:
+        self.transitions: list[Transition] = []
+
+    def notify(self, transition: Transition) -> None:
+        self.transitions.append(transition)
+
+
+@contextlib.contextmanager
+def _timed_sync(result_box: list[int]) -> Iterator[None]:
+    """Count wall time spent in the WAL's and the cursor's sync calls."""
+    originals = (wal_module.sync, cursor_module.sync, cursor_module.sync_directory)
+
+    def timed(fn):
+        def wrapper(*args):
+            t0 = time.perf_counter_ns()
+            try:
+                return fn(*args)
+            finally:
+                result_box[0] += time.perf_counter_ns() - t0
+
+        return wrapper
+
+    wal_module.sync = timed(originals[0])
+    cursor_module.sync = timed(originals[1])
+    cursor_module.sync_directory = timed(originals[2])
+    try:
+        yield
+    finally:
+        wal_module.sync, cursor_module.sync, cursor_module.sync_directory = originals
+
+
+@contextlib.contextmanager
+def _store(mode: str, checks, notifier) -> Iterator[TimeSeriesStore]:
+    if mode == "memory":
+        yield TimeSeriesStore(MemoryEventLog(), checks, notifier, MemoryCursor())
+    elif mode == "wal":
+        with (
+            tempfile.TemporaryDirectory(prefix="gregoreo-bench-") as d,
+            open_store(os.path.join(d, "wal.bin"), checks, notifier) as store,
+        ):
+            yield store
+    else:
+        raise ValueError(f"unknown mode {mode!r}")
+
+
+def _series(transition: Transition) -> int:
+    return int(dict(transition.labels.pairs)["series"])
+
+
+def _key(t: Transition) -> tuple[int, int, str, str]:
+    return (_series(t), t.timestamp, t.from_state.name, t.to_state.name)
+
+
+def run_push(workload: Workload, mode: str, k: int) -> RunResult:
+    result = RunResult(workload, mode, k, "push", 0)
+    recorder = _Recorder()
+    synced = [0]
+    labels = workload.labels
+    perf, cpu = time.perf_counter_ns, time.process_time_ns
+    gc.collect()
+    with _timed_sync(synced), _store(mode, make_checks(k), recorder) as store:
+        for t in range(workload.duration):
+            values = workload.scrape(t)  # generating data is not measured
+            seen, s0 = len(recorder.transitions), synced[0]
+            c0 = cpu()
+            w0 = perf()
+            for i, value in enumerate(values):
+                a0 = perf()
+                store.append(labels[i], t, value)
+                a1 = perf()
+                if len(recorder.transitions) != seen:
+                    for tr in recorder.transitions[seen:]:
+                        result.transitions.append(_key(tr))
+                        if tr.check == REFERENCE_CHECK and tr.to_state is CheckState.FIRING:
+                            result.fired.append(Fired(_series(tr), t, a1 - a0, a1 - w0))
+                    seen = len(recorder.transitions)
+            w1 = perf()
+            result.write_cpu_ns += cpu() - c0
+            result.write_ns += w1 - w0
+            result.sync_ns += synced[0] - s0
+            result.timeline.append((t, w1 - w0, 0))
+    return result
+
+
+def run_poll(
+    workload: Workload, mode: str, ks: Sequence[int], intervals: Sequence[int]
+) -> list[RunResult]:
+    """One write pass with no checks; one evaluator, with its own K checks, per (K, interval).
+
+    Evaluators are timed one by one: each stands for a separate rule
+    evaluator reading the same database, and its utilization is the shared
+    write cost plus its own evaluation cost.
+    """
+    pairs = [(k, interval) for k in ks for interval in intervals]
+    results = [RunResult(workload, mode, k, "poll", interval) for k, interval in pairs]
+    synced = [0]
+    labels = workload.labels
+    perf, cpu = time.perf_counter_ns, time.process_time_ns
+    gc.collect()
+    with _timed_sync(synced), _store(mode, (), None) as store:
+        evaluators = [
+            PollingEvaluator(store, make_checks(k), MATCHER, interval) for k, interval in pairs
+        ]
+        for t in range(workload.duration):
+            values = workload.scrape(t)
+            s0 = synced[0]
+            c0 = cpu()
+            w0 = perf()
+            for i, value in enumerate(values):
+                # The same per-append instrumentation as push, so the no-check
+                # write time is a fair baseline for push's evaluation cost.
+                a0 = perf()
+                store.append(labels[i], t, value)
+                a1 = perf()
+                if a1 < a0:
+                    raise AssertionError("perf_counter went backwards")
+            w1 = perf()
+            write_cpu = cpu() - c0
+            for result in results:
+                result.write_ns += w1 - w0
+                result.write_cpu_ns += write_cpu
+                result.sync_ns += synced[0] - s0
+            for result, evaluator in zip(results, evaluators, strict=True):
+                spent = 0
+                if evaluator.due(t):
+                    c0 = cpu()
+                    e0 = perf()
+                    transitions = evaluator.tick(t)
+                    spent = perf() - e0
+                    result.eval_cpu_ns += cpu() - c0
+                    result.eval_ns += spent
+                    for tr in transitions:
+                        result.transitions.append(_key(tr))
+                        if tr.check == REFERENCE_CHECK and tr.to_state is CheckState.FIRING:
+                            result.fired.append(Fired(_series(tr), t, spent))
+                result.timeline.append((t, w1 - w0, spent))
+        for result, evaluator in zip(results, evaluators, strict=True):
+            result.query_ns = evaluator.query_ns
+    return results

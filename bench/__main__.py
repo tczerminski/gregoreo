@@ -1,0 +1,37 @@
+import argparse
+from pathlib import Path
+
+from bench.presets import PRESETS
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="python -m bench", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    run_p = sub.add_parser("run", help="run a preset and write bench/results/<timestamp>/")
+    run_p.add_argument("--preset", choices=sorted(PRESETS), default="quick")
+    run_p.add_argument("--no-charts", action="store_true", help="skip rendering charts")
+    charts_p = sub.add_parser("charts", help="render charts and SUMMARY.md for a results dir")
+    charts_p.add_argument("results", type=Path)
+    sub.add_parser("validate", help="check the virtual clock against a real-time run")
+    args = parser.parse_args()
+
+    if args.command == "run":
+        from bench.run import run
+
+        out = run(PRESETS[args.preset])
+        if not args.no_charts:
+            from bench.charts import render
+
+            render(out)
+    elif args.command == "charts":
+        from bench.charts import render
+
+        render(args.results)
+    elif args.command == "validate":
+        from bench.validate import validate
+
+        raise SystemExit(0 if validate() else 1)
+
+
+if __name__ == "__main__":
+    main()
