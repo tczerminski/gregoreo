@@ -4,7 +4,15 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from gregoreo.application.delivery import DeliveryCursor, MemoryCursor, Notifier, Silent
-from gregoreo.domain import DomainEvent, Labels, Projection, Recorded, Sample, SeriesRegistry
+from gregoreo.domain import (
+    DomainEvent,
+    Labels,
+    Projection,
+    Recorded,
+    Sample,
+    SeriesId,
+    SeriesRegistry,
+)
 from gregoreo.domain.checks import Check, Transition
 
 logger = logging.getLogger(__name__)
@@ -125,6 +133,14 @@ class TimeSeriesStore:
         if safe and safe[-1] > self._delivered:
             self._delivered = safe[-1]
             self._cursor.save(self._delivered)
+
+    def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
+        """Read-only: the newest sample of every series whose labels include `matcher`.
+
+        Not part of the write path; it exists so a polling evaluator can be
+        compared against checks evaluated on write.
+        """
+        return self._registry.latest(matcher)
 
     @property
     def pending(self) -> tuple[Transition, ...]:

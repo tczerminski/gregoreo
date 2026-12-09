@@ -129,3 +129,29 @@ def test_out_of_order_sample_is_rejected_before_it_reaches_the_log(path):
             store.append({"__name__": "cpu"}, timestamp=9, value=2.0)
     assert os.path.getsize(path) == size
     assert view.counts == {1: 1}
+
+
+def test_latest_returns_the_newest_sample_of_each_matching_series(path):
+    with open_store(path) as store:
+        store.append({"__name__": "cpu", "host": "a"}, timestamp=1, value=1.0)
+        store.append({"__name__": "cpu", "host": "a"}, timestamp=2, value=2.0)
+        store.append({"__name__": "cpu", "host": "b"}, timestamp=1, value=3.0)
+        store.append({"__name__": "mem", "host": "a"}, timestamp=1, value=4.0)
+
+        rows = store.latest({"__name__": "cpu"})
+        assert [(labels.pairs, sample) for _, labels, sample in rows] == [
+            ((("__name__", "cpu"), ("host", "a")), Sample(2, 2.0)),
+            ((("__name__", "cpu"), ("host", "b")), Sample(1, 3.0)),
+        ]
+        assert len(store.latest({})) == 3  # the empty matcher matches everything
+        assert store.latest({"__name__": "disk"}) == []
+
+
+def test_latest_is_read_only(path):
+    view = SamplesPerSeries()
+    with open_store(path, projections=[view]) as store:
+        store.append({"__name__": "cpu"}, timestamp=1, value=1.0)
+        size = os.path.getsize(path)
+        store.latest({"__name__": "cpu"})
+        assert os.path.getsize(path) == size
+        assert view.counts == {1: 1}

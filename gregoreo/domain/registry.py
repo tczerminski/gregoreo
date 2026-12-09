@@ -1,3 +1,5 @@
+from collections.abc import Mapping
+
 from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.series import Sample, Series, SeriesId
@@ -23,6 +25,15 @@ class SeriesRegistry:
 
     def get(self, labels: Labels) -> Series | None:
         return self._by_labels.get(labels)
+
+    def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
+        """The newest sample of every series whose labels include `matcher`."""
+        wanted = matcher.items()
+        return [
+            (series.id, series.labels, series.samples[-1])
+            for series in self._by_id.values()
+            if series.samples and wanted <= set(series.labels.pairs)
+        ]
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
         series = self._by_labels.get(labels)
