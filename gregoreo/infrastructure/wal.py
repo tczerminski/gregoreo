@@ -61,7 +61,18 @@ class WriteAheadLog:
     """
 
     def __init__(self, path: str | os.PathLike) -> None:
-        self._fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o644)
+        try:
+            self._fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC, 0o644)
+        except FileExistsError:
+            self._fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+        else:
+            # A new file's name lives in its directory: without this, a crash
+            # could lose the whole log even though every record was synced.
+            try:
+                sync_directory(os.path.dirname(os.path.abspath(path)))
+            except BaseException:
+                os.close(self._fd)
+                raise
         self._lsn: int | None = None
 
     @property

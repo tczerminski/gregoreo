@@ -103,3 +103,14 @@ def test_sync_directory_accepts_a_directory(tmp_path):
     from gregoreo.infrastructure.wal import sync_directory
 
     sync_directory(tmp_path)  # must not raise
+
+
+def test_creating_the_log_syncs_its_directory_once(tmp_path, monkeypatch):
+    import gregoreo.infrastructure.wal as wal_module
+
+    synced = []
+    monkeypatch.setattr(wal_module, "sync_directory", synced.append)
+    path = tmp_path / "wal.bin"
+    WriteAheadLog(path).close()
+    WriteAheadLog(path).close()  # opening an existing log changes no directory entry
+    assert synced == [str(tmp_path)]
