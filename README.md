@@ -42,7 +42,20 @@ Early. What exists today:
     `resolve_for`. Durations are data time (sample timestamps), never the
     wall clock. With `max_gap`, a sample arriving after a longer silence
     restarts any running clock: the silence can't count towards a duration.
-    A gap never changes the state by itself.
+    A gap never changes the state by itself. Internally it is an explicit
+    automaton with one extra phase, RESOLVING, which is still FIRING from the
+    outside:
+
+    ```mermaid
+    stateDiagram-v2
+        direction LR
+        OK --> PENDING: above
+        PENDING --> FIRING: above, held ≥ for_duration
+        PENDING --> OK: below
+        FIRING --> RESOLVING: below
+        RESOLVING --> OK: below, held ≥ resolve_for
+        RESOLVING --> FIRING: above
+    ```
   - `NOfMCheck` — fires while at least n of the last m samples are above a
     threshold. It has no gap rule yet.
 - **Notifications** — only on the live path. Decisions are derived data and

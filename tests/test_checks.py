@@ -1,11 +1,15 @@
 import dataclasses
 
 from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+import pytest
+
 from gregoreo.domain.checks import (
     CheckState,
     NOfMCheck,
     SeriesCheck,
     ThresholdCheck,
+    ThresholdPhase,
+    ThresholdState,
     Transition,
 )
 
@@ -159,6 +163,45 @@ def test_threshold_gap_is_per_series():
     assert check.state(SeriesId(1)).since == 100
 
 
+# Every edge of the threshold automaton, as (phase, since) -> sample -> (phase, since).
+# Defaults: for_duration=30, resolve_for=20, max_gap=60; the previous sample was at 100.
+P = ThresholdPhase
+EDGES = [
+    # from      since  ts   value  to           since  check overrides      why
+    (P.OK,        None, 110, 1.0, P.PENDING,    110,   {},                  "breach starts the clock"),
+    (P.OK,        None, 110, 1.0, P.FIRING,     None,  {"for_duration": 0}, "no debounce: fire at once"),
+    (P.OK,        None, 110, 0.1, P.OK,         None,  {},                  "still fine"),
+    (P.PENDING,   90,   110, 1.0, P.PENDING,    90,    {},                  "held 20 < 30"),
+    (P.PENDING,   80,   110, 1.0, P.FIRING,     None,  {},                  "held 30 >= 30"),
+    (P.PENDING,   0,    200, 1.0, P.PENDING,    200,   {},                  "gap restarts the clock"),
+    (P.PENDING,   90,   110, 0.1, P.OK,         None,  {},                  "breach ends"),
+    (P.FIRING,    None, 110, 1.0, P.FIRING,     None,  {},                  "still firing"),
+    (P.FIRING,    None, 110, 0.1, P.RESOLVING,  110,   {},                  "dip starts the clock"),
+    (P.FIRING,    None, 110, 0.1, P.OK,         None,  {"resolve_for": 0},  "no debounce: resolve at once"),
+    (P.RESOLVING, 100,  110, 1.0, P.FIRING,     None,  {},                  "dip forgotten"),
+    (P.RESOLVING, 100,  110, 0.1, P.RESOLVING,  100,   {},                  "below 10 < 20"),
+    (P.RESOLVING, 90,   110, 0.1, P.OK,         None,  {},                  "below 20 >= 20"),
+    (P.RESOLVING, 0,    200, 0.1, P.RESOLVING,  200,   {},                  "gap restarts the clock"),
+]
+
+
+@pytest.mark.parametrize(
+    "from_phase, since, ts, value, to_phase, to_since, overrides",
+    [edge[:7] for edge in EDGES],
+    ids=[f"{e[0].name}->{e[4].name}: {e[7]}" for e in EDGES],
+)
+def test_threshold_automaton_edge(from_phase, since, ts, value, to_phase, to_since, overrides):
+    params = {"threshold": 0.9, "for_duration": 30, "resolve_for": 20, "max_gap": 60} | overrides
+    check = ThresholdCheck("cpu_high", CPU, **params)
+    after = check.evaluate(ThresholdState(from_phase, since, last_seen=100), Sample(ts, value))
+    assert (after.phase, after.since, after.last_seen) == (to_phase, to_since, ts)
+
+
+def test_threshold_resolving_is_still_firing_from_outside():
+    assert ThresholdState(ThresholdPhase.RESOLVING).state is FIRING
+    assert {ThresholdState(p).state for p in ThresholdPhase} == {OK, PENDING, FIRING}
+
+
 # --- NOfMCheck --------------------------------------------------------------
 
 
@@ -235,7 +278,7 @@ def test_check_state_is_plain_data():
     check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 100, 1.0))
     assert dataclasses.asdict(check.state(SeriesId(1))) == {
-        "state": PENDING, "since": 100, "below_since": None, "last_seen": 100,
+        "phase": ThresholdPhase.PENDING, "since": 100, "last_seen": 100,
     }
 
 

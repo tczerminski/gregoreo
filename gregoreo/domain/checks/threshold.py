@@ -1,32 +1,61 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import Enum
 
 from gregoreo.domain.checks.base import CheckState, SeriesCheck
 from gregoreo.domain.series import Sample
 
-OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
+
+class ThresholdPhase(Enum):
+    """Where a series is in the threshold automaton.
+
+    Two phases run a clock: PENDING waits to fire, RESOLVING waits to
+    resolve. From the outside RESOLVING is still FIRING.
+    """
+
+    OK = "ok"
+    PENDING = "pending"
+    FIRING = "firing"
+    RESOLVING = "resolving"
+
+
+_PUBLIC = {
+    ThresholdPhase.OK: CheckState.OK,
+    ThresholdPhase.PENDING: CheckState.PENDING,
+    ThresholdPhase.FIRING: CheckState.FIRING,
+    ThresholdPhase.RESOLVING: CheckState.FIRING,
+}
 
 
 @dataclass(frozen=True, slots=True)
 class ThresholdState:
-    state: CheckState = OK
-    since: int | None = None        # first sample of the current breach
-    below_since: int | None = None  # while FIRING: first sample of the current dip
-    last_seen: int | None = None    # previous sample of the series, for the gap rule
+    phase: ThresholdPhase = ThresholdPhase.OK
+    since: int | None = None      # when the clock of a PENDING/RESOLVING phase started
+    last_seen: int | None = None  # previous sample of the series, for the gap rule
+
+    @property
+    def state(self) -> CheckState:
+        return _PUBLIC[self.phase]
 
 
 class ThresholdCheck(SeriesCheck[ThresholdState]):
     """Fires once the value has stayed above `threshold` for `for_duration`,
     and resolves once it has stayed at or below it for `resolve_for`.
 
-    Time is data time: durations are measured between sample timestamps, so
-    replaying the log reproduces exactly the same decisions.
+             above            held ≥ for              below            held ≥ resolve_for
+        OK ────────▶ PENDING ────────────▶ FIRING ──────────▶ RESOLVING ──────────────────▶ OK
+         ▲              │                    ▲                    │
+         └──── below ───┘                    └────── above ───────┘
 
-    With `max_gap` set, a sample arriving more than `max_gap` after the
-    previous one restarts any running clock at that sample: nobody knows what
-    the value did during the silence, so it can't count towards a duration.
-    A gap never changes the state by itself; noticing that data stopped
-    arriving altogether is a job for a wall-clock based system alert.
+    With a zero duration the timed phase is skipped (OK -> FIRING, FIRING -> OK).
+
+    Time is data time: durations are measured between sample timestamps, so
+    replaying the log reproduces exactly the same decisions. With `max_gap`
+    set, a sample arriving more than `max_gap` after the previous one restarts
+    a running clock at that sample: nobody knows what the value did during the
+    silence, so it can't count towards a duration. A gap never changes the
+    phase by itself; noticing that data stopped arriving altogether is a job
+    for a wall-clock based system alert.
     """
 
     def __init__(self, name: str, matcher: Mapping[str, str], threshold: float,
@@ -50,17 +79,27 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         above = sample.value > self.threshold  # NaN is not above
         gap = (self.max_gap is not None and current.last_seen is not None
                and now - current.last_seen > self.max_gap)
-        match current.state, above:
-            case CheckState.FIRING, True:
-                return ThresholdState(FIRING, current.since, last_seen=now)  # dip forgotten
-            case CheckState.FIRING, False:
-                below_since = now if current.below_since is None or gap else current.below_since
-                if now - below_since >= self.resolve_for:
-                    return ThresholdState(last_seen=now)
-                return ThresholdState(FIRING, current.since, below_since, now)
-            case _, True:  # OK or PENDING
-                since = now if current.since is None or gap else current.since
-                state = FIRING if now - since >= self.for_duration else PENDING
-                return ThresholdState(state, since, last_seen=now)
-            case _, False:  # OK or PENDING: a pending breach ends right away
-                return ThresholdState(last_seen=now)
+        running = now if gap else current.since  # a running clock, restarted after a gap
+
+        match current.phase, above:
+            case ThresholdPhase.OK, True:
+                return self._wait(ThresholdPhase.PENDING, now, now, self.for_duration, ThresholdPhase.FIRING)
+            case ThresholdPhase.PENDING, True:
+                return self._wait(ThresholdPhase.PENDING, running, now, self.for_duration, ThresholdPhase.FIRING)
+            case ThresholdPhase.FIRING, False:
+                return self._wait(ThresholdPhase.RESOLVING, now, now, self.resolve_for, ThresholdPhase.OK)
+            case ThresholdPhase.RESOLVING, False:
+                return self._wait(ThresholdPhase.RESOLVING, running, now, self.resolve_for, ThresholdPhase.OK)
+            case (ThresholdPhase.OK | ThresholdPhase.PENDING), False:
+                return ThresholdState(ThresholdPhase.OK, last_seen=now)
+            case (ThresholdPhase.FIRING | ThresholdPhase.RESOLVING), True:
+                return ThresholdState(ThresholdPhase.FIRING, last_seen=now)
+        raise AssertionError(f"unhandled {current.phase} / above={above}")
+
+    @staticmethod
+    def _wait(phase: ThresholdPhase, since: int, now: int, duration: int,
+              then: ThresholdPhase) -> ThresholdState:
+        """Stay in a timed phase until `duration` has passed since `since`, then move on."""
+        if now - since >= duration:
+            return ThresholdState(then, last_seen=now)
+        return ThresholdState(phase, since, now)
