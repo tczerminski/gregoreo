@@ -68,5 +68,21 @@ What a bad sample in a batch does:
 - A crash tears at most the last record: a whole batch is lost, or the last
   part of a split one. A batch is atomic only up to 64 KiB.
 - Recovery and replay decode several events per record.
-- Benchmark: see the group commit rows (mode `wal-batch`) in the results and
-  the numbers below.
+- Measured (run 20261209T122708Z, commit 4d7ab4f, `F_FULLFSYNC` on an M3
+  Pro, steady, push, K=1), append wall time per sample:
+
+  | | N=100 | N=1,000 | N=10,000 |
+  |---|---|---|---|
+  | WAL, sync per sample | 2.37 ms | - | - |
+  | WAL, sync per scrape | 66 µs | 15 µs | 6.0 µs |
+  | memory, no sync | 4.0 µs | 4.1 µs | 4.8 µs |
+
+  At N=100 push's utilization drops from 0.24 to 0.0066 (36x). At N=10,000
+  durability costs about 1.2 µs per sample over memory.
+- Push latency with group commit is the batch's wall time: 7.9 ms (N=100),
+  16 ms (N=1,000), 54 ms (N=10,000) at K=1; with K=100 at N=10,000 it is
+  ~1 s, because the checks, not the WAL, then take a core (utilization 1.03,
+  memory mode 1.07).
+- A single `append` is a batch of one and pays its machinery: about 1 µs
+  more per sample in memory (3.0 -> 4.0 µs). A fast path for one sample is an
+  option if that matters.

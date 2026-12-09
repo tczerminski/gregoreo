@@ -187,7 +187,10 @@ def _caveats(rows: list[dict], meta: dict, validation: dict | None) -> list[str]
             "`append_batch`: one sync per scrape (a scrape over 64 KiB is split into several "
             "records, each synced), and checks see a sample only once its batch is durable. "
             "Push latency and processing there are the whole batch's wall time, so they grow "
-            "with N, unlike in the other modes, where they are one append's."
+            "with N, unlike in the other modes, where they are one append's. Poll's latency, "
+            "as specified, is tick time minus anomaly start plus the tick's cost: it does not "
+            "count writing the scrape that made the sample visible, so next to group commit "
+            "it is the more flattering of the two."
         )
 
     few = sorted({(r["mode"], r["n"], r["interval"], r["ticks"]) for r in main
