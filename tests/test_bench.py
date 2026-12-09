@@ -98,3 +98,32 @@ def test_wal_mode_measures_its_syncs():
     push = run_push(workload, "wal", k=1)
     assert 0 < push.sync_ns <= push.write_ns
     assert [d.fired is not None for d in push.detections()] == [True]
+
+
+def test_an_anomaly_seen_while_the_alert_still_fires_is_merged():
+    # Ticks at 0, 15, 30, 45: the tick at 15 fires for the first anomaly, the
+    # tick at 30 falls in the second one, and no tick sees the gap between.
+    workload = tiny(Anomaly(0, start=14, duration=5), Anomaly(0, start=22, duration=10))
+    [poll] = run_poll(workload, "memory", ks=(1,), intervals=(15,))
+
+    assert [d.status for d in poll.detections()] == ["detected", "merged"]
+    assert [d.status for d in run_push(workload, "memory", k=1).detections()] == [
+        "detected",
+        "detected",
+    ]
+
+
+def test_an_anomaly_no_tick_falls_into_is_unseen():
+    workload = tiny(Anomaly(0, start=14, duration=5), Anomaly(0, start=31, duration=5))
+    [poll] = run_poll(workload, "memory", ks=(1,), intervals=(15,))
+
+    assert [d.status for d in poll.detections()] == ["detected", "unseen"]
+
+
+def test_every_merged_anomaly_started_while_its_alert_was_firing():
+    """Merged is derived from the tick schedule; the transitions must agree."""
+    workload = Workload.generate("steady", n=100, duration=300, seed=9)
+    polls = run_poll(workload, "memory", ks=(1,), intervals=(15, 60))
+    merged = [(p, d) for p in polls for d in p.detections() if d.status == "merged"]
+    assert merged, "the workload must produce merges for this test to mean anything"
+    assert all(p.firing_at(d.anomaly.series, d.anomaly.start) for p, d in merged)

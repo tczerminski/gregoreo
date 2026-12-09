@@ -20,13 +20,13 @@ MAX_POLL_STATES = 1_000_000  # split the poll pass by K above this many per-seri
 
 COLUMNS = [
     "scenario", "mode", "n", "k", "model", "interval", "repeat", "ticks",
-    "duration_s", "samples", "series_peak", "anomalies", "detected", "missed",
+    "duration_s", "samples", "series_peak", "anomalies", "detected", "missed", "unseen", "merged",
     "latency_p50_ms", "latency_p99_ms", "latency_max_ms",
     "data_delay_p50_s", "processing_p50_ms", "processing_p99_ms",
     "queue_p50_ms", "queue_p99_ms",
     "write_ms", "sync_ms", "eval_ms", "query_ms", "write_cpu_ms", "eval_cpu_ms",
     "utilization", "peak_utilization_1s", "write_us_per_sample", "eval_us_per_sample",
-    "transitions",
+    "transitions", "by_duration",
 ]  # fmt: skip
 TIMELINE_COLUMNS = [
     "scenario", "mode", "n", "k", "model", "interval", "t", "write_ms", "eval_ms", "utilization",
@@ -62,7 +62,9 @@ def row(result: RunResult, repeat: int) -> dict:
         "ticks": -(-w.duration // result.interval) if result.interval else w.duration,
         "duration_s": w.duration, "samples": w.samples, "series_peak": w.max_series,
         "anomalies": len(detections), "detected": len(hits),
-        "missed": len(detections) - len(hits),
+        "missed": sum(d.missed for d in detections),
+        "unseen": sum(d.status == "unseen" for d in detections),
+        "merged": sum(d.status == "merged" for d in detections),
         "latency_p50_ms": _ms(percentile(latencies, 0.5)),
         "latency_p99_ms": _ms(percentile(latencies, 0.99)),
         "latency_max_ms": _ms(max(latencies, default=None)),
@@ -78,7 +80,20 @@ def row(result: RunResult, repeat: int) -> dict:
         "write_us_per_sample": result.write_ns / w.samples / 1e3,
         "eval_us_per_sample": None,  # filled in by attach_eval_cost
         "transitions": len(result.transitions),
+        "by_duration": json.dumps(_by_duration(detections), separators=(",", ":")),
     }  # fmt: skip
+
+
+def _by_duration(detections) -> dict[str, list[int]]:
+    """Steady anomalies by length: {"seconds": [unseen, merged, total]}."""
+    out: dict[str, list[int]] = {}
+    for d in detections:
+        if d.anomaly.kind == "steady":
+            counts = out.setdefault(str(d.anomaly.duration), [0, 0, 0])
+            counts[0] += d.status == "unseen"
+            counts[1] += d.status == "merged"
+            counts[2] += 1
+    return dict(sorted(out.items(), key=lambda kv: int(kv[0])))
 
 
 def attach_eval_cost(rows: list[dict]) -> None:

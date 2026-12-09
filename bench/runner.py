@@ -47,8 +47,29 @@ class Fired:
 
 @dataclass(frozen=True, slots=True)
 class Detection:
+    """What became of one anomaly.
+
+    detected: the reference check went to FIRING inside the anomaly's window.
+    Otherwise it is missed (it never produced a FIRING), in one of two ways:
+    unseen:   no evaluation fell inside the window (poll: no tick did);
+    merged:   an evaluation saw it, but the alert was still firing from an
+              earlier anomaly of the same series, because the evaluator never
+              saw the series back below the threshold in between.
+    """
+
     anomaly: Anomaly
     fired: Fired | None
+    seen: bool = True
+
+    @property
+    def status(self) -> str:
+        if self.fired is not None:
+            return "detected"
+        return "merged" if self.seen else "unseen"
+
+    @property
+    def missed(self) -> bool:
+        return self.fired is None
 
     @property
     def data_delay_s(self) -> int | None:
@@ -76,6 +97,7 @@ class RunResult:
     eval_cpu_ns: int = 0
     query_ns: int = 0  # poll: part of eval_ns spent in store.latest
     fired: list[Fired] = field(default_factory=list)
+    resolved: list[tuple[int, int]] = field(default_factory=list)  # (series, t) back to OK
     transitions: list[tuple[int, int, str, str]] = field(default_factory=list)
     timeline: list[tuple[int, int, int]] = field(default_factory=list)  # (t, write_ns, eval_ns)
 
@@ -98,8 +120,27 @@ class RunResult:
             fired = by_series.get(a.series, [])
             i = bisect.bisect_left([f.timestamp for f in fired], a.start)
             hit = fired[i] if i < len(fired) and fired[i].timestamp < a.end else None
-            out.append(Detection(a, hit))
+            out.append(Detection(a, hit, self.evaluated_during(a.start, a.end)))
         return out
+
+    def evaluated_during(self, start: int, end: int) -> bool:
+        """Whether any evaluation ran in [start, end): every scrape for push, the
+        ticks for poll (the evaluator ticks exactly when t % interval == 0)."""
+        if self.model == "push":
+            return start < self.workload.duration
+        first_tick = -(-start // self.interval) * self.interval
+        return first_tick < min(end, self.workload.duration)
+
+    def firing_at(self, series: int, t: int) -> bool:
+        """Whether the reference check's alert for `series` was on just before t."""
+        changes = [(f.timestamp, True) for f in self.fired if f.series == series]
+        changes += [(r, False) for s, r in self.resolved if s == series]
+        state = False
+        for when, on in sorted(changes):
+            if when >= t:
+                break
+            state = on
+        return state
 
 
 class _Recorder:
@@ -156,6 +197,13 @@ def _key(t: Transition) -> tuple[int, int, str, str]:
     return (_series(t), t.timestamp, t.from_state.name, t.to_state.name)
 
 
+def _note(result: RunResult, tr: Transition, t: int, processing: int, queue: int | None) -> None:
+    if tr.to_state is CheckState.FIRING:
+        result.fired.append(Fired(_series(tr), t, processing, queue))
+    elif tr.to_state is CheckState.OK:
+        result.resolved.append((_series(tr), t))
+
+
 def run_push(workload: Workload, mode: str, k: int) -> RunResult:
     result = RunResult(workload, mode, k, "push", 0)
     recorder = _Recorder()
@@ -176,8 +224,8 @@ def run_push(workload: Workload, mode: str, k: int) -> RunResult:
                 if len(recorder.transitions) != seen:
                     for tr in recorder.transitions[seen:]:
                         result.transitions.append(_key(tr))
-                        if tr.check == REFERENCE_CHECK and tr.to_state is CheckState.FIRING:
-                            result.fired.append(Fired(_series(tr), t, a1 - a0, a1 - w0))
+                        if tr.check == REFERENCE_CHECK:
+                            _note(result, tr, t, a1 - a0, a1 - w0)
                     seen = len(recorder.transitions)
             w1 = perf()
             result.write_cpu_ns += cpu() - c0
@@ -236,8 +284,8 @@ def run_poll(
                     result.eval_ns += spent
                     for tr in transitions:
                         result.transitions.append(_key(tr))
-                        if tr.check == REFERENCE_CHECK and tr.to_state is CheckState.FIRING:
-                            result.fired.append(Fired(_series(tr), t, spent))
+                        if tr.check == REFERENCE_CHECK:
+                            _note(result, tr, t, spent, None)
                 result.timeline.append((t, w1 - w0, spent))
         for result, evaluator in zip(results, evaluators, strict=True):
             result.query_ns = evaluator.query_ns
