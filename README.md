@@ -30,6 +30,11 @@ Early. What exists today:
   entry inside the record. Bad samples (out of order, labels the log can't
   encode) are rejected one by one and reported in the result; the rest are
   written. Checks see a batch's samples once it is durable.
+- **HTTP ingestion** — `POST /api/v1/import/prometheus` takes Prometheus'
+  text format (`name{label="v"} value [timestamp_ms]`), the path and format
+  VictoriaMetrics accepts; one request is one `append_batch`, answered after
+  the checks have run (204, or 400 listing rejected lines and samples). See
+  `gregoreo.infrastructure.http_ingest.serve`; standard library only.
 - **Series definitions** — samples refer to a numeric series ID introduced
   once by a definition entry; label sets are canonical, samples are
   strictly ordered in time per series.
@@ -123,8 +128,9 @@ with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
 ```
 
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
-a check), a gap rule for `NOfMCheck`, snapshots, WAL segments, group commit,
-sharding, check versions in the log.
+a check), a gap rule for `NOfMCheck`, snapshots, WAL segments, compression,
+evicting old samples from memory, remote write, sharding, check versions in
+the log.
 
 ## Layout
 
@@ -132,7 +138,7 @@ sharding, check versions in the log.
 gregoreo/
 ├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
 │   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, Transition
-├── infrastructure/    # WriteAheadLog (bytes on disk), WalEventLog (events <-> records)
+├── infrastructure/    # WriteAheadLog, WalEventLog (events <-> records), HTTP ingestion
 └── application/       # TimeSeriesStore (the write path), Notifier
 bench/                 # push vs poll benchmark, not part of the package
 ```
@@ -161,6 +167,21 @@ the measured processing time. `validate` checks that against a real-time
 run; it also shows that a process sleeping between scrapes processes
 several times slower than the busy loop, so push's microsecond latencies
 are lower bounds. Read the caveats in `SUMMARY.md` before quoting a number.
+
+Poll there runs in gregoreo's own process, so it models *when* a poller
+looks (latency, misses), not what polling costs. For cost, `stack` runs the
+real competitor: VictoriaMetrics and vmalert as native processes (pinned,
+checksum-verified binaries, downloaded to `bench/.tools/` on first use),
+against gregoreo as its own process, both fed the same scrapes over HTTP:
+
+```sh
+uv run python -m bench stack --preset quick   # about 13 minutes
+uv run python -m bench stack --preset full    # about 1 h 40 min
+uv run python -m bench stack-report bench/results/stack-<run>
+```
+
+It reports the whole stack (CPU, RSS, disk, detection latency) first, and
+storage alone and alerting alone as a breakdown, in `STACK.md` (ADR 0014).
 
 ## Design decisions
 
