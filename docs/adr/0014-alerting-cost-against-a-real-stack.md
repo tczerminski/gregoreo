@@ -67,4 +67,25 @@ process.
   VictoriaMetrics keeps compressed data on disk. The totals show the cost
   of that, and it grows with time.
 - A full run takes about 1 h 40 min.
-- Measured: see below.
+- Measured (run stack-20261209T141008Z, commit 34534bf, M3 Pro; whole
+  stack: CPU in millicores / median RSS in MiB / median detection latency):
+
+  | | gregoreo | VM + vmalert every 15 s | VM + vmalert every 60 s |
+  |---|---|---|---|
+  | N=10,000, K=10 | 9.5 / 82 / 0.13 s | 15.5 / 195 / 53 s | 9.9 / 179 / 106 s (340/466 found) |
+  | N=10,000, K=100 | 10.7 / 88 / 0.15 s | 24.3 / 210 / 44 s | 12.2 / 213 / 63 s (310/466) |
+  | N=100,000, K=100 | 133 / 604 / 1.5 s | 116 / 349 / 40 s | 40 / 302 / 71 s (3255/4777) |
+
+  Storage alone: N=10,000 gregoreo 7.2 / 85, VictoriaMetrics 7.5 / 111;
+  N=100,000 gregoreo 102 / 558, VictoriaMetrics 20 / 146. Disk after
+  ~7 minutes at N=100,000: WAL 105 MiB, VictoriaMetrics 47 MiB. vmalert with
+  a 1 s latency offset: 16 s median.
+- Reading: at 10,000 series the prototype wins on everything but disk.
+  At 100,000 series it wins on latency and on finding every anomaly, but
+  loses on CPU against vmalert every 60 s and on memory and disk against
+  both. The causes are storage costs, not the design:
+  - parsing and appending in Python;
+  - every sample kept in RAM;
+  - no compression.
+  What alerting itself adds at N=100,000 favours gregoreo: 31 millicores,
+  against 96 for vmalert every 15 s and 20 for vmalert every 60 s.

@@ -15,7 +15,6 @@ import csv
 import json
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter
 
 from bench.charts import BLOG, INK_2, POLL, PUSH, RULE, SLIDE, _frame, _marker, _save
@@ -88,6 +87,15 @@ def stacks(rows: list[dict]) -> list[dict]:
     return totals
 
 
+def _short(t: dict) -> str:
+    """A label short enough to sit next to a bar or a dot."""
+    if t["system"] == "gregoreo":
+        return "gregoreo"
+    if not t["k"]:
+        return "VM alone"
+    return f"VM + vmalert {t['interval']} s" + (", offset 1 s" if t["tuned"] else "")
+
+
 def _colour(t: dict) -> str:
     if t["system"] == "gregoreo":
         return PUSH
@@ -119,25 +127,21 @@ def _bars(totals, key: str, unit, title: str, subtitle: str, meta, fmt):
         for si, t in enumerate(members):
             y = gi + (si - (len(members) - 1) / 2) * height
             ax.barh(y, t[key], height=height - 0.04, color=_colour(t), zorder=3)
+            # Each bar names its stack: a legend would repeat gregoreo for
+            # K=0 and K>0, and had nowhere to go without covering bars or text.
             ax.annotate(
-                unit(t[key]), (t[key], y), xytext=(4, 0), textcoords="offset points",
-                va="center", ha="left", color=INK_2, fontsize=8 * fmt.scale,
+                f"{_short(t)}: {unit(t[key])}", (t[key], y), xytext=(4, 0),
+                textcoords="offset points", va="center", ha="left", color=INK_2,
+                fontsize=7.5 * fmt.scale,
             )  # fmt: skip
     ax.set_yticks(
         range(len(groups)),
         [f"N={n:,}\n{'storage only' if not k else f'K={k} checks'}" for n, k in groups],
     )
     ax.invert_yaxis()
-    ax.set_xlim(0, biggest * 1.3)
+    ax.set_xlim(0, biggest * 1.55)
     ax.axvline(0, color=RULE, lw=1, zorder=2)
     ax.grid(axis="x", color="#eeeeee", zorder=0)
-    legend = sorted({(_order(t), t["setup"], _colour(t)) for t in totals})
-    # Above the plot, not inside it: bars of any length would run under a legend.
-    ax.legend(
-        [plt.Rectangle((0, 0), 1, 1, color=c) for _, _, c in legend],
-        [s for _, s, _ in legend], frameon=False, loc="lower left", bbox_to_anchor=(0, 1.01),
-        ncol=2, fontsize=8.5 * fmt.scale, labelcolor=INK_2, borderaxespad=0,
-    )  # fmt: skip
     return fig, ax
 
 
@@ -211,21 +215,21 @@ def chart_latency(totals, meta, fmt):
         "(gregoreo) or the alert reaching an Alertmanager stand-in (vmalert). Dot: median; "
         "line: to p99."
     )
-    fig, ax = _frame(fmt, title, subtitle, meta, left=0.42, right=0.95)
+    fig, ax = _frame(fmt, title, subtitle, meta, left=0.27, right=0.95)
     for y, t in enumerate(sel):
         colour = _colour(t)
         ax.plot([t["latency_p50_s"], t["latency_p99_s"]], [y, y], color=colour, lw=2, zorder=3)
         _marker(ax, t["latency_p50_s"], y, colour)
         missed = t["anomalies"] - t["detected"]
-        note = f"  missed {missed} of {t['anomalies']}" if missed else ""
+        note = f", missed {missed} of {t['anomalies']}" if missed else ""
         ax.annotate(
             f"{_s(t['latency_p50_s'])}{note}", (t["latency_p99_s"], y), xytext=(6, 0),
             textcoords="offset points", va="center", color=INK_2, fontsize=8.5 * fmt.scale,
         )  # fmt: skip
-    ax.set_yticks(range(len(sel)), [t["setup"] for t in sel])
+    ax.set_yticks(range(len(sel)), [_short(t) for t in sel])
     ax.invert_yaxis()
     ax.set_xscale("log")
-    ax.set_xlim(min(t["latency_p50_s"] for t in sel) / 3, max(t["latency_p99_s"] for t in sel) * 8)
+    ax.set_xlim(min(t["latency_p50_s"] for t in sel) / 3, max(t["latency_p99_s"] for t in sel) * 60)
     ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: _s(v)))
     ax.set_xlabel("detection latency (log scale)")
     ax.grid(axis="x", color="#eeeeee", zorder=0)
@@ -233,7 +237,9 @@ def chart_latency(totals, meta, fmt):
 
 
 def _s(v: float) -> str:
-    return f"{v * 1000:.3g} ms" if v < 1 else f"{v:.3g} s"
+    if v < 1:
+        return f"{v * 1000:.3g} ms"
+    return f"{v:.3g} s" if v < 100 else f"{v:,.0f} s"  # never "1e+03 s"
 
 
 def _m(v: float | None) -> str:
