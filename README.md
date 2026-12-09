@@ -126,4 +126,9 @@ Requires Python 3.13 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv run pytest
+uv run ruff check
 ```
+
+CI runs both on every push to `master` and on pull requests; the tests run
+on Linux and macOS, which make writes durable differently (`fdatasync` and
+`F_FULLFSYNC`).

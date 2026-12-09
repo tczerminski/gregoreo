@@ -96,7 +96,7 @@ def test_sync_method_matches_the_platform():
     from gregoreo.infrastructure.wal import SYNC_METHOD
 
     expected = "F_FULLFSYNC" if hasattr(fcntl, "F_FULLFSYNC") else "fdatasync"
-    assert SYNC_METHOD == expected
+    assert expected == SYNC_METHOD
 
 
 def test_sync_directory_accepts_a_directory(tmp_path):

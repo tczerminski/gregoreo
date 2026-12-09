@@ -1,9 +1,9 @@
 import dataclasses
 import math
 
-from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
 import pytest
 
+from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.domain.checks import (
     CheckState,
     NOfMCheck,

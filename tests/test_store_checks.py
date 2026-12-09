@@ -59,7 +59,7 @@ def test_restart_reproduces_check_state_and_sends_nothing(path):
 
     rebuilt_checks, restart_notifier = make_checks(), RecordingNotifier()
     with open_store(path, projections=rebuilt_checks, notifier=restart_notifier) as store:
-        for live, rebuilt in zip(live_checks, rebuilt_checks):
+        for live, rebuilt in zip(live_checks, rebuilt_checks, strict=True):
             assert rebuilt.states() == live.states()
         # A live sample that changes nothing must not flush decisions from recovery.
         store.append({"__name__": "cpu", "host": "a"}, timestamp=60, value=0.95)
@@ -174,6 +174,5 @@ def test_duplicate_check_names_are_rejected(path):
     with pytest.raises(ValueError, match="cpu_high"):
         open_store(path, projections=[check(), check()])
 
-    with open_store(path, projections=[check()]) as store:
-        with pytest.raises(ValueError, match="cpu_high"):
-            store.subscribe(check())
+    with open_store(path, projections=[check()]) as store, pytest.raises(ValueError, match="cpu_high"):
+        store.subscribe(check())

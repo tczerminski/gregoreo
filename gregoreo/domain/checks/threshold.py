@@ -83,13 +83,17 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
 
         match current.phase, above:
             case ThresholdPhase.OK, True:
-                return self._wait(ThresholdPhase.PENDING, now, now, self.for_duration, ThresholdPhase.FIRING)
+                return self._wait(ThresholdPhase.PENDING, now, now, self.for_duration,
+                                  then=ThresholdPhase.FIRING)
             case ThresholdPhase.PENDING, True:
-                return self._wait(ThresholdPhase.PENDING, running, now, self.for_duration, ThresholdPhase.FIRING)
+                return self._wait(ThresholdPhase.PENDING, running, now, self.for_duration,
+                                  then=ThresholdPhase.FIRING)
             case ThresholdPhase.FIRING, False:
-                return self._wait(ThresholdPhase.RESOLVING, now, now, self.resolve_for, ThresholdPhase.OK)
+                return self._wait(ThresholdPhase.RESOLVING, now, now, self.resolve_for,
+                                  then=ThresholdPhase.OK)
             case ThresholdPhase.RESOLVING, False:
-                return self._wait(ThresholdPhase.RESOLVING, running, now, self.resolve_for, ThresholdPhase.OK)
+                return self._wait(ThresholdPhase.RESOLVING, running, now, self.resolve_for,
+                                  then=ThresholdPhase.OK)
             case (ThresholdPhase.OK | ThresholdPhase.PENDING), False:
                 return ThresholdState(ThresholdPhase.OK, last_seen=now)
             case (ThresholdPhase.FIRING | ThresholdPhase.RESOLVING), True:

@@ -1,8 +1,8 @@
 import pytest
 
 from gregoreo.domain import (
-    OutOfOrderSample,
     Labels,
+    OutOfOrderSample,
     Sample,
     SampleAppended,
     SeriesDefined,

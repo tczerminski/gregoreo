@@ -4,7 +4,14 @@ from collections import Counter
 import pytest
 
 from gregoreo import open_store
-from gregoreo.domain import Labels, OutOfOrderSample, Recorded, Sample, SampleAppended, SeriesDefined
+from gregoreo.domain import (
+    Labels,
+    OutOfOrderSample,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+)
 from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.wal import WriteAheadLog
 
