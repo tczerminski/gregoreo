@@ -58,9 +58,18 @@ Early. What exists today:
     ```
   - `NOfMCheck` — fires while at least n of the last m samples are above a
     threshold. It has no gap rule yet.
-- **Notifications** — only on the live path. Decisions are derived data and
-  are not written to the log; a restart or a check warming up from history
-  rebuilds them and discards them instead of notifying again.
+- **Notifications, at least once** — decisions are derived data and are not
+  written to the log. Transitions wait in `store.pending`, in LSN order,
+  until the notifier accepts them; a delivery cursor (`<wal>.cursor`,
+  replaced atomically) records the LSN up to which everything went out. If
+  the process dies after a sample is durable but before its transition was
+  delivered, the restart rebuilds the decision from the log and delivers it.
+  A failing notifier is logged and never fails `append()`; the backlog goes
+  out on the next append or on `store.deliver()`. The cursor only passes an
+  LSN once every transition at that LSN was delivered, so a transition can
+  arrive twice but is never lost: consumers deduplicate by
+  `(check, series_id, lsn)`. The first start on an existing log sends no
+  history, and a check warming up from history sends nothing about the past.
 
 ```python
 from gregoreo import open_store

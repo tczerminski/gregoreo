@@ -18,7 +18,12 @@ class CheckState(Enum):
 
 @dataclass(frozen=True, slots=True)
 class Transition:
-    """A check changed state for one series, because of the sample at `lsn`."""
+    """A check changed state for one series, because of the sample at `lsn`.
+
+    Delivery is at least once: after a crash or a failed notify the same
+    transition can arrive again. (check, series_id, lsn) identifies it, so
+    consumers deduplicate by that triple.
+    """
 
     check: str
     series_id: SeriesId
