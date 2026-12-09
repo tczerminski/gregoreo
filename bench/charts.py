@@ -675,8 +675,8 @@ def chart_wal(rows, meta, fmt):
     )
     subtitle = (
         f"Append wall time per sample, split into sync and everything else (encoding, "
-        f"registry, checks, delivery); steady scenario, N={n}. Sync includes the delivery "
-        "cursor's syncs when a transition is delivered."
+        f"registry, checks, delivery); steady scenario, N={n}. Sync includes the Delivered "
+        "record appended after a transition is delivered."
     )
     fig, ax = _frame(fmt, title, subtitle, meta, left=0.27, right=0.97)
     ys = list(range(len(bars)))[::-1]

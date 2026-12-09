@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 
-from gregoreo.domain import DomainEvent, Recorded
+from gregoreo.application import LogEvent
+from gregoreo.domain import Recorded
 
 
 class MemoryEventLog:
@@ -13,14 +14,14 @@ class MemoryEventLog:
     def __init__(self) -> None:
         self._lsn = -1
 
-    def append(self, event: DomainEvent) -> int:
+    def append(self, event: LogEvent) -> int:
         self._lsn += 1
         return self._lsn
 
-    def recover(self) -> Iterator[Recorded]:
+    def recover(self) -> Iterator[Recorded[LogEvent]]:
         return iter(())
 
-    def read(self, start: int = 0) -> Iterator[Recorded]:
+    def read(self, start: int = 0) -> Iterator[Recorded[LogEvent]]:
         raise NotImplementedError("the memory log keeps no history")
 
     def close(self) -> None:

@@ -66,17 +66,21 @@ Early. What exists today:
   second check with a name already taken (including by a quarantined check)
   is rejected, both at construction and in `subscribe()`.
 - **Notifications, at least once** — decisions are derived data and are not
-  written to the log. Transitions wait in `store.pending`, in LSN order,
-  until the notifier accepts them; a delivery cursor (`<wal>.cursor`,
-  replaced atomically) records the LSN up to which everything went out. If
+  written to the log, but their delivery is. Transitions wait in
+  `store.pending`, in LSN order, until the notifier accepts them; after each
+  round the store appends a `DELIVERED` record with the LSN up to which
+  everything went out, and on restart the last one says where delivery
+  resumes. `DELIVERED` is an application record: the registry and
+  projections never see it. If
   the process dies after a sample is durable but before its transition was
   delivered, the restart rebuilds the decision from the log and delivers it.
   A failing notifier is logged and never fails `append()`; the backlog goes
-  out on the next append or on `store.deliver()`. The cursor only passes an
+  out on the next append or on `store.deliver()`. Delivery only passes an
   LSN once every transition at that LSN was delivered, so a transition can
   arrive twice but is never lost: consumers deduplicate by
-  `(check, series_id, lsn)`. The first start on an existing log sends no
-  history, and a check warming up from history sends nothing about the past.
+  `(check, series_id, lsn)`. A log without any `DELIVERED` record has
+  delivered nothing yet, so everything in it is owed. A check warming up
+  from history sends nothing about the past.
 
 - **Quarantine** — a projection (a check included) whose `apply()` raises
   is taken out of dispatch and listed in `store.quarantined` with the LSN of

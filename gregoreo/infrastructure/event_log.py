@@ -2,8 +2,9 @@ import struct
 from collections.abc import Iterator
 from enum import IntEnum
 
+from gregoreo.application.delivery import Delivered
+from gregoreo.application.store import LogEvent
 from gregoreo.domain import (
-    DomainEvent,
     Labels,
     Recorded,
     Sample,
@@ -17,6 +18,7 @@ from gregoreo.infrastructure.wal import WalCorrupted, WriteAheadLog
 class RecordType(IntEnum):
     SAMPLE = 0
     DEFINITION = 1
+    DELIVERED = 2
 
 
 # SERIES_ID|TIMESTAMP|VALUE
@@ -24,23 +26,25 @@ _SAMPLE = struct.Struct("<QQd")
 # SERIES_ID|LABELS_COUNT, then LABELS_COUNT x (NAME_LEN|NAME|VALUE_LEN|VALUE)
 _DEFINITION = struct.Struct("<QB")
 _U8 = struct.Struct("<B")
+# UP_TO (signed: -1 means nothing yet)
+_DELIVERED = struct.Struct("<q")
 
 
 class WalEventLog:
-    """Persists domain events as WAL records."""
+    """Persists the store's events (domain events and Delivered) as WAL records."""
 
     def __init__(self, wal: WriteAheadLog) -> None:
         self._wal = wal
 
-    def append(self, event: DomainEvent) -> int:
+    def append(self, event: LogEvent) -> int:
         rtype, payload = _encode(event)
         return self._wal.append(rtype, payload)
 
-    def recover(self) -> Iterator[Recorded]:
+    def recover(self) -> Iterator[Recorded[LogEvent]]:
         for lsn, rtype, payload in self._wal.recover():
             yield Recorded(lsn, _decode(rtype, payload))
 
-    def read(self, start: int = 0) -> Iterator[Recorded]:
+    def read(self, start: int = 0) -> Iterator[Recorded[LogEvent]]:
         for lsn, rtype, payload in self._wal.read(start):
             yield Recorded(lsn, _decode(rtype, payload))
 
@@ -48,8 +52,10 @@ class WalEventLog:
         self._wal.close()
 
 
-def _encode(event: DomainEvent) -> tuple[RecordType, bytes]:
+def _encode(event: LogEvent) -> tuple[RecordType, bytes]:
     match event:
+        case Delivered(up_to):
+            return RecordType.DELIVERED, _DELIVERED.pack(up_to)
         case SampleAppended(series_id, Sample(timestamp, value)):
             return RecordType.SAMPLE, _SAMPLE.pack(series_id, timestamp, value)
         case SeriesDefined(series_id, labels):
@@ -57,8 +63,13 @@ def _encode(event: DomainEvent) -> tuple[RecordType, bytes]:
     raise TypeError(f"unsupported event {event!r}")
 
 
-def _decode(rtype: int, payload: bytes) -> DomainEvent:
+def _decode(rtype: int, payload: bytes) -> LogEvent:
     match rtype:
+        case RecordType.DELIVERED:
+            if len(payload) != _DELIVERED.size:
+                raise WalCorrupted("bad delivered record")
+            (up_to,) = _DELIVERED.unpack(payload)
+            return Delivered(up_to)
         case RecordType.SAMPLE:
             series_id, timestamp, value = _SAMPLE.unpack(payload)
             return SampleAppended(SeriesId(series_id), Sample(timestamp, value))

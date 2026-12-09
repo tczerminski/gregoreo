@@ -20,12 +20,14 @@ type DomainEvent = SeriesDefined | SampleAppended
 
 
 @dataclass(frozen=True, slots=True)
-class Recorded:
+class Recorded[E = DomainEvent]:
     """An event as it sits in the log.
 
     The LSN is the event's position in the single source of truth: it lets a
-    consumer say exactly which data a decision was based on.
+    consumer say exactly which data a decision was based on. Projections only
+    ever see domain events; the log also holds records of the application
+    (see gregoreo.application.delivery.Delivered).
     """
 
     lsn: int
-    event: DomainEvent
+    event: E

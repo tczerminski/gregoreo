@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Protocol
 
 from gregoreo.domain.checks import Transition
@@ -7,27 +8,17 @@ class Notifier(Protocol):
     def notify(self, transition: Transition) -> None: ...
 
 
-class DeliveryCursor(Protocol):
-    """The LSN up to which every transition has been delivered.
+@dataclass(frozen=True, slots=True)
+class Delivered:
+    """Every transition with an LSN up to `up_to` has been delivered.
 
-    `load` returns None when nothing was ever recorded (a first start).
+    An application record, not a domain event: it is about the process, not
+    the data, so the registry and projections never see it. The store writes
+    one after each delivery round that moves the position; on restart the last
+    one says where delivery resumes, and without one everything is owed.
     """
 
-    def load(self) -> int | None: ...
-    def save(self, lsn: int) -> None: ...
-
-
-class MemoryCursor:
-    """A cursor that forgets on restart: every start is a first start."""
-
-    def __init__(self) -> None:
-        self._lsn: int | None = None
-
-    def load(self) -> int | None:
-        return self._lsn
-
-    def save(self, lsn: int) -> None:
-        self._lsn = lsn
+    up_to: int
 
 
 class Silent:

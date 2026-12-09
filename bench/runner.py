@@ -15,7 +15,6 @@ import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
-import gregoreo.infrastructure.cursor as cursor_module
 import gregoreo.infrastructure.wal as wal_module
 from bench.memlog import MemoryEventLog
 from bench.poll import PollingEvaluator
@@ -23,7 +22,6 @@ from bench.rules import REFERENCE_CHECK, make_rules
 from bench.workload import Anomaly, Workload
 from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.application.delivery import MemoryCursor
 from gregoreo.domain.checks import CheckState, Transition
 
 MODES = ("memory", "wal")
@@ -147,32 +145,27 @@ class _Recorder:
 
 @contextlib.contextmanager
 def _timed_sync(result_box: list[int]) -> Iterator[None]:
-    """Count wall time spent in the WAL's and the cursor's sync calls."""
-    originals = (wal_module.sync, cursor_module.sync, cursor_module.sync_directory)
+    """Count wall time spent in the WAL's sync calls (Delivered records included)."""
+    original = wal_module.sync
 
-    def timed(fn):
-        def wrapper(*args):
-            t0 = time.perf_counter_ns()
-            try:
-                return fn(*args)
-            finally:
-                result_box[0] += time.perf_counter_ns() - t0
+    def timed(*args):
+        t0 = time.perf_counter_ns()
+        try:
+            return original(*args)
+        finally:
+            result_box[0] += time.perf_counter_ns() - t0
 
-        return wrapper
-
-    wal_module.sync = timed(originals[0])
-    cursor_module.sync = timed(originals[1])
-    cursor_module.sync_directory = timed(originals[2])
+    wal_module.sync = timed
     try:
         yield
     finally:
-        wal_module.sync, cursor_module.sync, cursor_module.sync_directory = originals
+        wal_module.sync = original
 
 
 @contextlib.contextmanager
 def _store(mode: str, checks, notifier) -> Iterator[TimeSeriesStore]:
     if mode == "memory":
-        yield TimeSeriesStore(MemoryEventLog(), checks, notifier, MemoryCursor())
+        yield TimeSeriesStore(MemoryEventLog(), checks, notifier)
     elif mode == "wal":
         with (
             tempfile.TemporaryDirectory(prefix="gregoreo-bench-") as d,

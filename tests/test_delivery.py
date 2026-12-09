@@ -1,11 +1,10 @@
 import logging
-import os
 
 import pytest
 
 from gregoreo import open_store
+from gregoreo.application import Delivered
 from gregoreo.domain.checks import CheckState, ThresholdCheck, Transition
-from gregoreo.infrastructure.cursor import FileCursor
 from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.wal import WriteAheadLog
 
@@ -38,8 +37,18 @@ def path(tmp_path):
     return tmp_path / "wal.bin"
 
 
-def cursor(path) -> int | None:
-    return FileCursor(f"{path}.cursor").load()
+def records(path) -> list:
+    log = WalEventLog(WriteAheadLog(path))
+    try:
+        return list(log.recover())
+    finally:
+        log.close()
+
+
+def delivered_up_to(path) -> int | None:
+    """The position the last Delivered record in the log gives, if any."""
+    marks = [r.event.up_to for r in records(path) if isinstance(r.event, Delivered)]
+    return marks[-1] if marks else None
 
 
 def test_transition_lost_to_a_crash_is_delivered_after_restart(path):
@@ -60,7 +69,7 @@ def test_delivered_transition_is_not_sent_again_after_restart(path):
     with open_store(path, projections=[cpu_high()], notifier=first) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
     assert [t.lsn for t in first.sent] == [lsn]
-    assert cursor(path) == lsn
+    assert delivered_up_to(path) == lsn
 
     second = FlakyNotifier()
     with open_store(path, projections=[cpu_high()], notifier=second):
@@ -88,7 +97,7 @@ def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(path, cap
         assert [t.lsn for t in notifier.sent] == [fired, resolved]
 
 
-def test_cursor_waits_until_every_transition_of_an_lsn_is_delivered(path):
+def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(path):
     def checks():
         return [
             ThresholdCheck("cpu_high", CPU, threshold=0.9),
@@ -99,44 +108,48 @@ def test_cursor_waits_until_every_transition_of_an_lsn_is_delivered(path):
     with open_store(path, projections=checks(), notifier=notifier) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
     assert [t.check for t in notifier.sent] == ["cpu_high"]
-    assert cursor(path) < lsn  # cpu_very_high at this LSN is still owed
+    assert delivered_up_to(path) is None  # cpu_very_high at this LSN is still owed
 
     retry = FlakyNotifier()
     with open_store(path, projections=checks(), notifier=retry):
         pass
     # At least once: cpu_high is delivered again, cpu_very_high for the first time.
     assert [(t.check, t.lsn) for t in retry.sent] == [("cpu_high", lsn), ("cpu_very_high", lsn)]
-    assert cursor(path) == lsn
+    assert delivered_up_to(path) == lsn
 
 
-def test_first_start_on_an_existing_log_sends_nothing(path):
-    with open_store(path) as store:  # history written without checks
-        for ts in range(5):
-            store.append(CPU, timestamp=ts, value=1.0)
-    os.remove(f"{path}.cursor")  # as if the log came from a version without delivery
-    log = WalEventLog(WriteAheadLog(path))
-    last_lsn = list(log.recover())[-1].lsn
-    log.close()
-
-    notifier = FlakyNotifier()
-    with open_store(path, projections=[cpu_high()], notifier=notifier):
-        pass
-    assert notifier.sent == []
-    assert cursor(path) == last_lsn  # saved right away, at the last record
-
-
-def test_first_start_does_not_swallow_the_next_transition(path):
-    with open_store(path) as store:
-        store.append(CPU, timestamp=0, value=0.5)
-    os.remove(f"{path}.cursor")
-
-    down = FlakyNotifier(down=True)
-    with open_store(path, projections=[cpu_high()], notifier=down) as store:
-        # The first record after startup sits at the old end of the log; the
-        # cursor must not already claim it.
+def test_a_notifier_that_never_worked_loses_nothing_across_restarts(path):
+    with open_store(path, projections=[cpu_high()], notifier=FlakyNotifier(down=True)) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
+    with open_store(path, projections=[cpu_high()], notifier=FlakyNotifier(down=True)):
+        pass
 
     up = FlakyNotifier()
     with open_store(path, projections=[cpu_high()], notifier=up):
         pass
     assert [t.lsn for t in up.sent] == [lsn]
+
+
+class Everything:
+    """A projection that records every event it is given."""
+
+    def __init__(self) -> None:
+        self.events: list = []
+
+    def apply(self, entry) -> None:
+        self.events.append(entry.event)
+
+
+def test_projections_never_see_delivered_records(path):
+    live = Everything()
+    with open_store(path, projections=[live, cpu_high()], notifier=FlakyNotifier()) as store:
+        store.append(CPU, timestamp=1, value=1.0)
+        late = Everything()
+        store.subscribe(late)
+    assert any(isinstance(r.event, Delivered) for r in records(path))
+
+    replayed = Everything()
+    with open_store(path, projections=[replayed], notifier=FlakyNotifier()):
+        pass
+    for seen in (live.events, late.events, replayed.events):
+        assert seen and not any(isinstance(e, Delivered) for e in seen)
