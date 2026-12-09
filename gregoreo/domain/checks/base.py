@@ -1,0 +1,96 @@
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
+from typing import Protocol, runtime_checkable
+
+from gregoreo.domain.events import Recorded, SampleAppended, SeriesDefined
+from gregoreo.domain.labels import Labels
+from gregoreo.domain.projection import Projection
+from gregoreo.domain.series import Sample, SeriesId
+
+
+class CheckState(Enum):
+    OK = "ok"
+    PENDING = "pending"
+    FIRING = "firing"
+
+
+@dataclass(frozen=True, slots=True)
+class Transition:
+    """A check changed state for one series, because of the sample at `lsn`."""
+
+    check: str
+    series_id: SeriesId
+    labels: Labels
+    from_state: CheckState
+    to_state: CheckState
+    lsn: int
+    timestamp: int
+    value: float
+
+
+@runtime_checkable
+class Check(Projection, Protocol):
+    """A projection that decides. Decisions wait in an outbox until drained.
+
+    `apply` stays pure: it only records transitions. Whoever drains decides
+    what to do with them, which is how a replay can rebuild every decision
+    without notifying anyone again.
+    """
+
+    def drain(self) -> list[Transition]: ...
+
+
+class SeriesState(Protocol):
+    @property
+    def state(self) -> CheckState: ...
+
+
+class SeriesCheck[S: SeriesState](ABC):
+    """A check that judges every matching series on its own.
+
+    Takes care of everything a check type has in common: which series it
+    tracks, per-series state, and the outbox. A check type only says what a
+    series starts as (`initial`) and how one sample moves it (`evaluate`).
+    """
+
+    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
+        self.name = name
+        self._matcher = frozenset(matcher.items())
+        self._labels: dict[SeriesId, Labels] = {}
+        self._states: dict[SeriesId, S] = {}
+        self._outbox: list[Transition] = []
+
+    @abstractmethod
+    def initial(self) -> S: ...
+
+    @abstractmethod
+    def evaluate(self, current: S, sample: Sample) -> S: ...
+
+    def apply(self, entry: Recorded) -> None:
+        match entry.event:
+            case SeriesDefined(series_id, labels) if self._matcher <= set(labels.pairs):
+                self._labels[series_id] = labels
+                self._states[series_id] = self.initial()
+            case SampleAppended(series_id, sample) if series_id in self._states:
+                before = self._states[series_id]
+                after = self.evaluate(before, sample)
+                self._states[series_id] = after
+                if after.state is not before.state:
+                    self._outbox.append(Transition(
+                        self.name, series_id, self._labels[series_id],
+                        before.state, after.state, entry.lsn, sample.timestamp, sample.value,
+                    ))
+            # Anything else (series this check doesn't track, event types it
+            # doesn't know) is none of its business.
+
+    def drain(self) -> list[Transition]:
+        transitions, self._outbox = self._outbox, []
+        return transitions
+
+    def state(self, series_id: SeriesId) -> S | None:
+        return self._states.get(series_id)
+
+    def states(self) -> dict[SeriesId, S]:
+        return dict(self._states)

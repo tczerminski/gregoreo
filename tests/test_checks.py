@@ -1,0 +1,193 @@
+import dataclasses
+
+from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.domain.checks import (
+    CheckState,
+    NOfMCheck,
+    SeriesCheck,
+    ThresholdCheck,
+    Transition,
+)
+
+OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
+CPU = {"__name__": "cpu"}
+
+
+class Log:
+    """Builds log entries with increasing LSNs, as the WAL would."""
+
+    def __init__(self) -> None:
+        self._lsn = 0
+
+    def _entry(self, event) -> Recorded:
+        entry = Recorded(self._lsn, event)
+        self._lsn += 100
+        return entry
+
+    def define(self, series_id: int, **labels: str) -> Recorded:
+        return self._entry(SeriesDefined(SeriesId(series_id), Labels.of(labels)))
+
+    def sample(self, series_id: int, timestamp: int, value: float) -> Recorded:
+        return self._entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
+
+
+def feed(check, *entries: Recorded) -> list[Transition]:
+    for entry in entries:
+        check.apply(entry)
+    return check.drain()
+
+
+def moves(transitions: list[Transition]) -> list[tuple[CheckState, CheckState]]:
+    return [(t.from_state, t.to_state) for t in transitions]
+
+
+# --- ThresholdCheck -------------------------------------------------------
+
+
+def test_threshold_debounce_is_measured_in_data_time():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    assert feed(check, log.define(1, __name__="cpu", host="a")) == []
+
+    breach = log.sample(1, timestamp=100, value=0.95)
+    assert feed(check, breach) == [
+        Transition("cpu_high", SeriesId(1), Labels.of({"__name__": "cpu", "host": "a"}),
+                   OK, PENDING, lsn=breach.lsn, timestamp=100, value=0.95),
+    ]
+    assert feed(check, log.sample(1, 110, 0.97)) == []  # held 10 < 30
+    fired = log.sample(1, 130, 0.99)                     # held 30 >= 30
+    [transition] = feed(check, fired)
+    assert (transition.from_state, transition.to_state, transition.lsn) == (PENDING, FIRING, fired.lsn)
+    assert feed(check, log.sample(1, 140, 0.99)) == []  # stays firing, no repeat
+
+    resolved = log.sample(1, 150, 0.5)
+    [transition] = feed(check, resolved)
+    assert (transition.from_state, transition.to_state, transition.lsn) == (FIRING, OK, resolved.lsn)
+
+
+def test_threshold_counts_data_time_not_samples():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    feed(check, log.define(1, __name__="cpu"))
+    assert moves(feed(check, log.sample(1, 100, 1.0))) == [(OK, PENDING)]
+    # One sample later, but a long time later in data time.
+    assert moves(feed(check, log.sample(1, 1_000, 1.0))) == [(PENDING, FIRING)]
+
+
+def test_threshold_pending_resolves_and_debounce_starts_over():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    feed(check, log.define(1, __name__="cpu"))
+    assert moves(feed(check, log.sample(1, 100, 1.0))) == [(OK, PENDING)]
+    assert moves(feed(check, log.sample(1, 110, 0.1))) == [(PENDING, OK)]
+    assert moves(feed(check, log.sample(1, 120, 1.0))) == [(OK, PENDING)]
+    assert feed(check, log.sample(1, 140, 1.0)) == []  # 20 since the new breach
+    assert moves(feed(check, log.sample(1, 150, 1.0))) == [(PENDING, FIRING)]
+
+
+def test_threshold_without_duration_fires_immediately():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=0)
+    feed(check, log.define(1, __name__="cpu"))
+    assert moves(feed(check, log.sample(1, 100, 1.0))) == [(OK, FIRING)]
+    assert moves(feed(check, log.sample(1, 110, 0.9))) == [(FIRING, OK)]  # equal is not above
+
+
+# --- NOfMCheck --------------------------------------------------------------
+
+
+def test_n_of_m_fires_and_resolves_at_the_right_samples():
+    log = Log()
+    check = NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3)
+    feed(check, log.define(1, __name__="cpu"))
+
+    above, below = 1.0, 0.1
+    expected = [
+        (above, []),               # [T]      1 of 3
+        (below, []),               # [T F]    1 of 3
+        (above, [(OK, FIRING)]),   # [T F T]  2 of 3
+        (above, []),               # [F T T]  2 of 3
+        (below, []),               # [T T F]  2 of 3
+        (below, [(FIRING, OK)]),   # [T F F]  1 of 3
+    ]
+    for ts, (value, transitions) in enumerate(expected):
+        assert moves(feed(check, log.sample(1, ts, value))) == transitions, f"sample {ts}"
+    assert check.state(SeriesId(1)).recent == (True, False, False)
+
+
+# --- What every check gets from SeriesCheck ---------------------------------
+
+
+def test_matcher_picks_up_series_defined_after_the_check_and_ignores_others():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    entries = [
+        log.define(1, __name__="cpu", host="a"),
+        log.define(2, __name__="mem", host="a"),
+        log.sample(1, 1, 1.0),
+        log.sample(2, 1, 1.0),
+        log.define(3, __name__="cpu", host="b"),  # appears later, no reload
+        log.sample(3, 2, 1.0),
+    ]
+    transitions = feed(check, *entries)
+    assert [t.series_id for t in transitions] == [1, 3]
+    assert check.state(SeriesId(2)) is None
+
+
+def test_two_checks_on_the_same_data_are_independent():
+    log = Log()
+    high = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    very_high = ThresholdCheck("cpu_very_high", CPU, threshold=0.99)
+    flapping = NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3)
+    entries = [log.define(1, __name__="cpu"), log.sample(1, 1, 0.95), log.sample(1, 2, 0.95)]
+    for entry in entries:
+        for check in (high, very_high, flapping):
+            check.apply(entry)
+
+    assert [t.check for t in high.drain()] == ["cpu_high"]
+    assert very_high.drain() == []
+    assert [t.check for t in flapping.drain()] == ["cpu_flapping"]
+    assert high.drain() == []  # draining empties only that check's outbox
+
+
+def test_unknown_event_types_are_ignored():
+    @dataclasses.dataclass(frozen=True)
+    class SeriesDeleted:
+        series_id: SeriesId
+
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    feed(check, log.define(1, __name__="cpu"), log.sample(1, 1, 1.0))
+    before = check.states()
+
+    assert feed(check, Recorded(10_000, SeriesDeleted(SeriesId(1)))) == []
+    assert check.states() == before
+
+
+def test_check_state_is_plain_data():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    feed(check, log.define(1, __name__="cpu"), log.sample(1, 100, 1.0))
+    assert dataclasses.asdict(check.state(SeriesId(1))) == {"state": PENDING, "since": 100}
+
+
+def test_new_check_type_needs_only_its_own_rule():
+    @dataclasses.dataclass(frozen=True, slots=True)
+    class FlagState:
+        state: CheckState = OK
+
+    class FlagCheck(SeriesCheck[FlagState]):
+        """Fires while the value is exactly 1."""
+
+        def initial(self) -> FlagState:
+            return FlagState()
+
+        def evaluate(self, current: FlagState, sample: Sample) -> FlagState:
+            return FlagState(FIRING if sample.value == 1.0 else OK)
+
+    log = Log()
+    check = FlagCheck("flag", CPU)
+    feed(check, log.define(1, __name__="cpu"))
+    assert moves(feed(check, log.sample(1, 1, 1.0), log.sample(1, 2, 0.0))) == [
+        (OK, FIRING), (FIRING, OK),
+    ]
