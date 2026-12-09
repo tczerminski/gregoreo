@@ -29,17 +29,45 @@ Early. What exists today:
   strictly ordered in time per series.
 - **Projections** — materialized views fed every event right after it is
   durable, rebuilt from the log on startup, and warmed up from history when
-  added at runtime. Checks will be projections.
+  added at runtime.
+- **Checks** — projections that decide. Each tracks the series matching its
+  labels (including series that appear later, with no reload) and keeps a
+  per-series state of OK, PENDING or FIRING as plain data. Every state change
+  is a transition that names the LSN of the sample that caused it, so any
+  decision can be reproduced by replaying the log up to that point. Two
+  types exist: `ThresholdCheck` (above a threshold for a duration, measured
+  in data time — sample timestamps, never the wall clock) and `NOfMCheck`
+  (at least n of the last m samples above a threshold). A new type only
+  defines its initial state and how one sample moves it.
+- **Notifications** — only on the live path. Decisions are derived data and
+  are not written to the log; a restart or a check warming up from history
+  rebuilds them and discards them instead of notifying again.
 
-Not there yet: checks themselves, group commit, sharding, decision traces.
+```python
+from gregoreo import open_store
+from gregoreo.domain.checks import ThresholdCheck
+
+class Print:
+    def notify(self, transition):
+        print(transition)
+
+cpu_high = ThresholdCheck("cpu_high", {"__name__": "cpu"}, threshold=0.9, for_duration=30)
+with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
+    store.append({"__name__": "cpu", "host": "a"}, timestamp=100, value=0.95)  # OK -> PENDING
+    store.append({"__name__": "cpu", "host": "a"}, timestamp=130, value=0.97)  # PENDING -> FIRING
+```
+
+Not there yet: resolve debounce, absence-of-data alerts, snapshots, WAL
+segments, group commit, sharding, check versions in the log.
 
 ## Layout
 
 ```
 gregoreo/
 ├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
+│   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, Transition
 ├── infrastructure/    # WriteAheadLog (bytes on disk), WalEventLog (events <-> records)
-└── application/       # TimeSeriesStore: the write path
+└── application/       # TimeSeriesStore (the write path), Notifier
 ```
 
 ## Development
