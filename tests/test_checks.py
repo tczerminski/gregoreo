@@ -93,6 +93,30 @@ def test_threshold_without_duration_fires_immediately():
     assert moves(feed(check, log.sample(1, 110, 0.9))) == [(FIRING, OK)]  # equal is not above
 
 
+def test_threshold_resolve_for_ignores_short_dips_and_resolves_after_long_ones():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, resolve_for=30)
+    feed(check, log.define(1, __name__="cpu"))
+    assert moves(feed(check, log.sample(1, 0, 1.0))) == [(OK, FIRING)]
+
+    assert feed(check, log.sample(1, 10, 0.1)) == []  # below for 0
+    assert feed(check, log.sample(1, 30, 0.1)) == []  # below for 20 < 30
+    assert feed(check, log.sample(1, 35, 1.0)) == []  # back above: the dip is forgotten
+    assert feed(check, log.sample(1, 40, 0.1)) == []  # below again, clock starts at 40
+    assert feed(check, log.sample(1, 60, 0.1)) == []  # below for 20 < 30
+    resolved = log.sample(1, 70, 0.1)                  # below for 30 >= 30
+    [transition] = feed(check, resolved)
+    assert (transition.from_state, transition.to_state, transition.lsn) == (FIRING, OK, resolved.lsn)
+
+
+def test_threshold_resolve_for_does_not_delay_leaving_pending():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, resolve_for=30)
+    feed(check, log.define(1, __name__="cpu"))
+    assert moves(feed(check, log.sample(1, 0, 1.0))) == [(OK, PENDING)]
+    assert moves(feed(check, log.sample(1, 10, 0.1))) == [(PENDING, OK)]
+
+
 # --- NOfMCheck --------------------------------------------------------------
 
 
@@ -168,7 +192,9 @@ def test_check_state_is_plain_data():
     log = Log()
     check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 100, 1.0))
-    assert dataclasses.asdict(check.state(SeriesId(1))) == {"state": PENDING, "since": 100}
+    assert dataclasses.asdict(check.state(SeriesId(1))) == {
+        "state": PENDING, "since": 100, "below_since": None,
+    }
 
 
 def test_new_check_type_needs_only_its_own_rule():
