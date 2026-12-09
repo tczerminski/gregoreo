@@ -109,3 +109,28 @@ def test_store_without_notifier_still_drains_checks(path):
     with open_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=1.0)
     assert check.drain() == []
+
+
+def test_restart_reproduces_debounce_resolve_and_gap_state(path):
+    def checks():
+        return [ThresholdCheck("cpu_high", CPU, threshold=0.9,
+                               for_duration=30, resolve_for=20, max_gap=60)]
+
+    # Breach, gap, fire, short dip, long dip with a gap in it, breach again.
+    history = [(0, 1.0), (100, 1.0), (130, 1.0), (140, 0.1), (150, 1.0),
+               (160, 0.1), (250, 0.1), (260, 0.1), (270, 0.1), (300, 1.0)]
+    live, notifier = checks(), RecordingNotifier()
+    with open_store(path, projections=live, notifier=notifier) as store:
+        for host in ("a", "b"):
+            for ts, value in history:
+                store.append({"__name__": "cpu", "host": host}, timestamp=ts, value=value)
+    # Host a. Without the gap rule it would fire at 100 and resolve at 250.
+    assert [(t.from_state, t.to_state, t.timestamp) for t in notifier.sent[:4]] == [
+        (OK, PENDING, 0), (PENDING, FIRING, 130), (FIRING, OK, 270), (OK, PENDING, 300),
+    ]
+
+    rebuilt, restart_notifier = checks(), RecordingNotifier()
+    with open_store(path, projections=rebuilt, notifier=restart_notifier):
+        pass
+    assert rebuilt[0].states() == live[0].states()
+    assert restart_notifier.sent == []

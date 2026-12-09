@@ -117,6 +117,48 @@ def test_threshold_resolve_for_does_not_delay_leaving_pending():
     assert moves(feed(check, log.sample(1, 10, 0.1))) == [(PENDING, OK)]
 
 
+def test_threshold_gap_restarts_the_firing_debounce():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, max_gap=60)
+    feed(check, log.define(1, __name__="cpu"))
+    assert moves(feed(check, log.sample(1, 0, 1.0))) == [(OK, PENDING)]
+    # 100 > max_gap of silence: what happened in between is unknown, so the
+    # clock restarts here instead of counting the silence as "above".
+    assert feed(check, log.sample(1, 100, 1.0)) == []    # PENDING, since = 100
+    assert feed(check, log.sample(1, 120, 1.0)) == []    # held 20 < 30
+    assert moves(feed(check, log.sample(1, 130, 1.0))) == [(PENDING, FIRING)]
+
+
+def test_threshold_gap_restarts_the_resolve_debounce():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, resolve_for=30, max_gap=60)
+    feed(check, log.define(1, __name__="cpu"))
+    assert moves(feed(check, log.sample(1, 0, 1.0))) == [(OK, FIRING)]
+    assert feed(check, log.sample(1, 10, 0.1)) == []     # dip starts at 10
+    assert feed(check, log.sample(1, 100, 0.1)) == []    # gap: dip restarts at 100
+    assert feed(check, log.sample(1, 120, 0.1)) == []    # below for 20 < 30
+    assert moves(feed(check, log.sample(1, 130, 0.1))) == [(FIRING, OK)]
+
+
+def test_threshold_gap_never_changes_state_by_itself():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, max_gap=60)
+    assert moves(feed(check, log.define(1, __name__="cpu"), log.sample(1, 0, 1.0))) == [(OK, FIRING)]
+    assert feed(check, log.sample(1, 1_000, 1.0)) == []  # FIRING stays FIRING
+    assert check.state(SeriesId(1)).state is FIRING
+
+
+def test_threshold_gap_is_per_series():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, max_gap=60)
+    feed(check, log.define(1, __name__="cpu", host="a"), log.define(2, __name__="cpu", host="b"))
+    feed(check, log.sample(1, 0, 1.0))
+    for ts in range(10, 100, 10):  # host b keeps reporting; host a goes quiet
+        feed(check, log.sample(2, ts, 0.1))
+    assert feed(check, log.sample(1, 100, 1.0)) == []  # gap for host a: still PENDING
+    assert check.state(SeriesId(1)).since == 100
+
+
 # --- NOfMCheck --------------------------------------------------------------
 
 
@@ -193,7 +235,7 @@ def test_check_state_is_plain_data():
     check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 100, 1.0))
     assert dataclasses.asdict(check.state(SeriesId(1))) == {
-        "state": PENDING, "since": 100, "below_since": None,
+        "state": PENDING, "since": 100, "below_since": None, "last_seen": 100,
     }
 
 
