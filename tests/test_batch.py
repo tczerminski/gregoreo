@@ -4,8 +4,14 @@ import pytest
 
 import gregoreo.infrastructure.wal as wal_module
 from gregoreo import open_store
-from gregoreo.application import Delivered
-from gregoreo.domain import Labels, OutOfOrderSample, Sample, SampleAppended, SeriesDefined
+from gregoreo.domain import (
+    Delivered,
+    Labels,
+    OutOfOrderSample,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+)
 from gregoreo.domain.checks import CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import RecordType, WalEventLog
 from gregoreo.infrastructure.wal import WriteAheadLog
@@ -180,8 +186,9 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
     sent = []
 
     class Notifier:
-        def notify(self, transition) -> None:
+        def notify(self, transition) -> tuple[()]:
             sent.append(transition)
+            return ()
 
     with open_store(path, [ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9)], Notifier()) as s:
         result = s.append_batch([(CPU_A, 1, 1.0), (CPU_B, 1, 0.1), (CPU_B, 2, 1.0)])

@@ -13,7 +13,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0006 | [Check decisions are delivered at least once](0006-at-least-once-delivery.md) | Accepted |
 | 0007 | [A projection whose apply raises is quarantined](0007-quarantine.md) | Accepted |
 | 0008 | [Delivery position in a cursor file next to the log](0008-delivery-cursor-file.md) | Superseded by 0009 |
-| 0009 | [Delivery position is a DELIVERED record in the WAL; the store is one file](0009-delivered-records-in-the-wal.md) | Accepted |
+| 0009 | [Delivery position is a DELIVERED record in the WAL; the store is one file](0009-delivered-records-in-the-wal.md) | Accepted; record shape superseded by 0017 |
 | 0010 | [latest() answers from an inverted label index](0010-inverted-label-index-for-reads.md) | Accepted |
 | 0011 | [Route samples only to the projections that select their series](0011-route-samples-per-series.md) | Accepted |
 | 0012 | [Push vs poll benchmark on a virtual clock, validated in real time](0012-benchmark-methodology.md) | Accepted; cost comparison superseded by 0014 |
@@ -21,3 +21,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted |
 | 0015 | [HTTP ingestion: Prometheus' text format, one request per batch](0015-http-ingestion-prometheus-text.md) | Accepted |
 | 0016 | [Benchmarks run in CI; the README shows the latest master's charts](0016-benchmarks-in-ci-charts-in-the-readme.md) | Accepted |
+| 0017 | [Delivered is a domain event: what, to whom, how, where, when](0017-delivered-is-a-domain-event.md) | Accepted |

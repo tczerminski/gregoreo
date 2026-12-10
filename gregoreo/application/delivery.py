@@ -1,26 +1,21 @@
-from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import Protocol
 
 from gregoreo.domain.checks import Transition
+from gregoreo.domain.delivery import Receipt
 
 
 class Notifier(Protocol):
-    def notify(self, transition: Transition) -> None: ...
+    def notify(self, transition: Transition) -> Sequence[Receipt]:
+        """Send the transition; return a receipt per notification sent.
 
-
-@dataclass(frozen=True, slots=True)
-class Delivered:
-    """Every transition with an LSN up to `up_to` has been delivered.
-
-    An application record, not a domain event: it is about the process, not
-    the data, so the registry and projections never see it. The store writes
-    one after each delivery round that moves the position; on restart the last
-    one says where delivery resumes, and without one everything is owed.
-    """
-
-    up_to: int
+        Raise if it couldn't be sent: the transition stays pending and is
+        tried again. An empty result means "sent to nobody", which still
+        counts as delivered (no one is to be told about it).
+        """
+        ...
 
 
 class Silent:
-    def notify(self, transition: Transition) -> None:
-        pass
+    def notify(self, transition: Transition) -> Sequence[Receipt]:
+        return ()

@@ -148,8 +148,9 @@ class _Recorder:
     def __init__(self) -> None:
         self.transitions: list[Transition] = []
 
-    def notify(self, transition: Transition) -> None:
+    def notify(self, transition: Transition) -> tuple[()]:
         self.transitions.append(transition)
+        return ()
 
 
 @contextlib.contextmanager

@@ -1,0 +1,84 @@
+# 17. Delivered is a domain event: what, to whom, how, where, when
+
+- Status: Accepted
+- Date: 2026-12-10
+- Supersedes: ADR 0009's "DELIVERED is an application record" and its
+  position-only payload
+
+## Context
+
+ADR 0009 made `DELIVERED(up_to)` an application record: a cursor that says
+how far delivery got. Projections never saw it. That fit a database with
+checks.
+
+gregoreo is meant to be the whole alerting box: the TSDB, the rules, and
+routing, on-call schedules and escalations. Then who was told, how, where
+and when is part of the domain:
+
+- an escalation asks "Alice got it over Slack at 3:02 and hasn't answered";
+- an audit asks "was on-call paged?";
+- an alert's history is made of these facts.
+
+The log can't rebuild them, either. Who is on call is wall-clock state, and
+schedules change, so a replay tomorrow can't say who was paged today. So it
+has to be recorded when it happens.
+
+## Decision
+
+- `Delivered(up_to, deliveries)` is a domain event (`gregoreo.domain`). Each
+  `Delivery` holds:
+  - what: check, series, the transition's LSN and the state it reached;
+  - to whom: recipient;
+  - how: channel;
+  - where: target;
+  - when: wall clock, in ms;
+  - the receiving system's reference, kept for a later acknowledgement.
+- `Notifier.notify(transition)` returns a `Receipt` per notification it
+  sent. There can be several (one per recipient), or none, which means sent
+  to nobody and still counts as delivered. For now the notifier decides
+  whom to send to. When routing and schedules come into gregoreo, they
+  become projections that decide, and the notifier only carries out.
+- There is still one record per delivery round, and one sync. A round too
+  big for a record (64 KiB, about a thousand short deliveries) is split. Each part is
+  synced before the next, and only the last carries the position; the
+  others carry -1. On restart the highest position wins. A crash between
+  parts leaves the position where it was, so the round goes out again.
+- A round is recorded whenever something went out, even when the position
+  can't move because another transition at the same LSN failed. The
+  notifications did go out, and the log is where the facts live.
+- Projections receive `Delivered` live, on replay and during warm-up. It is
+  routed like samples: it goes to projections that track one of its series,
+  and to every projection that isn't Selective. Sending it to all of them
+  would touch, and so drain, every check after every round, which is the
+  cost routing removed (ADR 0011).
+- New record type 4. Type 2, the position alone, is no longer read. There
+  are no logs to migrate (ADR 0009).
+- Check states are written as explicit codes, so renaming or reordering
+  `CheckState` doesn't change old records.
+
+## Options
+
+- **Keep the cursor and add facts in a second record type.** Two records for
+  one round would mean two syncs, or a cursor that can get ahead of its
+  facts.
+- **Derive the position from the facts** (the highest LSN contiguously
+  delivered). That would save 8 bytes, but recovery would need a set of
+  delivered transitions, and a round sent to nobody would leave no trace.
+  Rejected.
+- **A record per notification.** A storm of 500 alerts would cost 500
+  syncs. Rejected, as in ADR 0009.
+
+## Consequences
+
+- At least once still holds (ADR 0006). The same notification may be
+  recorded twice; deduplicate by `(check, series_id, lsn, recipient,
+  channel, target)`.
+- `Delivery.at` is the first wall-clock time in a domain event. That is fine
+  because it records a fact, not a decision a replay makes again; checks
+  still decide in data time (ADR 0005).
+- Delivery data grows with notifications, not with samples. A delivery is
+  about 50–100 bytes.
+- Every notifier must return receipts. `Silent` returns none.
+- Not done yet: failed attempts, which escalation will need ("the pager
+  didn't answer, send an SMS"). They will be another event, added when
+  escalation comes.

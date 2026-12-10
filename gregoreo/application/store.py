@@ -1,10 +1,13 @@
 import logging
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from gregoreo.application.delivery import Delivered, Notifier, Silent
+from gregoreo.application.delivery import Notifier, Silent
 from gregoreo.domain import (
+    Delivered,
+    Delivery,
     DomainEvent,
     Labels,
     OutOfOrderSample,
@@ -21,7 +24,8 @@ from gregoreo.domain.checks import Check, Transition
 logger = logging.getLogger(__name__)
 
 
-type LogEvent = DomainEvent | Delivered
+def _wall_ms() -> int:
+    return time.time_ns() // 1_000_000
 
 
 class EventLog(Protocol):
@@ -30,14 +34,16 @@ class EventLog(Protocol):
     Domain events are written in batches: `encode` turns one sample's events
     into whatever the log stores, or raises ValueError if they can't be
     stored; `append_encoded` writes a batch of those and yields, as each part
-    becomes durable, the LSN of every event. `append` writes one Delivered.
+    becomes durable, the LSN of every event. `append` writes one delivery
+    round and returns it as recorded: one Delivered, or several if the round
+    doesn't fit one record (all but the last then carry no position, -1).
     """
 
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
     def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]: ...
-    def append(self, event: Delivered) -> int: ...
-    def recover(self) -> Iterator[Recorded[LogEvent]]: ...
-    def read(self, start: int = 0) -> Iterator[Recorded[LogEvent]]: ...
+    def append(self, event: Delivered) -> list[Recorded[Delivered]]: ...
+    def recover(self) -> Iterator[Recorded[DomainEvent]]: ...
+    def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]: ...
     def close(self) -> None: ...
 
 
@@ -71,11 +77,12 @@ class TimeSeriesStore:
     and they never see anything a crash could take back.
 
     Checks' decisions are delivered at least once. Every transition waits in
-    `pending`, ordered by LSN, until the notifier accepts it; a `Delivered`
-    record in the log says up to which LSN everything went out. On restart the
-    log rebuilds every decision, and those past the last `Delivered` are owed
-    again. Warming up a new check discards its decisions: they are about the
-    past.
+    `pending`, ordered by LSN, until the notifier accepts it. Each delivery
+    round is a `Delivered` event in the log: which transitions went out, to
+    whom, how and where, and up to which LSN everything did. Projections see
+    it like any other event. On restart the log rebuilds every decision, and
+    those past the delivered position are owed again. Warming up a new check
+    discards its decisions: they are about the past.
 
     Samples are routed: when a series is defined, the store asks each
     projection that is Selective whether it wants the series, and from then on
@@ -96,10 +103,15 @@ class TimeSeriesStore:
         log: EventLog,
         projections: Iterable[Projection] = (),
         notifier: Notifier | None = None,
+        clock: Callable[[], int] = _wall_ms,
     ) -> None:
         """Rebuilds the registry and all projections from the log, then
-        delivers whatever was owed when the process stopped."""
+        delivers whatever was owed when the process stopped.
+
+        `clock` gives wall time in ms. It is used only to stamp when a
+        notification went out; checks decide in data time."""
         self._log = log
+        self._clock = clock
         self._registry = SeriesRegistry()
         self._projections = list(projections)
         self._checks = [p for p in self._projections if isinstance(p, Check)]
@@ -144,12 +156,13 @@ class TimeSeriesStore:
         # There are no logs from before delivery existed, so no "first start
         # on an old log" case to tell apart (we had one, with a marker record,
         # and dropped it as complexity for data that doesn't exist).
+        # The highest position, not the last: part of a round too big for one
+        # record carries none (-1), and a position never moves back anyway.
         delivered = -1
         for entry in self._log.recover():
             if isinstance(entry.event, Delivered):
-                delivered = entry.event.up_to
-            else:
-                self._dispatch(entry)
+                delivered = max(delivered, entry.event.up_to)
+            self._dispatch(entry)
         # Every check, in check order, so replay drains like the live path.
         self._touched = {id(c): c for c in self._checks}
         replayed = sorted(self._drain_checks(), key=_by_lsn)
@@ -247,14 +260,17 @@ class TimeSeriesStore:
         # is in LSN order, and a single position can only describe a prefix.
         # Skipping would need a set of delivered transitions in the log.
         sent = 0
+        deliveries: list[Delivery] = []
         for transition in self._pending:
             try:
-                self._notifier.notify(transition)
+                receipts = self._notifier.notify(transition)
             except Exception:
                 logger.exception(
                     "notifier failed; %d transition(s) stay pending", len(self._pending) - sent
                 )
                 break
+            at = self._clock()
+            deliveries += [Delivery.of(transition, receipt, at) for receipt in receipts]
             sent += 1
         if not sent:
             return
@@ -264,11 +280,19 @@ class TimeSeriesStore:
         # of them went out, or a restart would lose the ones that didn't.
         owed = self._pending[0].lsn if self._pending else None
         safe = [t.lsn for t in done if owed is None or t.lsn < owed]
-        if safe and safe[-1] > self._delivered:
+        moved = bool(safe) and safe[-1] > self._delivered
+        if moved:
             self._delivered = safe[-1]
-            # Once per round, not per transition: a storm of 500 alerts costs
-            # one synced record, not 500.
-            self._log.append(Delivered(self._delivered))
+        # Recorded even when the position can't move (a transition at the
+        # same LSN failed): those notifications did go out, and the log is
+        # where the facts live. A restart still notifies again from the
+        # position, so they may be recorded twice; at least once allows it.
+        if not (moved or deliveries):
+            return
+        # Once per round, not per transition: a storm of 500 alerts costs
+        # one synced record (or a few, if it doesn't fit one), not 500.
+        for entry in self._log.append(Delivered(self._delivered, tuple(deliveries))):
+            self._dispatch(entry)
 
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """Read-only: the newest sample of every series whose labels include `matcher`.
@@ -296,9 +320,11 @@ class TimeSeriesStore:
         wanted: dict[SeriesId, None] = {}
         for entry in self._log.read():
             match entry.event:
-                case Delivered():
-                    continue
                 case SampleAppended(series_id, _) if series_id not in wanted:
+                    continue
+                case Delivered(_, deliveries) if _is_selective(projection) and not any(
+                    d.series_id in wanted for d in deliveries
+                ):
                     continue
             try:
                 projection.apply(entry)
@@ -338,6 +364,20 @@ class TimeSeriesStore:
                         self._quarantine(projection, entry.lsn, error)
                 # A projection that raised was quarantined before it could join.
                 self._routes[series_id] = tuple(route)
+            case Delivered(_, deliveries):
+                # Routed like the samples it is about: to the projections that
+                # track one of its series, and to every one that isn't
+                # Selective. Sending it to all would undo routing: every check
+                # touched, so drained, after every round (docs/adr/0011).
+                wanted = {id(p) for d in deliveries for p in self._routes.get(d.series_id, ())}
+                for projection in tuple(self._projections):
+                    if id(projection) not in wanted and _is_selective(projection):
+                        continue
+                    try:
+                        projection.apply(entry)
+                        self._touch(projection)
+                    except Exception as error:
+                        self._quarantine(projection, entry.lsn, error)
 
     def _touch(self, projection: Projection) -> None:
         if id(projection) in self._check_ids:
@@ -408,6 +448,10 @@ def _wants(projection: Projection, labels: Labels) -> bool:
     # runs for each projection on each new series (9,000 at once in a spike).
     selects = getattr(projection, "selects", None)
     return selects is None or selects(labels)
+
+
+def _is_selective(projection: Projection) -> bool:
+    return getattr(projection, "selects", None) is not None
 
 
 def _by_lsn(transition: Transition) -> int:

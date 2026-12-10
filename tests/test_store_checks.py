@@ -16,8 +16,9 @@ class RecordingNotifier:
     def __init__(self) -> None:
         self.sent: list[Transition] = []
 
-    def notify(self, transition: Transition) -> None:
+    def notify(self, transition: Transition) -> tuple[()]:
         self.sent.append(transition)
+        return ()
 
 
 def make_checks():

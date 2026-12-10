@@ -3,13 +3,14 @@ import logging
 import pytest
 
 from gregoreo import open_store
-from gregoreo.application import Delivered
+from gregoreo.domain import Delivered, Delivery, Receipt
 from gregoreo.domain.checks import CheckState, ThresholdCheck, Transition
 from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.wal import WriteAheadLog
 
 FIRING = CheckState.FIRING
 CPU = {"__name__": "cpu"}
+ONCALL = Receipt("alice", "slack", "#oncall")
 
 
 class FlakyNotifier:
@@ -21,11 +22,12 @@ class FlakyNotifier:
         self.calls = 0
         self.sent: list[Transition] = []
 
-    def notify(self, transition: Transition) -> None:
+    def notify(self, transition: Transition) -> list[Receipt]:
         self.calls += 1
         if self.down or self.calls in self.fail_on_calls:
             raise RuntimeError("notifier is down")
         self.sent.append(transition)
+        return [ONCALL]
 
 
 def cpu_high() -> ThresholdCheck:
@@ -46,9 +48,13 @@ def records(path) -> list:
 
 
 def delivered_up_to(path) -> int | None:
-    """The position the last Delivered record in the log gives, if any."""
+    """The position the Delivered records in the log give (the highest), if any."""
     marks = [r.event.up_to for r in records(path) if isinstance(r.event, Delivered)]
-    return marks[-1] if marks else None
+    return max(marks) if marks and max(marks) >= 0 else None
+
+
+def deliveries(path) -> list[Delivery]:
+    return [d for r in records(path) if isinstance(r.event, Delivered) for d in r.event.deliveries]
 
 
 def test_transition_lost_to_a_crash_is_delivered_after_restart(path):
@@ -109,6 +115,8 @@ def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(p
         lsn = store.append(CPU, timestamp=1, value=1.0)
     assert [t.check for t in notifier.sent] == ["cpu_high"]
     assert delivered_up_to(path) is None  # cpu_very_high at this LSN is still owed
+    # ...but cpu_high's notification did go out, and that fact is in the log.
+    assert [(d.check, d.lsn) for d in deliveries(path)] == [("cpu_high", lsn)]
 
     retry = FlakyNotifier()
     with open_store(path, projections=checks(), notifier=retry):
@@ -140,16 +148,78 @@ class Everything:
         self.events.append(entry.event)
 
 
-def test_projections_never_see_delivered_records(path):
+def test_projections_see_delivered_live_on_replay_and_on_warm_up(path):
     live = Everything()
     with open_store(path, projections=[live, cpu_high()], notifier=FlakyNotifier()) as store:
         store.append(CPU, timestamp=1, value=1.0)
         late = Everything()
         store.subscribe(late)
-    assert any(isinstance(r.event, Delivered) for r in records(path))
 
     replayed = Everything()
     with open_store(path, projections=[replayed], notifier=FlakyNotifier()):
         pass
     for seen in (live.events, late.events, replayed.events):
-        assert seen and not any(isinstance(e, Delivered) for e in seen)
+        assert [e for e in seen if isinstance(e, Delivered)] == [
+            e for e in live.events if isinstance(e, Delivered)
+        ]
+        assert any(isinstance(e, Delivered) for e in seen)
+
+
+def test_delivered_records_what_to_whom_how_where_and_when(path):
+    class TwoWays:
+        def notify(self, transition):
+            return [
+                Receipt("alice", "slack", "#oncall", reference="msg-1"),
+                Receipt("bob", "pager", "+48 600 000 000"),
+            ]
+
+    with open_store(path, [cpu_high()], TwoWays(), clock=lambda: 1_700_000_000_123) as store:
+        lsn = store.append(CPU, timestamp=1, value=1.0)
+    series = records(path)[0].event.series_id
+    assert deliveries(path) == [
+        Delivery(
+            "cpu_high", series, lsn, FIRING, "alice", "slack", "#oncall", "msg-1", 1_700_000_000_123
+        ),
+        Delivery(
+            "cpu_high",
+            series,
+            lsn,
+            FIRING,
+            "bob",
+            "pager",
+            "+48 600 000 000",
+            "",
+            1_700_000_000_123,
+        ),
+    ]
+    assert delivered_up_to(path) == lsn
+
+
+def test_sent_to_nobody_still_moves_the_position(path):
+    class Nobody:
+        def notify(self, transition):
+            return []
+
+    with open_store(path, [cpu_high()], Nobody()) as store:
+        lsn = store.append(CPU, timestamp=1, value=1.0)
+    assert deliveries(path) == []
+    assert delivered_up_to(path) == lsn
+
+
+def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it(path):
+    # 2,000 series cross the threshold in one batch: about 70 bytes per
+    # delivery, so the round needs more than one 64 KiB record.
+    with open_store(path, [cpu_high()], FlakyNotifier()) as store:
+        result = store.append_batch(
+            [({"__name__": "cpu", "host": f"h{i}"}, 1, 1.0) for i in range(2000)]
+        )
+    parts = [r.event for r in records(path) if isinstance(r.event, Delivered)]
+    assert len(parts) > 1
+    assert [p.up_to for p in parts[:-1]] == [-1] * (len(parts) - 1)
+    assert parts[-1].up_to == result.lsns[-1]
+    assert len(deliveries(path)) == 2000
+
+    again = FlakyNotifier()
+    with open_store(path, [cpu_high()], again):
+        pass
+    assert again.sent == []

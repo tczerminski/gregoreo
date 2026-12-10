@@ -38,8 +38,9 @@ class RecordingNotifier:
     def __init__(self) -> None:
         self.sent: list[Transition] = []
 
-    def notify(self, transition: Transition) -> None:
+    def notify(self, transition: Transition) -> tuple[()]:
         self.sent.append(transition)
+        return ()
 
 
 @pytest.fixture
@@ -111,7 +112,7 @@ def test_check_failing_during_warm_up_is_quarantined(path):
 
 def test_decisions_made_before_the_failure_are_still_owed_after_restart(path):
     class Down:
-        def notify(self, transition: Transition) -> None:
+        def notify(self, transition: Transition) -> tuple[()]:
             raise RuntimeError("notifier is down")
 
     with open_store(path, projections=[BuggyCheck()], notifier=Down()) as store:

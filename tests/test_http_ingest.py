@@ -52,6 +52,7 @@ class _Recorder:
 
     def notify(self, transition):
         self.transitions.append(transition)
+        return ()
 
 
 @pytest.fixture

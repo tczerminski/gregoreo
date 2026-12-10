@@ -81,18 +81,22 @@ Early. What exists today:
   is rejected, both at construction and in `subscribe()`.
 - **Notifications, at least once** — decisions are derived data and are not
   written to the log, but their delivery is. Transitions wait in
-  `store.pending`, in LSN order, until the notifier accepts them; after each
-  round the store appends a `DELIVERED` record with the LSN up to which
-  everything went out, and on restart the last one says where delivery
-  resumes. `DELIVERED` is an application record: the registry and
-  projections never see it. If
+  `store.pending`, in LSN order, until the notifier accepts them. The
+  notifier returns a `Receipt` for each notification it sent: to whom, how
+  (channel), where (target) and the receiving system's reference. After each
+  round the store appends a `Delivered` domain event: every delivery (which
+  transition, to whom, how, where, when) and the LSN up to which everything
+  went out. On restart the highest position says where delivery resumes.
+  Projections see `Delivered` like any event, routed by the series it is
+  about, so escalations and alert history can be built as projections
+  (ADR 0017). If
   the process dies after a sample is durable but before its transition was
   delivered, the restart rebuilds the decision from the log and delivers it.
   A failing notifier is logged and never fails `append()`; the backlog goes
   out on the next append or on `store.deliver()`. Delivery only passes an
   LSN once every transition at that LSN was delivered, so a transition can
   arrive twice but is never lost: consumers deduplicate by
-  `(check, series_id, lsn)`. A log without any `DELIVERED` record has
+  `(check, series_id, lsn)`. A log without any `Delivered` record has
   delivered nothing yet, so everything in it is owed. A check warming up
   from history sends nothing about the past.
 
@@ -111,12 +115,14 @@ Early. What exists today:
 
 ```python
 from gregoreo import open_store
+from gregoreo.domain import Receipt
 from gregoreo.domain.checks import ThresholdCheck
 
 
 class Print:
     def notify(self, transition):
         print(transition)
+        return [Receipt(recipient="me", channel="stdout", target="terminal")]
 
 
 cpu_high = ThresholdCheck(

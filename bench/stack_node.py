@@ -29,10 +29,11 @@ class _Fired:
     def __init__(self) -> None:
         self.fired: list[tuple[int, int, float]] = []  # (series, timestamp ms, wall time)
 
-    def notify(self, transition) -> None:
+    def notify(self, transition) -> tuple[()]:
         if transition.check == REFERENCE_CHECK and transition.to_state is CheckState.FIRING:
             series = int(dict(transition.labels.pairs)["series"])
             self.fired.append((series, transition.timestamp, time.time()))
+        return ()
 
 
 def scaled(rule: Rule, ms_per_scrape: int):
