@@ -14,7 +14,7 @@
 
 - Standard library only at runtime. Config is JSON (`json`).
 - Correctness over speed (ADR 0022).
-- Every decision gets an ADR in `docs/adr/` (next free number: 0023) and a row in `docs/adr/README.md`; code gets why-comments with options and trade-offs, in the project's style.
+- Every decision gets an ADR in `docs/adr/` (next free number after Task 1b: 0025) and a row in `docs/adr/README.md`; code gets why-comments with options and trade-offs, in the project's style.
 - Tests describe behaviour (they are the spec for a Rust rewrite). New tests use `MemoryMedium`; no new test touches the disk unless it is a contract test.
 - LSNs over `MemoryMedium` are computed exactly as on disk: a record at LSN `l` with payload `p` ends at `l + HEADER_SIZE + len(p)`. LSN arithmetic is the same for every medium.
 - Benchmarks keep working (`bench/memlog.py`, virtual clock). Retention is off unless configured.
@@ -22,6 +22,12 @@
 - Never a moment without a durable copy: write the new copy, then delete the old one.
 - No legacy-format compatibility.
 - Before every commit: `uv run pytest -q` and `uv run ruff check . && uv run ruff format --check .`.
+- **Tested like SQLite (added with the user after Task 1):**
+  - 100% branch coverage of `gregoreo/` (`pytest --cov`, `fail_under = 100`, enforced in CI). `# pragma: no cover` only with a comment saying why the line can't run in tests (e.g. the other platform's sync).
+  - Every scenario that writes durably also runs through `tests/faults.for_each_failure` (a failure, clean or torn, at every write in turn; after each, crash, recover, check the invariants).
+  - Every new decoder (records, catalog, snapshot) gets a Hypothesis fuzz test: arbitrary or corrupted bytes give `WalCorrupted` or a valid prefix, never another exception or a wrong record.
+  - The equivalence tests of Tasks 6 and 7 are Hypothesis stateful tests (`RuleBasedStateMachine`): random appends, notifier failures, config changes, rolls, crashes and restarts, compared with a reference store replaying the full log without retention.
+  - Dev dependencies only: `hypothesis`, `pytest-cov`. Runtime stays standard library only.
 
 ## Review Focus
 
@@ -77,12 +83,77 @@ def test_base_sets_the_first_lsn(): ...              # open("x", base=1000).appe
 
 ---
 
+### Task 1b: Testing like SQLite — coverage gate, failure loop, fuzzing
+
+**Files:**
+- Modify: `pyproject.toml` (dev group: `hypothesis`, `pytest-cov`; `[tool.coverage.run] branch = true, source = ["gregoreo"]`; `[tool.coverage.report] fail_under = 100, show_missing = true`; pytest `addopts = "--cov --cov-report=term-missing"`; ruff `extend-exclude = ["docs"]`), `uv.lock`, `.github/workflows/ci.yml` (pytest step enforces the gate)
+- Modify: `gregoreo/infrastructure/medium.py` (Task 1's parked findings)
+- Create: `tests/faults.py`, `tests/test_faults.py`, `tests/test_fuzz_decoders.py`
+- Modify: existing tests to reach 100% branch coverage of the existing code (today 92%: gaps in `event_log.py`, `wal.py`, `registry.py`, `http_ingest.py`, `store.py`, `threshold.py`, `n_of_m.py`, `series.py`)
+- Create: `docs/adr/0024-tested-like-sqlite.md` (renumber the later ADRs of this plan by one: segments/catalog 0025, config 0026, snapshots 0027, retention 0028)
+
+**Interfaces:**
+- Consumes: `MemoryMedium`, `SimulatedCrash` (Task 1).
+- Produces:
+  - `MemoryMedium.fail_after(n: int, *, torn: bool = False)`: `n >= 1` else `ValueError`; with `torn=True` the failing append leaves a torn entry, then raises.
+  - `MemoryMedium.tear(name)` on an already-torn tail is a no-op (a run of garbage at the end is one torn tail, as on disk). `delete`/`size`/`tear` on a dead medium raise like `open`; `open(name, base)` with a `base` different from an existing file's raises `ValueError`.
+  - `tests/faults.py`:
+    ```python
+    def for_each_failure(
+        scenario: Callable[[MemoryMedium], object],
+        check: Callable[[MemoryMedium], None],
+        *, torn: bool = True,
+    ) -> int:
+        """Run `scenario` on a fresh medium failing at write 1, 2, 3, ... (clean, and torn if
+        `torn`), each time calling `check` on the crashed medium, until the scenario completes
+        without reaching the failure; then `check` once more. Returns the number of writes."""
+    ```
+  - `RecordFile` is `runtime_checkable`; a contract test asserts `isinstance(WriteAheadLog(...), RecordFile)`.
+
+- [ ] **Step 1: Failing tests**
+
+```python
+# tests/test_faults.py
+def test_for_each_failure_visits_every_write():
+    seen = []
+    def scenario(m):
+        f = m.open("x"); list(f.recover())
+        for i in range(3): f.append(1, bytes([i]))
+    def check(m):
+        f = m.open("x"); seen.append([p for _, _, p in f.recover()])
+    assert for_each_failure(scenario, check, torn=False) == 3
+    assert seen == [[], [b"\x00"], [b"\x00", b"\x01"], [b"\x00", b"\x01", b"\x02"]]
+
+# tests/test_medium_contract.py (parametrized over memory and disk)
+def test_torn_tail_is_cut(f_factory): ...                 # disk: append garbage bytes to the file
+def test_corruption_before_valid_records_is_fatal(f_factory): ...  # disk: flip a byte in record 1 of 3
+def test_read_from_inside_a_record_is_corruption(f): ...
+def test_oversized_payload_is_refused(f): ...
+def test_disk_log_satisfies_the_protocol(tmp_path): ...
+
+# tests/test_fuzz_decoders.py
+@given(st.binary(max_size=512), st.integers(0, 255))
+def test_any_payload_decodes_or_is_corruption(payload, rtype): ...   # event_log._decode
+@given(st.lists(st.binary(max_size=64), min_size=1, max_size=20), st.data())
+def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, data):
+    # write records with WriteAheadLog; truncate at a drawn offset or flip a drawn byte;
+    # recover() either raises WalCorrupted or yields exactly a prefix of `records`
+```
+
+- [ ] **Step 2: Run** `uv run pytest tests/test_faults.py tests/test_fuzz_decoders.py tests/test_medium_contract.py -q` — Expected: FAIL.
+- [ ] **Step 3: Implement** `faults.py`, the medium fixes, the config. Then raise coverage of existing code to 100% with behaviour tests (corrupted records of each kind, unparsable ingestion lines, unreachable-by-design branches marked with a reason).
+- [ ] **Step 4: Run** `uv run pytest -q` — Expected: all pass, `Required test coverage of 100% reached`; `uv run ruff check . && uv run ruff format --check .` clean.
+- [ ] **Step 5: ADR 0024** — tested like SQLite: what SQLite does (branch coverage + MC/DC in TH3, I/O-error and crash loops through a test VFS, fuzzing of damaged files, asserts) and what we take; limits: no MC/DC tool in Python (mutation testing with `mutmut` as the occasional stronger check), no allocation-failure injection; dev dependencies only.
+- [ ] **Step 6: Commit** — `"Tests like SQLite: 100% branch coverage, a failure at every write, fuzzed decoders (ADR 0024)"`
+
+---
+
 ### Task 2: `TenantLog`: segments and the series catalog over a medium
 
 **Files:**
 - Create: `gregoreo/infrastructure/tenant_log.py`, `tests/test_tenant_log.py`
 - Modify: `gregoreo/infrastructure/event_log.py` (factor the payload codec into functions both logs use), `gregoreo/application/store.py` (`EventLog.roll_if_needed`), `bench/memlog.py` (no-op `roll_if_needed`), `gregoreo/__init__.py` (add `open_memory_store`)
-- Create: `docs/adr/0024-segments-and-series-catalog.md`
+- Create: `docs/adr/0025-segments-and-series-catalog.md`
 
 **Interfaces:**
 - Consumes: `Medium`, `RecordFile`, `MemoryMedium` (Task 1).
@@ -121,8 +192,8 @@ def test_new_series_ids_continue_after_catalog_only_definitions(): ...
 - [ ] **Step 2: Run** `uv run pytest tests/test_tenant_log.py -q` — Expected: FAIL.
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run** `uv run pytest -q` — Expected: all pass.
-- [ ] **Step 5: ADR 0024** — segments named by first LSN, LSN stays global (per-segment LSNs rejected: every stored LSN would change meaning; punch-hole rejected: not portable); roll by size, between batches; gaps are corruption. The catalog as a second source of truth (user's choice over carrying definitions in snapshots): WAL first, then catalog, reconciliation on recovery; grows forever, IDs never reused. Refines 0009/0018.
-- [ ] **Step 6: Commit** — `"Splits the log into segments and keeps series in a catalog (ADR 0024)"`
+- [ ] **Step 5: ADR 0025** — segments named by first LSN, LSN stays global (per-segment LSNs rejected: every stored LSN would change meaning; punch-hole rejected: not portable); roll by size, between batches; gaps are corruption. The catalog as a second source of truth (user's choice over carrying definitions in snapshots): WAL first, then catalog, reconciliation on recovery; grows forever, IDs never reused. Refines 0009/0018.
+- [ ] **Step 6: Commit** — `"Splits the log into segments and keeps series in a catalog (ADR 0025)"`
 
 ---
 
@@ -174,7 +245,7 @@ def test_transitions_and_deliveries_carry_the_version(): ...    # open_memory_st
 **Files:**
 - Modify: `gregoreo/domain/events.py`, `gregoreo/domain/__init__.py`, `gregoreo/infrastructure/event_log.py` (record type `CONFIG_APPLIED = 5`), `gregoreo/application/store.py`
 - Create: `gregoreo/domain/open_alerts.py`, `tests/test_identity.py`
-- Create: `docs/adr/0025-config-from-the-repo-identity-and-config-applied.md`
+- Create: `docs/adr/0026-config-from-the-repo-identity-and-config-applied.md`
 
 **Interfaces:**
 - Consumes: `identity`/`version`, `Transition.version` (Task 3); `open_memory_store` (Task 2).
@@ -209,8 +280,8 @@ def test_store_without_checks_writes_no_config_applied(): ...
 - [ ] **Step 2: Run** `uv run pytest tests/test_identity.py -q` — Expected: FAIL.
 - [ ] **Step 3: Implement.** Existing tests restarting with the *same* checks must pass unchanged; adjust only those restarting with *different* checks, and list them in the commit message.
 - [ ] **Step 4: Run** `uv run pytest -q` — Expected: all pass.
-- [ ] **Step 5: ADR 0025** — facts and state vs configuration; config from the user's repo (JSON now, YAML later); identity = name@content hash (not the commit SHA: every commit would invalidate every snapshot); `ConfigApplied(sha, identities, at)` written whenever identities change, `sha=""` when unknown; audit path LSN -> commit -> `git show`; removed identity closes, new identity announces; a firing check edited shows as resolve + fire.
-- [ ] **Step 6: Commit** — `"Records applied config and closes alerts of removed checks (ADR 0025)"`
+- [ ] **Step 5: ADR 0026** — facts and state vs configuration; config from the user's repo (JSON now, YAML later); identity = name@content hash (not the commit SHA: every commit would invalidate every snapshot); `ConfigApplied(sha, identities, at)` written whenever identities change, `sha=""` when unknown; audit path LSN -> commit -> `git show`; removed identity closes, new identity announces; a firing check edited shows as resolve + fire.
+- [ ] **Step 6: Commit** — `"Records applied config and closes alerts of removed checks (ADR 0026)"`
 
 ---
 
@@ -252,7 +323,7 @@ def test_truncated_snapshot_payload_is_corruption(): ...
 **Files:**
 - Modify: `gregoreo/infrastructure/tenant_log.py`, `gregoreo/infrastructure/event_log.py` (`SNAPSHOT = 6`, `SNAPSHOT_END = 7`), `gregoreo/application/store.py`, `gregoreo/domain/registry.py`, `bench/memlog.py`
 - Create: `tests/test_snapshots.py`
-- Create: `docs/adr/0026-snapshot-at-the-start-of-each-segment.md`
+- Create: `docs/adr/0027-snapshot-at-the-start-of-each-segment.md`
 
 **Interfaces:**
 - Consumes: `Snapshot`, codecs (Task 5); `OpenAlerts` (Task 4); `TenantLog` (Task 2).
@@ -282,8 +353,8 @@ def test_out_of_order_guard_survives_deleted_samples(): ...
 - [ ] **Step 2: Run** `uv run pytest tests/test_snapshots.py -q` — Expected: FAIL.
 - [ ] **Step 3: Implement.** A snapshot is taken between batches, after that batch's delivery round.
 - [ ] **Step 4: Run** `uv run pytest -q` and `uv run python -m bench --help` — Expected: all pass, bench imports.
-- [ ] **Step 5: ADR 0026** — snapshot at the *start* of a segment (at the end it would be deleted with the segment it frees); records in the log, not snapshot files (no temp + rename; one corruption story) at the cost of multi-record snapshots; per identity; pending notifications in the snapshot, so a down notifier never blocks retention.
-- [ ] **Step 6: Commit** — `"Begins every segment with a snapshot and recovers from it (ADR 0026)"`
+- [ ] **Step 5: ADR 0027** — snapshot at the *start* of a segment (at the end it would be deleted with the segment it frees); records in the log, not snapshot files (no temp + rename; one corruption story) at the cost of multi-record snapshots; per identity; pending notifications in the snapshot, so a down notifier never blocks retention.
+- [ ] **Step 6: Commit** — `"Begins every segment with a snapshot and recovers from it (ADR 0027)"`
 
 ---
 
@@ -292,7 +363,7 @@ def test_out_of_order_guard_survives_deleted_samples(): ...
 **Files:**
 - Modify: `gregoreo/application/store.py`, `gregoreo/domain/registry.py`, `gregoreo/domain/series.py`, `gregoreo/domain/events.py`, `gregoreo/infrastructure/event_log.py` (`RETENTION_FORCED = 8`), `gregoreo/infrastructure/tenant_log.py`, `gregoreo/__init__.py`, `README.md`
 - Create: `tests/test_retention.py`
-- Create: `docs/adr/0027-retention-ttl-per-tenant.md`; update `docs/adr/0019-...md` (refined by 0027; dashboard downsampling stays inside gregoreo, later)
+- Create: `docs/adr/0028-retention-ttl-per-tenant.md`; update `docs/adr/0019-...md` (refined by 0028; dashboard downsampling stays inside gregoreo, later)
 
 **Interfaces:**
 - Consumes: `Retention` (Task 3), `roll` (Task 6), `segments()`/`delete_segment()` (Task 2), `Medium.size` (Task 1).
@@ -322,8 +393,8 @@ def test_without_retention_nothing_is_deleted(): ...
 - [ ] **Step 2: Run** `uv run pytest tests/test_retention.py -q` — Expected: FAIL.
 - [ ] **Step 3: Implement.** Why-comments: wall clock vs data time (retention is policy, not a decision); far-future rejection (one sample from 2030 would age out a tenant).
 - [ ] **Step 4: Run** `uv run pytest -q`, `uv run ruff check . && uv run ruff format --check .` — Expected: all pass, clean.
-- [ ] **Step 5: ADR 0027 + README** — TTL per tenant (two TTLs = two tenants); deletion conditions; disk limit off by default, `RetentionForced` when it bites (Prometheus' `retention.size` analogue); RAM eviction; ingestion bounds; the disk medium as the next project. README "Status" and the ADR index rows.
-- [ ] **Step 6: Commit** — `"Deletes segments past the tenant's TTL without changing a decision (ADR 0027)"`
+- [ ] **Step 5: ADR 0028 + README** — TTL per tenant (two TTLs = two tenants); deletion conditions; disk limit off by default, `RetentionForced` when it bites (Prometheus' `retention.size` analogue); RAM eviction; ingestion bounds; the disk medium as the next project. README "Status" and the ADR index rows.
+- [ ] **Step 6: Commit** — `"Deletes segments past the tenant's TTL without changing a decision (ADR 0028)"`
 
 ---
 
