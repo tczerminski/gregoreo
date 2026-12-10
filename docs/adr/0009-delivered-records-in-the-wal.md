@@ -7,7 +7,8 @@
 ## Context
 
 ADR 0008 kept the delivery position in a side file. Operational simplicity is
-a first-order goal: one file to run, copy and back up.
+a first-order goal: one file to run, copy and back up. The model is SQLite: a whole
+database in one ordinary file is much of why it's used everywhere.
 
 ## Decision
 
