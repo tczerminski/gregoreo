@@ -44,7 +44,7 @@ def path(tmp_path):
 def records(path) -> list:
     log = WalEventLog(WriteAheadLog(path))
     try:
-        return list(log.recover())
+        return list(log.recover()[1])
     finally:
         log.close()
 

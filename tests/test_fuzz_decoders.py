@@ -5,7 +5,9 @@ returns records that are really there. Any other exception would stop a
 restart with a confusing error; a wrong record would be worse.
 """
 
+import hashlib
 import struct
+import zlib
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -37,7 +39,16 @@ from gregoreo.infrastructure.event_log import (
     decode_record,
     encode_config,
 )
-from gregoreo.infrastructure.tenant_log import decode_catalog, encode_catalog
+from gregoreo.infrastructure.tenant_log import (
+    FRAMING,
+    SegmentHeader,
+    SegmentReader,
+    decode_catalog,
+    decode_catalog_header,
+    decode_segment_header,
+    encode_catalog,
+    encode_segment_header,
+)
 from gregoreo.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,
@@ -365,18 +376,101 @@ def test_any_snapshot_payloads_decode_exactly_or_are_corruption(payloads):
     _decodes_exactly_or_is_corruption(payloads)
 
 
+_HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32, see snapshot_codec
+
+
 @given(_snapshots(), st.data())
 def test_damaged_snapshot_decodes_exactly_or_is_corruption(snapshot, data):
-    # Damage a real encoding, so fuzzing gets past the header and into the
-    # sections: a flipped byte, a cut, or bytes added at the end.
+    # Damage a real encoding: a flipped byte, a cut, or bytes added at the
+    # end. A flip in the body is sealed again (length and CRC32 recomputed),
+    # as if the damage had happened before the checksum was taken: otherwise
+    # the CRC refuses it at once and fuzzing never reaches the sections'
+    # decoders, which must refuse it on their own.
     raw = bytearray(b"".join(snapshot_codec.encode(snapshot)))
     how = data.draw(st.sampled_from(["flip", "cut", "append"]), label="how")
     if how == "flip":
         raw[data.draw(st.integers(0, len(raw) - 1), label="at")] ^= data.draw(
             st.integers(1, 255), label="xor"
         )
+        if data.draw(st.booleans(), label="reseal"):
+            version, _, _ = _HEAD.unpack_from(raw)
+            body = bytes(raw[_HEAD.size :])
+            raw[: _HEAD.size] = _HEAD.pack(version, len(body), zlib.crc32(body))
     elif how == "cut":
         del raw[data.draw(st.integers(0, len(raw) - 1), label="cut at") :]
     else:
         raw += data.draw(st.binary(min_size=1, max_size=4), label="extra")
     _decodes_exactly_or_is_corruption([bytes(raw)] if raw else [])
+
+
+# --- segment headers, the catalog header, a segment's frame (docs/adr/0027) ---
+
+
+@given(st.binary(max_size=80) | st.binary(min_size=56, max_size=56), _RECORD_TYPES)
+def test_any_segment_header_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        header = decode_segment_header(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.SEGMENT_HEADER
+    assert encode_segment_header(header) == payload
+
+
+@given(st.binary(max_size=24) | st.binary(min_size=16, max_size=16), _RECORD_TYPES)
+def test_any_catalog_header_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        log_id = decode_catalog_header(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.CATALOG_HEADER
+    assert log_id == payload
+
+
+_HEADER_PAYLOAD = encode_segment_header(SegmentHeader(bytes(16), 0, bytes(32)))
+_FRAME_RECORDS = st.lists(
+    st.one_of(
+        st.just((RecordType.SEGMENT_HEADER, _HEADER_PAYLOAD)),
+        st.tuples(st.sampled_from(list(RecordType)) | st.integers(0, 255), st.binary(max_size=3)),
+        st.just((RecordType.SNAPSHOT, b"s")),
+        st.just((RecordType.SNAPSHOT_END, b"")),
+        st.just((RecordType.EVENTS, b"e")),
+    ),
+    max_size=8,
+)
+
+
+@given(_FRAME_RECORDS)
+def test_any_segment_frames_exactly_or_is_corruption(records):
+    """A segment's records: header, snapshot records, end, then no framing record.
+
+    Either WalCorrupted, or what was read is exactly the records: an
+    incomplete head is a prefix of a valid one; a complete one gives the
+    header, the snapshot's payloads and the rest unchanged. The hash is of
+    every record read, LSN|TYPE|LENGTH|payload each.
+    """
+    framed = [(lsn, rtype, payload) for lsn, (rtype, payload) in enumerate(records)]
+    reader = SegmentReader(framed)
+    try:
+        complete = reader.read_head()
+        rest = list(reader.rest()) if complete else []
+    except WalCorrupted:
+        return
+    expected = hashlib.sha256()
+    if not complete:
+        # Ended early: nothing at all, or a header and snapshot records only.
+        assert reader.snapshot is None
+        assert all(r == RecordType.SNAPSHOT for r, _ in records[1:])
+        assert not records or records[0] == (RecordType.SEGMENT_HEADER, _HEADER_PAYLOAD)
+    else:
+        assert reader.header is not None
+        head = [
+            (RecordType.SEGMENT_HEADER, encode_segment_header(reader.header)),
+            *((RecordType.SNAPSHOT, p) for p in reader.snapshot),
+            (RecordType.SNAPSHOT_END, b""),
+        ]
+        assert [*head, *((r, p) for _, r, p in rest)] == records
+        assert all(r not in FRAMING for _, r, _ in rest)
+        assert reader.events_start == len(head) - 1 + HEADER_SIZE
+    for lsn, rtype, payload in framed:
+        expected.update(struct.pack("<QBI", lsn, rtype, len(payload)) + payload)
+    assert reader.hash.digest() == expected.digest()

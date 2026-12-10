@@ -43,6 +43,15 @@ class OpenAlerts:
     the same series. OK entries are kept for the same reason, as markers
     an older decision can't overwrite; one entry per (identity, series)
     that ever decided, the order of memory of the checks' own state.
+
+    Except what a closing covers (docs/adr/0027): an entry at or below its
+    identity's closing LSN reads as OK whatever it says, so `close` drops
+    it and none is added. Options were keeping them (memory forever for
+    every removed identity, and state that depends on history: a store
+    restarted from a snapshot still holds the decisions of a check removed
+    at that restart, one replaying the whole log never made them, so two
+    stores that behave the same would snapshot different bytes) or this,
+    which makes the state a function of what it answers.
     """
 
     def __init__(self) -> None:
@@ -62,11 +71,12 @@ class OpenAlerts:
         )
 
     def restore(self, state: OpenAlertsState) -> None:
-        """Hold exactly `state`; what was held before is dropped."""
+        """Hold `state`; what was held before is dropped. Entries a closing covers
+        are left out, as `close` leaves them out (see the class docstring)."""
         self._decided = {}
-        for identity, series_id, lsn, labels, decided in state.decided:
-            self._decided.setdefault(identity, {})[series_id] = _Decided(lsn, labels, decided)
         self._closed = dict(state.closed)
+        for identity, series_id, lsn, labels, decided in state.decided:
+            self._put(identity, series_id, _Decided(lsn, labels, decided))
 
     def record(self, t: Transition) -> None:
         self._put(f"{t.check}@{t.version}", t.series_id, _Decided(t.lsn, t.labels, t.to_state))
@@ -77,9 +87,16 @@ class OpenAlerts:
 
     def close(self, identity: str, lsn: int) -> None:
         """The identity was removed at `lsn`: everything decided up to it is closed."""
-        self._closed[identity] = max(lsn, self._closed.get(identity, -1))
+        closed = self._closed[identity] = max(lsn, self._closed.get(identity, -1))
+        series = self._decided.get(identity, {})
+        for series_id in [s for s, d in series.items() if d.lsn <= closed]:
+            del series[series_id]
+        if not series:
+            self._decided.pop(identity, None)
 
     def _put(self, identity: str, series_id: SeriesId, decided: _Decided) -> None:
+        if decided.lsn <= self._closed.get(identity, -1):
+            return  # closed already: it reads as OK, see the class docstring
         series = self._decided.setdefault(identity, {})
         known = series.get(series_id)
         # >=: the same LSN is the same decision (a transition and its delivery).
@@ -89,17 +106,12 @@ class OpenAlerts:
     def state(self, identity: str, series_id: SeriesId) -> CheckState:
         """The newest decided state; OK if nothing was ever decided."""
         known = self._decided.get(identity, {}).get(series_id)
-        return CheckState.OK if known is None else self._state(identity, known)
-
-    def _state(self, identity: str, decided: _Decided) -> CheckState:
-        if decided.lsn <= self._closed.get(identity, -1):
-            return CheckState.OK
-        return decided.state
+        return CheckState.OK if known is None else known.state
 
     def open_for(self, identity: str) -> list[tuple[SeriesId, Labels, CheckState]]:
         """Series of `identity` whose newest decided state is not OK, in series order."""
         return [
-            (series_id, d.labels, self._state(identity, d))
+            (series_id, d.labels, d.state)
             for series_id, d in sorted(self._decided.get(identity, {}).items())
-            if self._state(identity, d) is not CheckState.OK
+            if d.state is not CheckState.OK
         ]

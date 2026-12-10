@@ -198,5 +198,5 @@ def test_transitions_and_deliveries_carry_the_version():
         store.append(CPU, timestamp=1, value=1.0)
     assert [t.version for t in seen] == [check.version]
     log = TenantLog(medium)
-    delivered = [r.event for r in log.recover() if isinstance(r.event, Delivered)]
+    delivered = [r.event for r in log.recover()[1] if isinstance(r.event, Delivered)]
     assert [d.version for e in delivered for d in e.deliveries] == [check.version]

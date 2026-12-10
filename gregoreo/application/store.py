@@ -21,8 +21,16 @@ from gregoreo.domain import (
     SeriesId,
     SeriesRegistry,
 )
-from gregoreo.domain.checks import Check, CheckRemoved, CheckState, Notification, Transition
+from gregoreo.domain.checks import (
+    Check,
+    CheckRemoved,
+    CheckState,
+    Notification,
+    SeriesCheck,
+    Transition,
+)
 from gregoreo.domain.open_alerts import OpenAlerts
+from gregoreo.domain.snapshot import Snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -47,14 +55,22 @@ class EventLog(Protocol):
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
     def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]: ...
     def append[E: (Delivered, ConfigApplied)](self, event: E) -> list[Recorded[E]]: ...
-    def roll_if_needed(self) -> bool:
+    def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         """Start a new segment if the log has them and the active one is full.
 
-        Called after every batch and every delivery round, never inside one
+        The new segment, starting at LSN L, begins with `snapshot(L)`; only
+        once that is durable does it take events (docs/adr/0027). Called
+        between batches, after the batch's delivery round, never inside one
         (docs/adr/0025); True if it rolled."""
         ...
 
-    def recover(self) -> Iterator[Recorded[DomainEvent]]: ...
+    def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
+        """The newest snapshot (None if the log keeps none), and every retained event.
+
+        The events include those before the snapshot's LSN: the registry
+        and the projections that aren't restored from it need them."""
+        ...
+
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]: ...
     def close(self) -> None: ...
 
@@ -185,6 +201,13 @@ class TimeSeriesStore:
         # (none before the first). Taken before replay, the configured set:
         # a check quarantined on replay is still configured.
         self._applied: frozenset[str] = frozenset()
+        self._config: ConfigApplied | None = None  # the last one, for snapshots
+        # Notifications that went out but that the delivered position doesn't
+        # cover yet (another one of the same LSN failed). Replay can't tell
+        # them from the unsent ones and owes them again, so a snapshot holds
+        # them too: a restart from a snapshot then owes exactly what a
+        # restart replaying the whole log would (docs/adr/0027).
+        self._resend: list[Notification] = []
         configured = tuple(sorted(c.identity for c in self._checks))
 
         # No Delivered record yet means nothing has gone out: everything is owed.
@@ -195,15 +218,32 @@ class TimeSeriesStore:
         # record carries none (-1), and a position never moves back anyway.
         delivered = -1
         decided: list[Notification] = []
-        for entry in self._log.recover():
+        snapshot, entries = self._log.recover()
+        # docs/adr/0027. With a snapshot at LSN L, everything before L is
+        # replayed only for what the snapshot doesn't hold: the registry,
+        # projections that aren't checks, and checks it has no section for
+        # (new identities, quarantined ones, types without a codec), which
+        # warm up as on any start. A check it has a section for sits out
+        # until L, is restored there and replays only what follows. What was
+        # decided before L (owed, delivered, open, the config in force) is
+        # the snapshot's, so warm-up decisions there are dropped and a
+        # ConfigApplied there closes and announces nothing: the snapshot
+        # already holds what it decided.
+        held = self._hold(snapshot)
+        for entry in entries:
+            if held is not None and entry.lsn >= held.snapshot.lsn:
+                delivered, decided = self._restore(held)
+                held = None
             match entry.event:
                 case Delivered(up_to, _):
                     delivered = max(delivered, up_to)
                     self._dispatch(entry)
-                case ConfigApplied() as event:
+                case ConfigApplied() as event if held is None:
                     decided += self._apply_config(Recorded(entry.lsn, event))
                 case _:
                     self._dispatch(entry)
+        if held is not None:
+            delivered, decided = self._restore(held)
         # Every check, in check order, so replay drains like the live path.
         self._touched = {id(c): c for c in self._checks}
         decided += self._settle()
@@ -222,7 +262,6 @@ class TimeSeriesStore:
             event = ConfigApplied(config_sha, configured, self._clock())
             [entry] = self._log.append(event)
             decided += self._apply_config(entry)
-            self._log.roll_if_needed()
 
         self._delivered = delivered
         # Stable: transitions of one LSN keep their drain order (check order;
@@ -301,7 +340,6 @@ class TimeSeriesStore:
             for transition in decided:
                 self._open.record(transition)
             self._pending.extend(decided)
-            self._log.roll_if_needed()
             self.deliver()
         return BatchResult(tuple(lsns), tuple(rejected))
 
@@ -313,7 +351,20 @@ class TimeSeriesStore:
         record is appended once per round, and only passes an LSN when every
         transition with that LSN went out; a crash before it is durable means
         re-delivery, which at-least-once allows.
+
+        Then the log may roll, starting a segment with a snapshot: here,
+        after the round, so the snapshot holds what the round changed.
         """
+        self._deliver_round()
+        # docs/adr/0027. Options for when to snapshot were before the round
+        # (the round's Delivered then lands after the snapshot and is
+        # replayed, which works but keeps owed notifications in a snapshot
+        # that are delivered a moment later) or after (this): a store that
+        # restarts from it owes the least. Every batch and every start ends
+        # here, so a segment that filled up rolls once, between batches.
+        self._log.roll(self._snapshot)
+
+    def _deliver_round(self) -> None:
         # docs/adr/0006. Why at least once and not exactly once: exactly once would need the
         # notifier's side effect and our record of it to commit together,
         # which a webhook or a pager can't do. So delivery may repeat, never
@@ -346,6 +397,7 @@ class TimeSeriesStore:
         moved = bool(safe) and safe[-1] > self._delivered
         if moved:
             self._delivered = safe[-1]
+        self._resend = [t for t in (*self._resend, *done) if t.lsn > self._delivered]
         # Recorded even when the position can't move (a transition at the
         # same LSN failed): those notifications did go out, and the log is
         # where the facts live. A restart still notifies again from the
@@ -356,7 +408,6 @@ class TimeSeriesStore:
         # one synced record (or a few, if it doesn't fit one), not 500.
         for entry in self._log.append(Delivered(self._delivered, tuple(deliveries))):
             self._dispatch(entry)
-        self._log.roll_if_needed()
 
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """Read-only: the newest sample of every series whose labels include `matcher`.
@@ -497,6 +548,7 @@ class TimeSeriesStore:
         """
         self._dispatch(entry)
         kept = self._settle()
+        self._config = entry.event
         previous, self._applied = self._applied, frozenset(entry.event.identities)
         at = entry.lsn
         changes: list[Notification] = []
@@ -543,12 +595,97 @@ class TimeSeriesStore:
         after: CheckState,
         lsn: int,
     ) -> Transition:
-        # The series' newest sample's time: when the config met the data,
-        # in data time like every other transition (docs/adr/0005). NaN for
-        # the value: no sample decided this, the config did.
-        newest = self._registry.series(series_id).samples[-1]
-        return Transition(
-            check, version, series_id, labels, before, after, lsn, newest.timestamp, math.nan
+        # The series' newest sample time: when the config met the data, in
+        # data time like every other transition (docs/adr/0005). The
+        # registry's newest time, not its newest sample: after a restart from
+        # a snapshot (or retention) a series' samples may be gone, its time
+        # isn't. NaN for the value: no sample decided this, the config did.
+        newest = self._registry.last_timestamp(series_id)
+        return Transition(check, version, series_id, labels, before, after, lsn, newest, math.nan)
+
+    def _hold(self, snapshot: Snapshot | None) -> "_Held | None":
+        """Take the checks the snapshot has a section for out of dispatch until it is
+        restored; None without a snapshot."""
+        if snapshot is None:
+            return None
+        # Only a SeriesCheck has a codec (snapshot/restore). Options for
+        # other Check types were a codec method on the Check protocol (every
+        # check, test doubles too, would need one) or this: one without a
+        # codec gets no section and warms up from the retained log on every
+        # start, which is correct, only slower.
+        held = [
+            c for c in self._checks if isinstance(c, SeriesCheck) and c.identity in snapshot.checks
+        ]
+        ids = {id(c) for c in held}
+        kept = _Held(
+            snapshot,
+            held,
+            list(self._projections),
+            list(self._checks),
+            frozenset(c.identity for c in self._checks),
+        )
+        self._projections = [p for p in self._projections if id(p) not in ids]
+        self._checks = [c for c in self._checks if id(c) not in ids]
+        self._check_ids -= ids
+        return kept
+
+    def _restore(self, held: "_Held") -> tuple[int, list[Notification]]:
+        """Replay reached the snapshot: take its state; returns (delivered, decided)."""
+        snapshot = held.snapshot
+        # Decisions of checks warming up are about a past the snapshot already
+        # accounts for (owed in its pending, or delivered): drop them.
+        for check in self._checks:
+            check.drain()
+        self._salvaged, self._touched = [], {}
+        labels = self._registry.labels()
+        for check in held.checks:
+            # MalformedState if the section isn't what this check type writes;
+            # the composition root reports it as corruption (gregoreo/__init__).
+            check.restore(snapshot.checks[check.identity], labels)
+        # Back in configured order, as if they had never sat out; whatever was
+        # quarantined meanwhile stays out. Routes are rebuilt the way
+        # SeriesDefined builds them, so the restored checks get their series'
+        # samples and every route keeps projection order.
+        alive = {id(p) for p in (*self._projections, *held.checks)}
+        self._projections = [p for p in held.projections if id(p) in alive]
+        self._checks = [c for c in held.all_checks if id(c) in alive]
+        self._check_ids = {id(c) for c in self._checks}
+        self._routes = {
+            series_id: tuple(p for p in self._projections if _wants(p, series_labels))
+            for series_id, series_labels in labels.items()
+        }
+        self._registry.restore_last_timestamps(snapshot.last_timestamps)
+        self._open.restore(snapshot.open_alerts)
+        self._config = snapshot.config
+        self._applied = frozenset(snapshot.config.identities if snapshot.config else ())
+        # Owed decisions of checks configured no more are dropped, as a replay
+        # of the whole log never makes them (their check isn't there); their
+        # CheckRemoved, which depends on the log alone, closes them for
+        # receivers (docs/adr/0026). Options were delivering them (the
+        # snapshot knows them, and at least once would like it) or this:
+        # what is delivered must not depend on where a segment happened to
+        # roll, and a replay can't do the other.
+        return snapshot.delivered, [
+            n
+            for n in snapshot.pending
+            if isinstance(n, CheckRemoved) or _identity(n) in held.configured
+        ]
+
+    def _snapshot(self, lsn: int) -> Snapshot:
+        """The state now, for a segment starting at `lsn` (see EventLog.roll)."""
+        # Pending notifications are in it, so a notifier that is down never
+        # keeps old segments alive (docs/adr/0027). OpenAlerts goes in as it
+        # is: OK markers included, since a marker is what keeps an older
+        # Delivered replayed after the snapshot from reopening an alert;
+        # entries a closing covers it no longer holds (see OpenAlerts).
+        return Snapshot(
+            lsn,
+            {c.identity: c.snapshot() for c in self._checks if isinstance(c, SeriesCheck)},
+            (*self._resend, *self._pending),
+            self._delivered,
+            self._open.snapshot(),
+            self._registry.last_timestamps(),
+            self._config,
         )
 
     def _touch(self, projection: Projection) -> None:
@@ -611,6 +748,18 @@ class TimeSeriesStore:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+@dataclass(frozen=True)
+class _Held:
+    """Checks sitting out of replay until the snapshot is restored, and the
+    configured order of projections and checks to put them back in."""
+
+    snapshot: Snapshot
+    checks: list[SeriesCheck]
+    projections: list[Projection]
+    all_checks: list[Check]
+    configured: frozenset[str]
 
 
 def _wants(projection: Projection, labels: Labels) -> bool:

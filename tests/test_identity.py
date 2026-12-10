@@ -74,7 +74,7 @@ def events(m: MemoryMedium) -> list[Recorded]:
     """Every event a restart would read (no store may be open on `m`)."""
     log = TenantLog(m)
     try:
-        return list(log.recover())
+        return list(log.recover()[1])
     finally:
         log.close()
 

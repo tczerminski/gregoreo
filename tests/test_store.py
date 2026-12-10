@@ -38,7 +38,7 @@ def path(tmp_path):
 def _entries(path) -> list[Recorded]:
     log = WalEventLog(WriteAheadLog(path))
     try:
-        return list(log.recover())
+        return list(log.recover()[1])
     finally:
         log.close()
 

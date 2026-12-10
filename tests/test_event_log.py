@@ -68,7 +68,9 @@ _GOOD_DELIVERY = (
 
 def test_well_formed_records_read_back_as_written():
     log = _log_holding(RecordType.DELIVERED, _delivered(_GOOD_DELIVERY))
-    [entry] = log.recover()
+    snapshot, entries = log.recover()
+    assert snapshot is None  # one file keeps no snapshots
+    [entry] = entries
     assert entry.event == Delivered(
         100, (_delivery(recipient="a", channel="b", target="c", reference=""),)
     )
@@ -107,6 +109,11 @@ def test_well_formed_records_read_back_as_written():
             DEFINITION + struct.pack("<QB", 1, 2) + b"\x01a\x011\x01a\x012",
             id="label name twice",
         ),
+        pytest.param(
+            RecordType.CONFIG_APPLIED,
+            _str(b"") + struct.pack("<qI", 0, 2) + _str(b"b@1") + _str(b"a@1"),
+            id="config identities not sorted",
+        ),
         pytest.param(RecordType.DELIVERED, b"\x00" * 5, id="delivered head truncated"),
         pytest.param(RecordType.DELIVERED, _delivered(count=1), id="delivery missing"),
         pytest.param(RecordType.DELIVERED, _delivered(b"\x05\x00ab"), id="string truncated"),
@@ -143,7 +150,7 @@ def test_well_formed_records_read_back_as_written():
 )
 def test_a_corrupted_record_stops_recovery(rtype, payload):
     with pytest.raises(WalCorrupted):
-        list(_log_holding(rtype, payload).recover())
+        list(_log_holding(rtype, payload).recover()[1])
 
 
 def _events_log() -> WalEventLog:

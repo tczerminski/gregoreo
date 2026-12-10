@@ -19,7 +19,7 @@ from gregoreo.infrastructure.event_log import RecordType, decode_record
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import (
     CATALOG,
-    SegmentInfo,
+    FRAMING,
     TenantLog,
     decode_catalog,
     encode_catalog,
@@ -36,14 +36,16 @@ def _segment(start: int) -> str:
 
 def _recovered(m: MemoryMedium, segment_size: int = 64) -> TenantLog:
     log = TenantLog(m, segment_size=segment_size)
-    list(log.recover())
+    list(log.recover()[1])
     return log
 
 
 def _catalog(m: MemoryMedium) -> dict[int, SeriesDefined]:
     """What the catalog file holds: WAL LSN -> definition."""
     out: dict[int, SeriesDefined] = {}
-    for _, rtype, payload in m.open(CATALOG).recover():
+    header, *records = m.open(CATALOG).recover()
+    assert header[1] == RecordType.CATALOG_HEADER
+    for _, rtype, payload in records:
         out.update(decode_catalog(rtype, payload))
     return out
 
@@ -55,6 +57,8 @@ def _segment_definitions(m: MemoryMedium) -> dict[int, SeriesDefined]:
         if name.startswith("wal/"):
             file = m.open(name, int(name[4:-4]))
             for lsn, rtype, payload in file.recover():
+                if rtype in FRAMING:
+                    continue
                 for r in decode_record(lsn, rtype, payload):
                     if isinstance(r.event, SeriesDefined):
                         out[r.lsn] = r.event
@@ -91,9 +95,10 @@ def test_a_segment_may_exceed_the_limit_by_one_batch():
     log = _recovered(m)
     first, active = log.segments()
     # Rolling happens between batches, never inside one: the whole batch is
-    # in the first segment, far past the limit, and the next one is empty.
+    # in the first segment, far past the limit, and the next one has no events.
     assert first.end - first.start > 64
-    assert active == SegmentInfo(first.end, first.end, _segment(first.end))
+    assert active.start == first.end
+    assert list(log.read(active.start)) == []
 
 
 def test_a_segment_rolls_only_once_it_reaches_the_limit():
@@ -101,7 +106,7 @@ def test_a_segment_rolls_only_once_it_reaches_the_limit():
     log = _recovered(m, segment_size=1 << 20)
     store = TimeSeriesStore(log)
     store.append(CPU, 1, 1.0)
-    assert not log.roll_if_needed()
+    assert not log.roll(lambda lsn: pytest.fail("no snapshot without a roll"))
     assert len(log.segments()) == 1
 
 
@@ -110,7 +115,7 @@ def test_segment_size_must_be_positive():
         TenantLog(MemoryMedium(), segment_size=0)
 
 
-def test_the_store_rolls_after_every_batch_and_every_delivery_round():
+def test_the_store_rolls_once_per_batch_after_its_delivery_round():
     calls = []
 
     class Spy(TenantLog):
@@ -122,9 +127,9 @@ def test_the_store_rolls_after_every_batch_and_every_delivery_round():
             calls.append("delivered")
             return super().append(event)
 
-        def roll_if_needed(self):
+        def roll(self, snapshot):
             calls.append("roll")
-            return super().roll_if_needed()
+            return super().roll(snapshot)
 
     class Notifier:
         def notify(self, transition):
@@ -137,17 +142,19 @@ def test_the_store_rolls_after_every_batch_and_every_delivery_round():
     assert calls == ["events", "roll"]  # no transition, no delivery round
     calls.clear()
     store.append(CPU, 2, 99.0)
-    # Never inside a batch or a round: a snapshot taken at the roll (later)
-    # must see the state after whole batches.
-    assert calls == ["events", "roll", "delivered", "roll"]
+    # Never inside a batch or a round, and after the round: the snapshot
+    # taken at the roll holds the state after the whole batch and its
+    # delivery (docs/adr/0027).
+    assert calls == ["events", "delivered", "roll"]
 
 
 def test_delivered_records_go_to_the_active_segment():
     m = MemoryMedium()
     log = _recovered(m)
     delivery = Delivery("hot", "v1", SeriesId(1), 17, CheckState.FIRING, "ops", "", "", "", 7)
+    end = log.segments()[-1].end  # after the header and the snapshot
     written = log.append(Delivered(17, (delivery,)))
-    assert written == [Recorded(0, Delivered(17, (delivery,)))]
+    assert written == [Recorded(end, Delivered(17, (delivery,)))]
     log.close()
     assert [r.event for r in _recovered(m).read()] == [Delivered(17, (delivery,))]
 
@@ -289,9 +296,11 @@ def test_catalog_disagreeing_with_the_log_is_corruption():
         s.append(CPU, 1, 1.0)
     (lsn,) = _catalog(m)
     other = SeriesDefined(SeriesId(9), Labels.of({"__name__": "mem"}))
+    header = m._files[CATALOG].entries[0]
     m.delete(CATALOG)
     catalog = m.open(CATALOG)
     list(catalog.recover())
+    catalog.append(header[1], header[2])
     catalog.append(RecordType.DEFINITIONS, encode_catalog([(lsn, other)]))
     with pytest.raises(WalCorrupted):
         _recovered(m)
@@ -333,7 +342,7 @@ def test_definitions_that_fill_a_record_are_cataloged_in_several():
     assert sum(len(e.data) for e in batch) <= MAX_PAYLOAD_SIZE
     lsns = [lsn for _, (lsn,) in log.append_encoded(batch)]
     log.close()
-    assert len(list(m.open(CATALOG).recover())) == 2
+    assert len(list(m.open(CATALOG).recover())) == 1 + 2  # the header, then two
     assert _catalog(m) == dict(zip(lsns, defs, strict=True))
 
 
@@ -344,10 +353,11 @@ def test_a_definition_the_catalog_cant_hold_is_refused_before_writing():
     definition = SeriesDefined(SeriesId(1), Labels.of(pairs))
     m = MemoryMedium()
     log = _recovered(m)
+    size = m.size(log.segments()[0].name)
     assert len(log.encode([SeriesDefined(SeriesId(1), Labels.of(CPU))]).data) > 0
     with pytest.raises(ValueError, match="catalog"):
         log.encode([definition])
-    assert m.size(log.segments()[0].name) == 0
+    assert m.size(log.segments()[0].name) == size
 
 
 def test_delete_segment_refuses_a_segment_with_uncataloged_definitions():
@@ -385,7 +395,9 @@ def test_delete_segment_refuses_the_active_one_and_all_but_the_oldest():
 def test_an_empty_medium_gets_a_first_segment_at_zero():
     m = MemoryMedium()
     log = _recovered(m)
-    assert log.segments() == [SegmentInfo(0, 0, _segment(0))]
+    [first] = log.segments()
+    assert (first.start, first.name) == (0, _segment(0))
+    assert list(log.read()) == []  # a header and an empty snapshot, no events
     assert sorted(m.names()) == sorted([CATALOG, _segment(0)])
 
 
@@ -458,15 +470,17 @@ def test_every_write_failure_during_reconciliation_recovers():
     # Recovery writes too (the definitions the catalog missed), so a crash
     # in the middle of it must leave a state the next recovery repairs.
     def scenario(m: MemoryMedium) -> None:
+        log = _recovered(m)
         # Records written to the WAL alone, as a crash before the catalog leaves them.
-        wal = m.open(_segment(0))
-        list(wal.recover())
         for i in range(1, 4):
-            wal.append(RecordType.EVENTS, TenantLog.encode([_definition(i)]).data)
-        list(TenantLog(m, segment_size=64).recover())
+            log._write(RecordType.EVENTS, TenantLog.encode([_definition(i)]).data)
+        list(TenantLog(m, segment_size=64).recover()[1])
 
     def check(m: MemoryMedium) -> None:
-        list(TenantLog(m, segment_size=64).recover())
+        list(TenantLog(m, segment_size=64).recover()[1])
         assert _catalog(m) == _segment_definitions(m)
 
-    assert for_each_failure(scenario, check) == 6
+    # Creating the log (catalog header, segment header, snapshot, its end),
+    # three WAL records, then one catalog record for all three definitions:
+    # repaired once every segment has passed its checks.
+    assert for_each_failure(scenario, check) == 4 + 3 + 1

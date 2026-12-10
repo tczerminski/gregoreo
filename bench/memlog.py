@@ -1,6 +1,7 @@
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 from gregoreo.domain import ConfigApplied, Delivered, DomainEvent, Recorded
+from gregoreo.domain.snapshot import Snapshot
 
 
 class MemoryEventLog:
@@ -23,15 +24,15 @@ class MemoryEventLog:
     def append[E: (Delivered, ConfigApplied)](self, event: E) -> list[Recorded[E]]:
         return [Recorded(self._next(), event)]
 
-    def roll_if_needed(self) -> bool:
-        return False  # nothing is kept, so nothing to cut
+    def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
+        return False  # nothing is kept, so nothing to cut and no snapshot to take
 
     def _next(self) -> int:
         self._lsn += 1
         return self._lsn
 
-    def recover(self) -> Iterator[Recorded[DomainEvent]]:
-        return iter(())
+    def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
+        return None, iter(())
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
         raise NotImplementedError("the memory log keeps no history")

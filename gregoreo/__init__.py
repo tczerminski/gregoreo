@@ -3,10 +3,11 @@ from collections.abc import Callable, Iterable
 
 from gregoreo.application import Notifier, TimeSeriesStore
 from gregoreo.domain import Projection
+from gregoreo.domain.checks import MalformedState
 from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import WriteAheadLog
+from gregoreo.infrastructure.wal import WalCorrupted, WriteAheadLog
 
 
 def open_store(
@@ -34,7 +35,8 @@ def open_memory_store(
     *,
     segment_size: int = 64 << 20,
 ) -> TimeSeriesStore:
-    """A store over a memory medium: segments and the series catalog (docs/adr/0025).
+    """A store over a memory medium: segments, the series catalog, and a snapshot
+    at the start of each segment (docs/adr/0025, docs/adr/0027).
 
     The retention core runs in memory first (docs/adr/0023); a disk medium
     will get its own composition root. Closing the store writes nothing, so
@@ -45,6 +47,16 @@ def open_memory_store(
         if clock is None:
             return TimeSeriesStore(log, projections, notifier)
         return TimeSeriesStore(log, projections, notifier, clock)
+    except MalformedState as error:
+        log.close()
+        # A check's section in the snapshot is not what its type writes: the
+        # snapshot is damaged, which is corruption like any bad record. The
+        # check decodes its own section (the codec can't, it doesn't know
+        # check types), in the application layer, which doesn't know about
+        # the log's errors. Options were the store importing WalCorrupted
+        # (the application depending on infrastructure) or translating here,
+        # where both layers meet (this).
+        raise WalCorrupted(f"snapshot: {error}") from error
     except BaseException:
         log.close()
         raise

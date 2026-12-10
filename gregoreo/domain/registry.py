@@ -30,6 +30,13 @@ class SeriesRegistry:
         # push. Costs memory per label pair, and nothing per sample. Not
         # used by the write path (push routes per series, see the store).
         self._postings: dict[tuple[str, str], dict[SeriesId, None]] = {}
+        # Newest sample time per series: what the out-of-order guard checks
+        # (RecordBatch). Kept apart from the samples on purpose (docs/adr/0027):
+        # after a restart from a snapshot, or once retention drops a series'
+        # samples, the samples no longer say how far a series got, and a late
+        # sample must still be refused. One int per series; a snapshot
+        # carries the map, `restore_last_timestamps` takes it back.
+        self._last: dict[SeriesId, int] = {}
 
     def get(self, labels: Labels) -> Series | None:
         return self._by_labels.get(labels)
@@ -37,6 +44,28 @@ class SeriesRegistry:
     def series(self, series_id: SeriesId) -> Series:
         """A defined series by its ID; KeyError if it isn't defined."""
         return self._by_id[series_id]
+
+    def labels(self) -> dict[SeriesId, Labels]:
+        """Every defined series' labels, by ID."""
+        return {sid: series.labels for sid, series in self._by_id.items()}
+
+    def last_timestamp(self, series_id: SeriesId) -> int:
+        """The newest sample time of a defined series (every series has one)."""
+        return self._last[series_id]
+
+    def last_timestamps(self) -> dict[SeriesId, int]:
+        return dict(self._last)
+
+    def restore_last_timestamps(self, timestamps: Mapping[SeriesId, int]) -> None:
+        """Take back a snapshot's newest times; UnknownSeries for one not defined.
+
+        A time only moves forward: the guard must never accept a sample
+        older than one already seen, whichever of the two knew of it.
+        """
+        for series_id, timestamp in timestamps.items():
+            if series_id not in self._by_id:
+                raise UnknownSeries(f"newest time for undefined series {series_id}")
+            self._last[series_id] = max(timestamp, self._last.get(series_id, timestamp))
 
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """The newest sample of every series whose labels include `matcher`, in id order."""
@@ -76,6 +105,7 @@ class SeriesRegistry:
                 if series is None:
                     raise UnknownSeries(f"sample for undefined series {series_id}")
                 series.append(sample)
+                self._last[series_id] = sample.timestamp
 
 
 class RecordBatch:
@@ -103,10 +133,12 @@ class RecordBatch:
         series = self._registry._by_labels.get(labels)
         if series is not None or labels in self._new:
             series_id = series.id if series is not None else self._new[labels]
+            # This batch's newest time, else the registry's (not its newest
+            # sample: see SeriesRegistry._last). A series has one either way.
             last = self._last.get(series_id)
-            if last is None and series is not None and series.samples:
-                last = series.samples[-1].timestamp
-            if last is not None and sample.timestamp <= last:
+            if last is None:
+                last = self._registry._last[series_id]
+            if sample.timestamp <= last:
                 raise OutOfOrderSample(
                     f"series {series_id}: sample at {sample.timestamp} is not after {last}"
                 )

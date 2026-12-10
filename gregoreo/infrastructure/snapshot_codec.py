@@ -56,6 +56,8 @@ _DECIDED = struct.Struct("<QqB")  # SERIES_ID|LSN|STATE (after the identity, bef
 # CHECK and VERSION and before the labels; for a removal just LSN.
 _TRANSITION = struct.Struct("<QBBqQd")
 _TRANSITION_KIND, _REMOVED_KIND = 0, 1
+_NAN_AT = _TRANSITION.size - 8  # where VALUE starts in a _TRANSITION
+_CANONICAL_NAN = struct.pack("<d", math.nan)
 
 
 def encode(snapshot: Snapshot) -> list[bytes]:
@@ -147,9 +149,9 @@ def _encode_labels(labels: Labels) -> bytes:
 def _encode_notification(n: Notification) -> bytes:
     match n:
         case Transition():
-            if math.isnan(n.value):
-                # What the decoder refuses; better here than an unreadable snapshot.
-                raise ValueError("a pending transition's value is NaN")
+            # A NaN is written as the one canonical NaN (math.nan's bits),
+            # whatever bits it had: see _decode_notification.
+            value = math.nan if math.isnan(n.value) else n.value
             return b"".join(
                 (
                     _FLAG.pack(_TRANSITION_KIND),
@@ -161,7 +163,7 @@ def _encode_notification(n: Notification) -> bytes:
                         STATE_CODE[n.to_state],
                         n.lsn,
                         n.timestamp,
-                        n.value,
+                        value,
                     ),
                     _encode_labels(n.labels),
                 )
@@ -284,11 +286,19 @@ def _decode_notification(r: _Reader) -> Notification:
         return CheckRemoved(check, version, r.unpack(_I64)[0])
     if kind != _TRANSITION_KIND:
         raise WalCorrupted(f"unknown notification kind {kind}")
+    start = r.pos
     series_id, from_code, to_code, lsn, timestamp, value = r.unpack(_TRANSITION)
     if math.isnan(value):
-        # Checks skip NaN samples, so no decision carries one; and a NaN's
-        # bits need not survive a round trip, which would break exactness.
-        raise WalCorrupted("NaN value in a pending transition")
+        # A config's announcement carries NaN (no sample decided it, the
+        # config did: store._by_config), so a pending one is in snapshots.
+        # Only the canonical NaN is accepted, so decoding stays exact: one
+        # encoding per snapshot. (Task 5 refused NaN outright, before
+        # announcements could be pending in one.) Such a Transition never
+        # compares equal to another, NaN != NaN, so whoever compares them
+        # (tests) must look at the value on its own.
+        if r.data[start + _NAN_AT : start + _TRANSITION.size] != _CANONICAL_NAN:
+            raise WalCorrupted("non-canonical NaN in a pending transition")
+        value = math.nan
     return Transition(
         check,
         version,

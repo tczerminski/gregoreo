@@ -1,5 +1,5 @@
 import struct
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -17,6 +17,7 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import CheckState
 from gregoreo.domain.checks.base import CODE_STATE, STATE_CODE
+from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted, WriteAheadLog
 
 
@@ -38,10 +39,18 @@ class RecordType(IntEnum):
     # Series definitions with the LSN of the WAL record each came from. Only
     # in the series catalog, never in a segment (docs/adr/0025).
     DEFINITIONS = 5
+    # A segment's start (docs/adr/0027), only in segments, in this order:
+    # SEGMENT_HEADER (the log it belongs to, where it starts, the hash of the
+    # segment before it), then the state at its start as SNAPSHOT records
+    # (one stream cut into payloads, infrastructure/snapshot_codec.py)
+    # closed by an empty SNAPSHOT_END. Events follow only after the end.
+    SNAPSHOT = 6
+    SNAPSHOT_END = 7
+    SEGMENT_HEADER = 8
+    # The catalog's first record: the log id, as in every segment header.
+    CATALOG_HEADER = 9
     # The set of checks changed (docs/adr/0026). 10, not the next free
-    # number: 6 to 9 are taken by the snapshot and header records the
-    # retention plan lays out (docs/superpowers/plans), and one number
-    # meaning two things in two branches of the plan is worse than a gap.
+    # number at the time: 6 to 9 were laid out for the records above first.
     CONFIG_APPLIED = 10
 
 
@@ -140,10 +149,13 @@ class WalEventLog:
             for rtype, payload, part in pack_fact(event)
         ]
 
-    def roll_if_needed(self) -> bool:
-        return False  # one file, nothing to roll
+    def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
+        return False  # one file, nothing to roll, so no snapshot either
 
-    def recover(self) -> Iterator[Recorded[DomainEvent]]:
+    def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
+        return None, self._replay()
+
+    def _replay(self) -> Iterator[Recorded[DomainEvent]]:
         for lsn, rtype, payload in self._wal.recover():
             yield from decode_record(lsn, rtype, payload)
 

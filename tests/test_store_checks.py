@@ -76,7 +76,7 @@ def test_every_transition_can_be_replayed_from_its_lsn(path):
 
     log = WalEventLog(WriteAheadLog(path))
     try:
-        list(log.recover())
+        list(log.recover()[1])
         for transition in notifier.sent:
             fresh = {c.name: c for c in make_checks()}[transition.check]
             for entry in log.read():

@@ -1,5 +1,6 @@
 """Check state and snapshots as bytes (docs/adr/0026): explicit layouts, never pickle."""
 
+import math
 import random
 import struct
 import zlib
@@ -408,7 +409,8 @@ _TRANSITION_TAIL = struct.pack("<QBBqQd", 1, 0, 2, 5, 5, 1.5)
                     b"\x00",
                     _str("a"),
                     _str("v"),
-                    struct.pack("<QBBqQd", 1, 0, 2, 5, 5, float("nan")),
+                    # A NaN, but not the canonical one the encoder writes.
+                    struct.pack("<QBBqQ", 1, 0, 2, 5, 5) + struct.pack("<Q", 0x7FF8000000000001),
                     _LABELS_NONE,
                 )
             )
@@ -459,10 +461,22 @@ def test_a_stream_of_exactly_whole_payloads_round_trips(k):
             snapshot_codec.decode(extra)
 
 
-def test_a_nan_pending_value_is_a_value_error_not_an_unreadable_snapshot():
-    nan = Transition("a", "v", SeriesId(1), Labels(()), OK, FIRING, 1, 1, float("nan"))
-    with pytest.raises(ValueError):
-        snapshot_codec.encode(_snapshot(pending=(nan,)))
+def test_a_nan_pending_value_round_trips_as_math_nan():
+    # A config's announcement carries NaN (no sample decided it), and can be
+    # pending when a snapshot is taken (docs/adr/0027).
+    for nan in (
+        float("nan"),
+        -math.nan,
+        struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000001))[0],
+    ):
+        pending = Transition("a", "v", SeriesId(1), Labels(()), OK, FIRING, 1, 1, nan)
+        [payload] = snapshot_codec.encode(_snapshot(pending=(pending,)))
+        [decoded] = snapshot_codec.decode([payload]).pending
+        # Any NaN is written as the canonical one and read back as math.nan
+        # itself, so the decoded snapshot encodes to the same bytes and
+        # compares equal to one built with math.nan.
+        assert decoded.value is math.nan
+        assert snapshot_codec.encode(_snapshot(pending=(decoded,))) == [payload]
     inf = Transition("a", "v", SeriesId(1), Labels(()), OK, FIRING, 1, 1, float("inf"))
     snapshot = _snapshot(pending=(inf,))
     assert snapshot_codec.decode(snapshot_codec.encode(snapshot)) == snapshot
