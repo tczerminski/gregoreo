@@ -22,9 +22,37 @@ class SampleAppended:
     sample: Sample
 
 
+@dataclass(frozen=True, slots=True)
+class ConfigApplied:
+    """The set of checks the store runs changed: these identities, from now on.
+
+    docs/adr/0026. `identities` are `name@version` (Check.identity), sorted
+    and unique, so the same set is always the same event. `sha` is the
+    commit of the config repo it came from, "" when none is known (checks
+    built in code). `at` is wall clock, ms, like Delivery.at: a fact about
+    when, not something a replay decides again.
+
+    Its LSN is where the change happened: identities that went have their
+    open alerts closed there, identities that came announce there.
+    """
+
+    sha: str
+    identities: tuple[str, ...]
+    at: int
+
+    def __post_init__(self) -> None:
+        # Sorted and unique, checked rather than normalized: a caller passing
+        # anything else has a bug, and a decoder getting anything else is
+        # reading bytes we didn't write.
+        if list(self.identities) != sorted(set(self.identities)):
+            raise ValueError("identities must be sorted and unique")
+
+
 # Delivered joined the domain events with docs/adr/0017: who was told, how,
 # where and when is part of an all-in-one alerting box, not bookkeeping.
-type DomainEvent = SeriesDefined | SampleAppended | Delivered
+# ConfigApplied with docs/adr/0026: which checks ran when is what an audit
+# of a decision needs next to the data.
+type DomainEvent = SeriesDefined | SampleAppended | Delivered | ConfigApplied
 
 
 @dataclass(frozen=True, slots=True)

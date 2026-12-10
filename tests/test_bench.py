@@ -107,9 +107,10 @@ def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(monkeypatch)
     # Poll lists a tick's transitions check by check, push sample by sample.
     assert sorted(poll.transitions) == sorted(memory.transitions)
     # One sync per scrape in each of the two write passes, plus one per
-    # Delivered record after a scrape that produced a transition.
+    # Delivered record after a scrape that produced a transition, plus the
+    # ConfigApplied push's store writes when it starts with its checks.
     delivering = len({t for _, t, *_ in batched.transitions})
-    assert len(syncs) == 2 * workload.duration + delivering
+    assert len(syncs) == 2 * workload.duration + delivering + 1
     latencies = [d.latency_ns for d in batched.detections() if d.fired]
     assert latencies and all(lat >= 0 for lat in latencies)
 

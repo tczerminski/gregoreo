@@ -1,6 +1,6 @@
 from collections.abc import Iterator, Sequence
 
-from gregoreo.domain import Delivered, DomainEvent, Recorded
+from gregoreo.domain import ConfigApplied, Delivered, DomainEvent, Recorded
 
 
 class MemoryEventLog:
@@ -20,7 +20,7 @@ class MemoryEventLog:
         for index, count in enumerate(batch):
             yield index, [self._next() for _ in range(count)]
 
-    def append(self, event: Delivered) -> list[Recorded[Delivered]]:
+    def append[E: (Delivered, ConfigApplied)](self, event: E) -> list[Recorded[E]]:
         return [Recorded(self._next(), event)]
 
     def roll_if_needed(self) -> bool:

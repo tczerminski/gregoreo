@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 
 from gregoreo.domain import (
+    ConfigApplied,
     Delivered,
     Delivery,
     DomainEvent,
@@ -36,6 +37,11 @@ class RecordType(IntEnum):
     # Series definitions with the LSN of the WAL record each came from. Only
     # in the series catalog, never in a segment (docs/adr/0025).
     DEFINITIONS = 5
+    # The set of checks changed (docs/adr/0026). 10, not the next free
+    # number: 6 to 9 are taken by the snapshot and header records the
+    # retention plan lays out (docs/superpowers/plans), and one number
+    # meaning two things in two branches of the plan is worse than a gap.
+    CONFIG_APPLIED = 10
 
 
 class EntryType(IntEnum):
@@ -75,6 +81,13 @@ _DELIVERED = struct.Struct("<qI")
 # notification, not per sample, so its size matters little.
 _DELIVERY = struct.Struct("<QqBq")
 _U16 = struct.Struct("<H")
+# CONFIG_APPLIED payload: SHA, then AT|COUNT, then COUNT identities; strings
+# u16 length + UTF-8, as in deliveries. One record, not split like a
+# delivery round: it is written once per start, and the 64 KiB cap still
+# holds some 2,000 checks of typical names (bench: 1,000 at 23 bytes each).
+# A config past that is refused when the store starts; splitting would
+# need a "complete" marker so a torn half never reads as the whole set.
+_CONFIG = struct.Struct("<qI")
 # Explicit codes, not the enum's order or values: renaming or reordering a
 # state in code must not change what old records mean.
 _STATE_CODE = {CheckState.OK: 0, CheckState.PENDING: 1, CheckState.FIRING: 2}
@@ -110,11 +123,11 @@ class WalEventLog:
             lsn = self._wal.append(RecordType.EVENTS, payload)
             yield from event_lsns(batch, indexes, lsn)
 
-    def append(self, event: Delivered) -> list[Recorded[Delivered]]:
-        """Write a delivery round; see `pack_delivered`."""
+    def append[E: (Delivered, ConfigApplied)](self, event: E) -> list[Recorded[E]]:
+        """Write a delivery round (see `pack_delivered`) or an applied config."""
         return [
-            Recorded(self._wal.append(RecordType.DELIVERED, payload), part)
-            for payload, part in pack_delivered(event)
+            Recorded(self._wal.append(rtype, payload), part)
+            for rtype, payload, part in pack_fact(event)
         ]
 
     def roll_if_needed(self) -> bool:
@@ -211,6 +224,45 @@ def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
     return out
 
 
+def pack_fact[E: (Delivered, ConfigApplied)](event: E) -> list[tuple[int, bytes, E]]:
+    """A fact the store appends on its own, as (record type, payload, event) per record."""
+    if isinstance(event, ConfigApplied):
+        return [(RecordType.CONFIG_APPLIED, encode_config(event), event)]
+    return [(RecordType.DELIVERED, payload, part) for payload, part in pack_delivered(event)]
+
+
+def encode_config(event: ConfigApplied) -> bytes:
+    """A CONFIG_APPLIED payload; ValueError, before anything is written, if it can't be one."""
+    payload = b"".join(
+        (
+            _encode_str(event.sha),
+            _CONFIG.pack(event.at, len(event.identities)),
+            *(_encode_str(i) for i in event.identities),
+        )
+    )
+    if len(payload) > MAX_PAYLOAD_SIZE:
+        raise ValueError("WAL - the applied config exceeds a record")
+    return payload
+
+
+def _decode_config(payload: bytes) -> ConfigApplied:
+    sha, pos = _decode_str(payload, 0)
+    if pos + _CONFIG.size > len(payload):
+        raise WalCorrupted("truncated config record")
+    at, count = _CONFIG.unpack_from(payload, pos)
+    pos += _CONFIG.size
+    identities = []
+    for _ in range(count):
+        identity, pos = _decode_str(payload, pos)
+        identities.append(identity)
+    if pos != len(payload):
+        raise WalCorrupted("trailing bytes in config record")
+    try:
+        return ConfigApplied(sha, tuple(identities), at)
+    except ValueError:
+        raise WalCorrupted("config identities not sorted or not unique") from None
+
+
 def _encode_entry(event: DomainEvent) -> bytes:
     match event:
         case SampleAppended(series_id, Sample(timestamp, value)):
@@ -247,15 +299,15 @@ def _encode_delivery(d: Delivery) -> bytes:
 
 def _decode_str(payload: bytes, pos: int) -> tuple[str, int]:
     if pos + _U16.size > len(payload):
-        raise WalCorrupted("truncated delivery")
+        raise WalCorrupted("truncated string")
     (length,) = _U16.unpack_from(payload, pos)
     pos += _U16.size
     if pos + length > len(payload):
-        raise WalCorrupted("truncated delivery")
+        raise WalCorrupted("truncated string")
     try:
         return payload[pos : pos + length].decode("utf-8"), pos + length
     except UnicodeDecodeError:
-        raise WalCorrupted("bad delivery string") from None
+        raise WalCorrupted("bad string") from None
 
 
 def _decode_delivered(payload: bytes) -> Delivered:
@@ -300,6 +352,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
     match rtype:
         case RecordType.DELIVERED:
             yield Recorded(lsn, _decode_delivered(payload))
+        case RecordType.CONFIG_APPLIED:
+            yield Recorded(lsn, _decode_config(payload))
         case RecordType.EVENTS:
             base, pos = lsn + HEADER_SIZE, 0
             if not payload:

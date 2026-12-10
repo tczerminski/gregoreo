@@ -61,6 +61,14 @@ class Check(Projection, Protocol):
 
     def drain(self) -> list[Transition]: ...
 
+    def series_states(self) -> list[tuple[SeriesId, Labels, CheckState]]:
+        """Every series the check tracks and the state it is in now.
+
+        What a new identity announces when it is applied (docs/adr/0026):
+        warm-up discards its decisions, so only its state says where it is.
+        """
+        ...
+
 
 class SeriesState(Protocol):
     @property
@@ -159,6 +167,9 @@ class SeriesCheck[S: SeriesState](ABC):
     def drain(self) -> list[Transition]:
         transitions, self._outbox = self._outbox, []
         return transitions
+
+    def series_states(self) -> list[tuple[SeriesId, Labels, CheckState]]:
+        return [(sid, self._labels[sid], s.state) for sid, s in self._states.items()]
 
     def state(self, series_id: SeriesId) -> S | None:
         return self._states.get(series_id)

@@ -30,3 +30,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0023 | [Core first, over a storage medium port](0023-core-first-over-a-storage-medium.md) | Accepted; crash model refined by 0024 |
 | 0024 | [Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders](0024-tested-like-sqlite.md) | Accepted |
 | 0025 | [The log is split into segments; series live on in a catalog](0025-segments-and-series-catalog.md) | Accepted |
+| 0026 | [Config comes from the repo; identity is name and content hash; ConfigApplied is in the log](0026-config-from-the-repo-identity-and-config-applied.md) | Accepted |

@@ -4,7 +4,7 @@ import struct
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
-from gregoreo.domain import Delivered, DomainEvent, Recorded, SeriesDefined
+from gregoreo.domain import ConfigApplied, Delivered, DomainEvent, Recorded, SeriesDefined
 from gregoreo.infrastructure.event_log import (
     Encoded,
     EntryType,
@@ -14,8 +14,8 @@ from gregoreo.infrastructure.event_log import (
     encode_definition,
     encode_events,
     event_lsns,
-    pack_delivered,
     pack_events,
+    pack_fact,
 )
 from gregoreo.infrastructure.medium import Medium, RecordFile
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
@@ -117,10 +117,10 @@ class TenantLog:
                 self._append_catalog(entries)
             yield from event_lsns(batch, indexes, lsn)
 
-    def append(self, event: Delivered) -> list[Recorded[Delivered]]:
+    def append[E: (Delivered, ConfigApplied)](self, event: E) -> list[Recorded[E]]:
         return [
-            Recorded(self._active.append(RecordType.DELIVERED, payload), part)
-            for payload, part in pack_delivered(event)
+            Recorded(self._active.append(rtype, payload), part)
+            for rtype, payload, part in pack_fact(event)
         ]
 
     def roll_if_needed(self) -> bool:

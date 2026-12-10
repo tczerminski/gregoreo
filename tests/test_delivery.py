@@ -4,7 +4,7 @@ import pytest
 
 from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import Delivered, Delivery, Receipt
+from gregoreo.domain import Delivered, Delivery, Receipt, SeriesDefined
 from gregoreo.domain.checks import CheckState, ThresholdCheck, Transition
 from gregoreo.infrastructure.event_log import RecordType, WalEventLog
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -158,7 +158,8 @@ def test_projections_see_delivered_live_on_replay_and_on_warm_up(path):
         store.subscribe(late)
 
     replayed = Everything()
-    with open_store(path, projections=[replayed], notifier=FlakyNotifier()):
+    # With the same check: without it, the restart would close its alert (docs/adr/0026).
+    with open_store(path, projections=[replayed, cpu_high()], notifier=FlakyNotifier()):
         pass
     for seen in (live.events, late.events, replayed.events):
         assert [e for e in seen if isinstance(e, Delivered)] == [
@@ -177,7 +178,7 @@ def test_delivered_records_what_to_whom_how_where_and_when(path):
 
     with open_store(path, [cpu_high()], TwoWays(), clock=lambda: 1_700_000_000_123) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
-    series = records(path)[0].event.series_id
+    [series] = [r.event.series_id for r in records(path) if isinstance(r.event, SeriesDefined)]
     version = cpu_high().version
     assert deliveries(path) == [
         Delivery(
@@ -263,7 +264,7 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
     fired = store.append(CPU, timestamp=1, value=1.0)
     assert [t.lsn for t in store.pending] == [fired]
     rtypes = [rtype for _, rtype, _ in medium.crash().open("log").recover()]
-    assert rtypes == [RecordType.EVENTS]
+    assert rtypes == [RecordType.CONFIG_APPLIED, RecordType.EVENTS]  # the config, the sample
 
 
 def test_a_new_observer_warms_up_on_the_rounds_about_its_series_only():

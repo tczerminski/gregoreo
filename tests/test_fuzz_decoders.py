@@ -10,13 +10,14 @@ import struct
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from gregoreo.domain import Delivered, SampleAppended, SeriesDefined
+from gregoreo.domain import ConfigApplied, Delivered, SampleAppended, SeriesDefined
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
     RecordType,
     WalEventLog,
     _encode_delivery,
     decode_record,
+    encode_config,
 )
 from gregoreo.infrastructure.tenant_log import decode_catalog, encode_catalog
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, WriteAheadLog
@@ -32,6 +33,8 @@ def _encode(events) -> bytes:
         return _DELIVERED.pack(d.up_to, len(d.deliveries)) + b"".join(
             _encode_delivery(x) for x in d.deliveries
         )
+    if len(events) == 1 and isinstance(events[0], ConfigApplied):
+        return encode_config(events[0])
     assert all(isinstance(e, SampleAppended | SeriesDefined) for e in events)
     return WalEventLog.encode(events).data
 
@@ -110,6 +113,31 @@ def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, dat
     finally:
         wal.close()
     assert recovered == written[: len(recovered)]
+
+
+@st.composite
+def _config_payload(draw):
+    """Bytes shaped like a CONFIG_APPLIED payload: SHA, AT|COUNT, identities.
+
+    Strings as raw bytes (not always UTF-8), identities not always sorted
+    or unique, the count not always matching, and sometimes cut short.
+    """
+
+    def string() -> bytes:
+        raw = draw(st.binary(max_size=6) | st.sampled_from([b"a@1", b"b@1", b"c@2"]))
+        return struct.pack("<H", len(raw)) + raw
+
+    identities = [string() for _ in range(draw(st.integers(0, 4)))]
+    count = draw(st.integers(0, 5) | st.just(len(identities)))
+    at = draw(st.integers(-(2**63), 2**63 - 1))
+    data = string() + struct.pack("<qI", at, count) + b"".join(identities)
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_config_payload())
+def test_config_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.CONFIG_APPLIED)
 
 
 @st.composite

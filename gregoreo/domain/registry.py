@@ -34,6 +34,10 @@ class SeriesRegistry:
     def get(self, labels: Labels) -> Series | None:
         return self._by_labels.get(labels)
 
+    def series(self, series_id: SeriesId) -> Series:
+        """A defined series by its ID; KeyError if it isn't defined."""
+        return self._by_id[series_id]
+
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """The newest sample of every series whose labels include `matcher`, in id order."""
         if not matcher:
