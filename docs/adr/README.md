@@ -23,3 +23,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0016 | [Benchmarks run in CI; the README shows the latest master's charts](0016-benchmarks-in-ci-charts-in-the-readme.md) | Accepted |
 | 0017 | [Delivered is a domain event: what, to whom, how, where, when](0017-delivered-is-a-domain-event.md) | Accepted |
 | 0018 | [One file is the source of truth; derived files are allowed](0018-one-source-of-truth-file-derived-files-allowed.md) | Accepted |
+| 0019 | [The WAL is the truth within retention; older history goes out through plugins](0019-retention-wal-truth-within-retention-history-to-plugins.md) | Accepted (direction) |

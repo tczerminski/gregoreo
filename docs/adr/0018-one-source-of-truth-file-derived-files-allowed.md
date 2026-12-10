@@ -42,11 +42,7 @@ SQLite draws the same line. The database file is the truth. In WAL mode the
 
 - A notification audit file (JSON Lines from `Delivered`, say) can be added
   when it's needed. It is a projection written to disk.
-- **Retention will test this rule.** Once old WAL segments are dropped
+- **Retention will test this rule** (answered by ADR 0019: the WAL is the
+  truth within retention, older history goes out through plugins). Once old WAL segments are dropped
   (snapshots, retention), the history in them leaves the log. A derived file
-  that keeps it would then become its only copy, and stop being derived.
-  Before that happens, choose and write down one of:
-  - keep `Delivered` and other alerting events in the log longer than
-    samples;
-  - accept the audit file as a second source of truth, with its own
-    durability.
+  that kept it would then become its only copy, and stop being derived.
