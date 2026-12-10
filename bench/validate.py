@@ -3,7 +3,7 @@
 Runs one small configuration twice: on the virtual clock (as `run` does) and
 in real time, sleeping until each scrape and tick is due. In real time,
 latency is the wall time from the moment an anomaly's first sample was due
-to the moment its FIRING transition existed.
+to the moment its FIRING decision existed.
 
 Verdict: every anomaly is detected (or missed) in both runs alike, and each
 real latency is within TOLERANCE_MS of the virtual one. 20 ms is 1/50 of the
@@ -64,10 +64,10 @@ def _real_push(workload: Workload, start_ns: int) -> _RealRun:
             late = _sleep_until(due)
             w0 = time.perf_counter_ns()
             for i, value in enumerate(values):
-                seen = len(recorder.transitions)
+                seen = len(recorder.decisions)
                 store.append(workload.labels[i], t, value)
                 now = time.perf_counter_ns()
-                run.record(recorder.transitions[seen:], t, now, due, late)
+                run.record(recorder.decisions[seen:], t, now, due, late)
             run.processing_ms.append((time.perf_counter_ns() - w0) / 1e6)
     return run
 

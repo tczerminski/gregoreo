@@ -38,7 +38,7 @@ MODES = ("memory", "wal")
 
 @dataclass(frozen=True, slots=True)
 class Fired:
-    """A FIRING transition of the reference check, with what it cost to produce."""
+    """A FIRING decision of the reference check, with what it cost to produce."""
 
     series: int
     timestamp: int  # data time of the sample (push) or of the tick (poll)
@@ -146,10 +146,10 @@ class RunResult:
 
 class _Recorder:
     def __init__(self) -> None:
-        self.transitions: list[AlertTransition] = []
+        self.decisions: list[AlertTransition] = []
 
-    def notify(self, transition: AlertTransition) -> tuple[()]:
-        self.transitions.append(transition)
+    def notify(self, notification: AlertTransition) -> tuple[()]:
+        self.decisions.append(notification)
         return ()
 
 
@@ -186,8 +186,8 @@ def _store(mode: str, checks, notifier) -> Iterator[TimeSeriesStore]:
         raise ValueError(f"unknown mode {mode!r}")
 
 
-def _series(transition: AlertTransition) -> int:
-    return int(dict(transition.labels.pairs)["series"])
+def _series(decision: AlertTransition) -> int:
+    return int(dict(decision.labels.pairs)["series"])
 
 
 def _key(t: AlertTransition) -> tuple[int, int, str, str]:
@@ -216,7 +216,7 @@ def run_push(workload: Workload, mode: str, k: int) -> RunResult:
     ):
         for t in range(workload.duration):
             values = workload.scrape(t)  # generating data is not measured
-            seen, s0 = len(recorder.transitions), synced[0]
+            seen, s0 = len(recorder.decisions), synced[0]
             if mode == "wal-batch":
                 batch = [(labels[i], t, value) for i, value in enumerate(values)]
                 c0 = cpu()
@@ -227,7 +227,7 @@ def run_push(workload: Workload, mode: str, k: int) -> RunResult:
                 # With group commit a sample's decision waits for its whole
                 # batch: the latency of an anomaly is the batch's wall time,
                 # all of it processing, none of it queued behind other appends.
-                for tr in recorder.transitions[seen:]:
+                for tr in recorder.decisions[seen:]:
                     result.transitions.append(_key(tr))
                     if tr.check == REFERENCE_CHECK:
                         _note(result, tr, t, w1 - w0, w1 - w0)
@@ -246,12 +246,12 @@ def run_push(workload: Workload, mode: str, k: int) -> RunResult:
                 a0 = perf()
                 store.append(labels[i], t, value)
                 a1 = perf()
-                if len(recorder.transitions) != seen:
-                    for tr in recorder.transitions[seen:]:
+                if len(recorder.decisions) != seen:
+                    for tr in recorder.decisions[seen:]:
                         result.transitions.append(_key(tr))
                         if tr.check == REFERENCE_CHECK:
                             _note(result, tr, t, a1 - a0, a1 - w0)
-                    seen = len(recorder.transitions)
+                    seen = len(recorder.decisions)
             w1 = perf()
             result.write_cpu_ns += cpu() - c0
             result.write_ns += w1 - w0

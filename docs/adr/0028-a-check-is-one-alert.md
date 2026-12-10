@@ -61,7 +61,13 @@ tests/test_alerts.py.
 - **Runtime-subscribed checks are closed** (fold-in to ADR 0026): an
   identity with an alert known open (from `Delivered`) that is not in the
   new applied set gets a `CheckRemoved` at the next start, at a
-  ConfigApplied written for it even if the set is unchanged.
+  ConfigApplied written for it even if the set is unchanged. The window
+  it leaves: a runtime check's FIRING sent just before a crash, with no
+  durable `Delivered`, is known nowhere (a subscribed check's decisions
+  are not recorded in OpenAlerts until delivered, ADR 0027), so it is
+  not closed. Closing it would need an outbox record before notify,
+  which ADR 0026 rejected; configured checks don't have this window
+  (their closing is per identity, from the ConfigApplied sets alone).
 - **Order within a scrape is write order.** If the last firing series
   leaves in the same scrape in which another fires, and its sample is
   written first, the alert sends OK then FIRING at one timestamp

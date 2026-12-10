@@ -150,6 +150,8 @@ taken from.
   closed too, at the LSN of a ConfigApplied written for that even when the
   set is the same. Each ConfigApplied, live or replayed, closes
   `(previous set ∪ identities known open) − its set`; OpenAlerts at its LSN
-  is the same on every recovery path, so it closes the same. Since ADR
+  is the same on every recovery path, so it closes the same. Only a
+  durable `Delivered` makes it known: a FIRING sent just before a crash
+  with none is still left open (the window is described in ADR 0028). Since ADR
   0028, `Transition` is `AlertTransition` and OpenAlerts is kept per alert
   (identity, group), not per series.

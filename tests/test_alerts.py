@@ -12,6 +12,7 @@ import json
 import pytest
 
 from gregoreo import open_memory_store
+from gregoreo.application import TimeSeriesStore
 from gregoreo.config import load_config
 from gregoreo.domain import (
     Delivered,
@@ -31,7 +32,9 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
 )
 from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
+from gregoreo.infrastructure.tenant_log import TenantLog
 from tests.faults import for_each_failure
+from tests.test_snapshots import FullReplay, _fork
 
 OK, FIRING = CheckState.OK, CheckState.FIRING
 API = {"job": "api"}
@@ -191,6 +194,10 @@ def test_independent_by_is_sorted_unique_and_part_of_the_definition():
         cpu_high(independent_by=["a", "a"])
     with pytest.raises(ValueError, match="list"):
         cpu_high(independent_by="cluster")  # a str is a sequence of letters
+    for bad in ([""], [1], ["a", None]):
+        with pytest.raises(ValueError, match="non-empty label names"):
+            cpu_high(independent_by=bad)
+    assert cpu_high(independent_by=iter(["b", "a"])).independent_by == ("a", "b")  # read once
 
 
 def test_empty_independent_by_keeps_the_old_version():
@@ -423,7 +430,13 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed():
     def check(m: MemoryMedium) -> None:
         down = Recorder()
         down.down = True
-        with open_memory_store(m, [cpu_high()], down, segment_size=256) as store:
+        # From the newest snapshot, and replaying the whole log: the same owed.
+        a, b = _fork(m)
+        with (
+            TimeSeriesStore(TenantLog(a, 256), [cpu_high()], down) as store,
+            TimeSeriesStore(FullReplay(b, 256), [cpu_high()], down) as replayed,
+        ):
+            assert store.pending == replayed.pending
             delivered = {
                 _key(d) + (d.state,)
                 for r in store._log.read()

@@ -926,7 +926,9 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.t += 1
         return [({**CPU, "host": f"h{i}"}, self.t, v) for i, v in enumerate(values)]
 
-    @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0, math.nan]), min_size=1, max_size=3))
+    # At least two hosts per batch: the independent_by=["host"] config then
+    # always has several alerts to split into.
+    @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0, math.nan]), min_size=2, max_size=3))
     def append(self, values):
         batch = self._batch(values)
         for store in self.stores:
@@ -1017,4 +1019,24 @@ def test_the_state_machine_closes_a_subscribed_check_on_both_paths():
     for notifier in machine.notifiers:
         # flap leaves with config 0 too; sub was in no config at all.
         assert [n.check for n in notifier.sent if isinstance(n, CheckRemoved)] == ["flap", "sub"]
+    machine.teardown()
+
+
+def test_the_state_machine_splits_alerts_by_host_on_both_paths():
+    # The independent_by config: h0's and h1's alerts fire and resolve on
+    # their own, and both stores tell the same, across a restart.
+    machine = SnapshotEquivalence()
+    machine.restart(5)
+    for values in ([99.0, 10.0], [99.0, 10.0], [10.0, 99.0], [10.0, 99.0]):
+        machine.append(values)
+        machine.the_same()
+    machine.restart(5)
+    machine.the_same()
+    for notifier in machine.notifiers:
+        hot = [n for n in notifier.sent if not isinstance(n, CheckRemoved) and n.check == "hot"]
+        assert [(dict(n.group.pairs), n.to_state) for n in hot] == [
+            ({"host": "h0"}, CheckState.FIRING),
+            ({"host": "h0"}, CheckState.OK),
+            ({"host": "h1"}, CheckState.FIRING),
+        ]
     machine.teardown()

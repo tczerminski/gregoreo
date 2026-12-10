@@ -484,3 +484,14 @@ def test_every_write_failure_during_reconciliation_recovers():
     # three WAL records, then one catalog record for all three definitions:
     # repaired once every segment has passed its checks.
     assert for_each_failure(scenario, check) == 4 + 3 + 1
+
+
+def test_a_catalog_header_of_the_wrong_type_or_size_is_corruption():
+    # Also fuzzed (tests/test_fuzz_decoders.py); here so coverage never
+    # depends on what the fuzzer happens to draw.
+    from gregoreo.infrastructure.tenant_log import decode_catalog_header
+
+    with pytest.raises(WalCorrupted, match="does not begin"):
+        decode_catalog_header(RecordType.EVENTS, bytes(16))
+    with pytest.raises(WalCorrupted, match="bad catalog header"):
+        decode_catalog_header(RecordType.CATALOG_HEADER, b"short")

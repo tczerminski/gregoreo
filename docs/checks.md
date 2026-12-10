@@ -160,8 +160,11 @@ notified              FIRING                CheckRemoved(cpu_high@3f2a…, lsn=C
 ```
 
 A check added while the store runs (`subscribe`) is in no config. If it
-told receivers about an alert and is not configured at the next start, it
-is closed the same way, at a `ConfigApplied` written for that.
+told receivers about an alert, and that delivery is recorded (its
+`Delivered` is durable), and it is not configured at the next start, it is
+closed the same way, at a `ConfigApplied` written for that. A FIRING sent
+just before a crash, whose `Delivered` never became durable, leaves no
+trace of having been sent: that alert is not closed (ADR 0028).
 
 `CheckRemoved` names no series and no group: "close everything you hold
 open for this identity". gregoreo can't list what was open (the check and

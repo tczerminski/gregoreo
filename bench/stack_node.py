@@ -29,10 +29,10 @@ class _Fired:
     def __init__(self) -> None:
         self.fired: list[tuple[int, int, float]] = []  # (series, timestamp ms, wall time)
 
-    def notify(self, transition) -> tuple[()]:
-        if transition.check == REFERENCE_CHECK and transition.to_state is CheckState.FIRING:
-            series = int(dict(transition.labels.pairs)["series"])
-            self.fired.append((series, transition.timestamp, time.time()))
+    def notify(self, notification) -> tuple[()]:
+        if notification.check == REFERENCE_CHECK and notification.to_state is CheckState.FIRING:
+            series = int(dict(notification.labels.pairs)["series"])
+            self.fired.append((series, notification.timestamp, time.time()))
         return ()
 
 

@@ -15,6 +15,7 @@ from hypothesis import strategies as st
 from gregoreo.domain import (
     ConfigApplied,
     Delivered,
+    Delivery,
     Labels,
     SampleAppended,
     SeriesDefined,
@@ -36,6 +37,7 @@ from gregoreo.infrastructure.event_log import (
     RecordType,
     WalEventLog,
     _encode_delivery,
+    _encode_str,
     decode_record,
     encode_config,
 )
@@ -149,43 +151,72 @@ def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, dat
     assert recovered == written[: len(recovered)]
 
 
+_OK, _FIRING = CheckState.OK, CheckState.FIRING
+_WORD = st.text(max_size=4)
+_INT64 = st.integers(-(2**63), 2**63 - 1)
+# Label names from a small alphabet: Labels.of sorts them, so a group is
+# always valid, and the decoder's own checks (sorted, unique) are reached
+# by the damage below rather than by chance.
+_GROUP = st.dictionaries(st.sampled_from(["a", "b", "é"]), _WORD, max_size=3).map(Labels.of)
+
+
+def _deliveries_of(group, states):
+    return st.builds(
+        Delivery,
+        _WORD,
+        _WORD,
+        group,
+        st.integers(-1, 2**63 - 1),
+        states,
+        _WORD,
+        _WORD,
+        _WORD,
+        _WORD,
+        _INT64,
+    )
+
+
+# What the encoder writes: an alert's delivery (a group, OK or FIRING), or a
+# removed check's closing (no group, OK).
+_DELIVERIES = _deliveries_of(_GROUP, st.sampled_from([_OK, _FIRING])) | _deliveries_of(
+    st.none(), st.just(_OK)
+)
+
+
+@given(st.lists(_DELIVERIES, max_size=4), st.integers(-1, 2**63 - 1))
+def test_a_valid_delivered_record_round_trips(deliveries, up_to):
+    event = Delivered(up_to, tuple(deliveries))
+    [recorded] = decode_record(_LSN, RecordType.DELIVERED, _encode([event]))
+    assert recorded.event == event
+
+
 @st.composite
 def _delivered_payload(draw):
-    """Bytes shaped like a DELIVERED payload, so fuzzing reaches the kind byte.
+    """Bytes shaped like a DELIVERED payload: mostly well-formed, sometimes damaged.
 
-    Each delivery: CHECK, VERSION, KIND|LSN|STATE|AT, a GROUP (labels: COUNT
-    and strings) usually only for kind 0, then four strings; kind, state and
-    the group drawn around the valid ones (an alert is OK or FIRING with a
-    group; a check-removed delivery is OK with none).
+    Well-formed deliveries (alerts and closings, as the encoder writes them),
+    so the decoder's valid path is reached often; then, now and then, one
+    delivery's KIND or STATE byte set to a value around the valid ones (a
+    closing with a group, a pending alert, an unknown kind or state), a
+    count that disagrees, a byte flipped or the payload cut.
     """
-
-    def string() -> bytes:
-        raw = draw(st.binary(max_size=4) | st.sampled_from([b"a", b"b"]))
-        return struct.pack("<H", len(raw)) + raw
-
-    deliveries = []
-    for _ in range(draw(st.integers(0, 3))):
-        kind = draw(st.integers(0, 2) | st.integers(0, 255))
-        fixed = struct.pack(
-            "<BqBq",
-            kind,
-            draw(st.integers(-1, 2**63 - 1)),
-            draw(st.integers(0, 3)),
-            draw(st.integers(-(2**63), 2**63 - 1)),
-        )
-        pairs = draw(st.integers(0, 2))
-        group = struct.pack("<I", draw(st.just(pairs) | st.integers(0, 3))) + b"".join(
-            string() for _ in range(2 * pairs)
-        )
-        if kind != 0 and draw(st.booleans()):
-            group = b""
-        deliveries.append(
-            string() + string() + fixed + group + b"".join(string() for _ in range(4))
-        )
-    count = draw(st.integers(0, 4) | st.just(len(deliveries)))
-    data = struct.pack("<qI", draw(st.integers(-1, 2**63 - 1)), count) + b"".join(deliveries)
-    cut = draw(st.integers(0, len(data)))
-    return data[:cut] if draw(st.booleans()) else data
+    entries = []
+    for delivery in draw(st.lists(_DELIVERIES, max_size=3)):
+        raw = bytearray(_encode_delivery(delivery))
+        fixed = len(_encode_str(delivery.check)) + len(_encode_str(delivery.version))
+        if draw(st.integers(0, 9)) == 0:  # KIND|LSN|STATE|AT: kind at 0, state at 9
+            raw[fixed + draw(st.sampled_from([0, 9]))] = draw(st.integers(0, 3))
+        entries.append(bytes(raw))
+    count = len(entries)
+    if draw(st.integers(0, 9)) == 0:
+        count = draw(st.integers(0, 4))
+    data = bytearray(_DELIVERED.pack(draw(st.integers(-1, 2**63 - 1)), count) + b"".join(entries))
+    match draw(st.integers(0, 9)):
+        case 0 if data:
+            data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
+        case 1:
+            del data[draw(st.integers(0, len(data))) :]
+    return bytes(data)
 
 
 @given(_delivered_payload())

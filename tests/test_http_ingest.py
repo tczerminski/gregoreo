@@ -51,10 +51,10 @@ def test_a_label_set_is_parsed_once():
 
 class _Recorder:
     def __init__(self):
-        self.transitions = []
+        self.decisions = []
 
-    def notify(self, transition):
-        self.transitions.append(transition)
+    def notify(self, notification):
+        self.decisions.append(notification)
         return ()
 
 
@@ -96,7 +96,7 @@ def test_one_request_is_one_batch_and_checks_run_before_the_response(server):
     url, store, recorder = server
     status, _ = _post(url, 'temp{job="api",host="a"} 0.5 1000\ntemp{job="api",host="b"} 0.95 1000')
     assert status == 204
-    assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.transitions] == [
+    assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.decisions] == [
         (CheckState.FIRING, "b")
     ]
 

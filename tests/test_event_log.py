@@ -123,6 +123,14 @@ def test_well_formed_records_read_back_as_written():
             _str(b"") + struct.pack("<qI", 0, 2) + _str(b"b@1") + _str(b"a@1"),
             id="config identities not sorted",
         ),
+        pytest.param(
+            RecordType.CONFIG_APPLIED, _str(b"") + b"\x00" * 5, id="config head truncated"
+        ),
+        pytest.param(
+            RecordType.CONFIG_APPLIED,
+            _str(b"") + struct.pack("<qI", 0, 1) + _str(b"a@1") + b"x",
+            id="config trailing bytes",
+        ),
         pytest.param(RecordType.DELIVERED, b"\x00" * 5, id="delivered head truncated"),
         pytest.param(RecordType.DELIVERED, _delivered(count=1), id="delivery missing"),
         pytest.param(RecordType.DELIVERED, _delivered(b"\x05\x00ab"), id="string truncated"),

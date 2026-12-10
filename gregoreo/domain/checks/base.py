@@ -200,13 +200,16 @@ class SeriesCheck[S: SeriesState](ABC):
             # A str is a Sequence[str] of letters: "cluster" would group by
             # labels c, l, u, ... and quietly mean something else.
             raise ValueError("independent_by must be a list of label names")
-        if duplicates := sorted({n for n in independent_by if list(independent_by).count(n) > 1}):
+        names = tuple(independent_by)
+        if not all(isinstance(n, str) and n for n in names):
+            raise ValueError("independent_by must list non-empty label names")
+        if duplicates := sorted({n for n in names if names.count(n) > 1}):
             raise ValueError(f"independent_by lists a label twice: {', '.join(duplicates)}")
         self.name = name
         self._matcher = frozenset(matcher.items())
         # Sorted: the order labels are listed in doesn't change the grouping,
         # so it mustn't change the version either.
-        self._independent_by = tuple(sorted(independent_by))
+        self._independent_by = tuple(sorted(names))
         self._labels: dict[SeriesId, Labels] = {}
         self._states: dict[SeriesId, S] = {}
         self._groups: dict[SeriesId, Labels] = {}

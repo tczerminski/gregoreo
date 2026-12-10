@@ -488,3 +488,11 @@ def test_a_pending_announcement_has_no_value_and_round_trips():
         payloads = snapshot_codec.encode(snapshot)
         assert snapshot_codec.decode(payloads) == snapshot
         assert snapshot_codec.encode(snapshot_codec.decode(payloads)) == payloads
+
+
+def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused():
+    # COUNT 1, then series 1 claiming 100 bytes of state that aren't there.
+    # Also fuzzed; here so coverage doesn't depend on what the fuzzer draws.
+    data = struct.pack("<I", 1) + struct.pack("<QI", 1, 100) + bytes(19)
+    with pytest.raises(MalformedState, match="truncated"):
+        ThresholdCheck("hot", {"__name__": "cpu"}, 5.0).restore(data, AnyLabels())
