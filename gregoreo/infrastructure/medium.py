@@ -77,6 +77,13 @@ class _File:
         )
 
 
+def _tear(file: _File) -> None:
+    # One rule for tear() and torn failures: a torn tail torn again is still
+    # one torn tail.
+    if not file.entries or file.entries[-1] is not _TORN:
+        file.entries.append(_TORN)
+
+
 class MemoryRecordFile:
     """A RecordFile in memory with the same rules as WriteAheadLog.
 
@@ -210,12 +217,10 @@ class MemoryMedium:
         as a damaged record followed by more data.
         """
         self._check_alive()
-        entries = self._files[name].entries
-        if not entries or entries[-1] is not _TORN:
-            entries.append(_TORN)
+        _tear(self._files[name])
 
     def fail_after(self, n: int, *, torn: bool = False) -> None:
-        """The n-th next `append` on any file raises SimulatedCrash.
+        """The n-th next `append` on any file raises SimulatedCrash, and the medium dies.
 
         Clean (`torn=False`): nothing of the record is stored, the power went
         before the write. Torn: part of it is, the power went during the write.
@@ -234,7 +239,15 @@ class MemoryMedium:
         if self._appends_until_failure == 0:
             self._appends_until_failure = None
             if self._torn_failure:
-                file.entries.append(_TORN)
+                _tear(file)
+            # The process died here: whatever it still tries on the way out
+            # (a finally, a context manager's __exit__, a handler that logs
+            # and re-raises) must not reach the files, or a restart would see
+            # a state no real crash leaves. Dead, every call raises
+            # RuntimeError, so such a write surfaces as a failing test
+            # instead of a silently durable record. crash() still works: it
+            # is the restart, not the dead process.
+            self._alive = False
             raise SimulatedCrash
 
     @property

@@ -41,9 +41,11 @@ def for_each_failure(
                 pass
             else:
                 if not medium.failure_pending:
-                    # The failure fired and the scenario carried on: code
-                    # that catches it would write after its process "died",
-                    # which no real crash allows, so the run would prove nothing.
+                    # The failure fired and the scenario still completed: it
+                    # caught the crash. A write after it would already have
+                    # raised (the medium is dead), but a scenario that just
+                    # returns would pass as "completed" and stop the loop
+                    # early, before its later writes had their failures.
                     raise AssertionError(f"scenario swallowed SimulatedCrash at write {n}")
                 _check(check, medium.crash(), f"after all {n - 1} writes")
                 return n - 1

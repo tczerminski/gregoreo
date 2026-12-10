@@ -115,7 +115,48 @@ def test_fail_after_counts_appends_across_files():
     a.append(1, b"x")
     with pytest.raises(SimulatedCrash):
         b.append(1, b"y")
-    a.append(1, b"z")  # only one append fails
+    after = m.crash()
+    assert [p for _, _, p in after.open("a").recover()] == [b"x"]
+    assert list(after.open("b").recover()) == []
+
+
+def test_after_a_simulated_crash_the_medium_is_dead():
+    # The process "died" at the failing write: nothing it does afterwards
+    # (a finally, a context manager's __exit__, a handler that logs and
+    # re-raises) may reach the files, or a check would see a state no real
+    # crash leaves.
+    m = MemoryMedium()
+    f = m.open("x")
+    list(f.recover())
+    m.fail_after(1)
+    with pytest.raises(SimulatedCrash):
+        f.append(1, b"a")
+    for call in (
+        lambda: f.append(1, b"b"),
+        lambda: m.open("y"),
+        lambda: m.delete("x"),
+        lambda: m.tear("x"),
+    ):
+        with pytest.raises(RuntimeError):
+            call()
+    assert list(m.crash().open("x").recover()) == []
+
+
+def test_a_torn_failure_on_a_torn_tail_leaves_one_torn_tail():
+    # Same rule as tear(): a torn tail torn again is still one torn tail, so
+    # recovery cuts it instead of calling it corruption.
+    m = MemoryMedium()
+    f = m.open("x")
+    list(f.recover())
+    f.append(1, b"a")
+    m.tear("x")
+    size = m.size("x")
+    m.fail_after(1, torn=True)
+    with pytest.raises(SimulatedCrash):
+        f.append(1, b"b")
+    after = m.crash()
+    assert after.size("x") == size
+    assert [p for _, _, p in after.open("x").recover()] == [b"a"]
 
 
 def test_base_sets_the_first_lsn():

@@ -85,3 +85,19 @@ def test_a_scenario_without_writes_is_checked_once():
     assert for_each_failure(lambda m: None, checked.append) == 0
     assert len(checked) == 1
     assert isinstance(checked[0], MemoryMedium)
+
+
+def test_writes_after_the_crash_are_refused():
+    # A scenario that lets the crash propagate but writes on the way out
+    # (here in a finally, as a store's __exit__ might) must not make that
+    # write durable: the medium refuses it, so the bug surfaces.
+    def scenario(m):
+        f = m.open("x")
+        list(f.recover())
+        try:
+            f.append(1, b"a")
+        finally:
+            f.append(1, b"cleanup")
+
+    with pytest.raises(RuntimeError, match="medium crashed"):
+        for_each_failure(scenario, lambda m: None)

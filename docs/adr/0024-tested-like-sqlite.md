@@ -42,9 +42,11 @@ What we take, adapted to a Python prototype:
   write 1, 2, 3, ..., once cleanly (nothing stored) and once torn (a
   partial record left), and after each runs `check` on what a restart
   sees. It stops when the scenario completes without reaching the
-  failure. Every scenario that writes durably goes through it. A scenario
-  that catches `SimulatedCrash` and keeps writing is refused: no real
-  process writes after it died.
+  failure. Every scenario that writes durably goes through it. After the
+  failing write the medium is dead, as the process would be: a write on
+  the way out (a `finally`, a store's `__exit__`, a handler that logs and
+  re-raises) raises `RuntimeError` instead of becoming durable. A scenario
+  that catches `SimulatedCrash` and completes is refused too.
 - **Fuzzed decoders.** Every decoder of bytes from disk gets a Hypothesis
   test: arbitrary or damaged bytes give `WalCorrupted` or exactly what
   was written (decoded events re-encode to the same bytes; a damaged WAL

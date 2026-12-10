@@ -21,9 +21,11 @@ can only be provoked by killing processes.
 - **The memory medium models crashes.** `crash()` returns what a restart
   sees (everything appended is durable, torn tails stay torn, old handles
   die), `tear(name)` leaves a torn record, `fail_after(n)` makes the n-th
-  append raise `SimulatedCrash` before storing anything. Recovery follows
-  the disk rules: a torn record that is last is cut, one followed by a valid
-  record is `WalCorrupted`.
+  append raise `SimulatedCrash` before storing anything. (Refined by
+  [0024](0024-tested-like-sqlite.md): `fail_after(n, torn=True)` leaves a
+  torn record instead, and after the failure the medium is dead, so no
+  write can follow it.) Recovery follows the disk rules: a torn record that
+  is last is cut, one followed by a valid record is `WalCorrupted`.
 - **Contract tests run against both** the memory file and `WriteAheadLog`, so
   the disk medium has to prove it behaves like the model.
 
