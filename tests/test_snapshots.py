@@ -13,7 +13,7 @@ import random
 import struct
 
 import pytest
-from hypothesis import assume, settings
+from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
@@ -50,7 +50,7 @@ from gregoreo.infrastructure.tenant_log import (
     empty_snapshot,
     encode_segment_header,
 )
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.faults import for_each_failure
 
 CPU = {"__name__": "cpu"}
@@ -774,6 +774,109 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers():
     assert for_each_failure(scenario, check) > 30
 
 
+# --- owed is the same on every path ------------------------------------------
+
+
+def _checked(store: TimeSeriesStore) -> list:
+    return [(c.identity, c.states()) for c in store._checks]
+
+
+def _both(m: MemoryMedium, checks) -> tuple:
+    """What a restart from snapshots owes and holds, and what a full replay does."""
+    a, b = _fork(m)
+    out = []
+    for medium, log in ((a, TenantLog), (b, FullReplay)):
+        with _open(medium, checks(), _down(), log=log) as s:
+            out.append(([_plain(n) for n in s.pending], _checked(s)))
+    return tuple(out)
+
+
+def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot():
+    # The FIRING is owed and in the snapshot when the check is removed; its
+    # closing supersedes it on both paths, and a re-add announces afresh.
+    hot = lambda: [ThresholdCheck("hot", CPU, 50.0)]  # noqa: E731
+    m = MemoryMedium()
+    with _open(m, hot(), _down()) as s:
+        fired = s.append(CPU, 1, 99.0)
+        s.append(CPU, 2, 99.0)  # rolls: the snapshot holds the owed FIRING
+    m = m.crash()
+    assert [n.lsn for n in _snapshot_of(m, _segments(m)[-1]).pending] == [fired]
+    with _open(m, [], _down()) as s:
+        [closing] = s.pending
+        assert isinstance(closing, CheckRemoved)
+    m = m.crash()
+    subject, replayed = _both(m, hot)
+    assert subject == replayed
+    pending = subject[0]
+    assert [p[0] for p in pending] == ["CheckRemoved", "Transition"]
+    assert fired not in [p[-3] for p in pending if p[0] == "Transition"]
+
+
+def test_a_subscribed_check_owes_nothing_across_a_restart():
+    m = MemoryMedium()
+    with _open(m, [], _down()) as s:
+        s.append(CPU, 1, 1.0)
+        s.subscribe(ThresholdCheck("hot", CPU, 50.0))
+        s.append(CPU, 2, 99.0)  # owed live, and in the snapshot of this roll
+        assert len(s.pending) == 1
+    m = m.crash()
+    assert len(_snapshot_of(m, _segments(m)[-1]).pending) == 1
+    subject, replayed = _both(m, lambda: [ThresholdCheck("hot", CPU, 50.0)])
+    assert subject == replayed
+    # Not applied when it decided: nothing owed; configured now, it announces.
+    assert [(p[0], p[6]) for p in subject[0]] == [("Transition", CheckState.FIRING)]
+
+
+def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed():
+    # B is first in projection order but tracks only h1; A tracks both. In
+    # the batch, h0 touches A first, so live drains A before B; replay
+    # drains in check order, B before A. Pending is ordered by what a
+    # notification is, (LSN, identity, series), so both agree.
+    checks = lambda: [  # noqa: E731
+        ThresholdCheck("b", {**CPU, "host": "h1"}, 50.0),
+        ThresholdCheck("a", CPU, 50.0),
+    ]
+    m = MemoryMedium()
+    with _open(m, checks(), _down(), segment_size=1 << 20) as s:
+        s.append_batch([({**CPU, "host": "h0"}, 1, 99.0), ({**CPU, "host": "h1"}, 1, 99.0)])
+        live = [_plain(n) for n in s.pending]
+    assert [p[1] for p in live] == ["a", "a", "b"]
+    subject, replayed = _both(m.crash(), checks)
+    assert subject[0] == replayed[0] == live
+
+
+def test_nothing_is_written_or_rolled_before_recovery_is_read():
+    log = TenantLog(MemoryMedium(), 1)
+    _, events = log.recover()
+    with pytest.raises(RuntimeError, match="recovered event"):
+        log.append(Delivered(-1, ()))
+    with pytest.raises(RuntimeError, match="recovered event"):
+        log.roll(empty_snapshot)
+    list(events)
+    log.append(Delivered(-1, ()))
+
+
+def test_a_refusal_keeps_the_partial_newest_segment():
+    m = _rolled()
+    names = _segments(m)
+    # An older segment that doesn't follow its predecessor...
+    entries = m._files[names[1]].entries
+    lsn, rtype, payload = entries[0]
+    header = decode_segment_header(rtype, payload)
+    entries[0] = (
+        lsn,
+        rtype,
+        encode_segment_header(dataclasses.replace(header, prev_hash=bytes(32))),
+    )
+    # ...and a crash during a roll left a newest segment of a header only.
+    active = m._files[names[-1]].entries
+    end = active[-1][0] + HEADER_SIZE + len(active[-1][2])
+    partial = m.open(f"wal/{end:020d}.seg", end)
+    list(partial.recover())
+    partial.append(rtype, encode_segment_header(SegmentHeader(LOG_A, end, bytes(32))))
+    _refuses(m, "does not follow", checks=[])
+
+
 # --- the equivalence, as a state machine -------------------------------------
 
 CONFIGS = [
@@ -788,13 +891,9 @@ _SIZE = 200
 
 class SnapshotEquivalence(RuleBasedStateMachine):
     """Two stores in lockstep: one restarts from snapshots, the other replays the
-    whole log. Same input, same checks: same notifications and the same bytes.
-
-    Config changes never bring back an identity a change removed: there the
-    two differ by design (docs/adr/0027, "Known limits"). A replay rebuilds
-    the decisions of every check configured today, also those it owed when
-    it was removed; a snapshot dropped those at the removal, when their
-    CheckRemoved went out.
+    whole log. Same input, same checks: same notifications, the same check
+    states and the same bytes. Config changes remove identities and bring
+    them back.
     """
 
     def __init__(self) -> None:
@@ -802,7 +901,6 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.media = [MemoryMedium(), MemoryMedium()]
         self.notifiers = [Notifier(), Notifier()]
         self.config = 1
-        self.gone: set[str] = set()  # identities a config change removed
         self.t = 0
         self.stores: list[TimeSeriesStore] = []
         self._start()
@@ -835,10 +933,6 @@ class SnapshotEquivalence(RuleBasedStateMachine):
 
     @rule(config=st.integers(0, len(CONFIGS) - 1))
     def restart(self, config):
-        before = {c.identity for c in CONFIGS[self.config]()}
-        after = {c.identity for c in CONFIGS[config]()}
-        assume(not after & self.gone)
-        self.gone |= before - after
         for store in self.stores:
             store.close()
         self.config = config
@@ -865,6 +959,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         sent = [[_plain(n) for n in notifier.sent] for notifier in self.notifiers]
         assert sent[0] == sent[1]
         assert [_plain(n) for n in subject.pending] == [_plain(n) for n in reference.pending]
+        assert _checked(subject) == _checked(reference)
         assert _files(self.media[0]) == _files(self.media[1])
 
     def teardown(self):

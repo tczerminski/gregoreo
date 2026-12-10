@@ -160,15 +160,19 @@ def _removed_while_down() -> tuple[MemoryMedium, int, tuple[Notification, ...]]:
     return m, fired, owed
 
 
-def test_owed_notifications_of_a_removed_check_go_out_before_its_closing():
+def test_a_closing_supersedes_what_the_removed_check_owed():
     m, fired, _ = _removed_while_down()
     n = RecordingNotifier()
-    # Back again: the store has the check, so replay rebuilds what it owed.
+    # Back again: replay rebuilds what the check owed when it was removed,
+    # but its closing supersedes every earlier decision of the identity (one
+    # closing for the whole check; receivers tolerate a resolve without a
+    # trigger), the same whether the restart replays or starts from a
+    # snapshot (docs/adr/0027). The re-added check announces afresh.
     with open_memory_store(m, [cpu_high()], n):
         pass
     removed, added = [r.lsn for r in configs(m)][1:]
+    assert fired < removed
     assert [(what(t), t.lsn) for t in n.sent] == [
-        (("cpu_high", OK, FIRING), fired),
         (("cpu_high", REMOVED), removed),
         (("cpu_high", OK, FIRING), added),
     ]

@@ -264,9 +264,28 @@ class TimeSeriesStore:
             decided += self._apply_config(entry)
 
         self._delivered = delivered
-        # Stable: transitions of one LSN keep their drain order (check order;
-        # closings before announcements at a ConfigApplied).
-        self._pending = sorted((t for t in decided if t.lsn > delivered), key=_by_lsn)
+        # A closing supersedes every earlier decision of its identity, owed
+        # or not (docs/adr/0026: one closing for the whole check; receivers
+        # tolerate a resolve without a trigger). Options were delivering
+        # them first, then the closing (what the log alone can't always do:
+        # a full replay makes no decisions for a check that isn't configured
+        # today, a snapshot restart may still hold them) or this, the same
+        # on every path. A re-added identity starts afresh, from its
+        # announcement.
+        closed: dict[str, int] = {}
+        for n in decided:
+            if isinstance(n, CheckRemoved):
+                identity = f"{n.check}@{n.version}"
+                closed[identity] = max(n.lsn, closed.get(identity, -1))
+        self._pending = sorted(
+            (
+                n
+                for n in decided
+                if n.lsn > delivered
+                and (isinstance(n, CheckRemoved) or n.lsn >= closed.get(_identity(n), -1))
+            ),
+            key=_order,
+        )
         self.deliver()
 
     def append(self, labels: Mapping[str, str], timestamp: int, value: float) -> int:
@@ -336,9 +355,15 @@ class TimeSeriesStore:
                 for event, lsn in zip(events, event_lsns, strict=True):
                     self._dispatch(Recorded(lsn, event))
                 lsns[index] = event_lsns[-1]
-            decided = sorted(self._drain_checks(), key=_by_lsn)
+            decided = sorted(self._drain_checks(), key=_order)
             for transition in decided:
-                self._open.record(transition)
+                # As replay does (_settle): a decision of an identity that
+                # isn't applied (a check added with subscribe) is known to
+                # receivers only once delivered. Recording it here too would
+                # make a restart from a snapshot skip an announcement a full
+                # replay makes (docs/adr/0027).
+                if _identity(transition) in self._applied:
+                    self._open.record(transition)
             self._pending.extend(decided)
             self.deliver()
         return BatchResult(tuple(lsns), tuple(rejected))
@@ -622,7 +647,6 @@ class TimeSeriesStore:
             held,
             list(self._projections),
             list(self._checks),
-            frozenset(c.identity for c in self._checks),
         )
         self._projections = [p for p in self._projections if id(p) not in ids]
         self._checks = [c for c in self._checks if id(c) not in ids]
@@ -658,17 +682,15 @@ class TimeSeriesStore:
         self._open.restore(snapshot.open_alerts)
         self._config = snapshot.config
         self._applied = frozenset(snapshot.config.identities if snapshot.config else ())
-        # Owed decisions of checks configured no more are dropped, as a replay
-        # of the whole log never makes them (their check isn't there); their
-        # CheckRemoved, which depends on the log alone, closes them for
-        # receivers (docs/adr/0026). Options were delivering them (the
-        # snapshot knows them, and at least once would like it) or this:
-        # what is delivered must not depend on where a segment happened to
-        # roll, and a replay can't do the other.
+        # Only decisions of identities applied at L stay owed, as on replay,
+        # which keeps nothing else (_settle): a check added at runtime with
+        # subscribe owes nothing across a restart on either path. A check
+        # configured no more is closed by the ConfigApplied of this start,
+        # whose CheckRemoved then supersedes what it owed (see __init__).
         return snapshot.delivered, [
             n
             for n in snapshot.pending
-            if isinstance(n, CheckRemoved) or _identity(n) in held.configured
+            if isinstance(n, CheckRemoved) or _identity(n) in self._applied
         ]
 
     def _snapshot(self, lsn: int) -> Snapshot:
@@ -759,7 +781,6 @@ class _Held:
     checks: list[SeriesCheck]
     projections: list[Projection]
     all_checks: list[Check]
-    configured: frozenset[str]
 
 
 def _wants(projection: Projection, labels: Labels) -> bool:
@@ -775,8 +796,21 @@ def _is_observer(projection: Projection) -> bool:
     return getattr(projection, "observes", None) is not None
 
 
-def _by_lsn(transition: Notification) -> int:
-    return transition.lsn
+def _order(n: Notification) -> tuple[int, int, str, int]:
+    """Delivery order: LSN; at one LSN closings first; then identity, then series.
+
+    A total order on what a notification is, not on how it was drained:
+    checks are drained in the order they were touched since the last
+    drain, which differs between a live store, a full replay and a restart
+    from a snapshot, so ties at one LSN would go out in different orders.
+    Closings first: they share an LSN only with announcements (a
+    ConfigApplied's), and a changed check's old identity must be closed
+    before its new one fires, or a receiver grouping by check name could
+    close the new alert. By identity alone the content hash would decide.
+    """
+    if isinstance(n, CheckRemoved):
+        return (n.lsn, 0, f"{n.check}@{n.version}", -1)
+    return (n.lsn, 1, _identity(n), n.series_id)
 
 
 def _identity(transition: Transition) -> str:

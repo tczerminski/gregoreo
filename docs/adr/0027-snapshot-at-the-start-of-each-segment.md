@@ -71,9 +71,26 @@ finds belong together.
      it. Before the snapshot's LSN nothing is decided: warm-up decisions
      are dropped and a `ConfigApplied` there closes and announces nothing,
      because the snapshot already holds what those decided.
-  5. Definitions the catalog lacks are appended once every segment has
-     passed its checks, so a refused log is left exactly as found (only
-     the dropped partial segment of step 2 precedes those checks).
+  5. Definitions the catalog lacks are appended, and the partial segment
+     of step 2 deleted, once every segment has passed its checks: a
+     refused log is left exactly as found. Writing or rolling before every
+     recovered event was read is refused (RuntimeError): only then are the
+     active segment's hash and events start known.
+- **Owed is the same on every path.** Three rules make a restart from a
+  snapshot owe exactly what a full replay owes, and in the same order:
+  - only decisions of identities applied at the snapshot's LSN stay owed
+    (replay keeps nothing else; so a `subscribe`d check owes nothing across
+    a restart on either path);
+  - a `CheckRemoved` supersedes every earlier decision of its identity:
+    what it owed is dropped, not sent before the closing (revises ADR
+    0026). A full replay rebuilds owed decisions of every check configured
+    today, a snapshot of those configured then; dropping them on both
+    paths is the one rule both can follow, and it is the user's "one
+    closing for the whole check". A re-added identity announces afresh;
+  - pending is ordered by (LSN; closings first; identity; series), not by
+    the order checks happened to be drained, which differs between a live
+    store, a replay and a restart from a snapshot. Closings first keeps a
+    changed check's old identity closed before its new one fires.
 - **The out-of-order guard keeps its own newest time per series** in the
   registry, apart from the samples, and the snapshot carries it: a late
   sample is refused after a restart even if every sample of its series
@@ -121,11 +138,14 @@ finds belong together.
   depend on history (a store restarted from a snapshot held decisions of a
   check removed at that restart that a replay never makes), so two stores
   that behave the same snapshotted different bytes.
-- **Delivering a removed check's owed decisions after a snapshot restart.**
-  The snapshot knows them, but a replay of the whole log doesn't make
-  them (the check isn't configured). Rejected: what is delivered must not
-  depend on where a segment rolled. They are dropped at restore; the
-  check's `CheckRemoved` closes them for receivers (ADR 0026).
+- **Delivering a removed check's owed decisions before its closing** (ADR
+  0026 as first written). Rejected: the snapshot holds them for checks
+  configured when it was taken, a replay rebuilds them for checks
+  configured today, so what went out would depend on where a segment
+  rolled and on later configs. The closing covers them for receivers.
+- **Pending in drain order** (stable sort by LSN alone). Rejected: drain
+  order is the order checks were touched since the last drain, a span
+  that differs between live, replay and snapshot restart.
 
 ## Consequences
 
@@ -134,20 +154,12 @@ finds belong together.
   can delete any closed segment but the newest without losing a decision.
 - A snapshot restart and a full replay are equivalent, tested as a
   Hypothesis state machine running both in lockstep over random batches,
-  notifier failures, config changes, crashes at any write and restarts:
-  same notifications, byte-identical logs.
+  notifier failures, config changes (identities removed and re-added
+  included), crashes at any write and restarts: same notifications, same
+  check states, byte-identical logs.
 - **Known limits**:
   - The chain detects mixed forks; preventing two writers of one tenant
     (a lease with an epoch) is the operator's job (ADR 0020), later.
-  - A check removed at one restart and re-added at a later one: a full
-    replay rebuilds the decisions it owed when it was removed (replay
-    follows today's config, the same dependence ADR 0026 notes for
-    announcements); a snapshot restart dropped them at the removal, when
-    its `CheckRemoved` went out. The equivalence holds for every config
-    sequence that doesn't bring back a removed identity.
-  - A check added at runtime with `subscribe` is outside the config: its
-    owed decisions are in a snapshot (and delivered after a restart if it
-    is configured then), where a full replay discards them as warm-up.
   - Older segments' snapshots are framed and hashed but not decoded:
     recovery only ever starts from the newest.
 - A pending config announcement carries NaN as its value; the snapshot

@@ -219,6 +219,13 @@ class TenantLog:
         self._hash = hashlib.sha256()
         # Where the active segment's events begin (after its snapshot).
         self._events_start = 0
+        # A newest segment without a whole snapshot, to delete once recovery
+        # has checked everything else (see recover).
+        self._dropped: int | None = None
+        # Set when recover's events have all been read: only then are the
+        # active segment's hash and events start known, so writing or rolling
+        # before is a caller's bug, refused rather than chaining a wrong hash.
+        self._recovered = False
 
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
@@ -242,7 +249,12 @@ class TenantLog:
     def _active(self) -> RecordFile:
         return self._files[next(reversed(self._files))]
 
+    def _ready(self) -> None:
+        if not self._recovered:
+            raise RuntimeError("read every recovered event before writing to the log")
+
     def _write(self, rtype: int, payload: bytes) -> int:
+        self._ready()
         lsn = self._active.append(rtype, payload)
         _hash_record(self._hash, lsn, rtype, payload)
         return lsn
@@ -287,6 +299,7 @@ class TenantLog:
         batch, a segment per batch each carrying the whole state. A file is
         then its snapshot plus about `segment_size`.
         """
+        self._ready()
         start = self._active.end
         if start - self._events_start < self._segment_size:
             return False
@@ -406,7 +419,15 @@ class TenantLog:
                 raise WalCorrupted(f"the only segment, {starts[0]}, has no complete snapshot")
             dropped = starts.pop()
             self._files.pop(dropped).close()
-            self._medium.delete(segment_name(dropped))
+            if starts:
+                # Deleted once every older segment has passed its checks
+                # (end of _replay): a refused log is left as found, this file
+                # too. Only events would make it matter, and it has none.
+                self._dropped = dropped
+            else:
+                # The log's first segment, about to be created again under
+                # the same name; nothing older to check first.
+                self._medium.delete(segment_name(dropped))
         if snapshot is None:
             if catalog:
                 raise WalCorrupted("catalog holds definitions the log doesn't")
@@ -487,6 +508,9 @@ class TenantLog:
         if any(lsn >= starts[0] and lsn not in seen for lsn in catalog):
             raise WalCorrupted("catalog holds definitions the log doesn't")
         self._hash, self._events_start = reader.hash, reader.events_start
+        if self._dropped is not None:
+            self._medium.delete(segment_name(self._dropped))
+            self._dropped = None
         # Repaired only now, every check passed: options were per record as
         # met (a refusal later in the pass would leave a catalog changed
         # by a log it then refused, perhaps with a foreign segment's
@@ -496,6 +520,7 @@ class TenantLog:
         # the next recovery continues from.
         if missing:
             self._append_catalog(missing)
+        self._recovered = True
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
         """Events from `start`: the catalog's for deleted segments, then the segments'."""

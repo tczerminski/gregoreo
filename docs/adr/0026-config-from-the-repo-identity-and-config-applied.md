@@ -49,8 +49,10 @@ taken from.
   - every identity that went gets **one check-level closing**,
     `CheckRemoved(check, version, lsn=L)`: "`name@version` was removed,
     close all its alerts". It names no series and no causing sample, and
-    is sent always, whether or not anything is known to be open. Its
-    owed transitions (lower LSNs) still go out before it. The notifier gets
+    is sent always, whether or not anything is known to be open. It
+    supersedes every earlier decision of the identity: what it still owed
+    is dropped, not sent before it (revised in ADR 0027, so a restart from
+    a snapshot and a full replay owe the same). The notifier gets
     it through `Notifier.notify` like a transition; the Delivered record
     stores it as a delivery with no series and state OK, so its dedup key
     is (check, version, no series, lsn). *Revised with the user after the
@@ -125,8 +127,8 @@ taken from.
 - **No alert of a removed check is left open.** The check-level closing
   covers every series, including one whose FIRING went out just before a
   crash with no durable Delivered. A decision still owed when its check
-  was removed (and the check isn't configured to rebuild it) is never
-  sent; the closing covers it.
+  was removed is never sent, whatever is configured later; the closing
+  covers it (ADR 0027).
 - Receivers must handle `CheckRemoved` (close all alerts of the identity,
   ignore it if none). A notifier written for transitions only has to
   learn one more type.

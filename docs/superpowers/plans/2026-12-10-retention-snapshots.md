@@ -35,7 +35,7 @@
 2. **A batch bigger than the segment size**: rolls happen only between batches; a segment may exceed the limit by one batch (Task 2).
 3. **A missing segment in the middle**: a gap in LSNs is corruption (`WalCorrupted`), never skipped (Task 2).
 4. **A late sample for a series whose samples were all deleted**: after restart still rejected as out of order (Task 6).
-5. **Owed notifications of a removed check**: delivered first (lower LSN), then its closing transition (Task 4).
+5. **Owed notifications of a removed check**: superseded by its closing, never sent (revised in Task 6, ADR 0027; Task 4 first delivered them before it).
 
 ---
 
