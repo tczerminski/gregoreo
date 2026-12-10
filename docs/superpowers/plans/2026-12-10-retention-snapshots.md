@@ -361,6 +361,8 @@ def test_segments_from_two_forks_are_corruption(): ...
 def test_forks_alone_each_recover(): ...                      # A and B separately are fine
 ```
 
+Every recovery check gets its own refusal test (no repair, the medium unchanged): bad record CRC, foreign `log_id` in a segment and in the catalog, end != next `start_lsn`, broken hash chain, catalog disagreeing with a segment. Hashes are verified while the segments are read for replay (no extra pass).
+
 - [ ] **Step 2: Run** `uv run pytest tests/test_snapshots.py -q` — Expected: FAIL.
 - [ ] **Step 3: Implement.** A snapshot is taken between batches, after that batch's delivery round.
 - [ ] **Step 4: Run** `uv run pytest -q` and `uv run python -m bench --help` — Expected: all pass, bench imports.
@@ -410,5 +412,7 @@ def test_without_retention_nothing_is_deleted(): ...
 ---
 
 ## Next project (not this plan)
+
+Also there: background verification (scrub) — a `gregoreo verify` command and/or a periodic check running the recovery checks on closed segments without starting the store (bit rot between restarts; ZFS scrub, `pg_amcheck`).
 
 The disk medium: `DiskMedium(directory)` with `WriteAheadLog(path, base)` files, directory syncs on create and delete, run through `tests/test_medium_contract.py`; then `open_store` switches to `TenantLog(DiskMedium(path))`, and `python -m gregoreo serve --data --config [--sha]` loads config with `load_config`/`repo_sha`.
