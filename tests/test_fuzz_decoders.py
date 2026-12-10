@@ -21,12 +21,12 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.checks import (
+    AlertTransition,
     CheckRemoved,
     CheckState,
     MalformedState,
     NOfMCheck,
     ThresholdCheck,
-    Transition,
 )
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
@@ -153,26 +153,35 @@ def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, dat
 def _delivered_payload(draw):
     """Bytes shaped like a DELIVERED payload, so fuzzing reaches the kind byte.
 
-    Each delivery: CHECK, VERSION, KIND|SERIES_ID|LSN|STATE|AT, then four
-    strings; kind, series and state drawn around the valid ones (a
-    check-removed delivery must have series 0 and state OK).
+    Each delivery: CHECK, VERSION, KIND|LSN|STATE|AT, a GROUP (labels: COUNT
+    and strings) usually only for kind 0, then four strings; kind, state and
+    the group drawn around the valid ones (an alert is OK or FIRING with a
+    group; a check-removed delivery is OK with none).
     """
 
     def string() -> bytes:
-        raw = draw(st.binary(max_size=4))
+        raw = draw(st.binary(max_size=4) | st.sampled_from([b"a", b"b"]))
         return struct.pack("<H", len(raw)) + raw
 
     deliveries = []
     for _ in range(draw(st.integers(0, 3))):
+        kind = draw(st.integers(0, 2) | st.integers(0, 255))
         fixed = struct.pack(
-            "<BQqBq",
-            draw(st.integers(0, 2) | st.integers(0, 255)),
-            draw(st.integers(0, 2) | _U64),
+            "<BqBq",
+            kind,
             draw(st.integers(-1, 2**63 - 1)),
             draw(st.integers(0, 3)),
             draw(st.integers(-(2**63), 2**63 - 1)),
         )
-        deliveries.append(string() + string() + fixed + b"".join(string() for _ in range(4)))
+        pairs = draw(st.integers(0, 2))
+        group = struct.pack("<I", draw(st.just(pairs) | st.integers(0, 3))) + b"".join(
+            string() for _ in range(2 * pairs)
+        )
+        if kind != 0 and draw(st.booleans()):
+            group = b""
+        deliveries.append(
+            string() + string() + fixed + group + b"".join(string() for _ in range(4))
+        )
     count = draw(st.integers(0, 4) | st.just(len(deliveries)))
     data = struct.pack("<qI", draw(st.integers(-1, 2**63 - 1)), count) + b"".join(deliveries)
     cut = draw(st.integers(0, len(data)))
@@ -317,21 +326,24 @@ def test_any_check_snapshot_restores_exactly_or_is_refused(data):
 
 _I64 = st.integers(-(2**63), 2**63 - 1)
 _TEXT = st.text(max_size=6)
-_STATES = st.sampled_from(list(CheckState))
+_ALERT_STATES = st.sampled_from([CheckState.OK, CheckState.FIRING])
 _LABELS = st.dictionaries(_TEXT, _TEXT, max_size=3).map(Labels.of)
 _IDENTITIES = st.lists(_TEXT, max_size=4, unique=True).map(sorted)
 
-_TRANSITIONS = st.builds(
-    Transition,
-    _TEXT,
-    _TEXT,
-    _U64.map(SeriesId),
-    _LABELS,
-    _STATES,
-    _STATES,
-    _I64,
-    _U64,
-    st.floats(allow_nan=False),
+_ALERTS = _ALERT_STATES.flatmap(
+    lambda to: st.builds(
+        AlertTransition,
+        _TEXT,
+        _TEXT,
+        _LABELS,
+        st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+        st.just(to),
+        _I64,
+        _U64,
+        _U64.map(SeriesId),
+        _LABELS,
+        st.none() | st.floats(allow_nan=False),
+    )
 )
 _REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
 
@@ -339,16 +351,18 @@ _REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
 @st.composite
 def _snapshots(draw):
     identities = draw(_IDENTITIES)
-    decided_keys = draw(st.lists(st.tuples(_TEXT, _U64), max_size=4, unique=True).map(sorted))
-    decided = tuple(
-        (i, SeriesId(s), draw(_I64), draw(_LABELS), draw(_STATES)) for i, s in decided_keys
+    decided_keys = draw(
+        st.lists(st.tuples(_TEXT, _LABELS), max_size=4, unique_by=lambda k: (k[0], k[1].pairs)).map(
+            lambda keys: sorted(keys, key=lambda k: (k[0], k[1].pairs))
+        )
     )
+    decided = tuple((i, g, draw(_I64), draw(_ALERT_STATES)) for i, g in decided_keys)
     closed = tuple(draw(st.dictionaries(_TEXT, _I64, max_size=3)).items())
     config = draw(st.none() | st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64))
     return Snapshot(
         draw(_I64),
         {i: draw(st.binary(max_size=12)) for i in identities},
-        tuple(draw(st.lists(_TRANSITIONS | _REMOVALS, max_size=3))),
+        tuple(draw(st.lists(_ALERTS | _REMOVALS, max_size=3))),
         draw(_I64),
         OpenAlertsState(decided, tuple(sorted(closed))),
         {SeriesId(s): draw(_U64) for s in draw(st.sets(_U64, max_size=4))},

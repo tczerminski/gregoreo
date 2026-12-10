@@ -4,8 +4,8 @@ import pytest
 
 from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import Delivered, Delivery, Receipt, SeriesDefined
-from gregoreo.domain.checks import CheckState, ThresholdCheck, Transition
+from gregoreo.domain import Delivered, Delivery, Labels, Receipt, SampleAppended
+from gregoreo.domain.checks import AlertTransition, CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import RecordType, WalEventLog
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.wal import WriteAheadLog
@@ -22,9 +22,9 @@ class FlakyNotifier:
         self.down = down
         self.fail_on_calls = set(fail_on_calls)
         self.calls = 0
-        self.sent: list[Transition] = []
+        self.sent: list[AlertTransition] = []
 
-    def notify(self, transition: Transition) -> list[Receipt]:
+    def notify(self, transition: AlertTransition) -> list[Receipt]:
         self.calls += 1
         if self.down or self.calls in self.fail_on_calls:
             raise RuntimeError("notifier is down")
@@ -178,7 +178,7 @@ def test_delivered_records_what_to_whom_how_where_and_when(path):
 
     with open_store(path, [cpu_high()], TwoWays(), clock=lambda: 1_700_000_000_123) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
-    [series] = [r.event.series_id for r in records(path) if isinstance(r.event, SeriesDefined)]
+    series = Labels(())  # the check's one alert: no independent_by, the empty group
     version = cpu_high().version
     assert deliveries(path) == [
         Delivery(
@@ -221,9 +221,12 @@ def test_sent_to_nobody_still_moves_the_position(path):
 
 
 def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it(path):
-    # 2,000 series cross the threshold in one batch: about 70 bytes per
+    # 2,000 alerts (one per host) fire in one batch: about 70 bytes per
     # delivery, so the round needs more than one 64 KiB record.
-    with open_store(path, [cpu_high()], FlakyNotifier()) as store:
+    def per_host():
+        return ThresholdCheck("cpu_high", CPU, threshold=0.9, independent_by=["host"])
+
+    with open_store(path, [per_host()], FlakyNotifier()) as store:
         result = store.append_batch(
             [({"__name__": "cpu", "host": f"h{i}"}, 1, 1.0) for i in range(2000)]
         )
@@ -234,7 +237,7 @@ def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it
     assert len(deliveries(path)) == 2000
 
     again = FlakyNotifier()
-    with open_store(path, [cpu_high()], again):
+    with open_store(path, [per_host()], again):
         pass
     assert again.sent == []
 
@@ -267,7 +270,10 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
     assert rtypes == [RecordType.CONFIG_APPLIED, RecordType.EVENTS]  # the config, the sample
 
 
-def test_a_new_observer_warms_up_on_the_rounds_about_its_series_only():
+def test_delivery_rounds_go_to_plain_projections_not_to_observers():
+    # A round is about alerts, not series (docs/adr/0028): an Observer, which
+    # says which series it wants, gets none, live or warming up; a plain
+    # projection gets every one.
     class Watching:
         """An observer of one metric that records every event it is given."""
 
@@ -281,10 +287,13 @@ def test_a_new_observer_warms_up_on_the_rounds_about_its_series_only():
         def apply(self, entry) -> None:
             self.events.append(entry.event)
 
-    store = _memory_store(MemoryMedium(), [cpu_high()], FlakyNotifier())
-    store.append(CPU, timestamp=1, value=1.0)  # fires: a round about cpu
-    cpu, mem = Watching("cpu"), Watching("mem")
-    store.subscribe(cpu)
-    store.subscribe(mem)
-    assert any(isinstance(e, Delivered) for e in cpu.events)
-    assert not any(isinstance(e, Delivered) for e in mem.events)
+    live = Watching("cpu")
+    store = _memory_store(MemoryMedium(), [live, cpu_high()], FlakyNotifier())
+    store.append(CPU, timestamp=1, value=1.0)  # fires: a round
+    late, plain = Watching("cpu"), Everything()
+    store.subscribe(late)
+    store.subscribe(plain)
+    assert any(isinstance(e, Delivered) for e in plain.events)
+    for observer in (live, late):
+        assert not any(isinstance(e, Delivered) for e in observer.events)
+        assert any(isinstance(e, SampleAppended) for e in observer.events)

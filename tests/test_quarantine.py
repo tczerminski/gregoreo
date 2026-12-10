@@ -5,7 +5,7 @@ import pytest
 from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import Delivered, SampleAppended
-from gregoreo.domain.checks import CheckState, ThresholdCheck, Transition
+from gregoreo.domain.checks import AlertTransition, CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.medium import MemoryMedium
 
@@ -39,9 +39,9 @@ class BuggyProjection:
 
 class RecordingNotifier:
     def __init__(self) -> None:
-        self.sent: list[Transition] = []
+        self.sent: list[AlertTransition] = []
 
-    def notify(self, transition: Transition) -> tuple[()]:
+    def notify(self, transition: AlertTransition) -> tuple[()]:
         self.sent.append(transition)
         return ()
 
@@ -115,7 +115,7 @@ def test_check_failing_during_warm_up_is_quarantined(path):
 
 def test_decisions_made_before_the_failure_are_still_owed_after_restart(path):
     class Down:
-        def notify(self, transition: Transition) -> tuple[()]:
+        def notify(self, transition: AlertTransition) -> tuple[()]:
             raise RuntimeError("notifier is down")
 
     with open_store(path, projections=[BuggyCheck()], notifier=Down()) as store:

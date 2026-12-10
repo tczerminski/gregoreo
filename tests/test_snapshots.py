@@ -161,19 +161,17 @@ def _rolled(log_id: bytes = LOG_A, values=(1.0, 2.0, 3.0)) -> MemoryMedium:
 
 
 def _key(n) -> tuple:
-    """(check, version, series, LSN, state) of a notification or of a Delivery of one."""
+    """(check, version, group, LSN, state) of a notification or of a Delivery of one."""
     if isinstance(n, CheckRemoved):
         return (n.check, n.version, None, n.lsn, CheckState.OK)
     if isinstance(n, Delivery):
-        return (n.check, n.version, n.series_id, n.lsn, n.state)
-    return (n.check, n.version, n.series_id, n.lsn, n.to_state)
+        return (n.check, n.version, n.group, n.lsn, n.state)
+    return (n.check, n.version, n.group, n.lsn, n.to_state)
 
 
 def _plain(n) -> tuple:
-    """A notification as a comparable value: a config's announcement carries NaN,
-    and NaN != NaN (dataclasses compare field by field)."""
-    values = dataclasses.astuple(n)
-    return (type(n).__name__, *("NaN" if v != v else v for v in values))
+    """A notification as a comparable value, its type's name first."""
+    return (type(n).__name__, *dataclasses.astuple(n))
 
 
 def _without_lsn(n) -> tuple:
@@ -193,7 +191,7 @@ def _state(store: TimeSeriesStore, checks: list, *, lsns: bool = True) -> tuple:
     return (
         [c.states() for c in checks],
         [_without_lsn(n) for n in store.pending],
-        [(i, s, labels, state) for i, s, _, labels, state in alerts.decided],
+        [(i, group, state) for i, group, _, state in alerts.decided],
         [i for i, _ in alerts.closed],
         store._registry.last_timestamps(),
     )
@@ -250,7 +248,9 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed):
 
 def test_new_segment_begins_with_a_complete_snapshot():
     m = MemoryMedium()
-    with _open(m, notifier=_down()) as s:
+    # Checks that fire at once, so the sample's decisions are owed in the snapshot.
+    checks = [ThresholdCheck("hot", CPU, 50.0), NOfMCheck("flappy", CPU, 50.0, n=1, m=1)]
+    with _open(m, checks, notifier=_down()) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
         identities = sorted(c.identity for c in s._checks)
     # The config's record already filled the first segment; the sample's
@@ -280,7 +280,7 @@ def test_new_segment_begins_with_a_complete_snapshot():
     assert snapshot.last_timestamps == {SeriesId(1): 1}
     assert snapshot.config is not None and snapshot.config.identities == tuple(identities)
     # The notifier is down: what the sample decided is owed, and in the snapshot.
-    assert [(n.check, n.lsn) for n in snapshot.pending] == [("hot", first)]
+    assert [(n.check, n.lsn) for n in snapshot.pending] == [("flappy", first), ("hot", first)]
 
 
 def test_a_snapshot_spans_several_records_in_order():
@@ -412,7 +412,7 @@ def test_a_check_without_a_codec_warms_up():
         def drain(self):
             return []
 
-        def series_states(self):
+        def alerts(self):
             return []
 
     m = MemoryMedium()
@@ -444,14 +444,14 @@ def test_out_of_order_guard_survives_deleted_samples():
 
 
 def test_a_config_announcement_pending_in_a_snapshot_survives():
-    # An announcement carries NaN for its value; owed, it is in the snapshot.
+    # An announcement has no value (no sample decided it); owed, it is in the snapshot.
     m = MemoryMedium()
     with _open(m, [], notifier=_down()) as s:
         s.append(CPU, 1, 99.0)
     m = m.crash()
     with _open(m, [ThresholdCheck("hot", CPU, 50.0)], _down()) as s:
         [announced] = s.pending
-        assert math.isnan(announced.value)
+        assert announced.value is None
         s.append(CPU, 2, 99.0)  # rolls, with the announcement owed
     m = m.crash()
     assert [_plain(n) for n in _snapshot_of(m, _segments(m)[-1]).pending] == [_plain(announced)]
@@ -722,7 +722,8 @@ def test_a_snapshot_for_another_lsn_is_never_written():
 
 
 def _scenario_values() -> list[float]:
-    return [99.0, 99.0, 10.0, 99.0, 10.0, 10.0, 99.0]
+    # Both checks' alerts fire, resolve and fire again.
+    return [99.0, 99.0, 99.0, 10.0, 10.0, 10.0, 99.0, 99.0, 99.0]
 
 
 def _run(m: MemoryMedium, returned: list[int], notifier: Notifier) -> TimeSeriesStore:
@@ -808,8 +809,8 @@ def test_a_closing_supersedes_owed_decisions_held_in_a_snapshot():
     subject, replayed = _both(m, hot)
     assert subject == replayed
     pending = subject[0]
-    assert [p[0] for p in pending] == ["CheckRemoved", "Transition"]
-    assert fired not in [p[-3] for p in pending if p[0] == "Transition"]
+    assert [p[0] for p in pending] == ["CheckRemoved", "AlertTransition"]
+    assert fired not in [p[6] for p in pending if p[0] == "AlertTransition"]  # its LSN
 
 
 def test_a_subscribed_check_owes_nothing_across_a_restart():
@@ -824,17 +825,17 @@ def test_a_subscribed_check_owes_nothing_across_a_restart():
     subject, replayed = _both(m, lambda: [ThresholdCheck("hot", CPU, 50.0)])
     assert subject == replayed
     # Not applied when it decided: nothing owed; configured now, it announces.
-    assert [(p[0], p[6]) for p in subject[0]] == [("Transition", CheckState.FIRING)]
+    assert [(p[0], p[5]) for p in subject[0]] == [("AlertTransition", CheckState.FIRING)]
 
 
 def test_decisions_at_one_lsn_go_out_in_the_same_order_live_and_replayed():
     # B is first in projection order but tracks only h1; A tracks both. In
     # the batch, h0 touches A first, so live drains A before B; replay
     # drains in check order, B before A. Pending is ordered by what a
-    # notification is, (LSN, identity, series), so both agree.
+    # notification is, (LSN, closings first, identity, group), so both agree.
     checks = lambda: [  # noqa: E731
         ThresholdCheck("b", {**CPU, "host": "h1"}, 50.0),
-        ThresholdCheck("a", CPU, 50.0),
+        ThresholdCheck("a", CPU, 50.0, independent_by=["host"]),
     ]
     m = MemoryMedium()
     with _open(m, checks(), _down(), segment_size=1 << 20) as s:
@@ -885,7 +886,16 @@ CONFIGS = [
     lambda: [ThresholdCheck("hot", CPU, 70.0), NOfMCheck("flap", CPU, 50.0, 2, 3)],
     lambda: [ThresholdCheck("hot", CPU, 70.0), NOfMCheck("late", CPU, 50.0, 1, 2)],
     lambda: [],
+    # One alert per host (docs/adr/0028), and the subscribed check configured.
+    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1, independent_by=["host"]), _sub()],
 ]
+
+
+def _sub() -> ThresholdCheck:
+    """The check the machine subscribes at runtime; one config lists it too."""
+    return ThresholdCheck("sub", CPU, 70.0, independent_by=["host"])
+
+
 _SIZE = 200
 
 
@@ -893,7 +903,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     """Two stores in lockstep: one restarts from snapshots, the other replays the
     whole log. Same input, same checks: same notifications, the same check
     states and the same bytes. Config changes remove identities and bring
-    them back.
+    them back; a check subscribed at runtime is closed or announced at the
+    next start.
     """
 
     def __init__(self) -> None:
@@ -925,6 +936,14 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     def notifier_goes_down_or_up(self):
         for n in self.notifiers:
             n.down = not n.down
+
+    @rule()
+    def subscribe(self):
+        # Added at runtime, in no ConfigApplied: at the next start it is
+        # closed if its FIRING went out, or announced if configured then.
+        for store in self.stores:
+            if "sub" not in store._check_names():
+                store.subscribe(_sub())
 
     @rule()
     def deliver(self):
@@ -983,4 +1002,19 @@ def test_the_state_machine_sees_rolls_snapshots_and_restarts():
     machine._start()  # a restart, from the snapshots
     machine.the_same()
     assert len(_segments(machine.media[0])) > 2
+    machine.teardown()
+
+
+def test_the_state_machine_closes_a_subscribed_check_on_both_paths():
+    # What the subscribe rule is there for: a runtime check whose FIRING went
+    # out, not configured at the next start, is closed by both stores alike.
+    machine = SnapshotEquivalence()
+    machine.subscribe()
+    machine.append([99.0, 10.0])
+    machine.the_same()
+    machine.restart(0)
+    machine.the_same()
+    for notifier in machine.notifiers:
+        # flap leaves with config 0 too; sub was in no config at all.
+        assert [n.check for n in notifier.sent if isinstance(n, CheckRemoved)] == ["flap", "sub"]
     machine.teardown()

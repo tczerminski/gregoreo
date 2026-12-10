@@ -1,0 +1,440 @@
+"""A check is one alert; `independent_by` splits it (docs/checks.md, docs/adr/0028).
+
+Every marble diagram of docs/checks.md is a test here, with exactly its
+samples and exactly its notifications. The check in every diagram:
+`cpu > 90`, for_duration 10 s (fires on the 2nd sample in a row above),
+resolve_for 0; a scrape every 10 s; timestamps and durations in ms.
+"""
+
+import contextlib
+import json
+
+import pytest
+
+from gregoreo import open_memory_store
+from gregoreo.config import load_config
+from gregoreo.domain import (
+    Delivered,
+    Labels,
+    Receipt,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+)
+from gregoreo.domain.checks import (
+    AlertTransition,
+    CheckRemoved,
+    CheckState,
+    NOfMCheck,
+    ThresholdCheck,
+)
+from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
+from tests.faults import for_each_failure
+
+OK, FIRING = CheckState.OK, CheckState.FIRING
+API = {"job": "api"}
+ABOVE, BELOW = 95.0, 50.0
+
+
+def cpu_high(**changes) -> ThresholdCheck:
+    return ThresholdCheck("cpu_high", API, **({"threshold": 90, "for_duration": 10_000} | changes))
+
+
+class Recorder:
+    """Every notification it is given, in order; sends each to one receiver."""
+
+    def __init__(self) -> None:
+        self.sent: list = []
+        self.down = False
+
+    def notify(self, notification):
+        if self.down:
+            raise RuntimeError("notifier is down")
+        self.sent.append(notification)
+        return [Receipt("ops", "", "")]
+
+
+def scrape(rows: dict[str, str]) -> list[list]:
+    """Marble rows ({"host=a,cluster=x": "· ▲ ▲ ..."}) as one batch per scrape, rows in order."""
+    series = [
+        ({"__name__": "cpu", **API, **dict(p.split("=") for p in name.split(","))}, marbles.split())
+        for name, marbles in rows.items()
+    ]
+    columns = len(series[0][1])
+    return [
+        [(labels, t * 10_000, ABOVE if marbles[t] == "▲" else BELOW) for labels, marbles in series]
+        for t in range(columns)
+    ]
+
+
+def heard(notifications) -> list[tuple]:
+    """(group, state, t in s, causing host) per alert notification."""
+    return [
+        (dict(n.group.pairs), n.to_state, n.timestamp // 1000, dict(n.labels.pairs)["host"])
+        for n in notifications
+    ]
+
+
+def run(rows: dict[str, str], check=None) -> list:
+    notifier = Recorder()
+    with open_memory_store(MemoryMedium(), [check or cpu_high()], notifier) as store:
+        for batch in scrape(rows):
+            store.append_batch(batch)
+    return notifier.sent
+
+
+# --- the diagrams ----------------------------------------------------------------
+
+
+def test_one_alert_per_check_fires_once_and_resolves_once():
+    sent = run(
+        {
+            "host=a": "·  ▲  ▲  ▲  ·  ·  ·  ·",
+            "host=b": "·  ·  ▲  ▲  ▲  ▲  ·  ·",
+        }
+    )
+    # Nothing at t=30 (b joins) nor at t=40 (a leaves, b still firing).
+    assert heard(sent) == [({}, FIRING, 20, "a"), ({}, OK, 60, "b")]
+    fired, resolved = sent
+    assert (fired.from_state, resolved.from_state) == (OK, FIRING)
+    assert (fired.value, resolved.value) == (ABOVE, BELOW)  # the causing samples
+
+
+def test_order_within_a_scrape_is_the_order_samples_are_written():
+    # a written before b: at t=40 the last firing series leaves before the
+    # next one fires, so the alert resolves and fires again at one timestamp.
+    sent = run(
+        {
+            "host=a": "·  ▲  ▲  ▲  ·  ·  ·  ·",
+            "host=b": "·  ·  ·  ▲  ▲  ▲  ·  ·",
+        }
+    )
+    assert heard(sent) == [
+        ({}, FIRING, 20, "a"),
+        ({}, OK, 40, "a"),
+        ({}, FIRING, 40, "b"),
+        ({}, OK, 60, "b"),
+    ]
+    # b written first: the count goes 1, 2, 1 at t=40, and nothing is sent there.
+    sent = run(
+        {
+            "host=b": "·  ·  ·  ▲  ▲  ▲  ·  ·",
+            "host=a": "·  ▲  ▲  ▲  ·  ·  ·  ·",
+        }
+    )
+    assert heard(sent) == [({}, FIRING, 20, "a"), ({}, OK, 60, "b")]
+
+
+def test_independent_by_gives_one_alert_per_label_value():
+    sent = run(
+        {
+            "cluster=x,host=a": "·  ▲  ▲  ▲  ▲  ·  ·  ·",
+            "cluster=x,host=b": "·  ·  ▲  ▲  ▲  ▲  ·  ·",
+            "cluster=y,host=c": "·  ·  ·  ·  ▲  ▲  ▲  ·",
+        },
+        cpu_high(independent_by=["cluster"]),
+    )
+    x, y = {"cluster": "x"}, {"cluster": "y"}
+    assert heard(sent) == [
+        (x, FIRING, 20, "a"),
+        (y, FIRING, 50, "c"),
+        (x, OK, 60, "b"),
+        (y, OK, 70, "c"),
+    ]
+
+
+def test_series_without_an_independent_by_label_is_in_the_empty_group():
+    # As in Prometheus, a missing label and an empty one are the same.
+    sent = run(
+        {
+            "host=a": "·  ▲  ▲  ▲  ·",
+            "cluster=,host=b": "·  ·  ▲  ▲  ▲",
+            "cluster=x,host=c": "·  ·  ·  ▲  ▲",
+        },
+        cpu_high(independent_by=["cluster"]),
+    )
+    empty, x = {"cluster": ""}, {"cluster": "x"}
+    assert heard(sent) == [(empty, FIRING, 20, "a"), (x, FIRING, 40, "c")]
+
+
+def test_evaluation_stays_per_series():
+    # for_duration 20 s: some host is above from t=10 to t=40, no host for 20 s.
+    sent = run(
+        {
+            "host=a": "·  ▲  ▲  ·  ·  ·  ·  ·",
+            "host=b": "·  ·  ·  ▲  ▲  ·  ·  ·",
+        },
+        cpu_high(for_duration=20_000),
+    )
+    assert sent == []
+
+
+def test_pending_series_do_not_open_the_alert():
+    check = cpu_high()
+    sent = run({"host=a": "·  ▲  ·  ▲  ·", "host=b": "▲  ·  ▲  ·  ·"}, check)
+    assert sent == []
+    assert [a.state for a in check.alerts()] == [OK]
+
+
+# --- identity ----------------------------------------------------------------------
+
+
+def test_independent_by_is_sorted_unique_and_part_of_the_definition():
+    assert (
+        cpu_high(independent_by=["b", "a"]).version == cpu_high(independent_by=("a", "b")).version
+    )
+    assert cpu_high(independent_by=["a"]).version != cpu_high().version
+    assert cpu_high(independent_by=["b", "a"]).definition()["independent_by"] == ["a", "b"]
+    with pytest.raises(ValueError, match="twice"):
+        cpu_high(independent_by=["a", "a"])
+    with pytest.raises(ValueError, match="list"):
+        cpu_high(independent_by="cluster")  # a str is a sequence of letters
+
+
+def test_empty_independent_by_keeps_the_old_version():
+    # The versions every check had before independent_by existed (Task 3):
+    # existing identities don't change, so no store closes and re-announces.
+    assert "independent_by" not in cpu_high().definition()
+    assert cpu_high().version == "b7efa183229a3d7b"
+    assert cpu_high(independent_by=[]).version == "b7efa183229a3d7b"
+    assert NOfMCheck("flap", API, 90, 2, 3).version == "31d1796232eb15c3"
+    assert NOfMCheck("flap", API, 90, 2, 3, independent_by=["x"]).version != "31d1796232eb15c3"
+
+
+def test_changing_independent_by_is_a_new_identity():
+    m = MemoryMedium()
+    rows = {
+        "cluster=x,host=a": "▲  ▲",
+        "cluster=y,host=c": "▲  ▲",
+    }
+    old = cpu_high()
+    with open_memory_store(m, [old], Recorder()) as store:
+        for batch in scrape(rows):
+            store.append_batch(batch)
+    notifier = Recorder()
+    new = cpu_high(independent_by=["cluster"])
+    with open_memory_store(m.crash(), [new], notifier) as store:
+        pass
+    removed, *announced = notifier.sent
+    assert removed == CheckRemoved("cpu_high", old.version, removed.lsn)
+    # One closing for the old alert, then one FIRING per group of the new
+    # identity, at the ConfigApplied's LSN. No sample decided them: no value.
+    assert [(dict(n.group.pairs), n.from_state, n.to_state) for n in announced] == [
+        ({"cluster": "x"}, OK, FIRING),
+        ({"cluster": "y"}, OK, FIRING),
+    ]
+    assert {n.lsn for n in announced} == {removed.lsn}
+    assert [(n.version, n.value, n.timestamp) for n in announced] == [
+        (new.version, None, 10_000)
+    ] * 2
+    assert [dict(n.labels.pairs)["host"] for n in announced] == ["a", "c"]
+
+
+# --- delivery ----------------------------------------------------------------------
+
+
+def _key(n) -> tuple:
+    return (n.check, n.version, n.group, n.lsn)
+
+
+def test_duplicate_after_crash_has_the_same_key():
+    # The notifier was called, but the process died before Delivered was durable.
+    m = MemoryMedium()
+
+    class CrashAfterSending(Recorder):
+        def notify(self, notification):
+            receipts = super().notify(notification)
+            m.fail_after(1)  # the next write, the round's Delivered, never lands
+            return receipts
+
+    first = CrashAfterSending()
+    with contextlib.suppress(SimulatedCrash):
+        store = open_memory_store(m, [cpu_high(independent_by=["host"])], first)
+        for batch in scrape({"host=a": "▲  ▲"}):
+            store.append_batch(batch)
+    again = Recorder()
+    with open_memory_store(m.crash(), [cpu_high(independent_by=["host"])], again) as store:
+        [delivered] = [
+            d
+            for r in store._log.read()
+            if isinstance(r.event, Delivered)
+            for d in r.event.deliveries
+        ]
+    assert [_key(n) for n in again.sent] == [_key(n) for n in first.sent]
+    assert (delivered.check, delivered.version, delivered.group, delivered.lsn) == _key(
+        again.sent[0]
+    )
+    assert delivered.group == Labels.of({"host": "a"})
+
+
+def test_a_removed_check_closing_is_delivered_with_no_group():
+    m = MemoryMedium()
+    with open_memory_store(m, [cpu_high()], Recorder()) as store:
+        for batch in scrape({"host=a": "▲  ▲"}):
+            store.append_batch(batch)
+    with open_memory_store(m.crash(), [], Recorder()) as store:
+        deliveries = [
+            d
+            for r in store._log.read()
+            if isinstance(r.event, Delivered)
+            for d in r.event.deliveries
+        ]
+    assert [(d.group, d.state) for d in deliveries] == [(Labels(()), FIRING), (None, OK)]
+
+
+def test_a_subscribed_check_left_open_is_closed_when_not_configured():
+    # A check added at runtime (no ConfigApplied lists it) whose FIRING went
+    # out: at the next start without it, it is closed like a removed one, at
+    # the LSN of a ConfigApplied written for that, though the set is the same.
+    m = MemoryMedium()
+    hot = ThresholdCheck("hot", API, threshold=90)
+    with open_memory_store(m, [cpu_high()], Recorder()) as store:
+        store.append({"__name__": "cpu", **API, "host": "a"}, 1, BELOW)
+        store.subscribe(hot)
+        store.append({"__name__": "cpu", **API, "host": "a"}, 2, ABOVE)
+    notifier = Recorder()
+    m = m.crash()
+    with open_memory_store(m, [cpu_high()], notifier) as store:
+        config = [r for r in store._log.read() if type(r.event).__name__ == "ConfigApplied"]
+    assert len(config) == 2 and config[0].event.identities == config[1].event.identities
+    assert notifier.sent == [CheckRemoved("hot", hot.version, config[1].lsn)]
+    # Closed: the next start owes and writes nothing more.
+    notifier = Recorder()
+    with open_memory_store(m.crash(), [cpu_high()], notifier) as store:
+        assert len([r for r in store._log.read() if type(r.event).__name__ == "ConfigApplied"]) == 2
+    assert notifier.sent == []
+
+
+# --- restore -----------------------------------------------------------------------
+
+
+def test_restored_check_decides_like_the_original_at_alert_level():
+    original = cpu_high(independent_by=["cluster"])
+    entries, labels, lsn = [], {}, 0
+    hosts = {1: ("x", "a"), 2: ("x", "b"), 3: ("y", "c")}
+    for sid, (cluster, host) in hosts.items():
+        labels[SeriesId(sid)] = Labels.of({**API, "cluster": cluster, "host": host})
+        entries.append(
+            Recorded(lsn := lsn + 1, SeriesDefined(SeriesId(sid), labels[SeriesId(sid)]))
+        )
+    for t in (0, 10_000):
+        for sid in (1, 2):
+            entries.append(
+                Recorded(lsn := lsn + 1, SampleAppended(SeriesId(sid), Sample(t, ABOVE)))
+            )
+    for entry in entries:
+        original.apply(entry)
+    original.drain()
+    restored = cpu_high(independent_by=["cluster"])
+    restored.restore(original.snapshot(), labels)
+    assert restored.alerts() == original.alerts()
+    later = [
+        Recorded(lsn + 1, SampleAppended(SeriesId(1), Sample(20_000, BELOW))),  # x stays firing
+        Recorded(lsn + 2, SampleAppended(SeriesId(3), Sample(20_000, ABOVE))),
+        Recorded(lsn + 3, SampleAppended(SeriesId(3), Sample(30_000, ABOVE))),  # y fires
+        Recorded(lsn + 4, SampleAppended(SeriesId(2), Sample(30_000, BELOW))),  # x resolves
+    ]
+    decided = []
+    for check in (original, restored):
+        for entry in later:
+            check.apply(entry)
+        decided.append(check.drain())
+    assert decided[0] == decided[1]
+    assert [(dict(n.group.pairs), n.to_state, n.series_id) for n in decided[0]] == [
+        ({"cluster": "y"}, FIRING, 3),
+        ({"cluster": "x"}, OK, 2),
+    ]
+    assert all(isinstance(n, AlertTransition) for n in decided[0])
+
+
+# --- config ------------------------------------------------------------------------
+
+
+def _check_file(tmp_path, **extra):
+    path = tmp_path / "checks" / "cpu.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"type": "threshold", "name": "cpu", "matcher": API, "threshold": 90, **extra})
+    )
+    return path
+
+
+@pytest.mark.parametrize(
+    "value, match",
+    [
+        ("cluster", "wrong type"),
+        ([1], "wrong type"),
+        ([["a"]], "wrong type"),
+        (["a", "a"], "twice"),
+    ],
+    ids=["not a list", "not strings", "nested", "duplicates"],
+)
+def test_config_rejects_bad_independent_by(tmp_path, value, match):
+    path = _check_file(tmp_path, independent_by=value)
+    with pytest.raises(ValueError, match=match) as error:
+        load_config(tmp_path)
+    assert str(path) in str(error.value)
+
+
+def test_config_reads_independent_by(tmp_path):
+    _check_file(tmp_path, independent_by=["host", "cluster"])
+    [check] = load_config(tmp_path).checks
+    assert (
+        check.version == ThresholdCheck("cpu", API, 90, independent_by=["cluster", "host"]).version
+    )
+    _check_file(tmp_path, type="n_of_m", n=1, m=2, independent_by=["host"])
+    [check] = load_config(tmp_path).checks
+    assert check.definition()["independent_by"] == ["host"]
+
+
+# --- a failure at every write --------------------------------------------------------
+
+
+def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed():
+    # Two hosts hand the alert over and it resolves; the notifier is down for
+    # a while (a round stops, the rest is owed). After a failure at any write,
+    # both recovery paths agree, every decision of a durable sample is
+    # delivered or owed, and nothing decided is invented.
+    rows = {"host=a": "·  ▲  ▲  ▲  ·  ·  ·", "host=b": "·  ·  ▲  ▲  ▲  ▲  ·"}
+    batches = scrape(rows)
+
+    def scenario(m: MemoryMedium) -> None:
+        notifier = Recorder()
+        with open_memory_store(m, [cpu_high()], notifier, segment_size=256) as store:
+            for t, batch in enumerate(batches):
+                notifier.down = t in (2, 3)
+                store.append_batch(batch)
+            notifier.down = False
+            store.deliver()
+
+    reference = MemoryMedium()
+    scenario(reference)
+    with open_memory_store(reference.crash(), [cpu_high()], segment_size=256) as store:
+        decided = {
+            _key(d) + (d.state,)
+            for r in store._log.read()
+            if isinstance(r.event, Delivered)
+            for d in r.event.deliveries
+        }
+    assert {s for *_, s in decided} == {OK, FIRING}
+
+    def check(m: MemoryMedium) -> None:
+        down = Recorder()
+        down.down = True
+        with open_memory_store(m, [cpu_high()], down, segment_size=256) as store:
+            delivered = {
+                _key(d) + (d.state,)
+                for r in store._log.read()
+                if isinstance(r.event, Delivered)
+                for d in r.event.deliveries
+            }
+            owed = {
+                _key(n) + (n.to_state,) for n in store.pending if isinstance(n, AlertTransition)
+            }
+            durable = {r.lsn for r in store._log.read()}
+        assert owed <= decided and delivered <= decided
+        assert {k for k in decided if k[3] in durable} <= owed | delivered
+
+    assert for_each_failure(scenario, check) > 10

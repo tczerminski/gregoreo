@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from bench.rules import Rule
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
-from gregoreo.domain.checks import Transition
+from gregoreo.domain.checks import AlertTransition
 
 
 class PollingEvaluator:
@@ -30,8 +30,8 @@ class PollingEvaluator:
     def due(self, t: int) -> bool:
         return t % self.interval == 0
 
-    def tick(self, t: int) -> list[Transition]:
-        out: list[Transition] = []
+    def tick(self, t: int) -> list[AlertTransition]:
+        out: list[AlertTransition] = []
         for rule, known in zip(self.rules, self._known, strict=True):
             check = rule.check
             q0 = time.perf_counter_ns()

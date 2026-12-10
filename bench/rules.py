@@ -24,6 +24,11 @@ from gregoreo.domain.checks import NOfMCheck, SeriesCheck, ThresholdCheck
 
 MATCHER = {"job": "bench"}
 REFERENCE_CHECK = "c000"
+# One alert per series, as vmalert has one per label set (docs/adr/0028):
+# latency and misses are read per series, and the comparison with a real
+# stack needs the same alerts on both sides. Without it a check would be
+# one alert for the whole workload.
+PER_SERIES = ("series",)
 
 
 @dataclass(frozen=True)
@@ -34,14 +39,18 @@ class Rule:
 
 def make_checks(k: int) -> list[ThresholdCheck]:
     """K identical checks matching every series, for_duration=0."""
-    return [ThresholdCheck(f"c{i:03d}", MATCHER, threshold=THRESHOLD) for i in range(k)]
+    return [
+        ThresholdCheck(f"c{i:03d}", MATCHER, threshold=THRESHOLD, independent_by=PER_SERIES)
+        for i in range(k)
+    ]
 
 
 def make_rules(workload: Workload, k: int) -> list[Rule]:
     if workload.scenario != "mixed":
         return [Rule(check, MATCHER) for check in make_checks(k)]
     rng = random.Random(f"{workload.seed}:rules:{k}")
-    rules = [Rule(ThresholdCheck(REFERENCE_CHECK, {}, threshold=THRESHOLD), {})]
+    reference = ThresholdCheck(REFERENCE_CHECK, {}, threshold=THRESHOLD, independent_by=PER_SERIES)
+    rules = [Rule(reference, {})]
     globals_ = 1 + k // 500
     for i in range(1, k):
         name = f"c{i:03d}"
@@ -55,14 +64,26 @@ def make_rules(workload: Workload, k: int) -> list[Rule]:
             matcher = {"job": job, "metric": metric}
         kind = rng.random()
         if kind < 0.60:
-            check = ThresholdCheck(name, matcher, threshold=rng.choice((0.9, 0.95, 1.2)))
+            check = ThresholdCheck(
+                name,
+                matcher,
+                threshold=rng.choice((0.9, 0.95, 1.2)),
+                independent_by=PER_SERIES,
+            )
         elif kind < 0.85:
             hold = rng.choice((5, 15, 30))
             check = ThresholdCheck(
-                name, matcher, threshold=THRESHOLD, for_duration=hold, resolve_for=hold
+                name,
+                matcher,
+                threshold=THRESHOLD,
+                for_duration=hold,
+                resolve_for=hold,
+                independent_by=PER_SERIES,
             )
         else:
-            check = NOfMCheck(name, matcher, threshold=THRESHOLD, n=3, m=5)
+            check = NOfMCheck(
+                name, matcher, threshold=THRESHOLD, n=3, m=5, independent_by=PER_SERIES
+            )
         rules.append(Rule(check, matcher))
     return rules
 

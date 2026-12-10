@@ -33,13 +33,14 @@ from gregoreo.domain import ConfigApplied, Labels, SeriesId
 from gregoreo.domain.checks.base import (
     CODE_STATE,
     STATE_CODE,
+    AlertTransition,
     CheckRemoved,
+    CheckState,
     Notification,
-    Transition,
 )
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
-from gregoreo.infrastructure.event_log import _decode_str, _encode_str
+from gregoreo.infrastructure.event_log import _decode_str, _encode_str, decode_labels, encode_labels
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 _VERSION = 1
@@ -51,13 +52,14 @@ _AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
 _I64 = struct.Struct("<q")
 _PAIR = struct.Struct("<QQ")  # SERIES_ID|TIMESTAMP
-_DECIDED = struct.Struct("<QqB")  # SERIES_ID|LSN|STATE (after the identity, before the labels)
-# KIND, then for a transition: SERIES_ID|FROM|TO|LSN|TIMESTAMP|VALUE after
-# CHECK and VERSION and before the labels; for a removal just LSN.
-_TRANSITION = struct.Struct("<QBBqQd")
-_TRANSITION_KIND, _REMOVED_KIND = 0, 1
-_NAN_AT = _TRANSITION.size - 8  # where VALUE starts in a _TRANSITION
-_CANONICAL_NAN = struct.pack("<d", math.nan)
+_DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
+# KIND, CHECK, VERSION, then for an alert's decision: GROUP (labels), then
+# FROM|TO|LSN|TIMESTAMP|SERIES_ID|HAS_VALUE|VALUE, then the series' LABELS;
+# for a removal just LSN. No value (a config's announcement) is HAS_VALUE 0
+# and VALUE 0.0, one encoding, as ThresholdState's optional fields are.
+_ALERT = struct.Struct("<BBqQQBd")
+_ALERT_KIND, _REMOVED_KIND = 0, 1
+_ZERO = struct.pack("<d", 0.0)
 
 
 def encode(snapshot: Snapshot) -> list[bytes]:
@@ -106,11 +108,11 @@ def _encode_body(s: Snapshot) -> bytes:
     for series_id, timestamp in sorted(s.last_timestamps.items()):
         parts.append(_PAIR.pack(series_id, timestamp))
     parts.append(_COUNT.pack(len(s.open_alerts.decided)))
-    for identity, series_id, lsn, labels, state in s.open_alerts.decided:
+    for identity, group, lsn, state in s.open_alerts.decided:
         parts += [
             _encode_str(identity),
-            _DECIDED.pack(series_id, lsn, STATE_CODE[state]),
-            _encode_labels(labels),
+            encode_labels(group),
+            _DECIDED.pack(lsn, STATE_CODE[state]),
         ]
     parts.append(_COUNT.pack(len(s.open_alerts.closed)))
     for identity, lsn in s.open_alerts.closed:
@@ -134,38 +136,25 @@ def _encode_config(config: ConfigApplied | None) -> bytes:
     )
 
 
-def _encode_labels(labels: Labels) -> bytes:
-    # u16 strings and a u32 count, unlike the log's u8 label lengths: a
-    # snapshot copies labels of whatever the log accepted, and costs nothing
-    # to make roomier.
-    return b"".join(
-        (
-            _COUNT.pack(len(labels.pairs)),
-            *(_encode_str(x) for pair in labels.pairs for x in pair),
-        )
-    )
-
-
 def _encode_notification(n: Notification) -> bytes:
     match n:
-        case Transition():
-            # A NaN is written as the one canonical NaN (math.nan's bits),
-            # whatever bits it had: see _decode_notification.
-            value = math.nan if math.isnan(n.value) else n.value
+        case AlertTransition():
             return b"".join(
                 (
-                    _FLAG.pack(_TRANSITION_KIND),
+                    _FLAG.pack(_ALERT_KIND),
                     _encode_str(n.check),
                     _encode_str(n.version),
-                    _TRANSITION.pack(
-                        n.series_id,
+                    encode_labels(n.group),
+                    _ALERT.pack(
                         STATE_CODE[n.from_state],
                         STATE_CODE[n.to_state],
                         n.lsn,
                         n.timestamp,
-                        value,
+                        n.series_id,
+                        n.value is not None,
+                        0.0 if n.value is None else n.value,
                     ),
-                    _encode_labels(n.labels),
+                    encode_labels(n.labels),
                 )
             )
         case CheckRemoved():
@@ -198,6 +187,10 @@ class _Reader:
         value, self.pos = _decode_str(self.data, self.pos)
         return value
 
+    def labels(self) -> Labels:
+        value, self.pos = decode_labels(self.data, self.pos)
+        return value
+
     def raw(self, length: int) -> bytes:
         if self.pos + length > len(self.data):
             raise WalCorrupted("truncated snapshot")
@@ -224,14 +217,6 @@ def _state(code: int):
         raise WalCorrupted(f"unknown state {code}") from None
 
 
-def _decode_labels(r: _Reader) -> Labels:
-    pairs = r.items(lambda: (r.string(), r.string()))
-    try:
-        return Labels(tuple(pairs))
-    except ValueError:
-        raise WalCorrupted("labels not sorted or not unique") from None
-
-
 def _decode_body(r: _Reader) -> Snapshot:
     lsn, delivered = r.unpack(_POSITIONS)
     config = _decode_config(r)
@@ -243,12 +228,15 @@ def _decode_body(r: _Reader) -> Snapshot:
     _strictly_ascending([series_id for series_id, _ in timestamps], "timestamps")
 
     def decided():
-        identity = r.string()
-        series_id, at, code = r.unpack(_DECIDED)
-        return identity, SeriesId(series_id), at, _decode_labels(r), _state(code)
+        identity, group = r.string(), r.labels()
+        at, code = r.unpack(_DECIDED)
+        state = _state(code)
+        if state is CheckState.PENDING:
+            raise WalCorrupted("a pending alert in a snapshot")  # alerts are OK or FIRING
+        return identity, group, at, state
 
     decided_entries = r.items(decided)
-    _strictly_ascending([(i, s) for i, s, *_ in decided_entries], "open alerts")
+    _strictly_ascending([(i, g.pairs) for i, g, *_ in decided_entries], "open alerts")
     closed = r.items(lambda: (r.string(), r.unpack(_I64)[0]))
     _strictly_ascending([identity for identity, _ in closed], "closings")
 
@@ -284,29 +272,32 @@ def _decode_notification(r: _Reader) -> Notification:
     check, version = r.string(), r.string()
     if kind == _REMOVED_KIND:
         return CheckRemoved(check, version, r.unpack(_I64)[0])
-    if kind != _TRANSITION_KIND:
+    if kind != _ALERT_KIND:
         raise WalCorrupted(f"unknown notification kind {kind}")
-    start = r.pos
-    series_id, from_code, to_code, lsn, timestamp, value = r.unpack(_TRANSITION)
-    if math.isnan(value):
-        # A config's announcement carries NaN (no sample decided it, the
-        # config did: store._by_config), so a pending one is in snapshots.
-        # Only the canonical NaN is accepted, so decoding stays exact: one
-        # encoding per snapshot. (Task 5 refused NaN outright, before
-        # announcements could be pending in one.) Such a Transition never
-        # compares equal to another, NaN != NaN, so whoever compares them
-        # (tests) must look at the value on its own.
-        if r.data[start + _NAN_AT : start + _TRANSITION.size] != _CANONICAL_NAN:
-            raise WalCorrupted("non-canonical NaN in a pending transition")
-        value = math.nan
-    return Transition(
-        check,
-        version,
-        SeriesId(series_id),
-        _decode_labels(r),
-        _state(from_code),
-        _state(to_code),
-        lsn,
-        timestamp,
-        value,
-    )
+    group = r.labels()
+    from_code, to_code, lsn, timestamp, series_id, has_value, value = r.unpack(_ALERT)
+    # One encoding per decision, so decoding stays exact: a flag is 0 or 1,
+    # no value is 0.0, and a value is never NaN (a NaN sample is no sample,
+    # it decides nothing: SeriesCheck.apply).
+    if has_value > 1:
+        raise WalCorrupted("bad value flag in a pending alert")
+    if not has_value and r.data[r.pos - len(_ZERO) : r.pos] != _ZERO:  # VALUE ends _ALERT
+        raise WalCorrupted("a value where a pending alert has none")
+    if has_value and math.isnan(value):
+        raise WalCorrupted("NaN value in a pending alert")
+    labels = r.labels()
+    try:
+        return AlertTransition(
+            check,
+            version,
+            group,
+            _state(from_code),
+            _state(to_code),
+            lsn,
+            timestamp,
+            SeriesId(series_id),
+            labels,
+            value if has_value else None,
+        )
+    except ValueError:
+        raise WalCorrupted("a pending alert that is not OK to FIRING or back") from None

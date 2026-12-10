@@ -1,17 +1,15 @@
-"""Which alerts are open: what was decided last per identity and series (docs/adr/0026)."""
+"""Which alerts are open: what was decided last per identity and group (docs/adr/0026, 0028)."""
 
 from dataclasses import dataclass
 
-from gregoreo.domain.checks.base import CheckState, Transition
+from gregoreo.domain.checks.base import AlertTransition, CheckState
 from gregoreo.domain.delivery import Delivery
 from gregoreo.domain.labels import Labels
-from gregoreo.domain.series import SeriesId
 
 
 @dataclass(frozen=True, slots=True)
 class _Decided:
     lsn: int
-    labels: Labels
     state: CheckState
 
 
@@ -19,30 +17,33 @@ class _Decided:
 class OpenAlertsState:
     """Everything OpenAlerts holds, as plain sorted values, for a snapshot.
 
-    `decided`: (identity, series, lsn, labels, state) per entry, OK markers
-    included, sorted by (identity, series). `closed`: (identity, lsn) sorted.
+    `decided`: (identity, group, lsn, state) per entry, OK markers included,
+    sorted by (identity, group's pairs). `closed`: (identity, lsn) sorted.
     Whole state, not just the open alerts: the markers and closings are what
     keeps an old, late decision from reopening something (see OpenAlerts).
     """
 
-    decided: tuple[tuple[str, SeriesId, int, Labels, CheckState], ...]
+    decided: tuple[tuple[str, Labels, int, CheckState], ...]
     closed: tuple[tuple[str, int], ...]
 
 
 class OpenAlerts:
-    """The newest decided state per (identity, series); open is when it isn't OK.
+    """The newest decided state per (identity, group); open is when it isn't OK.
 
-    Decided means a transition the store kept, delivered or still pending.
-    Fed by every transition the store keeps, by every Delivered, and by
-    every check-level closing (`close`). The store asks it where a new
-    identity starts from when it announces: for a check it never ran,
-    nothing; for one subscribed at runtime, what that one told receivers.
+    One entry per alert (docs/adr/0028): a group of `independent_by` values,
+    the empty group for a check without it. Decided means a decision the
+    store kept, delivered or still pending. Fed by the kept decisions of
+    applied identities (live and replayed alike: a check added with
+    subscribe is known to receivers only through what was delivered), by
+    every Delivered, and by every check-level closing (`close`). The store
+    asks it where a new identity starts from when it announces: for a check
+    it never ran, nothing; for one subscribed at runtime, what that one told
+    receivers; and which identities not configured are still open, to close.
 
     Newest by LSN, not by arrival: replay drains checks in bulk, so a
-    delivery of an old transition can arrive after a newer transition of
-    the same series. OK entries are kept for the same reason, as markers
-    an older decision can't overwrite; one entry per (identity, series)
-    that ever decided, the order of memory of the checks' own state.
+    delivery of an old decision can arrive after a newer decision of the
+    same alert. OK entries are kept for the same reason, as markers an
+    older decision can't overwrite; one entry per alert that ever decided.
 
     Except what a closing covers (docs/adr/0027): an entry at or below its
     identity's closing LSN reads as OK whatever it says, so `close` drops
@@ -55,7 +56,7 @@ class OpenAlerts:
     """
 
     def __init__(self) -> None:
-        self._decided: dict[str, dict[SeriesId, _Decided]] = {}
+        self._decided: dict[str, dict[Labels, _Decided]] = {}
         # identity -> LSN of its last check-level closing (CheckRemoved):
         # every decision up to it is closed, whichever arrives later.
         self._closed: dict[str, int] = {}
@@ -63,9 +64,9 @@ class OpenAlerts:
     def snapshot(self) -> OpenAlertsState:
         return OpenAlertsState(
             tuple(
-                (identity, series_id, d.lsn, d.labels, d.state)
-                for identity, series in sorted(self._decided.items())
-                for series_id, d in sorted(series.items())
+                (identity, group, d.lsn, d.state)
+                for identity, groups in sorted(self._decided.items())
+                for group, d in sorted(groups.items(), key=lambda item: item[0].pairs)
             ),
             tuple(sorted(self._closed.items())),
         )
@@ -75,43 +76,50 @@ class OpenAlerts:
         are left out, as `close` leaves them out (see the class docstring)."""
         self._decided = {}
         self._closed = dict(state.closed)
-        for identity, series_id, lsn, labels, decided in state.decided:
-            self._put(identity, series_id, _Decided(lsn, labels, decided))
+        for identity, group, lsn, decided in state.decided:
+            self._put(identity, group, _Decided(lsn, decided))
 
-    def record(self, t: Transition) -> None:
-        self._put(f"{t.check}@{t.version}", t.series_id, _Decided(t.lsn, t.labels, t.to_state))
+    def record(self, t: AlertTransition) -> None:
+        self._put(f"{t.check}@{t.version}", t.group, _Decided(t.lsn, t.to_state))
 
-    def delivered(self, d: Delivery, labels: Labels) -> None:
-        """What receivers were told; `labels` of the series, which a Delivery doesn't carry."""
-        self._put(f"{d.check}@{d.version}", d.series_id, _Decided(d.lsn, labels, d.state))
+    def delivered(self, d: Delivery) -> None:
+        """What receivers were told about one alert (not a closing: see `close`)."""
+        assert d.group is not None, "a closing is recorded by close()"
+        self._put(f"{d.check}@{d.version}", d.group, _Decided(d.lsn, d.state))
 
     def close(self, identity: str, lsn: int) -> None:
-        """The identity was removed at `lsn`: everything decided up to it is closed."""
+        """The identity was closed at `lsn`: everything decided up to it is closed."""
         closed = self._closed[identity] = max(lsn, self._closed.get(identity, -1))
-        series = self._decided.get(identity, {})
-        for series_id in [s for s, d in series.items() if d.lsn <= closed]:
-            del series[series_id]
-        if not series:
+        groups = self._decided.get(identity, {})
+        for group in [g for g, d in groups.items() if d.lsn <= closed]:
+            del groups[group]
+        if not groups:
             self._decided.pop(identity, None)
 
-    def _put(self, identity: str, series_id: SeriesId, decided: _Decided) -> None:
+    def _put(self, identity: str, group: Labels, decided: _Decided) -> None:
         if decided.lsn <= self._closed.get(identity, -1):
             return  # closed already: it reads as OK, see the class docstring
-        series = self._decided.setdefault(identity, {})
-        known = series.get(series_id)
-        # >=: the same LSN is the same decision (a transition and its delivery).
+        groups = self._decided.setdefault(identity, {})
+        known = groups.get(group)
+        # >=: the same LSN is the same decision (a decision and its delivery).
         if known is None or decided.lsn >= known.lsn:
-            series[series_id] = decided
+            groups[group] = decided
 
-    def state(self, identity: str, series_id: SeriesId) -> CheckState:
+    def state(self, identity: str, group: Labels) -> CheckState:
         """The newest decided state; OK if nothing was ever decided."""
-        known = self._decided.get(identity, {}).get(series_id)
+        known = self._decided.get(identity, {}).get(group)
         return CheckState.OK if known is None else known.state
 
-    def open_for(self, identity: str) -> list[tuple[SeriesId, Labels, CheckState]]:
-        """Series of `identity` whose newest decided state is not OK, in series order."""
+    def open_for(self, identity: str) -> list[tuple[Labels, CheckState]]:
+        """Alerts (groups) of `identity` whose newest decided state is not OK, by group."""
         return [
-            (series_id, d.labels, d.state)
-            for series_id, d in sorted(self._decided.get(identity, {}).items())
+            (group, d.state)
+            for group, d in sorted(
+                self._decided.get(identity, {}).items(), key=lambda item: item[0].pairs
+            )
             if d.state is not CheckState.OK
         ]
+
+    def open_identities(self) -> set[str]:
+        """Identities with at least one alert open."""
+        return {identity for identity in self._decided if self.open_for(identity)}

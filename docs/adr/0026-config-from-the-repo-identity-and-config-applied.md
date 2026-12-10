@@ -142,3 +142,14 @@ taken from.
 - A check added at runtime with `subscribe` writes no ConfigApplied. On the
   next restart it counts as new unless a ConfigApplied listed it: warmed
   up again, and reconciled from what it told receivers.
+- **Note (Task 6b, ADR 0028):** a check added with `subscribe` whose
+  FIRING went out (a durable `Delivered`) and that is not configured at the
+  next start used to get no `CheckRemoved` (it was never in a ConfigApplied)
+  and its alert stayed open. Now every identity with an alert known open
+  (from `Delivered`, through OpenAlerts) that is not in the new set is
+  closed too, at the LSN of a ConfigApplied written for that even when the
+  set is the same. Each ConfigApplied, live or replayed, closes
+  `(previous set ∪ identities known open) − its set`; OpenAlerts at its LSN
+  is the same on every recovery path, so it closes the same. Since ADR
+  0028, `Transition` is `AlertTransition` and OpenAlerts is kept per alert
+  (identity, group), not per series.

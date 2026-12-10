@@ -192,7 +192,8 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
             sent.append(transition)
             return ()
 
-    with open_store(path, [ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9)], Notifier()) as s:
+    check = ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9, independent_by=["host"])
+    with open_store(path, [check], Notifier()) as s:
         result = s.append_batch([(CPU_A, 1, 1.0), (CPU_B, 1, 0.1), (CPU_B, 2, 1.0)])
     assert [(t.lsn, t.to_state) for t in sent] == [
         (result.lsns[0], FIRING),

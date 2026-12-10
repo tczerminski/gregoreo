@@ -47,6 +47,7 @@ def scaled(rule: Rule, ms_per_scrape: int):
             for_duration=check.for_duration * ms_per_scrape,
             resolve_for=check.resolve_for * ms_per_scrape,
             max_gap=None if check.max_gap is None else check.max_gap * ms_per_scrape,
+            independent_by=check.independent_by,
         )
     if isinstance(check, NOfMCheck):
         return check  # counts samples, not time

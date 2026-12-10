@@ -41,10 +41,6 @@ class SeriesRegistry:
     def get(self, labels: Labels) -> Series | None:
         return self._by_labels.get(labels)
 
-    def series(self, series_id: SeriesId) -> Series:
-        """A defined series by its ID; KeyError if it isn't defined."""
-        return self._by_id[series_id]
-
     def labels(self) -> dict[SeriesId, Labels]:
         """Every defined series' labels, by ID."""
         return {sid: series.labels for sid, series in self._by_id.items()}

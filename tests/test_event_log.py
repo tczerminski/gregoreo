@@ -40,7 +40,7 @@ def _delivery(**changes) -> Delivery:
     fields = dict(
         check="cpu_high",
         version="v1",
-        series_id=SeriesId(1),
+        group=Labels.of({"host": "a"}),
         lsn=100,
         state=CheckState.FIRING,
         recipient="alice",
@@ -60,10 +60,19 @@ def _delivered(*entries: bytes, count: int | None = None) -> bytes:
     return struct.pack("<qI", 100, len(entries) if count is None else count) + b"".join(entries)
 
 
-_FIXED = struct.pack("<BQqBq", 0, 1, 100, 2, 1_000)  # kind series, series, lsn, FIRING, at
+_FIXED = struct.pack("<BqBq", 0, 100, 2, 1_000)  # kind alert, lsn, FIRING, at
+_GROUP = struct.pack("<I", 1) + _str(b"host") + _str(b"a")
 _GOOD_DELIVERY = (
-    _str(b"cpu_high") + _str(b"v1") + _FIXED + b"".join(_str(s) for s in (b"a", b"b", b"c", b""))
+    _str(b"cpu_high")
+    + _str(b"v1")
+    + _FIXED
+    + _GROUP
+    + b"".join(_str(s) for s in (b"a", b"b", b"c", b""))
 )
+
+
+def _fixed(kind: int, state: int) -> bytes:
+    return struct.pack("<BqBq", kind, 100, state, 1_000)
 
 
 def test_well_formed_records_read_back_as_written():
@@ -125,23 +134,42 @@ def test_well_formed_records_read_back_as_written():
         ),
         pytest.param(
             RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, struct.pack("<BQqBq", 0, 1, 100, 9, 1_000))),
+            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(0, 9))),
             id="unknown check state",
         ),
         pytest.param(
             RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, struct.pack("<BQqBq", 2, 1, 100, 0, 1_000))),
+            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(2, 0))),
             id="unknown delivery kind",
         ),
         pytest.param(
             RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, struct.pack("<BQqBq", 1, 1, 100, 0, 1_000))),
-            id="check removed with a series",
+            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(0, 1))),
+            id="alert delivered as pending",
         ),
         pytest.param(
             RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, struct.pack("<BQqBq", 1, 0, 100, 2, 1_000))),
+            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(1, 2))),
             id="check removed with a state other than OK",
+        ),
+        pytest.param(
+            RecordType.DELIVERED,
+            _delivered(_GOOD_DELIVERY.replace(_FIXED, _fixed(1, 0))),
+            id="check removed followed by a group",
+        ),
+        pytest.param(
+            RecordType.DELIVERED,
+            _delivered(_str(b"cpu_high") + _str(b"v1") + _FIXED + b"\x01\x00"),
+            id="group count cut",
+        ),
+        pytest.param(
+            RecordType.DELIVERED,
+            _delivered(
+                _GOOD_DELIVERY.replace(
+                    _GROUP, struct.pack("<I", 2) + b"".join(map(_str, (b"b", b"1", b"a", b"2")))
+                )
+            ),
+            id="group labels not sorted",
         ),
         pytest.param(
             RecordType.DELIVERED, _delivered(_GOOD_DELIVERY) + b"\x00", id="trailing bytes"

@@ -3,7 +3,7 @@ import json
 import math
 import struct
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol, runtime_checkable
@@ -43,12 +43,26 @@ _SERIES_STATE = struct.Struct("<QI")
 
 
 @dataclass(frozen=True, slots=True)
-class Transition:
-    """A check changed state for one series, because of the sample at `lsn`.
+class AlertTransition:
+    """A check's alert for one group changed state, because of the sample at `lsn`.
+
+    docs/adr/0028. A check is one alert, or one per `group` with
+    `independent_by`: the series' labels restricted to those names (a
+    missing label is ""; no names, the empty group). The alert is FIRING
+    while at least one series of the group is, so its states are OK and
+    FIRING only; a PENDING series opens nothing.
 
     Delivery is at least once: after a crash or a failed notify the same
-    transition can arrive again. (check, series_id, lsn) identifies it, so
-    consumers deduplicate by that triple.
+    decision can arrive again. (check, version, group, lsn) identifies it,
+    so consumers deduplicate by that.
+
+    `series_id`, `labels` and `value` are the sample that changed the
+    alert, as context: which series fired it or resolved it. `value` is
+    None when no sample decided, the config did (a new identity announcing
+    what is firing where its warm-up ended); `series_id` and `labels` are
+    then a series of the group in that state. Why None, not NaN as before:
+    NaN != NaN, so such a decision never compared equal to itself, and a
+    value that means "none" should say so in its type.
 
     `version` says which definition of the check decided (see
     SeriesCheck.version): the same name can mean different rules over time.
@@ -56,13 +70,37 @@ class Transition:
 
     check: str
     version: str
-    series_id: SeriesId
-    labels: Labels
+    group: Labels
     from_state: CheckState
     to_state: CheckState
     lsn: int
     timestamp: int
-    value: float
+    series_id: SeriesId
+    labels: Labels
+    value: float | None
+
+    def __post_init__(self) -> None:
+        # Checked, not trusted: a decoder reading anything else is reading
+        # bytes we didn't write (the snapshot codec turns this into WalCorrupted).
+        if {self.from_state, self.to_state} != {CheckState.OK, CheckState.FIRING}:
+            raise ValueError("an alert goes from OK to FIRING or back")
+
+
+@dataclass(frozen=True, slots=True)
+class AlertState:
+    """Where one group's alert is now, and a series of the group that shows it.
+
+    What a new identity announces when it is applied (docs/adr/0026): warm-up
+    discards its decisions, so only its state says where it is. `series_id`
+    and `labels`: the lowest-numbered series of the group in `state` (FIRING),
+    or of the group (OK); the same on every recovery path, as the series'
+    states are.
+    """
+
+    group: Labels
+    state: CheckState
+    series_id: SeriesId
+    labels: Labels
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,19 +108,20 @@ class CheckRemoved:
     """A check left the config: close every alert of `check@version` (docs/adr/0026).
 
     One per removed identity, at the LSN of the ConfigApplied that removed
-    it, naming no series and no causing sample. A receiver closes whatever
+    it (or that found it open but not configured), naming no group, no
+    series and no causing sample. A receiver closes whatever
     it holds open for the identity and ignores it if it holds nothing: a
     resolve without a trigger is to be tolerated, like a duplicate under
     at least once. (check, version, lsn) identifies it.
 
-    Why a type of its own, not a Transition with no series: options were
-    (a) Transition with `series_id=None` (and no labels, no from-state, no
-    timestamp, no value), which every consumer that reads a Transition's
-    series would have to remember can be None, and would get wrong
+    Why a type of its own, not an AlertTransition with no group: options
+    were (a) AlertTransition with `group=None` (and no series, no
+    from-state, no timestamp, no value), which every consumer that reads an
+    alert's group would have to remember can be None, and would get wrong
     silently; (b) this, which a notifier has to handle on purpose, and
-    whose meaning, "all of them", can't be mistaken for one series' resolve.
-    Why per check, not per series: the check is gone with its matcher, so
-    the store can't know every series it had open (a FIRING notified just
+    whose meaning, "all of them", can't be mistaken for one alert's resolve.
+    Why per check, not per group: the check is gone with its matcher, so
+    the store can't know every alert it had open (a FIRING notified just
     before a crash may have no durable Delivered). One closing for all of
     them depends only on the log's identity sets, never on which checks
     happen to be configured today.
@@ -93,21 +132,21 @@ class CheckRemoved:
     lsn: int
 
 
-# What the store hands its notifier: a check's decision about one series,
+# What the store hands its notifier: a check's decision about one alert,
 # or the closing of a removed check.
-type Notification = Transition | CheckRemoved
+type Notification = AlertTransition | CheckRemoved
 
 
 @runtime_checkable
 class Check(Projection, Protocol):
     """A projection that decides. Decisions wait in an outbox until drained.
 
-    `apply` stays pure: it only records transitions. Whoever drains decides
+    `apply` stays pure: it only records decisions. Whoever drains decides
     what to do with them, which is how a replay can rebuild every decision
     without notifying anyone again.
     """
 
-    name: str  # identifies the check in transitions, so unique within a store
+    name: str  # identifies the check in its decisions, so unique within a store
 
     @property
     def version(self) -> str: ...
@@ -115,14 +154,10 @@ class Check(Projection, Protocol):
     @property
     def identity(self) -> str: ...
 
-    def drain(self) -> list[Transition]: ...
+    def drain(self) -> list[AlertTransition]: ...
 
-    def series_states(self) -> list[tuple[SeriesId, Labels, CheckState]]:
-        """Every series the check tracks and the state it is in now.
-
-        What a new identity announces when it is applied (docs/adr/0026):
-        warm-up discards its decisions, so only its state says where it is.
-        """
+    def alerts(self) -> list[AlertState]:
+        """Every alert (group) the check has a series in, and its state now, by group."""
         ...
 
 
@@ -132,19 +167,71 @@ class SeriesState(Protocol):
 
 
 class SeriesCheck[S: SeriesState](ABC):
-    """A check that judges every matching series on its own.
+    """A check that judges every matching series on its own, and alerts per group.
 
     Takes care of everything a check type has in common: which series it
-    tracks, per-series state, and the outbox. A check type only says what a
-    series starts as (`initial`) and how one sample moves it (`evaluate`).
+    tracks, per-series state, the alerts built from them, and the outbox. A
+    check type only says what a series starts as (`initial`) and how one
+    sample moves it (`evaluate`).
+
+    Two levels (docs/checks.md, docs/adr/0028). Evaluation is per series:
+    state, the for/resolve clocks and warm-up are facts about one series'
+    history; a state shared by the series would add up samples of different
+    series into a duration no series held. The alert is per group of
+    `independent_by` values (by default one per check): FIRING when its
+    first series fires, OK when its last firing series stops. Series joining
+    or leaving a firing alert decide nothing.
+
+    Why alerts here, in the write path, and not grouped at send time as
+    Alertmanager does: options were (a) per-series decisions as the logged
+    facts and a grouping step before the notifier, which would leave the
+    alert, the thing receivers act on, a derived view with no LSN, decided
+    again differently by whoever groups with other timing; (b) this: the
+    check decides the alert, so every alert decision has the LSN of the
+    sample that caused it, is replayed exactly, and deduplicates by key.
+    The price: grouping is part of a check's definition (a new
+    `independent_by` is a new identity), not a routing setting.
     """
 
-    def __init__(self, name: str, matcher: Mapping[str, str]) -> None:
+    def __init__(
+        self, name: str, matcher: Mapping[str, str], independent_by: Sequence[str] = ()
+    ) -> None:
+        if isinstance(independent_by, str):
+            # A str is a Sequence[str] of letters: "cluster" would group by
+            # labels c, l, u, ... and quietly mean something else.
+            raise ValueError("independent_by must be a list of label names")
+        if duplicates := sorted({n for n in independent_by if list(independent_by).count(n) > 1}):
+            raise ValueError(f"independent_by lists a label twice: {', '.join(duplicates)}")
         self.name = name
         self._matcher = frozenset(matcher.items())
+        # Sorted: the order labels are listed in doesn't change the grouping,
+        # so it mustn't change the version either.
+        self._independent_by = tuple(sorted(independent_by))
         self._labels: dict[SeriesId, Labels] = {}
         self._states: dict[SeriesId, S] = {}
-        self._outbox: list[Transition] = []
+        self._groups: dict[SeriesId, Labels] = {}
+        # Group -> how many of its series are FIRING; the alert is FIRING
+        # while that is above 0. Derived from the series' states, so a
+        # snapshot needs no section for it: restore() counts again. Options
+        # were storing each alert's state (a second copy that must agree
+        # with the series', in every snapshot) or this.
+        self._firing: dict[Labels, int] = {}
+        self._outbox: list[AlertTransition] = []
+
+    @property
+    def independent_by(self) -> tuple[str, ...]:
+        return self._independent_by
+
+    def _grouping(self) -> dict[str, object]:
+        """`independent_by` for `definition()`: only when set, so a check without
+        it keeps the version (the identity) it had before grouping existed."""
+        return {"independent_by": list(self._independent_by)} if self._independent_by else {}
+
+    def group(self, labels: Labels) -> Labels:
+        """The alert a series with these labels belongs to: its `independent_by`
+        labels, a missing one as "" (Prometheus treats both alike)."""
+        values = dict(labels.pairs)
+        return Labels(tuple((name, values.get(name, "")) for name in self._independent_by))
 
     @abstractmethod
     def definition(self) -> dict[str, object]:
@@ -210,6 +297,8 @@ class SeriesCheck[S: SeriesState](ABC):
             case SeriesDefined(series_id, labels) if self.observes(labels):
                 self._labels[series_id] = labels
                 self._states[series_id] = self.initial()
+                self._groups[series_id] = group = self.group(labels)
+                self._firing.setdefault(group, 0)
             case SampleAppended(series_id, sample) if series_id in self._states:
                 # Still checked, although the store routes only tracked series
                 # here: a check must give the same answer when fed the whole
@@ -222,29 +311,47 @@ class SeriesCheck[S: SeriesState](ABC):
                 before = self._states[series_id]
                 after = self.evaluate(before, sample)
                 self._states[series_id] = after
-                if after.state is not before.state:
+                was, now = before.state is CheckState.FIRING, after.state is CheckState.FIRING
+                if was is now:
+                    return  # OK <-> PENDING, or still firing: the alert can't change
+                group = self._groups[series_id]
+                count = self._firing[group]
+                self._firing[group] = count + (1 if now else -1)
+                # Only the first series in and the last one out move the alert.
+                if count == (0 if now else 1):
                     self._outbox.append(
-                        Transition(
+                        AlertTransition(
                             self.name,
                             self.version,
-                            series_id,
-                            self._labels[series_id],
-                            before.state,
-                            after.state,
+                            group,
+                            CheckState.FIRING if was else CheckState.OK,
+                            CheckState.FIRING if now else CheckState.OK,
                             entry.lsn,
                             sample.timestamp,
+                            series_id,
+                            self._labels[series_id],
                             sample.value,
                         )
                     )
             # Anything else (series this check doesn't track, event types it
             # doesn't know) is none of its business.
 
-    def drain(self) -> list[Transition]:
-        transitions, self._outbox = self._outbox, []
-        return transitions
+    def drain(self) -> list[AlertTransition]:
+        decided, self._outbox = self._outbox, []
+        return decided
 
-    def series_states(self) -> list[tuple[SeriesId, Labels, CheckState]]:
-        return [(sid, self._labels[sid], s.state) for sid, s in self._states.items()]
+    def alerts(self) -> list[AlertState]:
+        shown: dict[Labels, AlertState] = {}
+        for series_id in sorted(self._states):
+            group = self._groups[series_id]
+            firing = self._firing[group] > 0
+            # A firing alert is shown by a firing series, not by any of its group.
+            shows = not firing or self._states[series_id].state is CheckState.FIRING
+            if group in shown or not shows:
+                continue
+            state = CheckState.FIRING if firing else CheckState.OK
+            shown[group] = AlertState(group, state, series_id, self._labels[series_id])
+        return [shown[group] for group in sorted(shown, key=lambda g: g.pairs)]
 
     def snapshot(self) -> bytes:
         """Every tracked series and its state, for `restore`. Labels are not
@@ -292,6 +399,11 @@ class SeriesCheck[S: SeriesState](ABC):
         if pos != len(data):
             raise MalformedState("trailing bytes in check snapshot")
         self._labels, self._states = tracked, states
+        self._groups = {sid: self.group(series_labels) for sid, series_labels in tracked.items()}
+        self._firing = dict.fromkeys(self._groups.values(), 0)
+        for sid, state in states.items():
+            if state.state is CheckState.FIRING:
+                self._firing[self._groups[sid]] += 1
 
     def state(self, series_id: SeriesId) -> S | None:
         return self._states.get(series_id)

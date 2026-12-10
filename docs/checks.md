@@ -16,10 +16,6 @@ page:
    resolves once, when its last firing series returns to `ok`. With
    `independent_by` it is one alert per value of the listed labels.
 
-> Status: evaluation per series is built. The alert level and
-> `independent_by` are planned (plan Task 6b, ADR 0028). Until then every
-> series of a check is notified on its own.
-
 ## Reading the diagrams
 
 These are marble diagrams: time runs left to right, one column per scrape
@@ -45,15 +41,16 @@ returns to `ok` on its first sample at or below).
 t (s)                     0     10    20    30    40    50    60    70
 cpu{host=a}               ·     ▲     ▲     ▲     ·     ·     ·     ·
   evaluation              ok   pend  FIRE  FIRE   ok    ok    ok    ok
-cpu{host=b}               ·     ·     ·     ▲     ▲     ▲     ·     ·
-  evaluation              ok    ok    ok   pend  FIRE  FIRE   ok    ok
-alert: firing             0     0     1     1     1     1     0     0
+cpu{host=b}               ·     ·     ▲     ▲     ▲     ▲     ·     ·
+  evaluation              ok    ok   pend  FIRE  FIRE  FIRE   ok    ok
+alert: firing             0     0     1     2     1     1     0     0
                         ──────────────●━━━━━━━━━━━━━━━━━━━━━━━○─────────
 ```
 
 - **t=20**: host a fires; the alert goes FIRING. One notification, caused
   by a's sample at t=20.
-- **t=40**: b fires while a returns to `ok`. The alert was firing and stays
+- **t=30**: b fires too. The alert is already firing: **nothing is sent**.
+- **t=40**: a returns to `ok` while b is still firing. The alert stays
   firing: **nothing is sent**. Which series keep it firing changes; the
   alert does not.
 - **t=60**: b, the last firing series, returns to `ok`; the alert resolves.
@@ -64,6 +61,32 @@ thousand hosts and a network outage that hits all of them, still two.
 
 Want separate alerts per host? Define separate checks, or use
 `independent_by`.
+
+## Order within a scrape
+
+The samples of one scrape are judged one by one, in the order they are
+written. That is what makes a live store, a replay of the log and a restart
+from a snapshot decide the same: each decision belongs to one sample, at
+one LSN. So if the last firing series leaves in the same scrape in which
+another one fires, and its sample is written first, the alert resolves and
+fires again, at the same timestamp (a written before b at t=40):
+
+```
+t (s)                     0     10    20    30    40    50    60    70
+cpu{host=a}               ·     ▲     ▲     ▲     ·     ·     ·     ·
+  evaluation              ok   pend  FIRE  FIRE   ok    ok    ok    ok
+cpu{host=b}               ·     ·     ·     ▲     ▲     ▲     ·     ·
+  evaluation              ok    ok    ok   pend  FIRE  FIRE   ok    ok
+alert: firing             0     0     1     1    0,1    1     0     0
+                        ──────────────●━━━━━━━━━━━○●━━━━━━━━━━○─────────
+```
+
+Four notifications: FIRING (a, t=20), OK (a, t=40), FIRING (b, t=40), OK
+(b, t=60). Written b first, the count goes 1, 2, 1 at t=40 and nothing is
+sent there. An alert-level hold-off (wait a moment before resolving, in
+case another series fires) would hide the difference, at the price of
+delaying every resolve and of state that waits for data that may never
+come. It is not built.
 
 ## One alert per label value: `independent_by`
 
@@ -135,6 +158,10 @@ log (LSN →)    ──S────S────S──────────
 alert           ──────●━━━━━━━━━━━━━━━━━━━━━○─────────
 notified              FIRING                CheckRemoved(cpu_high@3f2a…, lsn=C)
 ```
+
+A check added while the store runs (`subscribe`) is in no config. If it
+told receivers about an alert and is not configured at the next start, it
+is closed the same way, at a `ConfigApplied` written for that.
 
 `CheckRemoved` names no series and no group: "close everything you hold
 open for this identity". gregoreo can't list what was open (the check and

@@ -1,6 +1,6 @@
 """Check state and snapshots as bytes (docs/adr/0026): explicit layouts, never pickle."""
 
-import math
+import dataclasses
 import random
 import struct
 import zlib
@@ -18,6 +18,7 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.checks import (
+    AlertTransition,
     CheckRemoved,
     CheckState,
     NOfMCheck,
@@ -25,7 +26,6 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
     ThresholdPhase,
     ThresholdState,
-    Transition,
 )
 from gregoreo.domain.checks.base import MalformedState
 from gregoreo.domain.open_alerts import OpenAlerts
@@ -122,6 +122,7 @@ def _events(rng: random.Random, series=(1, 2, 3), count=120):
         lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, for_duration=40, resolve_for=25),
         lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, 40, 25, max_gap=20),
         lambda: NOfMCheck("hot", {"__name__": "cpu"}, 5.0, n=3, m=5),
+        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, 40, independent_by=["id"]),
     ],
 )
 @pytest.mark.parametrize("seed", range(5))
@@ -137,7 +138,7 @@ def test_check_restored_from_its_snapshot_decides_like_the_original(make, seed):
     labels = AnyLabels()
     restored.restore(original.snapshot(), labels)
     assert restored.states() == original.states()
-    assert restored.series_states() == original.series_states()
+    assert restored.alerts() == original.alerts()
 
     for e in entries[k:]:
         original.apply(e)
@@ -198,22 +199,39 @@ def test_check_snapshot_with_trailing_bytes_or_unsorted_series_is_refused():
 # --- OpenAlerts -------------------------------------------------------------
 
 
-def _transition(check, version, sid, lsn, to, labels=None):
-    return Transition(
-        check, version, SeriesId(sid), labels or AnyLabels()[sid], OK, to, lsn, lsn * 2, 1.5
+def _group(sid: int) -> Labels:
+    return Labels.of({"id": str(sid)})
+
+
+def _transition(check, version, sid, lsn, to, labels=None, value=1.5):
+    return AlertTransition(
+        check,
+        version,
+        _group(sid),
+        FIRING if to is OK else OK,
+        to,
+        lsn,
+        lsn * 2,
+        SeriesId(sid),
+        labels or AnyLabels()[sid],
+        value,
     )
+
+
+def _delivery(check, sid, lsn):
+    return Delivery(check, "v1", _group(sid), lsn, FIRING, "r", "ch", "t", "ref", 1)
 
 
 def test_restored_open_alerts_behave_like_the_original():
     original = OpenAlerts()
     original.record(_transition("a", "v1", 1, 100, FIRING))
-    original.record(_transition("a", "v1", 2, 110, PENDING))
-    original.record(_transition("a", "v1", 2, 120, FIRING))
+    original.record(_transition("a", "v1", 2, 110, FIRING))
+    original.record(_transition("a", "v1", 2, 120, OK))
+    original.record(_transition("a", "v1", 2, 125, FIRING))
     original.record(_transition("b", "v1", 1, 130, FIRING))
     original.record(_transition("b", "v1", 1, 140, OK))  # an OK marker
-    original.close("a@v1", 115)  # closes series 1 and the first of series 2
-    delivery = Delivery("c", "v1", SeriesId(5), 90, FIRING, "r", "ch", "t", "ref", 1)
-    original.delivered(delivery, AnyLabels()[5])
+    original.close("a@v1", 115)  # closes alert 1; alert 2 decided again after it
+    original.delivered(_delivery("c", 5, 90))
 
     restored = OpenAlerts()
     restored.restore(original.snapshot())
@@ -223,16 +241,12 @@ def test_restored_open_alerts_behave_like_the_original():
     # an older decision, the closing still covers what arrives late.
     for target in (original, restored):
         target.record(_transition("b", "v1", 1, 135, FIRING))  # older than the OK at 140
-        target.delivered(
-            Delivery("a", "v1", SeriesId(1), 105, FIRING, "r", "ch", "t", "ref", 1), AnyLabels()[1]
-        )  # late, under the closing at 115
+        target.delivered(_delivery("a", 1, 105))  # late, under the closing at 115
     for identity in ("a@v1", "b@v1", "c@v1"):
         assert restored.open_for(identity) == original.open_for(identity)
         for sid in (1, 2, 5):
-            assert restored.state(identity, SeriesId(sid)) == original.state(
-                identity, SeriesId(sid)
-            )
-    assert [s for s, _, _ in restored.open_for("a@v1")] == [2]
+            assert restored.state(identity, _group(sid)) == original.state(identity, _group(sid))
+    assert restored.open_for("a@v1") == [(_group(2), FIRING)]
 
 
 def test_restore_replaces_what_open_alerts_held():
@@ -372,7 +386,19 @@ def _n(count: int, *items: bytes) -> bytes:
     return struct.pack("<I", count) + b"".join(items)
 
 
-_TRANSITION_TAIL = struct.pack("<QBBqQd", 1, 0, 2, 5, 5, 1.5)
+def _pending(fixed: bytes, group: bytes = _LABELS_NONE, labels: bytes = _LABELS_NONE) -> bytes:
+    """One pending alert decision: KIND 0, CHECK, VERSION, GROUP, the fixed part, LABELS."""
+    return _n(1, b"\x00", _str("a"), _str("v"), group, fixed, labels)
+
+
+def _alert(frm=0, to=2, has_value=1, value=1.0) -> bytes:
+    return struct.pack("<BBqQQBd", frm, to, 5, 5, 1, has_value, value)
+
+
+def test_a_crafted_pending_alert_is_valid():
+    # The control for the pending cases below.
+    [decided] = snapshot_codec.decode(_stream(_body(pending=_pending(_alert())))).pending
+    assert (decided.to_state, decided.value) == (FIRING, 1.0)
 
 
 @pytest.mark.parametrize(
@@ -383,14 +409,23 @@ _TRANSITION_TAIL = struct.pack("<QBBqQd", 1, 0, 2, 5, 5, 1.5)
         _stream(_body(checks=_n(1, _str("a"), struct.pack("<I", 100)))),  # state cut short
         _stream(_body(checks=_n(2, _str("b"), _ZERO, _str("a"), _ZERO))),  # unsorted
         _stream(_body(stamps=_n(2, struct.pack("<QQ", 2, 0), struct.pack("<QQ", 1, 0)))),
-        _stream(_body(decided=_n(1, _str("a"), struct.pack("<QqB", 1, 0, 9), _LABELS_NONE))),
+        _stream(_body(decided=_n(1, _str("a"), _LABELS_NONE, struct.pack("<qB", 0, 9)))),
+        _stream(_body(decided=_n(1, _str("a"), _LABELS_NONE, struct.pack("<qB", 0, 1)))),  # pending
         _stream(
             _body(
                 decided=_n(
                     1,
                     _str("a"),
-                    struct.pack("<QqB", 1, 0, 0),
-                    _n(2, _str("b"), _str(""), _str("a"), _str("")),  # labels unsorted
+                    _n(2, _str("b"), _str(""), _str("a"), _str("")),  # group unsorted
+                    struct.pack("<qB", 0, 0),
+                )
+            )
+        ),
+        _stream(  # the same alert twice
+            _body(
+                decided=_n(
+                    2,
+                    *(_str("a") + _LABELS_NONE + struct.pack("<qB", 0, 0) for _ in range(2)),
                 )
             )
         ),
@@ -402,31 +437,14 @@ _TRANSITION_TAIL = struct.pack("<QBBqQd", 1, 0, 2, 5, 5, 1.5)
             _body(config=b"\x01" + _str("") + struct.pack("<q", 0) + _n(2, _str("b"), _str("a")))
         ),
         _stream(_body(pending=_n(1, b"\x09", _str("a"), _str("v")))),  # unknown kind
-        _stream(
-            _body(
-                pending=_n(
-                    1,
-                    b"\x00",
-                    _str("a"),
-                    _str("v"),
-                    # A NaN, but not the canonical one the encoder writes.
-                    struct.pack("<QBBqQ", 1, 0, 2, 5, 5) + struct.pack("<Q", 0x7FF8000000000001),
-                    _LABELS_NONE,
-                )
-            )
-        ),
-        _stream(
-            _body(
-                pending=_n(
-                    1,
-                    b"\x00",
-                    _str("a"),
-                    _str("v"),
-                    struct.pack("<QBBqQd", 1, 0, 7, 5, 5, 1.0),
-                    _ZERO,
-                )
-            )
-        ),  # unknown state
+        _stream(_body(pending=_pending(_alert(to=7)))),  # unknown state
+        _stream(_body(pending=_pending(_alert(to=1)))),  # an alert does not go pending
+        _stream(_body(pending=_pending(_alert(frm=2, to=2)))),  # not a change
+        _stream(_body(pending=_pending(_alert(has_value=2)))),  # a flag that is not 0 or 1
+        _stream(_body(pending=_pending(_alert(has_value=0, value=1.0)))),  # none, yet a value
+        _stream(_body(pending=_pending(_alert(has_value=0, value=-0.0)))),  # not the one zero
+        _stream(_body(pending=_pending(_alert(value=float("nan"))))),  # NaN decides nothing
+        _stream(_body(pending=_pending(_alert(), group=_n(1, _str("x"))))),  # group cut
     ],
 )
 def test_bytes_the_encoder_never_writes_are_corruption(payloads):
@@ -461,22 +479,12 @@ def test_a_stream_of_exactly_whole_payloads_round_trips(k):
             snapshot_codec.decode(extra)
 
 
-def test_a_nan_pending_value_round_trips_as_math_nan():
-    # A config's announcement carries NaN (no sample decided it), and can be
-    # pending when a snapshot is taken (docs/adr/0027).
-    for nan in (
-        float("nan"),
-        -math.nan,
-        struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000001))[0],
-    ):
-        pending = Transition("a", "v", SeriesId(1), Labels(()), OK, FIRING, 1, 1, nan)
-        [payload] = snapshot_codec.encode(_snapshot(pending=(pending,)))
-        [decoded] = snapshot_codec.decode([payload]).pending
-        # Any NaN is written as the canonical one and read back as math.nan
-        # itself, so the decoded snapshot encodes to the same bytes and
-        # compares equal to one built with math.nan.
-        assert decoded.value is math.nan
-        assert snapshot_codec.encode(_snapshot(pending=(decoded,))) == [payload]
-    inf = Transition("a", "v", SeriesId(1), Labels(()), OK, FIRING, 1, 1, float("inf"))
-    snapshot = _snapshot(pending=(inf,))
-    assert snapshot_codec.decode(snapshot_codec.encode(snapshot)) == snapshot
+def test_a_pending_announcement_has_no_value_and_round_trips():
+    # A config's announcement has no causing sample: value None, not a NaN
+    # (docs/adr/0028), and it can be pending when a snapshot is taken.
+    announced = _transition("a", "v1", 1, 100, FIRING, value=None)
+    for value in (None, float("inf"), -0.0, 0.0):
+        snapshot = _snapshot(pending=(dataclasses.replace(announced, value=value),))
+        payloads = snapshot_codec.encode(snapshot)
+        assert snapshot_codec.decode(payloads) == snapshot
+        assert snapshot_codec.encode(snapshot_codec.decode(payloads)) == payloads

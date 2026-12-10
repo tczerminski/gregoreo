@@ -8,8 +8,6 @@ that came. Receivers are
 never left with an alert nobody will resolve.
 """
 
-import math
-
 import pytest
 
 from gregoreo import open_memory_store
@@ -25,11 +23,11 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.checks import (
+    AlertTransition,
     CheckRemoved,
     CheckState,
     Notification,
     ThresholdCheck,
-    Transition,
 )
 from gregoreo.domain.open_alerts import OpenAlerts
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -53,7 +51,7 @@ class RecordingNotifier:
 
     def __init__(self, down: bool = False) -> None:
         self.down = down
-        self.sent: list[Transition] = []
+        self.sent: list[Notification] = []
 
     def notify(self, transition: Notification) -> list[Receipt]:
         if self.down:
@@ -121,7 +119,7 @@ def test_changing_a_check_closes_the_old_identity_and_announces_the_new():
     assert new.lsn == old.lsn
     assert new.version == cpu_high(0.8).version != old.version
     assert new.timestamp == 1  # the newest sample of the series: when the config met the data
-    assert math.isnan(new.value)  # no sample decided it, the config did
+    assert new.value is None  # no sample decided it, the config did
 
 
 def test_changed_check_that_is_ok_now_only_closes():
@@ -234,7 +232,7 @@ def test_a_check_that_came_and_went_is_closed_once_per_identity():
     ]
 
 
-def test_a_closing_is_recorded_as_a_delivery_with_no_series():
+def test_a_closing_is_recorded_as_a_delivery_with_no_group():
     m = MemoryMedium()
     with open_memory_store(m, [cpu_high()], RecordingNotifier()) as s:
         s.append(CPU, 1, 1.0)
@@ -242,7 +240,7 @@ def test_a_closing_is_recorded_as_a_delivery_with_no_series():
         pass
     removed = configs(m)[-1].lsn
     *_, last = [r.event for r in events(m) if isinstance(r.event, Delivered)]
-    # Deduplicated by (check, version, no series, lsn), like a transition.
+    # Deduplicated by (check, version, no group, lsn), like an alert's decision.
     assert last == Delivered(
         removed,
         (
@@ -434,26 +432,36 @@ def test_config_applied_lists_identities_sorted_and_unique():
         ConfigApplied("", ("a@1", "a@1"), 0)
 
 
-def _transition(check, version, series, frm, to, lsn) -> Transition:
-    return Transition(check, version, SeriesId(series), Labels.of(CPU), frm, to, lsn, 0, 0.0)
+def _decided(check, version, host, frm, to, lsn) -> AlertTransition:
+    group = Labels.of({"host": host})
+    return AlertTransition(check, version, group, frm, to, lsn, 0, SeriesId(1), Labels.of(CPU), 0.0)
 
 
-def test_open_alerts_keep_the_newest_decided_state_that_is_not_ok():
+def test_open_alerts_keep_the_newest_decided_state_per_alert():
+    x, y = Labels.of({"host": "x"}), Labels.of({"host": "y"})
     alerts = OpenAlerts()
-    alerts.record(_transition("a", "1", 1, OK, FIRING, 10))
-    alerts.record(_transition("a", "1", 2, OK, PENDING, 11))
-    alerts.record(_transition("a", "2", 3, OK, FIRING, 12))  # another identity
-    alerts.record(_transition("a", "1", 1, FIRING, OK, 20))
-    alerts.record(_transition("a", "1", 1, OK, FIRING, 5))  # older: changes nothing
-    assert [(s, st) for s, _, st in alerts.open_for("a@1")] == [(SeriesId(2), PENDING)]
-    assert alerts.state("a@1", SeriesId(1)) is OK
-    assert alerts.state("a@1", SeriesId(9)) is OK  # never decided
+    alerts.record(_decided("a", "1", "x", OK, FIRING, 10))
+    alerts.record(_decided("a", "1", "y", OK, FIRING, 11))
+    alerts.record(_decided("a", "2", "z", OK, FIRING, 12))  # another identity
+    alerts.record(_decided("a", "1", "x", FIRING, OK, 20))
+    alerts.record(_decided("a", "1", "x", OK, FIRING, 5))  # older: changes nothing
+    assert alerts.open_for("a@1") == [(y, FIRING)]
+    assert alerts.state("a@1", x) is OK
+    assert alerts.state("a@1", Labels.of({"host": "q"})) is OK  # never decided
     assert alerts.open_for("nobody@0") == []
-    alerts.close("a@1", 11)  # removed: everything decided up to 11 is closed
+    assert alerts.open_identities() == {"a@1", "a@2"}
+    alerts.close("a@1", 11)  # closed: everything decided up to 11 is
     alerts.close("a@1", 3)  # an older closing changes nothing
     assert alerts.open_for("a@1") == []
-    alerts.record(_transition("a", "1", 2, OK, FIRING, 30))  # back, and fired again
-    assert alerts.state("a@1", SeriesId(2)) is FIRING
+    assert alerts.open_identities() == {"a@2"}
+    alerts.record(_decided("a", "1", "y", OK, FIRING, 30))  # back, and fired again
+    assert alerts.state("a@1", y) is FIRING
+
+
+def test_an_alert_goes_from_ok_to_firing_or_back():
+    for frm, to in ((OK, OK), (FIRING, FIRING), (OK, PENDING), (PENDING, FIRING)):
+        with pytest.raises(ValueError):
+            _decided("a", "1", "x", frm, to, 1)
 
 
 # --- a failure at every write (docs/adr/0024) ---------------------------------

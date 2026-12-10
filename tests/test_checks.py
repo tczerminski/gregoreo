@@ -11,7 +11,6 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
     ThresholdPhase,
     ThresholdState,
-    Transition,
 )
 
 OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
@@ -36,13 +35,34 @@ class Log:
         return self._entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
 
 
-def feed(check, *entries: Recorded) -> list[Transition]:
+@dataclasses.dataclass(frozen=True)
+class Move:
+    """One series changing state: what evaluation decides, per series (docs/checks.md).
+
+    Series-level moves are internal to a check (its alerts are what it
+    drains, tests/test_alerts.py), so these tests watch the series' states.
+    """
+
+    series_id: SeriesId
+    from_state: CheckState
+    to_state: CheckState
+    lsn: int
+
+
+def feed(check, *entries: Recorded) -> list[Move]:
+    out = []
     for entry in entries:
+        series_id = getattr(entry.event, "series_id", None)
+        before = check.state(series_id)
         check.apply(entry)
-    return check.drain()
+        after = check.state(series_id)
+        if before is not None and after.state is not before.state:
+            out.append(Move(series_id, before.state, after.state, entry.lsn))
+    check.drain()
+    return out
 
 
-def moves(transitions: list[Transition]) -> list[tuple[CheckState, CheckState]]:
+def moves(transitions: list[Move]) -> list[tuple[CheckState, CheckState]]:
     return [(t.from_state, t.to_state) for t in transitions]
 
 
@@ -55,19 +75,7 @@ def test_threshold_debounce_is_measured_in_data_time():
     assert feed(check, log.define(1, __name__="cpu", host="a")) == []
 
     breach = log.sample(1, timestamp=100, value=0.95)
-    assert feed(check, breach) == [
-        Transition(
-            "cpu_high",
-            check.version,
-            SeriesId(1),
-            Labels.of({"__name__": "cpu", "host": "a"}),
-            OK,
-            PENDING,
-            lsn=breach.lsn,
-            timestamp=100,
-            value=0.95,
-        ),
-    ]
+    assert feed(check, breach) == [Move(SeriesId(1), OK, PENDING, breach.lsn)]
     assert feed(check, log.sample(1, 110, 0.97)) == []  # held 10 < 30
     fired = log.sample(1, 130, 0.99)  # held 30 >= 30
     [transition] = feed(check, fired)

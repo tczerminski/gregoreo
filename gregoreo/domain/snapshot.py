@@ -14,12 +14,12 @@ class Snapshot:
 
     Plain values only, so it can be encoded without knowing what built it.
     Self-contained on purpose: pending notifications carry their labels
-    (a Transition does), because after retention the definitions they refer
+    (an AlertTransition does), because after retention the definitions they refer
     to may be gone from the log.
 
     `checks`: per identity (`name@version`), the bytes of SeriesCheck.snapshot.
     `pending`: decisions made but not yet delivered, in the order they were
-    made. `delivered`: the highest LSN up to which every transition went out
+    made. `delivered`: the highest LSN up to which every notification went out
     (-1 for none), as in Delivered.up_to. `last_timestamps`: the newest sample
     time per series, for the out-of-order guard. `config`: the last
     ConfigApplied, whose identities are the checks that were running.

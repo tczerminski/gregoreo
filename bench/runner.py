@@ -31,7 +31,7 @@ from bench.rules import REFERENCE_CHECK, make_rules
 from bench.workload import Anomaly, Workload
 from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain.checks import CheckState, Transition
+from gregoreo.domain.checks import AlertTransition, CheckState
 
 MODES = ("memory", "wal")
 
@@ -146,9 +146,9 @@ class RunResult:
 
 class _Recorder:
     def __init__(self) -> None:
-        self.transitions: list[Transition] = []
+        self.transitions: list[AlertTransition] = []
 
-    def notify(self, transition: Transition) -> tuple[()]:
+    def notify(self, transition: AlertTransition) -> tuple[()]:
         self.transitions.append(transition)
         return ()
 
@@ -186,15 +186,17 @@ def _store(mode: str, checks, notifier) -> Iterator[TimeSeriesStore]:
         raise ValueError(f"unknown mode {mode!r}")
 
 
-def _series(transition: Transition) -> int:
+def _series(transition: AlertTransition) -> int:
     return int(dict(transition.labels.pairs)["series"])
 
 
-def _key(t: Transition) -> tuple[int, int, str, str]:
+def _key(t: AlertTransition) -> tuple[int, int, str, str]:
     return (_series(t), t.timestamp, t.from_state.name, t.to_state.name)
 
 
-def _note(result: RunResult, tr: Transition, t: int, processing: int, queue: int | None) -> None:
+def _note(
+    result: RunResult, tr: AlertTransition, t: int, processing: int, queue: int | None
+) -> None:
     if tr.to_state is CheckState.FIRING:
         result.fired.append(Fired(_series(tr), t, processing, queue))
     elif tr.to_state is CheckState.OK:

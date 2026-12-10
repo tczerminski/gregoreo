@@ -1,5 +1,5 @@
 import struct
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -80,12 +80,13 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         for_duration: int = 0,
         resolve_for: int = 0,
         max_gap: int | None = None,
+        independent_by: Sequence[str] = (),
     ) -> None:
         if for_duration < 0 or resolve_for < 0:
             raise ValueError("durations must not be negative")
         if max_gap is not None and max_gap <= 0:
             raise ValueError("max_gap must be positive")
-        super().__init__(name, matcher)
+        super().__init__(name, matcher, independent_by)
         self.threshold = threshold
         self.for_duration = for_duration
         self.resolve_for = resolve_for
@@ -101,6 +102,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             "for_duration": self.for_duration,
             "resolve_for": self.resolve_for,
             "max_gap": self.max_gap,
+            **self._grouping(),
         }
 
     def initial(self) -> ThresholdState:

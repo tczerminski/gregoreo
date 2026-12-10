@@ -1,5 +1,5 @@
 import struct
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from gregoreo.domain.checks.base import (
@@ -28,11 +28,17 @@ class NOfMCheck(SeriesCheck[NOfMState]):
     """Fires while at least `n` of the last `m` samples are above `threshold`."""
 
     def __init__(
-        self, name: str, matcher: Mapping[str, str], threshold: float, n: int, m: int
+        self,
+        name: str,
+        matcher: Mapping[str, str],
+        threshold: float,
+        n: int,
+        m: int,
+        independent_by: Sequence[str] = (),
     ) -> None:
         if not 1 <= n <= m:
             raise ValueError("need 1 <= n <= m")
-        super().__init__(name, matcher)
+        super().__init__(name, matcher, independent_by)
         self.threshold = threshold
         self.n = n
         self.m = m
@@ -45,6 +51,7 @@ class NOfMCheck(SeriesCheck[NOfMState]):
             "threshold": float(self.threshold),  # 1 and 1.0 are one threshold
             "n": self.n,
             "m": self.m,
+            **self._grouping(),
         }
 
     def initial(self) -> NOfMState:

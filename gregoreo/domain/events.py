@@ -24,7 +24,7 @@ class SampleAppended:
 
 @dataclass(frozen=True, slots=True)
 class ConfigApplied:
-    """The set of checks the store runs changed: these identities, from now on.
+    """The checks the store runs from now on: these identities.
 
     docs/adr/0026. `identities` are `name@version` (Check.identity), sorted
     and unique, so the same set is always the same event. `sha` is the
@@ -33,7 +33,10 @@ class ConfigApplied:
     when, not something a replay decides again.
 
     Its LSN is where the change happened: identities that went have their
-    open alerts closed there, identities that came announce there.
+    open alerts closed there, identities that came announce there. Written
+    when the set changes, and also with the same set when an identity not
+    in it still has an alert open (a check added with subscribe, whose
+    FIRING went out): that one is closed there too (docs/adr/0028).
     """
 
     sha: str

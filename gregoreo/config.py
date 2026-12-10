@@ -143,12 +143,27 @@ def _is_number(value: object) -> bool:
     return _is_int(value) or (isinstance(value, float) and math.isfinite(value))
 
 
+def _is_label_names(value: object) -> bool:
+    # A list of strings; a label listed twice is refused by the check itself
+    # (SeriesCheck), with a message saying so rather than "wrong type".
+    return isinstance(value, list) and all(isinstance(name, str) for name in value)
+
+
 # type -> (constructor, required parameters, optional ones), each with its type test.
 _CHECK_TYPES: dict[str, tuple[Callable[..., Check], dict, dict]] = {
     "threshold": (
         ThresholdCheck,
         {"threshold": _is_number},
-        {"for_duration": _is_int, "resolve_for": _is_int, "max_gap": _is_int},
+        {
+            "for_duration": _is_int,
+            "resolve_for": _is_int,
+            "max_gap": _is_int,
+            "independent_by": _is_label_names,
+        },
     ),
-    "n_of_m": (NOfMCheck, {"threshold": _is_number, "n": _is_int, "m": _is_int}, {}),
+    "n_of_m": (
+        NOfMCheck,
+        {"threshold": _is_number, "n": _is_int, "m": _is_int},
+        {"independent_by": _is_label_names},
+    ),
 }
