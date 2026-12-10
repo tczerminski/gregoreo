@@ -27,3 +27,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0020 | [Scale out by sharding, Kubernetes-native, with an operator and CRDs](0020-sharding-kubernetes-native-operator.md) | Accepted (direction) |
 | 0021 | [Charts are drawn twice: light, and a chosen dark theme](0021-charts-in-light-and-dark.md) | Accepted |
 | 0022 | [The Python prototype aims at correct features; performance waits for a Rust rewrite](0022-python-prototype-correctness-first-rust-later.md) | Accepted |
+| 0023 | [Core first, over a storage medium port](0023-core-first-over-a-storage-medium.md) | Accepted |
