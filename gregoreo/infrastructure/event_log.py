@@ -16,6 +16,7 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.checks import CheckState
+from gregoreo.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted, WriteAheadLog
 
 
@@ -93,10 +94,14 @@ _U16 = struct.Struct("<H")
 # A config past that is refused when the store starts; splitting would
 # need a "complete" marker so a torn half never reads as the whole set.
 _CONFIG = struct.Struct("<qI")
-# Explicit codes, not the enum's order or values: renaming or reordering a
-# state in code must not change what old records mean.
-_STATE_CODE = {CheckState.OK: 0, CheckState.PENDING: 1, CheckState.FIRING: 2}
-_CODE_STATE = {code: state for state, code in _STATE_CODE.items()}
+# One table of state codes for log records and snapshots, owned by the
+# domain next to CheckState (checks/base.py). Options were a copy here (two
+# tables that must agree, nothing making them: edit one and snapshots and
+# log records silently disagree) or this. Explicit codes, not the enum's
+# order or values: renaming or reordering a state in code must not change
+# what old records mean.
+_STATE_CODE = STATE_CODE
+_CODE_STATE = CODE_STATE
 
 
 @dataclass(frozen=True, slots=True)

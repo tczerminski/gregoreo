@@ -7,12 +7,16 @@ records: structs, explicit enum codes, u16-length UTF-8 strings.
 
 Why one byte stream cut into payloads, not one payload per section: a check
 with 100k series is a section far bigger than a record. The stream is
-VERSION|BODY_LENGTH, then the body; it is cut into payloads of exactly
+VERSION|BODY_LENGTH|BODY_CRC32, then the body; it is cut into payloads of exactly
 MAX_PAYLOAD_SIZE, the last one shorter. The cut is canonical (the decoder
 refuses any other), so a lost, repeated or reordered payload is never
-mistaken for a different valid snapshot, and BODY_LENGTH says when the tail
-is missing. Whatever stores the payloads (one record each, with its own
-CRC) owns detecting damage inside one; this owns the whole.
+mistaken for a different valid snapshot, BODY_LENGTH says when the tail
+is missing, and the CRC32 of the body catches payloads swapped or mixed from
+two snapshots (the cut stays canonical when two full-size ones swap, and the
+opaque check sections could then read as another valid snapshot). The WAL
+orders payloads by LSN too, but the codec checks on its own.
+Whatever stores the payloads (one record each, with its own CRC) owns
+detecting damage inside one; this owns the whole.
 
 Body: LSN|DELIVERED, CONFIG, CHECKS, LAST_TIMESTAMPS, OPEN_ALERTS, PENDING.
 Every collection is a u32 count and its items, written sorted (pending: in
@@ -22,6 +26,7 @@ decoding is exact: what decodes encodes back to the same payloads.
 
 import math
 import struct
+import zlib
 from collections.abc import Callable, Sequence
 
 from gregoreo.domain import ConfigApplied, Labels, SeriesId
@@ -38,7 +43,7 @@ from gregoreo.infrastructure.event_log import _decode_str, _encode_str
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 _VERSION = 1
-_HEAD = struct.Struct("<BQ")  # VERSION|BODY_LENGTH
+_HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32
 _POSITIONS = struct.Struct("<qq")  # LSN|DELIVERED
 _COUNT = struct.Struct("<I")
 _FLAG = struct.Struct("<B")
@@ -59,7 +64,7 @@ def encode(snapshot: Snapshot) -> list[bytes]:
         body = _encode_body(snapshot)
     except struct.error as error:
         raise ValueError(f"snapshot can't be encoded: {error}") from None
-    stream = _HEAD.pack(_VERSION, len(body)) + body
+    stream = _HEAD.pack(_VERSION, len(body), zlib.crc32(body)) + body
     return [stream[i : i + MAX_PAYLOAD_SIZE] for i in range(0, len(stream), MAX_PAYLOAD_SIZE)]
 
 
@@ -73,11 +78,13 @@ def decode(payloads: Sequence[bytes]) -> Snapshot:
     stream = b"".join(payloads)
     if len(stream) < _HEAD.size:
         raise WalCorrupted("truncated snapshot")
-    version, length = _HEAD.unpack_from(stream)
+    version, length, crc = _HEAD.unpack_from(stream)
     if version != _VERSION:
         raise WalCorrupted(f"unknown snapshot version {version}")
     if len(stream) - _HEAD.size != length:
         raise WalCorrupted("snapshot length does not match its payloads")
+    if zlib.crc32(stream[_HEAD.size :]) != crc:
+        raise WalCorrupted("snapshot checksum mismatch")
     reader = _Reader(stream, _HEAD.size)
     snapshot = _decode_body(reader)
     if reader.pos != len(stream):
@@ -140,6 +147,9 @@ def _encode_labels(labels: Labels) -> bytes:
 def _encode_notification(n: Notification) -> bytes:
     match n:
         case Transition():
+            if math.isnan(n.value):
+                # What the decoder refuses; better here than an unreadable snapshot.
+                raise ValueError("a pending transition's value is NaN")
             return b"".join(
                 (
                     _FLAG.pack(_TRANSITION_KIND),

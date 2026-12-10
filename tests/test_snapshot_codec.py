@@ -2,6 +2,7 @@
 
 import random
 import struct
+import zlib
 
 import pytest
 
@@ -352,7 +353,7 @@ _LABELS_NONE = _ZERO
 
 
 def _stream(body: bytes) -> list[bytes]:
-    return [struct.pack("<BQ", 1, len(body)) + body]
+    return [struct.pack("<BQI", 1, len(body), zlib.crc32(body)) + body]
 
 
 def _body(
@@ -429,3 +430,39 @@ _TRANSITION_TAIL = struct.pack("<QBBqQd", 1, 0, 2, 5, 5, 1.5)
 def test_bytes_the_encoder_never_writes_are_corruption(payloads):
     with pytest.raises(WalCorrupted):
         snapshot_codec.decode(payloads)
+
+
+def test_swapped_payloads_are_corruption():
+    # Two full-size payloads swapped keep every cut canonical and the length
+    # right; non-uniform bytes make the swap change what the sections hold.
+    blob = bytes(i * 7 % 251 for i in range(200_000))
+    payloads = snapshot_codec.encode(_snapshot(checks={"hot@v1": blob}))
+    assert len(payloads) >= 4
+    swapped = [payloads[0], payloads[2], payloads[1], *payloads[3:]]
+    assert swapped != payloads
+    with pytest.raises(WalCorrupted):
+        snapshot_codec.decode(swapped)
+
+
+def _fixed_size() -> int:
+    return len(b"".join(snapshot_codec.encode(_snapshot(checks={"hot@v1": b""}))))
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_a_stream_of_exactly_whole_payloads_round_trips(k):
+    snapshot = _snapshot(checks={"hot@v1": bytes(k * MAX_PAYLOAD_SIZE - _fixed_size())})
+    payloads = snapshot_codec.encode(snapshot)
+    assert [len(p) for p in payloads] == [MAX_PAYLOAD_SIZE] * k
+    assert snapshot_codec.decode(payloads) == snapshot
+    for extra in ([*payloads, b""], [*payloads, b"x"]):
+        with pytest.raises(WalCorrupted):
+            snapshot_codec.decode(extra)
+
+
+def test_a_nan_pending_value_is_a_value_error_not_an_unreadable_snapshot():
+    nan = Transition("a", "v", SeriesId(1), Labels(()), OK, FIRING, 1, 1, float("nan"))
+    with pytest.raises(ValueError):
+        snapshot_codec.encode(_snapshot(pending=(nan,)))
+    inf = Transition("a", "v", SeriesId(1), Labels(()), OK, FIRING, 1, 1, float("inf"))
+    snapshot = _snapshot(pending=(inf,))
+    assert snapshot_codec.decode(snapshot_codec.encode(snapshot)) == snapshot
