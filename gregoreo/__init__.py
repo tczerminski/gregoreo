@@ -2,6 +2,7 @@ import os
 from collections.abc import Callable, Iterable
 
 from gregoreo.application import Notifier, TimeSeriesStore
+from gregoreo.config import Retention
 from gregoreo.domain import Projection
 from gregoreo.domain.checks import MalformedState
 from gregoreo.infrastructure.event_log import WalEventLog
@@ -34,6 +35,7 @@ def open_memory_store(
     clock: Callable[[], int] | None = None,
     *,
     segment_size: int = 64 << 20,
+    retention: Retention | None = None,
 ) -> TimeSeriesStore:
     """A store over a memory medium: segments, the series catalog, and a snapshot
     at the start of each segment (docs/adr/0025, docs/adr/0027).
@@ -41,12 +43,14 @@ def open_memory_store(
     The retention core runs in memory first (docs/adr/0023); a disk medium
     will get its own composition root. Closing the store writes nothing, so
     leaving a `with` block after a simulated crash only closes handles.
+    `retention`: the tenant's TTL and disk limit (docs/adr/0029); None, the
+    default, keeps everything.
     """
     log = TenantLog(medium, segment_size)
     try:
         if clock is None:
-            return TimeSeriesStore(log, projections, notifier)
-        return TimeSeriesStore(log, projections, notifier, clock)
+            return TimeSeriesStore(log, projections, notifier, retention=retention)
+        return TimeSeriesStore(log, projections, notifier, clock, retention=retention)
     except MalformedState as error:
         log.close()
         # A check's section in the snapshot is not what its type writes: the

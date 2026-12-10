@@ -170,6 +170,7 @@ class MemoryMedium:
         self._alive = True
         self._appends_until_failure: int | None = None
         self._torn_failure = False
+        self._failing_deletes = False
 
     def _check_alive(self) -> None:
         # Every entry point checks, not just open: a dead process can't
@@ -195,6 +196,13 @@ class MemoryMedium:
 
     def delete(self, name: str) -> None:
         self._check_alive()
+        if self._failing_deletes and self._fails_now():
+            # A delete has no torn half (an unlink is atomic): "torn" means
+            # it reached the disk and the process died right after, before
+            # it could act on it; clean means it died just before.
+            if self._torn_failure:
+                del self._files[name]
+            self._die()
         del self._files[name]
 
     def size(self, name: str) -> int:
@@ -226,36 +234,52 @@ class MemoryMedium:
         self._check_alive()
         _tear(self._files[name])
 
-    def fail_after(self, n: int, *, torn: bool = False) -> None:
+    def fail_after(self, n: int, *, torn: bool = False, deletes: bool = False) -> None:
         """The n-th next `append` on any file raises SimulatedCrash, and the medium dies.
 
         Clean (`torn=False`): nothing of the record is stored, the power went
         before the write. Torn: part of it is, the power went during the write.
         Both happen on disk and recovery must handle both, which is why the
         failure loop (tests/faults.py) runs each.
+
+        With `deletes`, a file deleted counts as a write too (retention,
+        docs/adr/0029): clean, the file stays; torn, it is gone. Opt-in, so
+        the counts of every scenario written before deletes mattered stay
+        what they were, and two media deleting differently (one with
+        retention, one without) still fail at the same append.
         """
         if n < 1:
             raise ValueError("fail_after counts appends from 1")
         self._appends_until_failure = n
         self._torn_failure = torn
+        self._failing_deletes = deletes
+
+    def _fails_now(self) -> bool:
+        """Count one write against an armed failure; True if it is the failing one."""
+        if self._appends_until_failure is None:
+            return False
+        self._appends_until_failure -= 1
+        if self._appends_until_failure:
+            return False
+        self._appends_until_failure = None
+        return True
+
+    def _die(self) -> None:
+        # The process died here: whatever it still tries on the way out
+        # (a finally, a context manager's __exit__, a handler that logs
+        # and re-raises) must not reach the files, or a restart would see
+        # a state no real crash leaves. Dead, every call raises
+        # RuntimeError, so such a write surfaces as a failing test
+        # instead of a silently durable record. crash() still works: it
+        # is the restart, not the dead process.
+        self._alive = False
+        raise SimulatedCrash
 
     def _maybe_fail(self, file: _File) -> None:
-        if self._appends_until_failure is None:
-            return
-        self._appends_until_failure -= 1
-        if self._appends_until_failure == 0:
-            self._appends_until_failure = None
+        if self._fails_now():
             if self._torn_failure:
                 _tear(file)
-            # The process died here: whatever it still tries on the way out
-            # (a finally, a context manager's __exit__, a handler that logs
-            # and re-raises) must not reach the files, or a restart would see
-            # a state no real crash leaves. Dead, every call raises
-            # RuntimeError, so such a write surfaces as a failing test
-            # instead of a silently durable record. crash() still works: it
-            # is the restart, not the dead process.
-            self._alive = False
-            raise SimulatedCrash
+            self._die()
 
     @property
     def failure_pending(self) -> bool:

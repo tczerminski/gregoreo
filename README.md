@@ -106,6 +106,19 @@ Early. What exists today:
   delivered nothing yet, so everything in it is owed. A check warming up
   from history sends nothing about the past.
 
+- **Segments, snapshots and retention** — over a storage medium port
+  (in memory today; the disk medium is next). The log is cut into
+  segments, each beginning with a snapshot of the store's state; a
+  restart starts from the newest one, and every series lives on in a
+  catalog (ADR 0025, 0027). A tenant keeps its data for a TTL
+  (`Retention(ttl_ms)`, 15 days by default): at every segment roll,
+  closed segments whose newest sample is older than `wall clock - TTL`
+  are deleted (never the newest closed one), samples that old leave
+  memory, and samples older than the TTL or more than 10 min in the
+  future are refused at ingestion. An optional disk limit
+  (`max_disk_bytes`) deletes earlier and records each such deletion as a
+  `RetentionForced` event. Retention never changes a decision (ADR 0029).
+
 - **Quarantine** — a projection (a check included) whose `apply()` raises
   is taken out of dispatch and listed in `store.quarantined` with the LSN of
   the record and the error; `append()` succeeds and the other checks carry
@@ -140,9 +153,8 @@ with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
 ```
 
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
-a check), a gap rule for `NOfMCheck`, snapshots, WAL segments, compression,
-evicting old samples from memory, remote write, sharding, check versions in
-the log.
+a check), a gap rule for `NOfMCheck`, segments on disk (they run over a
+memory medium), archive plugins, compression, remote write, sharding.
 
 ## Layout
 

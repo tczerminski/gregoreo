@@ -17,10 +17,13 @@ def for_each_failure(
     check: Callable[[MemoryMedium], None],
     *,
     torn: bool = True,
+    deletes: bool = False,
 ) -> int:
     """Run `scenario` on a fresh medium failing at write 1, 2, 3, ... (clean, and torn if
     `torn`), each time calling `check` on the crashed medium, until the scenario completes
-    without reaching the failure; then `check` once more. Returns the number of writes."""
+    without reaching the failure; then `check` once more. Returns the number of writes.
+
+    With `deletes`, a file deleted is a write too (MemoryMedium.fail_after)."""
     # Why a fresh medium per run rather than one medium and a rewind: a
     # scenario may keep state between writes (an open handle, a cache), and
     # only a fresh start guarantees run n sees exactly n - 1 durable writes.
@@ -34,7 +37,7 @@ def for_each_failure(
     while True:
         for torn_write in (False, True) if torn else (False,):
             medium = MemoryMedium()
-            medium.fail_after(n, torn=torn_write)
+            medium.fail_after(n, torn=torn_write, deletes=deletes)
             try:
                 scenario(medium)
             except SimulatedCrash:

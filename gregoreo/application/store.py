@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from gregoreo.application.delivery import Notifier, Silent
+from gregoreo.config import Retention
 from gregoreo.domain import (
     ConfigApplied,
     Delivered,
@@ -14,6 +15,7 @@ from gregoreo.domain import (
     OutOfOrderSample,
     Projection,
     Recorded,
+    RetentionForced,
     Sample,
     SampleAppended,
     SeriesDefined,
@@ -37,6 +39,17 @@ def _wall_ms() -> int:
     return time.time_ns() // 1_000_000
 
 
+class Segment(Protocol):
+    """A part of a log with segments: LSNs [start, end), its newest sample time."""
+
+    @property
+    def start(self) -> int: ...
+    @property
+    def end(self) -> int: ...
+    @property
+    def newest_timestamp(self) -> int | None: ...
+
+
 class EventLog(Protocol):
     """Durable, ordered storage of the store's events.
 
@@ -52,7 +65,9 @@ class EventLog(Protocol):
 
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
     def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]: ...
-    def append[E: (Delivered, ConfigApplied)](self, event: E) -> list[Recorded[E]]: ...
+    def append[E: (Delivered, ConfigApplied, RetentionForced)](
+        self, event: E
+    ) -> list[Recorded[E]]: ...
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         """Start a new segment if the log has them and the active one is full.
 
@@ -71,6 +86,13 @@ class EventLog(Protocol):
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]: ...
     def close(self) -> None: ...
+
+    # Retention (docs/adr/0029), asked only of a log that rolled, so of one
+    # with segments: the retained ones, oldest first, the last active; the
+    # oldest closed one deleted; the bytes the log takes on its medium.
+    def segments(self) -> Sequence[Segment]: ...
+    def delete_segment(self, start: int) -> None: ...
+    def size(self) -> int: ...
 
 
 @dataclass(frozen=True)
@@ -146,16 +168,20 @@ class TimeSeriesStore:
         notifier: Notifier | None = None,
         clock: Callable[[], int] = _wall_ms,
         config_sha: str = "",
+        retention: Retention | None = None,
     ) -> None:
         """Rebuilds the registry and all projections from the log, records the
         config if it changed, then delivers whatever is owed.
 
-        `clock` gives wall time in ms. It is used only to stamp when a
-        notification went out and when a config was applied; checks decide
-        in data time. `config_sha` is the commit the checks came from, ""
-        when none is known (checks built in code)."""
+        `clock` gives wall time in ms. It stamps when a notification went
+        out and when a config was applied, and with `retention` it says
+        what is too old to keep (docs/adr/0029); checks decide in data time
+        only. `config_sha` is the commit the checks came from, "" when none
+        is known (checks built in code). `retention`: the tenant's TTL and
+        disk limit, None to keep everything."""
         self._log = log
         self._clock = clock
+        self._retention = retention
         self._registry = SeriesRegistry()
         self._projections = list(projections)
         self._checks = [p for p in self._projections if isinstance(p, Check)]
@@ -234,6 +260,7 @@ class TimeSeriesStore:
         # ConfigApplied there closes and announces nothing: the snapshot
         # already holds what it decided.
         held = self._hold(snapshot)
+        forced = -1  # the end of the last range a RetentionForced names
         for entry in entries:
             if held is not None and entry.lsn >= held.snapshot.lsn:
                 delivered, decided = self._restore(held)
@@ -244,10 +271,18 @@ class TimeSeriesStore:
                     self._dispatch(entry)
                 case ConfigApplied() as event if held is None:
                     decided += self._apply_config(Recorded(entry.lsn, event))
+                case RetentionForced(_, end):
+                    forced = max(forced, end)
+                    self._dispatch(entry)
                 case _:
                     self._dispatch(entry)
         if held is not None:
             delivered, decided = self._restore(held)
+        # A RetentionForced is written before its segment is deleted, so a
+        # crash in between leaves segments it names: deleted now, whatever
+        # the retention configured today, since the record says they went.
+        if forced >= 0:
+            self._delete_up_to(forced)
         # Every check, in check order, so replay drains like the live path.
         self._touched = {id(c): c for c in self._checks}
         decided += self._settle()
@@ -342,7 +377,7 @@ class TimeSeriesStore:
         # rest of the batch. Bad samples are rejected one by one rather than
         # failing the batch, as Prometheus does, so one stale sample doesn't
         # lose a scrape.
-        batch = self._registry.batch()
+        batch = self._registry.batch(*self._bounds())
         accepted: list[tuple[int, list[DomainEvent]]] = []
         encoded: list[Any] = []
         rejected: list[tuple[int, Exception]] = []
@@ -391,7 +426,8 @@ class TimeSeriesStore:
         re-delivery, which at-least-once allows.
 
         Then the log may roll, starting a segment with a snapshot: here,
-        after the round, so the snapshot holds what the round changed.
+        after the round, so the snapshot holds what the round changed. After
+        a roll, retention deletes what is past the tenant's TTL.
         """
         self._deliver_round()
         # docs/adr/0027. Options for when to snapshot were before the round
@@ -400,7 +436,14 @@ class TimeSeriesStore:
         # that are delivered a moment later) or after (this): a store that
         # restarts from it owes the least. Every batch and every start ends
         # here, so a segment that filled up rolls once, between batches.
-        self._log.roll(self._snapshot)
+        #
+        # docs/adr/0029. Retention right after a roll: the new segment's
+        # snapshot is durable, so nothing before it is needed to start, and
+        # a roll is the only moment a segment can become deletable (only
+        # closed ones are). Options were a timer (a thread, which the store
+        # has none of, and a pass while a batch is half applied) or this.
+        if self._log.roll(self._snapshot) and self._retention is not None:
+            self._retain(self._retention)
 
     def _deliver_round(self) -> None:
         # docs/adr/0006. Why at least once and not exactly once: exactly once would need the
@@ -446,6 +489,73 @@ class TimeSeriesStore:
         # one synced record (or a few, if it doesn't fit one), not 500.
         for entry in self._log.append(Delivered(self._delivered, tuple(deliveries))):
             self._dispatch(entry)
+
+    def _bounds(self) -> tuple[int | None, int | None]:
+        """The sample times a batch accepts now: (oldest, newest), None for no bound.
+
+        Too old: retention would delete it at the next roll, and a check
+        would decide on data the store is about to forget. Too far in the
+        future: data time is what retention compares with the wall clock,
+        so one sample stamped 2030 would make its segment, and every older
+        one, look recent for years; and its series would then refuse every
+        honest sample until 2030 (the out-of-order guard). A margin (10 min
+        by default) leaves room for clocks that are a little off.
+        """
+        if self._retention is None:
+            return None, None
+        now = self._clock()
+        return now - self._retention.ttl_ms, now + self._retention.future_margin_ms
+
+    def _retain(self, retention: Retention) -> None:
+        """One retention pass, after a roll (docs/adr/0029).
+
+        Retention compares data time (a segment's newest sample) with the
+        wall clock. Checks decide in data time only (docs/adr/0005); this is
+        an operational policy, not a decision, and it changes none: checks
+        hold their state, the snapshot holds what is owed, delivered and
+        open, and the catalog every series. Options were data time alone
+        (the newest sample seen as "now": one sample from a skewed clock
+        would delete a tenant's history) or wall time alone (this, with
+        ingestion bounds keeping data time near it).
+        """
+        now = self._clock()
+        cutoff = now - retention.ttl_ms
+        # Past the TTL, oldest first, stopping at the first one that isn't:
+        # only the oldest can go, or the log would have a gap. Never the
+        # newest closed one: it holds the history right before the active
+        # segment's snapshot, so a check that starts (a new config, a
+        # subscribe) always has a segment's worth of recent data to warm up
+        # from, however short the TTL, and a reader the latest whole segment.
+        # A segment without samples (deliveries, configs) holds no data a
+        # TTL protects, so it goes with its neighbours.
+        for segment in self._log.segments()[:-2]:
+            newest = segment.newest_timestamp
+            if newest is not None and newest >= cutoff:
+                break
+            self._log.delete_segment(segment.start)
+        # The disk limit, off unless configured: over it, the oldest closed
+        # segment goes even within its TTL, the active one never (so the
+        # limit is a target, not a quota). Like Prometheus' retention.size,
+        # it wins over the TTL; unlike it, every such deletion is a fact in
+        # the log. The record first, then the delete (see RetentionForced).
+        limit = retention.max_disk_bytes
+        while limit is not None and self._log.size() > limit:
+            *closed, _ = self._log.segments()
+            if not closed:
+                break
+            oldest = closed[0]
+            event = RetentionForced(oldest.start, oldest.end, "max_disk_bytes", now)
+            for entry in self._log.append(event):
+                self._dispatch(entry)
+            self._log.delete_segment(oldest.start)
+        self._registry.evict_before(cutoff)
+
+    def _delete_up_to(self, end: int) -> None:
+        """Delete the oldest closed segments that end at or before `end`."""
+        for segment in self._log.segments()[:-1]:
+            if segment.end > end:
+                break
+            self._log.delete_segment(segment.start)
 
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """Read-only: the newest sample of every series whose labels include `matcher`.
@@ -536,13 +646,14 @@ class TimeSeriesStore:
                 # to all would undo routing: every check touched, so drained,
                 # after every round (docs/adr/0011).
                 self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
-            # No case for "none of these": the four are every kind of
+            # No case for "none of these": the five are every kind of
             # DomainEvent, and the registry, which ran first, refuses others.
             # So the match never falls through, which coverage counts as a
             # branch never taken.
-            case ConfigApplied():  # pragma: no branch
-                # To every projection: rare (once per config change), and a
-                # fact an audit projection may want. Checks ignore it.
+            case ConfigApplied() | RetentionForced():  # pragma: no branch
+                # To every projection: rare (once per config change, once
+                # per forced deletion), and facts an audit projection may
+                # want. Checks ignore them.
                 self._apply_to(entry, list(self._projections))
 
     def _apply_to(self, entry: Recorded[DomainEvent], projections: list[Projection]) -> None:

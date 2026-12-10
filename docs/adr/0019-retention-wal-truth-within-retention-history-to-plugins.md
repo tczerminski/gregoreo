@@ -1,8 +1,14 @@
 # 19. The WAL is the truth within retention; older history goes out through plugins
 
-- Status: Accepted (direction; not implemented yet)
+- Status: Accepted (direction); the window refined by
+  [0029](0029-retention-ttl-per-tenant.md)
 - Date: 2026-12-10
 - Answers: the retention question left open in ADR 0018
+- Refined by: [0029](0029-retention-ttl-per-tenant.md) — the window is a
+  TTL per tenant, compared with the wall clock at every segment roll, with
+  an optional disk limit; plugins and their positions are not implemented
+  yet, and neither is the downsampler for dashboards, which stays inside
+  gregoreo (later) and will hold retention back the same way
 
 ## Context
 

@@ -7,7 +7,15 @@ import struct
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
-from gregoreo.domain import ConfigApplied, Delivered, DomainEvent, Recorded, SeriesDefined
+from gregoreo.domain import (
+    ConfigApplied,
+    Delivered,
+    DomainEvent,
+    Recorded,
+    RetentionForced,
+    SampleAppended,
+    SeriesDefined,
+)
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
@@ -65,11 +73,16 @@ def segment_name(start: int) -> str:
 
 @dataclass(frozen=True)
 class SegmentInfo:
-    """One segment: LSNs [start, end). The active segment's end moves."""
+    """One segment: LSNs [start, end). The active segment's end moves.
+
+    `newest_timestamp`: the newest sample time among its events, None if it
+    has none; what retention compares with the TTL (docs/adr/0029).
+    """
 
     start: int
     end: int
     name: str
+    newest_timestamp: int | None = None
 
 
 @dataclass(frozen=True)
@@ -202,6 +215,14 @@ class TenantLog:
         self._medium = medium
         self._segment_size = segment_size
         self._files: dict[int, RecordFile] = {}  # start -> segment, oldest first
+        # start -> the newest sample time in it (None: no sample), kept as
+        # samples are written and read back on recovery, which reads every
+        # event anyway. Options were a field in the segment header (known
+        # only once the segment is closed, and a header can't be rewritten
+        # without breaking the hash chain) or rereading a segment when
+        # retention asks (a decode of 64 MiB per segment per roll); this is
+        # an int per segment.
+        self._newest: dict[int, int | None] = {}
         self._catalog: RecordFile | None = None
         # WAL LSNs of the definitions the catalog holds. One int per series
         # ever defined, the same order of memory as the registry itself;
@@ -273,12 +294,18 @@ class TenantLog:
             # a definition recovery would still have to repair, though a
             # crash in between still raises to a caller whose batch is
             # durable: at least once, as everywhere else.
+            self._saw(next(reversed(self._files)), (batch[i].newest for i in indexes))
             entries = list(_definitions(batch, indexes, lsn))
             if entries:
                 self._append_catalog(entries)
             yield from event_lsns(batch, indexes, lsn)
 
-    def append[E: (Delivered, ConfigApplied)](self, event: E) -> list[Recorded[E]]:
+    def _saw(self, start: int, timestamps: Iterable[int | None]) -> None:
+        """Note sample times durable in segment `start`."""
+        known = [t for t in (self._newest[start], *timestamps) if t is not None]
+        self._newest[start] = max(known, default=None)
+
+    def append[E: (Delivered, ConfigApplied, RetentionForced)](self, event: E) -> list[Recorded[E]]:
         return [
             Recorded(self._write(rtype, payload), part) for rtype, payload, part in pack_fact(event)
         ]
@@ -327,6 +354,7 @@ class TenantLog:
         for rtype, payload in records:
             _hash_record(hasher, file.append(rtype, payload), rtype, payload)
         self._files[start] = file
+        self._newest[start] = None
         self._hash = hasher
         self._events_start = file.end
 
@@ -334,7 +362,14 @@ class TenantLog:
         """Retained segments, oldest first; the last one is active."""
         starts = list(self._files)
         ends = [*starts[1:], self._active.end]
-        return [SegmentInfo(s, e, segment_name(s)) for s, e in zip(starts, ends, strict=True)]
+        return [
+            SegmentInfo(s, e, segment_name(s), self._newest[s])
+            for s, e in zip(starts, ends, strict=True)
+        ]
+
+    def size(self) -> int:
+        """Bytes on the medium, every segment and the catalog: what a disk limit counts."""
+        return sum(self._medium.size(name) for name in self._medium.names())
 
     def delete_segment(self, start: int) -> None:
         """Delete the oldest closed segment; its series live on in the catalog."""
@@ -358,7 +393,7 @@ class TenantLog:
         if uncataloged:
             raise RuntimeError(f"segment {start} has definitions the catalog lacks: {uncataloged}")
         file.close()
-        del self._files[start]
+        del self._files[start], self._newest[start]
         self._medium.delete(segment_name(start))
 
     def recover(self) -> tuple[Snapshot, Iterator[Recorded[DomainEvent]]]:
@@ -405,6 +440,7 @@ class TenantLog:
             raise WalCorrupted("segments without a catalog header")
         self._cataloged = set(catalog)
         self._files = {s: self._medium.open(segment_name(s), s) for s in starts}
+        self._newest = dict.fromkeys(starts)
 
         snapshot = self._head(starts[-1], strict=False) if starts else None
         if starts and snapshot is None:
@@ -419,6 +455,7 @@ class TenantLog:
                 raise WalCorrupted(f"the only segment, {starts[0]}, has no complete snapshot")
             dropped = starts.pop()
             self._files.pop(dropped).close()
+            del self._newest[dropped]
             if starts:
                 # Deleted once every older segment has passed its checks
                 # (end of _replay): a refused log is left as found, this file
@@ -496,6 +533,14 @@ class TenantLog:
                             missing.append((r.lsn, entry))
                         elif catalog[r.lsn] != r.event:
                             raise WalCorrupted(f"catalog and segment disagree at LSN {r.lsn}")
+                self._saw(
+                    start,
+                    (
+                        r.event.sample.timestamp
+                        for r in events
+                        if isinstance(r.event, SampleAppended)
+                    ),
+                )
                 yield from events
             # A closed segment ends exactly where the next one starts. Less
             # means records are gone (its last ones, or a whole segment in

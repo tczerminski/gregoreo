@@ -2,7 +2,14 @@ from collections.abc import Mapping
 
 from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined
 from gregoreo.domain.labels import Labels
-from gregoreo.domain.series import OutOfOrderSample, Sample, Series, SeriesId
+from gregoreo.domain.series import (
+    OutOfOrderSample,
+    Sample,
+    Series,
+    SeriesId,
+    TooFarInFuture,
+    TooOld,
+)
 
 
 class UnknownSeries(Exception):
@@ -82,9 +89,24 @@ class SeriesRegistry:
         """The events one sample produces; changes no state (see RecordBatch)."""
         return self.batch().record(labels, sample)
 
-    def batch(self) -> "RecordBatch":
-        """Decide the events of several samples before any of them is applied."""
-        return RecordBatch(self)
+    def batch(self, oldest: int | None = None, newest: int | None = None) -> "RecordBatch":
+        """Decide the events of several samples before any of them is applied.
+
+        With bounds, a sample older than `oldest` or newer than `newest` is
+        refused (TooOld, TooFarInFuture): the tenant's retention window.
+        """
+        return RecordBatch(self, oldest, newest)
+
+    def evict_before(self, timestamp: int) -> None:
+        """Drop every sample older than `timestamp` (retention, docs/adr/0029).
+
+        Definitions stay, and so does each series' newest time: a series
+        whose samples all aged out is still known, keeps its ID, and still
+        refuses a sample older than one it had. O(series) per call, made once
+        per segment roll, not per sample.
+        """
+        for series in self._by_id.values():
+            series.evict_before(timestamp)
 
     def apply(self, event: DomainEvent) -> None:
         match event:
@@ -118,14 +140,22 @@ class RecordBatch:
     samples of the batch would refer to.
     """
 
-    def __init__(self, registry: SeriesRegistry) -> None:
+    def __init__(
+        self, registry: SeriesRegistry, oldest: int | None = None, newest: int | None = None
+    ) -> None:
         self._registry = registry
+        self._oldest, self._newest = oldest, newest
         self._new: dict[Labels, SeriesId] = {}  # series defined in this batch
         self._last: dict[SeriesId, int] = {}  # newest timestamp per series in this batch
         self._next_id: int | None = None
         self._undo: tuple | None = None
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
+        # Bounds first, before a new series is defined for a sample refused.
+        if self._oldest is not None and sample.timestamp < self._oldest:
+            raise TooOld(f"sample at {sample.timestamp} is older than {self._oldest}")
+        if self._newest is not None and sample.timestamp > self._newest:
+            raise TooFarInFuture(f"sample at {sample.timestamp} is after {self._newest}")
         series = self._registry._by_labels.get(labels)
         if series is not None or labels in self._new:
             series_id = series.id if series is not None else self._new[labels]

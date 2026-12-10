@@ -3,13 +3,21 @@ from gregoreo.domain.events import (
     ConfigApplied,
     DomainEvent,
     Recorded,
+    RetentionForced,
     SampleAppended,
     SeriesDefined,
 )
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.projection import Observer, Projection
 from gregoreo.domain.registry import DuplicateSeries, SeriesRegistry, UnknownSeries
-from gregoreo.domain.series import OutOfOrderSample, Sample, Series, SeriesId
+from gregoreo.domain.series import (
+    OutOfOrderSample,
+    Sample,
+    Series,
+    SeriesId,
+    TooFarInFuture,
+    TooOld,
+)
 
 __all__ = [
     "ConfigApplied",
@@ -22,6 +30,7 @@ __all__ = [
     "Projection",
     "Receipt",
     "Recorded",
+    "RetentionForced",
     "Sample",
     "SampleAppended",
     "Observer",
@@ -29,5 +38,7 @@ __all__ = [
     "SeriesDefined",
     "SeriesId",
     "SeriesRegistry",
+    "TooFarInFuture",
+    "TooOld",
     "UnknownSeries",
 ]

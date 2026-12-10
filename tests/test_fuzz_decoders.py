@@ -9,7 +9,7 @@ import hashlib
 import struct
 import zlib
 
-from hypothesis import given, settings
+from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.domain import (
@@ -17,6 +17,7 @@ from gregoreo.domain import (
     Delivered,
     Delivery,
     Labels,
+    RetentionForced,
     SampleAppended,
     SeriesDefined,
     SeriesId,
@@ -40,6 +41,7 @@ from gregoreo.infrastructure.event_log import (
     _encode_str,
     decode_record,
     encode_config,
+    encode_retention_forced,
 )
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
@@ -71,6 +73,8 @@ def _encode(events) -> bytes:
         )
     if len(events) == 1 and isinstance(events[0], ConfigApplied):
         return encode_config(events[0])
+    if len(events) == 1 and isinstance(events[0], RetentionForced):
+        return encode_retention_forced(events[0])
     assert all(isinstance(e, SampleAppended | SeriesDefined) for e in events)
     return WalEventLog.encode(events).data
 
@@ -247,6 +251,37 @@ def _config_payload(draw):
 @given(_config_payload())
 def test_config_shaped_payload_decodes_exactly_or_is_corruption(payload):
     _decodes_exactly_or_refuses(payload, RecordType.CONFIG_APPLIED)
+
+
+@st.composite
+def _retention_payload(draw):
+    """Bytes shaped like a RETENTION_FORCED payload: START|END|AT, then REASON.
+
+    Ranges not always increasing, the reason as raw bytes (not always
+    UTF-8), sometimes cut short or with bytes after it.
+    """
+    # Mostly a short step from START (a real range), sometimes back or none.
+    start = draw(_U64)
+    end = min(max(start + draw(st.integers(-2, 1 << 20)), 0), 2**64 - 1)
+    at = draw(st.integers(-(2**63), 2**63 - 1))
+    reason = draw(st.binary(max_size=6) | st.just(b"max_disk_bytes"))
+    data = struct.pack("<QQq", start, end, at) + struct.pack("<H", len(reason)) + reason
+    data += draw(st.sampled_from([b"", b"\x00"]))
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_retention_payload())
+def test_retention_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.RETENTION_FORCED)
+
+
+@given(_U64, st.integers(1, 2**32), st.integers(-(2**63), 2**63 - 1), st.text(max_size=20))
+def test_a_valid_retention_forced_record_round_trips(start, length, at, reason):
+    assume(start + length < 2**64)
+    event = RetentionForced(start, start + length, reason, at)
+    payload = encode_retention_forced(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.RETENTION_FORCED, payload)] == [event]
 
 
 @st.composite

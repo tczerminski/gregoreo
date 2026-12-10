@@ -101,3 +101,30 @@ def test_writes_after_the_crash_are_refused():
 
     with pytest.raises(RuntimeError, match="medium crashed"):
         for_each_failure(scenario, lambda m: None)
+
+
+def _two_deletes(m):
+    for name in ("a", "b"):
+        list(m.open(name).recover())
+    m.delete("a")
+    m.delete("b")
+
+
+def test_deletes_count_as_writes_only_when_asked():
+    seen = []
+    assert for_each_failure(_two_deletes, lambda m: seen.append(m.names())) == 0
+    seen.clear()
+    assert for_each_failure(_two_deletes, lambda m: seen.append(m.names()), deletes=True) == 2
+    # A clean failure stops before the delete; a "torn" one right after it
+    # (a delete has no half: the process dies before it learns it is done).
+    assert seen == [["a", "b"], ["b"], ["b"], [], []]
+
+
+def test_a_failing_delete_kills_the_medium():
+    m = MemoryMedium()
+    list(m.open("a").recover())
+    m.fail_after(1, deletes=True)
+    with pytest.raises(SimulatedCrash):
+        m.delete("a")
+    with pytest.raises(RuntimeError, match="crashed"):
+        m.names()

@@ -10,6 +10,7 @@ from gregoreo.domain import (
     DomainEvent,
     Labels,
     Recorded,
+    RetentionForced,
     Sample,
     SampleAppended,
     SeriesDefined,
@@ -52,6 +53,9 @@ class RecordType(IntEnum):
     # The set of checks changed (docs/adr/0026). 10, not the next free
     # number at the time: 6 to 9 were laid out for the records above first.
     CONFIG_APPLIED = 10
+    # Retention deleted a segment before its TTL had passed, because of the
+    # tenant's disk limit (docs/adr/0029). In a segment, like any event.
+    RETENTION_FORCED = 11
 
 
 class EntryType(IntEnum):
@@ -105,6 +109,9 @@ _U32 = struct.Struct("<I")
 # A config past that is refused when the store starts; splitting would
 # need a "complete" marker so a torn half never reads as the whole set.
 _CONFIG = struct.Struct("<qI")
+# RETENTION_FORCED payload: START|END|AT, then REASON (u16 length + UTF-8).
+# START and END unsigned like every LSN; AT signed like every wall time.
+_RETENTION = struct.Struct("<QQq")
 # One table of state codes for log records and snapshots, owned by the
 # domain next to CheckState (checks/base.py). Options were a copy here (two
 # tables that must agree, nothing making them: edit one and snapshots and
@@ -117,10 +124,16 @@ _CODE_STATE = CODE_STATE
 
 @dataclass(frozen=True, slots=True)
 class Encoded:
-    """The entries of one sample's events, and where each event starts in them."""
+    """The entries of one sample's events, and where each event starts in them.
+
+    `newest`: the newest sample time among them (None without a sample), so
+    a log with segments can tell each one's newest sample (docs/adr/0029)
+    without decoding again what it was just given.
+    """
 
     data: bytes
     offsets: tuple[int, ...]
+    newest: int | None = None
 
 
 class WalEventLog:
@@ -144,8 +157,9 @@ class WalEventLog:
             lsn = self._wal.append(RecordType.EVENTS, payload)
             yield from event_lsns(batch, indexes, lsn)
 
-    def append[E: (Delivered, ConfigApplied)](self, event: E) -> list[Recorded[E]]:
-        """Write a delivery round (see `pack_delivered`) or an applied config."""
+    def append[E: (Delivered, ConfigApplied, RetentionForced)](self, event: E) -> list[Recorded[E]]:
+        """Write a delivery round (see `pack_delivered`), an applied config or a
+        forced retention."""
         return [
             Recorded(self._wal.append(rtype, payload), part)
             for rtype, payload, part in pack_fact(event)
@@ -186,7 +200,8 @@ def encode_events(events: Sequence[DomainEvent]) -> Encoded:
         size += len(entry)
     if size > MAX_PAYLOAD_SIZE:
         raise ValueError("WAL - one sample's events exceed a record")
-    return Encoded(b"".join(parts), tuple(offsets))
+    times = [e.sample.timestamp for e in events if isinstance(e, SampleAppended)]
+    return Encoded(b"".join(parts), tuple(offsets), max(times, default=None))
 
 
 def pack_events(batch: Sequence[Encoded]) -> Iterator[tuple[range, bytes]]:
@@ -248,10 +263,14 @@ def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
     return out
 
 
-def pack_fact[E: (Delivered, ConfigApplied)](event: E) -> list[tuple[int, bytes, E]]:
+def pack_fact[E: (Delivered, ConfigApplied, RetentionForced)](
+    event: E,
+) -> list[tuple[int, bytes, E]]:
     """A fact the store appends on its own, as (record type, payload, event) per record."""
     if isinstance(event, ConfigApplied):
         return [(RecordType.CONFIG_APPLIED, encode_config(event), event)]
+    if isinstance(event, RetentionForced):
+        return [(RecordType.RETENTION_FORCED, encode_retention_forced(event), event)]
     return [(RecordType.DELIVERED, payload, part) for payload, part in pack_delivered(event)]
 
 
@@ -285,6 +304,24 @@ def _decode_config(payload: bytes) -> ConfigApplied:
         return ConfigApplied(sha, tuple(identities), at)
     except ValueError:
         raise WalCorrupted("config identities not sorted or not unique") from None
+
+
+def encode_retention_forced(event: RetentionForced) -> bytes:
+    """A RETENTION_FORCED payload; ValueError if the reason can't be stored."""
+    return _RETENTION.pack(event.start, event.end, event.at) + _encode_str(event.reason)
+
+
+def _decode_retention_forced(payload: bytes) -> RetentionForced:
+    if len(payload) < _RETENTION.size:
+        raise WalCorrupted("truncated retention record")
+    start, end, at = _RETENTION.unpack_from(payload)
+    reason, pos = _decode_str(payload, _RETENTION.size)
+    if pos != len(payload):
+        raise WalCorrupted("trailing bytes in retention record")
+    try:
+        return RetentionForced(start, end, reason, at)
+    except ValueError:
+        raise WalCorrupted(f"retention record of an empty range [{start}, {end})") from None
 
 
 def _encode_entry(event: DomainEvent) -> bytes:
@@ -424,6 +461,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, _decode_delivered(payload))
         case RecordType.CONFIG_APPLIED:
             yield Recorded(lsn, _decode_config(payload))
+        case RecordType.RETENTION_FORCED:
+            yield Recorded(lsn, _decode_retention_forced(payload))
         case RecordType.EVENTS:
             base, pos = lsn + HEADER_SIZE, 0
             if not payload:

@@ -51,11 +51,38 @@ class ConfigApplied:
             raise ValueError("identities must be sorted and unique")
 
 
+@dataclass(frozen=True, slots=True)
+class RetentionForced:
+    """The segment of LSNs [start, end) was deleted before its TTL had passed.
+
+    docs/adr/0029. Written when a tenant's disk limit (`max_disk_bytes`)
+    forces retention to delete the oldest segment; `reason` says which
+    limit ("max_disk_bytes"). `at` is wall clock, ms, like ConfigApplied.at.
+
+    Written before the segment is deleted, and a recovery that finds one
+    naming segments still there deletes them: the record is then always
+    true of the log. Options were the other order (a crash in between
+    deletes data with no trace of why) or this (a crash in between leaves
+    an intent the next start completes, as a WAL does with anything else).
+    """
+
+    start: int
+    end: int
+    reason: str
+    at: int
+
+    def __post_init__(self) -> None:
+        # A range of a deleted segment: never empty, never below the log's start.
+        if not 0 <= self.start < self.end:
+            raise ValueError(f"not a range of LSNs: [{self.start}, {self.end})")
+
+
 # Delivered joined the domain events with docs/adr/0017: who was told, how,
 # where and when is part of an all-in-one alerting box, not bookkeeping.
 # ConfigApplied with docs/adr/0026: which checks ran when is what an audit
-# of a decision needs next to the data.
-type DomainEvent = SeriesDefined | SampleAppended | Delivered | ConfigApplied
+# of a decision needs next to the data. RetentionForced with docs/adr/0029:
+# data deleted before its time is a fact a user must be able to find.
+type DomainEvent = SeriesDefined | SampleAppended | Delivered | ConfigApplied | RetentionForced
 
 
 @dataclass(frozen=True, slots=True)
