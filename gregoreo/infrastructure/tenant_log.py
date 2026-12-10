@@ -369,6 +369,10 @@ class TenantLog:
 
     def size(self) -> int:
         """Bytes on the medium, every segment and the catalog: what a disk limit counts."""
+        # The catalog too, though retention never shrinks it: a limit that
+        # left it out would not be what the disk holds. The cost: with enough
+        # series churn the catalog and the active segment alone exceed the
+        # limit, and every roll deletes every closed segment (docs/adr/0029).
         return sum(self._medium.size(name) for name in self._medium.names())
 
     def delete_segment(self, start: int) -> None:
@@ -412,7 +416,8 @@ class TenantLog:
         follow the frame, a closed one ends where the next begins, and its
         hash is the next one's PREV_HASH (the oldest retained segment's own
         PREV_HASH can't be checked: its predecessor is gone). Definitions
-        the catalog lacks are appended to it once every segment has passed,
+        the catalog lacks are appended to it, and the torn tails of the
+        catalog and the active segment cut, once every segment has passed,
         so a refused log is left exactly as it was found.
         """
         names = self._medium.names()
@@ -425,7 +430,10 @@ class TenantLog:
         if starts and CATALOG not in names:
             raise WalCorrupted("segments without a catalog")
         self._catalog = self._medium.open(CATALOG)
-        records = list(self._catalog.recover())
+        # Its torn tail, if any, is cut once every segment has passed (end
+        # of _replay), like the active segment's: a refused log is left as
+        # found, and the catalog is read before any segment is checked.
+        records = list(self._catalog.recover(cut=False))
         catalog: dict[int, SeriesDefined] = {}
         if records:
             self._log_id = decode_catalog_header(records[0][1], records[0][2])
@@ -470,6 +478,9 @@ class TenantLog:
                 raise WalCorrupted("catalog holds definitions the log doesn't")
             if not records:
                 self._log_id = self._new_log_id()
+                # A new log: nothing in it can refuse it, so the tail (a
+                # crash during the header's write) goes now, before the header.
+                self._catalog.cut_tail()
                 self._catalog.append(RecordType.CATALOG_HEADER, self._log_id)
             snapshot = empty_snapshot(0)
             self._start_segment(0, _NO_HASH, snapshot)
@@ -477,7 +488,8 @@ class TenantLog:
 
     def _head(self, start: int, *, strict: bool) -> Snapshot | None:
         """A segment's snapshot, or None if the segment ends before its end."""
-        reader = SegmentReader(self._files[start].recover(strict=strict))
+        # Not cut: the newest segment is read again by _replay, or deleted.
+        reader = SegmentReader(self._files[start].recover(strict=strict, cut=False))
         complete = reader.read_head()
         if reader.header is not None:
             # A partial segment too: one of another log is never deleted as ours.
@@ -513,7 +525,8 @@ class TenantLog:
             # Invalid bytes in a closed one (a write to the wrong file, a bad
             # restore, disk damage) are corruption, and the file is left as
             # it is for whoever investigates.
-            reader = SegmentReader(file.recover(strict=closed))
+            # The active one's torn tail is cut only after every check below.
+            reader = SegmentReader(file.recover(strict=closed, cut=False))
             if not reader.read_head():
                 raise WalCorrupted(f"segment {start} has no complete snapshot")
             assert reader.header is not None
@@ -553,6 +566,11 @@ class TenantLog:
         if any(lsn >= starts[0] and lsn not in seen for lsn in catalog):
             raise WalCorrupted("catalog holds definitions the log doesn't")
         self._hash, self._events_start = reader.hash, reader.events_start
+        # Every check passed: now the torn tails go, before anything is
+        # appended after them (the catalog repair below, the next batch).
+        assert self._catalog is not None
+        self._catalog.cut_tail()
+        file.cut_tail()
         if self._dropped is not None:
             self._medium.delete(segment_name(self._dropped))
             self._dropped = None

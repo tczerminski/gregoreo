@@ -110,12 +110,16 @@ def test_retention_does_not_change_any_decision(seed):
     assert sent[0] == sent[1] and len(sent[0]) > 100
     assert len(snap._segments(b)) * 5 < len(snap._segments(a))
 
-    def reopened(m: MemoryMedium, clock: Clock, retention: Retention | None) -> tuple:
-        checks = snap._per_host()
-        with _store(m, clock, retention, checks, snap._down(), segment_size=512) as s:
-            return snap._state(s, checks)
+    assert _reopened(b, clocks[1], Retention(ttl_ms=10)) == _reopened(a, clocks[0], None)
 
-    assert reopened(b, clocks[1], Retention(ttl_ms=10)) == reopened(a, clocks[0], None)
+
+def _reopened(
+    m: MemoryMedium, clock: Clock, retention: Retention | None, *, lsns: bool = True
+) -> tuple:
+    """The state a restart of the workload's store rebuilds (with a notifier that is down)."""
+    checks = snap._per_host()
+    with _store(m, clock, retention, checks, snap._down(), segment_size=512) as s:
+        return snap._state(s, checks, lsns=lsns)
 
 
 @pytest.mark.parametrize("seed", range(20))
@@ -124,10 +128,11 @@ def test_a_disk_limit_does_not_change_any_decision(seed):
     # forces deletions the TTL would never make. RetentionForced records
     # shift LSNs, so notifications are compared without them.
     a, b = MemoryMedium(), MemoryMedium()
-    sent, forced = [], []
+    sent, forced, clocks = [], [], []
     retention = Retention(ttl_ms=10**9, max_disk_bytes=12_000)
     for m, r in ((a, None), (b, retention)):
         clock = Clock()
+        clocks.append(clock)
         notifier = snap.Notifier(seed, rate=0.1)
         recorder = Recorder()
         with _store(m, clock, r, [*snap._per_host(), recorder], notifier, segment_size=512) as s:
@@ -139,6 +144,10 @@ def test_a_disk_limit_does_not_change_any_decision(seed):
     assert sent[0] == sent[1] and len(sent[0]) > 100
     assert not forced[0] and len(forced[1]) > 50
     assert len(snap._segments(b)) * 5 < len(snap._segments(a))
+    # And the same state after a restart, LSNs aside for the same reason.
+    assert _reopened(b, clocks[1], retention, lsns=False) == _reopened(
+        a, clocks[0], None, lsns=False
+    )
 
 
 # --- what is deleted, and when -------------------------------------------------

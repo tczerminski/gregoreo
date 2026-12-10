@@ -4,6 +4,8 @@
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)
+- Refined by: [0028](0028-a-check-is-one-alert.md) (pending keyed and
+  ordered by group; an announcement's missing value)
 
 ## Context
 
@@ -71,9 +73,11 @@ finds belong together.
      it. Before the snapshot's LSN nothing is decided: warm-up decisions
      are dropped and a `ConfigApplied` there closes and announces nothing,
      because the snapshot already holds what those decided.
-  5. Definitions the catalog lacks are appended, and the partial segment
-     of step 2 deleted, once every segment has passed its checks: a
-     refused log is left exactly as found. Writing or rolling before every
+  5. Definitions the catalog lacks are appended, the partial segment of
+     step 2 deleted, and the torn tails of the catalog and the active
+     segment cut (`recover(cut=False)`, then `cut_tail()`), once every
+     segment has passed its checks: a refused log is left exactly as
+     found. Writing or rolling before every
      recovered event was read is refused (RuntimeError): only then are the
      active segment's hash and events start known.
 - **Owed is the same on every path.** Three rules make a restart from a
@@ -87,7 +91,8 @@ finds belong together.
     today, a snapshot of those configured then; dropping them on both
     paths is the one rule both can follow, and it is the user's "one
     closing for the whole check". A re-added identity announces afresh;
-  - pending is ordered by (LSN; closings first; identity; series), not by
+  - pending is ordered by (LSN; closings first; identity; group — series
+    before ADR 0028 made a check one alert), not by
     the order checks happened to be drained, which differs between a live
     store, a replay and a restart from a snapshot. Closings first keeps a
     changed check's old identity closed before its new one fires.
@@ -162,6 +167,9 @@ finds belong together.
     (a lease with an epoch) is the operator's job (ADR 0020), later.
   - Older segments' snapshots are framed and hashed but not decoded:
     recovery only ever starts from the newest.
-- A pending config announcement carries NaN as its value; the snapshot
-  codec now writes any NaN as the canonical one and accepts only that,
-  where it refused NaN before (it is still exact).
+- A pending config announcement has no value, since no sample decided
+  it: `value` is `None`, written as a HAS_VALUE flag of 0 and a zero
+  (ADR 0028; it was a NaN sentinel first). One encoding per decision, so
+  the codec stays exact: it refuses a flag other than 0 or 1, a value
+  where the flag says none, and any NaN value (a NaN sample decides
+  nothing).

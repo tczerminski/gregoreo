@@ -89,6 +89,11 @@ def test_tenant_file_sets_retention_and_segment_size(tmp_path):
     assert config.segment_size == 4096
 
 
+def test_tenant_file_sets_the_future_margin(tmp_path):
+    write(tmp_path, "tenant.json", {"future_margin": "30s"})
+    assert load_config(tmp_path).retention == Retention(15 * DAY_MS, None, 30_000)
+
+
 @pytest.mark.parametrize(
     ("text", "ms"),
     [("5ms", 5), ("2s", 2000), ("3m", 180_000), ("1h", 3_600_000), ("15d", 15 * DAY_MS)],
@@ -111,6 +116,10 @@ def test_durations_have_a_unit(tmp_path, text, ms):
         {"segment_size": 1.5},
         {"segment_size": 0},
         {"ttl": "1d"},
+        {"future_margin": 600_000},
+        {"future_margin": "0m"},
+        {"future_margin": "10"},
+        {"future_margin": None},
     ],
 )
 def test_bad_tenant_file_is_rejected_with_the_file_name(tmp_path, tenant):

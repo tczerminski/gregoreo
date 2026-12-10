@@ -36,6 +36,22 @@ class MalformedState(ValueError):
     """
 
 
+def finite_threshold(threshold: float) -> float:
+    """`threshold` itself; ValueError for NaN or an infinity.
+
+    Every comparison with NaN is false, so a NaN threshold never fires, and
+    an infinite one never (inf) or on every sample (-inf): a check that
+    can't mean what it says. Config refuses them already (json.loads reads
+    NaN and Infinity); checked here too, as a check built in code is no
+    less configured. Options were each check type checking on its own (two
+    copies of one rule), the config loader alone (a check built in code
+    goes around it), or this helper the types share.
+    """
+    if not math.isfinite(threshold):
+        raise ValueError(f"threshold must be a finite number, not {threshold}")
+    return threshold
+
+
 # A series' state inside a check snapshot: SERIES_ID|LENGTH, then LENGTH
 # bytes the check type encoded. Preceded by a u32 count.
 _COUNT = struct.Struct("<I")

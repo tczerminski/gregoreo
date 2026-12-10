@@ -3,7 +3,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
-from gregoreo.domain.checks.base import CheckState, MalformedState, SeriesCheck
+from gregoreo.domain.checks.base import (
+    CheckState,
+    MalformedState,
+    SeriesCheck,
+    finite_threshold,
+)
 from gregoreo.domain.series import Sample
 
 
@@ -87,7 +92,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         if max_gap is not None and max_gap <= 0:
             raise ValueError("max_gap must be positive")
         super().__init__(name, matcher, independent_by)
-        self.threshold = threshold
+        self.threshold = finite_threshold(threshold)
         self.for_duration = for_duration
         self.resolve_for = resolve_for
         self.max_gap = max_gap

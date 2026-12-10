@@ -23,13 +23,27 @@ class RecordFile(Protocol):
     @property
     def end(self) -> int: ...
 
-    def recover(self, *, strict: bool = False) -> Iterator[tuple[int, int, bytes]]:
+    def recover(
+        self, *, strict: bool = False, cut: bool = True
+    ) -> Iterator[tuple[int, int, bytes]]:
         """Every valid record, then cut a torn tail; `strict` refuses one instead.
 
         Strict is for a file nobody writes to any more (a closed segment):
         only the file being written can be torn by a crash, so invalid bytes
         in any other are damage, and cutting them would hide it.
+
+        `cut=False` leaves a torn tail for `cut_tail`, and the file is not
+        recovered until then (append and read refuse). For a log of several
+        files, refused as a whole and then left exactly as found: every file
+        is checked before any is cut (docs/adr/0027). The options were this,
+        recovering a second time to cut (a second read of a 64 MiB active
+        segment at every start), or cutting at the first append (a branch
+        on every write, for a rule only recovery needs).
         """
+        ...
+
+    def cut_tail(self) -> None:
+        """Cut the torn tail `recover(cut=False)` left, and allow writing; else nothing."""
         ...
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]: ...
@@ -102,6 +116,7 @@ class MemoryRecordFile:
         self._medium = medium
         self._file = file
         self._end: int | None = None
+        self._torn_at: int | None = None
 
     @property
     def end(self) -> int:
@@ -122,9 +137,11 @@ class MemoryRecordFile:
         self._end = lsn + HEADER_SIZE + len(payload)
         return lsn
 
-    def recover(self, *, strict: bool = False) -> Iterator[tuple[int, int, bytes]]:
+    def recover(
+        self, *, strict: bool = False, cut: bool = True
+    ) -> Iterator[tuple[int, int, bytes]]:
         self._medium._check_alive()
-        self._end = None
+        self._end = self._torn_at = None
         entries = self._file.entries
         lsn = self._file.base
         for i, entry in enumerate(entries):
@@ -134,11 +151,20 @@ class MemoryRecordFile:
                 # damaged and cutting would lose it.
                 if strict or i != len(entries) - 1:
                     raise WalCorrupted(f"WAL corrupted at offset {lsn}")
+                if not cut:
+                    self._torn_at = lsn
+                    return
                 del entries[i:]
                 break
             yield entry
             lsn = entry[0] + HEADER_SIZE + len(entry[2])
         self._end = lsn
+
+    def cut_tail(self) -> None:
+        self._medium._check_alive()
+        if self._torn_at is not None:
+            del self._file.entries[-1]  # the torn tail, always the last entry
+            self._end, self._torn_at = self._torn_at, None
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
         end = self.end

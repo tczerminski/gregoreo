@@ -38,7 +38,8 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   decision, and it changes none.
 - **Ingestion bounds.** A sample older than `wall clock - TTL` is refused
   (`TooOld`): it would be deleted at the next roll. A sample more than
-  `future_margin_ms` (default 10 min) ahead of the wall clock is refused
+  `future_margin_ms` (default 10 min; `"future_margin"` in tenant.json, a
+  positive duration) ahead of the wall clock is refused
   (`TooFarInFuture`): one sample stamped 2030 would make its segment, and
   every older one, look recent for years, and its series would refuse
   every honest sample until then. Both are `ValueError`, reported per
@@ -94,6 +95,23 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
 - **Eviction happens only at a roll**, of segments and of samples in RAM
   (and once at a restart, for RAM), so a slow tenant with 64 MiB segments
   can hold data well past its TTL until its active segment fills.
+- **The disk limit counts the catalog, which retention never shrinks.**
+  `TenantLog.size()` is every file of the tenant, the catalog included,
+  and the catalog only grows, with every series ever defined (ADR 0025).
+  Under heavy series churn, once the catalog and the active segment alone
+  exceed `max_disk_bytes`, every roll force-deletes every closed segment:
+  the tenant keeps only its active segment, and each roll writes one
+  `RetentionForced` per segment it deletes. Counting segments only was
+  the other option: the limit would then not be what the disk holds, and
+  a tenant could fill its disk while under its "limit" with no trace in
+  the log. Counting everything keeps the limit honest, and the
+  `RetentionForced` records make the cause visible; the system alert for a
+  disk over its limit (to come) is what should report it. Likewise for
+  state, not disk: checks keep the states, and the registry the newest
+  time, of series that will never be written again, in RAM and in every
+  snapshot, for as long as the tenant lives. Both are for compaction (to
+  come: dropping series without samples within the TTL and without an
+  open alert, from the catalog, the checks and the registry).
 - **Forced records age too.** A `RetentionForced` lives in a segment that
   a later forced deletion may delete; projections see every one as it is
   written. A permanent audit trail is an archive plugin's job (ADR 0019).

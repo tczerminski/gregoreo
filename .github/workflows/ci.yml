@@ -43,6 +43,9 @@ jobs:
       # pytest's addopts run coverage, and fail_under = 100 fails the step
       # below 100% branch coverage (docs/adr/0024). Each OS skips the other
       # one's sync branch (pragma in wal.py), so the gate holds on both.
+      # GitHub sets CI=true, which loads the derandomized Hypothesis profile
+      # (tests/conftest.py): the same examples, and so the same coverage, on
+      # every run.
       - name: Tests (100% branch coverage gate)
         run: uv run --locked pytest
 

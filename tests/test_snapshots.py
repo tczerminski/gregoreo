@@ -26,6 +26,7 @@ from gregoreo.domain import (
     OutOfOrderSample,
     Receipt,
     Sample,
+    SeriesDefined,
     SeriesId,
     SeriesRegistry,
     UnknownSeries,
@@ -48,12 +49,14 @@ from gregoreo.infrastructure.tenant_log import (
     TenantLog,
     decode_segment_header,
     empty_snapshot,
+    encode_catalog,
     encode_segment_header,
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.faults import for_each_failure
 
 CPU = {"__name__": "cpu"}
+MEM = {"__name__": "mem"}
 LOG_A, LOG_B = bytes(16), bytes([1]) * 16
 
 
@@ -512,8 +515,15 @@ def test_a_snapshot_naming_an_undefined_series_is_refused():
     with _open(m, []) as s:
         s._registry.last_timestamps = lambda: {SeriesId(99): 1}
         s.append(CPU, 1, 1.0)
-    with pytest.raises(UnknownSeries):
-        _open(m.crash(), [])
+    m = m.crash()
+    # Damage in the snapshot, like a check section that isn't its type's...
+    with pytest.raises(MalformedState, match="undefined series"):
+        _open(m, [])
+    # ...so opening a store reports it as corruption, changing nothing.
+    before = _files(m)
+    with pytest.raises(WalCorrupted, match="snapshot: .*undefined series"):
+        open_memory_store(m, [], segment_size=32)
+    assert _files(m) == before
 
 
 def test_registry_restores_newest_times_forward_only():
@@ -669,6 +679,52 @@ def test_a_partial_newest_segment_of_another_log_is_not_deleted():
     _copy_file(b, a, newest)
     del a._files[newest].entries[1:]
     _refuses(a, "another log", checks=[])
+
+
+def test_a_refused_log_keeps_its_torn_catalog_tail():
+    # A torn catalog tail is cut only once every segment has passed: the
+    # foreign segment refuses the log, so the tail stays for whoever looks.
+    a, b = _rolled(LOG_A), _rolled(LOG_B)
+    _copy_file(b, a, _segments(a)[1])
+    a.tear(CATALOG)
+    _refuses(a, "another log", checks=[])
+
+
+def test_a_refused_log_keeps_its_torn_newest_segment_tail():
+    # The catalog names a definition no segment holds, which is checked
+    # after the newest segment is read: its torn tail must survive that.
+    m = _rolled()
+    newest = _segments(m)[-1]
+    ahead = encode_catalog([(_start(newest) + 1, SeriesDefined(SeriesId(9), Labels.of(MEM)))])
+    catalog = m.open(CATALOG)
+    list(catalog.recover())
+    catalog.append(RecordType.DEFINITIONS, ahead)
+    m.tear(newest)
+    _refuses(m, "catalog holds definitions", checks=[])
+
+
+def test_a_refused_log_keeps_its_torn_partial_newest_segment():
+    # A crash during a roll left the newest segment partial and torn; an
+    # older segment then refuses the log, and the partial one is untouched.
+    a, b = _rolled(LOG_A), _rolled(LOG_B)
+    *_, newest = _segments(a)
+    del a._files[newest].entries[1:]
+    a.tear(newest)
+    _copy_file(b, a, _segments(a)[1])
+    _refuses(a, "another log", checks=[])
+
+
+def test_torn_tails_are_cut_once_recovery_passes():
+    m = _rolled()
+    newest = _segments(m)[-1]
+    m.tear(CATALOG)
+    m.tear(newest)
+    with _open(m, []) as s:
+        s.append(CPU, 9, 9.0)  # writes after both tails were cut
+    m = m.crash()
+    assert all(_TORN not in f.entries for f in m._files.values())
+    with _open(m, []) as s:
+        assert [x.value for _, _, x in s.latest(CPU)] == [9.0]
 
 
 # --- the segment frame, record by record -------------------------------------

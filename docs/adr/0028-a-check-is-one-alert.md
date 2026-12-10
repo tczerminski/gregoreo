@@ -5,7 +5,9 @@
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (announcements and closings per alert; runtime-subscribed checks are
   closed too), [0017](0017-delivered-is-a-domain-event.md) (what a
-  `Delivery` names and who sees `Delivered`)
+  `Delivery` names and who sees `Delivered`),
+  [0027](0027-snapshot-at-the-start-of-each-segment.md) (pending order
+  and encoding in the snapshot)
 
 ## Context
 

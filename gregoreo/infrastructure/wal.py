@@ -108,6 +108,7 @@ class WriteAheadLog:
                 os.close(self._fd)
                 raise
         self._lsn: int | None = None
+        self._torn_at: int | None = None
 
     @property
     def end(self) -> int:
@@ -142,14 +143,20 @@ class WriteAheadLog:
         self._lsn = lsn + wrote
         return lsn
 
-    def recover(self, *, strict: bool = False) -> Iterator[tuple[int, int, bytes]]:
+    def recover(
+        self, *, strict: bool = False, cut: bool = True
+    ) -> Iterator[tuple[int, int, bytes]]:
         """Yield (lsn, rtype, payload) of every valid record, then cut off a torn tail.
 
         `strict`: the file is closed for writing (a segment that rolled), so
         it can't have a torn tail; any invalid bytes are WalCorrupted and
         the file is left as it is (docs/adr/0025).
+
+        `cut=False`: a torn tail is found but left; `cut_tail` cuts it, and
+        until then the file is not recovered (append and read refuse).
         """
         self._lsn = None
+        self._torn_at = None
         size = os.fstat(self._fd).st_size
         end = size
         try:
@@ -163,6 +170,9 @@ class WriteAheadLog:
             # corruption of acknowledged data, and truncating would lose it.
             if self._valid_record_after(invalid.offset, size):
                 raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+            if not cut:
+                self._torn_at = invalid.offset
+                return
             # A torn tail was never acknowledged (its append didn't return),
             # so cutting it off loses nothing anyone was promised. The other
             # option, refusing to start, would turn every power cut during a
@@ -170,6 +180,12 @@ class WriteAheadLog:
             self._truncate(invalid.offset)
             end = invalid.offset
         self._lsn = end
+
+    def cut_tail(self) -> None:
+        """Cut the torn tail `recover(cut=False)` left, and allow writing; else nothing."""
+        if self._torn_at is not None:
+            self._truncate(self._torn_at)
+            self._lsn, self._torn_at = self._torn_at, None
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
         """Yield (lsn, rtype, payload) of durable records from `start`; never modifies the file."""

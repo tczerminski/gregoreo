@@ -8,6 +8,7 @@ from gregoreo.domain.checks.base import (
     CheckState,
     MalformedState,
     SeriesCheck,
+    finite_threshold,
 )
 from gregoreo.domain.series import Sample
 
@@ -39,7 +40,7 @@ class NOfMCheck(SeriesCheck[NOfMState]):
         if not 1 <= n <= m:
             raise ValueError("need 1 <= n <= m")
         super().__init__(name, matcher, independent_by)
-        self.threshold = threshold
+        self.threshold = finite_threshold(threshold)
         self.n = n
         self.m = m
 

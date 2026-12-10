@@ -1,6 +1,7 @@
 """A tenant's configuration, read from a directory of JSON files.
 
-    <dir>/tenant.json     {"retention": "15d", "max_disk_bytes": null, "segment_size": 67108864}
+    <dir>/tenant.json     {"retention": "15d", "max_disk_bytes": null, "segment_size": 67108864,
+                           "future_margin": "10m"}
     <dir>/checks/*.json   one check per file
 
 Why JSON files and not code or one big file: a repo of small files shows in
@@ -28,6 +29,7 @@ from gregoreo.domain.checks import Check, NOfMCheck, ThresholdCheck
 
 DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
 DEFAULT_SEGMENT_SIZE = 64 << 20
+DEFAULT_FUTURE_MARGIN_MS = 600_000
 _UNITS_MS = {"ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
 
 
@@ -35,7 +37,7 @@ _UNITS_MS = {"ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
 class Retention:
     ttl_ms: int
     max_disk_bytes: int | None = None
-    future_margin_ms: int = 600_000
+    future_margin_ms: int = DEFAULT_FUTURE_MARGIN_MS
 
 
 @dataclass(frozen=True)
@@ -49,8 +51,18 @@ def load_config(directory: str | Path) -> Config:
     directory = Path(directory)
     tenant = directory / "tenant.json"
     values = _read_object(tenant) if tenant.exists() else {}
-    _only(values, {"retention", "max_disk_bytes", "segment_size"}, tenant)
+    _only(values, {"retention", "max_disk_bytes", "segment_size", "future_margin"}, tenant)
     ttl = _duration(values["retention"], tenant) if "retention" in values else DEFAULT_TTL_MS
+    # A duration like the TTL, and positive like it: a margin of 0 would
+    # refuse a sample stamped a millisecond ahead of this host's clock, i.e.
+    # any clock skew between the sender and us (docs/adr/0029). Options were
+    # allowing 0 ("trust only our clock", which no sender can meet) or a
+    # bare number of ms (unlike every other duration here); neither.
+    future_margin = (
+        _duration(values["future_margin"], tenant)
+        if "future_margin" in values
+        else DEFAULT_FUTURE_MARGIN_MS
+    )
     max_disk = _optional_positive_int(values, "max_disk_bytes", tenant)
     segment_size = _optional_positive_int(values, "segment_size", tenant) or DEFAULT_SEGMENT_SIZE
 
@@ -64,7 +76,7 @@ def load_config(directory: str | Path) -> Config:
             )
         names[check.name] = path
         checks.append(check)
-    return Config(Retention(ttl, max_disk), segment_size, tuple(checks))
+    return Config(Retention(ttl, max_disk, future_margin), segment_size, tuple(checks))
 
 
 def _read_object(path: Path) -> dict[str, object]:

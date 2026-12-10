@@ -272,6 +272,50 @@ def test_strict_recovery_refuses_a_torn_tail_and_leaves_it(f_factory):
     assert f_factory.size() == size  # nothing cut
 
 
+def test_a_torn_tail_can_be_left_until_the_caller_has_checked_more(f_factory):
+    # A log of several files (segments and a catalog) refuses as a whole and
+    # must then be left as found: each file is scanned first, cut only once
+    # every file has passed (docs/adr/0027).
+    f = f_factory.open()
+    list(f.recover())
+    first = f.append(1, b"a")
+    f_factory.tear_tail()
+    size = f_factory.size()
+    g = f_factory.restart()
+    assert [(lsn, p) for lsn, _, p in g.recover(cut=False)] == [(first, b"a")]
+    assert f_factory.size() == size  # nothing cut yet...
+    with pytest.raises(RuntimeError):  # ...so nothing may be written after it
+        g.append(2, b"b")
+    with pytest.raises(RuntimeError):
+        list(g.read())
+    g.cut_tail()
+    assert f_factory.size() == g.end == first + HEADER_SIZE + 1
+    assert g.append(2, b"b") == first + HEADER_SIZE + 1
+    g.cut_tail()  # nothing left to cut: changes nothing
+    assert [p for _, _, p in g.read()] == [b"a", b"b"]
+
+
+def test_an_intact_file_recovered_without_cutting_is_ready(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    first = f.append(1, b"a")
+    g = f_factory.restart()
+    assert [(lsn, p) for lsn, _, p in g.recover(cut=False)] == [(first, b"a")]
+    assert g.end == first + HEADER_SIZE + 1
+    g.cut_tail()
+    assert g.append(2, b"b") == first + HEADER_SIZE + 1
+
+
+def test_corruption_is_refused_whether_or_not_the_tail_is_cut(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    for payload in (b"one", b"two"):
+        f.append(1, payload)
+    f_factory.damage_first_record()
+    with pytest.raises(WalCorrupted):
+        list(f_factory.restart().recover(cut=False))
+
+
 def test_strict_recovery_of_an_intact_file_is_ordinary(f_factory):
     f = f_factory.open()
     list(f.recover())

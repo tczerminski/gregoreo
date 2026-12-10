@@ -407,9 +407,32 @@ def test_n_of_m_window_does_not_move_on_nan():
         lambda: ThresholdCheck("c", CPU, threshold=0.9, max_gap=0),
         lambda: NOfMCheck("c", CPU, threshold=0.9, n=0, m=3),
         lambda: NOfMCheck("c", CPU, threshold=0.9, n=4, m=3),
+        lambda: ThresholdCheck("c", CPU, threshold=math.nan),
+        lambda: ThresholdCheck("c", CPU, threshold=math.inf),
+        lambda: ThresholdCheck("c", CPU, threshold=-math.inf),
+        lambda: NOfMCheck("c", CPU, threshold=math.nan, n=1, m=1),
+        lambda: NOfMCheck("c", CPU, threshold=math.inf, n=1, m=1),
     ],
-    ids=["negative for", "negative resolve_for", "zero max_gap", "n of 0", "n above m"],
+    ids=[
+        "negative for",
+        "negative resolve_for",
+        "zero max_gap",
+        "n of 0",
+        "n above m",
+        # Built in code, not only from config (which refuses them too): a NaN
+        # threshold never fires, an infinite one never or always does.
+        "threshold NaN",
+        "threshold inf",
+        "threshold -inf",
+        "n-of-m NaN",
+        "n-of-m inf",
+    ],
 )
 def test_a_check_that_could_never_behave_is_refused_when_configured(make):
     with pytest.raises(ValueError):
         make()
+
+
+def test_a_finite_threshold_of_any_number_type_is_accepted():
+    assert ThresholdCheck("c", CPU, threshold=1).threshold == 1
+    assert NOfMCheck("c", CPU, threshold=-0.5, n=1, m=1).threshold == -0.5

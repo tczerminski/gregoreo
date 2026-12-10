@@ -21,11 +21,13 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
     SeriesRegistry,
+    UnknownSeries,
 )
 from gregoreo.domain.checks import (
     AlertTransition,
     Check,
     CheckRemoved,
+    MalformedState,
     Notification,
     SeriesCheck,
 )
@@ -808,7 +810,20 @@ class TimeSeriesStore:
             series_id: tuple(p for p in self._projections if _wants(p, series_labels))
             for series_id, series_labels in labels.items()
         }
-        self._registry.restore_last_timestamps(snapshot.last_timestamps)
+        try:
+            self._registry.restore_last_timestamps(snapshot.last_timestamps)
+        except UnknownSeries as error:
+            # A snapshot naming a series the log never defined is damage in
+            # the snapshot, like a check section that isn't its type's, so it
+            # is reported the same way: MalformedState, which the composition
+            # root turns into WalCorrupted. Options were the registry raising
+            # MalformedState itself (but UnknownSeries is right for a caller
+            # passing a bad id, and the registry doesn't know where the ids
+            # came from), the composition root catching UnknownSeries too
+            # (it would also catch a bug elsewhere and call it corruption),
+            # or translating here, the one place that knows the ids came
+            # from a snapshot (this).
+            raise MalformedState(f"last timestamps: {error}") from error
         self._open.restore(snapshot.open_alerts)
         self._config = snapshot.config
         self._applied = frozenset(snapshot.config.identities if snapshot.config else ())
