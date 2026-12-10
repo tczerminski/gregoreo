@@ -283,6 +283,11 @@ class TimeSeriesStore:
         # the retention configured today, since the record says they went.
         if forced >= 0:
             self._delete_up_to(forced)
+        # Replay brought back every retained sample, and the newest closed
+        # segment is kept whatever its age: evict as the last pass did, or
+        # a restart would answer reads with data past the TTL.
+        if self._retention is not None:
+            self._registry.evict_before(self._clock() - self._retention.ttl_ms)
         # Every check, in check order, so replay drains like the live path.
         self._touched = {id(c): c for c in self._checks}
         decided += self._settle()
@@ -552,6 +557,10 @@ class TimeSeriesStore:
 
     def _delete_up_to(self, end: int) -> None:
         """Delete the oldest closed segments that end at or before `end`."""
+        # One highest end is enough only because forced deletes are always
+        # of the oldest closed segment: every range a RetentionForced named
+        # lies before it, so whatever ends at or before it went (or was to
+        # go). Forced deletes in any other order would need each range.
         for segment in self._log.segments()[:-1]:
             if segment.end > end:
                 break

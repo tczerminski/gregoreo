@@ -200,6 +200,17 @@ def _state(store: TimeSeriesStore, checks: list, *, lsns: bool = True) -> tuple:
 # --- the equivalence, by example ---------------------------------------------
 
 
+def _per_host() -> list:
+    """The checks, one alert per host: the workload's 20 series then make
+    hundreds of decisions, not the two of one alert per check."""
+    return [
+        ThresholdCheck(
+            "hot", CPU, threshold=50.0, for_duration=2, resolve_for=2, independent_by=["host"]
+        ),
+        NOfMCheck("flappy", CPU, threshold=50.0, n=2, m=3, independent_by=["host"]),
+    ]
+
+
 def _workload(seed: int) -> list[list]:
     """2,000 samples of 20 series around both checks' threshold, in 100 batches."""
     rng = random.Random(seed)
@@ -218,14 +229,14 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed):
     sent = []
     for m, size in ((a, 1 << 30), (b, 512)):
         notifier = Notifier(seed, rate=0.1)
-        with _open(m, notifier=notifier, segment_size=size) as s:
+        with _open(m, _per_host(), notifier, segment_size=size) as s:
             for batch in _workload(seed):
                 s.append_batch(batch)
         sent.append([_without_lsn(n) for n in notifier.sent])
-    assert sent[0] == sent[1] and sent[0]
+    assert sent[0] == sent[1] and len(sent[0]) > 100
 
     def reopened(m: MemoryMedium, size: int) -> tuple:
-        checks = _checks()
+        checks = _per_host()
         with _open(m, checks, _down(), segment_size=size) as s:
             return _state(s, checks, lsns=False)
 

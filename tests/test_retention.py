@@ -27,7 +27,7 @@ from gregoreo.domain import (
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import CheckState, ThresholdCheck
 from gregoreo.domain.series import Series
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -58,17 +58,6 @@ class Recorder:
 
     def apply(self, entry: Recorded) -> None:
         self.events.append(entry.event)
-
-
-def _per_host() -> list:
-    """Task 6's checks, one alert per host: the workload's 20 series then make
-    hundreds of decisions, not the two of one alert per check."""
-    return [
-        ThresholdCheck(
-            "hot", CPU, threshold=50.0, for_duration=2, resolve_for=2, independent_by=["host"]
-        ),
-        NOfMCheck("flappy", CPU, threshold=50.0, n=2, m=3, independent_by=["host"]),
-    ]
 
 
 def _store(
@@ -111,7 +100,7 @@ def test_retention_does_not_change_any_decision(seed):
     for m, retention in ((a, None), (b, Retention(ttl_ms=10))):
         clock = Clock()
         notifier = snap.Notifier(seed, rate=0.1)
-        with _store(m, clock, retention, _per_host(), notifier, segment_size=512) as s:
+        with _store(m, clock, retention, snap._per_host(), notifier, segment_size=512) as s:
             for batch in snap._workload(seed):
                 clock.now = batch[0][1]
                 s.append_batch(batch)
@@ -122,11 +111,34 @@ def test_retention_does_not_change_any_decision(seed):
     assert len(snap._segments(b)) * 5 < len(snap._segments(a))
 
     def reopened(m: MemoryMedium, clock: Clock, retention: Retention | None) -> tuple:
-        checks = _per_host()
+        checks = snap._per_host()
         with _store(m, clock, retention, checks, snap._down(), segment_size=512) as s:
             return snap._state(s, checks)
 
     assert reopened(b, clocks[1], Retention(ttl_ms=10)) == reopened(a, clocks[0], None)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_disk_limit_does_not_change_any_decision(seed):
+    # The same workload under a disk limit of about three segments, which
+    # forces deletions the TTL would never make. RetentionForced records
+    # shift LSNs, so notifications are compared without them.
+    a, b = MemoryMedium(), MemoryMedium()
+    sent, forced = [], []
+    retention = Retention(ttl_ms=10**9, max_disk_bytes=12_000)
+    for m, r in ((a, None), (b, retention)):
+        clock = Clock()
+        notifier = snap.Notifier(seed, rate=0.1)
+        recorder = Recorder()
+        with _store(m, clock, r, [*snap._per_host(), recorder], notifier, segment_size=512) as s:
+            for batch in snap._workload(seed):
+                clock.now = batch[0][1]
+                s.append_batch(batch)
+        sent.append([snap._without_lsn(n) for n in notifier.sent])
+        forced.append([e for e in recorder.events if isinstance(e, RetentionForced)])
+    assert sent[0] == sent[1] and len(sent[0]) > 100
+    assert not forced[0] and len(forced[1]) > 50
+    assert len(snap._segments(b)) * 5 < len(snap._segments(a))
 
 
 # --- what is deleted, and when -------------------------------------------------
@@ -298,6 +310,31 @@ def test_old_samples_leave_ram_but_latest_still_answers():
         assert s._registry.last_timestamp(old.id) == 1000
         s.append({**CPU, "host": "old"}, 1101, 5.0)
         assert old.samples == [Sample(1101, 5.0)]
+
+
+def test_a_restart_does_not_bring_evicted_samples_back():
+    # The newest closed segment is kept whatever its age, so it can hold
+    # samples past the TTL; recovery replays it, then evicts them again.
+    m = MemoryMedium()
+    clock = Clock(1)
+    with _store(m, clock, Retention(ttl_ms=10), segment_size=400) as s:
+        for t in range(1, 30):
+            clock.now = t
+            s.append({"__name__": "a"}, t, 1.0)
+        count, t = len(s._log.segments()), 95
+        while len(s._log.segments()) == count:  # until the next roll
+            clock.now = t
+            s.append({"__name__": "b"}, t, 1.0)
+            t += 1
+        assert s.latest({"__name__": "a"}) == []
+        # The newest closed segment holds a's samples up to 29 (and b's at 95).
+        old = [r for r in s._log.read() if isinstance(r.event, SampleAppended)]
+        assert old[0].event.sample.timestamp < 95 - 10
+    with _store(m.crash(), clock, Retention(ttl_ms=10), segment_size=400) as s:
+        assert s.latest({"__name__": "a"}) == []
+        assert s.latest({"__name__": "b"})
+    with _store(m.crash(), clock, None, segment_size=400) as s:
+        assert s.latest({"__name__": "a"})  # without retention, nothing is evicted
 
 
 def test_a_series_drops_only_samples_before_the_cutoff():

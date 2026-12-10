@@ -91,6 +91,9 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   checks) can stretch that memory past any TTL. An alert is never left
   open by it: definitions are never deleted (the catalog), so every group
   keeps its series, and an announcement or a closing still reaches it.
+- **Eviction happens only at a roll**, of segments and of samples in RAM
+  (and once at a restart, for RAM), so a slow tenant with 64 MiB segments
+  can hold data well past its TTL until its active segment fills.
 - **Forced records age too.** A `RetentionForced` lives in a segment that
   a later forced deletion may delete; projections see every one as it is
   written. A permanent audit trail is an archive plugin's job (ADR 0019).
