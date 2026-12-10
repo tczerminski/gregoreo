@@ -90,7 +90,7 @@ def test_base_sets_the_first_lsn(): ...              # open("x", base=1000).appe
 - Modify: `gregoreo/infrastructure/medium.py` (Task 1's parked findings)
 - Create: `tests/faults.py`, `tests/test_faults.py`, `tests/test_fuzz_decoders.py`
 - Modify: existing tests to reach 100% branch coverage of the existing code (today 92%: gaps in `event_log.py`, `wal.py`, `registry.py`, `http_ingest.py`, `store.py`, `threshold.py`, `n_of_m.py`, `series.py`)
-- Create: `docs/adr/0024-tested-like-sqlite.md` (renumber the later ADRs of this plan by one: segments/catalog 0025, config 0026, snapshots 0027, retention 0028)
+- Create: `docs/adr/0024-tested-like-sqlite.md` (renumber the later ADRs of this plan by one: segments/catalog 0025, config 0026, snapshots 0027, alert level 0028, retention 0029)
 
 **Interfaces:**
 - Consumes: `MemoryMedium`, `SimulatedCrash` (Task 1).
@@ -371,12 +371,52 @@ Every recovery check gets its own refusal test (no repair, the medium unchanged)
 
 ---
 
+### Task 6b: One alert per check; `independent_by`
+
+Spec: "A check is one alert; `independent_by` splits it". User-facing explanation and the marble diagrams the tests must reproduce: `docs/checks.md`.
+
+**Files:**
+- Modify: `gregoreo/domain/checks/base.py` (`SeriesCheck` gains `independent_by`, alert state per group, alert-level drain), `threshold.py`, `n_of_m.py` (constructor + `definition()`), `gregoreo/config.py` (optional `independent_by`: list of unique strings), `gregoreo/domain/delivery.py`, `gregoreo/domain/open_alerts.py`, `gregoreo/application/store.py`, `gregoreo/infrastructure/event_log.py` (Delivered codec), `gregoreo/infrastructure/snapshot_codec.py` (pending notifications, open alerts), notifier adapters, `docs/checks.md` (drop the "Status: planned" note)
+- Create: `tests/test_alerts.py`, `docs/adr/0028-a-check-is-one-alert.md`
+
+**Interfaces:**
+- Consumes: `Transition`, `CheckRemoved`, `Notification`, `OpenAlerts`, `Delivery`, snapshot codec (Tasks 4–6).
+- Produces:
+  - `SeriesCheck(name, matcher, ..., independent_by: Sequence[str] = ())`; stored sorted and unique; in `definition()` (so in `version`) only when non-empty, so existing identities don't change.
+  - Series-level transitions become internal to the check. `drain()` returns alert-level notifications: `AlertTransition(check, version, group: Labels, from_state, to_state, lsn, timestamp, series_id, labels, value)` — `group` = the series' labels restricted to `independent_by` (missing label = ""), `series_id/labels/value` = the causing sample; states only OK and FIRING. `type Notification = AlertTransition | CheckRemoved`.
+  - Alert state per group is derived from series states (count of FIRING series), so a snapshot needs no extra section for it; `restore()` recomputes it.
+  - `Delivery`/`Delivered` and `OpenAlerts` keyed by (identity, group); dedup key (check, version, group, lsn).
+  - Announcement of a new identity: one FIRING per group with ≥1 series FIRING at the end of warm-up, at the ConfigApplied LSN.
+
+- [ ] **Step 1: Failing tests** — each diagram in `docs/checks.md` becomes a test with exactly its samples and its notifications:
+
+```python
+def test_one_alert_per_check_fires_once_and_resolves_once(): ...      # diagram 1: FIRING@a,t20; OK@b,t60; nothing at t40
+def test_independent_by_gives_one_alert_per_label_value(): ...        # diagram 2: x fires t20/resolves t60, y fires t50/resolves t70
+def test_series_without_an_independent_by_label_is_in_the_empty_group(): ...
+def test_evaluation_stays_per_series(): ...                           # diagram 3: nothing fires
+def test_pending_series_do_not_open_the_alert(): ...
+def test_changing_independent_by_is_a_new_identity(): ...             # close + announce per group
+def test_empty_independent_by_keeps_the_old_version(): ...            # identities from Task 3 unchanged
+def test_duplicate_after_crash_has_the_same_key(): ...                # Delivered not durable -> same (check, version, group, lsn)
+def test_restored_check_decides_like_the_original_at_alert_level(): ...
+def test_config_rejects_bad_independent_by(): ...                     # not a list, non-strings, duplicates
+```
+  Plus: Delivered and snapshot decoders keep the fuzz property (WalCorrupted or exact re-encode) with the new group field; the Task 6 stateful equivalence test runs at alert level; a `for_each_failure` scenario of an alert firing and resolving across crashes.
+- [ ] **Step 2: Run** `uv run pytest tests/test_alerts.py -q` — Expected: FAIL.
+- [ ] **Step 3: Implement.** Why-comments: alert level in the write path vs Alertmanager grouping at send time; per-series evaluation kept (diagram 3).
+- [ ] **Step 4: Run** `uv run pytest -q` — Expected: all pass, coverage 100%.
+- [ ] **Step 5: ADR 0028** — one alert per check; `independent_by`; notification key; receiver contract (duplicates, resolve without trigger); README ADR row.
+- [ ] **Step 6: Commit** — `"A check is one alert, split by independent_by (ADR 0028)"`
+
+---
+
 ### Task 7: Retention
 
 **Files:**
 - Modify: `gregoreo/application/store.py`, `gregoreo/domain/registry.py`, `gregoreo/domain/series.py`, `gregoreo/domain/events.py`, `gregoreo/infrastructure/event_log.py` (`RETENTION_FORCED = 11`), `gregoreo/infrastructure/tenant_log.py`, `gregoreo/__init__.py`, `README.md`
 - Create: `tests/test_retention.py`
-- Create: `docs/adr/0028-retention-ttl-per-tenant.md`; update `docs/adr/0019-...md` (refined by 0028; dashboard downsampling stays inside gregoreo, later)
+- Create: `docs/adr/0029-retention-ttl-per-tenant.md`; update `docs/adr/0019-...md` (refined by 0029; dashboard downsampling stays inside gregoreo, later)
 
 **Interfaces:**
 - Consumes: `Retention` (Task 3), `roll` (Task 6), `segments()`/`delete_segment()` (Task 2), `Medium.size` (Task 1).
@@ -406,8 +446,8 @@ def test_without_retention_nothing_is_deleted(): ...
 - [ ] **Step 2: Run** `uv run pytest tests/test_retention.py -q` — Expected: FAIL.
 - [ ] **Step 3: Implement.** Why-comments: wall clock vs data time (retention is policy, not a decision); far-future rejection (one sample from 2030 would age out a tenant).
 - [ ] **Step 4: Run** `uv run pytest -q`, `uv run ruff check . && uv run ruff format --check .` — Expected: all pass, clean.
-- [ ] **Step 5: ADR 0028 + README** — TTL per tenant (two TTLs = two tenants); deletion conditions; disk limit off by default, `RetentionForced` when it bites (Prometheus' `retention.size` analogue); RAM eviction; ingestion bounds; the disk medium as the next project. README "Status" and the ADR index rows.
-- [ ] **Step 6: Commit** — `"Deletes segments past the tenant's TTL without changing a decision (ADR 0028)"`
+- [ ] **Step 5: ADR 0029 + README** — TTL per tenant (two TTLs = two tenants); deletion conditions; disk limit off by default, `RetentionForced` when it bites (Prometheus' `retention.size` analogue); RAM eviction; ingestion bounds; the disk medium as the next project. README "Status" and the ADR index rows.
+- [ ] **Step 6: Commit** — `"Deletes segments past the tenant's TTL without changing a decision (ADR 0029)"`
 
 ---
 

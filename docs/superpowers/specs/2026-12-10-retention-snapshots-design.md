@@ -192,6 +192,34 @@ dedicated instance or shares one.
 - Name uniqueness (today's rule) applies within one loaded config. A name
   being replaced is not a duplicate.
 
+### A check is one alert; `independent_by` splits it (user's decision, after Task 5)
+
+Explained with marble diagrams in `docs/checks.md`.
+
+- **Evaluation stays per series**: state, `for_duration`/`resolve_for`
+  clocks and warm-up belong to one series' history. A shared state would
+  add up samples of different series into a duration no series held.
+- **The alert is per check** by default: FIRING when the first series of
+  the check enters FIRING, OK when the last firing series leaves it.
+  Series joining or leaving while the alert is firing send nothing; PENDING
+  series don't open the alert. Users who want separate alerts define
+  separate checks, or list labels in **`independent_by`**: one alert per
+  combination of those labels' values (a missing label counts as empty).
+  `independent_by` is part of the check's definition, so of its identity.
+- **Notifications, `Delivered` and `OpenAlerts` move to the alert level.**
+  An alert's notification is keyed (check, version, group, lsn), where
+  group = the `independent_by` label values and lsn = the sample that
+  changed the alert's state; it carries that causing series, labels and
+  value as context. `CheckRemoved` is unchanged (already per check). A new
+  identity announces per group that ends warm-up firing.
+- Why not Alertmanager-style grouping after the fact: here the labels
+  decide what an alert *is*, in the write path, so the log holds alert
+  decisions with LSNs, deduplicable and replayable; grouping at send time
+  would leave per-series decisions as the facts and the alert as a
+  derived, unlogged view.
+- Order: Task 6 (snapshots) finishes as briefed; Task 6b changes the
+  notification level and the codecs it touches; then retention.
+
 ### Snapshots at the start of every segment
 
 - When a segment rolls over, the new segment begins with a snapshot: the
