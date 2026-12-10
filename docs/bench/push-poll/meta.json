@@ -1,5 +1,5 @@
 {
-  "commit": "7e8e73a",
+  "commit": "45b8fe8",
   "sync_method": "fdatasync",
   "python": "3.13.13",
   "python_implementation": "CPython",
@@ -108,7 +108,7 @@
     "storm wal-batch N=10000 K=100",
     "mixed wal-batch N=10000"
   ],
-  "started_utc": "2026-12-09T20:43:56.278905+00:00",
-  "finished_utc": "2026-12-09T21:18:32.418396+00:00",
-  "runtime_s": 2076.1
+  "started_utc": "2026-12-10T09:56:11.941732+00:00",
+  "finished_utc": "2026-12-10T10:29:37.045413+00:00",
+  "runtime_s": 2005.1
 }
