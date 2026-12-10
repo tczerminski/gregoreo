@@ -1,0 +1,52 @@
+# 18. One file is the source of truth; derived files are allowed
+
+- Status: Accepted
+- Date: 2026-12-10
+- Refines: ADR 0009 ("the store's whole durable state is the one WAL file")
+
+## Context
+
+ADR 0009 made the store one file, after SQLite: one thing to run, copy and
+back up. Taken literally, it also forbids files that only make the data
+easier to use. Take an audit history of notifications that people outside
+gregoreo can read: grep it, send it to a SIEM, hand it to an auditor. Its
+facts are already in the log, as `Delivered` events (ADR 0017).
+
+SQLite draws the same line. The database file is the truth. In WAL mode the
+`-shm` file is only an index and can be rebuilt from the database.
+
+## Decision
+
+- **Durable state lives only in the WAL.** Anything whose loss would lose
+  data is a record in the log. This part of ADR 0009 is unchanged.
+- **A derived file is allowed** if:
+  - deleting it loses nothing;
+  - the store rebuilds it from the log;
+  - nothing reads it back as input. The store never trusts it over the log.
+- **A file that doesn't meet those conditions** (snapshots, segments,
+  anything that becomes the only copy of something) is a second source of
+  truth and still needs its own ADR, as in ADR 0009.
+
+## Options
+
+- **Literally one file (ADR 0009 as written).** The simplest rule, but it
+  pushes every export out of gregoreo into an external tool reading the
+  WAL's binary format.
+- **Any file, decided case by case.** Every file would be a new thing to
+  back up and keep in step with the log. That's the complexity the rule
+  exists to prevent.
+- **Source of truth vs derived (chosen).** Backups and recovery still deal
+  with one file. Derived files are disposable conveniences.
+
+## Consequences
+
+- A notification audit file (JSON Lines from `Delivered`, say) can be added
+  when it's needed. It is a projection written to disk.
+- **Retention will test this rule.** Once old WAL segments are dropped
+  (snapshots, retention), the history in them leaves the log. A derived file
+  that keeps it would then become its only copy, and stop being derived.
+  Before that happens, choose and write down one of:
+  - keep `Delivered` and other alerting events in the log longer than
+    samples;
+  - accept the audit file as a second source of truth, with its own
+    durability.

@@ -1,6 +1,6 @@
 # 9. Delivery position is a DELIVERED record in the WAL; the store is one file
 
-- Status: Accepted; "not a domain event" and the position-only record superseded by 0017
+- Status: Accepted; "not a domain event" and the position-only record superseded by 0017; the one-file rule refined by 0018 (derived files allowed)
 - Date: 2026-12-09
 - Commits: 2601968, d3e256b
 
