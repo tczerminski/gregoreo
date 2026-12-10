@@ -1,0 +1,87 @@
+import contextlib
+
+import pytest
+
+from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
+from tests.faults import for_each_failure
+
+
+def _three_appends(m):
+    f = m.open("x")
+    list(f.recover())
+    for i in range(3):
+        f.append(1, bytes([i]))
+
+
+def test_for_each_failure_visits_every_write():
+    seen = []
+
+    def check(m):
+        f = m.open("x")
+        seen.append([p for _, _, p in f.recover()])
+
+    assert for_each_failure(_three_appends, check, torn=False) == 3
+    assert seen == [[], [b"\x00"], [b"\x00", b"\x01"], [b"\x00", b"\x01", b"\x02"]]
+
+
+def test_torn_failures_run_after_each_clean_one():
+    seen = []
+
+    def check(m):
+        seen.append((m.size("x"), [p for _, _, p in m.open("x").recover()]))
+
+    assert for_each_failure(_three_appends, check) == 3
+    # Per write: the clean failure, then the torn one (more bytes, same records).
+    records = [[], [b"\x00"], [b"\x00", b"\x01"]]
+    assert [r for _, r in seen] == [r for r in records for _ in range(2)] + [
+        records[-1] + [b"\x02"]
+    ]
+    assert all(clean < torn for (clean, _), (torn, _) in zip(seen[0:6:2], seen[1:6:2], strict=True))
+
+
+def test_each_run_gets_a_fresh_medium():
+    media = []
+
+    def scenario(m):
+        media.append(m)
+        _three_appends(m)
+
+    for_each_failure(scenario, lambda m: None, torn=False)
+    assert len({id(m) for m in media}) == len(media) == 4
+
+
+def test_failures_count_writes_across_files():
+    def scenario(m):
+        a, b = m.open("a"), m.open("b")
+        list(a.recover())
+        list(b.recover())
+        a.append(1, b"a")
+        b.append(1, b"b")
+
+    assert for_each_failure(scenario, lambda m: None, torn=False) == 2
+
+
+def test_a_failing_check_names_the_write():
+    def check(m):
+        assert len(list(m.open("x").recover())) != 1
+
+    with pytest.raises(AssertionError, match="write 2"):
+        for_each_failure(_three_appends, check, torn=False)
+
+
+def test_a_scenario_that_swallows_the_crash_is_refused():
+    def scenario(m):
+        f = m.open("x")
+        list(f.recover())
+        with contextlib.suppress(SimulatedCrash):  # the bug under test
+            f.append(1, b"a")
+
+    with pytest.raises(AssertionError, match="swallowed"):
+        for_each_failure(scenario, lambda m: None)
+
+
+def test_a_scenario_without_writes_is_checked_once():
+    checked = []
+    assert for_each_failure(lambda m: None, checked.append) == 0
+    assert len(checked) == 1
+    assert isinstance(checked[0], MemoryMedium)

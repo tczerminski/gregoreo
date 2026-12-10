@@ -303,7 +303,18 @@ def _decode_definition(payload: bytes, pos: int) -> tuple[SeriesDefined, int]:
             raw = payload[pos : pos + n]
             if len(raw) != n:
                 raise WalCorrupted("truncated definition")
-            pair.append(raw.decode("utf-8"))
+            try:
+                pair.append(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                raise WalCorrupted("bad label string") from None
             pos += n
         pairs.append((pair[0], pair[1]))
-    return SeriesDefined(SeriesId(series_id), Labels(tuple(pairs))), pos
+    # Labels checks its own invariant (sorted, unique names) with ValueError,
+    # right for a caller building labels; here it means the bytes are not
+    # what we wrote, so it is corruption like any other bad field. Found by
+    # the fuzz test (tests/test_fuzz_decoders.py), as was the UTF-8 case.
+    try:
+        labels = Labels(tuple(pairs))
+    except ValueError:
+        raise WalCorrupted("labels not sorted or not unique") from None
+    return SeriesDefined(SeriesId(series_id), labels), pos

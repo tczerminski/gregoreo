@@ -1,7 +1,12 @@
 import pytest
 
-from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, WriteAheadLog
+from gregoreo.infrastructure.medium import _TORN, MemoryMedium, RecordFile, SimulatedCrash
+from gregoreo.infrastructure.wal import (
+    HEADER_SIZE,
+    MAX_PAYLOAD_SIZE,
+    WalCorrupted,
+    WriteAheadLog,
+)
 
 
 @pytest.fixture(params=["memory", "disk"])
@@ -132,3 +137,174 @@ def test_names_size_and_delete():
     assert m.size("a") == HEADER_SIZE + 3
     m.delete("a")
     assert m.names() == ["b"]
+
+
+# Damage tests need to reach behind the file: tear its tail, or break a
+# record that valid ones follow. Each medium does it its own way (garbage
+# bytes and a flipped byte on disk, a torn entry in memory), so a small
+# harness per medium hides how; the assertions are shared.
+class _MemoryHarness:
+    def __init__(self, tmp_path):
+        self._medium = MemoryMedium()
+
+    def open(self):
+        return self._medium.open("f")
+
+    def tear_tail(self):
+        self._medium.tear("f")
+
+    def damage_first_record(self):
+        # The model has no bytes to flip; a torn entry in the record's place
+        # is what a damaged record is to it.
+        self._medium._files["f"].entries[0] = _TORN
+
+    def restart(self):
+        self._medium = self._medium.crash()
+        return self.open()
+
+
+class _DiskHarness:
+    def __init__(self, tmp_path):
+        self._path = tmp_path / "f"
+        self._open = []
+
+    def open(self):
+        f = WriteAheadLog(self._path)
+        self._open.append(f)
+        return f
+
+    def tear_tail(self):
+        with open(self._path, "ab") as raw:
+            raw.write(b"\x07" * (HEADER_SIZE - 1))
+
+    def damage_first_record(self):
+        data = bytearray(self._path.read_bytes())
+        data[HEADER_SIZE] ^= 0xFF  # the first payload byte of the first record
+        self._path.write_bytes(bytes(data))
+
+    def restart(self):
+        for f in self._open:
+            f.close()
+        self._open.clear()
+        return self.open()
+
+    def close(self):
+        for f in self._open:
+            f.close()
+
+
+@pytest.fixture(params=["memory", "disk"])
+def f_factory(request, tmp_path):
+    harness = (_MemoryHarness if request.param == "memory" else _DiskHarness)(tmp_path)
+    yield harness
+    if isinstance(harness, _DiskHarness):
+        harness.close()
+
+
+def test_torn_tail_is_cut(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    first = f.append(1, b"a")
+    f_factory.tear_tail()
+    g = f_factory.restart()
+    assert [(lsn, p) for lsn, _, p in g.recover()] == [(first, b"a")]
+    assert g.end == first + HEADER_SIZE + 1
+    assert g.append(2, b"b") == first + HEADER_SIZE + 1
+
+
+def test_corruption_before_valid_records_is_fatal(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    for payload in (b"one", b"two", b"three"):
+        f.append(1, payload)
+    f_factory.damage_first_record()
+    with pytest.raises(WalCorrupted):
+        list(f_factory.restart().recover())
+
+
+def test_read_from_inside_a_record_is_corruption(f):
+    lsn = f.append(1, b"abc")
+    with pytest.raises(WalCorrupted):
+        list(f.read(lsn + 1))
+
+
+def test_oversized_payload_is_refused(f):
+    with pytest.raises(ValueError):
+        f.append(1, b"x" * (MAX_PAYLOAD_SIZE + 1))
+    assert f.append(1, b"x" * MAX_PAYLOAD_SIZE) == 0
+
+
+def test_disk_log_satisfies_the_protocol(tmp_path):
+    wal = WriteAheadLog(tmp_path / "f")
+    try:
+        assert isinstance(wal, RecordFile)
+        assert isinstance(MemoryMedium().open("f"), RecordFile)
+    finally:
+        wal.close()
+
+
+def test_failure_at_a_write_counts_from_one():
+    with pytest.raises(ValueError):
+        MemoryMedium().fail_after(0)
+
+
+def test_torn_failure_leaves_a_torn_tail_that_recovery_cuts():
+    m = MemoryMedium()
+    f = m.open("x")
+    list(f.recover())
+    first = f.append(1, b"a")
+    m.fail_after(1, torn=True)
+    with pytest.raises(SimulatedCrash):
+        f.append(1, b"b")
+    after = m.crash()
+    assert after.size("x") > HEADER_SIZE + 1  # the torn bytes are there
+    g = after.open("x")
+    assert [lsn for lsn, _, _ in g.recover()] == [first]
+    assert after.size("x") == HEADER_SIZE + 1
+
+
+def test_tearing_a_torn_tail_again_changes_nothing():
+    # On disk a run of garbage at the end is one torn tail, however many
+    # writes left it; the model must not turn it into "corruption".
+    m = MemoryMedium()
+    f = m.open("x")
+    list(f.recover())
+    f.append(1, b"a")
+    m.tear("x")
+    size = m.size("x")
+    m.tear("x")
+    assert m.size("x") == size
+    assert [p for _, _, p in m.crash().open("x").recover()] == [b"a"]
+
+
+def test_a_crashed_medium_refuses_everything():
+    m = MemoryMedium()
+    list(m.open("x").recover())
+    m.crash()
+    for call in (m.names, lambda: m.open("x"), lambda: m.delete("x"), lambda: m.size("x")):
+        with pytest.raises(RuntimeError):
+            call()
+    with pytest.raises(RuntimeError):
+        m.tear("x")
+
+
+def test_reopening_with_another_base_is_refused():
+    m = MemoryMedium()
+    list(m.open("x", base=1000).recover())
+    with pytest.raises(ValueError):
+        m.open("x", base=0)
+    f = m.open("x", base=1000)
+    list(f.recover())
+    assert f.end == 1000
+
+
+def test_a_handle_reads_only_up_to_its_own_end(f_factory):
+    # Two handles on one file: what one appends, the other does not see
+    # until it recovers again. On disk `read` stops at the handle's end.
+    a, b = f_factory.open(), f_factory.open()
+    list(a.recover())
+    first = a.append(1, b"a")
+    list(b.recover())
+    a.append(1, b"b")
+    assert [lsn for lsn, _, _ in b.read()] == [first]
+    assert [p for _, _, p in b.recover()] == [b"a", b"b"]

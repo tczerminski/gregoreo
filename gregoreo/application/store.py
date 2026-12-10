@@ -365,7 +365,11 @@ class TimeSeriesStore:
                         self._quarantine(projection, entry.lsn, error)
                 # A projection that raised was quarantined before it could join.
                 self._routes[series_id] = tuple(route)
-            case Delivered(_, deliveries):
+            # No case for "none of these": the three are every kind of
+            # DomainEvent, and the registry, which ran first, refuses others.
+            # So the match never falls through, which coverage counts as a
+            # branch never taken.
+            case Delivered(_, deliveries):  # pragma: no branch
                 # Routed like the samples it is about: to the projections that
                 # observe one of its series, and to every one that isn't an
                 # Observer. Sending it to all would undo routing: every check

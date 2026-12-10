@@ -115,7 +115,12 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
                 return ThresholdState(ThresholdPhase.OK, last_seen=now)
             case ((ThresholdPhase.FIRING | ThresholdPhase.RESOLVING), True):
                 return ThresholdState(ThresholdPhase.FIRING, last_seen=now)
-        raise AssertionError(f"unhandled {current.phase} / above={above}")
+        # The cases above cover every phase with both values of `above`, so
+        # this can't run; it is SQLite's assert(): a phase added later
+        # without its cases fails loudly here instead of returning None.
+        raise AssertionError(  # pragma: no cover (unreachable while the match is exhaustive)
+            f"unhandled {current.phase} / above={above}"
+        )
 
     @staticmethod
     def _wait(

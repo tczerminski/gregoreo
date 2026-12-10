@@ -1,4 +1,5 @@
 import os
+import struct
 
 import pytest
 
@@ -114,3 +115,46 @@ def test_creating_the_log_syncs_its_directory_once(tmp_path, monkeypatch):
     WriteAheadLog(path).close()
     WriteAheadLog(path).close()  # opening an existing log changes no directory entry
     assert synced == [str(tmp_path)]
+
+
+def _open_fds() -> int:
+    return len(os.listdir("/dev/fd"))
+
+
+def test_a_log_whose_directory_cannot_be_synced_is_not_opened(tmp_path, monkeypatch):
+    import gregoreo.infrastructure.wal as wal_module
+
+    def fail(path):
+        raise OSError("sync failed")
+
+    monkeypatch.setattr(wal_module, "sync_directory", fail)
+    before = _open_fds()
+    with pytest.raises(OSError, match="sync failed"):
+        WriteAheadLog(tmp_path / "wal.bin")
+    assert _open_fds() == before  # and its descriptor is not leaked
+
+
+def test_a_short_write_is_an_error_and_the_end_stays(wal, monkeypatch):
+    end = wal.end
+    monkeypatch.setattr(os, "pwritev", lambda fd, buffers, offset: 3)
+    with pytest.raises(OSError, match="short write"):
+        wal.append(0, b"payload")
+    assert wal.end == end
+
+
+@pytest.mark.parametrize("wrong", ["length past the end", "checksum"])
+def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path, wal, wrong):
+    # Recovery tells a torn tail from corruption by searching the rest of the
+    # file for a valid record. A header that names its own position is not
+    # enough to count as one: its length must fit and its checksum match.
+    first = wal.append(0, b"first")
+    end = wal.end
+    fake_at = end + 1
+    payload = b"xyz"
+    length = 1_000 if wrong == "length past the end" else len(payload)
+    fake = struct.pack("<IIQB", 0, length, fake_at, 0) + payload
+    with open(path, "ab") as f:
+        f.write(b"\x00" + fake)
+
+    assert list(wal.recover()) == [(first, 0, b"first")]
+    assert os.path.getsize(path) == end

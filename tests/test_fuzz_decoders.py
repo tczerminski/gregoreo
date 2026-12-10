@@ -1,0 +1,111 @@
+"""Decoders against arbitrary and damaged bytes (docs/adr/0024).
+
+Whatever is on disk, a decoder either refuses it with WalCorrupted or
+returns records that are really there. Any other exception would stop a
+restart with a confusing error; a wrong record would be worse.
+"""
+
+import struct
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from gregoreo.domain import Delivered, SampleAppended, SeriesDefined
+from gregoreo.infrastructure.event_log import (
+    _DELIVERED,
+    RecordType,
+    WalEventLog,
+    _decode,
+    _encode_delivery,
+)
+from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, WriteAheadLog
+
+_LSN = 4096
+_RECORD_TYPES = st.sampled_from([RecordType.EVENTS, RecordType.DELIVERED]) | st.integers(0, 255)
+
+
+def _encode(events) -> bytes:
+    """Encode decoded events back into the payload they must have come from."""
+    if len(events) == 1 and isinstance(events[0], Delivered):
+        d = events[0]
+        return _DELIVERED.pack(d.up_to, len(d.deliveries)) + b"".join(
+            _encode_delivery(x) for x in d.deliveries
+        )
+    assert all(isinstance(e, SampleAppended | SeriesDefined) for e in events)
+    return WalEventLog.encode(events).data
+
+
+def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
+    try:
+        recorded = list(_decode(_LSN, rtype, payload))
+    except WalCorrupted:
+        return
+    # Decoding is exact: what came out encodes back to the same bytes, and
+    # every event's LSN points inside the record it came from.
+    assert _encode([r.event for r in recorded]) == payload
+    assert all(_LSN <= r.lsn < _LSN + HEADER_SIZE + max(len(payload), 1) for r in recorded)
+
+
+@given(st.binary(max_size=512), _RECORD_TYPES)
+def test_any_payload_decodes_or_is_corruption(payload, rtype):
+    _decodes_exactly_or_refuses(payload, rtype)
+
+
+_U64 = st.integers(0, 2**64 - 1)
+
+
+@st.composite
+def _structured_payload(draw):
+    """Bytes shaped like an EVENTS payload, so fuzzing goes past the first byte."""
+    parts = []
+    for _ in range(draw(st.integers(1, 4))):
+        if draw(st.booleans()):
+            series_id, timestamp, value = draw(_U64), draw(_U64), draw(st.floats())
+            parts.append(b"\x00" + struct.pack("<QQd", series_id, timestamp, value))
+        else:
+            # Labels drawn as raw bytes: not always UTF-8, sorted or unique,
+            # and the count may not match the pairs that follow.
+            names = draw(st.lists(st.binary(max_size=8), max_size=3))
+            body = b"".join(bytes([len(n)]) + n for n in names for _ in range(2))
+            head = struct.pack("<QB", draw(_U64), draw(st.integers(0, 4)))
+            parts.append(b"\x01" + head + body)
+    data = b"".join(parts)
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_structured_payload())
+def test_events_shaped_payload_decodes_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.EVENTS)
+
+
+# No deadline: every append is synced (F_FULLFSYNC on macOS), and a slow CI
+# disk can take longer than Hypothesis' 200 ms per example without any bug.
+@settings(deadline=None)
+@given(
+    st.lists(st.binary(max_size=64), min_size=1, max_size=20),
+    st.data(),
+)
+def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, data):
+    path = tmp_path_factory.mktemp("wal") / "log"
+    wal = WriteAheadLog(path)
+    list(wal.recover())
+    written = [(wal.append(i % 256, p), i % 256, p) for i, p in enumerate(records)]
+    wal.close()
+
+    raw = bytearray(path.read_bytes())
+    if data.draw(st.booleans(), label="truncate"):
+        raw = raw[: data.draw(st.integers(0, len(raw) - 1), label="cut at")]
+    else:
+        at = data.draw(st.integers(0, len(raw) - 1), label="flip at")
+        raw[at] ^= data.draw(st.integers(1, 255), label="xor")
+    path.write_bytes(bytes(raw))
+
+    wal = WriteAheadLog(path)
+    try:
+        recovered = list(wal.recover())
+    except WalCorrupted:
+        return
+    finally:
+        wal.close()
+    assert recovered == written[: len(recovered)]

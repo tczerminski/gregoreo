@@ -28,3 +28,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0021 | [Charts are drawn twice: light, and a chosen dark theme](0021-charts-in-light-and-dark.md) | Accepted |
 | 0022 | [The Python prototype aims at correct features; performance waits for a Rust rewrite](0022-python-prototype-correctness-first-rust-later.md) | Accepted |
 | 0023 | [Core first, over a storage medium port](0023-core-first-over-a-storage-medium.md) | Accepted |
+| 0024 | [Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders](0024-tested-like-sqlite.md) | Accepted |

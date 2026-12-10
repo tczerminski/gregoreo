@@ -135,6 +135,8 @@ class RecordBatch:
                 del self._new[labels]
                 del self._last[series_id]
                 self._next_id = series_id  # it was the last one handed out
-            case None:
+            # `_undo` only ever holds the two shapes above or None, so the
+            # match never falls through; coverage counts that as a branch.
+            case None:  # pragma: no branch
                 raise RuntimeError("nothing to undo")
         self._undo = None

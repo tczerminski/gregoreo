@@ -374,3 +374,22 @@ def test_n_of_m_window_does_not_move_on_nan():
     assert feed(check, log.sample(1, 1, NAN), log.sample(1, 2, NAN)) == []
     assert check.state(SeriesId(1)).recent == (True,)
     assert moves(feed(check, log.sample(1, 3, 1.0))) == [(OK, FIRING)]
+
+
+# --- Configuration --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: ThresholdCheck("c", CPU, threshold=0.9, for_duration=-1),
+        lambda: ThresholdCheck("c", CPU, threshold=0.9, resolve_for=-1),
+        lambda: ThresholdCheck("c", CPU, threshold=0.9, max_gap=0),
+        lambda: NOfMCheck("c", CPU, threshold=0.9, n=0, m=3),
+        lambda: NOfMCheck("c", CPU, threshold=0.9, n=4, m=3),
+    ],
+    ids=["negative for", "negative resolve_for", "zero max_gap", "n of 0", "n above m"],
+)
+def test_a_check_that_could_never_behave_is_refused_when_configured(make):
+    with pytest.raises(ValueError):
+        make()

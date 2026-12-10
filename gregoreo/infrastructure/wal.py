@@ -33,10 +33,15 @@ HEADER_SIZE = _HEADER.size
 _SEED = struct.Struct("<QB")
 
 
+# Only one of the two branches below runs on a given platform, so each is
+# excluded from coverage; CI runs the tests on Linux and on macOS, so each is
+# exercised by every append there (and test_sync_method_matches_the_platform
+# checks the choice). Measuring them would need a combined report from both
+# runners, a CI step that buys nothing these tests don't already show.
 if hasattr(fcntl, "F_FULLFSYNC"):
-    SYNC_METHOD = "F_FULLFSYNC"
+    SYNC_METHOD = "F_FULLFSYNC"  # pragma: no cover (macOS only, see above)
 
-    def sync(fd: int) -> None:
+    def sync(fd: int) -> None:  # pragma: no cover (macOS only, see above)
         """Make a file's data durable.
 
         macOS needs F_FULLFSYNC: a plain fsync hands the data to the drive but
@@ -45,7 +50,7 @@ if hasattr(fcntl, "F_FULLFSYNC"):
         # Much slower than fsync (it is most of an append's cost, see the
         # benchmark), but fsync alone would make "durable" a lie on macOS.
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
-else:
+else:  # pragma: no cover (Linux only, see above)
     SYNC_METHOD = "fdatasync"
 
     def sync(fd: int) -> None:

@@ -3,8 +3,11 @@ import logging
 import pytest
 
 from gregoreo import open_store
-from gregoreo.domain import SampleAppended
+from gregoreo.application import TimeSeriesStore
+from gregoreo.domain import Delivered, SampleAppended
 from gregoreo.domain.checks import CheckState, ThresholdCheck, Transition
+from gregoreo.infrastructure.event_log import WalEventLog
+from gregoreo.infrastructure.medium import MemoryMedium
 
 OK, FIRING = CheckState.OK, CheckState.FIRING
 CPU = {"__name__": "cpu"}
@@ -125,3 +128,47 @@ def test_decisions_made_before_the_failure_are_still_owed_after_restart(path):
         assert [q.lsn for q in store.quarantined] == [poisoned]
     # The decision at `fired` was made from a healthy state: it is still owed.
     assert [(t.check, t.lsn) for t in notifier.sent] == [("buggy", fired)]
+
+
+def _memory_store(projections, notifier=None) -> TimeSeriesStore:
+    return TimeSeriesStore(WalEventLog(MemoryMedium().open("log")), projections, notifier)
+
+
+def test_a_projection_failing_on_a_delivery_round_is_quarantined():
+    class FailsOnDelivered:
+        def apply(self, entry) -> None:
+            if isinstance(entry.event, Delivered):
+                raise RuntimeError("bug on Delivered")
+
+    buggy = FailsOnDelivered()
+    store = _memory_store(
+        [buggy, ThresholdCheck("cpu_high", CPU, threshold=0.9)], RecordingNotifier()
+    )
+    store.append(CPU, timestamp=1, value=1.0)  # fires, is delivered: a Delivered record
+    [q] = store.quarantined
+    assert (q.projection, type(q.error)) == (buggy, RuntimeError)
+    store.append(CPU, timestamp=2, value=0.1)  # and the store goes on
+
+
+def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(caplog):
+    class BrokenThrough(BuggyCheck):
+        """Once its apply has failed, its drain fails too."""
+
+        broken = False
+
+        def evaluate(self, current, sample):
+            self.broken = sample.value == POISON
+            return super().evaluate(current, sample)
+
+        def drain(self):
+            if self.broken:
+                raise RuntimeError("drain broken as well")
+            return super().drain()
+
+    healthy = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    notifier = RecordingNotifier()
+    store = _memory_store([BrokenThrough(), healthy], notifier)
+    with caplog.at_level(logging.ERROR):
+        write(store)
+    assert "could not drain quarantined check buggy" in caplog.text
+    assert [t.check for t in notifier.sent] == ["cpu_high", "cpu_high"]

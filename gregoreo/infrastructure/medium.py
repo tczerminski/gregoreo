@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
@@ -10,9 +10,13 @@ from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrup
 #
 # RecordFile is exactly the surface WriteAheadLog already has, so the existing
 # WAL is a RecordFile with base 0 and needs no change. Making it a Protocol
-# (structural) rather than a base class keeps wal.py untouched.
+# (structural) rather than a base class keeps wal.py untouched. It is
+# runtime_checkable so a contract test can assert that WriteAheadLog still
+# has the whole surface; the check only looks at names, not signatures,
+# which is why the behaviour is pinned by the shared contract tests.
 
 
+@runtime_checkable
 class RecordFile(Protocol):
     """One append-only log of typed records; LSN = byte offset (see WriteAheadLog)."""
 
@@ -85,13 +89,9 @@ class MemoryRecordFile:
         self._file = file
         self._end: int | None = None
 
-    def _check_alive(self) -> None:
-        if not self._medium._alive:
-            raise RuntimeError("medium crashed - reopen it through crash()")
-
     @property
     def end(self) -> int:
-        self._check_alive()
+        self._medium._check_alive()
         if self._end is None:
             raise RuntimeError("WAL not recovered yet")
         return self._end
@@ -103,13 +103,13 @@ class MemoryRecordFile:
         lsn = self.end
         if len(payload) > MAX_PAYLOAD_SIZE:
             raise ValueError("WAL - payload too large")
-        self._medium._maybe_fail()
+        self._medium._maybe_fail(self._file)
         self._file.entries.append((lsn, rtype, payload))
         self._end = lsn + HEADER_SIZE + len(payload)
         return lsn
 
     def recover(self) -> Iterator[tuple[int, int, bytes]]:
-        self._check_alive()
+        self._medium._check_alive()
         self._end = None
         entries = self._file.entries
         lsn = self._file.base
@@ -155,22 +155,36 @@ class MemoryMedium:
         self._files: dict[str, _File] = {}
         self._alive = True
         self._appends_until_failure: int | None = None
+        self._torn_failure = False
+
+    def _check_alive(self) -> None:
+        # Every entry point checks, not just open: a dead process can't
+        # delete or measure files either, and a test that does so by mistake
+        # would otherwise see a state no restart could.
+        if not self._alive:
+            raise RuntimeError("medium crashed - reopen it through crash()")
 
     def names(self) -> list[str]:
+        self._check_alive()
         return sorted(self._files)
 
     def open(self, name: str, base: int = 0) -> MemoryRecordFile:
-        if not self._alive:
-            raise RuntimeError("medium crashed - reopen it through crash()")
+        self._check_alive()
         # An existing file keeps the base it was created with: a record's LSN
-        # is stored in it, so the base cannot change afterwards.
+        # is stored in it, so the base cannot change afterwards. Asking for
+        # another one is a caller's bug (it believes the file starts
+        # elsewhere), so it is refused rather than silently ignored.
         file = self._files.setdefault(name, _File(base))
+        if file.base != base:
+            raise ValueError(f"{name} starts at {file.base}, not {base}")
         return MemoryRecordFile(self, file)
 
     def delete(self, name: str) -> None:
+        self._check_alive()
         del self._files[name]
 
     def size(self, name: str) -> int:
+        self._check_alive()
         return self._files[name].size()
 
     def crash(self) -> "MemoryMedium":
@@ -188,17 +202,42 @@ class MemoryMedium:
         return after
 
     def tear(self, name: str) -> None:
-        """Append a torn record, as a power cut in the middle of a write leaves."""
-        self._files[name].entries.append(_TORN)
+        """Append a torn record, as a power cut in the middle of a write leaves.
 
-    def fail_after(self, n: int) -> None:
-        """The n-th next `append` on any file raises SimulatedCrash and stores nothing."""
+        Tearing a tail that is already torn changes nothing: on disk a run of
+        garbage at the end is one torn tail, however many writes left it, and
+        recovery cuts it whole. Two torn entries in a row would instead read
+        as a damaged record followed by more data.
+        """
+        self._check_alive()
+        entries = self._files[name].entries
+        if not entries or entries[-1] is not _TORN:
+            entries.append(_TORN)
+
+    def fail_after(self, n: int, *, torn: bool = False) -> None:
+        """The n-th next `append` on any file raises SimulatedCrash.
+
+        Clean (`torn=False`): nothing of the record is stored, the power went
+        before the write. Torn: part of it is, the power went during the write.
+        Both happen on disk and recovery must handle both, which is why the
+        failure loop (tests/faults.py) runs each.
+        """
+        if n < 1:
+            raise ValueError("fail_after counts appends from 1")
         self._appends_until_failure = n
+        self._torn_failure = torn
 
-    def _maybe_fail(self) -> None:
+    def _maybe_fail(self, file: _File) -> None:
         if self._appends_until_failure is None:
             return
         self._appends_until_failure -= 1
         if self._appends_until_failure == 0:
             self._appends_until_failure = None
+            if self._torn_failure:
+                file.entries.append(_TORN)
             raise SimulatedCrash
+
+    @property
+    def failure_pending(self) -> bool:
+        """Whether a `fail_after` failure is armed and has not fired yet."""
+        return self._appends_until_failure is not None

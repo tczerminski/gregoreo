@@ -3,9 +3,11 @@ import logging
 import pytest
 
 from gregoreo import open_store
+from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import Delivered, Delivery, Receipt
 from gregoreo.domain.checks import CheckState, ThresholdCheck, Transition
-from gregoreo.infrastructure.event_log import WalEventLog
+from gregoreo.infrastructure.event_log import RecordType, WalEventLog
+from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.wal import WriteAheadLog
 
 FIRING = CheckState.FIRING
@@ -223,3 +225,54 @@ def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it
     with open_store(path, [cpu_high()], again):
         pass
     assert again.sent == []
+
+
+def _memory_store(medium, projections=(), notifier=None) -> TimeSeriesStore:
+    f = medium.open("log")
+    return TimeSeriesStore(WalEventLog(f), projections, notifier)
+
+
+def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
+    # Two checks fire on one sample. The first goes out to nobody (no
+    # receipts), the second fails: the position can't pass their shared LSN
+    # and there is no fact to record, so the round leaves no record.
+    class SilentThenDown:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def notify(self, transition):
+            self.calls += 1
+            if self.calls > 1:
+                raise RuntimeError("notifier is down")
+            return []
+
+    medium = MemoryMedium()
+    checks = [cpu_high(), ThresholdCheck("cpu_very_high", CPU, threshold=0.95)]
+    store = _memory_store(medium, checks, SilentThenDown())
+    fired = store.append(CPU, timestamp=1, value=1.0)
+    assert [t.lsn for t in store.pending] == [fired]
+    rtypes = [rtype for _, rtype, _ in medium.crash().open("log").recover()]
+    assert rtypes == [RecordType.EVENTS]
+
+
+def test_a_new_observer_warms_up_on_the_rounds_about_its_series_only():
+    class Watching:
+        """An observer of one metric that records every event it is given."""
+
+        def __init__(self, metric: str) -> None:
+            self.metric = metric
+            self.events: list = []
+
+        def observes(self, labels) -> bool:
+            return dict(labels.pairs)["__name__"] == self.metric
+
+        def apply(self, entry) -> None:
+            self.events.append(entry.event)
+
+    store = _memory_store(MemoryMedium(), [cpu_high()], FlakyNotifier())
+    store.append(CPU, timestamp=1, value=1.0)  # fires: a round about cpu
+    cpu, mem = Watching("cpu"), Watching("mem")
+    store.subscribe(cpu)
+    store.subscribe(mem)
+    assert any(isinstance(e, Delivered) for e in cpu.events)
+    assert not any(isinstance(e, Delivered) for e in mem.events)
