@@ -78,7 +78,21 @@ class TenantLog:
 
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
-        return encode_events(events)
+        """Encode one sample's events; ValueError if the WAL or the catalog can't hold them."""
+        encoded = encode_events(events)
+        # Checked here, before anything is written: a definition the catalog
+        # can't hold, found only after its WAL record is durable, would leave
+        # a series recovery can never catalog. A catalog entry is 7 bytes
+        # longer than the WAL's (an LSN for the entry type), so a definition
+        # that fits a WAL record may not fit a catalog record. Through the
+        # store it always does (a definition comes with its sample's 26
+        # bytes), but the log doesn't rely on its caller for that.
+        for event in events:
+            if isinstance(event, SeriesDefined):
+                size = _LSN.size + len(encode_definition(event.series_id, event.labels))
+                if size > MAX_PAYLOAD_SIZE:
+                    raise ValueError("series definition too large for the catalog")
+        return encoded
 
     @property
     def _active(self) -> RecordFile:
@@ -144,14 +158,17 @@ class TenantLog:
             raise ValueError(f"only the oldest segment can be deleted, not {start}")
         file = self._files[start]
         # Holds by construction (WAL, then catalog; recovery reconciles
-        # before anything else runs), so an assert, as SQLite asserts its
-        # invariants (docs/adr/0024): if it ever fails, deleting would lose
-        # series for good.
-        assert all(
-            r.lsn in self._cataloged
+        # before anything else runs). Checked anyway, with a raise rather
+        # than an assert: the delete can't be undone, so the guard must hold
+        # under `python -O` too. RuntimeError, not WalCorrupted: if it fails
+        # the files are fine and this code is wrong.
+        uncataloged = [
+            r.lsn
             for r in _decode_all(file.read(start))
-            if isinstance(r.event, SeriesDefined)
-        ), f"segment {start} has definitions the catalog lacks"
+            if isinstance(r.event, SeriesDefined) and r.lsn not in self._cataloged
+        ]
+        if uncataloged:
+            raise RuntimeError(f"segment {start} has definitions the catalog lacks: {uncataloged}")
         file.close()
         del self._files[start]
         self._medium.delete(segment_name(start))
@@ -187,7 +204,13 @@ class TenantLog:
 
         seen: set[int] = set()
         for number, (start, file) in enumerate(self._files.items()):
-            for lsn, rtype, payload in file.recover():
+            closed = number + 1 < len(starts)
+            # Closed segments strictly: nobody writes to one after the roll,
+            # so only the active segment can have been torn by a crash.
+            # Invalid bytes in a closed one (a write to the wrong file, a bad
+            # restore, disk damage) are corruption, and the file is left as
+            # it is for whoever investigates.
+            for lsn, rtype, payload in file.recover(strict=closed):
                 events = list(decode_record(lsn, rtype, payload))
                 missing = []
                 for r in events:
@@ -205,13 +228,9 @@ class TenantLog:
                     self._append_catalog(missing)
                 yield from events
             # A closed segment ends exactly where the next one starts. Less
-            # means its last records are gone (cut as damaged, or a whole
-            # segment missing in between): acknowledged data lost, so
-            # corruption, not a torn tail. Only the active segment may have
-            # had a torn tail cut, and nothing follows it. Bytes past the
-            # end of a closed segment, if any, held no record: the next
-            # segment owns those LSNs.
-            if number + 1 < len(starts) and file.end != starts[number + 1]:
+            # means records are gone (its last ones, or a whole segment in
+            # between): acknowledged data lost, so corruption.
+            if closed and file.end != starts[number + 1]:
                 raise WalCorrupted(f"segment {start} ends at {file.end}, not {starts[number + 1]}")
         # The catalog is written after the WAL, so it can't hold a definition
         # the retained log doesn't. If it does, one of them was damaged.
@@ -251,7 +270,9 @@ class TenantLog:
         size = 0
         for lsn, definition in entries:
             entry = _LSN.pack(lsn) + definition
-            if size + len(entry) > MAX_PAYLOAD_SIZE:
+            # `chunk` non-empty: never an empty record, which the decoder
+            # refuses (encode guarantees any single entry fits).
+            if chunk and size + len(entry) > MAX_PAYLOAD_SIZE:
                 self._catalog.append(RecordType.DEFINITIONS, b"".join(chunk))
                 chunk, size = [], 0
             chunk.append(entry)

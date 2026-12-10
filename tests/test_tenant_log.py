@@ -175,6 +175,21 @@ def test_damaged_tail_of_a_closed_segment_is_corruption():
         _recovered(m)
 
 
+def test_garbage_after_a_closed_segment_is_corruption_and_left_alone():
+    m = MemoryMedium()
+    with open_memory_store(m, segment_size=64) as s:
+        for t in (1, 2):
+            s.append(CPU, t, float(t))
+    first = _recovered(m).segments()[0]
+    # Only the active segment can be torn by a crash: nobody writes to a
+    # closed one. Bytes after its last record are damage, not a torn tail.
+    m.tear(first.name)
+    size = m.size(first.name)
+    with pytest.raises(WalCorrupted):
+        _recovered(m)
+    assert m.size(first.name) == size
+
+
 def test_torn_tail_of_the_active_segment_is_cut():
     m = MemoryMedium()
     with open_memory_store(m, segment_size=64) as s:
@@ -273,8 +288,6 @@ def test_catalog_disagreeing_with_the_log_is_corruption():
     with open_memory_store(m) as s:
         s.append(CPU, 1, 1.0)
     (lsn,) = _catalog(m)
-    catalog = m.open(CATALOG)
-    list(catalog.recover())
     other = SeriesDefined(SeriesId(9), Labels.of({"__name__": "mem"}))
     m.delete(CATALOG)
     catalog = m.open(CATALOG)
@@ -322,6 +335,34 @@ def test_definitions_that_fill_a_record_are_cataloged_in_several():
     log.close()
     assert len(list(m.open(CATALOG).recover())) == 2
     assert _catalog(m) == dict(zip(lsns, defs, strict=True))
+
+
+def test_a_definition_the_catalog_cant_hold_is_refused_before_writing():
+    # Fits a WAL record (1 + 65,530 bytes) but not a catalog record (8 + 65,530).
+    pairs = {f"{i:03d}" + "n" * 252: "v" * 255 for i in range(127)}
+    pairs["127" + "n" * 237] = "v" * 255
+    definition = SeriesDefined(SeriesId(1), Labels.of(pairs))
+    m = MemoryMedium()
+    log = _recovered(m)
+    assert len(log.encode([SeriesDefined(SeriesId(1), Labels.of(CPU))]).data) > 0
+    with pytest.raises(ValueError, match="catalog"):
+        log.encode([definition])
+    assert m.size(log.segments()[0].name) == 0
+
+
+def test_delete_segment_refuses_a_segment_with_uncataloged_definitions():
+    m = MemoryMedium()
+    with open_memory_store(m, segment_size=64) as s:
+        for t in (1, 2):
+            s.append(CPU, t, float(t))
+    log = _recovered(m)
+    # Can't happen through the public API (recovery reconciles first); a bug
+    # that made it happen must not turn into deleted series.
+    log._cataloged.clear()
+    first = log.segments()[0]
+    with pytest.raises(RuntimeError, match="catalog lacks"):
+        log.delete_segment(first.start)
+    assert first.name in m.names()
 
 
 def test_delete_segment_refuses_the_active_one_and_all_but_the_oldest():

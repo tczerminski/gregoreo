@@ -142,14 +142,21 @@ class WriteAheadLog:
         self._lsn = lsn + wrote
         return lsn
 
-    def recover(self) -> Iterator[tuple[int, int, bytes]]:
-        """Yield (lsn, rtype, payload) of every valid record, then cut off a torn tail."""
+    def recover(self, *, strict: bool = False) -> Iterator[tuple[int, int, bytes]]:
+        """Yield (lsn, rtype, payload) of every valid record, then cut off a torn tail.
+
+        `strict`: the file is closed for writing (a segment that rolled), so
+        it can't have a torn tail; any invalid bytes are WalCorrupted and
+        the file is left as it is (docs/adr/0025).
+        """
         self._lsn = None
         size = os.fstat(self._fd).st_size
         end = size
         try:
             yield from self._scan(0, size)
         except _InvalidRecord as invalid:
+            if strict:
+                raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
             # Every append is synced before the next one starts, so a torn
             # write is always the last thing in the file. If any valid record
             # follows the invalid one, this was not a torn write: it is

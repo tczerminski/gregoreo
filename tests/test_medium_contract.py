@@ -203,6 +203,9 @@ class _MemoryHarness:
         self._medium = self._medium.crash()
         return self.open()
 
+    def size(self):
+        return self._medium.size("f")
+
 
 class _DiskHarness:
     def __init__(self, tmp_path):
@@ -229,6 +232,9 @@ class _DiskHarness:
         self._open.clear()
         return self.open()
 
+    def size(self):
+        return self._path.stat().st_size
+
     def close(self):
         for f in self._open:
             f.close()
@@ -251,6 +257,28 @@ def test_torn_tail_is_cut(f_factory):
     assert [(lsn, p) for lsn, _, p in g.recover()] == [(first, b"a")]
     assert g.end == first + HEADER_SIZE + 1
     assert g.append(2, b"b") == first + HEADER_SIZE + 1
+
+
+def test_strict_recovery_refuses_a_torn_tail_and_leaves_it(f_factory):
+    # For files no longer written (closed segments): a tail can only be torn
+    # by a crash during a write, so in such a file it is damage.
+    f = f_factory.open()
+    list(f.recover())
+    f.append(1, b"a")
+    f_factory.tear_tail()
+    size = f_factory.size()
+    with pytest.raises(WalCorrupted):
+        list(f_factory.restart().recover(strict=True))
+    assert f_factory.size() == size  # nothing cut
+
+
+def test_strict_recovery_of_an_intact_file_is_ordinary(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    first = f.append(1, b"a")
+    g = f_factory.restart()
+    assert [(lsn, p) for lsn, _, p in g.recover(strict=True)] == [(first, b"a")]
+    assert g.end == first + HEADER_SIZE + 1
 
 
 def test_corruption_before_valid_records_is_fatal(f_factory):

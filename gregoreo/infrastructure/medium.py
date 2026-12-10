@@ -23,7 +23,14 @@ class RecordFile(Protocol):
     @property
     def end(self) -> int: ...
 
-    def recover(self) -> Iterator[tuple[int, int, bytes]]: ...
+    def recover(self, *, strict: bool = False) -> Iterator[tuple[int, int, bytes]]:
+        """Every valid record, then cut a torn tail; `strict` refuses one instead.
+
+        Strict is for a file nobody writes to any more (a closed segment):
+        only the file being written can be torn by a crash, so invalid bytes
+        in any other are damage, and cutting them would hide it.
+        """
+        ...
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]: ...
 
@@ -115,7 +122,7 @@ class MemoryRecordFile:
         self._end = lsn + HEADER_SIZE + len(payload)
         return lsn
 
-    def recover(self) -> Iterator[tuple[int, int, bytes]]:
+    def recover(self, *, strict: bool = False) -> Iterator[tuple[int, int, bytes]]:
         self._medium._check_alive()
         self._end = None
         entries = self._file.entries
@@ -125,7 +132,7 @@ class MemoryRecordFile:
                 # Same rule as on disk: a torn record can only be the last
                 # thing, anything valid after it means acknowledged data was
                 # damaged and cutting would lose it.
-                if i != len(entries) - 1:
+                if strict or i != len(entries) - 1:
                     raise WalCorrupted(f"WAL corrupted at offset {lsn}")
                 del entries[i:]
                 break
