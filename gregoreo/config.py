@@ -19,6 +19,7 @@ check (SeriesCheck.version), so reformatting a file is not a new version.
 """
 
 import json
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -137,7 +138,9 @@ def _build_check(path: Path) -> Check:
 
 
 def _is_number(value: object) -> bool:
-    return (_is_int(value)) or isinstance(value, float)
+    # json.loads accepts NaN and Infinity; a NaN threshold never fires, the
+    # silent failure strict loading exists to prevent.
+    return _is_int(value) or (isinstance(value, float) and math.isfinite(value))
 
 
 # type -> (constructor, required parameters, optional ones), each with its type test.

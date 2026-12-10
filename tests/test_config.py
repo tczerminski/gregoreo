@@ -154,6 +154,12 @@ def test_wrongly_typed_parameter_is_rejected(tmp_path):
     rejected(tmp_path, GOOD | {"matcher": []})
 
 
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_threshold_is_rejected(tmp_path, bad):
+    text = f'{{"type": "threshold", "name": "cpu", "matcher": {{}}, "threshold": {bad}}}'
+    rejected(tmp_path, text)
+
+
 def test_missing_parameter_is_rejected(tmp_path):
     rejected(tmp_path, {k: v for k, v in GOOD.items() if k != "threshold"})
     rejected(tmp_path, {k: v for k, v in GOOD.items() if k != "name"})

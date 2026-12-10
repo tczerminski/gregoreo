@@ -53,6 +53,12 @@ class Check(Projection, Protocol):
 
     name: str  # identifies the check in transitions, so unique within a store
 
+    @property
+    def version(self) -> str: ...
+
+    @property
+    def identity(self) -> str: ...
+
     def drain(self) -> list[Transition]: ...
 
 
