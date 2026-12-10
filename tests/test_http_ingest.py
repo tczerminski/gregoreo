@@ -66,9 +66,12 @@ def server(tmp_path):
         box["server"] = s
         started.set()
 
-    thread = threading.Thread(target=serve, args=(store,), kwargs={"port": 0, "ready": ready})
+    # daemon: if the server never starts, a failed test must not keep pytest from exiting.
+    thread = threading.Thread(
+        target=serve, args=(store,), kwargs={"port": 0, "ready": ready}, daemon=True
+    )
     thread.start()
-    started.wait(5)
+    assert started.wait(5), "server did not start within 5 s"
     http = box["server"]
     yield f"http://127.0.0.1:{http.server_address[1]}", store, recorder
     http.shutdown()

@@ -28,6 +28,7 @@ repeats the same series every time, and parsing labels is most of the work.
 """
 
 import re
+import socketserver
 import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -136,6 +137,17 @@ def handler(store: TimeSeriesStore) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+class _Server(HTTPServer):
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind resolves the host's FQDN (reverse DNS) only to
+        # fill server_name, which nothing here reads. On macOS that lookup can
+        # take seconds: GitHub's macOS runner hung a test on it. Bind as plain
+        # TCP and name the server after the address it was given.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name, self.server_port = str(host), int(port)
+
+
 def serve(
     store: TimeSeriesStore,
     host: str = "127.0.0.1",
@@ -143,7 +155,7 @@ def serve(
     ready: Callable[[HTTPServer], None] | None = None,
 ) -> None:
     """Serve ingestion until interrupted. Port 8428 is VictoriaMetrics' default, on purpose."""
-    with HTTPServer((host, port), handler(store)) as server:
+    with _Server((host, port), handler(store)) as server:
         if ready is not None:
             ready(server)
         server.serve_forever()
