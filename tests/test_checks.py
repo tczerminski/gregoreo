@@ -325,6 +325,14 @@ def test_new_check_type_needs_only_its_own_rule():
         def initial(self) -> FlagState:
             return FlagState()
 
+        @staticmethod
+        def encode_state(state: FlagState) -> bytes:
+            return bytes([state.state is FIRING])
+
+        @staticmethod
+        def decode_state(data: bytes) -> FlagState:
+            return FlagState(FIRING if data == b"\x01" else OK)
+
         def evaluate(self, current: FlagState, sample: Sample) -> FlagState:
             return FlagState(FIRING if sample.value == 1.0 else OK)
 

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import struct
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -17,6 +18,28 @@ class CheckState(Enum):
     OK = "ok"
     PENDING = "pending"
     FIRING = "firing"
+
+
+# Explicit codes, not the enum's order or values: renaming or reordering a
+# state in code must not change what a stored snapshot means. (The log has
+# its own table for its records, infrastructure/event_log.py; a snapshot's
+# check state is encoded here, in the domain, next to the states it holds.)
+STATE_CODE = {CheckState.OK: 0, CheckState.PENDING: 1, CheckState.FIRING: 2}
+CODE_STATE = {code: state for state, code in STATE_CODE.items()}
+
+
+class MalformedState(ValueError):
+    """Bytes that are not a check state or a check's snapshot as we write them.
+
+    The domain's own error, as it can't import the infrastructure's
+    WalCorrupted; whoever reads a snapshot from a medium turns it into one.
+    """
+
+
+# A series' state inside a check snapshot: SERIES_ID|LENGTH, then LENGTH
+# bytes the check type encoded. Preceded by a u32 count.
+_COUNT = struct.Struct("<I")
+_SERIES_STATE = struct.Struct("<QI")
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +174,25 @@ class SeriesCheck[S: SeriesState](ABC):
     @abstractmethod
     def initial(self) -> S: ...
 
+    # Why explicit codecs per check type, not pickle: options were (a)
+    # pickle, which ties the stored bytes to the class layout (rename a
+    # field and old snapshots decode into something else or not at all),
+    # runs code on load, and is useless to the Rust rewrite; (b) JSON, which
+    # costs 3-4x the bytes for 100k+ series and still needs per-type code;
+    # (c) this: a struct layout and explicit enum codes per state type, the
+    # way the log's records are. A type's decode_state is as strict as the
+    # log's decoders: anything but exactly what encode_state writes is
+    # MalformedState, so a decoded state re-encodes to the same bytes.
+    @staticmethod
+    @abstractmethod
+    def encode_state(state: S) -> bytes: ...
+
+    @staticmethod
+    @abstractmethod
+    def decode_state(data: bytes) -> S:
+        """The state `encode_state` wrote; MalformedState for anything else."""
+        ...
+
     @abstractmethod
     def evaluate(self, current: S, sample: Sample) -> S: ...
 
@@ -203,6 +245,53 @@ class SeriesCheck[S: SeriesState](ABC):
 
     def series_states(self) -> list[tuple[SeriesId, Labels, CheckState]]:
         return [(sid, self._labels[sid], s.state) for sid, s in self._states.items()]
+
+    def snapshot(self) -> bytes:
+        """Every tracked series and its state, for `restore`. Labels are not
+        included: the registry has them, and a snapshot stores them once."""
+        parts = [_COUNT.pack(len(self._states))]
+        for series_id, state in sorted(self._states.items()):
+            encoded = self.encode_state(state)
+            parts.append(_SERIES_STATE.pack(series_id, len(encoded)))
+            parts.append(encoded)
+        return b"".join(parts)
+
+    def restore(self, data: bytes, labels: Mapping[SeriesId, Labels]) -> None:
+        """Track exactly the series of `data`, in the states it holds.
+
+        `labels` gives each series' labels (the registry, rebuilt first). The
+        outbox is left alone: pending decisions are the store's to restore.
+        All or nothing: a bad `data` leaves the check as it was.
+        """
+        try:
+            (count,) = _COUNT.unpack_from(data)
+        except struct.error:
+            raise MalformedState("truncated check snapshot") from None
+        pos, states, tracked = _COUNT.size, {}, {}
+        previous = -1
+        for _ in range(count):
+            try:
+                series_id, length = _SERIES_STATE.unpack_from(data, pos)
+            except struct.error:
+                raise MalformedState("truncated check snapshot") from None
+            pos += _SERIES_STATE.size
+            if series_id <= previous:
+                raise MalformedState("check snapshot series not ascending")
+            previous = series_id
+            if pos + length > len(data):
+                raise MalformedState("truncated check snapshot")
+            sid = SeriesId(series_id)
+            try:
+                tracked[sid] = labels[sid]
+            except KeyError:
+                raise MalformedState(
+                    f"check snapshot names series {series_id} with no labels"
+                ) from None
+            states[sid] = self.decode_state(data[pos : pos + length])
+            pos += length
+        if pos != len(data):
+            raise MalformedState("trailing bytes in check snapshot")
+        self._labels, self._states = tracked, states
 
     def state(self, series_id: SeriesId) -> S | None:
         return self._states.get(series_id)

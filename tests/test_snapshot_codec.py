@@ -1,0 +1,431 @@
+"""Check state and snapshots as bytes (docs/adr/0026): explicit layouts, never pickle."""
+
+import random
+import struct
+
+import pytest
+
+from gregoreo.domain import (
+    ConfigApplied,
+    Delivery,
+    Labels,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+)
+from gregoreo.domain.checks import (
+    CheckRemoved,
+    CheckState,
+    NOfMCheck,
+    NOfMState,
+    ThresholdCheck,
+    ThresholdPhase,
+    ThresholdState,
+    Transition,
+)
+from gregoreo.domain.checks.base import MalformedState
+from gregoreo.domain.open_alerts import OpenAlerts
+from gregoreo.domain.snapshot import Snapshot
+from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+
+OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
+
+
+class AnyLabels(dict):
+    """Labels for every series, as a registry that knows them all would give."""
+
+    def __missing__(self, series_id):
+        return Labels.of({"__name__": "cpu", "id": str(series_id)})
+
+
+# --- check state ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        ThresholdState(),
+        ThresholdState(ThresholdPhase.PENDING, 5, 9),
+        ThresholdState(ThresholdPhase.RESOLVING, 0, 2**64 - 1),
+        ThresholdState(ThresholdPhase.FIRING, None, 7),
+    ],
+)
+def test_threshold_state_round_trips(state):
+    assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(state)) == state
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        NOfMState(),
+        NOfMState(FIRING, (True, False, True)),
+        NOfMState(PENDING, (False,) * 40),
+    ],
+)
+def test_n_of_m_state_round_trips(state):
+    assert NOfMCheck.decode_state(NOfMCheck.encode_state(state)) == state
+
+
+def test_none_and_zero_are_different_states():
+    # None is encoded explicitly: a clock that started at 0 is not no clock.
+    none = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.PENDING, None, None))
+    zero = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.PENDING, 0, 0))
+    assert none != zero
+
+
+@pytest.mark.parametrize(
+    "decode, data",
+    [
+        (ThresholdCheck.decode_state, b""),
+        (ThresholdCheck.decode_state, ThresholdCheck.encode_state(ThresholdState())[:-1]),
+        (ThresholdCheck.decode_state, ThresholdCheck.encode_state(ThresholdState()) + b"x"),
+        (ThresholdCheck.decode_state, b"\x09" + bytes(18)),  # unknown phase
+        (ThresholdCheck.decode_state, b"\x00\x02" + bytes(17)),  # a flag that is neither 0 nor 1
+        (ThresholdCheck.decode_state, b"\x00\x00" + b"\x01" + bytes(16)),  # None with a value
+        (NOfMCheck.decode_state, b""),
+        (NOfMCheck.decode_state, b"\x07" + struct.pack("<I", 0)),  # unknown state
+        (NOfMCheck.decode_state, b"\x00" + struct.pack("<I", 3) + b"\x01"),  # cut short
+        (NOfMCheck.decode_state, b"\x00" + struct.pack("<I", 1) + b"\x02"),  # not a bool
+        (NOfMCheck.decode_state, b"\x00" + struct.pack("<I", 0) + b"x"),  # trailing
+    ],
+)
+def test_malformed_check_state_is_refused(decode, data):
+    with pytest.raises(MalformedState):
+        decode(data)
+
+
+# --- a check's snapshot -----------------------------------------------------
+
+
+def _events(rng: random.Random, series=(1, 2, 3), count=120):
+    entries, lsn = [], 0
+    for s in series:
+        entries.append(Recorded(lsn, SeriesDefined(SeriesId(s), AnyLabels()[s])))
+        lsn += 100
+    ts = dict.fromkeys(series, 0)
+    for _ in range(count):
+        s = rng.choice(series)
+        ts[s] += rng.randint(1, 30)
+        entries.append(Recorded(lsn, SampleAppended(SeriesId(s), Sample(ts[s], rng.random() * 10))))
+        lsn += 100
+    return entries
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, for_duration=40, resolve_for=25),
+        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, 40, 25, max_gap=20),
+        lambda: NOfMCheck("hot", {"__name__": "cpu"}, 5.0, n=3, m=5),
+    ],
+)
+@pytest.mark.parametrize("seed", range(5))
+def test_check_restored_from_its_snapshot_decides_like_the_original(make, seed):
+    entries = _events(random.Random(seed))
+    k = len(entries) // 2
+    original = make()
+    for e in entries[:k]:
+        original.apply(e)
+    original.drain()
+
+    restored = make()
+    labels = AnyLabels()
+    restored.restore(original.snapshot(), labels)
+    assert restored.states() == original.states()
+    assert restored.series_states() == original.series_states()
+
+    for e in entries[k:]:
+        original.apply(e)
+        restored.apply(e)
+    assert restored.drain() == original.drain()
+    assert restored.states() == original.states()
+
+
+def test_restore_replaces_series_and_leaves_the_outbox():
+    check = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    for e in _events(random.Random(1)):
+        check.apply(e)
+    pending = list(check._outbox)
+    assert pending
+
+    other = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    other.apply(Recorded(0, SeriesDefined(SeriesId(9), AnyLabels()[9])))
+    snapshot = other.snapshot()
+    check.restore(snapshot, AnyLabels())
+    assert list(check.states()) == [9]  # the old series are gone
+    assert check._outbox == pending
+
+
+def test_restore_refuses_a_series_without_labels_and_changes_nothing():
+    check = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[1])))
+    data = check.snapshot()
+    target = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    with pytest.raises(MalformedState):
+        target.restore(data, {})
+    assert target.states() == {}
+
+
+@pytest.mark.parametrize("cut", [0, 3, 5, 14])
+def test_truncated_check_snapshot_is_refused(cut):
+    check = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    check.apply(Recorded(0, SeriesDefined(SeriesId(1), AnyLabels()[1])))
+    with pytest.raises(MalformedState):
+        ThresholdCheck("hot", {"__name__": "cpu"}, 5.0).restore(check.snapshot()[:cut], AnyLabels())
+
+
+def test_check_snapshot_with_trailing_bytes_or_unsorted_series_is_refused():
+    check = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    for s in (1, 2):
+        check.apply(Recorded(0, SeriesDefined(SeriesId(s), AnyLabels()[s])))
+    data = check.snapshot()
+    target = ThresholdCheck("hot", {"__name__": "cpu"}, 5.0)
+    with pytest.raises(MalformedState):
+        target.restore(data + b"x", AnyLabels())
+    # the same two entries, swapped: not what snapshot() writes
+    count, size = struct.unpack_from("<I", data)[0], (len(data) - 4) // 2
+    swapped = data[:4] + data[4 + size :] + data[4 : 4 + size]
+    assert count == 2
+    with pytest.raises(MalformedState):
+        target.restore(swapped, AnyLabels())
+
+
+# --- OpenAlerts -------------------------------------------------------------
+
+
+def _transition(check, version, sid, lsn, to, labels=None):
+    return Transition(
+        check, version, SeriesId(sid), labels or AnyLabels()[sid], OK, to, lsn, lsn * 2, 1.5
+    )
+
+
+def test_restored_open_alerts_behave_like_the_original():
+    original = OpenAlerts()
+    original.record(_transition("a", "v1", 1, 100, FIRING))
+    original.record(_transition("a", "v1", 2, 110, PENDING))
+    original.record(_transition("a", "v1", 2, 120, FIRING))
+    original.record(_transition("b", "v1", 1, 130, FIRING))
+    original.record(_transition("b", "v1", 1, 140, OK))  # an OK marker
+    original.close("a@v1", 115)  # closes series 1 and the first of series 2
+    delivery = Delivery("c", "v1", SeriesId(5), 90, FIRING, "r", "ch", "t", "ref", 1)
+    original.delivered(delivery, AnyLabels()[5])
+
+    restored = OpenAlerts()
+    restored.restore(original.snapshot())
+    assert restored.snapshot() == original.snapshot()
+
+    # The same later input gives the same answers: the OK marker still refuses
+    # an older decision, the closing still covers what arrives late.
+    for target in (original, restored):
+        target.record(_transition("b", "v1", 1, 135, FIRING))  # older than the OK at 140
+        target.delivered(
+            Delivery("a", "v1", SeriesId(1), 105, FIRING, "r", "ch", "t", "ref", 1), AnyLabels()[1]
+        )  # late, under the closing at 115
+    for identity in ("a@v1", "b@v1", "c@v1"):
+        assert restored.open_for(identity) == original.open_for(identity)
+        for sid in (1, 2, 5):
+            assert restored.state(identity, SeriesId(sid)) == original.state(
+                identity, SeriesId(sid)
+            )
+    assert [s for s, _, _ in restored.open_for("a@v1")] == [2]
+
+
+def test_restore_replaces_what_open_alerts_held():
+    alerts = OpenAlerts()
+    alerts.record(_transition("x", "v", 1, 10, FIRING))
+    alerts.close("x@v", 5)
+    alerts.restore(OpenAlerts().snapshot())
+    assert alerts.snapshot() == OpenAlerts().snapshot()
+
+
+# --- the snapshot -----------------------------------------------------------
+
+
+def _snapshot(**kw) -> Snapshot:
+    alerts = OpenAlerts()
+    alerts.record(_transition("a", "v1", 1, 100, FIRING))
+    alerts.close("gone@v0", 50)
+    fields = dict(
+        lsn=4096,
+        checks={"a@v1": b"\x01\x02", "b@v1": b""},
+        pending=(
+            _transition("a", "v1", 1, 100, FIRING),
+            CheckRemoved("gone", "v0", 50),
+            _transition("a", "v1", 2, 110, OK, Labels.of({"é": "ü", "x": ""})),
+        ),
+        delivered=2048,
+        open_alerts=alerts.snapshot(),
+        last_timestamps={SeriesId(1): 10, SeriesId(2): 2**64 - 1},
+        config=ConfigApplied("abc123", ("a@v1", "b@v1"), 1_700_000_000_000),
+    )
+    fields.update(kw)
+    return Snapshot(**fields)
+
+
+def _empty() -> Snapshot:
+    return Snapshot(0, {}, (), -1, OpenAlerts().snapshot(), {}, None)
+
+
+@pytest.mark.parametrize("snapshot", [_snapshot(), _empty(), _snapshot(config=None, delivered=-1)])
+def test_snapshot_round_trips(snapshot):
+    payloads = snapshot_codec.encode(snapshot)
+    assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
+    assert snapshot_codec.decode(payloads) == snapshot
+
+
+def test_snapshot_round_trips_across_many_payloads():
+    series = [SeriesId(i) for i in range(5_000)]
+    states = {
+        "hot@v1": b"".join(struct.pack("<QI", s, 19) + bytes(19) for s in series),
+    }
+    snapshot = _snapshot(
+        checks=states,
+        last_timestamps={s: 1_000 + s for s in series},
+        pending=tuple(_transition("a", "v1", s, 100 + s, FIRING) for s in series[:500]),
+    )
+    payloads = snapshot_codec.encode(snapshot)
+    assert len(payloads) > 1
+    assert all(len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
+    assert snapshot_codec.decode(payloads) == snapshot
+
+
+def test_encoding_is_deterministic_whatever_the_dict_order():
+    a = _snapshot(checks={"a@v1": b"1", "b@v1": b"2"})
+    b = _snapshot(checks={"b@v1": b"2", "a@v1": b"1"})
+    assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
+
+
+def test_truncated_snapshot_payload_is_corruption():
+    (payload,) = snapshot_codec.encode(_snapshot())
+    for cut in range(len(payload)):
+        with pytest.raises(WalCorrupted):
+            snapshot_codec.decode([payload[:cut]])
+
+
+def test_a_missing_or_extra_or_misshapen_payload_is_corruption():
+    snapshot = _snapshot(checks={"hot@v1": bytes(150_000)})
+    payloads = snapshot_codec.encode(snapshot)
+    assert len(payloads) >= 3
+    for damaged in (
+        payloads[:-1],  # the tail is missing
+        payloads[1:],  # the head is missing
+        payloads[:1] + payloads[2:],  # one from the middle
+        [*payloads, b"x"],  # something extra
+        [*payloads, b""],
+        [payloads[0][:-1], payloads[1][:-1]],  # a split the encoder never makes
+        [],
+    ):
+        with pytest.raises(WalCorrupted):
+            snapshot_codec.decode(damaged)
+
+
+def test_unknown_format_version_is_corruption():
+    (payload,) = snapshot_codec.encode(_empty())
+    with pytest.raises(WalCorrupted):
+        snapshot_codec.decode([bytes([payload[0] + 1]) + payload[1:]])
+
+
+def test_an_unencodable_snapshot_is_a_value_error():
+    with pytest.raises(ValueError):
+        snapshot_codec.encode(_snapshot(last_timestamps={SeriesId(1): -1}))
+    with pytest.raises(ValueError):
+        snapshot_codec.encode(_snapshot(config=ConfigApplied("x" * 70_000, (), 0)))
+    with pytest.raises(ValueError):
+        snapshot_codec.encode(_snapshot(pending=("not a notification",)))
+
+
+# --- bytes the encoder never writes: each is refused, none decodes to something else ---
+
+
+def _str(s: str) -> bytes:
+    raw = s.encode()
+    return struct.pack("<H", len(raw)) + raw
+
+
+_POS = struct.pack("<qq", 0, -1)
+_NO_CONFIG = b"\x00"
+_ZERO = struct.pack("<I", 0)
+_LABELS_NONE = _ZERO
+
+
+def _stream(body: bytes) -> list[bytes]:
+    return [struct.pack("<BQ", 1, len(body)) + body]
+
+
+def _body(
+    config=_NO_CONFIG, checks=_ZERO, stamps=_ZERO, decided=_ZERO, closed=_ZERO, pending=_ZERO
+):
+    return _POS + config + checks + stamps + decided + closed + pending
+
+
+def test_the_crafted_empty_body_is_a_valid_snapshot():
+    # The control for the cases below: each differs from this in one place.
+    assert snapshot_codec.decode(_stream(_body())) == _empty()
+
+
+def _n(count: int, *items: bytes) -> bytes:
+    return struct.pack("<I", count) + b"".join(items)
+
+
+_TRANSITION_TAIL = struct.pack("<QBBqQd", 1, 0, 2, 5, 5, 1.5)
+
+
+@pytest.mark.parametrize(
+    "payloads",
+    [
+        _stream(_body() + b"x"),  # bytes after the last section
+        _stream(_POS),  # a body that stops before its first section
+        _stream(_body(checks=_n(1, _str("a"), struct.pack("<I", 100)))),  # state cut short
+        _stream(_body(checks=_n(2, _str("b"), _ZERO, _str("a"), _ZERO))),  # unsorted
+        _stream(_body(stamps=_n(2, struct.pack("<QQ", 2, 0), struct.pack("<QQ", 1, 0)))),
+        _stream(_body(decided=_n(1, _str("a"), struct.pack("<QqB", 1, 0, 9), _LABELS_NONE))),
+        _stream(
+            _body(
+                decided=_n(
+                    1,
+                    _str("a"),
+                    struct.pack("<QqB", 1, 0, 0),
+                    _n(2, _str("b"), _str(""), _str("a"), _str("")),  # labels unsorted
+                )
+            )
+        ),
+        _stream(
+            _body(closed=_n(2, _str("b"), struct.pack("<q", 0), _str("a"), struct.pack("<q", 0)))
+        ),
+        _stream(_body(config=b"\x02")),
+        _stream(
+            _body(config=b"\x01" + _str("") + struct.pack("<q", 0) + _n(2, _str("b"), _str("a")))
+        ),
+        _stream(_body(pending=_n(1, b"\x09", _str("a"), _str("v")))),  # unknown kind
+        _stream(
+            _body(
+                pending=_n(
+                    1,
+                    b"\x00",
+                    _str("a"),
+                    _str("v"),
+                    struct.pack("<QBBqQd", 1, 0, 2, 5, 5, float("nan")),
+                    _LABELS_NONE,
+                )
+            )
+        ),
+        _stream(
+            _body(
+                pending=_n(
+                    1,
+                    b"\x00",
+                    _str("a"),
+                    _str("v"),
+                    struct.pack("<QBBqQd", 1, 0, 7, 5, 5, 1.0),
+                    _ZERO,
+                )
+            )
+        ),  # unknown state
+    ],
+)
+def test_bytes_the_encoder_never_writes_are_corruption(payloads):
+    with pytest.raises(WalCorrupted):
+        snapshot_codec.decode(payloads)

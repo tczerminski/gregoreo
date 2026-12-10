@@ -1,7 +1,14 @@
+import struct
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from gregoreo.domain.checks.base import CheckState, SeriesCheck
+from gregoreo.domain.checks.base import (
+    CODE_STATE,
+    STATE_CODE,
+    CheckState,
+    MalformedState,
+    SeriesCheck,
+)
 from gregoreo.domain.series import Sample
 
 
@@ -9,6 +16,12 @@ from gregoreo.domain.series import Sample
 class NOfMState:
     state: CheckState = CheckState.OK
     recent: tuple[bool, ...] = ()  # was each of the last m samples above the threshold
+
+
+# STATE|COUNT, then COUNT bytes, 1 for above the threshold and 0 for not,
+# oldest first. A byte each rather than packed bits: m is small (a handful),
+# and a snapshot is read at startup, not on a hot path.
+_STATE = struct.Struct("<BI")
 
 
 class NOfMCheck(SeriesCheck[NOfMState]):
@@ -36,6 +49,24 @@ class NOfMCheck(SeriesCheck[NOfMState]):
 
     def initial(self) -> NOfMState:
         return NOfMState()
+
+    @staticmethod
+    def encode_state(state: NOfMState) -> bytes:
+        return _STATE.pack(STATE_CODE[state.state], len(state.recent)) + bytes(state.recent)
+
+    @staticmethod
+    def decode_state(data: bytes) -> NOfMState:
+        if len(data) < _STATE.size:
+            raise MalformedState("n-of-m state is truncated")
+        code, count = _STATE.unpack_from(data)
+        recent = data[_STATE.size :]
+        if code not in CODE_STATE:
+            raise MalformedState(f"unknown state {code}")
+        if len(recent) != count:
+            raise MalformedState("n-of-m state has the wrong length")
+        if any(b > 1 for b in recent):
+            raise MalformedState("n-of-m sample flag is not 0 or 1")
+        return NOfMState(CODE_STATE[code], tuple(b == 1 for b in recent))
 
     def evaluate(self, current: NOfMState, sample: Sample) -> NOfMState:
         recent = (*current.recent, sample.value > self.threshold)[-self.m :]

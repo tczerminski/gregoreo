@@ -15,6 +15,20 @@ class _Decided:
     state: CheckState
 
 
+@dataclass(frozen=True, slots=True)
+class OpenAlertsState:
+    """Everything OpenAlerts holds, as plain sorted values, for a snapshot.
+
+    `decided`: (identity, series, lsn, labels, state) per entry, OK markers
+    included, sorted by (identity, series). `closed`: (identity, lsn) sorted.
+    Whole state, not just the open alerts: the markers and closings are what
+    keeps an old, late decision from reopening something (see OpenAlerts).
+    """
+
+    decided: tuple[tuple[str, SeriesId, int, Labels, CheckState], ...]
+    closed: tuple[tuple[str, int], ...]
+
+
 class OpenAlerts:
     """The newest decided state per (identity, series); open is when it isn't OK.
 
@@ -36,6 +50,23 @@ class OpenAlerts:
         # identity -> LSN of its last check-level closing (CheckRemoved):
         # every decision up to it is closed, whichever arrives later.
         self._closed: dict[str, int] = {}
+
+    def snapshot(self) -> OpenAlertsState:
+        return OpenAlertsState(
+            tuple(
+                (identity, series_id, d.lsn, d.labels, d.state)
+                for identity, series in sorted(self._decided.items())
+                for series_id, d in sorted(series.items())
+            ),
+            tuple(sorted(self._closed.items())),
+        )
+
+    def restore(self, state: OpenAlertsState) -> None:
+        """Hold exactly `state`; what was held before is dropped."""
+        self._decided = {}
+        for identity, series_id, lsn, labels, decided in state.decided:
+            self._decided.setdefault(identity, {})[series_id] = _Decided(lsn, labels, decided)
+        self._closed = dict(state.closed)
 
     def record(self, t: Transition) -> None:
         self._put(f"{t.check}@{t.version}", t.series_id, _Decided(t.lsn, t.labels, t.to_state))

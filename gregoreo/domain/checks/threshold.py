@@ -1,8 +1,9 @@
+import struct
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
-from gregoreo.domain.checks.base import CheckState, SeriesCheck
+from gregoreo.domain.checks.base import CheckState, MalformedState, SeriesCheck
 from gregoreo.domain.series import Sample
 
 
@@ -36,6 +37,19 @@ class ThresholdState:
     @property
     def state(self) -> CheckState:
         return _PUBLIC[self.phase]
+
+
+# Explicit codes, as for CheckState (checks/base.py): not the enum's order.
+_PHASE_CODE = {
+    ThresholdPhase.OK: 0,
+    ThresholdPhase.PENDING: 1,
+    ThresholdPhase.FIRING: 2,
+    ThresholdPhase.RESOLVING: 3,
+}
+_CODE_PHASE = {code: phase for phase, code in _PHASE_CODE.items()}
+# PHASE|HAS_SINCE|SINCE|HAS_LAST_SEEN|LAST_SEEN. None is a flag byte with a
+# zero value, not a sentinel number: every u64 is a real timestamp, 0 too.
+_STATE = struct.Struct("<BBQBQ")
 
 
 class ThresholdCheck(SeriesCheck[ThresholdState]):
@@ -91,6 +105,36 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
 
     def initial(self) -> ThresholdState:
         return ThresholdState()
+
+    @staticmethod
+    def encode_state(state: ThresholdState) -> bytes:
+        since, last_seen = state.since, state.last_seen
+        return _STATE.pack(
+            _PHASE_CODE[state.phase],
+            since is not None,
+            since or 0,
+            last_seen is not None,
+            last_seen or 0,
+        )
+
+    @staticmethod
+    def decode_state(data: bytes) -> ThresholdState:
+        if len(data) != _STATE.size:
+            raise MalformedState("threshold state has the wrong size")
+        code, has_since, since, has_last, last_seen = _STATE.unpack(data)
+        if code not in _CODE_PHASE:
+            raise MalformedState(f"unknown threshold phase {code}")
+        # A flag is 0 or 1, and a missing value is 0: one encoding per state.
+        if (
+            has_since > 1
+            or has_last > 1
+            or (not has_since and since)
+            or (not has_last and last_seen)
+        ):
+            raise MalformedState("bad optional field in threshold state")
+        return ThresholdState(
+            _CODE_PHASE[code], since if has_since else None, last_seen if has_last else None
+        )
 
     def evaluate(self, current: ThresholdState, sample: Sample) -> ThresholdState:
         now = sample.timestamp

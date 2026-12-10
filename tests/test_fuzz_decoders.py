@@ -10,7 +10,25 @@ import struct
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from gregoreo.domain import ConfigApplied, Delivered, SampleAppended, SeriesDefined
+from gregoreo.domain import (
+    ConfigApplied,
+    Delivered,
+    Labels,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+)
+from gregoreo.domain.checks import (
+    CheckRemoved,
+    CheckState,
+    MalformedState,
+    NOfMCheck,
+    ThresholdCheck,
+    Transition,
+)
+from gregoreo.domain.open_alerts import OpenAlertsState
+from gregoreo.domain.snapshot import Snapshot
+from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
     RecordType,
@@ -20,7 +38,12 @@ from gregoreo.infrastructure.event_log import (
     encode_config,
 )
 from gregoreo.infrastructure.tenant_log import decode_catalog, encode_catalog
-from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, WriteAheadLog
+from gregoreo.infrastructure.wal import (
+    HEADER_SIZE,
+    MAX_PAYLOAD_SIZE,
+    WalCorrupted,
+    WriteAheadLog,
+)
 
 _LSN = 4096
 _RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
@@ -197,3 +220,163 @@ def test_any_catalog_record_decodes_exactly_or_is_corruption(payload, rtype):
         return
     assert rtype == RecordType.DEFINITIONS
     assert encode_catalog(entries) == payload
+
+
+# --- check state and snapshots (docs/adr/0026) --------------------------------
+
+
+@given(st.binary(max_size=40))
+def test_any_threshold_state_decodes_exactly_or_is_refused(data):
+    try:
+        state = ThresholdCheck.decode_state(data)
+    except MalformedState:
+        return
+    assert ThresholdCheck.encode_state(state) == data
+
+
+@st.composite
+def _threshold_state_bytes(draw):
+    """19 bytes with every field drawn around its valid values."""
+    flag = st.integers(0, 2)
+    value = st.sampled_from([0, 1, 2**64 - 1]) | _U64
+    return struct.pack(
+        "<BBQBQ", draw(st.integers(0, 4)), draw(flag), draw(value), draw(flag), draw(value)
+    )
+
+
+@given(_threshold_state_bytes())
+def test_threshold_shaped_state_decodes_exactly_or_is_refused(data):
+    test_any_threshold_state_decodes_exactly_or_is_refused.hypothesis.inner_test(data)
+
+
+@given(st.binary(max_size=24))
+def test_any_n_of_m_state_decodes_exactly_or_is_refused(data):
+    try:
+        state = NOfMCheck.decode_state(data)
+    except MalformedState:
+        return
+    assert NOfMCheck.encode_state(state) == data
+
+
+@st.composite
+def _n_of_m_state_bytes(draw):
+    body = draw(st.lists(st.integers(0, 2), max_size=6))
+    count = draw(st.integers(0, 7) | st.just(len(body)))
+    return struct.pack("<BI", draw(st.integers(0, 3)), count) + bytes(body)
+
+
+@given(_n_of_m_state_bytes())
+def test_n_of_m_shaped_state_decodes_exactly_or_is_refused(data):
+    test_any_n_of_m_state_decodes_exactly_or_is_refused.hypothesis.inner_test(data)
+
+
+class _AllLabels(dict):
+    def __missing__(self, series_id):
+        return Labels(())
+
+
+@st.composite
+def _check_snapshot_bytes(draw):
+    """A check snapshot's shape: COUNT, then SERIES_ID|LENGTH|state per series."""
+    states = st.binary(max_size=8) | st.just(ThresholdCheck.encode_state(_THRESHOLD_STATE))
+    entries = [
+        struct.pack("<QI", draw(st.integers(0, 4)), n) + body
+        for body in draw(st.lists(states, max_size=3))
+        for n in [draw(st.just(len(body)) | st.integers(0, 20))]
+    ]
+    count = draw(st.integers(0, 4) | st.just(len(entries)))
+    data = struct.pack("<I", count) + b"".join(entries)
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+_THRESHOLD_STATE = ThresholdCheck.decode_state(bytes(19))
+
+
+@given(st.binary(max_size=64) | _check_snapshot_bytes())
+def test_any_check_snapshot_restores_exactly_or_is_refused(data):
+    check = ThresholdCheck("c", {}, 1.0)
+    try:
+        check.restore(data, _AllLabels())
+    except MalformedState:
+        assert check.states() == {}  # all or nothing
+        return
+    assert check.snapshot() == data
+
+
+_I64 = st.integers(-(2**63), 2**63 - 1)
+_TEXT = st.text(max_size=6)
+_STATES = st.sampled_from(list(CheckState))
+_LABELS = st.dictionaries(_TEXT, _TEXT, max_size=3).map(Labels.of)
+_IDENTITIES = st.lists(_TEXT, max_size=4, unique=True).map(sorted)
+
+_TRANSITIONS = st.builds(
+    Transition,
+    _TEXT,
+    _TEXT,
+    _U64.map(SeriesId),
+    _LABELS,
+    _STATES,
+    _STATES,
+    _I64,
+    _U64,
+    st.floats(allow_nan=False),
+)
+_REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
+
+
+@st.composite
+def _snapshots(draw):
+    identities = draw(_IDENTITIES)
+    decided_keys = draw(st.lists(st.tuples(_TEXT, _U64), max_size=4, unique=True).map(sorted))
+    decided = tuple(
+        (i, SeriesId(s), draw(_I64), draw(_LABELS), draw(_STATES)) for i, s in decided_keys
+    )
+    closed = tuple(draw(st.dictionaries(_TEXT, _I64, max_size=3)).items())
+    config = draw(st.none() | st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64))
+    return Snapshot(
+        draw(_I64),
+        {i: draw(st.binary(max_size=12)) for i in identities},
+        tuple(draw(st.lists(_TRANSITIONS | _REMOVALS, max_size=3))),
+        draw(_I64),
+        OpenAlertsState(decided, tuple(sorted(closed))),
+        {SeriesId(s): draw(_U64) for s in draw(st.sets(_U64, max_size=4))},
+        config,
+    )
+
+
+@given(_snapshots())
+def test_a_valid_snapshot_round_trips(snapshot):
+    payloads = snapshot_codec.encode(snapshot)
+    assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
+    assert snapshot_codec.decode(payloads) == snapshot
+
+
+def _decodes_exactly_or_is_corruption(payloads) -> None:
+    try:
+        snapshot = snapshot_codec.decode(payloads)
+    except WalCorrupted:
+        return
+    assert snapshot_codec.encode(snapshot) == list(payloads)
+
+
+@given(st.lists(st.binary(max_size=64), max_size=3))
+def test_any_snapshot_payloads_decode_exactly_or_are_corruption(payloads):
+    _decodes_exactly_or_is_corruption(payloads)
+
+
+@given(_snapshots(), st.data())
+def test_damaged_snapshot_decodes_exactly_or_is_corruption(snapshot, data):
+    # Damage a real encoding, so fuzzing gets past the header and into the
+    # sections: a flipped byte, a cut, or bytes added at the end.
+    raw = bytearray(b"".join(snapshot_codec.encode(snapshot)))
+    how = data.draw(st.sampled_from(["flip", "cut", "append"]), label="how")
+    if how == "flip":
+        raw[data.draw(st.integers(0, len(raw) - 1), label="at")] ^= data.draw(
+            st.integers(1, 255), label="xor"
+        )
+    elif how == "cut":
+        del raw[data.draw(st.integers(0, len(raw) - 1), label="cut at") :]
+    else:
+        raw += data.draw(st.binary(min_size=1, max_size=4), label="extra")
+    _decodes_exactly_or_is_corruption([bytes(raw)] if raw else [])
