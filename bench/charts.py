@@ -1,7 +1,8 @@
 """`python -m bench charts <results-dir>`: render the charts and SUMMARY.md.
 
-Every chart is written three ways into charts/: <name>.svg and <name>.png
-(2x) for the blog, and <name>-slide.svg / .png at 16:9 for slides.
+Every chart is written into charts/ as <name>.svg and <name>.png (2x) for
+the blog, <name>-dark.svg / .png for its dark mode, and <name>-slide.svg /
+.png at 16:9 for slides.
 
 Style: one colour per evaluation model in every chart (push blue, poll
 orange; poll intervals are lighter-to-darker steps of the same orange, plus
@@ -14,8 +15,9 @@ import csv
 import json
 import textwrap
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import matplotlib
 
@@ -25,18 +27,56 @@ from matplotlib.ticker import FuncFormatter, NullFormatter  # noqa: E402
 
 from bench.summary import write_summary  # noqa: E402
 
-# Validated with the dataviz palette checker: push vs poll pass CVD and
-# normal-vision separation; the orange steps pass as an ordinal ramp.
-PUSH = "#257de0"
-POLL = {1: "#f9a26c", 15: "#f47230", 60: "#a8440f"}
 POLL_MARKERS = {1: "o", 15: "s", 60: "D"}
-INK = "#191919"
-INK_2 = "#666666"
-RULE = "#b3b3b3"
+
+
+@dataclass(frozen=True)
+class Theme:
+    """Colours of one chart surface. Every chart is drawn once per theme.
+
+    A dark theme is chosen, not flipped: its own steps, validated against its
+    own surface with the dataviz palette checker (push vs poll pass CVD and
+    normal-vision separation; the orange steps pass as an ordinal ramp). On
+    dark, the ramp runs the other way, so a longer interval is still the
+    stronger orange.
+    """
+
+    suffix: str  # in the file name: latency.svg, latency-dark.svg
+    surface: str
+    ink: str
+    ink_2: str
+    rule: str
+    grid: str
+    band: str  # shaded time ranges (the spike's 30 s)
+    push: str
+    poll: dict[int, str]  # poll interval -> colour, an ordinal ramp
+    beyond: str  # one step past the poll ramp: same family, another setting
+
+
+LIGHT = Theme(
+    "", "#ffffff", "#191919", "#666666", "#b3b3b3", "#eeeeee", "#efefef",
+    "#257de0", {1: "#f9a26c", 15: "#f47230", 60: "#a8440f"}, "#6b3a1d",
+)  # fmt: skip
+# The blog's dark background (hugo-coder's $bg-color-dark), so a chart sits
+# in the page rather than on a card.
+DARK = Theme(
+    "-dark", "#212121", "#e6e6e6", "#a6a6a6", "#5c5c5c", "#333333", "#2c2c2c",
+    "#5a9cf0", {1: "#b4561f", 15: "#f47230", 60: "#ffb07f"}, "#ffd2b0",
+)  # fmt: skip
+
+# The theme being drawn. Charts read C.ink, C.push, ... at draw time, so one
+# drawing function serves both themes. Options were a theme parameter
+# threaded through every chart function (a dozen signatures and every helper)
+# or matplotlib style sheets (they cover rcParams, not our series colours).
+C = SimpleNamespace(**asdict(LIGHT))
+
+
+def use(theme: Theme) -> None:
+    C.__dict__.update(asdict(theme))
 
 
 def poll_colour(interval: int) -> str:
-    return POLL.get(interval, POLL[15])
+    return C.poll.get(interval, C.poll[15])
 
 
 @dataclass(frozen=True)
@@ -110,22 +150,24 @@ def _frame(
     s = fmt.scale
     width, height = fmt.size
     fig, ax = plt.subplots(figsize=fmt.size)
+    fig.patch.set_facecolor(C.surface)
+    ax.set_facecolor(C.surface)
     title_pt, sub_pt = 13 * s, 9.5 * s
     title_lines = textwrap.wrap(title, int(width * 72 / (title_pt * 0.62)))
     sub_lines = textwrap.wrap(subtitle, int(width * 72 / (sub_pt * 0.55)))
     y = 1 - 0.25 / height
     fig.text(0.02, y, "\n".join(title_lines), fontsize=title_pt, fontweight="bold",
-             color=INK, va="top", linespacing=1.15)  # fmt: skip
+             color=C.ink, va="top", linespacing=1.15)  # fmt: skip
     y -= len(title_lines) * title_pt * 1.25 / 72 / height + 0.06 / height
-    fig.text(0.02, y, "\n".join(sub_lines), fontsize=sub_pt, color=INK_2, va="top",
+    fig.text(0.02, y, "\n".join(sub_lines), fontsize=sub_pt, color=C.ink_2, va="top",
              linespacing=1.25)  # fmt: skip
     y -= len(sub_lines) * sub_pt * 1.35 / 72 / height
     footer_pt, note_pt = 6.5 * s, 7.5 * s
     bottom = 0.12 / height + footer_pt * 1.6 / 72 / height
-    fig.text(0.02, 0.12 / height, _footer(meta), fontsize=footer_pt, color=INK_2, va="bottom")
+    fig.text(0.02, 0.12 / height, _footer(meta), fontsize=footer_pt, color=C.ink_2, va="bottom")
     if note:
         note_lines = textwrap.wrap(note, int(width * 72 / (note_pt * 0.55)))
-        fig.text(0.02, bottom, "\n".join(note_lines), fontsize=note_pt, color=INK_2,
+        fig.text(0.02, bottom, "\n".join(note_lines), fontsize=note_pt, color=C.ink_2,
                  va="bottom")  # fmt: skip
         bottom += len(note_lines) * note_pt * 1.35 / 72 / height
     fig.subplots_adjust(
@@ -134,11 +176,11 @@ def _frame(
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
     for side in ("left", "bottom"):
-        ax.spines[side].set_color(RULE)
-    ax.tick_params(colors=INK_2, labelsize=9 * s, length=3)
+        ax.spines[side].set_color(C.rule)
+    ax.tick_params(colors=C.ink_2, labelsize=9 * s, length=3)
     ax.tick_params(which="minor", length=0)
     for axis in (ax.xaxis, ax.yaxis):
-        axis.label.set_color(INK)
+        axis.label.set_color(C.ink)
         axis.label.set_fontsize(10 * s)
     return fig, ax
 
@@ -177,7 +219,7 @@ def _place(fig, ax, fmt: Format, labels: list[Label]) -> None:
         common = dict(textcoords="offset points", va="center", annotation_clip=False)
         ax.annotate("■", (lb.x, lb.y), xytext=(8, dy), color=lb.colour,
                     fontsize=9 * fmt.scale, **common)  # fmt: skip
-        ax.annotate(lb.text, (lb.x, lb.y), xytext=(8 + 11 * fmt.scale, dy), color=INK,
+        ax.annotate(lb.text, (lb.x, lb.y), xytext=(8 + 11 * fmt.scale, dy), color=C.ink,
                     fontsize=9 * fmt.scale, **common)  # fmt: skip
 
 
@@ -196,7 +238,7 @@ def _value(
         textcoords="offset points",
         ha=ha,
         va="bottom" if dy >= 0 else "top",
-        color=INK_2,
+        color=C.ink_2,
         fontsize=8 * fmt.scale,
     )
 
@@ -206,10 +248,10 @@ def _save(fig, out: Path, name: str, fmt: Format, title: str) -> None:
         ax.xaxis.set_minor_formatter(NullFormatter())
         ax.yaxis.set_minor_formatter(NullFormatter())
     out.mkdir(parents=True, exist_ok=True)
-    stem = out / f"{name}{fmt.suffix}"
+    stem = out / f"{name}{C.suffix}{fmt.suffix}"
     with plt.rc_context({"svg.fonttype": "none", "svg.hashsalt": "gregoreo"}):
-        fig.savefig(f"{stem}.svg", metadata={"Title": title, "Date": None})
-    fig.savefig(f"{stem}.png", dpi=fmt.dpi, metadata={"Title": title})
+        fig.savefig(f"{stem}.svg", metadata={"Title": title, "Date": None}, facecolor=C.surface)
+    fig.savefig(f"{stem}.png", dpi=fmt.dpi, metadata={"Title": title}, facecolor=C.surface)
     plt.close(fig)
 
 
@@ -248,7 +290,7 @@ LOWER_BOUND = (
 
 
 def _marker(ax, x, y, colour: str, marker: str = "o", size: float = 8) -> None:
-    ax.plot(x, y, marker, color=colour, ms=size, mec="white", mew=1.5, zorder=4)
+    ax.plot(x, y, marker, color=colour, ms=size, mec=C.surface, mew=1.5, zorder=4)
 
 
 def chart_latency(rows, meta, fmt):
@@ -277,7 +319,7 @@ def chart_latency(rows, meta, fmt):
     labels = []
     for q, style, name in (("p50", "-", "median"), ("p99", "--", "p99")):
         ys = [p[f"latency_{q}_ms"] for p in polls]
-        ax.plot(xs, ys, style, color=POLL[15], lw=2, zorder=2)
+        ax.plot(xs, ys, style, color=C.poll[15], lw=2, zorder=2)
         for p, y in zip(polls, ys, strict=True):
             _marker(ax, p["interval"], y, poll_colour(p["interval"]),
                     POLL_MARKERS.get(p["interval"], "o"))  # fmt: skip
@@ -293,10 +335,10 @@ def chart_latency(rows, meta, fmt):
                     _value(ax, fmt, p["interval"], y, text, dy=-1, dx=12, ha="left")
             else:
                 _value(ax, fmt, p["interval"], y, _ms(y), dy=8 if q == "p99" else -9)
-        labels.append(Label(xs[-1], ys[-1], f"poll, {name}: {_ms(ys[-1])}", POLL[15]))
+        labels.append(Label(xs[-1], ys[-1], f"poll, {name}: {_ms(ys[-1])}", C.poll[15]))
         push_y = push[f"latency_{q}_ms"]
-        ax.axhline(push_y, color=PUSH, lw=2, ls=style, zorder=2)
-        labels.append(Label(xs[-1], push_y, f"push, {name}: {_ms(push_y)}", PUSH))
+        ax.axhline(push_y, color=C.push, lw=2, ls=style, zorder=2)
+        labels.append(Label(xs[-1], push_y, f"push, {name}: {_ms(push_y)}", C.push))
     ax.set_xscale("log")
     ax.set_xticks(xs, [f"{x} s" for x in xs])
     ax.minorticks_off()
@@ -341,10 +383,10 @@ def chart_cost(rows, meta, fmt):
     labels = []
     xs = [r["k"] for r in push]
     ys = [r["eval_us_per_sample"] for r in push]
-    ax.plot(xs, ys, "-", color=PUSH, lw=2, zorder=3)
+    ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
     for x, y in zip(xs, ys, strict=True):
-        _marker(ax, x, y, PUSH)
-    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.3g} µs", PUSH))
+        _marker(ax, x, y, C.push)
+    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.3g} µs", C.push))
     for interval in intervals:
         pr = sorted(
             [r for r in sel if r["model"] == "poll" and r["interval"] == interval],
@@ -400,10 +442,10 @@ def chart_utilization(rows, meta, fmt):
     fig, ax = _frame(fmt, title, subtitle, meta, LOWER_BOUND)
     labels = []
     xs, ys = [r["n"] for r in push], [r["utilization"] for r in push]
-    ax.plot(xs, ys, "-", color=PUSH, lw=2, zorder=3)
+    ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
     for x, y in zip(xs, ys, strict=True):
-        _marker(ax, x, y, PUSH)
-    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.2f}", PUSH))
+        _marker(ax, x, y, C.push)
+    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.2f}", C.push))
     for interval in intervals:
         pr = sorted(
             [r for r in sel if r["model"] == "poll" and r["interval"] == interval],
@@ -416,16 +458,18 @@ def chart_utilization(rows, meta, fmt):
             _marker(ax, x, y, colour, POLL_MARKERS.get(interval, "o"))
         labels.append(Label(px[-1], py[-1], f"poll every {interval} s: {py[-1]:.2f}", colour))
     if wal:
-        ax.plot(wal["n"], wal["utilization"], "o", ms=10, mfc="white", mec=PUSH, mew=2, zorder=4)
+        ax.plot(
+            wal["n"], wal["utilization"], "o", ms=10, mfc=C.surface, mec=C.push, mew=2, zorder=4
+        )
         ax.annotate(
             f"push + WAL, sync per sample, K={wal['k']}: {wal['utilization']:.2g}",
             (wal["n"], wal["utilization"]), xytext=(10, 0), textcoords="offset points",
-            va="center", color=INK, fontsize=8.5 * fmt.scale,
+            va="center", color=C.ink, fontsize=8.5 * fmt.scale,
         )  # fmt: skip
-    ax.axhline(1.0, color=INK, lw=1.2, ls=(0, (4, 3)), zorder=1)
+    ax.axhline(1.0, color=C.ink, lw=1.2, ls=(0, (4, 3)), zorder=1)
     ax.annotate(
         "1.0: cannot keep up in real time", (xs[0], 1.0), xytext=(0, 5),
-        textcoords="offset points", color=INK, fontsize=8.5 * fmt.scale, va="bottom",
+        textcoords="offset points", color=C.ink, fontsize=8.5 * fmt.scale, va="bottom",
     )  # fmt: skip
     ax.set_xscale("log")
     ax.set_yscale("log")
@@ -479,7 +523,7 @@ def chart_timeline(rows, timeline, meta, fmt, scenario):
             f"series takes {create:.2g} busy s without any checks, {with_checks:.2g} s with "
             f"push's K={k}"
         )
-        highlights = [(at[start], PUSH)]
+        highlights = [(at[start], C.push)]
     else:
         start = duration // 2 + 7
         baseline = sorted(t["utilization"] for t in push if t["t"] not in (0, start))
@@ -489,23 +533,23 @@ def chart_timeline(rows, timeline, meta, fmt, scenario):
             f"A storm of {n // 2:,} alerts at once barely registers: push's second goes from "
             f"{push_base:.2g} to {at[start]['utilization']:.2g} busy s"
         )
-        highlights = [(at[start], PUSH)]
+        highlights = [(at[start], C.push)]
     subtitle = (
         f"Utilization in each second of data time (writes + evaluation); N={n:,}, K={k}, "
         f"memory mode; {what}. Push only: in-process poll's ticks say nothing about a "
         "real rule engine's cost (see the stack benchmark)."
     )
     fig, ax = _frame(fmt, title, subtitle, meta)
-    ax.plot([t["t"] for t in push], [t["utilization"] for t in push], color=PUSH, lw=1.6,
+    ax.plot([t["t"] for t in push], [t["utilization"] for t in push], color=C.push, lw=1.6,
             zorder=3)  # fmt: skip
     if scenario == "spike":
-        ax.axvspan(start, start + 30, color="#efefef", zorder=0, lw=0)
+        ax.axvspan(start, start + 30, color=C.band, zorder=0, lw=0)
         label = "spike: 10x the series"
     else:
-        ax.axvline(start, color=RULE, lw=1, zorder=0)
+        ax.axvline(start, color=C.rule, lw=1, zorder=0)
         label = "storm starts"
     ax.annotate(label, (start, 1), xycoords=("data", "axes fraction"), xytext=(4, -2),
-                textcoords="offset points", va="top", color=INK_2,
+                textcoords="offset points", va="top", color=C.ink_2,
                 fontsize=8.5 * fmt.scale)  # fmt: skip
     for point, colour in highlights:
         _marker(ax, point["t"], point["utilization"], colour, size=7)
@@ -521,7 +565,7 @@ def chart_timeline(rows, timeline, meta, fmt, scenario):
     ax.set_xlabel("data time (s)")
     ax.set_xlim(0, last)
     _place(fig, ax, fmt, [
-        Label(last, push[-1]["utilization"], "push", PUSH),
+        Label(last, push[-1]["utilization"], "push", C.push),
     ])  # fmt: skip
     return fig, title
 
@@ -550,7 +594,7 @@ def chart_missed(rows, meta, fmt):
     subtitle = (
         f"Anomalies that never produced a FIRING, by anomaly length; steady scenario, N={n}, "
         f"K={k}, memory mode. Solid: no tick fell inside the anomaly. Hatched: a tick saw it, "
-        "but the alert was still firing from an earlier anomaly of that series. Black ticks: "
+        "but the alert was still firing from an earlier anomaly of that series. Short lines: "
         "expected share between ticks, 1 − length / interval."
     )
     fig, ax = _frame(fmt, title, subtitle, meta)
@@ -565,11 +609,11 @@ def chart_missed(rows, meta, fmt):
             a, b = unseen_d / total_d, merged_d / total_d
             ax.bar(x, a, width=width - 0.03, color=colour, zorder=2)
             if b:
-                ax.bar(x, b, bottom=a, width=width - 0.03, color="white", edgecolor=colour,
+                ax.bar(x, b, bottom=a, width=width - 0.03, color=C.surface, edgecolor=colour,
                        hatch="///", lw=1.2, zorder=2)  # fmt: skip
             expected = max(0.0, 1 - d / p["interval"])
             if expected > 0:
-                ax.plot([x - width / 2.3, x + width / 2.3], [expected] * 2, color=INK, lw=1.5,
+                ax.plot([x - width / 2.3, x + width / 2.3], [expected] * 2, color=C.ink, lw=1.5,
                         zorder=3)  # fmt: skip
             _value(ax, fmt, x, a + b, f"{a + b:.0%}", dy=3)
     counts = {d: by[polls[0]["interval"]][str(d)][2] for d in durations}
@@ -613,20 +657,20 @@ def chart_mixed(rows, meta, fmt):
     fig, ax = _frame(fmt, title, subtitle, meta)
     labels = []
     xs, ys = [r["k"] for r in push], [r["eval_us_per_sample"] for r in push]
-    ax.plot(xs, ys, "-", color=PUSH, lw=2, zorder=3)
+    ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
     for r in push:
-        _marker(ax, r["k"], r["eval_us_per_sample"], PUSH)
-    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.3g} µs", PUSH))
+        _marker(ax, r["k"], r["eval_us_per_sample"], C.push)
+    labels.append(Label(xs[-1], ys[-1], f"push: {ys[-1]:.3g} µs", C.push))
     worst = sorted(
         select(rows, scenario="steady", mode="memory", n=n, model="push"), key=lambda r: r["k"]
     )
     if len(worst) >= 2:
         ax.plot([r["k"] for r in worst], [r["eval_us_per_sample"] for r in worst], "--",
-                color=PUSH, lw=1.5, zorder=2)  # fmt: skip
+                color=C.push, lw=1.5, zorder=2)  # fmt: skip
         ax.annotate(
             "push, every check matches\nevery series (steady)",
             (worst[-1]["k"], worst[-1]["eval_us_per_sample"]), xytext=(-6, 6),
-            textcoords="offset points", ha="right", va="bottom", color=INK_2,
+            textcoords="offset points", ha="right", va="bottom", color=C.ink_2,
             fontsize=8 * fmt.scale,
         )  # fmt: skip
     ks = sorted({r["k"] for r in push} | {r["k"] for r in worst})
@@ -653,8 +697,8 @@ def chart_wal(rows, meta, fmt):
     k = min(r["k"] for r in wal_rows)
     bars = []
     for mode in ("wal", "memory"):
-        for model, name, colour in (("push", f"push, K={k}", PUSH),
-                                    ("poll", "no checks (poll's writes)", POLL[15])):  # fmt: skip
+        for model, name, colour in (("push", f"push, K={k}", C.push),
+                                    ("poll", "no checks (poll's writes)", C.poll[15])):  # fmt: skip
             r = one(rows, scenario="steady", mode=mode, n=n, k=k, model=model)
             if r:
                 sync = r["sync_ms"] / r["samples"]  # ms per sample
@@ -678,13 +722,13 @@ def chart_wal(rows, meta, fmt):
     for y, (_, sync, rest, colour) in zip(ys, bars, strict=True):
         ax.barh(y, rest, height=0.55, color=colour, zorder=2)
         if sync > 0:
-            ax.barh(y, sync, left=rest, height=0.55, color="white", edgecolor=colour,
+            ax.barh(y, sync, left=rest, height=0.55, color=C.surface, edgecolor=colour,
                     hatch="///", lw=1.5, zorder=2)  # fmt: skip
             text = f"{_ms(sync + rest)}\n= sync {_ms(sync)} + rest {_ms(rest)}"
         else:
             text = f"{_ms(rest)}: too small to see at this scale"
         ax.annotate(text, (sync + rest, y), xytext=(6, 0), textcoords="offset points",
-                    va="center", color=INK, fontsize=8.5 * fmt.scale)  # fmt: skip
+                    va="center", color=C.ink, fontsize=8.5 * fmt.scale)  # fmt: skip
     ax.set_yticks(ys, [b[0] for b in bars])
     ax.tick_params(axis="y", length=0)
     ax.set_xlabel("append wall time per sample (ms)")
@@ -728,20 +772,20 @@ def chart_group_commit(rows, meta, fmt):
     fig, ax = _frame(fmt, title, subtitle, meta)
     labels = []
     xs, ys = [r["n"] for r in batch], [per_sample(r) for r in batch]
-    ax.plot(xs, ys, "-", color=PUSH, lw=2, zorder=3)
+    ax.plot(xs, ys, "-", color=C.push, lw=2, zorder=3)
     for x, y in zip(xs, ys, strict=True):
-        _marker(ax, x, y, PUSH)
-    labels.append(Label(xs[-1], ys[-1], f"WAL, sync per scrape: {_ms(ys[-1])}", PUSH))
+        _marker(ax, x, y, C.push)
+    labels.append(Label(xs[-1], ys[-1], f"WAL, sync per scrape: {_ms(ys[-1])}", C.push))
     if memory:
         mx, my = [r["n"] for r in memory], [per_sample(r) for r in memory]
-        ax.plot(mx, my, "--", color=INK_2, lw=1.5, zorder=2)
-        labels.append(Label(mx[-1], my[-1], f"memory, no sync: {_ms(my[-1])}", INK_2))
+        ax.plot(mx, my, "--", color=C.ink_2, lw=1.5, zorder=2)
+        labels.append(Label(mx[-1], my[-1], f"memory, no sync: {_ms(my[-1])}", C.ink_2))
     if single:
         y = per_sample(single)
-        ax.plot(single["n"], y, "o", ms=10, mfc="white", mec=PUSH, mew=2, zorder=4)
+        ax.plot(single["n"], y, "o", ms=10, mfc=C.surface, mec=C.push, mew=2, zorder=4)
         ax.annotate(
             f"WAL, sync per sample: {_ms(y)}", (single["n"], y), xytext=(10, 0),
-            textcoords="offset points", va="center", color=INK, fontsize=8.5 * fmt.scale,
+            textcoords="offset points", va="center", color=C.ink, fontsize=8.5 * fmt.scale,
         )  # fmt: skip
     ns = sorted({r["n"] for r in batch + memory})
     ax.set_xscale("log")
@@ -754,6 +798,11 @@ def chart_group_commit(rows, meta, fmt):
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _ms(v)))
     _place(fig, ax, fmt, labels)
     return fig, title
+
+
+# Light for the blog and slides, dark for the blog only: slides are shown on
+# a projector in a light deck.
+THEMED = ((LIGHT, BLOG), (LIGHT, SLIDE), (DARK, BLOG))
 
 
 def render(results: Path) -> list[tuple[str, str]]:
@@ -775,12 +824,14 @@ def render(results: Path) -> list[tuple[str, str]]:
     rendered: list[tuple[str, str]] = []
     for name, draw in charts:
         title = None
-        for fmt in (BLOG, SLIDE):
+        for theme, fmt in THEMED:
+            use(theme)
             drawn = draw(fmt)
             if drawn is None:
                 break
             fig, title = drawn
             _save(fig, out, name, fmt, title)
+        use(LIGHT)
         if title is None:
             print(f"  {name}: not enough data in this run, skipped")
         else:

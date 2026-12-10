@@ -17,10 +17,11 @@ from pathlib import Path
 
 from matplotlib.ticker import FuncFormatter
 
-from bench.charts import BLOG, INK_2, POLL, PUSH, RULE, SLIDE, _frame, _marker, _save
+from bench.charts import LIGHT, THEMED, C, _frame, _marker, _save, use
 
-VM_ALONE = POLL[1]  # the lightest orange: the same family as vmalert, without it
-VMALERT_TUNED = "#6b3a1d"  # darker than every poll orange: the same family, another setting
+# Colours come from the active theme (bench/charts.py), read at draw time:
+# VictoriaMetrics alone is the faintest step of vmalert's orange (the same
+# family, without it), and the tuned vmalert one step past the ramp.
 PROCS = {"gregoreo": ("gregoreo",), "vm": ("vm", "vmalert")}
 
 
@@ -98,12 +99,12 @@ def _short(t: dict) -> str:
 
 def _colour(t: dict) -> str:
     if t["system"] == "gregoreo":
-        return PUSH
+        return C.push
     if not t["k"]:
-        return VM_ALONE
+        return C.poll[1]
     if t["tuned"]:
-        return VMALERT_TUNED
-    return POLL.get(t["interval"], POLL[60])
+        return C.beyond
+    return C.poll.get(t["interval"], C.poll[60])
 
 
 def _cores(v: float) -> str:
@@ -131,7 +132,7 @@ def _bars(totals, key: str, unit, title: str, subtitle: str, meta, fmt):
             # K=0 and K>0, and had nowhere to go without covering bars or text.
             ax.annotate(
                 f"{_short(t)}: {unit(t[key])}", (t[key], y), xytext=(4, 0),
-                textcoords="offset points", va="center", ha="left", color=INK_2,
+                textcoords="offset points", va="center", ha="left", color=C.ink_2,
                 fontsize=7.5 * fmt.scale,
             )  # fmt: skip
     ax.set_yticks(
@@ -140,8 +141,8 @@ def _bars(totals, key: str, unit, title: str, subtitle: str, meta, fmt):
     )
     ax.invert_yaxis()
     ax.set_xlim(0, biggest * 1.55)
-    ax.axvline(0, color=RULE, lw=1, zorder=2)
-    ax.grid(axis="x", color="#eeeeee", zorder=0)
+    ax.axvline(0, color=C.rule, lw=1, zorder=2)
+    ax.grid(axis="x", color=C.grid, zorder=0)
     return fig, ax
 
 
@@ -224,7 +225,7 @@ def chart_latency(totals, meta, fmt):
         note = f", missed {missed} of {t['anomalies']}" if missed else ""
         ax.annotate(
             f"{_s(t['latency_p50_s'])}{note}", (t["latency_p99_s"], y), xytext=(6, 0),
-            textcoords="offset points", va="center", color=INK_2, fontsize=8.5 * fmt.scale,
+            textcoords="offset points", va="center", color=C.ink_2, fontsize=8.5 * fmt.scale,
         )  # fmt: skip
     ax.set_yticks(range(len(sel)), [_short(t) for t in sel])
     ax.invert_yaxis()
@@ -232,7 +233,7 @@ def chart_latency(totals, meta, fmt):
     ax.set_xlim(min(t["latency_p50_s"] for t in sel) / 3, max(t["latency_p99_s"] for t in sel) * 60)
     ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: _s(v)))
     ax.set_xlabel("detection latency (log scale)")
-    ax.grid(axis="x", color="#eeeeee", zorder=0)
+    ax.grid(axis="x", color=C.grid, zorder=0)
     return fig, title
 
 
@@ -315,12 +316,14 @@ def render(results: Path) -> None:
         ("stack-latency", chart_latency),
     ):
         title = None
-        for fmt in (BLOG, SLIDE):
+        for theme, fmt in THEMED:
+            use(theme)
             drawn = draw(totals, meta, fmt)
             if drawn is None:
                 break
             fig, title = drawn
             _save(fig, out, name, fmt, title)
+        use(LIGHT)
         if title:
             print(f"  {name}: {title}")
             rendered.append((name, title))
