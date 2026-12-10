@@ -145,7 +145,7 @@ def test_the_store_rolls_after_every_batch_and_every_delivery_round():
 def test_delivered_records_go_to_the_active_segment():
     m = MemoryMedium()
     log = _recovered(m)
-    delivery = Delivery("hot", SeriesId(1), 17, CheckState.FIRING, "ops", "", "", "", 7)
+    delivery = Delivery("hot", "v1", SeriesId(1), 17, CheckState.FIRING, "ops", "", "", "", 7)
     written = log.append(Delivered(17, (delivery,)))
     assert written == [Recorded(0, Delivered(17, (delivery,)))]
     log.close()

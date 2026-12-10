@@ -178,12 +178,23 @@ def test_delivered_records_what_to_whom_how_where_and_when(path):
     with open_store(path, [cpu_high()], TwoWays(), clock=lambda: 1_700_000_000_123) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
     series = records(path)[0].event.series_id
+    version = cpu_high().version
     assert deliveries(path) == [
         Delivery(
-            "cpu_high", series, lsn, FIRING, "alice", "slack", "#oncall", "msg-1", 1_700_000_000_123
+            "cpu_high",
+            version,
+            series,
+            lsn,
+            FIRING,
+            "alice",
+            "slack",
+            "#oncall",
+            "msg-1",
+            1_700_000_000_123,
         ),
         Delivery(
             "cpu_high",
+            version,
             series,
             lsn,
             FIRING,

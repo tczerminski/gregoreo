@@ -24,6 +24,16 @@ class NOfMCheck(SeriesCheck[NOfMState]):
         self.n = n
         self.m = m
 
+    def definition(self) -> dict[str, object]:
+        return {
+            "type": "n_of_m",
+            "name": self.name,
+            "matcher": dict(self._matcher),
+            "threshold": float(self.threshold),  # 1 and 1.0 are one threshold
+            "n": self.n,
+            "m": self.m,
+        }
+
     def initial(self) -> NOfMState:
         return NOfMState()
 

@@ -1,3 +1,5 @@
+import hashlib
+import json
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -24,9 +26,13 @@ class Transition:
     Delivery is at least once: after a crash or a failed notify the same
     transition can arrive again. (check, series_id, lsn) identifies it, so
     consumers deduplicate by that triple.
+
+    `version` says which definition of the check decided (see
+    SeriesCheck.version): the same name can mean different rules over time.
     """
 
     check: str
+    version: str
     series_id: SeriesId
     labels: Labels
     from_state: CheckState
@@ -71,6 +77,31 @@ class SeriesCheck[S: SeriesState](ABC):
         self._outbox: list[Transition] = []
 
     @abstractmethod
+    def definition(self) -> dict[str, object]:
+        """Every parameter that changes what the check decides, JSON-ready.
+
+        `{"type", "name", "matcher", ...}`. Whatever is left out here is a
+        parameter that can change without the version changing, so a check
+        type lists all of them.
+        """
+
+    @property
+    def version(self) -> str:
+        # Why a hash of the built check's parameters, options were: (a) a
+        # hash of the config file text, which changes with whitespace, key
+        # order or 0.9 vs 0.90 though nothing was decided differently, and
+        # misses checks built in code; (b) a number someone bumps by hand,
+        # which is forgotten exactly when it matters; (c) this. Sorted keys
+        # and fixed separators make the JSON canonical; 16 hex chars (64
+        # bits) is plenty to tell versions of one named check apart.
+        canonical = json.dumps(self.definition(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+    @property
+    def identity(self) -> str:
+        return f"{self.name}@{self.version}"
+
+    @abstractmethod
     def initial(self) -> S: ...
 
     @abstractmethod
@@ -106,6 +137,7 @@ class SeriesCheck[S: SeriesState](ABC):
                     self._outbox.append(
                         Transition(
                             self.name,
+                            self.version,
                             series_id,
                             self._labels[series_id],
                             before.state,

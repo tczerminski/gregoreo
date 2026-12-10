@@ -39,6 +39,7 @@ class Delivery:
     # What: (check, series_id, lsn) identifies the transition (see Transition),
     # and the state it reached is kept too, so the fact reads on its own.
     check: str
+    version: str  # which definition of the check decided (SeriesCheck.version)
     series_id: SeriesId
     lsn: int
     state: CheckState
@@ -56,6 +57,7 @@ class Delivery:
     def of(cls, transition: Transition, receipt: Receipt, at: int) -> "Delivery":
         return cls(
             transition.check,
+            transition.version,
             transition.series_id,
             transition.lsn,
             transition.to_state,

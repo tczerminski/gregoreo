@@ -58,6 +58,7 @@ def test_threshold_debounce_is_measured_in_data_time():
     assert feed(check, breach) == [
         Transition(
             "cpu_high",
+            check.version,
             SeriesId(1),
             Labels.of({"__name__": "cpu", "host": "a"}),
             OK,
@@ -317,6 +318,9 @@ def test_new_check_type_needs_only_its_own_rule():
 
     class FlagCheck(SeriesCheck[FlagState]):
         """Fires while the value is exactly 1."""
+
+        def definition(self) -> dict[str, object]:
+            return {"type": "flag", "name": self.name}
 
         def initial(self) -> FlagState:
             return FlagState()

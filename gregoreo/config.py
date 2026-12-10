@@ -1,0 +1,151 @@
+"""A tenant's configuration, read from a directory of JSON files.
+
+    <dir>/tenant.json     {"retention": "15d", "max_disk_bytes": null, "segment_size": 67108864}
+    <dir>/checks/*.json   one check per file
+
+Why JSON files and not code or one big file: a repo of small files shows in
+review exactly which check changed, and `json` is in the standard library
+(runtime stays standard-library only). YAML and TOML were the other options;
+TOML parses in the standard library too but has no `null`, and nothing here
+needs comments badly enough to take a dependency.
+
+Why strict (unknown key, wrong type, unknown type all refuse): a typo like
+"treshold" silently ignored would be a check that doesn't check what its
+author thinks, and the error is only found when an incident isn't alerted.
+Every error names the file, so a repo with 500 checks points at the culprit.
+
+A check's identity does not come from the file text but from the built
+check (SeriesCheck.version), so reformatting a file is not a new version.
+"""
+
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from gregoreo.domain.checks import Check, NOfMCheck, ThresholdCheck
+
+DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
+DEFAULT_SEGMENT_SIZE = 64 << 20
+_UNITS_MS = {"ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000, "d": 86_400_000}
+
+
+@dataclass(frozen=True)
+class Retention:
+    ttl_ms: int
+    max_disk_bytes: int | None = None
+    future_margin_ms: int = 600_000
+
+
+@dataclass(frozen=True)
+class Config:
+    retention: Retention
+    segment_size: int
+    checks: tuple[Check, ...]
+
+
+def load_config(directory: str | Path) -> Config:
+    directory = Path(directory)
+    tenant = directory / "tenant.json"
+    values = _read_object(tenant) if tenant.exists() else {}
+    _only(values, {"retention", "max_disk_bytes", "segment_size"}, tenant)
+    ttl = _duration(values["retention"], tenant) if "retention" in values else DEFAULT_TTL_MS
+    max_disk = _optional_positive_int(values, "max_disk_bytes", tenant)
+    segment_size = _optional_positive_int(values, "segment_size", tenant) or DEFAULT_SEGMENT_SIZE
+
+    checks: list[Check] = []
+    names: dict[str, Path] = {}
+    for path in sorted((directory / "checks").glob("*.json")):
+        check = _build_check(path)
+        if check.name in names:
+            raise ValueError(
+                f"{path}: check name {check.name!r} is already used by {names[check.name]}"
+            )
+        names[check.name] = path
+        checks.append(check)
+    return Config(Retention(ttl, max_disk), segment_size, tuple(checks))
+
+
+def _read_object(path: Path) -> dict[str, object]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        raise ValueError(f"{path}: not valid JSON ({e})") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"{path}: expected a JSON object")
+    return value
+
+
+def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
+    unknown = sorted(set(values) - allowed)
+    if unknown:
+        raise ValueError(f"{path}: unknown key {', '.join(map(repr, unknown))}")
+
+
+def _is_int(value: object) -> bool:
+    # bool is an int in Python; "threshold": true is a mistake, not a 1.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _duration(value: object, path: Path) -> int:
+    """`<int><ms|s|m|h|d>` as milliseconds."""
+    if isinstance(value, str):
+        for unit in sorted(_UNITS_MS, key=len, reverse=True):  # "ms" before "s"
+            number = value.removesuffix(unit)
+            if number != value and number.isascii() and number.isdigit() and int(number) > 0:
+                return int(number) * _UNITS_MS[unit]
+    raise ValueError(f"{path}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
+
+
+def _optional_positive_int(values: Mapping[str, object], key: str, path: Path) -> int | None:
+    value = values.get(key)
+    if value is None:
+        return None
+    if not _is_int(value) or value <= 0:  # type: ignore[operator]
+        raise ValueError(f"{path}: {key!r} must be a positive integer")
+    return value  # type: ignore[return-value]
+
+
+def _build_check(path: Path) -> Check:
+    values = _read_object(path)
+    kind = values.get("type")
+    spec = _CHECK_TYPES.get(kind) if isinstance(kind, str) else None
+    if spec is None:
+        raise ValueError(f"{path}: unknown check type {kind!r} (one of {', '.join(_CHECK_TYPES)})")
+    build, required, optional = spec
+    _only(values, {"type", "name", "matcher", *required, *optional}, path)
+    for key in ("name", "matcher", *required):
+        if key not in values:
+            raise ValueError(f"{path}: missing {key!r}")
+    name, matcher = values["name"], values["matcher"]
+    if not isinstance(name, str):
+        raise ValueError(f"{path}: 'name' must be a string")
+    if not isinstance(matcher, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in matcher.items()
+    ):
+        raise ValueError(f"{path}: 'matcher' must be an object of strings")
+    params: dict[str, object] = {}
+    for key, ok in {**required, **optional}.items():
+        if key in values:
+            if not ok(values[key]):
+                raise ValueError(f"{path}: {key!r} has the wrong type")
+            params[key] = values[key]
+    try:
+        return build(name, matcher, **params)
+    except ValueError as e:  # the check's own rules, e.g. 1 <= n <= m
+        raise ValueError(f"{path}: {e}") from None
+
+
+def _is_number(value: object) -> bool:
+    return (_is_int(value)) or isinstance(value, float)
+
+
+# type -> (constructor, required parameters, optional ones), each with its type test.
+_CHECK_TYPES: dict[str, tuple[Callable[..., Check], dict, dict]] = {
+    "threshold": (
+        ThresholdCheck,
+        {"threshold": _is_number},
+        {"for_duration": _is_int, "resolve_for": _is_int, "max_gap": _is_int},
+    ),
+    "n_of_m": (NOfMCheck, {"threshold": _is_number, "n": _is_int, "m": _is_int}, {}),
+}

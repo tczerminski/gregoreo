@@ -39,6 +39,7 @@ def _log_holding(rtype: int, payload: bytes) -> WalEventLog:
 def _delivery(**changes) -> Delivery:
     fields = dict(
         check="cpu_high",
+        version="v1",
         series_id=SeriesId(1),
         lsn=100,
         state=CheckState.FIRING,
@@ -60,7 +61,9 @@ def _delivered(*entries: bytes, count: int | None = None) -> bytes:
 
 
 _FIXED = struct.pack("<QqBq", 1, 100, 2, 1_000)  # series, lsn, state FIRING, at
-_GOOD_DELIVERY = _str(b"cpu_high") + _FIXED + b"".join(_str(s) for s in (b"a", b"b", b"c", b""))
+_GOOD_DELIVERY = (
+    _str(b"cpu_high") + _str(b"v1") + _FIXED + b"".join(_str(s) for s in (b"a", b"b", b"c", b""))
+)
 
 
 def test_well_formed_records_read_back_as_written():
@@ -109,7 +112,9 @@ def test_well_formed_records_read_back_as_written():
         pytest.param(RecordType.DELIVERED, _delivered(b"\x05\x00ab"), id="string truncated"),
         pytest.param(RecordType.DELIVERED, _delivered(_str(b"\xff\xfe")), id="string not utf-8"),
         pytest.param(
-            RecordType.DELIVERED, _delivered(_str(b"cpu_high") + _FIXED[:-1]), id="fixed part cut"
+            RecordType.DELIVERED,
+            _delivered(_str(b"cpu_high") + _str(b"v1") + _FIXED[:-1]),
+            id="fixed part cut",
         ),
         pytest.param(
             RecordType.DELIVERED,

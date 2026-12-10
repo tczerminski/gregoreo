@@ -77,6 +77,18 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         self.resolve_for = resolve_for
         self.max_gap = max_gap
 
+    def definition(self) -> dict[str, object]:
+        return {
+            "type": "threshold",
+            "name": self.name,
+            "matcher": dict(self._matcher),
+            # float(): 1 and 1.0 are the same threshold but different JSON.
+            "threshold": float(self.threshold),
+            "for_duration": self.for_duration,
+            "resolve_for": self.resolve_for,
+            "max_gap": self.max_gap,
+        }
+
     def initial(self) -> ThresholdState:
         return ThresholdState()
 

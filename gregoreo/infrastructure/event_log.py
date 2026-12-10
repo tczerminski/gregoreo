@@ -69,7 +69,7 @@ _DEFINITION = struct.Struct("<QB")
 # UP_TO: the highest LSN up to which every transition went out; -1 for none
 # (nothing yet, or a leading part of a round that needed several records).
 _DELIVERED = struct.Struct("<qI")
-# One delivery: CHECK, then SERIES_ID|LSN|STATE|AT, then RECIPIENT, CHANNEL,
+# One delivery: CHECK, VERSION, then SERIES_ID|LSN|STATE|AT, then RECIPIENT, CHANNEL,
 # TARGET, REFERENCE. Strings are u16 length + UTF-8: a target can be a URL,
 # longer than the u8 that caps label names. A delivery is written once per
 # notification, not per sample, so its size matters little.
@@ -235,6 +235,7 @@ def _encode_delivery(d: Delivery) -> bytes:
     return b"".join(
         (
             _encode_str(d.check),
+            _encode_str(d.version),
             _DELIVERY.pack(d.series_id, d.lsn, _STATE_CODE[d.state], d.at),
             _encode_str(d.recipient),
             _encode_str(d.channel),
@@ -264,6 +265,7 @@ def _decode_delivered(payload: bytes) -> Delivered:
     pos, deliveries = _DELIVERED.size, []
     for _ in range(count):
         check, pos = _decode_str(payload, pos)
+        version, pos = _decode_str(payload, pos)
         if pos + _DELIVERY.size > len(payload):
             raise WalCorrupted("truncated delivery")
         series_id, lsn, code, at = _DELIVERY.unpack_from(payload, pos)
@@ -277,7 +279,16 @@ def _decode_delivered(payload: bytes) -> Delivered:
         state = _CODE_STATE[code]
         deliveries.append(
             Delivery(
-                check, SeriesId(series_id), lsn, state, recipient, channel, target, reference, at
+                check,
+                version,
+                SeriesId(series_id),
+                lsn,
+                state,
+                recipient,
+                channel,
+                target,
+                reference,
+                at,
             )
         )
     if pos != len(payload):
