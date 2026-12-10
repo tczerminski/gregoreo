@@ -165,6 +165,17 @@ dedicated instance or shares one.
   to OK whose LSN is the `ConfigApplied` event's. Receivers are never left
   with an alert nobody will ever resolve, and the audit trail says why: the
   commit in `ConfigApplied` removed or changed the check.
+- **Revised with the user after Task 4: removing an identity sends one
+  check-level closing, not one per series.** A removed check is gone with
+  its matcher, so gregoreo can't know every series it had open (a FIRING
+  notified just before a crash may have no durable `Delivered`). Instead it
+  sends a single "check removed, close all its alerts" notification for the
+  identity, positioned at the `ConfigApplied` LSN, naming no series and no
+  causing sample. Receivers close whatever they hold open for that identity
+  and ignore it if they hold nothing: **receivers must tolerate a resolve
+  without a trigger**, the same family as tolerating duplicates under
+  at-least-once. It depends only on the log (the identity sets of
+  consecutive `ConfigApplied` events), not on the current config.
 - **A new identity announces where its warm-up ended** (my call, following
   from the above). Its warm-up decisions are discarded as `subscribe` does
   today, but every series that ends warm-up in FIRING gets an OK -> FIRING
