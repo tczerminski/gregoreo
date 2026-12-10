@@ -75,11 +75,16 @@ _DEFINITION = struct.Struct("<QB")
 # UP_TO: the highest LSN up to which every transition went out; -1 for none
 # (nothing yet, or a leading part of a round that needed several records).
 _DELIVERED = struct.Struct("<qI")
-# One delivery: CHECK, VERSION, then SERIES_ID|LSN|STATE|AT, then RECIPIENT, CHANNEL,
-# TARGET, REFERENCE. Strings are u16 length + UTF-8: a target can be a URL,
-# longer than the u8 that caps label names. A delivery is written once per
+# One delivery: CHECK, VERSION, then KIND|SERIES_ID|LSN|STATE|AT, then
+# RECIPIENT, CHANNEL, TARGET, REFERENCE. KIND 0: a transition of one series;
+# 1: a removed check's closing (docs/adr/0026), no series (SERIES_ID 0) and
+# STATE OK. A kind byte rather than a reserved series ID: series IDs are u64
+# and any of them can be real, and a flag says what it means where it is
+# read. Strings are u16 length + UTF-8: a target can be a URL, longer than
+# the u8 that caps label names. A delivery is written once per
 # notification, not per sample, so its size matters little.
-_DELIVERY = struct.Struct("<QqBq")
+_DELIVERY = struct.Struct("<BQqBq")
+_SERIES, _CHECK_REMOVED = 0, 1
 _U16 = struct.Struct("<H")
 # CONFIG_APPLIED payload: SHA, then AT|COUNT, then COUNT identities; strings
 # u16 length + UTF-8, as in deliveries. One record, not split like a
@@ -288,7 +293,13 @@ def _encode_delivery(d: Delivery) -> bytes:
         (
             _encode_str(d.check),
             _encode_str(d.version),
-            _DELIVERY.pack(d.series_id, d.lsn, _STATE_CODE[d.state], d.at),
+            _DELIVERY.pack(
+                _SERIES if d.series_id is not None else _CHECK_REMOVED,
+                d.series_id or 0,
+                d.lsn,
+                _STATE_CODE[d.state],
+                d.at,
+            ),
             _encode_str(d.recipient),
             _encode_str(d.channel),
             _encode_str(d.target),
@@ -320,10 +331,16 @@ def _decode_delivered(payload: bytes) -> Delivered:
         version, pos = _decode_str(payload, pos)
         if pos + _DELIVERY.size > len(payload):
             raise WalCorrupted("truncated delivery")
-        series_id, lsn, code, at = _DELIVERY.unpack_from(payload, pos)
+        kind, series_id, lsn, code, at = _DELIVERY.unpack_from(payload, pos)
         pos += _DELIVERY.size
         if code not in _CODE_STATE:
             raise WalCorrupted(f"unknown check state {code}")
+        if kind not in (_SERIES, _CHECK_REMOVED):
+            raise WalCorrupted(f"unknown delivery kind {kind}")
+        # A closing is written with series 0 and OK, nothing else: anything
+        # else would decode to the same Delivery and re-encode differently.
+        if kind == _CHECK_REMOVED and (series_id or _CODE_STATE[code] is not CheckState.OK):
+            raise WalCorrupted("check-removed delivery with a series or a state")
         recipient, pos = _decode_str(payload, pos)
         channel, pos = _decode_str(payload, pos)
         target, pos = _decode_str(payload, pos)
@@ -333,7 +350,7 @@ def _decode_delivered(payload: bytes) -> Delivered:
             Delivery(
                 check,
                 version,
-                SeriesId(series_id),
+                SeriesId(series_id) if kind == _SERIES else None,
                 lsn,
                 state,
                 recipient,

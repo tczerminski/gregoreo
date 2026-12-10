@@ -13,7 +13,7 @@ today. The log has to record it when it happens.
 
 from dataclasses import dataclass
 
-from gregoreo.domain.checks.base import CheckState, Transition
+from gregoreo.domain.checks.base import CheckRemoved, CheckState, Notification
 from gregoreo.domain.series import SeriesId
 
 
@@ -36,11 +36,13 @@ class Receipt:
 class Delivery:
     """One notification that went out: which decision, to whom, how, where, when."""
 
-    # What: (check, series_id, lsn) identifies the transition (see Transition),
-    # and the state it reached is kept too, so the fact reads on its own.
+    # What: (check, version, series_id, lsn) identifies the transition (see
+    # Transition), and the state it reached is kept too, so the fact reads on
+    # its own. A removed check's closing (CheckRemoved) has no series: None,
+    # and OK as the state, for every alert of the identity.
     check: str
     version: str  # which definition of the check decided (SeriesCheck.version)
-    series_id: SeriesId
+    series_id: SeriesId | None
     lsn: int
     state: CheckState
     recipient: str
@@ -54,13 +56,14 @@ class Delivery:
     at: int
 
     @classmethod
-    def of(cls, transition: Transition, receipt: Receipt, at: int) -> "Delivery":
+    def of(cls, transition: Notification, receipt: Receipt, at: int) -> "Delivery":
+        removed = isinstance(transition, CheckRemoved)
         return cls(
             transition.check,
             transition.version,
-            transition.series_id,
+            None if removed else transition.series_id,
             transition.lsn,
-            transition.to_state,
+            CheckState.OK if removed else transition.to_state,
             receipt.recipient,
             receipt.channel,
             receipt.target,

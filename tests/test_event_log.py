@@ -60,7 +60,7 @@ def _delivered(*entries: bytes, count: int | None = None) -> bytes:
     return struct.pack("<qI", 100, len(entries) if count is None else count) + b"".join(entries)
 
 
-_FIXED = struct.pack("<QqBq", 1, 100, 2, 1_000)  # series, lsn, state FIRING, at
+_FIXED = struct.pack("<BQqBq", 0, 1, 100, 2, 1_000)  # kind series, series, lsn, FIRING, at
 _GOOD_DELIVERY = (
     _str(b"cpu_high") + _str(b"v1") + _FIXED + b"".join(_str(s) for s in (b"a", b"b", b"c", b""))
 )
@@ -118,8 +118,23 @@ def test_well_formed_records_read_back_as_written():
         ),
         pytest.param(
             RecordType.DELIVERED,
-            _delivered(_GOOD_DELIVERY.replace(_FIXED, struct.pack("<QqBq", 1, 100, 9, 1_000))),
+            _delivered(_GOOD_DELIVERY.replace(_FIXED, struct.pack("<BQqBq", 0, 1, 100, 9, 1_000))),
             id="unknown check state",
+        ),
+        pytest.param(
+            RecordType.DELIVERED,
+            _delivered(_GOOD_DELIVERY.replace(_FIXED, struct.pack("<BQqBq", 2, 1, 100, 0, 1_000))),
+            id="unknown delivery kind",
+        ),
+        pytest.param(
+            RecordType.DELIVERED,
+            _delivered(_GOOD_DELIVERY.replace(_FIXED, struct.pack("<BQqBq", 1, 1, 100, 0, 1_000))),
+            id="check removed with a series",
+        ),
+        pytest.param(
+            RecordType.DELIVERED,
+            _delivered(_GOOD_DELIVERY.replace(_FIXED, struct.pack("<BQqBq", 1, 0, 100, 2, 1_000))),
+            id="check removed with a state other than OK",
         ),
         pytest.param(
             RecordType.DELIVERED, _delivered(_GOOD_DELIVERY) + b"\x00", id="trailing bytes"

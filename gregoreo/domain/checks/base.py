@@ -42,6 +42,39 @@ class Transition:
     value: float
 
 
+@dataclass(frozen=True, slots=True)
+class CheckRemoved:
+    """A check left the config: close every alert of `check@version` (docs/adr/0026).
+
+    One per removed identity, at the LSN of the ConfigApplied that removed
+    it, naming no series and no causing sample. A receiver closes whatever
+    it holds open for the identity and ignores it if it holds nothing: a
+    resolve without a trigger is to be tolerated, like a duplicate under
+    at least once. (check, version, lsn) identifies it.
+
+    Why a type of its own, not a Transition with no series: options were
+    (a) Transition with `series_id=None` (and no labels, no from-state, no
+    timestamp, no value), which every consumer that reads a Transition's
+    series would have to remember can be None, and would get wrong
+    silently; (b) this, which a notifier has to handle on purpose, and
+    whose meaning, "all of them", can't be mistaken for one series' resolve.
+    Why per check, not per series: the check is gone with its matcher, so
+    the store can't know every series it had open (a FIRING notified just
+    before a crash may have no durable Delivered). One closing for all of
+    them depends only on the log's identity sets, never on which checks
+    happen to be configured today.
+    """
+
+    check: str
+    version: str
+    lsn: int
+
+
+# What the store hands its notifier: a check's decision about one series,
+# or the closing of a removed check.
+type Notification = Transition | CheckRemoved
+
+
 @runtime_checkable
 class Check(Projection, Protocol):
     """A projection that decides. Decisions wait in an outbox until drained.

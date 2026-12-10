@@ -21,7 +21,7 @@ from gregoreo.domain import (
     SeriesId,
     SeriesRegistry,
 )
-from gregoreo.domain.checks import Check, CheckState, Transition
+from gregoreo.domain.checks import Check, CheckRemoved, CheckState, Notification, Transition
 from gregoreo.domain.open_alerts import OpenAlerts
 
 logger = logging.getLogger(__name__)
@@ -106,10 +106,11 @@ class TimeSeriesStore:
     The checks it is given are the config (docs/adr/0026). A check's
     identity is its name and content hash, so a changed check is a new one.
     Whenever the set of identities differs from the last one applied, the
-    store writes a ConfigApplied; at its LSN the alerts of identities that
-    went are closed, and identities that came announce what is FIRING after
-    their warm-up. Replay does the same at every ConfigApplied in the log,
-    so a crash before those transitions went out owes them again.
+    store writes a ConfigApplied; at its LSN each identity that went gets
+    one CheckRemoved (close all its alerts), and identities that came
+    announce what is FIRING after their warm-up. Replay does the same at
+    every ConfigApplied in the log, so a crash before those went out owes
+    them again.
 
     A projection whose `apply` raises is quarantined: taken out of dispatch
     and its state no longer trusted. Decisions it made from earlier records
@@ -193,14 +194,14 @@ class TimeSeriesStore:
         # The highest position, not the last: part of a round too big for one
         # record carries none (-1), and a position never moves back anyway.
         delivered = -1
-        decided: list[Transition] = []
+        decided: list[Notification] = []
         for entry in self._log.recover():
             match entry.event:
                 case Delivered(up_to, _):
                     delivered = max(delivered, up_to)
                     self._dispatch(entry)
-                case ConfigApplied():
-                    decided += self._apply_config(entry)  # type: ignore[arg-type]
+                case ConfigApplied() as event:
+                    decided += self._apply_config(Recorded(entry.lsn, event))
                 case _:
                     self._dispatch(entry)
         # Every check, in check order, so replay drains like the live path.
@@ -366,8 +367,8 @@ class TimeSeriesStore:
         return self._registry.latest(matcher)
 
     @property
-    def pending(self) -> tuple[Transition, ...]:
-        """Transitions not yet accepted by the notifier, in LSN order."""
+    def pending(self) -> tuple[Notification, ...]:
+        """Notifications not yet accepted by the notifier, in LSN order."""
         return tuple(self._pending)
 
     @property
@@ -437,7 +438,10 @@ class TimeSeriesStore:
                 self._routes[series_id] = tuple(route)
             case Delivered(_, deliveries):
                 for d in deliveries:
-                    self._open.delivered(d, self._registry.series(d.series_id).labels)
+                    # A removed check's closing names no series; the closing
+                    # itself is recorded where its ConfigApplied is applied.
+                    if d.series_id is not None:
+                        self._open.delivered(d, self._registry.series(d.series_id).labels)
                 # Routed like the samples it is about: to the projections that
                 # observe one of its series, and to every one that isn't an
                 # Observer. Sending it to all would undo routing: every check
@@ -476,14 +480,15 @@ class TimeSeriesStore:
             self._open.record(transition)
         return kept
 
-    def _apply_config(self, entry: Recorded[ConfigApplied]) -> list[Transition]:
+    def _apply_config(self, entry: Recorded[ConfigApplied]) -> list[Notification]:
         """Dispatch a ConfigApplied and return what it decides at its LSN.
 
         Decisions before it are drained first, under the identities applied
-        until now. Then, at its LSN: every open alert of an identity that
-        went is closed; every series of an identity that came is brought
-        from what is known to have been decided for it (nothing, for a new
-        check: OK) to FIRING if it is firing, OK otherwise.
+        until now. Then, at its LSN: every identity that went gets one
+        CheckRemoved, closing all its alerts; every series of an identity
+        that came is brought from what is known to have been decided for it
+        (nothing, for a new check: OK) to FIRING if it is firing, OK
+        otherwise.
 
         Only FIRING is announced, not PENDING. Options: announce every
         non-OK state, which tells receivers about series that may never
@@ -494,20 +499,22 @@ class TimeSeriesStore:
         kept = self._settle()
         previous, self._applied = self._applied, frozenset(entry.event.identities)
         at = entry.lsn
-        changes: list[Transition] = []
-        # Closing: from OpenAlerts, which knows the check's own decisions if
-        # the check is here, and only what was delivered if it isn't (gone
-        # from the config, its decisions can't be rebuilt). So a decision
-        # that was owed when its check was removed is never sent; the
-        # closing covers it if receivers had heard of the series at all.
+        changes: list[Notification] = []
+        # Closing: one per identity, always, whether anything is known to be
+        # open or not. It depends on the identity sets of consecutive
+        # ConfigApplied events alone, so the same log closes the same way
+        # whatever checks are configured today. Per series was the first
+        # take (docs/adr/0026 says why it was dropped): a removed check's
+        # series are known only from Delivered, and a FIRING that went out
+        # just before a crash may have none.
         for identity in sorted(previous - self._applied):
             name, _, version = identity.rpartition("@")
-            for series_id, labels, state in self._open.open_for(identity):
-                changes.append(self._by_config(name, version, series_id, labels, state, OK, at))
+            changes.append(CheckRemoved(name, version, at))
+            self._open.close(identity, at)
         # Announcing: from the check's state where its warm-up ended. Only a
         # check that is here and not quarantined has a state to tell; an
-        # identity listed in the log whose check is gone announces nothing,
-        # and is closed later from what was delivered.
+        # identity listed in the log whose check is gone announces nothing
+        # (its CheckRemoved, when it goes, closes whatever it had told).
         checks = {c.identity: c for c in self._checks}
         for identity in sorted(self._applied - previous):
             if (check := checks.get(identity)) is None:
@@ -519,14 +526,12 @@ class TimeSeriesStore:
                 # one told.
                 known = self._open.state(identity, series_id)
                 if known is not target:
-                    changes.append(
-                        self._by_config(
-                            check.name, check.version, series_id, labels, known, target, at
-                        )
+                    announced = self._by_config(
+                        check.name, check.version, series_id, labels, known, target, at
                     )
-        for transition in changes:
-            self._open.record(transition)
-        return kept + changes
+                    changes.append(announced)
+                    self._open.record(announced)
+        return [*kept, *changes]
 
     def _by_config(
         self,
@@ -621,7 +626,7 @@ def _is_observer(projection: Projection) -> bool:
     return getattr(projection, "observes", None) is not None
 
 
-def _by_lsn(transition: Transition) -> int:
+def _by_lsn(transition: Notification) -> int:
     return transition.lsn
 
 

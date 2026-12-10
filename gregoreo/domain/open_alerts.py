@@ -18,12 +18,11 @@ class _Decided:
 class OpenAlerts:
     """The newest decided state per (identity, series); open is when it isn't OK.
 
-    Decided means a transition the store kept, delivered or still pending:
-    receivers will hear of a pending one, so it needs closing as much as a
-    delivered one. Fed by every transition the store keeps and, on replay,
-    by every Delivered: a removed check's own decisions can't be rebuilt
-    (the check is gone), so what receivers were told is all that is known
-    of it.
+    Decided means a transition the store kept, delivered or still pending.
+    Fed by every transition the store keeps, by every Delivered, and by
+    every check-level closing (`close`). The store asks it where a new
+    identity starts from when it announces: for a check it never ran,
+    nothing; for one subscribed at runtime, what that one told receivers.
 
     Newest by LSN, not by arrival: replay drains checks in bulk, so a
     delivery of an old transition can arrive after a newer transition of
@@ -34,6 +33,9 @@ class OpenAlerts:
 
     def __init__(self) -> None:
         self._decided: dict[str, dict[SeriesId, _Decided]] = {}
+        # identity -> LSN of its last check-level closing (CheckRemoved):
+        # every decision up to it is closed, whichever arrives later.
+        self._closed: dict[str, int] = {}
 
     def record(self, t: Transition) -> None:
         self._put(f"{t.check}@{t.version}", t.series_id, _Decided(t.lsn, t.labels, t.to_state))
@@ -41,6 +43,10 @@ class OpenAlerts:
     def delivered(self, d: Delivery, labels: Labels) -> None:
         """What receivers were told; `labels` of the series, which a Delivery doesn't carry."""
         self._put(f"{d.check}@{d.version}", d.series_id, _Decided(d.lsn, labels, d.state))
+
+    def close(self, identity: str, lsn: int) -> None:
+        """The identity was removed at `lsn`: everything decided up to it is closed."""
+        self._closed[identity] = max(lsn, self._closed.get(identity, -1))
 
     def _put(self, identity: str, series_id: SeriesId, decided: _Decided) -> None:
         series = self._decided.setdefault(identity, {})
@@ -52,12 +58,17 @@ class OpenAlerts:
     def state(self, identity: str, series_id: SeriesId) -> CheckState:
         """The newest decided state; OK if nothing was ever decided."""
         known = self._decided.get(identity, {}).get(series_id)
-        return CheckState.OK if known is None else known.state
+        return CheckState.OK if known is None else self._state(identity, known)
+
+    def _state(self, identity: str, decided: _Decided) -> CheckState:
+        if decided.lsn <= self._closed.get(identity, -1):
+            return CheckState.OK
+        return decided.state
 
     def open_for(self, identity: str) -> list[tuple[SeriesId, Labels, CheckState]]:
         """Series of `identity` whose newest decided state is not OK, in series order."""
         return [
-            (series_id, d.labels, d.state)
+            (series_id, d.labels, self._state(identity, d))
             for series_id, d in sorted(self._decided.get(identity, {}).items())
-            if d.state is not CheckState.OK
+            if self._state(identity, d) is not CheckState.OK
         ]

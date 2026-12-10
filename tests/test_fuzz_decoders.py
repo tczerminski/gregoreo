@@ -116,6 +116,41 @@ def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, dat
 
 
 @st.composite
+def _delivered_payload(draw):
+    """Bytes shaped like a DELIVERED payload, so fuzzing reaches the kind byte.
+
+    Each delivery: CHECK, VERSION, KIND|SERIES_ID|LSN|STATE|AT, then four
+    strings; kind, series and state drawn around the valid ones (a
+    check-removed delivery must have series 0 and state OK).
+    """
+
+    def string() -> bytes:
+        raw = draw(st.binary(max_size=4))
+        return struct.pack("<H", len(raw)) + raw
+
+    deliveries = []
+    for _ in range(draw(st.integers(0, 3))):
+        fixed = struct.pack(
+            "<BQqBq",
+            draw(st.integers(0, 2) | st.integers(0, 255)),
+            draw(st.integers(0, 2) | _U64),
+            draw(st.integers(-1, 2**63 - 1)),
+            draw(st.integers(0, 3)),
+            draw(st.integers(-(2**63), 2**63 - 1)),
+        )
+        deliveries.append(string() + string() + fixed + b"".join(string() for _ in range(4)))
+    count = draw(st.integers(0, 4) | st.just(len(deliveries)))
+    data = struct.pack("<qI", draw(st.integers(-1, 2**63 - 1)), count) + b"".join(deliveries)
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_delivered_payload())
+def test_delivered_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.DELIVERED)
+
+
+@st.composite
 def _config_payload(draw):
     """Bytes shaped like a CONFIG_APPLIED payload: SHA, AT|COUNT, identities.
 
