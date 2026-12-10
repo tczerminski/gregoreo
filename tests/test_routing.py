@@ -16,11 +16,11 @@ def path(tmp_path):
 
 
 class Counting:
-    """Counts the events it is given, by type and series. Selective if given a name."""
+    """Counts the events it is given, by type and series. Observer if given a name."""
 
     def __init__(self, name: str | None = None) -> None:
         if name is not None:
-            self.selects = lambda labels: dict(labels.pairs)["__name__"] == name
+            self.observes = lambda labels: dict(labels.pairs)["__name__"] == name
         self.definitions = 0
         self.samples: list[int] = []
 
@@ -69,7 +69,7 @@ def test_definitions_reach_every_projection_and_plain_ones_get_every_sample(path
 
 
 class Unrouted:
-    """Hides a check behind a plain projection: no selects, so every sample reaches it."""
+    """Hides a check behind a plain projection: no observes, so every sample reaches it."""
 
     def __init__(self, check) -> None:
         self.check = check
@@ -120,15 +120,15 @@ def test_a_subscribed_check_is_routed_for_old_and_new_series(path):
 class BrokenSelects(Counting):
     def __init__(self) -> None:
         super().__init__()
-        self.selects = self._selects
+        self.observes = self._observes
 
-    def _selects(self, labels) -> bool:
+    def _observes(self, labels) -> bool:
         if dict(labels.pairs)["__name__"] == "mem":
-            raise KeyError("bug in selects")
+            raise KeyError("bug in observes")
         return True
 
 
-def test_selects_raising_quarantines_at_the_definition_live_and_on_replay(path):
+def test_observes_raising_quarantines_at_the_definition_live_and_on_replay(path):
     healthy = Counting()
     with open_store(path, projections=[BrokenSelects(), healthy]) as store:
         cpu_lsn = store.append(CPU_A, timestamp=0, value=1.0)

@@ -3,6 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-09
 - Commits: f58c08e, 6f73c14
+- Renamed 2026-12-10: `selects` is now `observes`, `Selective` is now
+  `Observer`. Routes are the observers of a series, declared by the
+  projection, not registered from `apply`.
 
 ## Context
 

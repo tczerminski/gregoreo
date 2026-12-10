@@ -48,7 +48,7 @@ has to be recorded when it happens.
   notifications did go out, and the log is where the facts live.
 - Projections receive `Delivered` live, on replay and during warm-up. It is
   routed like samples: it goes to projections that track one of its series,
-  and to every projection that isn't Selective. Sending it to all of them
+  and to every projection that isn't an Observer. Sending it to all of them
   would touch, and so drain, every check after every round, which is the
   cost routing removed (ADR 0011).
 - New record type 4. Type 2, the position alone, is no longer read. There

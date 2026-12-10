@@ -85,10 +85,11 @@ class TimeSeriesStore:
     discards its decisions: they are about the past.
 
     Samples are routed: when a series is defined, the store asks each
-    projection that is Selective whether it wants the series, and from then on
-    hands that series' samples only to those that do (and to every projection
-    that is not Selective). A sample costs the checks that track its series,
-    not every check in the store. Definitions reach every projection.
+    Observer whether it observes the series, and from then on hands that
+    series' samples only to those that do (and to every projection that is
+    not an Observer). Routes are the observers of each series. A sample
+    costs the checks that track its series, not every check in the store.
+    Definitions reach every projection.
 
     A projection whose `apply` raises is quarantined: taken out of dispatch
     and its state no longer trusted. Decisions it made from earlier records
@@ -322,7 +323,7 @@ class TimeSeriesStore:
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
-                case Delivered(_, deliveries) if _is_selective(projection) and not any(
+                case Delivered(_, deliveries) if _is_observer(projection) and not any(
                     d.series_id in wanted for d in deliveries
                 ):
                     continue
@@ -366,12 +367,12 @@ class TimeSeriesStore:
                 self._routes[series_id] = tuple(route)
             case Delivered(_, deliveries):
                 # Routed like the samples it is about: to the projections that
-                # track one of its series, and to every one that isn't
-                # Selective. Sending it to all would undo routing: every check
+                # observe one of its series, and to every one that isn't an
+                # Observer. Sending it to all would undo routing: every check
                 # touched, so drained, after every round (docs/adr/0011).
                 wanted = {id(p) for d in deliveries for p in self._routes.get(d.series_id, ())}
                 for projection in tuple(self._projections):
-                    if id(projection) not in wanted and _is_selective(projection):
+                    if id(projection) not in wanted and _is_observer(projection):
                         continue
                     try:
                         projection.apply(entry)
@@ -443,15 +444,15 @@ class TimeSeriesStore:
 
 def _wants(projection: Projection, labels: Labels) -> bool:
     """Whether samples of a series with these labels go to the projection."""
-    # getattr, not isinstance(projection, Selective): isinstance against a
+    # getattr, not isinstance(projection, Observer): isinstance against a
     # runtime-checkable Protocol inspects every member on every call, and this
     # runs for each projection on each new series (9,000 at once in a spike).
-    selects = getattr(projection, "selects", None)
-    return selects is None or selects(labels)
+    observes = getattr(projection, "observes", None)
+    return observes is None or observes(labels)
 
 
-def _is_selective(projection: Projection) -> bool:
-    return getattr(projection, "selects", None) is not None
+def _is_observer(projection: Projection) -> bool:
+    return getattr(projection, "observes", None) is not None
 
 
 def _by_lsn(transition: Transition) -> int:

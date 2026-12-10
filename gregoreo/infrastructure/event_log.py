@@ -92,7 +92,8 @@ class WalEventLog:
     def __init__(self, wal: WriteAheadLog) -> None:
         self._wal = wal
 
-    def encode(self, events: Sequence[DomainEvent]) -> Encoded:
+    @staticmethod
+    def encode(events: Sequence[DomainEvent]) -> Encoded:
         """Encode the events of one sample, or raise ValueError if they can't be."""
         parts, offsets, size = [], [], 0
         for event in events:

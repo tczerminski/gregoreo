@@ -40,7 +40,7 @@ Early. What exists today:
   strictly ordered in time per series.
 - **Projections** — materialized views fed every event right after it is
   durable, rebuilt from the log on startup, and warmed up from history when
-  added at runtime. A projection with `selects(labels)` (every check has
+  added at runtime. A projection with `observes(labels)` (every check has
   one) is routed: when a series is defined the store asks it once, and
   from then on hands it that series' samples only if it said yes. A sample
   costs the checks that track its series, not every check in the store.

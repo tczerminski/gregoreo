@@ -16,6 +16,6 @@ class Notifier(Protocol):
         ...
 
 
-class Silent:
+class Silent(Notifier):
     def notify(self, transition: Transition) -> Sequence[Receipt]:
         return ()

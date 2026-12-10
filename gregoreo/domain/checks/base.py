@@ -76,8 +76,8 @@ class SeriesCheck[S: SeriesState](ABC):
     @abstractmethod
     def evaluate(self, current: S, sample: Sample) -> S: ...
 
-    def selects(self, labels: Labels) -> bool:
-        """Whether this check tracks a series with these labels (see Selective)."""
+    def observes(self, labels: Labels) -> bool:
+        """Whether this check tracks a series with these labels (see Observer)."""
         # The one place a check's selection is defined: apply uses it to start
         # tracking a series, and the store uses it to route samples. Both
         # asking the same method is what makes routing unable to change a
@@ -87,7 +87,7 @@ class SeriesCheck[S: SeriesState](ABC):
 
     def apply(self, entry: Recorded) -> None:
         match entry.event:
-            case SeriesDefined(series_id, labels) if self.selects(labels):
+            case SeriesDefined(series_id, labels) if self.observes(labels):
                 self._labels[series_id] = labels
                 self._states[series_id] = self.initial()
             case SampleAppended(series_id, sample) if series_id in self._states:
