@@ -243,7 +243,7 @@ def test_transitions_and_deliveries_carry_the_version(): ...    # open_memory_st
 ### Task 4: `ConfigApplied`, closing removed identities, announcing new ones
 
 **Files:**
-- Modify: `gregoreo/domain/events.py`, `gregoreo/domain/__init__.py`, `gregoreo/infrastructure/event_log.py` (record type `CONFIG_APPLIED = 5`), `gregoreo/application/store.py`
+- Modify: `gregoreo/domain/events.py`, `gregoreo/domain/__init__.py`, `gregoreo/infrastructure/event_log.py` (record type `CONFIG_APPLIED = 10`; 5 is the catalog's DEFINITIONS), `gregoreo/application/store.py`
 - Create: `gregoreo/domain/open_alerts.py`, `tests/test_identity.py`
 - Create: `docs/adr/0026-config-from-the-repo-identity-and-config-applied.md`
 
@@ -374,7 +374,7 @@ Every recovery check gets its own refusal test (no repair, the medium unchanged)
 ### Task 7: Retention
 
 **Files:**
-- Modify: `gregoreo/application/store.py`, `gregoreo/domain/registry.py`, `gregoreo/domain/series.py`, `gregoreo/domain/events.py`, `gregoreo/infrastructure/event_log.py` (`RETENTION_FORCED = 10`), `gregoreo/infrastructure/tenant_log.py`, `gregoreo/__init__.py`, `README.md`
+- Modify: `gregoreo/application/store.py`, `gregoreo/domain/registry.py`, `gregoreo/domain/series.py`, `gregoreo/domain/events.py`, `gregoreo/infrastructure/event_log.py` (`RETENTION_FORCED = 11`), `gregoreo/infrastructure/tenant_log.py`, `gregoreo/__init__.py`, `README.md`
 - Create: `tests/test_retention.py`
 - Create: `docs/adr/0028-retention-ttl-per-tenant.md`; update `docs/adr/0019-...md` (refined by 0028; dashboard downsampling stays inside gregoreo, later)
 
