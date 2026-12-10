@@ -33,6 +33,9 @@ class RecordType(IntEnum):
     # one durability mechanism, and delivery in the same trace as the
     # decisions it delivers.
     DELIVERED = 4
+    # Series definitions with the LSN of the WAL record each came from. Only
+    # in the series catalog, never in a segment (docs/adr/0025).
+    DEFINITIONS = 5
 
 
 class EntryType(IntEnum):
@@ -95,79 +98,117 @@ class WalEventLog:
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
         """Encode the events of one sample, or raise ValueError if they can't be."""
-        parts, offsets, size = [], [], 0
-        for event in events:
-            entry = _encode_entry(event)
-            offsets.append(size)
-            parts.append(entry)
-            size += len(entry)
-        if size > MAX_PAYLOAD_SIZE:
-            raise ValueError("WAL - one sample's events exceed a record")
-        return Encoded(b"".join(parts), tuple(offsets))
+        return encode_events(events)
 
     def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
         """Write a batch; yields (index in batch, LSN of each event) once durable.
 
-        A batch normally is one record and one sync. One that doesn't fit a
-        record is cut, between samples, into several, each synced before the
-        next is written: several unsynced records could reach the disk out of
-        order and break recovery's torn-tail rule (docs/adr/0003). Results
-        come record by record, so a caller never acts on what isn't durable.
+        See `pack_events` for how a batch becomes records. Results come record
+        by record, so a caller never acts on what isn't durable.
         """
-        start = 0
-        while start < len(batch):
-            stop, size = start, 0
-            while stop < len(batch) and size + len(batch[stop].data) <= MAX_PAYLOAD_SIZE:
-                size += len(batch[stop].data)
-                stop += 1
-            payload = b"".join(e.data for e in batch[start:stop])
-            base = self._wal.append(RecordType.EVENTS, payload) + HEADER_SIZE
-            offset = 0
-            for index in range(start, stop):
-                encoded = batch[index]
-                yield index, [base + offset + o for o in encoded.offsets]
-                offset += len(encoded.data)
-            start = stop
+        for indexes, payload in pack_events(batch):
+            lsn = self._wal.append(RecordType.EVENTS, payload)
+            yield from event_lsns(batch, indexes, lsn)
 
     def append(self, event: Delivered) -> list[Recorded[Delivered]]:
-        """Write a delivery round; one record, or several if it doesn't fit one.
+        """Write a delivery round; see `pack_delivered`."""
+        return [
+            Recorded(self._wal.append(RecordType.DELIVERED, payload), part)
+            for payload, part in pack_delivered(event)
+        ]
 
-        Each record is synced before the next, as with samples. Only the last
-        carries the position; the ones before carry -1. A crash between them
-        leaves the position where it was, so the round is delivered again:
-        at least once, never a position ahead of the facts.
-        """
-        entries = [_encode_delivery(d) for d in event.deliveries]
-        limit = MAX_PAYLOAD_SIZE - _DELIVERED.size
-        chunks: list[list[int]] = [[]]
-        size = 0
-        for index, entry in enumerate(entries):
-            if len(entry) > limit:
-                raise ValueError("WAL - one delivery exceeds a record")
-            if size + len(entry) > limit:
-                chunks.append([])
-                size = 0
-            chunks[-1].append(index)
-            size += len(entry)
-        written = []
-        for number, chunk in enumerate(chunks):
-            up_to = event.up_to if number == len(chunks) - 1 else -1
-            payload = _DELIVERED.pack(up_to, len(chunk)) + b"".join(entries[i] for i in chunk)
-            lsn = self._wal.append(RecordType.DELIVERED, payload)
-            part = Delivered(up_to, tuple(event.deliveries[i] for i in chunk))
-            written.append(Recorded(lsn, part))
-        return written
+    def roll_if_needed(self) -> bool:
+        return False  # one file, nothing to roll
 
     def recover(self) -> Iterator[Recorded[DomainEvent]]:
         for lsn, rtype, payload in self._wal.recover():
-            yield from _decode(lsn, rtype, payload)
+            yield from decode_record(lsn, rtype, payload)
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
         for lsn, rtype, payload in self._wal.read(start):
-            yield from _decode(lsn, rtype, payload)
+            yield from decode_record(lsn, rtype, payload)
 
     def close(self) -> None:
         self._wal.close()
+
+
+# The payload codec, shared by every log that writes WAL records (one file
+# here, segments in tenant_log.py). Functions over bytes, not a base class:
+# the logs differ in where records go (one file, the active segment plus the
+# catalog), and a base class would have to know about both; functions only
+# know the format.
+
+
+def encode_events(events: Sequence[DomainEvent]) -> Encoded:
+    """Encode the events of one sample, or raise ValueError if they can't be."""
+    parts, offsets, size = [], [], 0
+    for event in events:
+        entry = _encode_entry(event)
+        offsets.append(size)
+        parts.append(entry)
+        size += len(entry)
+    if size > MAX_PAYLOAD_SIZE:
+        raise ValueError("WAL - one sample's events exceed a record")
+    return Encoded(b"".join(parts), tuple(offsets))
+
+
+def pack_events(batch: Sequence[Encoded]) -> Iterator[tuple[range, bytes]]:
+    """Cut a batch into EVENTS payloads: (indexes in batch, payload) per record.
+
+    A batch normally is one record and one sync. One that doesn't fit a
+    record is cut, between samples, into several, each to be synced before
+    the next is written: several unsynced records could reach the disk out
+    of order and break recovery's torn-tail rule (docs/adr/0003). Lazy, so
+    a caller writes each record before the next is even built.
+    """
+    start = 0
+    while start < len(batch):
+        stop, size = start, 0
+        while stop < len(batch) and size + len(batch[stop].data) <= MAX_PAYLOAD_SIZE:
+            size += len(batch[stop].data)
+            stop += 1
+        yield range(start, stop), b"".join(e.data for e in batch[start:stop])
+        start = stop
+
+
+def event_lsns(
+    batch: Sequence[Encoded], indexes: range, record_lsn: int
+) -> Iterator[tuple[int, list[int]]]:
+    """(index in batch, LSN of each of its events) for a record written at `record_lsn`."""
+    offset = record_lsn + HEADER_SIZE
+    for index in indexes:
+        encoded = batch[index]
+        yield index, [offset + o for o in encoded.offsets]
+        offset += len(encoded.data)
+
+
+def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
+    """A delivery round as DELIVERED payloads: one, or several if it doesn't fit one.
+
+    Each record is to be synced before the next, as with samples. Only the
+    last carries the position; the ones before carry -1. A crash between
+    them leaves the position where it was, so the round is delivered again:
+    at least once, never a position ahead of the facts. Raises ValueError,
+    before anything is written, for a delivery too big for any record.
+    """
+    entries = [_encode_delivery(d) for d in event.deliveries]
+    limit = MAX_PAYLOAD_SIZE - _DELIVERED.size
+    chunks: list[list[int]] = [[]]
+    size = 0
+    for index, entry in enumerate(entries):
+        if len(entry) > limit:
+            raise ValueError("WAL - one delivery exceeds a record")
+        if size + len(entry) > limit:
+            chunks.append([])
+            size = 0
+        chunks[-1].append(index)
+        size += len(entry)
+    out = []
+    for number, chunk in enumerate(chunks):
+        up_to = event.up_to if number == len(chunks) - 1 else -1
+        payload = _DELIVERED.pack(up_to, len(chunk)) + b"".join(entries[i] for i in chunk)
+        out.append((payload, Delivered(up_to, tuple(event.deliveries[i] for i in chunk))))
+    return out
 
 
 def _encode_entry(event: DomainEvent) -> bytes:
@@ -179,7 +220,7 @@ def _encode_entry(event: DomainEvent) -> bytes:
                 raise ValueError(f"sample can't be encoded: {error}") from None
             return _U8.pack(EntryType.SAMPLE) + packed
         case SeriesDefined(series_id, labels):
-            return _U8.pack(EntryType.DEFINITION) + _encode_definition(series_id, labels)
+            return _U8.pack(EntryType.DEFINITION) + encode_definition(series_id, labels)
     raise TypeError(f"unsupported event {event!r}")
 
 
@@ -244,7 +285,7 @@ def _decode_delivered(payload: bytes) -> Delivered:
     return Delivered(up_to, tuple(deliveries))
 
 
-def _decode(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[DomainEvent]]:
+def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[DomainEvent]]:
     match rtype:
         case RecordType.DELIVERED:
             yield Recorded(lsn, _decode_delivered(payload))
@@ -264,7 +305,7 @@ def _decode(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[DomainEve
                         pos += _SAMPLE.size
                         event = SampleAppended(SeriesId(series_id), Sample(timestamp, value))
                     case EntryType.DEFINITION:
-                        event, pos = _decode_definition(payload, pos)
+                        event, pos = decode_definition(payload, pos)
                     case _:
                         raise WalCorrupted(f"unknown entry type {etype}")
                 yield Recorded(entry_lsn, event)
@@ -272,7 +313,7 @@ def _decode(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[DomainEve
             raise WalCorrupted(f"unknown record type {rtype}")
 
 
-def _encode_definition(series_id: SeriesId, labels: Labels) -> bytes:
+def encode_definition(series_id: SeriesId, labels: Labels) -> bytes:
     if len(labels.pairs) > 0xFF:
         raise ValueError("too many labels")
     parts = [_DEFINITION.pack(series_id, len(labels.pairs))]
@@ -286,7 +327,7 @@ def _encode_definition(series_id: SeriesId, labels: Labels) -> bytes:
     return b"".join(parts)
 
 
-def _decode_definition(payload: bytes, pos: int) -> tuple[SeriesDefined, int]:
+def decode_definition(payload: bytes, pos: int) -> tuple[SeriesDefined, int]:
     """Decode a definition starting at `pos`; returns it and where the next entry starts."""
     if pos + _DEFINITION.size > len(payload):
         raise WalCorrupted("truncated definition")

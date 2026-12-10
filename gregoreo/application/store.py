@@ -42,6 +42,13 @@ class EventLog(Protocol):
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
     def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]: ...
     def append(self, event: Delivered) -> list[Recorded[Delivered]]: ...
+    def roll_if_needed(self) -> bool:
+        """Start a new segment if the log has them and the active one is full.
+
+        Called after every batch and every delivery round, never inside one
+        (docs/adr/0025); True if it rolled."""
+        ...
+
     def recover(self) -> Iterator[Recorded[DomainEvent]]: ...
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]: ...
     def close(self) -> None: ...
@@ -240,6 +247,7 @@ class TimeSeriesStore:
                     self._dispatch(Recorded(lsn, event))
                 lsns[index] = event_lsns[-1]
             self._pending.extend(sorted(self._drain_checks(), key=_by_lsn))
+            self._log.roll_if_needed()
             self.deliver()
         return BatchResult(tuple(lsns), tuple(rejected))
 
@@ -294,6 +302,7 @@ class TimeSeriesStore:
         # one synced record (or a few, if it doesn't fit one), not 500.
         for entry in self._log.append(Delivered(self._delivered, tuple(deliveries))):
             self._dispatch(entry)
+        self._log.roll_if_needed()
 
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """Read-only: the newest sample of every series whose labels include `matcher`.

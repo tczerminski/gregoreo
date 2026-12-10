@@ -23,6 +23,9 @@ class MemoryEventLog:
     def append(self, event: Delivered) -> list[Recorded[Delivered]]:
         return [Recorded(self._next(), event)]
 
+    def roll_if_needed(self) -> bool:
+        return False  # nothing is kept, so nothing to cut
+
     def _next(self) -> int:
         self._lsn += 1
         return self._lsn

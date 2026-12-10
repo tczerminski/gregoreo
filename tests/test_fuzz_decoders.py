@@ -15,13 +15,14 @@ from gregoreo.infrastructure.event_log import (
     _DELIVERED,
     RecordType,
     WalEventLog,
-    _decode,
     _encode_delivery,
+    decode_record,
 )
+from gregoreo.infrastructure.tenant_log import decode_catalog, encode_catalog
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, WriteAheadLog
 
 _LSN = 4096
-_RECORD_TYPES = st.sampled_from([RecordType.EVENTS, RecordType.DELIVERED]) | st.integers(0, 255)
+_RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
 
 
 def _encode(events) -> bytes:
@@ -37,7 +38,7 @@ def _encode(events) -> bytes:
 
 def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
     try:
-        recorded = list(_decode(_LSN, rtype, payload))
+        recorded = list(decode_record(_LSN, rtype, payload))
     except WalCorrupted:
         return
     # Decoding is exact: what came out encodes back to the same bytes, and
@@ -109,3 +110,27 @@ def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, dat
     finally:
         wal.close()
     assert recovered == written[: len(recovered)]
+
+
+@st.composite
+def _catalog_payload(draw):
+    """Bytes shaped like catalog entries: an LSN, then something like a definition."""
+    parts = []
+    for _ in range(draw(st.integers(1, 3))):
+        names = draw(st.lists(st.binary(max_size=8), max_size=3))
+        body = b"".join(bytes([len(n)]) + n for n in names for _ in range(2))
+        head = struct.pack("<QQB", draw(_U64), draw(_U64), draw(st.integers(0, 4)))
+        parts.append(head + body)
+    data = b"".join(parts)
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(st.binary(max_size=512) | _catalog_payload(), _RECORD_TYPES)
+def test_any_catalog_record_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        entries = decode_catalog(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.DEFINITIONS
+    assert encode_catalog(entries) == payload
