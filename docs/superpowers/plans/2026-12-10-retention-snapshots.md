@@ -321,7 +321,7 @@ def test_truncated_snapshot_payload_is_corruption(): ...
 ### Task 6: Snapshots at the start of a segment; recovery from them
 
 **Files:**
-- Modify: `gregoreo/infrastructure/tenant_log.py`, `gregoreo/infrastructure/event_log.py` (`SNAPSHOT = 6`, `SNAPSHOT_END = 7`), `gregoreo/application/store.py`, `gregoreo/domain/registry.py`, `bench/memlog.py`
+- Modify: `gregoreo/infrastructure/tenant_log.py`, `gregoreo/infrastructure/event_log.py` (`SNAPSHOT = 6`, `SNAPSHOT_END = 7`, `SEGMENT_HEADER = 8`, `CATALOG_HEADER = 9`), `gregoreo/application/store.py`, `gregoreo/domain/registry.py`, `bench/memlog.py`
 - Create: `tests/test_snapshots.py`
 - Create: `docs/adr/0027-snapshot-at-the-start-of-each-segment.md`
 
@@ -330,6 +330,11 @@ def test_truncated_snapshot_payload_is_corruption(): ...
 - Produces:
   - `EventLog.recover() -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]` (protocol change; `WalEventLog` and `MemoryEventLog` return `(None, ...)`).
   - `EventLog.roll(snapshot: Callable[[int], Snapshot]) -> bool` replaces `roll_if_needed`: if the active segment needs a roll, starts a segment at LSN `L`, writes `SNAPSHOT` payloads of `snapshot(L)` then `SNAPSHOT_END`, returns True. Only after `SNAPSHOT_END` does the segment take events.
+  - **Segment header and hash chain (decided with the user after Task 3):** every segment's first record is `SEGMENT_HEADER(log_id: bytes[16], start_lsn: u64, prev_hash: bytes[32])`, written by `roll` before the snapshot; the catalog's first record is `CATALOG_HEADER(log_id)`.
+    - `log_id`: 16 random bytes (`os.urandom`, injectable as `TenantLog(..., new_log_id: Callable[[], bytes] = ...)` for tests), created with the log's first segment; every segment and the catalog must carry the same one, else `WalCorrupted` ("segment belongs to another log"). Catches a foreign or re-created log.
+    - `prev_hash`: SHA-256 of the previous segment's records, computed medium-independently over each record as `lsn u64 | rtype u8 | len u32 | payload` in order (32 zero bytes for the log's very first segment). Recovery verifies every closed segment against its successor's header; the oldest retained segment's own `prev_hash` can't be checked (its predecessor is gone) and isn't. Catches segments glued together from two forks of one log, and a replaced segment.
+    - A segment without a header is corruption, except the newest one when it is empty (crash during roll, dropped as below).
+    - Known limit, for the ADR: the chain *detects* mixed forks; *preventing* two writers of one tenant (a lease with an epoch) is the operator's job (ADR 0020), later.
   - `TenantLog.recover()`: a newest segment without `SNAPSHOT_END` (partial or empty) is deleted first; returns the newest segment's snapshot and every retained segment's events (snapshot records excluded).
   - `SeriesRegistry.last_timestamps() -> dict[SeriesId, int]`, `restore_last_timestamps(m: Mapping[SeriesId, int])`; `RecordBatch` checks order against them.
   - Store recovery: replay every event; a check whose identity has a section is restored when replay reaches `snapshot.lsn` (labels from the registry) and receives events only after it; checks without a section warm up (Task 4 rules); non-check projections get every retained event. Pending, delivered position, open alerts, last timestamps and the last `ConfigApplied` come from the snapshot and are advanced by events past `snapshot.lsn`.
@@ -348,12 +353,18 @@ def test_crash_inside_a_snapshot_drops_the_new_segment(): ...   # fail_after dur
 def test_empty_newest_segment_is_dropped(): ...
 def test_quarantined_check_has_no_section_and_warms_up(): ...
 def test_out_of_order_guard_survives_deleted_samples(): ...
+def test_segment_from_another_log_is_corruption(): ...        # copy a segment between two media with different log_ids
+def test_catalog_from_another_log_is_corruption(): ...
+def test_segments_from_two_forks_are_corruption(): ...
+    # crash-copy a medium into A and B, write different batches to each until both roll twice,
+    # put B's newest closed segment into A -> WalCorrupted (hash chain)
+def test_forks_alone_each_recover(): ...                      # A and B separately are fine
 ```
 
 - [ ] **Step 2: Run** `uv run pytest tests/test_snapshots.py -q` — Expected: FAIL.
 - [ ] **Step 3: Implement.** A snapshot is taken between batches, after that batch's delivery round.
 - [ ] **Step 4: Run** `uv run pytest -q` and `uv run python -m bench --help` — Expected: all pass, bench imports.
-- [ ] **Step 5: ADR 0027** — snapshot at the *start* of a segment (at the end it would be deleted with the segment it frees); records in the log, not snapshot files (no temp + rename; one corruption story) at the cost of multi-record snapshots; per identity; pending notifications in the snapshot, so a down notifier never blocks retention.
+- [ ] **Step 5: ADR 0027** — segment header with a random `log_id` (why not the tenant id: re-created tenants and copies share a name but not a history; Postgres' system identifier, SQLite's WAL salt) and a hash chain across segments (like git's parent hashes: mixed forks and replaced segments are detected; preventing two writers is the operator's lease, later); snapshot at the *start* of a segment (at the end it would be deleted with the segment it frees); records in the log, not snapshot files (no temp + rename; one corruption story) at the cost of multi-record snapshots; per identity; pending notifications in the snapshot, so a down notifier never blocks retention.
 - [ ] **Step 6: Commit** — `"Begins every segment with a snapshot and recovers from it (ADR 0027)"`
 
 ---
@@ -361,7 +372,7 @@ def test_out_of_order_guard_survives_deleted_samples(): ...
 ### Task 7: Retention
 
 **Files:**
-- Modify: `gregoreo/application/store.py`, `gregoreo/domain/registry.py`, `gregoreo/domain/series.py`, `gregoreo/domain/events.py`, `gregoreo/infrastructure/event_log.py` (`RETENTION_FORCED = 8`), `gregoreo/infrastructure/tenant_log.py`, `gregoreo/__init__.py`, `README.md`
+- Modify: `gregoreo/application/store.py`, `gregoreo/domain/registry.py`, `gregoreo/domain/series.py`, `gregoreo/domain/events.py`, `gregoreo/infrastructure/event_log.py` (`RETENTION_FORCED = 10`), `gregoreo/infrastructure/tenant_log.py`, `gregoreo/__init__.py`, `README.md`
 - Create: `tests/test_retention.py`
 - Create: `docs/adr/0028-retention-ttl-per-tenant.md`; update `docs/adr/0019-...md` (refined by 0028; dashboard downsampling stays inside gregoreo, later)
 
