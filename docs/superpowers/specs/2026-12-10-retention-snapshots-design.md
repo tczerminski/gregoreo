@@ -140,9 +140,12 @@ dedicated instance or shares one.
   the config is loaded and differs from the last applied one. `sha` is the
   repo's commit SHA (passed in by whoever deploys: later the operator, now a
   CLI flag, or read from `.git`); for an uncommitted tree it is `dirty`
-  plus the content hash. `at` is wall clock, like `Delivery.at`. Checks
-  built in code with no SHA given write no `ConfigApplied` (builder's
-  call): there is no repo state to point at.
+  plus the content hash. `at` is wall clock, like `Delivery.at`.
+  **`ConfigApplied` carries the set of identities and is written whenever
+  that set changes**, with `sha = ""` when no commit is known (checks built
+  in code). Revised with the user during planning: closing and announcing
+  transitions need an LSN, and code-built checks change identity too. A
+  store with no checks and no earlier `ConfigApplied` writes none.
 - Why both identifiers:
   - the content hash keys snapshots: a commit that doesn't touch a check
     must not invalidate that check's snapshot;
@@ -263,7 +266,26 @@ dedicated instance or shares one.
   start of a segment need segments, so this builds a temporary format to
   throw away.
 
-## The steps (approach B)
+## Revision: the core first, in memory, with a pluggable medium
+
+Decided with the user while planning. The hard parts are semantics
+(snapshot equivalence, identities, retention never changing a decision),
+not files. So this project builds the core against a storage **medium**
+port and an in-memory medium that models crashes (what was durable
+survives, the rest is lost; a crash can be injected at any write). The
+segment, catalog, snapshot and retention logic is written once, over the
+medium. The disk medium (segment files, the catalog file, fsync, directory
+syncs) is a **separate, later project**, verified by the same contract
+tests. Until then the existing single-file WAL keeps backing `open_store`.
+
+Why: tests in milliseconds, so equivalence tests can run thousands of
+random histories; crash points are easier to inject in memory than with
+truncated files; the interface follows what the core needs. The trap
+avoided: a naive memory log never loses anything, so a bug in "durable
+first, then act" would pass. The crash-modelling medium is what prevents
+that.
+
+## The steps (approach B, as first planned; see the plan for the revised order)
 
 1. **Segments, no deletion.** The WAL becomes a directory of segments with a
    size limit. Behaviour is otherwise identical: the existing WAL, recovery
