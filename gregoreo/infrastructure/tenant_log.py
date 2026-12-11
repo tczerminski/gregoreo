@@ -633,6 +633,16 @@ class TenantLog:
         ]
         old = catalog_name(self._generation[0])
         lsn = self._active.end
+        # A generation is named by the log's end when it is written, so a
+        # second compaction with nothing logged since would write into the
+        # file it replaces, and a crash there would leave no whole catalog.
+        # The store never does that (a compaction follows a roll, which
+        # logs a snapshot); a caller that does is a bug, stopped before
+        # anything is written. Options were naming generations by a
+        # counter (a second name to keep in step with the log's LSNs, which
+        # recovery orders by) or this.
+        if lsn == self._generation[0]:
+            raise RuntimeError(f"a generation at LSN {lsn} is the current one")
         file = self._write_generation(lsn, next_series_id, kept)
         # Switched before the old file's delete: the new generation is the
         # catalog from the moment its end is durable, so a delete that
@@ -826,7 +836,14 @@ class TenantLog:
             return {}
         header, catalog = _read_generation(lsn, records)
         self._log_id = header.log_id
-        for other, begun in partial:
+        # The stale older ones too, read only for their header: those are
+        # deleted at the end of _replay as well.
+        stale = []
+        for older in (g for g in generations if g < lsn):
+            held = self._medium.open(catalog_name(older))
+            stale.append((older, list(held.recover(cut=False))[:1]))
+            held.close()
+        for other, begun in (*partial, *stale):
             # As for a partial newest segment: one of another log is never
             # deleted as ours. A crash before its header leaves no records.
             if begun and decode_catalog_header(*begun[0][1:]).log_id != self._log_id:

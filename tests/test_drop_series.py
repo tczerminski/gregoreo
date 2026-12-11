@@ -826,6 +826,21 @@ def test_compaction_refuses_a_next_series_id_already_handed_out_before_writing()
     assert snap._files(m) == before
 
 
+def test_compaction_refuses_a_generation_at_the_current_one_s_lsn():
+    # Named by the log's end, a second compaction with nothing written in
+    # between would write its generation into the file it replaces. The
+    # store never does (a roll comes between), so it is a bug, refused
+    # before anything is written.
+    m, _, drop = _aged_out_drop()
+    log = _log_only(m)
+    assert log.compact_catalog(3)
+    log._drops[drop] = (SeriesId(1),)  # as if another drop could leave
+    before = snap._files(m)
+    with pytest.raises(RuntimeError, match="a generation at LSN"):
+        log.compact_catalog(3)
+    assert snap._files(m) == before
+
+
 def test_every_failure_around_catalog_compaction_recovers():
     # a and b defined in one record, a dropped, then b alone roll after roll
     # until retention deletes the drop's segment and the catalog is

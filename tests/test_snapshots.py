@@ -792,6 +792,14 @@ def test_a_partial_generation_of_another_log_is_not_deleted():
     _refuses(a, "catalog generation 9 belongs to another log", checks=[])
 
 
+def test_a_stale_generation_of_another_log_is_not_deleted():
+    # The stale older one is held to the same rule as the partial newer.
+    a, b = _rolled(LOG_A), _rolled(LOG_B)
+    stale, _, _ = _stale_and_partial(a)
+    a._files[stale].entries = list(b._files[CATALOG].entries)
+    _refuses(a, "catalog generation 0 belongs to another log", checks=[])
+
+
 def test_torn_tails_are_cut_once_recovery_passes():
     m = _rolled()
     newest = _segments(m)[-1]
