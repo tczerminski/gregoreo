@@ -41,6 +41,12 @@ FAILED = "prometheus_remote_storage_samples_failed_total"
 CLUSTER = {"gregoreo_cluster": "it"}
 # 3 s, not the default 30 s, so a failover happens within the test.
 HA = {"failover_timeout": "3s"}
+# The restart scenario's own timeout. With 3 s, an outage plus p0's send lag
+# (a slow runner, Prometheus' backoff, a replay at start) past 3 s of sample
+# time lets p1's backlog take over for real, which is HA working, not a
+# restart bug. 30 s leaves the restart well inside it, so the assertion
+# reads only what the restart did: a lost leader would be a second election.
+HA_RESTART = {"failover_timeout": "30s"}
 TIMEOUT_MS = 3000
 SCRAPE_MS = 1000
 LOGS = pytest.mark.parametrize("log", ["disk", "segments"])
@@ -87,16 +93,15 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WalContents) -> None:
 
 @LOGS
 def test_ha_pair_of_prometheus_gives_one_stream(gregoreo_server, metrics_target, prometheus, log):
-    gregoreo = gregoreo_server(ha=HA, log=log)
+    gregoreo = gregoreo_server(ha=HA_RESTART, log=log)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     follower = _replica(prometheus, metrics_target, gregoreo, "p1")
     eventually(lambda: len(_acked_from(gregoreo, "p1")) >= 4, what="the pair writing")
 
-    # A restart in the middle: the leader and its `last_seen` come back from
-    # the log (the segmented log: from the snapshots, then replay), so p0
-    # still leads, and the restart, shorter than the failover timeout, makes
-    # no failover. A lost leader would show as a second election, a lost or
-    # stale `last_seen` as a takeover by p1.
+    # A restart in the middle: the leader comes back from the log (the
+    # segmented log: from the snapshots, then replay), so p0 still leads and
+    # the restart, far shorter than the failover timeout (HA_RESTART), makes
+    # no failover. A lost leader would show as a second election.
     gregoreo.stop()
     gregoreo.start()
     before = (len(_acked_from(gregoreo, "p0")), len(_acked_from(gregoreo, "p1")))

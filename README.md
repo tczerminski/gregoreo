@@ -416,7 +416,7 @@ on Linux and macOS, which make writes durable differently (`fdatasync` and
 `uv run pytest` runs the unit tests with the 100% branch coverage gate
 (ADR 0024). Tests against real Prometheus and vmagent containers
 (`tests/containers`, ADR 0024 "Real senders") are left out of it: they need
-a container runtime and take about ten minutes. Run them with:
+a container runtime and take about seven minutes. Run them with:
 
 ```sh
 uv run pytest -m containers --no-cov

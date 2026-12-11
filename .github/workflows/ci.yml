@@ -56,7 +56,7 @@ jobs:
     # job above; a few minutes of real scrapes and sends. The images are
     # pinned by digest in tests/containers/conftest.py.
     runs-on: ubuntu-latest
-    # About 10 minutes locally; a hung container must not hold the runner
+    # About 7 minutes locally; a hung container must not hold the runner
     # for GitHub's default of 6 hours.
     timeout-minutes: 30
     steps:
