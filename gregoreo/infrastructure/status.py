@@ -98,8 +98,21 @@ def _count(n: int, noun: str) -> str:
 
 def _iso(wall_ms: int) -> str:
     """ISO-8601 UTC, to the second, `Z` for UTC: the spec's form. Cut, not rounded:
-    a time shown is never later than the fact's."""
-    return datetime.fromtimestamp(wall_ms // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    a time shown is never later than the fact's. A time datetime cannot show
+    (before year 1, after 9999) is the stored ms, as a decimal string."""
+    # The fact's `at` is the writer's clock, an int64 the log keeps as given:
+    # a broken clock can put it out of datetime's range, and then every
+    # request would raise, hiding every other problem. Options were null
+    # (honest, but the time is lost and "no time" is not what the fact says),
+    # null plus a second key with the ms (two shapes of `since`), or the ms
+    # as a string (this): one key, always a string, the value the fact holds,
+    # and an ISO parser on the client fails on it rather than reading a
+    # wrong date. Which of the three errors depends on the value and the
+    # platform's C library: OverflowError, ValueError or OSError.
+    try:
+        return datetime.fromtimestamp(wall_ms // 1000, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except OverflowError, ValueError, OSError:
+        return str(wall_ms)
 
 
 def _value(value: float) -> float | str:

@@ -222,6 +222,18 @@ def test_since_at_is_second_precision_cut_not_rounded():
     assert body["problems"][0]["since"]["at"] == "2026-12-11T14:02:11Z"
 
 
+@pytest.mark.parametrize("at", [2**62, -(2**62), 253_402_300_800_000, 2**80])
+def test_a_since_at_outside_datetime_s_range_is_its_ms_as_a_string(at):
+    # From a broken clock, kept by the log as given: /status still answers,
+    # with the value the fact holds, which no ISO parser takes for a date.
+    # 253402300800000 is 10000-01-01T00:00:00Z, the first second past year
+    # 9999 (ValueError); 2**80 is past the platform's time_t (OverflowError).
+    problem = Problem(1, "delivery_failing", "notifier", 1, at, DOWN, None)
+    status, body = _rendered(_view([problem]))
+    assert status == 503
+    assert body["problems"][0]["since"]["at"] == str(at)
+
+
 @pytest.mark.parametrize(
     ("labels", "text"),
     [
