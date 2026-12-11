@@ -22,7 +22,7 @@ Carried over from the retention plan:
 - Correctness over speed (ADR 0022).
 - No legacy-format compatibility.
 - Never a moment without a durable copy: write the new copy, then delete the old one.
-- Every decision gets an ADR in `docs/adr/` (next free: **0030**) and a row in `docs/adr/README.md`.
+- Every decision gets an ADR in `docs/adr/` (next free: **0030**; 0031 is the audit log) and a row in `docs/adr/README.md`.
 - Code gets why-comments with the options and trade-offs, in the project's style.
 - Tested like SQLite (ADR 0024):
   - 100% branch coverage of `gregoreo/`, also without `tests/test_fuzz_decoders.py`.
@@ -37,6 +37,7 @@ New in this plan:
   - `SERIES_DROPPED = 12`, a WAL segment record;
   - `CATALOG_DROPS = 13`, catalog only;
   - `CATALOG_END = 14`, catalog only.
+  - `AUDIT_HEADER = 15` and `AUDIT = 16`, audit log only (Task 5).
 - **`DropReason` codes:** `TTL = 0`, `OPERATOR = 1`.
 - **`Cause` codes:** `SAMPLE = 0`, `CONFIG = 1`, `SERIES_DROPPED = 2`.
 - **Wall clock:** `SeriesDropped.at` is wall clock in ms, from the store's clock, like `ConfigApplied.at` and `RetentionForced.at`.
@@ -422,3 +423,93 @@ The why-comments say:
 Run: `uv run pytest -q && uv run pytest -q --ignore=tests/test_fuzz_decoders.py && uv run ruff check . && uv run ruff format --check .`
 
 Message: `Shrinks the catalog through generations; IDs survive it (ADR 0030)`.
+
+---
+
+### Task 5: The audit log (added with the user after Task 2)
+
+**Spec:** the section "The audit log" in the spec.
+
+**Files:**
+- Create: `gregoreo/infrastructure/audit_log.py`, holding the file, the encoders, the `AUDITED` and `DATA_EVENTS` tables, and recovery.
+- Create: `gregoreo/domain/audit.py`, holding `AuditEntry`, the decoded and readable form of each kind.
+- Modify: `gregoreo/application/store.py`:
+  - append audit entries after every durable WAL write that has auditable content;
+  - catch up at recovery;
+  - add `audit()`.
+- Modify: `gregoreo/infrastructure/tenant_log.py`, whose `delete_segment` refuses a segment past the audit's last `SOURCE_LSN`.
+- Modify: `gregoreo/infrastructure/event_log.py`: record type codes `AUDIT_HEADER = 15` and `AUDIT = 16`.
+- Create: `docs/adr/0031-audit-log.md`, plus a README row. Add a short "Audit" section to `docs/checks.md` saying that receivers aren't the record and the audit log is.
+- Test: `tests/test_audit_log.py` (new) and `tests/test_fuzz_decoders.py`.
+
+**Interfaces:**
+- Consumes:
+  - Task 1: `Cause`, `SeriesDropped`, `DropReason`;
+  - Task 2: `_drop`, catalog drops, and the registry's labels at drop time;
+  - Task 4: compacted catalogs, so audit records carry labels and never bare IDs.
+- Produces:
+  - `AUDIT` kinds (u8):
+    - `TRANSITION = 0`;
+    - `CHECK_REMOVED = 1`;
+    - `CONFIG_APPLIED = 2`;
+    - `SERIES_DROPPED_OPERATOR = 3` (at, note, then each dropped series' labels);
+    - `SERIES_DROPPED_TTL = 4` (at, count, lowest ID, highest ID);
+    - `RETENTION_FORCED = 5`;
+    - `DELIVERED = 6`.
+  - A transition entry carries:
+    - for `Cause.SAMPLE`, the deciding sample: labels, timestamp, value;
+    - for `Cause.SERIES_DROPPED`, the drop's reason and note;
+    - for `Cause.CONFIG`, neither.
+  - `AUDITED: dict[type, encoder]` and `DATA_EVENTS = frozenset({SampleAppended, SeriesDefined})`.
+  - `TimeSeriesStore.audit() -> Iterator[AuditEntry]`, in file order.
+  - `audit.log` begins with `AUDIT_HEADER(log_id)`. Each record is `SOURCE_LSN u64 | KIND u8 | body`. One WAL write may produce several entries; write them as one record or as several, whichever keeps the 64 KiB cap. Splitting follows the existing patterns, such as `encode_series_dropped`.
+
+- [ ] **Step 1: Write the failing tests in `tests/test_audit_log.py`**
+
+```python
+def test_every_domain_event_type_is_audited_or_data():
+    # every member of the DomainEvent union, plus AlertTransition and CheckRemoved,
+    # is in exactly one of AUDITED (keys) or DATA_EVENTS
+def test_a_trigger_and_resolve_are_audited_with_their_samples():
+    # labels, timestamp, value of the deciding sample; no plain sample is audited
+def test_a_drop_closing_is_audited_with_reason_and_note():
+def test_an_operator_drop_is_audited_with_every_series_labels():
+def test_a_ttl_drop_is_audited_as_a_count_and_id_range():
+def test_config_check_removed_retention_forced_and_delivered_are_audited():
+def test_the_audit_outlives_the_segments_and_the_catalog_entries():
+    # after retention deletes the segments and the catalog is compacted, audit()
+    # still returns every entry with labels
+def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once():
+    # for_each_failure over a scenario with decisions, a drop, a config change and
+    # deliveries: after recovery, audit() == the audit of the uncrashed run, no duplicates
+def test_a_segment_the_audit_has_not_reached_is_not_deleted():
+def test_a_store_without_decisions_writes_only_the_header():
+```
+
+Add a refusal test for each refusal in the spec, asserting that the medium is unchanged. Add a fuzz test for the audit record decoder: the result is `WalCorrupted` or an exact re-encode.
+
+`SnapshotEquivalence` gains one more check in its invariant: both stores' `audit()` are equal, and their audit files are byte-identical.
+
+- [ ] **Step 2: Run them and watch them fail**
+
+Run: `uv run pytest -q --no-cov tests/test_audit_log.py`
+Expected: an ImportError for `gregoreo.infrastructure.audit_log`.
+
+- [ ] **Step 3: Implement**
+
+The why-comments say:
+- why the audit is a projection written after the WAL, and not a second source of truth;
+- why it never leads;
+- why the catch-up is idempotent by `SOURCE_LSN`;
+- why future events fail the build rather than being skipped.
+
+- [ ] **Step 4: Write ADR 0031**
+
+It covers the user's decisions:
+- a separate file, compact, holding every domain event except raw data, future events included;
+- no retention by gregoreo;
+- the options: audit fields in the catalog, an external archive plugin only, or this.
+
+- [ ] **Step 5: Run the full suite (with and without the fuzz file) and commit**
+
+Message: `Keeps every domain fact but raw data in an audit log (ADR 0031)`.

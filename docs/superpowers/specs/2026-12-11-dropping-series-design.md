@@ -238,6 +238,68 @@ fuzzing).
   entries.
 - Next ID below `max(ID) + 1`.
 
+## The audit log (added with the user after Task 2)
+
+A drop's `SERIES_DROPPED` record ages out with its segment, so the WAL
+can't be the audit trail. The same goes for every fact in it. The user
+decided on a separate, compact, append-only **audit log**. It holds every
+domain event **except raw data**, and that includes events that don't
+exist yet (escalations).
+
+**What goes in.** Every record reads on its own, with labels instead of
+bare IDs, because IDs mean nothing once the catalog is compacted.
+
+| Event | Audit record |
+|---|---|
+| `AlertTransition` (trigger / resolve) | check, version, group, from/to, LSN, time, cause, and the deciding sample (series labels, value); for a drop's closing, the drop's reason and note instead of a sample |
+| `ConfigApplied` | sha, identities, at |
+| `CheckRemoved` | check, version, LSN |
+| `SeriesDropped`, operator | at, note, and the labels of every dropped series |
+| `SeriesDropped`, TTL | at, count, lowest and highest ID (compact: no labels) |
+| `RetentionForced` | start, end, reason, at |
+| `Delivered` | each delivery: check, version, kind, LSN, state, group, recipient, channel, target, reference, at |
+
+Left out: `SampleAppended` and `SeriesDefined`, the raw data.
+
+**Future events are in by default.** One table, `AUDITED`, maps each
+`DomainEvent` type, plus `AlertTransition` and `CheckRemoved`, to its audit
+encoder. A second set, `DATA_EVENTS`, holds the two left out. A test checks
+that every member of the `DomainEvent` union is in exactly one of them. So
+a new event type without an audit encoding fails the build instead of
+being skipped silently.
+
+**Mechanics:**
+- **File:** `audit.log`, in the existing record format: CRC per record,
+  torn tail cut on recovery. It begins with `AUDIT_HEADER(log_id)` and is
+  then a sequence of `AUDIT` records, each `SOURCE_LSN u64 | KIND u8 |
+  body`. `SOURCE_LSN` is the LSN of the WAL record, or of the decision,
+  that the entry came from.
+- **When it is written:** on the live path, right after the WAL record (or
+  the batch that made the decisions) is durable and before the caller
+  hears of it, synced. A batch with no decisions writes nothing here. The
+  order is WAL first, then the audit. The audit may lag the WAL by the
+  last batch (after a crash) and never leads it.
+- **Catching up after a crash:** the store re-derives decisions from the
+  retained log (the active segment from its snapshot) and appends those
+  whose `SOURCE_LSN` is above the audit's last one. That is idempotent by
+  LSN.
+- **Never behind across a roll:** a roll happens only after the batch's
+  audit entries are durable. So everything a deleted segment held is
+  already in the audit. `delete_segment` still checks that the audit's
+  last `SOURCE_LSN` is at or past the segment's end, and raises explicitly
+  if it isn't (ADR 0019: retention never drops what isn't archived yet).
+- **Retention:** none. gregoreo never deletes the audit. Moving it to cold
+  storage is part of that project.
+- **Reading:** `TimeSeriesStore.audit() -> Iterator[AuditEntry]` (decoded
+  entries, in order), for tests now and a CLI later.
+- **Recovery refusals**, each with a refusal test:
+  - a header from another log;
+  - `SOURCE_LSN` not ascending (equal is allowed only for several
+    decisions of one sample, and for a drop's closings);
+  - an audit that leads the WAL (`SOURCE_LSN` past the log's end);
+  - an unknown kind;
+  - a damaged body.
+
 ## Testing
 
 As in the retention work: tested like SQLite (ADR 0024).
@@ -253,6 +315,7 @@ As in the retention work: tested like SQLite (ADR 0024).
 
 ## Documentation
 
+- **ADR 0031:** the audit log.
 - **ADR 0030:** dropping series. The record, (A)/(B), the closing with
   `cause`, catalog generations, IDs not reused.
 - **ADR 0025:** status refined by 0030 ("it only grows" no longer holds).
