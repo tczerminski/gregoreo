@@ -66,12 +66,14 @@ logger = logging.getLogger(__name__)
 PATH = "/api/v1/import/prometheus"
 WRITE_PATH = "/api/v1/write"
 
-# The limits on one remote write request, refused with 413 (docs/adr/0033).
+# The limits on one request, refused with 413 (docs/adr/0033).
 #
-# MAX_BODY bounds what is read from the socket. 32 MiB is VictoriaMetrics'
-# own default (`-maxInsertRequestSize`), so anything a sender can push into
-# the stack gregoreo replaces, it can push here too (ADR 0014: the same input
-# path into both). Real senders stay far below it: Prometheus sends at most
+# MAX_BODY bounds what is read from the socket, on both endpoints (the text
+# format's too: the writer's queue bounds memory only if each request in it
+# is bounded). 32 MiB is VictoriaMetrics' own default
+# (`-maxInsertRequestSize`), so anything a sender can push into the stack
+# gregoreo replaces, it can push here too (ADR 0014: the same input path
+# into both). Real senders stay far below it: Prometheus sends at most
 # `max_samples_per_send` (2000) samples per request, typically some hundreds of KiB.
 #
 # MAX_DECOMPRESSED bounds what the snappy preamble may ask for. It is checked
@@ -81,8 +83,12 @@ WRITE_PATH = "/api/v1/write"
 # a little. The trade-off: the higher it is, the more one request may hold.
 # It is a limit *per request in flight*, not in total: a body that declares
 # exactly MAX_DECOMPRESSED is allocated in full, so memory for decoding is
-# bounded by MAX_DECOMPRESSED times the number of requests decoded at once
-# (the HTTP threads decoding, plus the writer's queue, MAX_QUEUE requests).
+# bounded by a small multiple of MAX_DECOMPRESSED (both decoders hold the
+# output about twice at their peak: snappy's bytearray and its `bytes` copy,
+# zstd's blocks and their join; zstd adds a window of at most the limit,
+# see `_unzstd`)
+# times the number of requests decoded at once (the HTTP threads decoding),
+# plus the decoded samples of the writer's queue, MAX_QUEUE requests.
 MAX_BODY = 32 * 1024 * 1024
 MAX_DECOMPRESSED = 64 * 1024 * 1024
 
@@ -256,11 +262,15 @@ def _unzstd(body: bytes, limit: int) -> bytes:
       declare little and hold more (the decoder rejects that, but only after
       producing it).
     - So the decoder is also bounded while it runs: `max_length = limit + 1`
-      makes it stop at one byte past the limit, so "over" is known, and the
-      memory held is `limit + 1`, however well the body compresses. The
-      options were decoding in full and checking the size after (a 100 KiB
-      body can hold gigabytes, so no), or decoding in chunks and counting
-      (more code, same bound).
+      makes it stop at one byte past the limit, so "over" is known, however
+      well the body compresses. The options were decoding in full and
+      checking the size after (a 100 KiB body can hold gigabytes, so no), or
+      decoding in chunks and counting (more code, same bound).
+
+    What one request may hold here, at its peak: the output twice (the
+    standard library collects it in blocks and joins them into one `bytes`
+    at the end), so about 2 x `limit`, plus libzstd's window, which is
+    capped at `limit` below. Bounded by a few times the limit, not by it.
 
     Every failure is a Refused: a body that fails once fails every time, so
     400 (never a 5xx, which vmagent would retry for ever), and a distinct
@@ -282,11 +292,29 @@ def _unzstd(body: bytes, limit: int) -> bytes:
     # None: the frame does not declare its size.
     if info.decompressed_size is not None and info.decompressed_size > limit:
         raise Refused(413, f"zstd frame declares {info.decompressed_size} bytes, limit is {limit}")
-    decompressor = zstd.ZstdDecompressor()
+    # The window is the decoder's other allocation, apart from the output:
+    # libzstd's default cap is 2**27 (128 MiB), so a frame could make it
+    # hold 128 MiB next to the output, whatever `limit` is. A window never
+    # needs to be larger than the content, and content over `limit` is
+    # refused anyway, so the cap is the limit's own log: a frame asking for
+    # more is refused (400) before a block is decoded. Real frames stay far
+    # below it: zstd's levels up to 19 use a window of at most 2**23 (only
+    # the --ultra levels 20-22 go to 2**25-2**27), and a one-shot frame, as
+    # vmagent sends, has one no larger than its content. Options were libzstd's
+    # default (128 MiB a request for nothing) or a smaller cap (it would
+    # refuse a legitimate one-shot frame between it and the limit, whose
+    # window is its size).
+    # (limit - 1).bit_length(): the smallest log whose power holds `limit`,
+    # 26 for MAX_DECOMPRESSED (64 MiB).
+    window_log_max = zstd.DecompressionParameter.window_log_max
+    decompressor = zstd.ZstdDecompressor(options={window_log_max: (limit - 1).bit_length()})
     try:
         raw = decompressor.decompress(body, max_length=limit + 1)
     except zstd.ZstdError as e:
-        raise Refused(400, "zstd frame is damaged") from e
+        # libzstd's own reason, so a log line tells damage ("Data corruption
+        # detected", a bad checksum) from a window over the cap ("Frame
+        # requires too much memory for decoding").
+        raise Refused(400, f"zstd frame can't be decoded: {e}") from e
     if len(raw) > limit:
         raise Refused(413, f"zstd frame decodes to more than {limit} bytes")
     if not decompressor.eof:
@@ -332,11 +360,17 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
     # 1.0, and refusing it would turn away an old or hand-rolled sender for
     # nothing. Tested for presence first: `get_content_type()` reports an
     # absent header as email's default, text/plain, which is refused below.
-    if headers.get("Content-Type") is not None:
-        content_type = headers.get_content_type()
-        if content_type != "application/x-protobuf":
+    # An empty value (`Content-Type:`) is read as absent too: it names no
+    # type, so it says no more than no header. Options were refusing it with
+    # 415 (but there is no other form the sender could switch to: it named
+    # none) or this. The refusal names the header as sent, not
+    # `get_content_type()`, which turns anything it can't parse into
+    # text/plain and would make the answer name a type nobody sent.
+    sent = (headers.get("Content-Type") or "").strip()
+    if sent:
+        if headers.get_content_type() != "application/x-protobuf":
             raise Refused(
-                415, f"Content-Type {content_type} is not supported, only application/x-protobuf"
+                415, f"Content-Type {sent!r} is not supported, only application/x-protobuf"
             )
         message = headers.get_param("proto", _V1_MESSAGE)
         if message != _V1_MESSAGE:
@@ -347,7 +381,7 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
     if encoding is None:
         # 400, not 415: the body is not in some other encoding the sender could
         # switch to; the request is malformed (every remote write sender sets it).
-        raise Refused(400, "remote write needs Content-Encoding: snappy")
+        raise Refused(400, "remote write needs Content-Encoding: snappy or zstd")
     encoding = encoding.strip().lower()
     if encoding == "zstd":
         raw = _unzstd(body, MAX_DECOMPRESSED)
@@ -377,6 +411,20 @@ def answer(result: BatchResult, errors: list[str]) -> tuple[int, bytes]:
     forever). 400 with a line per reason otherwise, after every valid
     sample was written: a refused sample will be refused again, so it must not
     be resent (ADR 0015).
+
+    What the indices in the 400 count (ADR 0033, the answer table):
+    - `sample {i}`, a sample the store refused: the i-th, from 0, of the
+      samples the request was decoded into, in order. For remote write that
+      is every float sample of every series not refused already, series by
+      series; for the text format, one per line that parsed. It is not a
+      series' index, nor a line number.
+    - `series {i}` (remote write, `to_samples`): the i-th series of the
+      WriteRequest as sent, from 0.
+    - `line {n}` (text format): the line number in the body, from 1.
+    Why not translate `sample {i}` back to what was sent: the store sees one
+    flat batch, and keeping a map back to series or lines per sample is
+    code and memory for a message; a sender can't act on either (it never
+    resends a 400), so it only helps a reader of the log.
     """
     errors = errors + [f"sample {i}: {e}" for i, e in result.rejected]
     if errors:
@@ -415,19 +463,29 @@ def handler(
         def do_POST(self) -> None:  # noqa: N802
             path, _, query = self.path.partition("?")
             if path == PATH:
-                length = int(self.headers.get("Content-Length") or 0)
-                body = self.rfile.read(length).decode("utf-8", errors="replace")
-                samples, errors = parser.parse(body, time.time_ns() // 1_000_000)
+                # The same limits as remote write: the writer's queue bounds
+                # memory only if every request in it is bounded (MAX_QUEUE).
+                try:
+                    text = self._read_body().decode("utf-8", errors="replace")
+                except Refused as refused:
+                    self._reply(refused.status, (refused.reason + "\n").encode())
+                    return
+                samples, errors = parser.parse(text, time.time_ns() // 1_000_000)
             elif path == WRITE_PATH:
                 try:
                     body = self._read_body()
-                    if "get_vm_proto_version" in parse_qs(query):
+                    if not body and "get_vm_proto_version" in parse_qs(query):
                         # vmagent up to v1.115 asks before its first write
                         # which protocol to use: 200 and a number >= 1 means
                         # VictoriaMetrics' own, which is this request's body in
                         # zstd. Answering lets it send zstd at once; any other
                         # answer would make it fall back to snappy, which
                         # also works, but ships up to 4x the bytes.
+                        #
+                        # Only with an empty body, which is what the probe
+                        # sends. A body is a write whatever the query says,
+                        # so it is decoded and written or refused: a 200
+                        # for it would be a 2xx for samples never written.
                         self._reply(200, VM_PROTO_VERSION)
                         return
                     samples, errors = decode_write_request(self.headers, body)
@@ -446,8 +504,19 @@ def handler(
             self._reply(*answer(result, errors))
 
         def _read_body(self) -> bytes:
-            """The whole body, read before any answer, unless it is over MAX_BODY."""
-            raw = self.headers.get("Content-Length") or "0"
+            """The whole body, read before any answer, unless it is over MAX_BODY.
+
+            Both endpoints read their body here, so both have the same limits."""
+            raw = self.headers.get("Content-Length")
+            if raw is None:
+                # Without it the body's end is unknown: a chunked body (which
+                # http.server doesn't decode), or an HTTP/1.0 body that runs
+                # to the close. Reading none and going on would answer 204
+                # for samples never read. Options were this, reading to the
+                # close (a sender keeping the connection open would hang it
+                # until the timeout), or decoding chunked (code for a form
+                # no remote write sender uses: they all send the length).
+                raise Refused(400, "Content-Length is required")
             try:
                 length = int(raw)
             except ValueError:

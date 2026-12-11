@@ -53,7 +53,8 @@ logger = logging.getLogger(__name__)
 
 # How many requests may wait for the writer; one more is answered 503 at
 # once. It bounds memory: each waiting request holds its decoded samples
-# (up to MAX_DECOMPRESSED of protobuf, several times that as Python objects),
+# (up to MAX_DECOMPRESSED of protobuf, or MAX_BODY of text, both enforced
+# by http_ingest before decoding; several times that as Python objects),
 # so the bound is the queue, not the number of HTTP threads. 64: Prometheus'
 # default `max_shards` is 50, each shard with one request in flight, so every
 # shard of one busy sender can wait at once. The trade-off: higher holds more

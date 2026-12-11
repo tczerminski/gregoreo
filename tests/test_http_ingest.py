@@ -20,7 +20,6 @@ from gregoreo.infrastructure.http_ingest import (
     MAX_DECOMPRESSED,
     PATH,
     WRITE_PATH,
-    Refused,
     TextParser,
     _Server,
     answer,
@@ -269,7 +268,7 @@ def test_another_content_type_is_415(server, tmp_path):
     body = encode_write_request([_series({"__name__": "m"}, (1, 1.0))])
     status, text = _rw(url, body, content_type="application/json")
     assert status == 415
-    assert "Content-Type application/json is not supported" in text
+    assert "Content-Type 'application/json' is not supported" in text
     assert _wal_bytes(tmp_path) == before
 
 
@@ -279,7 +278,7 @@ def test_missing_snappy_encoding_is_400(server, tmp_path):
     body = encode_write_request([_series({"__name__": "m"}, (1, 1.0))], snappy=False)
     status, text = _rw(url, body, encoding=None)
     assert status == 400
-    assert "needs Content-Encoding: snappy" in text
+    assert text == "remote write needs Content-Encoding: snappy or zstd\n"
     assert _wal_bytes(tmp_path) == before
 
 
@@ -333,6 +332,82 @@ def test_a_content_length_that_is_not_a_size_is_400(server, length):
     assert response.status == 400
     assert f"Content-Length {length!r} is not a size" in response.read().decode()
     conn.close()
+
+
+def _raw_post(url, path, headers, body=b""):
+    """POST with exactly these headers: http.client adds no Content-Length of its own."""
+    host, port = url.removeprefix("http://").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    try:
+        conn.putrequest("POST", path)
+        for name, value in headers.items():
+            conn.putheader(name, value)
+        conn.endheaders(body or None)
+        response = conn.getresponse()
+        return response.status, response.read().decode()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("path", [PATH, WRITE_PATH])
+def test_a_missing_content_length_is_400(server, tmp_path, path):
+    # Without it the body's end is unknown (a chunked body, or one that runs
+    # to the close): reading none and answering 204 would be a 2xx for data
+    # that was never written.
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    status, text = _raw_post(url, path, {"Content-Encoding": "snappy"}, b"up 1 1000\n")
+    assert status == 400
+    assert "Content-Length is required" in text
+    assert _wal_bytes(tmp_path) == before
+
+
+@pytest.mark.parametrize("length", ["many", "-1"])
+def test_a_text_content_length_that_is_not_a_size_is_400(server, length):
+    url, _, _ = server
+    status, text = _raw_post(url, PATH, {"Content-Length": length})
+    assert status == 400
+    assert f"Content-Length {length!r} is not a size" in text
+
+
+def test_a_text_body_over_limit_is_413_unread(server, tmp_path):
+    # The same limit as remote write, on the header: the writer's queue bounds
+    # memory only if each request in it is bounded (writer.MAX_QUEUE).
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    status, text = _raw_post(url, PATH, {"Content-Length": str(MAX_BODY + 1)})
+    assert status == 413
+    assert f"body of {MAX_BODY + 1} bytes, limit is {MAX_BODY}" in text
+    assert _wal_bytes(tmp_path) == before
+
+
+def test_an_empty_text_body_is_204_and_writes_nothing(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    assert _raw_post(url, PATH, {"Content-Length": "0"}) == (204, "")
+    assert _wal_bytes(tmp_path) == before
+
+
+def test_an_empty_content_type_is_remote_write_1_0(server):
+    # An empty value says no more than an absent header (ADR 0033), so it is
+    # read the same way, as 1.0; email's parser would report it as text/plain.
+    url, store, _ = server
+    body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))])
+    headers = {"Content-Type": "", "Content-Encoding": "snappy", "Content-Length": len(body)}
+    assert _raw_post(url, WRITE_PATH, headers, body) == (204, "")
+    assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
+
+
+def test_an_unparsable_content_type_is_named_as_sent(server):
+    # email's parser reads a value without a "/" as text/plain; the answer
+    # names what the sender sent, not that guess.
+    url, _, _ = server
+    body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))])
+    status, text = _rw(url, body, content_type="protobuf")
+    assert (status, text) == (
+        415,
+        "Content-Type 'protobuf' is not supported, only application/x-protobuf\n",
+    )
 
 
 def test_declared_length_over_limit_is_413(server, tmp_path):
@@ -479,6 +554,25 @@ def test_vmagent_protocol_probe_gets_version_1(server, tmp_path):
     assert _wal_bytes(tmp_path) == before  # a question, not a write
 
 
+@pytest.mark.parametrize("query", ["?get_vm_proto_version=1", "?get_vm_proto_version=1&x=2"])
+def test_a_write_that_carries_the_probe_parameter_is_a_write(server, query):
+    """Only an empty body is the probe: a body is decoded and written (or
+    refused) as any write, never answered 200 "1" with its samples dropped."""
+    url, store, _ = server
+    body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))])
+    assert _rw(url, body, query=query) == (204, "")
+    assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
+
+
+def test_a_bad_body_that_carries_the_probe_parameter_is_refused(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    status, text = _rw(url, b"\x05\x00a", query="?get_vm_proto_version=1")
+    assert status == 400
+    assert "snappy block is shorter than its declared length" in text
+    assert _wal_bytes(tmp_path) == before
+
+
 def test_vmagent_protocol_probe_with_a_refusable_request_is_refused(server):
     # The probe is read like any request first: Content-Length is checked.
     url, _, _ = server
@@ -573,15 +667,6 @@ def _zstd(raw, **options):
     return zstandard.ZstdCompressor(**options).compress(raw)
 
 
-def _refused(body, encoding="zstd"):
-    headers = Message()
-    headers["Content-Type"] = PROTOBUF
-    headers["Content-Encoding"] = encoding
-    with pytest.raises(Refused) as caught:
-        decode_write_request(headers, body)
-    return caught.value
-
-
 def _frame_header(*, size):
     """A zstd frame header that declares `size` bytes of content, and nothing after it."""
     # Magic, descriptor 0xC0 (an 8-byte content size, a window byte), window, size.
@@ -628,12 +713,48 @@ def test_zstd_bomb_without_declared_size_is_413(server, tmp_path):
     assert _wal_bytes(tmp_path) == before
 
 
-def test_zstd_frame_at_the_limit_without_declared_size_is_decoded():
-    # The boundary: exactly MAX_DECOMPRESSED bytes is within the limit (then
-    # refused as protobuf, which zeros are not: 0x00 is no field).
+def test_zstd_frame_at_the_limit_without_declared_size_is_written(server):
+    # The boundary: exactly MAX_DECOMPRESSED bytes is within the limit. The
+    # request is one sample padded with an unknown field (skipped, as any
+    # unknown field is) to exactly the limit, so what it wrote is checked,
+    # not only that it was let through.
+    url, store, _ = server
+    series = _ld(
+        1,
+        _ld(1, _ld(1, b"__name__") + _ld(2, b"up"))
+        + _ld(2, b"\x09" + struct.pack("<d", 1.0) + b"\x10" + _varint(1000)),
+    )
+    padding = MAX_DECOMPRESSED - len(series) - 1 - 4  # the tag byte, a 4-byte length
+    request = series + _ld(15, bytes(padding))
+    assert len(request) == MAX_DECOMPRESSED
     compressor = zstandard.ZstdCompressor().compressobj()
-    body = compressor.compress(bytes(MAX_DECOMPRESSED)) + compressor.flush()
-    assert _refused(body).status == 400
+    body = compressor.compress(request) + compressor.flush()
+    assert _rw(url, body, encoding="zstd") == (204, "")
+    assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
+
+
+def test_a_body_of_only_a_skippable_zstd_frame_is_an_empty_request(server, tmp_path):
+    # A skippable frame holds no content, so it decodes to no bytes: an empty
+    # WriteRequest, as an empty snappy block is. 204, and nothing written.
+    url, _, recorder = server
+    before = _wal_bytes(tmp_path)
+    skippable = struct.pack("<II", 0x184D2A50, 3) + b"abc"
+    assert _rw(url, skippable, encoding="zstd") == (204, "")
+    assert _wal_bytes(tmp_path) == before and recorder.decisions == []
+
+
+def test_a_zstd_frame_with_a_window_over_the_limit_is_400(server, tmp_path):
+    # A window larger than the content may ever be (MAX_DECOMPRESSED) is not
+    # allocated: libzstd refuses the frame before it decodes a block.
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    params = zstandard.ZstdCompressionParameters(window_log=MAX_DECOMPRESSED.bit_length())
+    compressor = zstandard.ZstdCompressor(compression_params=params).compressobj()
+    request = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
+    status, text = _rw(url, compressor.compress(request) + compressor.flush(), encoding="zstd")
+    assert status == 400
+    assert "zstd frame can't be decoded: " in text and "too much memory" in text
+    assert _wal_bytes(tmp_path) == before
 
 
 def test_a_zstd_body_that_is_not_a_frame_is_400(server, tmp_path):
@@ -654,7 +775,7 @@ def test_damaged_zstd_frame_is_400(server, tmp_path):
     frame[len(frame) // 2] ^= 0xFF  # the header is whole; the block under it is not
     status, text = _rw(url, bytes(frame), encoding="zstd")
     assert status == 400
-    assert "zstd frame is damaged" in text
+    assert "zstd frame can't be decoded: " in text
     assert _wal_bytes(tmp_path) == before
 
 
