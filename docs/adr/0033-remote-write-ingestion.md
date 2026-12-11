@@ -108,8 +108,9 @@ checks have run, as for the text endpoint (ADR 0015).
   so a sender can fall back, and vmagent falls back on it.
 - A missing `Content-Encoding` is a 400, not a 415. The body isn't in some
   other encoding the sender could switch to, so the request is malformed.
-- Before the writer thread exists, the store raising (an I/O error) answers
-  nothing: the connection closes, which Prometheus also resends.
+- A log failure (the store raising: an I/O error) answers 503 to every
+  request waiting for the writer, and the process exits (fail-stop, "Writer
+  thread" below).
 
 **Per series, before the store:**
 
@@ -212,14 +213,91 @@ checks have run, as for the text endpoint (ADR 0015).
   per sample. Nothing is written twice, and no check decides twice.
 - The duplicate check needs the retained samples in memory, or an index of
   (time, value), in the `serve` process (ADR 0032).
-- Requests are still answered one at a time, so one slow sync delays the
-  next request. The writer thread (below) addresses that.
+- Requests that arrive while a sync runs share the next one (the writer
+  thread, below), so a slow sync no longer holds back every request behind
+  it by a sync each.
 - A body over `MAX_BODY` is refused on its header and never read. The
   sender may then see a connection reset instead of the 413. No known sender
   sends a body near that size.
 
-## Writer thread: Task 5 fills this in
+## Writer thread
 
-Task 5 replaces the single-threaded server with a `ThreadingHTTPServer` and one
-writer thread that owns the store, and records here how requests are grouped,
-when 503 is answered, and how shutdown drains the queue.
+`gregoreo.infrastructure.writer`. The server is a `ThreadingHTTPServer`: each
+request is read and decoded on a thread of its own, and its samples go to
+one writer thread through a bounded queue. The writer thread is the only
+thread that calls the store.
+
+**Options** (spec "Requests in parallel"; the user picked B):
+
+- **A. Threads and a lock around the store.** Each request is its own
+  `append_batch`. The simplest, but every request pays a sync of its own,
+  and a sync is most of what an append costs.
+- **B. One writer thread that merges what waits (chosen).** Requests that
+  arrive while a sync runs share the next one. Decoding overlaps the sync,
+  because `fsync` and socket reads release the GIL.
+- **C. asyncio in one thread.** The sync blocks the loop. Moving it to an
+  executor turns this into B with an event loop around it.
+
+**How a batch is formed.** The writer waits for one request, then takes
+without waiting whatever else is queued, until the batch has
+`MAX_BATCH_SAMPLES` (50,000) samples. It concatenates them in queue order,
+calls `append_batch` once, and splits the `BatchResult` back by offsets, so
+each request hears about its own samples with its own indices. A request is
+never cut, so a batch passes the cap by less than one request.
+
+- Why a cap: a batch is cut into records of at most 64 KiB (about 2,600
+  samples each), each synced before the next, and every request in it is
+  answered only when all of it is durable and checked. 50,000 samples is
+  about 20 syncs before the first answer. Higher shares more syncs; lower
+  answers sooner.
+- Why grouping is safe: the store is deterministic for any batch it is
+  given, and only the grouping depends on timing. A state machine sends
+  the same requests one by one to one store and merged, in any consecutive
+  groups, to another, and finds the same data events in order, the same
+  transitions with the samples that caused them, the same answer to every
+  request, and the same transitions delivered by the end
+  (`tests/test_writer.py`). Not compared, because grouping legitimately
+  changes them: `Delivered` records (one per delivery round), record
+  boundaries, LSNs, rolls and where snapshots fall.
+
+**When 503 is answered** (resend later; a resent sample is a duplicate, so
+safe):
+
+- **The queue is full** (`MAX_QUEUE`, 64 requests): at once, without
+  waiting. The queue bounds memory, since each waiting request holds its
+  decoded samples. 64 lets every shard of a Prometheus with the default
+  `max_shards` (50) wait at once.
+- **The log failed** (fail-stop, below).
+- **The server is stopping.**
+
+**Fail-stop.** `append_batch` never raises for a bad sample (it rejects them
+one by one), so when it raises, the log failed. A merged batch spans several
+records, each synced before the next, so part of it may be durable and
+applied while the rest is not: memory is half applied, and only recovery
+from the WAL makes it consistent again. So the writer answers 503 to the
+batch and to everything queued, refuses whatever comes after, and calls
+`on_fatal`. `serve` then stops accepting, joins the handler threads so the
+503s reach their senders, and exits with status 70. The supervisor
+(Kubernetes, ADR 0020) restarts the process, recovery replays the WAL, and
+senders resend. Carrying on was rejected: a store answering from
+half-applied memory could decide alerts on data the WAL doesn't have. A test
+fails a write in the middle of a merged batch, and checks the 503s, the
+exit, and that a restart plus a resend leaves each sample in the WAL once.
+
+**Shutdown.** `serve` stops the writer before it closes the server. The
+writer answers 503 to whatever is still queued, lets the batch being written
+finish, and closes the store on its own thread. The server then joins its
+handler threads: they are not daemons, so no answer is cut off. `serve`
+takes the store over: the caller does not close it.
+
+**What the HTTP threads share.** The text parser's label cache is shared by
+every thread, without a lock. A cache per thread would start empty for every
+request, since `ThreadingHTTPServer` starts a thread per request. Each dict
+operation is atomic, and the one race (two threads parsing the same new
+label set) stores one of two equal dicts. A cached dict goes to the store as
+is, so nothing downstream may change it; the store copies labels into an
+immutable `Labels`, and a test pins that.
+
+**A vanished client** (one that disconnects while it waits for the writer):
+its batch is still written, and failing to send its answer happens on its
+own HTTP thread, so it stops neither the writer nor anyone else's request.

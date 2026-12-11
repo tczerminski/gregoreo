@@ -75,12 +75,12 @@ def main() -> None:
     notifier = _Fired()
     signal.signal(signal.SIGTERM, _stop)
     try:
-        with open_store(
+        store = open_store(
             os.path.join(args.wal, "wal.bin"),
             [scaled(r, args.scrape * 1000) for r in rules],
             notifier,
-        ) as store:
-            serve(store, port=args.port)
+        )
+        serve(store, port=args.port)  # closes the store when it returns
     finally:
         with open(args.out, "w") as f:
             json.dump(notifier.fired, f)

@@ -80,9 +80,11 @@ Early. What exists today:
   are decoded by hand, so still standard library only (ADR 0033).
   `POST /api/v1/import/prometheus` takes Prometheus' text format
   (`name{label="v"} value [timestamp_ms]`), the path and format
-  VictoriaMetrics accepts. One request is one `append_batch`, answered after
-  the checks have run: 204, or 400 listing what was rejected (the rest is
-  written). A resent request is accepted as already written, so a sender's
+  VictoriaMetrics accepts. Requests are served in parallel and merged by one
+  writer thread into `append_batch` calls, each answered after the checks
+  have run: 204, 400 listing what was rejected (the rest is written), or
+  503 to resend later (the queue is full, or the log failed, after which
+  the process exits). A resent request is accepted as already written, so a sender's
   retry is idempotent. Remote write 2.0 and vmagent's own protocol get 415,
   on which senders fall back; native histograms are rejected. See
   `gregoreo.infrastructure.http_ingest.serve`.
@@ -226,8 +228,7 @@ with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
 a check), a gap rule for `NOfMCheck`, segments on disk (they run over a
 memory medium), archive plugins, cold storage for closed segments and the
-audit log, compression, many requests at once (one at a time today), HA
-pairs of scrapers, sharding.
+audit log, compression, HA pairs of scrapers, sharding.
 
 ### Pointing Prometheus and vmagent at gregoreo
 

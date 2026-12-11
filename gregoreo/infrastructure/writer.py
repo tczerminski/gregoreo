@@ -1,0 +1,268 @@
+"""One writer thread that owns the store and merges the requests waiting for it.
+
+docs/adr/0033, "Writer thread". HTTP threads decode their requests and
+`submit` the samples; one thread takes everything that waits, makes it one
+`append_batch`, and answers each request with its own part of the result.
+
+Why one writer that merges, and not the other two options (the user picked
+this one, spec "Requests in parallel"):
+- A lock around the store, each request its own `append_batch`: the simplest,
+  but every request pays a sync of its own. With 16 senders that is 16 syncs
+  where one would do, and a sync is most of what an append costs.
+- asyncio in one thread: the sync blocks the loop, so nothing is decoded
+  while it runs. Moving the sync to an executor makes it this design, with an
+  event loop around it.
+- This: requests that arrive while a sync runs share the next one, and
+  decoding overlaps the sync, because `fsync` and socket reads release the
+  GIL. The store stays single-threaded and deterministic for any batch it is
+  given; only how requests are grouped depends on timing, and the tests
+  prove that grouping changes nothing a check decides or a sender hears
+  (tests/test_writer.py, the merged-equals-sequential machine).
+
+Every store call is made on the writer thread, including `deliver()`,
+retention and the roll, which run inside `append_batch`, and the final
+`close()`.
+
+Fail-stop: when `append_batch` raises, the log failed (it rejects bad
+samples one by one and never raises for them). A merged batch spans several
+records, each synced before the next, so some of it may be durable and
+applied while the rest is not: memory is half applied, and only recovery
+from the WAL makes it consistent again. So every waiting request gets 503,
+nothing more is taken, and the process exits (`on_fatal`). The supervisor
+restarts it (ADR 0020), recovery replays the WAL, and senders resend, which
+is idempotent (a resent sample is a duplicate). The option of carrying on
+was rejected: a store that answers from half-applied memory can decide
+alerts on data the WAL doesn't have.
+"""
+
+import logging
+import os
+import queue
+import threading
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future
+from dataclasses import dataclass
+from typing import Any
+
+from gregoreo.application import TimeSeriesStore
+from gregoreo.application.store import BatchResult
+
+logger = logging.getLogger(__name__)
+
+# How many requests may wait for the writer; one more is answered 503 at
+# once. It bounds memory: each waiting request holds its decoded samples
+# (up to MAX_DECOMPRESSED of protobuf, several times that as Python objects),
+# so the bound is the queue, not the number of HTTP threads. 64: Prometheus'
+# default `max_shards` is 50, each shard with one request in flight, so every
+# shard of one busy sender can wait at once. The trade-off: higher holds more
+# memory while the log stalls, lower makes senders back off (503, then a
+# resend) sooner.
+MAX_QUEUE = 64
+
+# How many samples the writer merges into one batch before it stops taking
+# more. It bounds the latency of the requests in a batch: they are answered
+# when all of it is durable and checked, and a batch is cut into records of at
+# most 64 KiB (about 2,600 samples each), each synced before the next. 50,000
+# samples is about 20 records, so 20 syncs before the first request in it
+# hears back. A request is never cut, so a batch passes the cap by less than
+# one request. Higher shares more syncs per answer; lower answers sooner.
+MAX_BATCH_SAMPLES = 50_000
+
+type Samples = Sequence[tuple[Any, int, float]]
+
+
+class Unavailable(Exception):
+    """Not written, and nothing is wrong with the request: resend it later (503)."""
+
+
+class QueueFull(Unavailable):
+    """`max_queue` requests already wait for the writer."""
+
+
+class LogFailed(Unavailable):
+    """The log failed under a batch; the process is about to exit (fail-stop)."""
+
+
+class Stopped(Unavailable):
+    """The writer is stopping and takes no more requests."""
+
+
+def exit_process() -> None:  # pragma: no cover (it would end the test run, ruling R3)
+    """Fail-stop's default: exit at once with EX_SOFTWARE (70), so the supervisor restarts us.
+
+    `os._exit`, not `sys.exit`: it is called on the writer thread, where
+    SystemExit would only end that thread, and it runs no cleanup that could
+    touch the store, whose memory is no longer trusted."""
+    os._exit(70)
+
+
+@dataclass(slots=True)
+class _Request:
+    samples: Samples
+    future: Future[BatchResult]
+
+
+class Writer:
+    """The one thread that calls the store. See the module docstring."""
+
+    def __init__(
+        self,
+        store: TimeSeriesStore,
+        max_queue: int = MAX_QUEUE,
+        max_batch_samples: int = MAX_BATCH_SAMPLES,
+        on_fatal: Callable[[], None] = exit_process,
+    ) -> None:
+        """`on_fatal` is called on the writer thread after a log failure, once every
+        waiting request has its LogFailed; tests inject one that doesn't exit."""
+        self.max_queue = max_queue
+        self.max_batch_samples = max_batch_samples
+        self._store = store
+        self._on_fatal = on_fatal
+        # Bounded, so a stalled log turns into 503s instead of unbounded memory.
+        self._queue: queue.Queue[Any] = queue.Queue(max_queue)
+        # Why a lock: a submit must not slip into the queue after stop() or a
+        # failure drained it, or it would wait for an answer nobody gives.
+        # Taken only to check the refusal and enqueue, never around a write.
+        self._lock = threading.Lock()
+        self._refusal: type[Unavailable] | None = None  # set: every new request gets one
+        self._reason = ""
+        self._thread: threading.Thread | None = None
+        self._stopped = False
+        # What stop() puts on the queue to wake a writer blocked waiting for
+        # work: an empty request, not a marker object. Why: the writer may
+        # also meet it while gathering a batch, or a failure may drain it, and
+        # as a request it needs no case of its own there (it adds no samples
+        # and its answer goes nowhere). A marker would need a branch in each
+        # place, taken only when stop() races the writer, so untestable.
+        self._wake = _Request((), Future())
+
+    def submit(self, samples: Samples) -> Future[BatchResult]:
+        """Queue one request's samples; the future gets its part of the batch result.
+
+        Raises QueueFull when `max_queue` requests already wait, and the refusal
+        in force once the writer stopped or the log failed. The future raises
+        LogFailed or Stopped if the request was queued but never written.
+        """
+        future: Future[BatchResult] = Future()
+        with self._lock:
+            if self._refusal is not None:
+                raise self._refusal(self._reason)
+            try:
+                self._queue.put_nowait(_Request(samples, future))
+            except queue.Full:
+                raise QueueFull(
+                    f"the writer's queue is full ({self.max_queue} requests wait)"
+                ) from None
+        return future
+
+    def start(self) -> None:
+        # Daemon: a process that exits without stop() (a crash in main) must not
+        # hang on a writer waiting for work. Killed mid-write, the WAL recovers
+        # as from any crash.
+        self._thread = threading.Thread(target=self._run, name="gregoreo-writer", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Answer 503 to whatever waits, let the batch being written finish, then
+        close the store (on the writer thread, if it was started)."""
+        if self._stopped:
+            return
+        self._stopped = True
+        self._refuse(Stopped, "gregoreo is stopping")
+        # Drained here, before the join: a request waiting behind a long batch
+        # hears 503 now, not after it. The writer may take some of them first,
+        # and then writes and answers them: either answer is a true one.
+        self._drain()
+        self._queue.put_nowait(self._wake)  # never full: just drained, and nobody may add
+        if self._thread is None:
+            self._store.close()
+        else:
+            self._thread.join()
+
+    def pump_once(self) -> bool:
+        """Write one batch of what waits, on the calling thread; False if nothing waits.
+
+        For tests, which drive the writer step by step instead of starting
+        its thread. The same code as the thread's loop, minus the wait."""
+        try:
+            first = self._queue.get_nowait()
+        except queue.Empty:
+            return False
+        self._write(self._gather(first))
+        return True
+
+    def _run(self) -> None:
+        try:
+            # Checked before each wait, so a stop() or a failure during a batch
+            # ends the loop after it; a stop() while waiting wakes it up.
+            while self._refusal is None:
+                item = self._queue.get()
+                if item is self._wake:
+                    break
+                # A request taken while stop() drains: written and answered as usual.
+                self._write(self._gather(item))
+        finally:
+            self._store.close()
+
+    def _gather(self, first: _Request) -> list[_Request]:
+        """`first` and whatever else waits, until the batch reaches the cap."""
+        batch = [first]
+        count = len(first.samples)
+        while count < self.max_batch_samples:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            batch.append(item)
+            count += len(item.samples)
+        return batch
+
+    def _write(self, batch: list[_Request]) -> None:
+        try:
+            result = self._store.append_batch([s for r in batch for s in r.samples])
+        except Exception as error:
+            self._fail(batch, error)
+            return
+        start = 0
+        for request in batch:
+            end = start + len(request.samples)
+            request.future.set_result(_part(result, start, end))
+            start = end
+
+    def _fail(self, batch: list[_Request], error: Exception) -> None:
+        logger.critical("the log failed under a batch; exiting", exc_info=error)
+        self._refuse(LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later")
+        for request in batch:
+            request.future.set_exception(self._unavailable(error))
+        self._drain(error)
+        self._on_fatal()
+
+    def _refuse(self, refusal: type[Unavailable], reason: str) -> None:
+        with self._lock:
+            if self._refusal is None:  # the first refusal stands: a failure, then a stop
+                self._refusal, self._reason = refusal, reason
+
+    def _unavailable(self, cause: Exception | None = None) -> Unavailable:
+        # One per request: an exception raised in several threads at once
+        # would have its traceback rewritten by each.
+        assert self._refusal is not None
+        error = self._refusal(self._reason)
+        error.__cause__ = cause
+        return error
+
+    def _drain(self, cause: Exception | None = None) -> None:
+        while True:
+            try:
+                item = self._queue.get_nowait()
+            except queue.Empty:
+                return
+            item.future.set_exception(self._unavailable(cause))
+
+
+def _part(result: BatchResult, start: int, end: int) -> BatchResult:
+    """The result of samples [start, end) of a merged batch, indexed as their request."""
+    return BatchResult(
+        result.lsns[start:end],
+        tuple((i - start, e) for i, e in result.rejected if start <= i < end),
+        tuple(i - start for i in result.duplicates if start <= i < end),
+    )

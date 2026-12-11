@@ -1,4 +1,4 @@
-"""Ingestion over HTTP: Prometheus' text format and remote write, one request = one group commit.
+"""Ingestion over HTTP: Prometheus' text format and remote write, merged into group commits.
 
 Two ways in, one way to the store:
 
@@ -12,11 +12,13 @@ Two ways in, one way to the store:
   (`snappy`, `remote_write`), zstd by the standard library (`compression.zstd`,
   Python 3.14), so there is still no runtime dependency.
 
-Each request is decoded into samples first, then the whole of it is one
+Each request is decoded into samples on its own HTTP thread, then handed to
+the one writer thread (`writer.Writer`), which merges whatever waits into one
 `append_batch`: one WAL record per 64 KiB, one sync per record, checks run
-before the response is sent. 204 when every sample was written (or was
+before any response is sent. 204 when every sample was written (or was
 already: a resent request is idempotent); 400 with the reasons when some were
-rejected (the rest are written, as Prometheus does).
+rejected (the rest are written, as Prometheus does); 503 when the writer's
+queue is full, the log failed or the server is stopping (resend later).
 
 Why the text format exists next to remote write: it is what every exporter
 already produces, it's trivial to write by hand (curl), and VictoriaMetrics
@@ -25,11 +27,9 @@ existing client speaks.
 
 What it isn't, yet: no auth, no TLS, no gzip, no OpenMetrics extras
 (exemplars, `# EOF`), no HELP/TYPE (comments are skipped), no remote write 2.0,
-no native histograms. One request at a time (`HTTPServer`, not threaded): the
-store is single-writer, and serializing requests here is simpler than a lock
-around it. Decoding (`decode_write_request`, `TextParser.parse`) and appending
-(`append_and_answer`) are separate functions so that a writer thread can own
-the second while HTTP threads do the first.
+no native histograms. Requests are served by a thread each
+(`ThreadingHTTPServer`), and only the writer thread calls the store (ADR 0033,
+"Writer thread").
 
 A text sample without a timestamp gets the time of the request, in
 milliseconds, as VictoriaMetrics does. A parsed label set is cached by its
@@ -39,16 +39,19 @@ of the work.
 
 import re
 import socketserver
+import threading
 import time
 from collections.abc import Callable
 from compression import zstd
 from email.message import Message
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 from gregoreo.application import TimeSeriesStore
+from gregoreo.application.store import BatchResult
 from gregoreo.infrastructure import remote_write, snappy
 from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.infrastructure.writer import MAX_QUEUE, Unavailable, Writer, exit_process
 
 PATH = "/api/v1/import/prometheus"
 WRITE_PATH = "/api/v1/write"
@@ -69,7 +72,7 @@ WRITE_PATH = "/api/v1/write"
 # It is a limit *per request in flight*, not in total: a body that declares
 # exactly MAX_DECOMPRESSED is allocated in full, so memory for decoding is
 # bounded by MAX_DECOMPRESSED times the number of requests decoded at once
-# (one today, the HTTP threads' count once requests are threaded).
+# (the HTTP threads decoding, plus the writer's queue, MAX_QUEUE requests).
 MAX_BODY = 32 * 1024 * 1024
 MAX_DECOMPRESSED = 64 * 1024 * 1024
 
@@ -96,7 +99,19 @@ def _unescape(value: str) -> str:
 
 
 class TextParser:
-    """Prometheus text lines -> (labels, timestamp ms, value)."""
+    """Prometheus text lines -> (labels, timestamp ms, value).
+
+    One parser, and so one label cache, is shared by every HTTP thread. Why
+    shared: `ThreadingHTTPServer` starts a thread per request, so a cache per
+    thread would start empty every time. Why no lock: each dict operation is
+    atomic, and the one race, two threads missing the same label set at once,
+    makes both parse it to equal dicts and one store it; the size check may
+    let the cache pass `max_cached` by the number of threads racing, which is
+    harmless. The price of sharing: a cached dict is handed to every request
+    with that label set, so nothing downstream may change it. Nothing does:
+    the store copies labels into an immutable `Labels` (tests/test_writer.py,
+    `test_cached_label_sets_are_not_changed_by_writing`).
+    """
 
     def __init__(self, max_cached: int = 1_000_000) -> None:
         self._labels: dict[str, dict[str, str]] = {}
@@ -327,10 +342,8 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
     return to_samples(series)
 
 
-def append_and_answer(
-    store: TimeSeriesStore, samples: Samples, errors: list[str]
-) -> tuple[int, bytes]:
-    """Append one request's samples as one batch; its answer as (status, body).
+def answer(result: BatchResult, errors: list[str]) -> tuple[int, bytes]:
+    """One request's answer as (status, body), from its part of the batch result.
 
     204 when every sample was written or was a duplicate of one already
     written (a resent request: Prometheus must hear success, or it counts the
@@ -338,15 +351,14 @@ def append_and_answer(
     sample was written: a refused sample will be refused again, so it must not
     be resent (ADR 0015).
     """
-    result = store.append_batch(samples)
     errors = errors + [f"sample {i}: {e}" for i, e in result.rejected]
     if errors:
         return 400, ("\n".join(errors) + "\n").encode()
     return 204, b""
 
 
-def handler(store: TimeSeriesStore) -> type[BaseHTTPRequestHandler]:
-    """A request handler bound to one store."""
+def handler(writer: Writer) -> type[BaseHTTPRequestHandler]:
+    """A request handler that hands what it decodes to `writer`."""
     parser = TextParser()
 
     class Handler(BaseHTTPRequestHandler):
@@ -381,7 +393,12 @@ def handler(store: TimeSeriesStore) -> type[BaseHTTPRequestHandler]:
             else:
                 self._reply(404, b"not found\n")
                 return
-            self._reply(*append_and_answer(store, samples, errors))
+            try:
+                result = writer.submit(samples).result()
+            except Unavailable as unavailable:
+                self._reply(503, (str(unavailable) + "\n").encode())
+                return
+            self._reply(*answer(result, errors))
 
         def _read_body(self) -> bytes:
             """The whole body, read before any answer, unless it is over MAX_BODY."""
@@ -417,7 +434,20 @@ def handler(store: TimeSeriesStore) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-class _Server(HTTPServer):
+class _Server(ThreadingHTTPServer):
+    # Handler threads are joined when the server closes, not left as daemons
+    # (ThreadingHTTPServer's default). Why: after a log failure the process
+    # exits, and the 503s the handlers are writing must reach the senders
+    # first, or they would see a reset. The price: a client that stalls
+    # mid-request holds the exit back; a liveness probe on /health, which
+    # then no longer answers, is the supervisor's way out of that.
+    daemon_threads = False
+    # The listen backlog: socketserver's default of 5 is fewer than the
+    # connections one Prometheus opens at once (a shard each). A connection
+    # past the backlog is dropped, and waits for its sender's SYN to be
+    # retransmitted, a second or more later.
+    request_queue_size = 128
+
     def server_bind(self) -> None:
         # HTTPServer.server_bind resolves the host's FQDN (reverse DNS) only to
         # fill server_name, which nothing here reads. On macOS that lookup can
@@ -433,9 +463,42 @@ def serve(
     host: str = "127.0.0.1",
     port: int = 8428,
     ready: Callable[[HTTPServer], None] | None = None,
+    *,
+    max_queue: int = MAX_QUEUE,
+    on_fatal: Callable[[], None] = exit_process,
 ) -> None:
-    """Serve ingestion until interrupted. Port 8428 is VictoriaMetrics' default, on purpose."""
-    with _Server((host, port), handler(store)) as server:
-        if ready is not None:
-            ready(server)
-        server.serve_forever()
+    """Serve ingestion until shut down. Port 8428 is VictoriaMetrics' default, on purpose.
+
+    Takes the store over: from here on only the writer thread calls it, and
+    it is closed when this returns. After a log failure the server shuts
+    itself down, answers what waits with 503, and then calls `on_fatal`
+    (by default the process exits; tests inject one that doesn't).
+    """
+    failed = threading.Event()
+    server: _Server | None = None
+
+    def fatal() -> None:
+        # On the writer thread: every waiting request has its LogFailed.
+        # Stop serving; the exit itself waits until the handlers answered.
+        failed.set()
+        assert server is not None  # a request reached the writer, so it serves
+        server.shutdown()
+
+    writer = Writer(store, max_queue=max_queue, on_fatal=fatal)
+    writer.start()
+    try:
+        server = _Server((host, port), handler(writer))
+        try:
+            if ready is not None:
+                ready(server)
+            server.serve_forever()
+        finally:
+            # This order: the writer first, so requests still queued get their
+            # 503; then the server, whose close joins the handler threads,
+            # which can only finish once they have their answers.
+            writer.stop()
+            server.server_close()
+    finally:
+        writer.stop()  # a no-op, unless the server could not even be bound
+    if failed.is_set():
+        on_fatal()

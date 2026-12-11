@@ -23,7 +23,7 @@ from gregoreo.infrastructure.http_ingest import (
     Refused,
     TextParser,
     _Server,
-    append_and_answer,
+    answer,
     decode_write_request,
     serve,
 )
@@ -99,8 +99,8 @@ def server(tmp_path):
     http = box["server"]
     yield f"http://127.0.0.1:{http.server_address[1]}", store, recorder
     http.shutdown()
-    thread.join(5)
-    store.close()
+    thread.join(5)  # serve closes the store as it returns
+    assert not thread.is_alive()
 
 
 def _post(url, body):
@@ -544,7 +544,8 @@ def _stored_in(tmp_path, name, encoding, body):
     headers["Content-Type"] = PROTOBUF
     headers["Content-Encoding"] = encoding
     try:
-        assert append_and_answer(store, *decode_write_request(headers, body)) == (204, b"")
+        samples, errors = decode_write_request(headers, body)
+        assert answer(store.append_batch(samples), errors) == (204, b"")
     finally:
         store.close()
     return b"".join(f.read_bytes() for f in sorted((tmp_path / name).rglob("*")) if f.is_file())
