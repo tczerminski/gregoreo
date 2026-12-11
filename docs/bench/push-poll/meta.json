@@ -1,7 +1,7 @@
 {
-  "commit": "28b99e2",
+  "commit": "93a63c2",
   "sync_method": "fdatasync",
-  "python": "3.13.13",
+  "python": "3.14.4",
   "python_implementation": "CPython",
   "os": "Linux 7.0.0-1020-azure",
   "platform": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.43",
@@ -108,7 +108,7 @@
     "storm wal-batch N=10000 K=100",
     "mixed wal-batch N=10000"
   ],
-  "started_utc": "2026-12-11T11:41:41.051406+00:00",
-  "finished_utc": "2026-12-11T12:20:20.423511+00:00",
-  "runtime_s": 2319.4
+  "started_utc": "2026-12-11T20:22:11.166135+00:00",
+  "finished_utc": "2026-12-11T20:54:54.494594+00:00",
+  "runtime_s": 1963.3
 }
