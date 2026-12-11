@@ -50,9 +50,13 @@ Two problem kinds in this design:
   change delivery from "never skips" to "may skip", which is a decision of
   its own. Here the blockage is made visible, not removed.
 - **Re-arming a quarantined check.**
-- **MCP itself.** It is a later project, served by the query process. It is
-  read-only (my call; the user did not object): an agent diagnoses, a
-  person acts. This design only makes the problem model ready for it.
+- **MCP itself, and actions that fix problems.** Both come later. The
+  user requires that MCP will eventually **fix** problems as well as read
+  them, e.g. re-arm a quarantined check. Every such action will be a fact
+  in the WAL, recording who acted (agent, on whose behalf), and will go
+  through `serve`, the only writer. Reads stay in the query process.
+  Permissions come with that project. This design makes the problem model
+  ready for it, and builds no action.
 - **The no-data problem.** It will be one more kind later.
 
 ## Anti-goals
@@ -98,7 +102,14 @@ Every open problem has these fields:
 - **`cause`:** for a quarantine, the sample being applied (series labels,
   timestamp, value) and the LSN L of its record. It is absent when the
   failing entry was not a sample.
-- **`impact`** and **`remedy`:** computed by the view, never stored.
+- **`impact`:** computed by the view, never stored.
+- **`remedy`:** computed by the view, never stored, and structured. It has
+  a text for a person, plus `actions`: the operations that would fix the
+  problem, each a name from a fixed vocabulary and its parameters, e.g.
+  `{"action": "rearm_check", "check": "high_latency@3f9a1c"}`. In this
+  design no action can be executed yet; the list says what a person (and
+  later an agent, through MCP) would do. An action with no implementation is
+  listed with `"available": false`, so a client never has to guess.
 
 `impact` for a quarantine is "the check is blind; N open alerts frozen".
 For delivery it is "N notifications pending, oldest from LSN x". `/status`
@@ -201,7 +212,9 @@ The body is JSON:
                "cause": {"lsn": 917004, "series": "...", "timestamp": 1765461731000, "value": 0.42},
                "error": "ZeroDivisionError: float division by zero",
                "impact": "the check is blind; 2 open alerts frozen",
-               "remedy": "fix the check and deploy a new definition"}]}
+               "remedy": {"text": "fix the check and deploy a new definition, or re-arm it",
+                          "actions": [{"action": "rearm_check", "check": "high_latency@3f9a1c",
+                                       "available": false}]}}]}
 ```
 
 The problems are sorted by `since`, so the first one is usually the cause
