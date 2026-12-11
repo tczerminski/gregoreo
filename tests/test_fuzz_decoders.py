@@ -56,7 +56,7 @@ from gregoreo.domain.checks import (
     NOfMCheck,
     ThresholdCheck,
 )
-from gregoreo.domain.events import MAX_ERROR_MESSAGE
+from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
@@ -453,8 +453,10 @@ def test_a_valid_series_dropped_record_round_trips(ids, reason, note, at):
 
 
 _I64 = st.integers(-(2**63), 2**63 - 1)
-# Any message ErrorValue.of can give: up to 512 characters, of any width.
-_ERRORS = st.builds(ErrorValue, st.text(max_size=8), st.text(max_size=MAX_ERROR_MESSAGE))
+# Any error ErrorValue.of can give: a type up to 128 characters and a message up to 512, of any width.
+_ERRORS = st.builds(
+    ErrorValue, st.text(max_size=MAX_ERROR_TYPE), st.text(max_size=MAX_ERROR_MESSAGE)
+)
 _PROBLEM_LABELS = st.dictionaries(st.text(max_size=4), st.text(max_size=4), max_size=3).map(
     Labels.of
 )
@@ -521,12 +523,23 @@ def _raw_labels(draw) -> bytes:
 
 
 def _raw_error(draw) -> bytes:
-    """TYPE, then a MESSAGE, rarely a little past the 512 characters we cut to."""
+    """TYPE, then a MESSAGE, each rarely a little past the characters we cut to
+    (128 and 512)."""
+    if _rarely(draw):
+        name = draw(st.sampled_from([b"E" * 129, "ü".encode() * 129]))
+        type_ = struct.pack("<H", len(name)) + name
+    else:
+        type_ = _raw_str(draw) if draw(st.booleans()) else _str_bytes("ü" * 128)
     if _rarely(draw):
         message = draw(st.sampled_from([b"x" * 513, "ü".encode() * 513]))
     else:
         message = draw(st.sampled_from([b"", b"m", b"x" * 512, "ü".encode() * 512]))
-    return _raw_str(draw) + struct.pack("<H", len(message)) + message
+    return type_ + struct.pack("<H", len(message)) + message
+
+
+def _str_bytes(text: str) -> bytes:
+    raw = text.encode()
+    return struct.pack("<H", len(raw)) + raw
 
 
 def _cut_or_tail(draw, data: bytes) -> bytes:

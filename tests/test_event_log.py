@@ -31,7 +31,7 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.checks import CheckState
-from gregoreo.domain.events import MAX_ERROR_MESSAGE
+from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.event_log import (
     EntryType,
@@ -538,6 +538,10 @@ class Unprintable(Exception):
         raise RuntimeError("a __str__ that raises")
 
 
+def test_the_error_bounds_are_the_ones_chosen():
+    assert (MAX_ERROR_TYPE, MAX_ERROR_MESSAGE) == (128, 512)
+
+
 def test_an_error_value_is_made_from_any_exception():
     # Never raises, whatever the exception: a quarantine must be written, not
     # stop the store (docs/adr/0007). A lone surrogate (a file name decoded
@@ -546,12 +550,35 @@ def test_an_error_value_is_made_from_any_exception():
     assert error == ErrorValue("OSError", "bad \\udcff name")
     pack_fact(CheckQuarantined("c@1", 0, None, error, 0))
     assert ErrorValue.of(Unprintable()) == ErrorValue("Unprintable", "<unprintable Unprintable>")
-    # A type name can't hold one: Python refuses it, so `of` takes the name
-    # as it is. Pinned, as what `of` relies on.
-    with pytest.raises(UnicodeEncodeError):
-        type("Bad\udcffError", (Exception,), {})
-    with pytest.raises(UnicodeEncodeError):
-        Unprintable.__name__ = "Bad\udcffError"
+
+
+class _RaisingName(type):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        raise RuntimeError("a __name__ that raises")
+
+
+class _SurrogateName(type):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        return "Bad\udcffError"
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        # A class name of any length: cut, as the message is.
+        (type("A" * 70_000, (Exception,), {})(), "A" * MAX_ERROR_TYPE),
+        # A metaclass can make the name anything, or nothing.
+        (_RaisingName("E", (Exception,), {})(), "<unnamed>"),
+        (_SurrogateName("E", (Exception,), {})(), "Bad\\udcffError"),
+    ],
+)
+def test_an_error_value_is_made_from_any_exception_type(error, expected):
+    value = ErrorValue.of(error)
+    assert value.type == expected
+    [(_, payload, _)] = pack_fact(CheckQuarantined("c@1", 0, None, value, 0))
+    assert decode_check_quarantined(payload).error == value
 
 
 def test_an_error_value_is_cut_after_escaping():
@@ -575,6 +602,9 @@ def test_an_error_value_longer_than_we_ever_cut_is_refused():
     ErrorValue("T", "x" * 512)
     with pytest.raises(ValueError, match="longer than 512"):
         ErrorValue("T", "x" * 513)
+    ErrorValue("T" * 128, "m")
+    with pytest.raises(ValueError, match="type longer than 128"):
+        ErrorValue("T" * 129, "m")
 
 
 def test_a_quarantine_cause_is_the_sample_at_the_failed_lsn():
@@ -694,7 +724,6 @@ def test_delivery_failing_and_restored_are_laid_out_as_documented():
     ("event", "match"),
     [
         (CheckQuarantined("c" * 0x10000, 0, None, ERROR, 0), "string too long"),
-        (CheckQuarantined("c", 0, None, ErrorValue("E" * 0x10000, ""), 0), "string too long"),
         (CheckQuarantined("c", -1, None, ERROR, 0), "can't be encoded"),
         (CheckQuarantined("c", 0, None, ERROR, 2**63), "can't be encoded"),
         (CheckQuarantined("c", 0, QuarantineCause(CPU, -1, 0.0, 0), ERROR, 0), "can't be encoded"),
@@ -754,6 +783,7 @@ def test_the_controls_for_the_damaged_problem_facts_are_valid():
 
 _UNSORTED = struct.pack("<I", 2) + _str(b"b") + _str(b"1") + _str(b"a") + _str(b"1")
 _TOO_LONG = _str(b"E") + _str(b"x" * 513)
+_TYPE_TOO_LONG = _str(b"E" * 129) + _str(b"m")
 
 
 @pytest.mark.parametrize(
@@ -783,6 +813,16 @@ _TOO_LONG = _str(b"E") + _str(b"x" * 513)
             RecordType.CHECK_QUARANTINED,
             _quarantined(error=_TOO_LONG),
             "quarantine record not as we write them: .*longer than 512",
+        ),
+        (
+            RecordType.CHECK_QUARANTINED,
+            _quarantined(error=_TYPE_TOO_LONG),
+            "quarantine record not as we write them: .*type longer than 128",
+        ),
+        (
+            RecordType.DELIVERY_FAILING,
+            _failing(error=_TYPE_TOO_LONG),
+            "delivery failing record not as we write them: .*type longer than 128",
         ),
         (
             RecordType.CHECK_QUARANTINED,

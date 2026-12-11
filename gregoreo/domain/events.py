@@ -177,6 +177,10 @@ class HaConfigApplied:
 # characters (this). 512 characters is at most 2 KiB of UTF-8, far below a
 # record, and enough for any message a person reads.
 MAX_ERROR_MESSAGE = 512
+# And of its type's name. Bounded too: a class name has no limit (type()
+# takes 70,000 characters), and one past 64 KiB of UTF-8 could not be
+# written. 128 covers any real name, dotted or generated, at 512 bytes at most.
+MAX_ERROR_TYPE = 128
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +200,8 @@ class ErrorValue:
         # bug or bytes the encoder never wrote (decoders refuse those).
         # Options were cutting here too (a decoder would then accept bytes
         # we never write, and silently change them) or this.
+        if len(self.type) > MAX_ERROR_TYPE:
+            raise ValueError(f"error type longer than {MAX_ERROR_TYPE} characters")
         if len(self.message) > MAX_ERROR_MESSAGE:
             raise ValueError(f"error message longer than {MAX_ERROR_MESSAGE} characters")
         # Checked here, not first in the encoder: a fact that can't be
@@ -212,21 +218,29 @@ class ErrorValue:
         """The error as a value; never raises, whatever the exception is.
 
         A quarantine must be written, not turn into a stopped store
-        (docs/adr/0007), so nothing the exception does may stop this.
+        (docs/adr/0007), so nothing the exception or its type does may stop
+        this, and what it gives must always encode.
 
         - A `__str__` that raises gives "<unprintable TYPE>". Options were
           repr(error) (it can raise too, a custom __repr__ as easily as
           __str__, and then a third fallback is needed) or this fixed text.
+        - The type's name is guarded the same way: a metaclass can make
+          `__name__` a property that raises ("<unnamed>") or that returns
+          anything, so the name is no safer than the message.
         - Text that isn't UTF-8 encodable (lone surrogates: a file name
           decoded with os.fsdecode) is escaped with backslashreplace.
           Options were "replace" (each becomes "?", losing what the byte
           was, which is what a person debugging wants) or backslashreplace
-          (this: "\\udcff", readable and exact). Not the type's name:
-          Python refuses a class name that isn't UTF-8 encodable.
-        - Cut to MAX_ERROR_MESSAGE characters after escaping, because
-          escaping lengthens (one surrogate is six characters escaped).
+          (this: "\\udcff", readable and exact).
+        - Both are cut, the name to MAX_ERROR_TYPE and the message to
+          MAX_ERROR_MESSAGE characters, after escaping, because escaping
+          lengthens (one surrogate is six characters escaped).
         """
-        name = type(error).__name__
+        try:
+            name = type(error).__name__
+        except Exception:
+            name = "<unnamed>"
+        name = _encodable(name)[:MAX_ERROR_TYPE]
         try:
             text = str(error)
         except Exception:
