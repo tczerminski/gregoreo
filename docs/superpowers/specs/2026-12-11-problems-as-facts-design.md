@@ -1,6 +1,6 @@
 # Problems are facts: in the log, in the audit, and at `/status`
 
-Status: draft, 2026-12-11. Built on its own branch, after remote write is
+Status: approved by the user, 2026-12-11. The plan is written after remote write is merged. Built on its own branch, after remote write is
 merged. Re-arming a quarantined check is a later, separate piece.
 
 ## Why
