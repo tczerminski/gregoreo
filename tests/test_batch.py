@@ -373,8 +373,10 @@ def test_checks_do_not_see_duplicates():
     counted = NOfMCheck("counted", {"__name__": "cpu"}, 0.9, n=3, m=3)
     _, store = _medium_store([timed, counted])
     scrape = [(CPU_A, 10, 1.0)]
-    for _ in range(3):  # one scrape, then two resends of it
-        store.append_batch(scrape)
+    assert store.append_batch(scrape).rejected == ()
+    for _ in range(2):  # two resends: accepted as duplicates, not refused
+        result = store.append_batch(scrape)
+        assert result.rejected == () and result.duplicates == (0,)
     assert timed.states()[1].state is CheckState.PENDING
     # Three samples above the threshold would fire; the check saw one.
     assert counted.states()[1] == NOfMState(CheckState.OK, (True,))
