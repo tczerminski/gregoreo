@@ -138,6 +138,41 @@ never stored is `__x__`.
 - **The snapshot format is version 2**, with the HA section last. A version-1
   snapshot is refused by its number (no legacy formats).
 
+## Decided while building the store part
+
+- **The store seeds the leaders from the oldest retained snapshot and
+  replays every event after it**, never restoring them from the newest
+  snapshot as it does checks. Options were the newest (faster, but
+  `last_seen` would still need the samples before it, and nothing would
+  check that the log's changes lead to it) or the oldest (chosen, the
+  spec's): one path, `apply` and `observe`, live and on replay. The cost is
+  an `observe` per replayed sample. The `EventLog` port gained
+  `first_snapshot()`, valid once `recover()` was called; a log without
+  snapshots (the single-file WAL, the benchmark's) gives None and replays
+  from HA off.
+- **The recovery checks live in `TenantLog`**, as the series checks
+  (`_Lineage`) do: it knows the events come from a medium and reports
+  `WalCorrupted` before the store acts on any. It replays the leaders a
+  second time for that, from the same oldest snapshot. A change to the
+  leader the cluster already has is reported as that, before the more
+  general "previous is not the leader". Every later segment's snapshot is
+  now decoded at every start, to compare its HA section with the replay;
+  before, only the newest one was.
+- **Non-leader samples are a field of their own in the batch result**
+  (`BatchResult.not_leader`): accepted in the answer (204), with no LSN,
+  neither rejected nor duplicates.
+- **A duplicate undoes its HA decision, like a refused sample.** Replay
+  never sees a duplicate, so an election or a `last_seen` moved by one
+  would exist live and not after a restart.
+- **HA facts go to the projections that are not Observers**, as a
+  `Delivered` does: checks are unaware of HA, and handing every check
+  every leader change would drain them all for nothing.
+- **At open, the `HaConfigApplied` is written before the `ConfigApplied`.**
+  They are independent, and neither decides anything at its LSN, so either
+  order would do; it is one fixed order.
+- **The text endpoint gets the HA filter too**: it goes through the same
+  writer and `append_batch`, so it was free.
+
 ## Consequences
 
 - Checks never learn about HA. They see one series per target, as if there

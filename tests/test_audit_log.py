@@ -1067,6 +1067,30 @@ def test_a_damaged_ha_entry_is_corruption(kind, body, match):
         decode_body(kind, body, 0)
 
 
+def test_leader_change_reads_on_its_own_in_the_audit():
+    # Written by the store: the change at its own LSN, before the sample it
+    # let in and what that sample decided; the HA config applied at the
+    # start before it; the delivery round last. Nothing else is needed to
+    # read "a leads eu from 1 ms".
+    store = _store(MemoryMedium(), Clock(1_000), [_hot()], ha=HaConfig())
+    with store as s:
+        [lsn] = s.append_batch(
+            [({**CPU, "gregoreo_cluster": "eu", "__replica__": "a"}, 1, 99.0)]
+        ).lsns
+        entries = list(s.audit())
+    assert [type(e) for e in entries] == [
+        HaConfigEntry,
+        ConfigEntry,
+        HaLeaderEntry,
+        TransitionEntry,
+        DeliveredEntry,
+    ]
+    assert entries[0] == HaConfigEntry(entries[0].lsn, HaConfigApplied(HaConfig(), 1_000))
+    change = entries[2]
+    assert change == HaLeaderEntry(change.lsn, HaLeaderChanged("eu", None, "a", 1))
+    assert change.lsn < entries[3].lsn == lsn
+
+
 def test_a_log_that_deletes_nothing_keeps_no_audit(tmp_path):
     # docs/adr/0031: the single-file WAL keeps every fact in its own records.
     with open_store(tmp_path / "wal", [_hot()]) as s:

@@ -364,9 +364,11 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
 def answer(result: BatchResult, errors: list[str]) -> tuple[int, bytes]:
     """One request's answer as (status, body), from its part of the batch result.
 
-    204 when every sample was written or was a duplicate of one already
+    204 when every sample was written, was a duplicate of one already
     written (a resent request: Prometheus must hear success, or it counts the
-    batch as failed). 400 with a line per reason otherwise, after every valid
+    batch as failed), or was dropped as an HA replica's that isn't its
+    cluster's leader (docs/adr/0034: the same, or the follower would resend
+    forever). 400 with a line per reason otherwise, after every valid
     sample was written: a refused sample will be refused again, so it must not
     be resent (ADR 0015).
     """

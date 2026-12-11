@@ -22,6 +22,7 @@ from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     Delivered,
     Delivery,
+    HaLeaderChanged,
     Labels,
     OutOfOrderSample,
     Receipt,
@@ -39,6 +40,7 @@ from gregoreo.domain.checks import (
     NOfMCheck,
     ThresholdCheck,
 )
+from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType
@@ -108,11 +110,11 @@ class FullReplay(TenantLog):
         return None, events
 
 
-def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=TenantLog):
+def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=TenantLog, ha=None):
     tenant = log(m, segment_size, new_log_id=lambda: log_id)
     try:
         return TimeSeriesStore(
-            tenant, _checks() if checks is None else checks, notifier, clock=lambda: 0
+            tenant, _checks() if checks is None else checks, notifier, clock=lambda: 0, ha=ha
         )
     except BaseException:
         tenant.close()
@@ -1051,6 +1053,17 @@ def _sub() -> ThresholdCheck:
 
 _SIZE = 200
 
+# The HA configurations a restart picks from (docs/adr/0034): a timeout of
+# 2 ms, so a replica silent for a few batches is taken over from (every
+# batch is a ms); a longer one; HA off, which keeps the leaders; and another
+# cluster label, which the pair's samples lack, so they are rejected.
+HA_CONFIGS = [
+    HaConfig(failover_timeout_ms=2),
+    HaConfig(failover_timeout_ms=4),
+    None,
+    HaConfig(cluster_label="pair", failover_timeout_ms=2),
+]
+
 
 class SnapshotEquivalence(RuleBasedStateMachine):
     """Two stores in lockstep: one restarts from snapshots, the other replays the
@@ -1058,20 +1071,38 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     states and the same bytes. Config changes remove identities and bring
     them back; a check subscribed at runtime is closed or announced at the
     next start.
+
+    HA pairs too (docs/adr/0034): two clusters of replicas a and b send
+    samples now and then, a little late or on time, so leaders are elected,
+    silent ones taken over from, late samples refused (electing nothing),
+    and restarts change the HA configuration. Both stores lead every
+    cluster alike, and their snapshots, which carry the leaders, are the
+    same bytes.
     """
+
+    # The pair's series: cpu, so the checks see the leader's stream.
+    PAIR = CPU
 
     def __init__(self) -> None:
         super().__init__()
         self.media = [MemoryMedium(), MemoryMedium()]
         self.notifiers = [Notifier(), Notifier()]
         self.config = 1
+        self.ha = 0
         self.t = 0
         self.stores: list[TimeSeriesStore] = []
         self._start()
 
     def _start(self) -> None:
         self.stores = [
-            _open(m, CONFIGS[self.config](), n, segment_size=_SIZE, log=log)
+            _open(
+                m,
+                CONFIGS[self.config](),
+                n,
+                segment_size=_SIZE,
+                log=log,
+                ha=HA_CONFIGS[self.ha],
+            )
             for m, n, log in zip(self.media, self.notifiers, (TenantLog, FullReplay), strict=True)
         ]
 
@@ -1094,6 +1125,24 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for store in self.stores:
             store.drop_series({"host": f"h{number}"}, note)
 
+    # One sample of a replica: on time, or 1 ms late (out of order if the
+    # leader already sent then, a duplicate if with the same value).
+    @rule(
+        cluster=st.sampled_from(["c1", "c2"]),
+        replica=st.sampled_from(["a", "b"]),
+        late=st.integers(0, 1),
+        value=st.sampled_from([10.0, 99.0]),
+    )
+    def pair(self, cluster, replica, late, value):
+        self.t += 1
+        batch = [self._pair_sample(cluster, replica, late, value)]
+        for store in self.stores:
+            store.append_batch(batch)
+
+    def _pair_sample(self, cluster, replica, late, value) -> tuple:
+        labels = {**self.PAIR, "gregoreo_cluster": cluster, "__replica__": replica}
+        return labels, self.t - late, value
+
     @rule()
     def notifier_goes_down_or_up(self):
         for n in self.notifiers:
@@ -1112,11 +1161,12 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for store in self.stores:
             store.deliver()
 
-    @rule(config=st.integers(0, len(CONFIGS) - 1))
-    def restart(self, config):
+    @rule(config=st.integers(0, len(CONFIGS) - 1), ha=st.integers(0, len(HA_CONFIGS) - 1))
+    def restart(self, config, ha=0):
         for store in self.stores:
             store.close()
         self.config = config
+        self.ha = ha
         self._start()
 
     @rule(
@@ -1145,10 +1195,16 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         # media must hold the same bytes, the same audit file.
         assert list(subject.audit()) == list(reference.audit())
         assert _files(self.media[0]) == _files(self.media[1])
+        assert _leaders(subject) == _leaders(reference)
 
     def teardown(self):
         for store in self.stores:
             store.close()
+
+
+def _leaders(store: TimeSeriesStore) -> tuple:
+    """Who leads each HA cluster since when, and by which configuration."""
+    return store._ha.table(), store._ha.config
 
 
 TestSnapshotEquivalence = SnapshotEquivalence.TestCase
@@ -1224,4 +1280,35 @@ def test_the_state_machine_splits_alerts_by_host_on_both_paths():
             ({"host": "h0"}, CheckState.OK),
             ({"host": "h1"}, CheckState.FIRING),
         ]
+    machine.teardown()
+
+
+def test_snapshot_and_full_replay_agree_on_leaders():
+    # What the pair rule is there for: an election, a takeover after a
+    # silence, a refused late sample, across restarts that change the HA
+    # configuration, on both paths alike.
+    machine = SnapshotEquivalence()
+    machine.pair("c1", "a", 0, 99.0)
+    machine.pair("c2", "b", 0, 10.0)
+    for _ in range(3):
+        machine.pair("c1", "b", 0, 99.0)  # a is silent: b takes over c1
+    machine.pair("c1", "a", 1, 10.0)  # late and a non-leader's: dropped
+    machine.the_same()
+    machine.restart(1, 1)  # from the snapshots, with a longer timeout
+    machine.the_same()
+    for store in machine.stores:
+        assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
+        changes = [r.event for r in store._log.read() if isinstance(r.event, HaLeaderChanged)]
+        assert [(c.cluster, c.previous, c.leader) for c in changes] == [
+            ("c1", None, "a"),
+            ("c2", None, "b"),
+            ("c1", "a", "b"),
+        ]
+    machine.restart(1, 2)  # HA off: the leaders stay
+    machine.restart(1, 3)  # another cluster label: the pair's samples are refused
+    machine.pair("c1", "b", 0, 99.0)
+    machine.the_same()
+    for store in machine.stores:
+        assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
+    assert len(_segments(machine.media[0])) > 1
     machine.teardown()

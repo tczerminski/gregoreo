@@ -229,7 +229,7 @@ with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
 a check), a gap rule for `NOfMCheck`, segments on disk (they run over a
 memory medium), archive plugins, cold storage for closed segments and the
-audit log, compression, HA pairs of scrapers, sharding.
+audit log, compression, sharding.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
@@ -249,6 +249,45 @@ vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write
 vmagent sends its own protocol, the same request compressed with zstd instead
 of snappy (up to about 4x fewer bytes), and gregoreo reads it with Python's
 standard library. `-remoteWrite.forcePromProto` makes it send snappy instead.
+
+### HA pairs of scrapers
+
+Two Prometheus or vmagent instances scraping the same targets send every
+sample twice. Checks decide on every sample, so gregoreo keeps one stream per
+pair: per cluster, only the leader replica's samples are accepted, and when
+the leader is silent for longer than `failover_timeout` another replica takes
+over (ADR 0034). Time is the samples' timestamps, so a restart leads exactly
+as the live store did. Turn it on in `tenant.json`:
+
+```json
+"ha": {"cluster_label": "gregoreo_cluster", "replica_label": "__replica__", "failover_timeout": "30s"}
+```
+
+`{}` means on with these defaults; no `ha` key means off. Each member of a
+pair sends the same cluster value and its own replica value. In Prometheus,
+as external labels:
+
+```yaml
+global:
+  external_labels:
+    gregoreo_cluster: prod-eu   # the same on both members
+    __replica__: prometheus-0   # prometheus-1 on the other
+```
+
+In vmagent, as labels it adds to everything it sends:
+
+```sh
+vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write \
+  -remoteWrite.label=gregoreo_cluster=prod-eu \
+  -remoteWrite.label=__replica__=vmagent-0   # vmagent-1 on the other
+```
+
+The replica label is removed before the series is stored, so both members'
+copies are one series; the cluster label stays on it. A non-leader's samples
+are dropped and answered 204, so it doesn't resend them. A sample with only
+one of the two labels is a 400: a misconfigured member is loud, not silently
+merged. Every leader change and every HA configuration is a fact in the WAL
+and in the audit log.
 
 ## Layout
 

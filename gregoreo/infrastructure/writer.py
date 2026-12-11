@@ -281,4 +281,5 @@ def _part(result: BatchResult, start: int, end: int) -> BatchResult:
         result.lsns[start:end],
         tuple((i - start, e) for i, e in result.rejected if start <= i < end),
         tuple(i - start for i in result.duplicates if start <= i < end),
+        tuple(i - start for i in result.not_leader if start <= i < end),
     )

@@ -73,6 +73,10 @@ class SeriesRegistry:
         """Every defined series' labels, by ID."""
         return {sid: series.labels for sid, series in self._by_id.items()}
 
+    def labels_of(self, series_id: SeriesId) -> Labels:
+        """A defined series' labels; KeyError for one that isn't."""
+        return self._by_id[series_id].labels
+
     def last_timestamp(self, series_id: SeriesId) -> int:
         """The newest sample time of a defined series (every series has one)."""
         return self._last[series_id]

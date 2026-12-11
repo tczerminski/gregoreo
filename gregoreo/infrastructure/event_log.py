@@ -217,11 +217,11 @@ class WalEventLog:
             lsn = self._wal.append(RecordType.EVENTS, payload)
             yield from event_lsns(batch, indexes, lsn)
 
-    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](
+    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaConfigApplied)](
         self, event: E
     ) -> list[Recorded[E]]:
         """Write a delivery round (see `pack_delivered`), an applied config, a
-        forced retention or a drop of series."""
+        forced retention, a drop of series or an applied HA config."""
         return [
             Recorded(self._wal.append(rtype, payload), part)
             for rtype, payload, part in pack_fact(event)
@@ -232,6 +232,9 @@ class WalEventLog:
 
     def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
         return None, self._replay()
+
+    def first_snapshot(self) -> None:
+        return None  # one file, never cut: every event is replayed, from no state
 
     def _replay(self) -> Iterator[Recorded[DomainEvent]]:
         for lsn, rtype, payload in self._wal.recover():
@@ -453,10 +456,12 @@ def decode_ha_config_applied(payload: bytes) -> HaConfigApplied:
     return HaConfigApplied(config, at)
 
 
-def pack_fact[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](
+def pack_fact[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaConfigApplied)](
     event: E,
 ) -> list[tuple[int, bytes, E]]:
     """A fact the store appends on its own, as (record type, payload, event) per record."""
+    if isinstance(event, HaConfigApplied):
+        return [(RecordType.HA_CONFIG_APPLIED, encode_ha_config_applied(event), event)]
     if isinstance(event, ConfigApplied):
         return [(RecordType.CONFIG_APPLIED, encode_config(event), event)]
     if isinstance(event, RetentionForced):

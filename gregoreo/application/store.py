@@ -12,6 +12,8 @@ from gregoreo.domain import (
     Delivery,
     DomainEvent,
     DropReason,
+    HaConfigApplied,
+    HaLeaderChanged,
     Labels,
     OutOfOrderSample,
     Projection,
@@ -35,6 +37,7 @@ from gregoreo.domain.checks import (
     Notification,
     SeriesCheck,
 )
+from gregoreo.domain.ha import HaConfig, HaLeaders
 from gregoreo.domain.open_alerts import OpenAlerts
 from gregoreo.domain.snapshot import Snapshot
 
@@ -71,12 +74,12 @@ class EventLog(Protocol):
     series don't fit one record, one Recorded per record, each a whole
     SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
     note too big to leave room for a single series in any record is
-    ValueError before anything is written.
+    ValueError before anything is written; a HaConfigApplied as one.
     """
 
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
     def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]: ...
-    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](
+    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaConfigApplied)](
         self, event: E
     ) -> list[Recorded[E]]: ...
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
@@ -93,6 +96,15 @@ class EventLog(Protocol):
 
         The events include those before the snapshot's LSN: the registry
         and the projections that aren't restored from it need them."""
+        ...
+
+    def first_snapshot(self) -> Snapshot | None:
+        """Once `recover` was called: the snapshot the oldest retained events
+        follow, None if the log keeps none (it then holds every event).
+
+        What HA state is seeded from (docs/adr/0034): the leaders come from
+        their changes and the samples after them, and only the oldest
+        snapshot is followed by every event that moved them since."""
         ...
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]: ...
@@ -148,6 +160,11 @@ class BatchResult:
     already written: the same series, time and value (bit for bit) as a
     retained sample or an earlier one of this batch. They are accepted, so
     not in `rejected`, and wrote nothing, so their LSN is None.
+
+    `not_leader` lists, in batch order, the indices of samples dropped as an
+    HA replica's that isn't its cluster's leader (docs/adr/0034). Answered
+    as accepted, so the sender doesn't resend them; they wrote nothing, so
+    their LSN is None.
     """
 
     # Why None and not the original sample's LSN: the registry keeps samples,
@@ -155,11 +172,12 @@ class BatchResult:
     # or a read of the log. Nobody needs it yet: a remote-write retry only
     # needs to hear "accepted". The spec leaves this choice to the builder.
     #
-    # Defaults, so a new outcome (Task 7's samples of a non-leader replica)
-    # is one more field without touching every caller.
+    # Defaults, so a new outcome is one more field without touching every
+    # caller.
     lsns: tuple[int | None, ...]
     rejected: tuple[tuple[int, Exception], ...]
     duplicates: tuple[int, ...] = ()
+    not_leader: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -223,16 +241,18 @@ class TimeSeriesStore:
         clock: Callable[[], int] = _wall_ms,
         config_sha: str = "",
         retention: Retention | None = None,
+        ha: HaConfig | None = None,
     ) -> None:
         """Rebuilds the registry and all projections from the log, records the
-        config if it changed, then delivers whatever is owed.
+        config and the HA config if they changed, then delivers whatever is owed.
 
         `clock` gives wall time in ms. It stamps when a notification went
         out and when a config was applied, and with `retention` it says
         what is too old to keep (docs/adr/0029); checks decide in data time
         only. `config_sha` is the commit the checks came from, "" when none
         is known (checks built in code). `retention`: the tenant's TTL and
-        disk limit, None to keep everything."""
+        disk limit, None to keep everything. `ha`: the tenant's HA pairs
+        policy (docs/adr/0034), None for HA off."""
         self._log = log
         self._clock = clock
         self._retention = retention
@@ -303,6 +323,19 @@ class TimeSeriesStore:
         delivered = -1
         decided: list[Notification] = []
         snapshot, entries = self._log.recover()
+        # docs/adr/0034. Each HA cluster's leader, from the oldest snapshot
+        # on, replaying every leader change, HA config and sample after it
+        # (in _dispatch), never restored from the newest snapshot. Options
+        # were the newest (what checks do: faster, but `last_seen` would
+        # need the samples before it too, and nothing would check that the
+        # log's changes lead to it) or the oldest (this, the spec's): one
+        # path for live and replay, and the log (TenantLog) checks every
+        # change against the leader it replaces and every later snapshot's
+        # leaders against the replay. The cost: an `observe` per replayed
+        # sample, a dict lookup when HA is off.
+        self._ha = HaLeaders(None)
+        if (first := self._log.first_snapshot()) is not None:
+            self._ha.restore(first.ha_leaders, first.ha_config)
         # docs/adr/0027. With a snapshot at LSN L, everything before L is
         # replayed only for what the snapshot doesn't hold: the registry,
         # projections that aren't checks, and checks it has no section for
@@ -386,6 +419,18 @@ class TimeSeriesStore:
         # a restart would answer reads with data past the TTL.
         if self._retention is not None:
             self._registry.evict_before(self._clock() - self._retention.ttl_ms)
+
+        # docs/adr/0034. As for the checks below: written when the HA config
+        # differs from the one the log last applied, so replay decides with
+        # the config in force then, whatever tenant.json says today. A log
+        # that never had one is HA off, so a store that never had HA writes
+        # none. Before the ConfigApplied, though either order would do: the
+        # two are independent, and neither decides anything at its LSN.
+        if ha != self._ha.config:
+            applied = HaConfigApplied(ha, self._clock())
+            [entry] = self._log.append(applied)
+            self._dispatch(entry)
+            self._log.audit([Audited(entry.lsn, applied)])
 
         # Written whenever the set differs, so also on the first start with
         # checks and when the last check goes; two empty sets are equal, so a
@@ -486,41 +531,71 @@ class TimeSeriesStore:
         # rest of the batch. Bad samples are rejected one by one rather than
         # failing the batch, as Prometheus does, so one stale sample doesn't
         # lose a scrape.
+        #
+        # docs/adr/0034. HA first, then the registry, per sample: the leader
+        # decides which samples exist and strips the replica label, so the
+        # registry sees one series per pair. Only a sample the registry then
+        # takes elects or moves anything: when it refuses one, or finds it a
+        # duplicate (ruling R15: replay never sees a duplicate, so live must
+        # not count one either), the HA decision is undone and its change
+        # discarded, as a definition is undone for a sample the log can't
+        # encode. A change goes before its sample, in the same entry list, so
+        # both are in one record: durable together or not at all.
         batch = self._registry.batch(*self._bounds())
+        ha = self._ha.batch()
         accepted: list[tuple[int, list[DomainEvent]]] = []
         encoded: list[Any] = []
         rejected: list[tuple[int, Exception]] = []
         duplicates: list[int] = []
+        not_leader: list[int] = []
         count = 0
         for index, (labels, timestamp, value) in enumerate(samples):
             count += 1
             try:
-                events = batch.record(Labels.of(labels), Sample(timestamp, value))
+                stripped, change = ha.decide(labels, timestamp)
+            except ValueError as error:  # one of the two HA labels alone
+                rejected.append((index, error))
+                continue
+            if stripped is None:
+                # A non-leader's: dropped, answered as accepted. Undoing it
+                # would change nothing, and nothing below can refuse it.
+                not_leader.append(index)
+                continue
+            try:
+                events = batch.record(Labels.of(stripped), Sample(timestamp, value))
             except (OutOfOrderSample, ValueError) as error:
+                ha.undo()
                 rejected.append((index, error))
                 continue
             if not events:
                 # A duplicate (RecordBatch): accepted, but nothing to write
                 # or show checks, which have seen it once already.
+                ha.undo()
                 duplicates.append(index)
                 continue
+            if change is not None:
+                events = [change, *events]
             try:
                 encoded.append(self._log.encode(events))
             except ValueError as error:
                 batch.undo()  # its definition must not be used by later samples
+                ha.undo()  # nor its election or takeover
                 rejected.append((index, error))
                 continue
             accepted.append((index, events))
         lsns: list[int | None] = [None] * count
         if accepted:
+            facts: list[Audited] = []
             for position, event_lsns in self._log.append_encoded(encoded):
                 index, events = accepted[position]
                 for event, lsn in zip(events, event_lsns, strict=True):
+                    if isinstance(event, HaLeaderChanged):
+                        facts.append(Audited(lsn, event))
                     self._dispatch(Recorded(lsn, event))
-                lsns[index] = event_lsns[-1]
-            self._log.audit(self._audit_order([], self._decided()))
+                lsns[index] = event_lsns[-1]  # the sample: after its change, if any
+            self._log.audit(self._audit_order(facts, self._decided()))
             self.deliver()
-        return BatchResult(tuple(lsns), tuple(rejected), tuple(duplicates))
+        return BatchResult(tuple(lsns), tuple(rejected), tuple(duplicates), tuple(not_leader))
 
     def deliver(self) -> None:
         """Notify pending transitions in LSN order, stopping at the first failure.
@@ -860,8 +935,10 @@ class TimeSeriesStore:
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
-                case Delivered() if _is_observer(projection):
-                    continue  # as live: a round goes to plain projections only
+                case Delivered() | HaLeaderChanged() | HaConfigApplied() if _is_observer(
+                    projection
+                ):
+                    continue  # as live: these go to plain projections only
             try:
                 projection.apply(entry)
                 match entry.event:
@@ -885,7 +962,11 @@ class TimeSeriesStore:
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
         self._registry.apply(entry.event)  # fatal on error: see the class docstring
         match entry.event:
-            case SampleAppended(series_id, _):
+            case SampleAppended(series_id, sample):
+                # docs/adr/0034. Its cluster's `last_seen`, if its series
+                # carries the cluster label of the HA config in force: what
+                # makes replay rebuild what decide saw live.
+                self._ha.observe(self._registry.labels_of(series_id), sample.timestamp)
                 for projection in self._routes[series_id]:
                     try:
                         projection.apply(entry)
@@ -930,7 +1011,14 @@ class TimeSeriesStore:
                 for series_id in series_ids:
                     del self._routes[series_id]
                 self._apply_to(entry, list(self._projections))
-            # No case for "none of these": the six are every kind of
+            case HaLeaderChanged() | HaConfigApplied():
+                # docs/adr/0034. Then, as a Delivered, to every projection
+                # that isn't an Observer: checks are unaware of HA (they see
+                # one series per pair), and touching every check at every
+                # leader change would drain them all for nothing.
+                self._ha.apply(entry.event)
+                self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
+            # No case for "none of these": the eight are every kind of
             # DomainEvent, and the registry, which ran first, refuses others.
             # So the match never falls through, which coverage counts as a
             # branch never taken.
@@ -1127,6 +1215,10 @@ class TimeSeriesStore:
             self._open.snapshot(),
             self._registry.last_timestamps(),
             self._config,
+            # Both, always: their defaults mean HA off and no leaders, so a
+            # snapshot without them would say so silently (docs/adr/0034).
+            ha_config=self._ha.config,
+            ha_leaders=self._ha.table(),
         )
 
     def _touch(self, projection: Projection) -> None:

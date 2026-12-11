@@ -19,6 +19,7 @@ from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.domain import (
     DropReason,
+    HaLeaderChanged,
     Labels,
     Recorded,
     RetentionForced,
@@ -785,7 +786,16 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     three samples at most, so a TTL of 3 ms lets them reach the reference's.
     A `quiet` batch has h0 alone: the other hosts' series fall silent, and
     past the TTL a roll drops them (docs/adr/0030), on both stores alike.
+
+    HA pairs as in Task 6's machine, with leaders that must outlive the
+    segments their changes were in: only the snapshots carry them past
+    retention (docs/adr/0034).
     """
+
+    # Not cpu: a pair's series has a sample only when its leader sends, so
+    # it is often silent, and a silent series seen by checks breaks warm-up
+    # (see quiet). The leaders are what is tested here, not the checks.
+    PAIR = {"__name__": "ha"}
 
     def _start(self) -> None:
         logs = (
@@ -799,6 +809,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
                 n,
                 clock=lambda: self.t,
                 retention=Retention(_MACHINE_TTL),
+                ha=snap.HA_CONFIGS[self.ha],
             )
             for log, n in zip(logs, self.notifiers, strict=True)
         ]
@@ -806,6 +817,20 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
     def append(self, values):
         super().append(values)
+
+    # With every host: a ms without them would leave the gap in their series
+    # that warm-up can't see past (see quiet).
+    @rule(
+        cluster=st.sampled_from(["c1", "c2"]),
+        replica=st.sampled_from(["a", "b"]),
+        late=st.integers(0, 1),
+        value=st.sampled_from([10.0, 99.0]),
+    )
+    def pair(self, cluster, replica, late, value):
+        batch = self._batch([value] * 3)
+        batch.append(self._pair_sample(cluster, replica, late, value))
+        for store in self.stores:
+            store.append_batch(batch)
 
     @rule(value=st.sampled_from([10.0, 99.0]))
     def quiet(self, value):
@@ -841,6 +866,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
             snap._plain(n) for n in reference.pending
         ]
         assert snap._checked(subject) == snap._checked(reference)
+        assert snap._leaders(subject) == snap._leaders(reference)
         kept, full = snap._files(self.media[0]), snap._files(self.media[1])
         # The audit outlives what retention deletes (docs/adr/0031): both
         # stores hold the same entries, in byte-identical files.
@@ -967,6 +993,32 @@ def test_the_retention_machine_compacts_the_catalog():
     machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
     machine.the_same()
     machine.teardown()
+
+
+def test_retention_keeps_leaders_after_their_records_age_out():
+    # c1's leader was elected in a segment retention deleted since: the
+    # subject knows it from its oldest snapshot alone, and leads as the
+    # reference does, which still has the change in its log.
+    machine = RetentionEquivalence()
+    machine.pair("c1", "a", 0, 10.0)
+    machine.pair("c1", "a", 0, 10.0)
+    for _ in range(12):
+        machine.append([99.0, 10.0, 60.0])
+        machine.the_same()
+    machine.restart(2)
+    machine.the_same()
+    subject, reference = machine.stores
+    assert _changes(subject) == []
+    assert [(c.cluster, c.leader) for c in _changes(reference)] == [("c1", "a")]
+    assert subject._ha.table() == reference._ha.table() == {"c1": ("a", 2)}
+    machine.pair("c1", "b", 0, 10.0)  # long after a's last: b takes over, on both
+    machine.the_same()
+    assert subject._ha.table()["c1"][0] == "b"
+    machine.teardown()
+
+
+def _changes(store: TimeSeriesStore) -> list[HaLeaderChanged]:
+    return [r.event for r in store._log.read() if isinstance(r.event, HaLeaderChanged)]
 
 
 def _churn(log: type[TenantLog], limit: int | None) -> tuple[TimeSeriesStore, list, list[int]]:

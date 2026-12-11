@@ -11,6 +11,8 @@ from gregoreo.domain import (
     ConfigApplied,
     Delivered,
     DomainEvent,
+    HaConfigApplied,
+    HaLeaderChanged,
     Labels,
     Recorded,
     RetentionForced,
@@ -20,6 +22,7 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.audit import Audited, AuditEntry
+from gregoreo.domain.ha import HaLeaders
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
@@ -330,6 +333,10 @@ class TenantLog:
         # A newest segment without a whole snapshot, to delete once recovery
         # has checked everything else (see recover).
         self._dropped: int | None = None
+        # The oldest retained segment's snapshot, read by recover: what the
+        # store seeds HA leaders from, and recovery checks them from
+        # (docs/adr/0034).
+        self._first: Snapshot | None = None
         # Set when recover's events have all been read: only then are the
         # active segment's hash and events start known, so writing or rolling
         # before is a caller's bug, refused rather than chaining a wrong hash.
@@ -418,7 +425,7 @@ class TenantLog:
         known = [t for t in (self._newest[start], *timestamps) if t is not None]
         self._newest[start] = max(known, default=None)
 
-    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](
+    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaConfigApplied)](
         self, event: E
     ) -> list[Recorded[E]]:
         """Write a fact; a drop's record(s) each followed by its catalog entry.
@@ -777,7 +784,24 @@ class TenantLog:
             self._audit.finish(self._log_id)
             snapshot = empty_snapshot(0)
             self._start_segment(0, _NO_HASH, snapshot)
+        # docs/adr/0034. The oldest segment's snapshot too, now, before any
+        # event: the store seeds HA leaders from it before it replays, and
+        # _replay checks every leader change from it. Strictly, as _replay
+        # reads a closed segment; only its head is read here.
+        oldest = next(iter(self._files))
+        if oldest == next(reversed(self._files)):
+            self._first = snapshot
+        elif (first := self._head(oldest, strict=True)) is None:
+            raise WalCorrupted(f"segment {oldest} has no complete snapshot")
+        else:
+            self._first = first
         return snapshot, self._replay(catalog)
+
+    def first_snapshot(self) -> Snapshot:
+        """Once recover was called: the oldest retained segment's snapshot."""
+        if self._first is None:
+            raise RuntimeError("recover first")
+        return self._first
 
     def _refuse_audit_of_another_log(self) -> None:
         """WalCorrupted if the audit holds anything, when the log is about to be
@@ -879,6 +903,8 @@ class TenantLog:
     ) -> Iterator[Recorded[DomainEvent]]:
         starts = list(self._files)
         lineage = _Lineage(*self._generation)
+        assert self._first is not None
+        leaders = _Leaders(self._first, lineage)
         # Leading segments may be gone (retention deleted them); their series
         # are known from the catalog alone. Every entry there is held to the
         # same rules as the segments' events (lineage), in one LSN order, but
@@ -913,10 +939,22 @@ class TenantLog:
             # recorded. Detects; preventing two writers is a lease's job.
             if previous is not None and reader.header.prev_hash != previous:
                 raise WalCorrupted(f"segment {start} does not follow the one before it")
+            if number:
+                # docs/adr/0034. Every later snapshot's HA section against
+                # the replay up to it: a snapshot the store restarts from
+                # with other leaders than its log's would lead differently
+                # than the live store did. Options were comparing only the
+                # newest (the one a store restarts from, but retention makes
+                # an older one the first, which the leaders are seeded from)
+                # or every one (this). The cost: every snapshot is decoded
+                # at every start, not only the newest.
+                assert reader.snapshot is not None
+                leaders.agree(start, snapshot_codec.decode(reader.snapshot))
             for lsn, rtype, payload in reader.rest():
                 events = list(decode_record(lsn, rtype, payload))
                 for r in events:
                     lineage.check(r)
+                    leaders.check(r)
                     if not isinstance(r.event, SeriesDefined | SeriesDropped):
                         continue
                     seen.add(r.lsn)
@@ -1099,7 +1137,8 @@ class _Lineage:
                     )
             case SeriesDropped(series_ids):
                 self.drop(entry.lsn, series_ids)
-            # Deliveries, configs and forced retention name no series' life.
+            # Deliveries, configs, forced retention and HA facts name no
+            # series' life.
 
     def drop(self, lsn: int, series_ids: Sequence[SeriesId]) -> None:
         """A drop at `lsn`: a record's, or a catalog entry's whose record is gone."""
@@ -1116,6 +1155,69 @@ class _Lineage:
     def next_id(self) -> int:
         """One above every ID met, dropped or not: what no new series may get below."""
         return self._next_id
+
+    def labels(self, series_id: SeriesId) -> Labels:
+        """The labels of a series alive at this point of the log."""
+        return self._alive[series_id]
+
+
+class _Leaders:
+    """Each HA cluster's leader at each point of the log, to refuse a log whose
+    leader changes contradict it (docs/adr/0034). Seeded from the oldest
+    retained snapshot and fed every event recovery yields after it, the
+    same `apply` and `observe` the store makes, so it holds what the store
+    will. A log we wrote never fails these:
+      - a change whose `previous` is not the cluster's leader at that point
+        (None while it has one, or a replica that isn't it);
+      - a change to the leader the cluster has already;
+      - a later snapshot whose HA config or leaders are not the replay's.
+
+    Why here, as _Lineage is for series, and not in HaLeaders.apply: this
+    knows the events came from a medium and reports WalCorrupted before the
+    store acted on any of them, and the domain keeps `apply` a plain
+    function of what it is told. The cost: the leaders are replayed twice
+    per start, here and in the store, a dict lookup per sample.
+    """
+
+    def __init__(self, first: Snapshot, lineage: _Lineage) -> None:
+        self._leaders = HaLeaders(first.ha_config)
+        self._leaders.restore(first.ha_leaders, first.ha_config)
+        self._lineage = lineage
+
+    def check(self, entry: Recorded[DomainEvent]) -> None:
+        match entry.event:
+            case HaLeaderChanged(cluster, previous, leader) as change:
+                held = self._leaders.table().get(cluster)
+                current = held[0] if held is not None else None
+                if leader == current:
+                    raise WalCorrupted(
+                        f"leader change of {cluster!r} at LSN {entry.lsn} to {leader!r}, "
+                        "which leads it already"
+                    )
+                if previous != current:
+                    raise WalCorrupted(
+                        f"leader change of {cluster!r} at LSN {entry.lsn} replaces "
+                        f"{previous!r}, but the leader is {current!r}"
+                    )
+                self._leaders.apply(change)
+            case HaConfigApplied() as applied:
+                self._leaders.apply(applied)
+            case SampleAppended(series_id, sample):
+                # Checked by _Lineage first: the series is alive.
+                self._leaders.observe(self._lineage.labels(series_id), sample.timestamp)
+
+    def agree(self, start: int, snapshot: Snapshot) -> None:
+        """WalCorrupted if segment `start`'s snapshot disagrees with the replay to it."""
+        if snapshot.ha_config != self._leaders.config:
+            raise WalCorrupted(
+                f"the HA config in segment {start}'s snapshot disagrees with the log "
+                "replayed up to it"
+            )
+        if snapshot.ha_leaders != self._leaders.table():
+            raise WalCorrupted(
+                f"the HA leaders in segment {start}'s snapshot disagree with the log "
+                "replayed up to it"
+            )
 
 
 def _stray(lsn: int, entry: SeriesDefined | CatalogDrop) -> WalCorrupted:

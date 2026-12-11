@@ -31,8 +31,9 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 import gregoreo.infrastructure.wal as wal_module
 from gregoreo import open_memory_store, open_store
 from gregoreo.application.store import BatchResult
-from gregoreo.domain import SampleAppended, SeriesDefined
+from gregoreo.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
 from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, handler, serve
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -175,19 +176,28 @@ def _join(thread):
 def _outcome(result: BatchResult) -> tuple:
     """A request's answer without LSNs (ruling R2): those depend on grouping by design.
 
-    Which samples were written, which were duplicates, and why each rejected
-    one was: everything the HTTP answer is made of.
+    Which samples were written, which were duplicates, which a non-leader's
+    (docs/adr/0034), and why each rejected one was: everything the HTTP
+    answer is made of.
     """
     return (
         tuple(lsn is not None for lsn in result.lsns),
         tuple((i, type(e).__name__, str(e)) for i, e in result.rejected),
         result.duplicates,
+        result.not_leader,
     )
 
 
+_DATA = SeriesDefined | SampleAppended | HaLeaderChanged | HaConfigApplied
+
+
 def _data(store) -> list:
+    """The data events in order, the HA leader changes and configuration included
+    (an HA configuration without its wall-clock time: when each store opened)."""
     return [
-        r.event for r in store._log.read() if isinstance(r.event, SeriesDefined | SampleAppended)
+        dataclasses.replace(r.event, at=0) if isinstance(r.event, HaConfigApplied) else r.event
+        for r in store._log.read()
+        if isinstance(r.event, _DATA)
     ]
 
 
@@ -202,8 +212,27 @@ def _decided(store, recorder) -> list:
 # Hosts h0-h2, a time a little before or after the machine's clock, a value
 # on either side of both checks' thresholds: requests that define series,
 # repeat samples (duplicates), go back in time and conflict (rejections).
-_SAMPLE = st.tuples(st.integers(0, 2), st.integers(-2, 1), st.sampled_from([10.0, 60.0, 99.0]))
+# And who sent it (docs/adr/0034): no HA pair, replica a or b of cluster
+# prod, or a sender with the cluster label alone (rejected); a replica
+# silent for two sends is taken over from, so leaders change often.
+_SENDERS = ["", "a", "b", "lone"]
+_SAMPLE = st.tuples(
+    st.integers(0, 2),
+    st.integers(-2, 1),
+    st.sampled_from([10.0, 60.0, 99.0]),
+    st.sampled_from(_SENDERS),
+)
 _REQUEST = st.lists(_SAMPLE, max_size=4)
+_HA = HaConfig(failover_timeout_ms=3)
+
+
+def _labels(host: int, sender: str) -> dict[str, str]:
+    labels = {**CPU, "host": f"h{host}"}
+    if sender:
+        labels["gregoreo_cluster"] = "prod"
+    if sender in ("a", "b"):
+        labels["__replica__"] = sender
+    return labels
 
 
 class MergedEqualsSequential(RuleBasedStateMachine):
@@ -211,8 +240,9 @@ class MergedEqualsSequential(RuleBasedStateMachine):
     writer, each group Hypothesis picks merged into one `append_batch` (or a few,
     when a group is over the writer's cap of 5 samples). Same checks, same input.
 
-    Equal: the data events in order, every decided transition with the sample
-    that caused it, each request's answer, and what was delivered by the end.
+    Equal: the data events in order (HA leader changes and configuration
+    included), every decided transition with the sample that caused it, each
+    request's answer, and what was delivered by the end.
 
     Not compared, because grouping legitimately changes them: `Delivered`
     records (one per delivery round, and B has fewer rounds), record
@@ -225,7 +255,9 @@ class MergedEqualsSequential(RuleBasedStateMachine):
     def __init__(self):
         super().__init__()
         self.recorders = [_Recorder(), _Recorder()]
-        self.a, self.b = (open_memory_store(MemoryMedium(), _checks(), r) for r in self.recorders)
+        self.a, self.b = (
+            open_memory_store(MemoryMedium(), _checks(), r, ha=_HA) for r in self.recorders
+        )
         self.writer = Writer(self.b, max_batch_samples=5)
         self.t = 0
 
@@ -233,7 +265,7 @@ class MergedEqualsSequential(RuleBasedStateMachine):
     def send(self, group):
         self.t += 2
         requests = [
-            [({**CPU, "host": f"h{h}"}, self.t + dt, value) for h, dt, value in request]
+            [(_labels(h, sender), self.t + dt, value) for h, dt, value, sender in request]
             for request in group
         ]
         alone = [_outcome(self.a.append_batch(request)) for request in requests]
@@ -279,6 +311,17 @@ def test_a_request_is_answered_with_its_own_part_of_the_batch():
     assert [i for i, _ in one.rejected] == [1]
     assert two.duplicates == (0,) and two.lsns[1] is not None
     assert [i for i, _ in two.rejected] == [2]  # its own index, not the batch's
+    writer.stop()
+
+
+def test_a_request_hears_of_its_own_non_leader_samples():
+    store = open_memory_store(MemoryMedium(), ha=_HA)
+    writer = Writer(store)
+    first = writer.submit([(_labels(0, "a"), 1, 1.0), (_labels(0, "b"), 2, 1.0)])
+    second = writer.submit([(_labels(1, "b"), 2, 1.0), (_labels(1, "a"), 2, 1.0)])
+    assert writer.pump_once()
+    assert first.result().not_leader == (1,)
+    assert second.result().not_leader == (0,)  # its own index, not the batch's
     writer.stop()
 
 
@@ -608,6 +651,7 @@ def test_an_error_outside_the_store_call_is_fail_stop_too():
 
         def __init__(self, result):
             self.lsns, self.duplicates, self._rejected = result.lsns, result.duplicates, result
+            self.not_leader = result.not_leader
             self.reads = 0
 
         @property
