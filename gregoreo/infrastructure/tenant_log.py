@@ -710,7 +710,7 @@ class TenantLog:
             raise WalCorrupted("segments without an audit log")
         if audited and not generations:
             raise WalCorrupted("an audit log without a catalog")
-        catalog = self._open_catalog(generations, has_segments=bool(starts))
+        catalog = self._open_catalog(generations, has_segments=bool(starts), audited=audited)
         if audited:
             self._open_audit()
             assert self._audit is not None
@@ -736,6 +736,8 @@ class TenantLog:
                     raise WalCorrupted(f"segment {starts[-2]} has no complete snapshot")
             elif starts[0] != 0 or catalog:
                 raise WalCorrupted(f"the only segment, {starts[0]}, has no complete snapshot")
+            else:
+                self._refuse_audit_of_another_log()
             dropped = starts.pop()
             self._files.pop(dropped).close()
             del self._newest[dropped]
@@ -752,6 +754,7 @@ class TenantLog:
             if catalog:
                 lsn = min(catalog)
                 raise _stray(lsn, catalog[lsn])
+            self._refuse_audit_of_another_log()
             if self._catalog is None:
                 # A new log: nothing in it can refuse it, so its first
                 # generation is written now, before its first segment.
@@ -766,12 +769,28 @@ class TenantLog:
             self._start_segment(0, _NO_HASH, snapshot)
         return snapshot, self._replay(catalog)
 
+    def _refuse_audit_of_another_log(self) -> None:
+        """WalCorrupted if the audit holds anything, when the log is about to be
+        created (again): its first segment begun, the audit's header written.
+
+        The audit's first entry comes only after the first segment's
+        snapshot is durable, so an audit with an entry, or a write begun,
+        beside no begun segment describes a log that is gone. Checked here,
+        before the log is created, and not by _replay's "audit leads the
+        log" (as first written): that came after segment 0 was created,
+        and an audit whose entries happened to fall below the new
+        segment's end would pass it, so a refused start changed the medium
+        and a wrong audit could be accepted.
+        """
+        if self._audit is not None and not self._audit.empty:
+            raise WalCorrupted("an audit log with entries but no segments")
+
     def _open_audit(self) -> None:
         self._audit = AuditLog(self._medium.open(AUDIT))
         self._audit.recover(self._log_id)
 
     def _open_catalog(
-        self, generations: Sequence[int], *, has_segments: bool
+        self, generations: Sequence[int], *, has_segments: bool, audited: bool
     ) -> dict[int, SeriesDefined | CatalogDrop]:
         """Open the newest complete generation and return its entries, checked;
         {} with no catalog opened for a log that has none yet.
@@ -793,10 +812,12 @@ class TenantLog:
             file.close()
             partial.append((lsn, records))
         else:
-            # The first generation is written before the first segment, so
-            # with segments, or with a later generation, one was finished:
-            # without it the catalog was lost or damaged.
-            if has_segments or list(generations) not in ([], [0]):
+            # The first generation is written before the first segment and
+            # the audit (docs/adr/0031), so with either, or with a later
+            # generation, one was finished: without it the catalog was lost
+            # or damaged. Refused here, before the delete below: the audit's
+            # checks come later, and a refusal must leave the log as found.
+            if has_segments or audited or list(generations) not in ([], [0]):
                 raise WalCorrupted("no complete catalog generation")
             # A crash creating the log, before its first generation's end:
             # nothing refers to it yet, so the log starts again, with a new id.

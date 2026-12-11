@@ -730,6 +730,62 @@ def test_an_audit_log_without_a_catalog_is_refused():
     snap._refuses(m, "audit log without a catalog", checks=[])
 
 
+def _without_segments(m: MemoryMedium) -> MemoryMedium:
+    for name in m.names():
+        if name.startswith("wal/"):
+            m.delete(name)
+    return m
+
+
+def _configured() -> MemoryMedium:
+    """A log of one segment, no samples: the audit holds the config only."""
+    m = MemoryMedium()
+    with snap._open(m, [_hot()], snap._down()):
+        pass
+    return m.crash()
+
+
+def test_an_audit_with_entries_but_no_segments_is_refused():
+    # Found in review: the log was created again (segment 0, the audit's
+    # cut) before replay found the audit leading it.
+    m = _without_segments(_configured())
+    snap._refuses(m, "an audit log with entries but no segments", checks=[_hot()])
+
+
+def test_an_audit_with_entries_beside_a_segment_never_begun_is_refused():
+    # A crash creating the log leaves segment 0 without its snapshot, and
+    # nothing yet in the audit: with entries there it is damage, refused
+    # before the segment is deleted to be created again.
+    m = _configured()
+    first, *rest = sorted(n for n in m.names() if n.startswith("wal/"))
+    for name in rest:
+        m.delete(name)
+    del m._files[first].entries[1:]  # the header only
+    snap._refuses(m, "an audit log with entries but no segments", checks=[_hot()])
+
+
+def test_an_unfinished_audit_write_but_no_segments_is_refused():
+    m = MemoryMedium()
+    with snap._open(m, [], snap._down()):
+        pass
+    m = _without_segments(m.crash())
+    _append_audit(m, encode_audit_record(True, bytes(CHUNK)))
+    snap._refuses(m, "an audit log with entries but no segments", checks=[])
+
+
+def test_an_audit_beside_a_catalog_never_finished_is_refused():
+    # The audit is created after the first generation's end is durable, so
+    # with it there an unfinished one is damage, refused before the
+    # generation is deleted as a crash creating the log would be.
+    m = MemoryMedium()
+    with snap._open(m, [], snap._down()):
+        pass
+    m = _without_segments(m.crash())
+    [name] = [n for n in m.names() if n.endswith(".catalog")]
+    del m._files[name].entries[1:]  # the header only, no CATALOG_END
+    snap._refuses(m, "no complete catalog generation", checks=[])
+
+
 def test_a_refused_log_keeps_its_torn_audit_tail():
     m = _audited_medium()
     m.tear(AUDIT)

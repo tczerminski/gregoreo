@@ -561,6 +561,11 @@ class AuditLog:
         recovery derives again from."""
         return self._last
 
+    @property
+    def empty(self) -> bool:
+        """Whether it holds no entry and no write begun: a header at most."""
+        return self._last == -1 and self._unfinished is None
+
     def finish(self, log_id: bytes) -> None:
         """Cut the torn tail `recover` left, an unfinished write with it, and write
         the header if it isn't there.
