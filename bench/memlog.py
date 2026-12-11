@@ -37,5 +37,8 @@ class MemoryEventLog:
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
         raise NotImplementedError("the memory log keeps no history")
 
+    def next_series_id(self) -> int:
+        return 0  # keeps nothing, so no series it doesn't replay
+
     def close(self) -> None:
         pass

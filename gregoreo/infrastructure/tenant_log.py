@@ -11,7 +11,6 @@ from gregoreo.domain import (
     ConfigApplied,
     Delivered,
     DomainEvent,
-    DropReason,
     Labels,
     Recorded,
     RetentionForced,
@@ -96,6 +95,16 @@ class SegmentInfo:
     end: int
     name: str
     newest_timestamp: int | None = None
+
+
+@dataclass(frozen=True)
+class CatalogDrop:
+    """A CATALOG_DROPS entry: the series a SERIES_DROPPED record named (docs/adr/0030).
+
+    Not a domain event, and never turned into one: see `_below`.
+    """
+
+    series_ids: tuple[SeriesId, ...]
 
 
 @dataclass(frozen=True)
@@ -263,6 +272,10 @@ class TenantLog:
         # active segment's hash and events start known, so writing or rolling
         # before is a caller's bug, refused rather than chaining a wrong hash.
         self._recovered = False
+        # One above every series ID recovery met, dropped or not: the
+        # catalog's definitions of series whose drop aged out are met but
+        # not replayed, so the registry can't count them itself.
+        self._next_series_id = 0
 
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
@@ -343,6 +356,11 @@ class TenantLog:
                 self._append_drop(lsn, part.series_ids)
             out.append(Recorded(lsn, part))
         return out
+
+    def next_series_id(self) -> int:
+        """No new series may get an ID below this (docs/adr/0030); once recovered."""
+        self._ready()
+        return self._next_series_id
 
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         """Start a new segment at LSN L, beginning with `snapshot(L)`, if the active
@@ -473,7 +491,7 @@ class TenantLog:
         # of _replay), like the active segment's: a refused log is left as
         # found, and the catalog is read before any segment is checked.
         records = list(self._catalog.recover(cut=False))
-        catalog: dict[int, SeriesDefined | SeriesDropped] = {}
+        catalog: dict[int, SeriesDefined | CatalogDrop] = {}
         if records:
             self._log_id = decode_catalog_header(records[0][1], records[0][2])
             for _, rtype, payload in records[1:]:
@@ -548,17 +566,22 @@ class TenantLog:
             raise WalCorrupted(f"segment {start} says it starts at {header.start}")
 
     def _replay(
-        self, catalog: dict[int, SeriesDefined | SeriesDropped]
+        self, catalog: dict[int, SeriesDefined | CatalogDrop]
     ) -> Iterator[Recorded[DomainEvent]]:
         starts = list(self._files)
         lineage = _Lineage()
         # Leading segments may be gone (retention deleted them); their series
-        # are known from the catalog alone, and so are their drops. Held to
-        # the same rules as the segments' events (lineage), in one LSN order.
-        for lsn in sorted(lsn for lsn in catalog if lsn < starts[0]):
-            entry = Recorded(lsn, catalog[lsn])
-            lineage.check(entry)
-            yield entry
+        # are known from the catalog alone. Every entry there is held to the
+        # same rules as the segments' events (lineage), in one LSN order, but
+        # only definitions of series still alive are yielded (_below).
+        below = sorted(lsn for lsn in catalog if lsn < starts[0])
+        for lsn in below:
+            match catalog[lsn]:
+                case CatalogDrop(series_ids):
+                    lineage.drop(lsn, series_ids)
+                case definition:
+                    lineage.check(Recorded(lsn, definition))
+        yield from _below((lsn, catalog[lsn]) for lsn in below)
 
         seen: set[int] = set()
         missing: list[tuple[int, SeriesDefined | SeriesDropped]] = []
@@ -612,7 +635,7 @@ class TenantLog:
         # or a drop the retained log doesn't. If it does, one of them was damaged.
         for lsn, entry in catalog.items():
             if lsn >= starts[0] and lsn not in seen:
-                kind = "a drop" if isinstance(entry, SeriesDropped) else "definitions"
+                kind = "a drop" if isinstance(entry, CatalogDrop) else "definitions"
                 raise WalCorrupted(f"catalog holds {kind} the log doesn't (LSN {lsn})")
         self._hash, self._events_start = reader.hash, reader.events_start
         # Every check passed: now the torn tails go, before anything is
@@ -631,6 +654,7 @@ class TenantLog:
         # first, then catalog), and a crash in the middle of the repair
         # leaves a catalog the next recovery continues from.
         self._repair(missing)
+        self._next_series_id = lineage.next_id
         self._recovered = True
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
@@ -639,14 +663,16 @@ class TenantLog:
         if start < first:
             assert self._catalog is not None
             _, *records = self._catalog.read()  # the header first, then entries
-            below = [
-                (lsn, e)
-                for _, rtype, payload in records
-                for lsn, e in _catalog_entries(rtype, payload)
-                if start <= lsn < first
-            ]
-            for lsn, entry in sorted(below, key=lambda e: e[0]):
-                yield Recorded(lsn, entry)
+            entries = sorted(
+                (
+                    (lsn, e)
+                    for _, rtype, payload in records
+                    for lsn, e in _catalog_entries(rtype, payload)
+                    if lsn < first
+                ),
+                key=lambda e: e[0],
+            )
+            yield from (r for r in _below(entries) if r.lsn >= start)
         for info, file in zip(self.segments(), list(self._files.values()), strict=True):
             if info.end > start:
                 yield from _decode_all(file.read(max(start, info.start)))
@@ -751,27 +777,70 @@ class _Lineage:
                         f"at LSN {entry.lsn}"
                     )
             case SeriesDropped(series_ids):
-                for series_id in series_ids:
-                    if series_id in self._dropped:
-                        raise WalCorrupted(f"series {series_id} dropped twice, at LSN {entry.lsn}")
-                    if series_id not in self._alive:
-                        raise WalCorrupted(
-                            f"drop of series {series_id}, never defined, at LSN {entry.lsn}"
-                        )
-                for series_id in series_ids:
-                    del self._by_labels[self._alive.pop(series_id)]
-                    self._dropped.add(series_id)
+                self.drop(entry.lsn, series_ids)
             # Deliveries, configs and forced retention name no series' life.
 
+    def drop(self, lsn: int, series_ids: Sequence[SeriesId]) -> None:
+        """A drop at `lsn`: a record's, or a catalog entry's whose record is gone."""
+        for series_id in series_ids:
+            if series_id in self._dropped:
+                raise WalCorrupted(f"series {series_id} dropped twice, at LSN {lsn}")
+            if series_id not in self._alive:
+                raise WalCorrupted(f"drop of series {series_id}, never defined, at LSN {lsn}")
+        for series_id in series_ids:
+            del self._by_labels[self._alive.pop(series_id)]
+            self._dropped.add(series_id)
 
-def _agree(catalog: SeriesDefined | SeriesDropped, logged: SeriesDefined | SeriesDropped) -> bool:
+    @property
+    def next_id(self) -> int:
+        """One above every ID met, dropped or not: what no new series may get below."""
+        return self._next_id
+
+
+def _agree(catalog: SeriesDefined | CatalogDrop, logged: SeriesDefined | SeriesDropped) -> bool:
     """Whether a catalog entry says what the record at its LSN does.
 
     A drop by its series alone: the catalog keeps nothing else of it.
     """
     if isinstance(logged, SeriesDropped):
-        return isinstance(catalog, SeriesDropped) and catalog.series_ids == logged.series_ids
+        return isinstance(catalog, CatalogDrop) and catalog.series_ids == logged.series_ids
     return catalog == logged
+
+
+def _below(
+    entries: Iterable[tuple[int, SeriesDefined | CatalogDrop]],
+) -> Iterator[Recorded[SeriesDefined]]:
+    """What the catalog's entries below the first segment replay as, in LSN order:
+    the definitions of series not dropped there, and nothing else.
+
+    A drop below the first segment had its record in a deleted segment, and
+    the series' definition came before it, so it was deleted too: at the
+    first retained LSN the series doesn't exist. Nobody hears of it, the
+    registry, the checks and the projections alike, which is the truth of
+    the log from there on. Its record aged out with its segment, as a
+    RetentionForced does (docs/adr/0029); an audit trail past the TTL is an
+    archive plugin's job (docs/adr/0019). The catalog keeps the definition
+    and the entry to keep the series dropped and for recovery to check
+    (_Lineage), until the catalog is rewritten without them; and the IDs
+    still count (TenantLog.next_series_id), so none is handed out again.
+
+    Options were replaying the entry as a SeriesDropped (the entry has no
+    reason, note or time, so stand-ins: a made-up fact an audit projection
+    would take as true), widening the entry with them (a second copy of the
+    record, there only to be replayed to someone who never heard of the
+    series), handing it to checks and the registry but not to plain
+    projections (two views of one log), or this.
+    """
+    entries = list(entries)
+    gone = {
+        series_id
+        for _, entry in entries
+        if isinstance(entry, CatalogDrop)
+        for series_id in entry.series_ids
+    }
+    for lsn, entry in entries:
+        if isinstance(entry, SeriesDefined) and entry.series_id not in gone:
+            yield Recorded(lsn, entry)
 
 
 def _definitions(
@@ -797,29 +866,12 @@ def _decode_all(records: Iterable[tuple[int, int, bytes]]) -> Iterator[Recorded[
             yield from decode_record(lsn, rtype, payload)
 
 
-def _catalog_entries(rtype: int, payload: bytes) -> list[tuple[int, SeriesDefined | SeriesDropped]]:
+def _catalog_entries(rtype: int, payload: bytes) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
     """The (LSN, event) entries of one catalog record, definitions or a drop."""
     if rtype == RecordType.CATALOG_DROPS:
         lsn, series_ids = decode_catalog_drops(rtype, payload)
-        return [(lsn, _catalog_drop(series_ids))]
+        return [(lsn, CatalogDrop(series_ids))]
     return list(decode_catalog(rtype, payload))
-
-
-def _catalog_drop(series_ids: tuple[SeriesId, ...]) -> SeriesDropped:
-    """The event a catalog drop entry stands for, once its record's segment is gone.
-
-    The catalog keeps which series and where (the entry's LSN), not why or
-    when: those went with the segment. Stand-ins fill the rest: TTL (the
-    reason that carries no note) and time 0. Options were the catalog
-    keeping them too (a second copy of the record, which an audit trail
-    needs only while the record lasts, and that is ADR 0019's plugins'
-    job), the definition and the drop both left out of recovery (the
-    registry would then hand the dropped series' IDs out again, as
-    restoring the ID counter is not here yet), or this. They decide
-    nothing: a series dropped below the first segment has no sample after
-    it, so no check can be firing for it, and the drop closes nothing.
-    """
-    return SeriesDropped(series_ids, DropReason.TTL, "", 0)
 
 
 def encode_catalog_drops(lsn: int, series_ids: Sequence[SeriesId]) -> bytes:

@@ -95,6 +95,14 @@ class EventLog(Protocol):
         ...
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]: ...
+
+    def next_series_id(self) -> int:
+        """Once every recovered event is read: no new series may get an ID below
+        this. A log that replays every definition it ever wrote may say 0;
+        one that keeps a series it no longer replays (a drop that aged out,
+        docs/adr/0030) counts that series' ID here."""
+        ...
+
     def close(self) -> None: ...
 
     # Retention (docs/adr/0029), asked only of a log that rolled, so of one
@@ -288,6 +296,10 @@ class TimeSeriesStore:
                     self._dispatch(entry)
         if held is not None:
             delivered, decided = self._restore(held)
+        # IDs are never reused (docs/adr/0030): the log may hold series it
+        # didn't replay (dropped, with their drop's segment gone), whose IDs
+        # the registry never met.
+        self._registry.restore_next_id(self._log.next_series_id())
         # A RetentionForced is written before its segment is deleted, so a
         # crash in between leaves segments it names: deleted now, whatever
         # the retention configured today, since the record says they went.

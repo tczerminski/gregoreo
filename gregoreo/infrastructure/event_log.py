@@ -206,6 +206,9 @@ class WalEventLog:
         for lsn, rtype, payload in self._wal.read(start):
             yield from decode_record(lsn, rtype, payload)
 
+    def next_series_id(self) -> int:
+        return 0  # one file, never cut: every definition is replayed
+
     def close(self) -> None:
         self._wal.close()
 

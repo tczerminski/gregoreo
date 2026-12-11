@@ -58,15 +58,24 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   record, never one that leads it, which recovery could not tell from
   corruption. Per record, so a split drop's records are each cataloged or
   repairable.
-- **Recovery treats a catalog drop like a catalog definition.** Below the
-  first retained segment the catalog is all there is, and its drops are
-  replayed with its definitions in LSN order; the catalog keeps no reason,
-  note or time, so such a drop is replayed with stand-ins (`ttl`, `""`,
-  0), which decide nothing (the series has no sample after its drop, so no
-  check can be firing for it). In a retained segment the record must
-  agree with its entry, or the entry may be missing, and is appended once
-  every check has passed. `delete_segment` refuses a segment whose drop
-  the catalog lacks.
+- **A drop whose segment is gone is no event at all.** Its series'
+  definition came before it, so it was deleted too: at the first retained
+  LSN the series doesn't exist. Recovery and `read()` replay neither its
+  catalog definition nor its drop, so the registry, the checks and every
+  projection never hear of it, which is the truth of the log from there
+  on. The `SERIES_DROPPED` record aged out with its segment, as a
+  `RetentionForced` does (ADR 0029, "Forced records age too"); an audit
+  trail past the TTL is an archive plugin's job (ADR 0019). The catalog
+  still keeps the definition and the entry, to keep the series dropped and
+  to be checked: recovery holds them to the same rules as the segments'
+  events (the drop names series defined before it, none dropped twice).
+  Their IDs still count: the log reports the next free ID
+  (`next_series_id`) and the store restores the registry's counter from
+  it, so a dropped series' ID is never handed out again even when nothing
+  replays its definition.
+- **In a retained segment the record must agree with its entry**, or the
+  entry may be missing, and is appended once every check has passed.
+  `delete_segment` refuses a segment whose drop the catalog lacks.
 
 ### The closing, and `cause`
 
@@ -149,6 +158,16 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
 - **The catalog entry's content.** The whole record (reason, note, time: a
   second copy of the audit trail, which ADR 0019's plugins are for) or
   which series and where (chosen): enough to keep them dropped.
+- **What a drop whose segment is gone replays as.** A `SeriesDropped` with
+  stand-ins for what the entry lacks (the first take: a made-up fact, an
+  operator's drop reported as a TTL drop at time 0, which an audit
+  projection would take as true); the entry widened with reason and time
+  (a second copy of the record, replayed to projections that never heard
+  of the series); the event given to checks and the registry but not to
+  plain projections (two views of one log); or nothing, with the series'
+  definition skipped too and its ID still counted (chosen). The trade-off:
+  a projection that starts after the drop's segment is gone never learns
+  the series existed, as with anything else retention deleted.
 
 ## Consequences
 
@@ -162,10 +181,12 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
 - **The catalog still only grows**, now with drops too, until a later
   change rewrites it without the series whose drop's segment is gone.
   Until then, the counter that keeps IDs from being reused is rebuilt
-  from the catalog's definitions, so it survives restarts.
+  from the catalog's definitions, those it no longer replays included, so
+  it survives restarts. The `EventLog` port gained `next_series_id()` for
+  that; a log that replays every definition it wrote says 0.
 - **A check subscribed after a drop warms up without the dropped series**:
-  the log serves the catalog's drops with its definitions, so a series
-  dropped before the first retained segment is dropped in the warm-up too.
+  while the drop's segment is retained it replays the drop, after that it
+  never sees the series at all.
 - **Tested like SQLite (ADR 0024):** a refusal test per recovery check,
   every write of a drop under `for_each_failure` (the record, its catalog
   entry, a split drop's records, the delivery round and a roll after it),

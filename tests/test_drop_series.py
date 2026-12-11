@@ -289,26 +289,75 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path():
         assert _hosts(s) == {"a": SeriesId(3), "b": SeriesId(2)}
 
 
-def test_a_catalog_only_drop_reaches_a_subscribed_check_and_projections():
-    # read() serves the catalog's drops below the first segment like its
-    # definitions: a check subscribed then doesn't track the dropped series.
+def _aged_out_drop() -> tuple[MemoryMedium, Clock, int]:
+    """A log where a (ID 1) was dropped and retention then deleted the segments
+    holding its definition and its drop; b (ID 2) lives. Returns the drop's LSN."""
     clock = Clock(1)
     m = MemoryMedium()
-    ttl = Retention(ttl_ms=2)
-    with _store(m, clock, segment_size=32, retention=ttl) as s:
+    with _store(m, clock, segment_size=32, retention=_TTL) as s:
         s.append(host("a"), 1, 1.0)
-        s.drop_series({"host": "a"}, "")
+        drop = _drops(s)[0].lsn if s.drop_series({"host": "a"}, "") else -1
         for t in range(2, 10):
             clock.now = t
             s.append(host("b"), t, 1.0)
-        assert s._log.segments()[0].start > _drops(s)[0].lsn
-    recorder = Recorder()
-    with _store(m.crash(), clock, [recorder], segment_size=32, retention=ttl) as s:
+        assert s._log.segments()[0].start > drop
+    return m.crash(), clock, drop
+
+
+_TTL = Retention(ttl_ms=2)
+
+
+def test_an_aged_out_drop_reaches_nobody_as_an_event():
+    # Its record went with its segment, like a RetentionForced does: the
+    # catalog keeps a's definition and drop only to keep a dropped, and to
+    # check them. Nothing is made up for them: no definition, no drop, to
+    # the registry, a configured or subscribed check, a plain projection,
+    # or a reader of the log.
+    m, clock, _ = _aged_out_drop()
+    for log in (TenantLog, snap.FullReplay):
+        m, other = snap._fork(m)
+        recorder = Recorder()
         hot = ThresholdCheck("hot", CPU, 50.0)
-        s.subscribe(hot)
-        assert list(hot.states()) == [SeriesId(2)]
-    dropped = [e for e in recorder.events if isinstance(e, SeriesDropped)]
-    assert [e.series_ids for e in dropped] == [(SeriesId(1),)]
+        with _store(other, clock, [hot, recorder], segment_size=32, retention=_TTL, log=log) as s:
+            sub = ThresholdCheck("sub", CPU, 50.0)
+            s.subscribe(sub)
+            assert list(hot.states()) == list(sub.states()) == [SeriesId(2)]
+            read = [r.event for r in s._log.read()]
+            assert _hosts(s) == {"b": SeriesId(2)}
+        for events in (recorder.events, read):
+            assert not any(isinstance(e, SeriesDropped) for e in events)
+            defined = [e.series_id for e in events if isinstance(e, SeriesDefined)]
+            assert defined == [SeriesId(2)]
+
+
+def test_ids_are_not_reused_after_the_highest_aged_out_with_its_drop():
+    # 1..3 defined, 3 dropped, retention deleted both its definition's and
+    # its drop's segments: a restart doesn't hear of 3, yet a new series
+    # gets 4, on both paths.
+    clock = Clock(1)
+    m = MemoryMedium()
+    with _store(m, clock, segment_size=32, retention=_TTL) as s:
+        for name in ("a", "b", "c"):
+            s.append(host(name), 1, 1.0)
+        s.drop_series({"host": "c"}, "")
+        drop = _drops(s)[0].lsn
+        for t in range(2, 10):
+            clock.now = t
+            s.append_batch([(host("a"), t, 1.0), (host("b"), t, 1.0)])
+        assert s._log.segments()[0].start > drop
+    m = m.crash()
+    for log in (TenantLog, snap.FullReplay):
+        m, other = snap._fork(m)
+        with _store(other, clock, segment_size=32, retention=_TTL, log=log) as s:
+            assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
+            s.append(host("c"), 10, 1.0)
+            assert _hosts(s)["c"] == SeriesId(4)
+
+
+def test_an_aged_out_drop_of_a_series_dropped_again_is_refused():
+    m, _, drop = _aged_out_drop()
+    _catalog_append(m, encode_catalog_drops(drop + 1, (SeriesId(1),)))
+    snap._refuses(m, "series 1 dropped twice", checks=[])
 
 
 def test_a_note_too_big_for_any_record_is_refused_before_anything_is_written():
