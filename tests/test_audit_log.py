@@ -19,6 +19,8 @@ from gregoreo.domain import (
     Delivered,
     DomainEvent,
     DropReason,
+    HaConfigApplied,
+    HaLeaderChanged,
     Labels,
     SeriesDropped,
     SeriesId,
@@ -31,6 +33,8 @@ from gregoreo.domain.audit import (
     DecidingSample,
     DeliveredEntry,
     DropCause,
+    HaConfigEntry,
+    HaLeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
     TransitionEntry,
@@ -45,6 +49,7 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
 )
 from gregoreo.domain.checks.base import STATE_CODE
+from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.audit_log import (
     AUDIT,
     AUDITED,
@@ -1004,6 +1009,62 @@ def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written():
             None,
             DropCause(DropReason.TTL, "", Labels(())),
         )
+
+
+# --- HA (docs/adr/0034) ---------------------------------------------------------------
+
+
+def test_ha_audit_kinds_are_the_ones_the_spec_fixes():
+    assert (AuditKind.HA_LEADER_CHANGED, AuditKind.HA_CONFIG_APPLIED) == (7, 8)
+
+
+@pytest.mark.parametrize(
+    ("event", "entry"),
+    [
+        (
+            HaLeaderChanged("prod-eu", "a", "b", 33_000),
+            HaLeaderEntry(4096, HaLeaderChanged("prod-eu", "a", "b", 33_000)),
+        ),
+        (
+            HaLeaderChanged("prod-eu", None, "a", 1_000),
+            HaLeaderEntry(4096, HaLeaderChanged("prod-eu", None, "a", 1_000)),
+        ),
+        (
+            HaConfigApplied(HaConfig(), 1_700_000_000_000),
+            HaConfigEntry(4096, HaConfigApplied(HaConfig(), 1_700_000_000_000)),
+        ),
+        (HaConfigApplied(None, 5), HaConfigEntry(4096, HaConfigApplied(None, 5))),
+    ],
+)
+def test_ha_facts_are_audited_and_read_on_their_own(event, entry):
+    # "Why did this alert resolve at 03:12": replica a went silent, b took
+    # over at 33 s. The entry says so without the WAL record it came from.
+    assert encode_entry(Audited(4096, event)) == entry
+    [record] = write_records([entry])
+    assert decode_write(record[1:]) == [entry]
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "match"),
+    [
+        (AuditKind.HA_LEADER_CHANGED, b"\x00" * 5, "truncated leader change"),
+        (
+            AuditKind.HA_LEADER_CHANGED,
+            encode_body(HaLeaderEntry(0, HaLeaderChanged("c", None, "a", 1))) + b"x",
+            "trailing bytes in audit entry",
+        ),
+        (
+            AuditKind.HA_LEADER_CHANGED,
+            struct.pack("<QB", 1, 1) + b"".join(struct.pack("<H", 1) + b"a" for _ in range(3)),
+            "not as we write them",
+        ),
+        (AuditKind.HA_CONFIG_APPLIED, struct.pack("<qB", 0, 3), "bad HA config flag 3"),
+        (AuditKind.HA_CONFIG_APPLIED, struct.pack("<qB", 0, 0) + b"x", "trailing bytes"),
+    ],
+)
+def test_a_damaged_ha_entry_is_corruption(kind, body, match):
+    with pytest.raises(WalCorrupted, match=match):
+        decode_body(kind, body, 0)
 
 
 def test_a_log_that_deletes_nothing_keeps_no_audit(tmp_path):

@@ -114,6 +114,22 @@ Both defaults follow the project-wide label rule, decided with this ADR
 ours that stays in the data is prefixed `gregoreo_`, and a label that is
 never stored is `__x__`.
 
+## Decided while building the domain part
+
+- **A new HA configuration keeps the leader table.** Options were clearing it
+  (every restart with another timeout would re-elect every cluster: a change
+  event per cluster for nothing) or keeping it (chosen). A leader that no
+  longer sends is replaced by the timeout rule anyway, within
+  `failover_timeout` of the next sample. HA turned off and on again starts
+  from leaders whose `last_seen` stopped while it was off.
+- **What an HA configuration may be** (`HaConfig`, checked by the loader and
+  by every decoder): both names non-empty, different from each other, and
+  neither `__name__`; `failover_timeout` positive and below 2^64 ms.
+- **`"ha"` in `tenant.json` is an object or absent.** `null` is refused, so
+  "off" has one spelling; `{}` means on, with every default.
+- **The snapshot format is version 2**, with the HA section last. A version-1
+  snapshot is refused by its number (no legacy formats).
+
 ## Consequences
 
 - Checks never learn about HA. They see one series per target, as if there

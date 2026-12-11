@@ -10,6 +10,10 @@ if TYPE_CHECKING:
     # import this module. A `type` alias is evaluated lazily, so this is enough.
     from gregoreo.domain.delivery import Delivered
 
+    # Only for HaConfigApplied's annotation, which Python 3.14 evaluates
+    # lazily too: domain/ha.py imports the HA events from here.
+    from gregoreo.domain.ha import HaConfig
+
 
 @dataclass(frozen=True, slots=True)
 class SeriesDefined:
@@ -122,15 +126,68 @@ class SeriesDropped:
             raise ValueError("a TTL drop has no note")
 
 
+@dataclass(frozen=True, slots=True)
+class HaLeaderChanged:
+    """From the sample at `at` on, `leader` is the replica of HA cluster `cluster`
+    whose samples are accepted (docs/adr/0034).
+
+    `previous` is the leader it replaces, None for a cluster's first.
+    `at` is that sample's timestamp, not a wall clock: the policy decides
+    from samples only, so replay decides the same.
+
+    An event inside the EVENTS record of the sample it lets in, not a record
+    of its own: the change and that sample are durable together or not at
+    all. Options were a record of its own (a crash between the two leaves a
+    leader whose first sample never was, or a sample from a replica that
+    was never leader) or this.
+    """
+
+    cluster: str
+    previous: str | None
+    leader: str
+    at: int
+
+    def __post_init__(self) -> None:
+        # Checked, as ConfigApplied's identities are: the policy never
+        # writes one, so a decoder getting one reads bytes we didn't write.
+        if self.previous == self.leader:
+            raise ValueError("the previous leader is the new one: not a change")
+
+
+@dataclass(frozen=True, slots=True)
+class HaConfigApplied:
+    """The HA policy the store runs from now on: label names and failover timeout,
+    or None for HA off (docs/adr/0034).
+
+    A fact in the log, like ConfigApplied (docs/adr/0026), because it decides
+    what gets written: which label is stripped, whose samples are dropped.
+    Replay must decide with the one in force then, not today's tenant.json.
+    `at` is wall clock, ms, like ConfigApplied.at: when it was applied, not
+    something a replay decides again.
+    """
+
+    config: HaConfig | None
+    at: int
+
+
 # Delivered joined the domain events with docs/adr/0017: who was told, how,
 # where and when is part of an all-in-one alerting box, not bookkeeping.
 # ConfigApplied with docs/adr/0026: which checks ran when is what an audit
 # of a decision needs next to the data. RetentionForced with docs/adr/0029:
 # data deleted before its time is a fact a user must be able to find.
 # SeriesDropped with docs/adr/0030: forgetting a series is a fact the log
-# must replay, not a side effect of a file somewhere.
+# must replay, not a side effect of a file somewhere. HaLeaderChanged and
+# HaConfigApplied with docs/adr/0034: who leads a cluster, and by which
+# rule, decides which samples exist.
 type DomainEvent = (
-    SeriesDefined | SampleAppended | Delivered | ConfigApplied | RetentionForced | SeriesDropped
+    SeriesDefined
+    | SampleAppended
+    | Delivered
+    | ConfigApplied
+    | RetentionForced
+    | SeriesDropped
+    | HaLeaderChanged
+    | HaConfigApplied
 )
 
 

@@ -20,6 +20,8 @@ from gregoreo.domain import (
     Delivered,
     Delivery,
     DropReason,
+    HaConfigApplied,
+    HaLeaderChanged,
     Labels,
     RetentionForced,
     SampleAppended,
@@ -33,6 +35,8 @@ from gregoreo.domain.audit import (
     DecidingSample,
     DeliveredEntry,
     DropCause,
+    HaConfigEntry,
+    HaLeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
     TransitionEntry,
@@ -47,6 +51,7 @@ from gregoreo.domain.checks import (
     NOfMCheck,
     ThresholdCheck,
 )
+from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
@@ -71,6 +76,7 @@ from gregoreo.infrastructure.event_log import (
     _encode_str,
     decode_record,
     encode_config,
+    encode_ha_config_applied,
     encode_retention_forced,
     encode_series_dropped,
 )
@@ -121,7 +127,9 @@ def _encode(events) -> bytes:
     if len(events) == 1 and isinstance(events[0], SeriesDropped):
         [payload] = encode_series_dropped(events[0])  # decoded from one payload: one back
         return payload
-    assert all(isinstance(e, SampleAppended | SeriesDefined) for e in events)
+    if len(events) == 1 and isinstance(events[0], HaConfigApplied):
+        return encode_ha_config_applied(events[0])
+    assert all(isinstance(e, SampleAppended | SeriesDefined | HaLeaderChanged) for e in events)
     return WalEventLog.encode(events).data
 
 
@@ -149,9 +157,17 @@ def _structured_payload(draw):
     """Bytes shaped like an EVENTS payload, so fuzzing goes past the first byte."""
     parts = []
     for _ in range(draw(st.integers(1, 4))):
-        if draw(st.booleans()):
+        kind = draw(st.integers(0, 2))
+        if kind == 0:
             series_id, timestamp, value = draw(_U64), draw(_U64), draw(st.floats())
             parts.append(b"\x00" + struct.pack("<QQd", series_id, timestamp, value))
+        elif kind == 2:
+            # A leader change: AT|HAS_PREVIOUS, then CLUSTER, LEADER and
+            # maybe PREVIOUS. A flag past 1, strings as raw bytes (not always
+            # UTF-8), and a previous leader that may equal the new one.
+            names = [draw(st.binary(max_size=3) | st.just(b"a")) for _ in range(3)]
+            head = struct.pack("<QB", draw(_U64), draw(st.integers(0, 2)))
+            parts.append(b"\x02" + head + b"".join(struct.pack("<H", len(n)) + n for n in names))
         else:
             # Labels drawn as raw bytes: not always UTF-8, sorted or unique,
             # and the count may not match the pairs that follow.
@@ -320,6 +336,58 @@ def _retention_payload(draw):
 @given(_retention_payload())
 def test_retention_shaped_payload_decodes_exactly_or_is_corruption(payload):
     _decodes_exactly_or_refuses(payload, RecordType.RETENTION_FORCED)
+
+
+# --- HA (docs/adr/0034) ---
+
+_HA_NAMES = st.text(min_size=1, max_size=6) | st.just("__name__")
+_HA_CONFIGS = (
+    st.tuples(_HA_NAMES, _HA_NAMES, st.integers(1, 2**64 - 1))
+    .filter(lambda t: t[0] != t[1] and "__name__" not in t[:2])
+    .map(lambda t: HaConfig(*t))
+)
+_HA_CHANGES = (
+    st.tuples(st.text(max_size=6), st.none() | st.text(max_size=3), st.text(max_size=3), _U64)
+    .filter(lambda t: t[1] != t[2])
+    .map(lambda t: HaLeaderChanged(*t))
+)
+
+
+@given(st.lists(_HA_CHANGES, min_size=1, max_size=4))
+def test_a_valid_leader_change_round_trips(changes):
+    payload = WalEventLog.encode(changes).data
+    assert [r.event for r in decode_record(_LSN, RecordType.EVENTS, payload)] == changes
+
+
+@given(st.none() | _HA_CONFIGS, st.integers(-(2**63), 2**63 - 1))
+def test_a_valid_ha_config_record_round_trips(config, at):
+    event = HaConfigApplied(config, at)
+    payload = encode_ha_config_applied(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.HA_CONFIG_APPLIED, payload)] == [event]
+
+
+@st.composite
+def _ha_config_payload(draw):
+    """Bytes shaped like an HA_CONFIG_APPLIED payload: AT|ON, then the labels and timeout.
+
+    A flag past 1, names as raw bytes (not always UTF-8, sometimes equal,
+    empty or __name__), a timeout of 0, cut short or with bytes after it.
+    """
+    flag = draw(st.integers(0, 2))
+    data = struct.pack("<qB", draw(st.integers(-(2**63), 2**63 - 1)), flag)
+    if flag:
+        for _ in range(2):
+            name = draw(st.binary(max_size=3) | st.sampled_from([b"a", b"b", b"__name__"]))
+            data += struct.pack("<H", len(name)) + name
+        data += struct.pack("<Q", draw(st.integers(0, 2) | _U64))
+    data += draw(st.sampled_from([b"", b"\x00"]))
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_ha_config_payload())
+def test_ha_config_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.HA_CONFIG_APPLIED)
 
 
 @given(_U64, st.integers(1, 2**32), st.integers(-(2**63), 2**63 - 1), st.text(max_size=20))
@@ -575,6 +643,8 @@ def _snapshots(draw):
         OpenAlertsState(decided, tuple(sorted(closed))),
         {SeriesId(s): draw(_U64) for s in draw(st.sets(_U64, max_size=4))},
         config,
+        draw(st.none() | _HA_CONFIGS),
+        draw(st.dictionaries(_TEXT, st.tuples(_TEXT, _U64), max_size=3)),
     )
 
 
@@ -776,6 +846,8 @@ _AUDIT_ENTRIES = st.one_of(
         ),
     ),
     st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
+    st.builds(HaLeaderEntry, _U64, _HA_CHANGES),
+    st.builds(HaConfigEntry, _U64, st.builds(HaConfigApplied, st.none() | _HA_CONFIGS, _I64)),
 )
 
 

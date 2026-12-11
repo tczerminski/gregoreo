@@ -14,6 +14,8 @@ from gregoreo.domain import (
     Delivered,
     Delivery,
     DropReason,
+    HaConfigApplied,
+    HaLeaderChanged,
     Labels,
     Sample,
     SampleAppended,
@@ -22,14 +24,19 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.checks import CheckState
+from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.event_log import (
+    EntryType,
     RecordType,
     WalEventLog,
+    decode_ha_config_applied,
+    decode_record,
     decode_series_dropped,
+    encode_ha_config_applied,
     encode_series_dropped,
 )
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
 SAMPLE, DEFINITION = b"\x00", b"\x01"
 
@@ -327,3 +334,145 @@ def test_a_damaged_series_dropped_record_is_corruption(payload, match):
         decode_series_dropped(payload)
     with pytest.raises(WalCorrupted):
         list(_log_holding(RecordType.SERIES_DROPPED, payload).recover()[1])
+
+
+# --- HA: a leader change in an EVENTS record, the HA config as its own (docs/adr/0034) ---
+
+HA_CHANGE = b"\x02"
+
+
+def test_ha_codes_are_the_ones_the_spec_fixes():
+    # Stored codes: changing one would change what an existing log means.
+    assert (EntryType.HA_LEADER_CHANGED, RecordType.HA_CONFIG_APPLIED) == (2, 17)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        HaLeaderChanged("prod-eu", None, "prometheus-0", 1_000),
+        HaLeaderChanged("prød", "prometheus-0", "prometheus-1", 2**64 - 1),
+        HaLeaderChanged("", "", "b", 0),
+    ],
+)
+def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(change):
+    # The change goes into the same EVENTS record as its sample (one CRC,
+    # one sync): durable together or not at all.
+    events = [
+        SeriesDefined(SeriesId(1), Labels.of({"gregoreo_cluster": "prod-eu"})),
+        change,
+        SampleAppended(SeriesId(1), Sample(1_000, 0.5)),
+    ]
+    encoded = WalEventLog.encode(events)
+    recorded = list(decode_record(4096, RecordType.EVENTS, encoded.data))
+    assert [r.event for r in recorded] == events
+    assert [r.lsn for r in recorded] == [4096 + HEADER_SIZE + o for o in encoded.offsets]
+    assert encoded.newest == 1_000  # the change's time is not a sample's
+
+
+def test_a_leader_change_is_laid_out_as_documented():
+    payload = WalEventLog.encode([HaLeaderChanged("c", "a", "b", 7)]).data
+    assert payload == HA_CHANGE + struct.pack("<QB", 7, 1) + _str(b"c") + _str(b"b") + _str(b"a")
+    payload = WalEventLog.encode([HaLeaderChanged("c", None, "b", 7)]).data
+    assert payload == HA_CHANGE + struct.pack("<QB", 7, 0) + _str(b"c") + _str(b"b")
+
+
+def test_a_leader_change_that_cannot_be_written_is_refused():
+    with pytest.raises(ValueError, match="can't be encoded"):
+        WalEventLog.encode([HaLeaderChanged("c", None, "b", -1)])
+    with pytest.raises(ValueError, match="string too long"):
+        WalEventLog.encode([HaLeaderChanged("c" * 0x10000, None, "b", 1)])
+
+
+def _change(at=7, flag=1, cluster=b"c", leader=b"b", previous=b"a") -> bytes:
+    return (
+        HA_CHANGE
+        + struct.pack("<QB", at, flag)
+        + _str(cluster)
+        + _str(leader)
+        + (_str(previous) if previous is not None else b"")
+    )
+
+
+def test_the_control_for_the_damaged_leader_changes_is_valid():
+    [recorded] = decode_record(0, RecordType.EVENTS, _change())
+    assert recorded.event == HaLeaderChanged("c", "a", "b", 7)
+
+
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        (_change()[:5], "truncated leader change"),
+        (_change(flag=2), "bad previous-leader flag 2"),
+        # No previous leader, yet one follows: read as the next entry, it is
+        # its length's low byte, 9, which is no entry type.
+        (_change(flag=0, previous=b"x" * 9), "unknown entry type 9"),
+        (_change(cluster=b"\xff"), "bad string"),
+        (_change(previous=None), "truncated string"),
+        (_change(leader=b"a"), "leader change not as we write them"),
+    ],
+)
+def test_a_damaged_leader_change_is_corruption(payload, match):
+    with pytest.raises(WalCorrupted, match=match):
+        list(decode_record(0, RecordType.EVENTS, payload))
+    with pytest.raises(WalCorrupted):
+        list(_log_holding(RecordType.EVENTS, payload).recover()[1])
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        HaConfigApplied(HaConfig(), 1_700_000_000_000),
+        HaConfigApplied(HaConfig("ćluster", "replica", 2**64 - 1), -5),
+        HaConfigApplied(None, 0),
+    ],
+)
+def test_ha_config_applied_round_trips(event):
+    payload = encode_ha_config_applied(event)
+    assert decode_ha_config_applied(payload) == event
+    assert [r.event for r in decode_record(4096, RecordType.HA_CONFIG_APPLIED, payload)] == [event]
+
+
+def test_ha_config_applied_is_laid_out_as_documented():
+    assert encode_ha_config_applied(HaConfigApplied(HaConfig("c", "r", 5), 9)) == (
+        struct.pack("<qB", 9, 1) + _str(b"c") + _str(b"r") + struct.pack("<Q", 5)
+    )
+    assert encode_ha_config_applied(HaConfigApplied(None, 9)) == struct.pack("<qB", 9, 0)
+
+
+def test_an_ha_config_that_cannot_be_written_is_refused():
+    with pytest.raises(ValueError, match="string too long"):
+        encode_ha_config_applied(HaConfigApplied(HaConfig("c" * 0x10000), 0))
+    with pytest.raises(ValueError, match="can't be encoded"):
+        encode_ha_config_applied(HaConfigApplied(None, 2**63))
+
+
+def _ha_config(flag=1, cluster=b"c", replica=b"r", timeout=5, tail=b"") -> bytes:
+    body = struct.pack("<qB", 9, flag)
+    if flag:
+        body += _str(cluster) + _str(replica) + struct.pack("<Q", timeout)
+    return body + tail
+
+
+def test_the_control_for_the_damaged_ha_configs_is_valid():
+    assert decode_ha_config_applied(_ha_config()) == HaConfigApplied(HaConfig("c", "r", 5), 9)
+
+
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        (_ha_config()[:7], "^truncated HA config record$"),  # cut inside AT
+        (_ha_config()[:8], "^truncated HA config$"),  # no flag
+        (_ha_config(flag=2), "bad HA config flag 2"),
+        (_ha_config()[:-1], "^truncated HA config$"),  # timeout cut
+        (_ha_config(replica=b"\xff"), "bad string"),
+        (_ha_config(flag=0, tail=b"\x00"), "trailing bytes in HA config record"),
+        (_ha_config(tail=b"\x00"), "trailing bytes in HA config record"),
+        (_ha_config(replica=b"c"), "HA config not as we write them: .*must differ"),
+        (_ha_config(timeout=0), "HA config not as we write them: .*failover_timeout"),
+    ],
+)
+def test_a_damaged_ha_config_record_is_corruption(payload, match):
+    with pytest.raises(WalCorrupted, match=match):
+        decode_ha_config_applied(payload)
+    with pytest.raises(WalCorrupted):
+        list(_log_holding(RecordType.HA_CONFIG_APPLIED, payload).recover()[1])

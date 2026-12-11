@@ -9,6 +9,8 @@ from gregoreo.domain import (
     Delivery,
     DomainEvent,
     DropReason,
+    HaConfigApplied,
+    HaLeaderChanged,
     Labels,
     Recorded,
     RetentionForced,
@@ -21,6 +23,7 @@ from gregoreo.domain import (
 from gregoreo.domain.audit import Audited, AuditEntry
 from gregoreo.domain.checks import CheckState
 from gregoreo.domain.checks.base import CODE_STATE, STATE_CODE
+from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted, WriteAheadLog
 
@@ -78,6 +81,10 @@ class RecordType(IntEnum):
     # One store write's audit entries, or a part of them: FLAG|stream
     # (infrastructure/audit_log.py). Only in audit.log, after its header.
     AUDIT = 16
+    # The HA policy changed: label names and failover timeout, or off
+    # (docs/adr/0034). A record of its own, like CONFIG_APPLIED, not an
+    # entry in EVENTS: it is written when the store opens, with no sample.
+    HA_CONFIG_APPLIED = 17
 
 
 class EntryType(IntEnum):
@@ -85,6 +92,10 @@ class EntryType(IntEnum):
 
     SAMPLE = 0
     DEFINITION = 1
+    # A new leader for an HA cluster (docs/adr/0034): an entry, not a record
+    # type, so it shares the record, the CRC and the sync of the sample it
+    # lets in.
+    HA_LEADER_CHANGED = 2
 
 
 # Inside an EVENTS payload, entries follow each other: TYPE u8, then the entry.
@@ -145,6 +156,18 @@ _RETENTION = struct.Struct("<QQq")
 # are there before it builds anything.
 _DROP_HEAD = struct.Struct("<Bq")
 _SERIES_ID = struct.Struct("<Q")
+# HA_LEADER_CHANGED entry: AT|HAS_PREVIOUS, then CLUSTER, LEADER, and
+# PREVIOUS only when HAS_PREVIOUS is 1; strings u16 length + UTF-8. AT is a
+# sample's timestamp, so unsigned like a sample's. A flag rather than an
+# empty string for "none": "" is a string a label value can be, and a
+# decoder can refuse a flag that is neither 0 nor 1.
+_HA_CHANGE = struct.Struct("<QB")
+# An HA config, in HA_CONFIG_APPLIED records and snapshots alike: ON u8, then
+# for 1 CLUSTER_LABEL, REPLICA_LABEL (strings) and FAILOVER_TIMEOUT_MS u64;
+# for 0 (HA off) nothing. HA_CONFIG_APPLIED payload: AT i64 (wall clock,
+# like CONFIG_APPLIED's), then the config.
+_AT = struct.Struct("<q")
+_U64 = struct.Struct("<Q")
 # Explicit codes, as for states, not DropReason's order or values: renaming
 # or reordering a reason in code must not change what a stored record means.
 _REASON_CODE = {DropReason.TTL: 0, DropReason.OPERATOR: 1}
@@ -343,6 +366,93 @@ def decode_retention_forced(payload: bytes) -> RetentionForced:
     return _decode_retention_forced(payload)
 
 
+def encode_ha_leader_changed(change: HaLeaderChanged) -> bytes:
+    """A leader change's entry, without its TYPE byte: shared with the audit,
+    whose entry is the same bytes. ValueError if it can't be stored."""
+    try:
+        head = _HA_CHANGE.pack(change.at, change.previous is not None)
+    except struct.error as error:  # a negative or huge timestamp
+        raise ValueError(f"leader change can't be encoded: {error}") from None
+    previous = b"" if change.previous is None else _encode_str(change.previous)
+    return head + _encode_str(change.cluster) + _encode_str(change.leader) + previous
+
+
+def decode_ha_leader_changed(payload: bytes, pos: int) -> tuple[HaLeaderChanged, int]:
+    """The change `encode_ha_leader_changed` wrote at `pos`, and where it ends;
+    WalCorrupted otherwise."""
+    if pos + _HA_CHANGE.size > len(payload):
+        raise WalCorrupted("truncated leader change")
+    at, has_previous = _HA_CHANGE.unpack_from(payload, pos)
+    if has_previous > 1:
+        raise WalCorrupted(f"bad previous-leader flag {has_previous}")
+    cluster, pos = _decode_str(payload, pos + _HA_CHANGE.size)
+    leader, pos = _decode_str(payload, pos)
+    previous = None
+    if has_previous:
+        previous, pos = _decode_str(payload, pos)
+    try:
+        return HaLeaderChanged(cluster, previous, leader, at), pos
+    except ValueError as error:
+        raise WalCorrupted(f"leader change not as we write them: {error}") from None
+
+
+def encode_ha_config(config: HaConfig | None) -> bytes:
+    """ON, then the config's fields when on: the bytes records and snapshots share."""
+    if config is None:
+        return _U8.pack(0)
+    return b"".join(
+        (
+            _U8.pack(1),
+            _encode_str(config.cluster_label),
+            _encode_str(config.replica_label),
+            _U64.pack(config.failover_timeout_ms),  # below 2**64: HaConfig checks it
+        )
+    )
+
+
+def decode_ha_config(payload: bytes, pos: int) -> tuple[HaConfig | None, int]:
+    """The config `encode_ha_config` wrote at `pos`, and where it ends; WalCorrupted
+    otherwise, also for one HaConfig refuses (two equal names, a timeout of 0)."""
+    if pos + _U8.size > len(payload):
+        raise WalCorrupted("truncated HA config")
+    (on,) = _U8.unpack_from(payload, pos)
+    pos += _U8.size
+    if on == 0:
+        return None, pos
+    if on != 1:
+        raise WalCorrupted(f"bad HA config flag {on}")
+    cluster_label, pos = _decode_str(payload, pos)
+    replica_label, pos = _decode_str(payload, pos)
+    if pos + _U64.size > len(payload):
+        raise WalCorrupted("truncated HA config")
+    (timeout,) = _U64.unpack_from(payload, pos)
+    try:
+        return HaConfig(cluster_label, replica_label, timeout), pos + _U64.size
+    except ValueError as error:
+        raise WalCorrupted(f"HA config not as we write them: {error}") from None
+
+
+def encode_ha_config_applied(event: HaConfigApplied) -> bytes:
+    """An HA_CONFIG_APPLIED payload; ValueError if it can't be one. Always far
+    below a record: two label names and a few numbers."""
+    try:
+        at = _AT.pack(event.at)
+    except struct.error as error:
+        raise ValueError(f"HA config can't be encoded: {error}") from None
+    return at + encode_ha_config(event.config)
+
+
+def decode_ha_config_applied(payload: bytes) -> HaConfigApplied:
+    """The event `encode_ha_config_applied` wrote; WalCorrupted otherwise."""
+    if len(payload) < _AT.size:
+        raise WalCorrupted("truncated HA config record")
+    (at,) = _AT.unpack_from(payload)
+    config, pos = decode_ha_config(payload, _AT.size)
+    if pos != len(payload):
+        raise WalCorrupted("trailing bytes in HA config record")
+    return HaConfigApplied(config, at)
+
+
 def pack_fact[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](
     event: E,
 ) -> list[tuple[int, bytes, E]]:
@@ -494,6 +604,8 @@ def _encode_entry(event: DomainEvent) -> bytes:
             return _U8.pack(EntryType.SAMPLE) + packed
         case SeriesDefined(series_id, labels):
             return _U8.pack(EntryType.DEFINITION) + encode_definition(series_id, labels)
+        case HaLeaderChanged():
+            return _U8.pack(EntryType.HA_LEADER_CHANGED) + encode_ha_leader_changed(event)
     raise TypeError(f"unsupported event {event!r}")
 
 
@@ -625,6 +737,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, _decode_retention_forced(payload))
         case RecordType.SERIES_DROPPED:
             yield Recorded(lsn, decode_series_dropped(payload))
+        case RecordType.HA_CONFIG_APPLIED:
+            yield Recorded(lsn, decode_ha_config_applied(payload))
         case RecordType.EVENTS:
             base, pos = lsn + HEADER_SIZE, 0
             if not payload:
@@ -642,6 +756,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
                         event = SampleAppended(SeriesId(series_id), Sample(timestamp, value))
                     case EntryType.DEFINITION:
                         event, pos = decode_definition(payload, pos)
+                    case EntryType.HA_LEADER_CHANGED:
+                        event, pos = decode_ha_leader_changed(payload, pos)
                     case _:
                         raise WalCorrupted(f"unknown entry type {etype}")
                 yield Recorded(entry_lsn, event)

@@ -9,6 +9,7 @@ from gregoreo.config import Config, Retention, load_config
 from gregoreo.domain import Delivered
 from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
 from gregoreo.domain.delivery import Receipt
+from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
 
@@ -125,6 +126,52 @@ def test_durations_have_a_unit(tmp_path, text, ms):
 def test_bad_tenant_file_is_rejected_with_the_file_name(tmp_path, tenant):
     write(tmp_path, "tenant.json", tenant)
     with pytest.raises(ValueError, match="tenant.json"):
+        load_config(tmp_path)
+
+
+# --- HA (docs/adr/0034) ---------------------------------------------------------------
+
+
+def test_no_ha_key_means_ha_is_off(tmp_path):
+    write(tmp_path, "tenant.json", {"retention": "1d"})
+    assert load_config(tmp_path).ha is None
+    assert load_config(tmp_path / "nothing-here").ha is None
+
+
+def test_an_empty_ha_object_takes_every_default(tmp_path):
+    # The defaults of ADR 0035: the cluster label is kept, so it is ours
+    # (gregoreo_), the replica label is never stored, so it is __x__.
+    write(tmp_path, "tenant.json", {"ha": {}})
+    assert load_config(tmp_path).ha == HaConfig("gregoreo_cluster", "__replica__", 30_000)
+
+
+def test_each_ha_key_has_its_own_default(tmp_path):
+    write(tmp_path, "tenant.json", {"ha": {"cluster_label": "pair"}})
+    assert load_config(tmp_path).ha == HaConfig("pair", "__replica__", 30_000)
+    write(tmp_path, "tenant.json", {"ha": {"replica_label": "replica", "failover_timeout": "1m"}})
+    assert load_config(tmp_path).ha == HaConfig("gregoreo_cluster", "replica", 60_000)
+
+
+@pytest.mark.parametrize(
+    ("ha", "match"),
+    [
+        ({"failover": "30s"}, r"tenant.json: unknown key 'failover' in 'ha'"),
+        ({"cluster_label": "x", "replica_label": "x"}, r"tenant.json: 'ha': .*must differ"),
+        ({"replica_label": "gregoreo_cluster"}, r"tenant.json: 'ha': .*must differ"),
+        ({"cluster_label": "__name__"}, r"tenant.json: 'ha': .*'__name__'"),
+        ({"cluster_label": ""}, r"tenant.json: 'ha': .*must not be empty"),
+        ({"failover_timeout": "30"}, r"tenant.json: '30' is not a duration"),
+        ({"failover_timeout": "0s"}, r"tenant.json: '0s' is not a duration"),
+        ({"failover_timeout": 30_000}, r"tenant.json: 30000 is not a duration"),
+        ({"cluster_label": 1}, r"tenant.json: 'ha.cluster_label' must be a string"),
+        ({"replica_label": None}, r"tenant.json: 'ha.replica_label' must be a string"),
+        (None, r"tenant.json: 'ha' must be an object"),
+        ([], r"tenant.json: 'ha' must be an object"),
+    ],
+)
+def test_a_bad_ha_section_is_rejected(tmp_path, ha, match):
+    write(tmp_path, "tenant.json", {"ha": ha})
+    with pytest.raises(ValueError, match=match):
         load_config(tmp_path)
 
 

@@ -29,6 +29,7 @@ from gregoreo.domain.checks import (
     ThresholdState,
 )
 from gregoreo.domain.checks.base import MalformedState
+from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlerts
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
@@ -278,6 +279,8 @@ def _snapshot(**kw) -> Snapshot:
         open_alerts=alerts.snapshot(),
         last_timestamps={SeriesId(1): 10, SeriesId(2): 2**64 - 1},
         config=ConfigApplied("abc123", ("a@v1", "b@v1"), 1_700_000_000_000),
+        ha_config=HaConfig("gregoreo_cluster", "__replica__", 30_000),
+        ha_leaders={"prod-eu": ("prometheus-0", 1_000), "prød": ("b", 2**64 - 1)},
     )
     fields.update(kw)
     return Snapshot(**fields)
@@ -287,7 +290,18 @@ def _empty() -> Snapshot:
     return Snapshot(0, {}, (), -1, OpenAlerts().snapshot(), {}, None)
 
 
-@pytest.mark.parametrize("snapshot", [_snapshot(), _empty(), _snapshot(config=None, delivered=-1)])
+@pytest.mark.parametrize(
+    "snapshot",
+    [
+        _snapshot(),
+        _empty(),
+        _snapshot(config=None, delivered=-1),
+        # HA off, with the leaders it had while on: kept, so turning it on
+        # again starts from them (docs/adr/0034).
+        _snapshot(ha_config=None),
+        _snapshot(ha_leaders={}),
+    ],
+)
 def test_snapshot_round_trips(snapshot):
     payloads = snapshot_codec.encode(snapshot)
     assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
@@ -314,6 +328,14 @@ def test_encoding_is_deterministic_whatever_the_dict_order():
     a = _snapshot(checks={"a@v1": b"1", "b@v1": b"2"})
     b = _snapshot(checks={"b@v1": b"2", "a@v1": b"1"})
     assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
+    a = _snapshot(ha_leaders={"x": ("a", 1), "y": ("b", 2)})
+    b = _snapshot(ha_leaders={"y": ("b", 2), "x": ("a", 1)})
+    assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
+
+
+def test_a_snapshot_has_no_ha_section_unless_given_one():
+    # What every snapshot was before HA: HA off, no leaders.
+    assert (_empty().ha_config, _empty().ha_leaders) == (None, {})
 
 
 def test_truncated_snapshot_payload_is_corruption():
@@ -353,6 +375,8 @@ def test_an_unencodable_snapshot_is_a_value_error():
         snapshot_codec.encode(_snapshot(config=ConfigApplied("x" * 70_000, (), 0)))
     with pytest.raises(ValueError):
         snapshot_codec.encode(_snapshot(pending=("not a notification",)))
+    with pytest.raises(ValueError):
+        snapshot_codec.encode(_snapshot(ha_leaders={"c": ("a", -1)}))
 
 
 # --- bytes the encoder never writes: each is refused, none decodes to something else ---
@@ -369,14 +393,49 @@ _ZERO = struct.pack("<I", 0)
 _LABELS_NONE = _ZERO
 
 
-def _stream(body: bytes) -> list[bytes]:
-    return [struct.pack("<BQI", 1, len(body), zlib.crc32(body)) + body]
+_NO_HA = b"\x00"
+
+
+def _stream(body: bytes, version: int = 2) -> list[bytes]:
+    return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
 def _body(
-    config=_NO_CONFIG, checks=_ZERO, stamps=_ZERO, decided=_ZERO, closed=_ZERO, pending=_ZERO
+    config=_NO_CONFIG,
+    checks=_ZERO,
+    stamps=_ZERO,
+    decided=_ZERO,
+    closed=_ZERO,
+    pending=_ZERO,
+    ha=_NO_HA,
+    leaders=_ZERO,
 ):
-    return _POS + config + checks + stamps + decided + closed + pending
+    return _POS + config + checks + stamps + decided + closed + pending + ha + leaders
+
+
+def _ha(cluster=b"c", replica=b"r", timeout=5) -> bytes:
+    raw = [struct.pack("<H", len(name)) + name for name in (cluster, replica)]
+    return b"\x01" + b"".join(raw) + struct.pack("<Q", timeout)
+
+
+def _leader(cluster: str, leader: str = "a", last_seen: int = 1) -> bytes:
+    return _str(cluster) + _str(leader) + struct.pack("<Q", last_seen)
+
+
+def test_the_crafted_ha_section_is_valid():
+    # The control for the HA cases below.
+    snapshot = snapshot_codec.decode(
+        _stream(_body(ha=_ha(), leaders=_n(2, _leader("x"), _leader("y", "b", 2))))
+    )
+    assert snapshot.ha_config == HaConfig("c", "r", 5)
+    assert snapshot.ha_leaders == {"x": ("a", 1), "y": ("b", 2)}
+
+
+def test_a_snapshot_of_the_format_before_ha_is_refused():
+    # No legacy formats (the user's rule): version 1 had no HA section, and
+    # is refused by its number, not misread as a body cut short.
+    with pytest.raises(WalCorrupted, match="unknown snapshot version 1"):
+        snapshot_codec.decode(_stream(_body()[: -len(_NO_HA + _ZERO)], version=1))
 
 
 def test_the_crafted_empty_body_is_a_valid_snapshot():
@@ -458,6 +517,27 @@ def test_a_crafted_pending_alert_is_valid():
 def test_bytes_the_encoder_never_writes_are_corruption(payloads):
     with pytest.raises(WalCorrupted):
         snapshot_codec.decode(payloads)
+
+
+@pytest.mark.parametrize(
+    ("body", "match"),
+    [
+        (_body(ha=b"", leaders=b""), "truncated HA config"),  # the body ends before it
+        (_body(ha=b"\x02"), "bad HA config flag 2"),
+        (_body(ha=_ha()[:-1], leaders=b""), "truncated HA config"),  # timeout cut
+        (_body(ha=_ha(replica=b"c")), "HA config not as we write them: .*must differ"),
+        (_body(ha=_ha(timeout=0)), "HA config not as we write them: .*failover_timeout"),
+        (_body(ha=_ha(cluster=b"\xff")), "bad string"),
+        (_body(leaders=b""), "truncated snapshot"),
+        (_body(leaders=_n(2, _leader("y"), _leader("x"))), "HA leaders not sorted or not unique"),
+        (_body(leaders=_n(2, _leader("x"), _leader("x", "b"))), "HA leaders not sorted"),
+        (_body(leaders=_n(1, _leader("x")[:-1])), "truncated snapshot"),
+        (_body(leaders=_n(1, _str("x"))), "truncated string"),
+    ],
+)
+def test_a_damaged_ha_section_is_corruption(body, match):
+    with pytest.raises(WalCorrupted, match=match):
+        snapshot_codec.decode(_stream(body))
 
 
 def test_swapped_payloads_are_corruption():
