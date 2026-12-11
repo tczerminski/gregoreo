@@ -19,17 +19,20 @@ spike — and to name the places where it breaks.
 
 ## The big picture
 
-Two processes from one repo, with separate SLAs ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md)).
-`gregoreo serve` writes and alerts: checks judge every sample as it arrives,
-so a heavy dashboard query can never delay an alert. `gregoreo query` serves
-dashboards and the Prometheus query API from the same segments, read-only.
-A dashed border is planned, not built yet. Each process in detail, as an
+The direction, set by [ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md),
+is two processes from one repo, with separate SLAs: one writes and alerts
+(checks judge every sample as it arrives, so a heavy dashboard query can
+never delay an alert), the other serves dashboards and the Prometheus query
+API from the same segments, read-only. Neither is a command yet: today one
+process, the library with its HTTP ingest (`http_ingest.serve`), does the
+writes, the alerting and the ingestion, and nothing serves queries. A dashed
+border is planned, not built yet. Each process in detail, as an
 event storm: [docs/event-storming.md](docs/event-storming.md).
 
 ```mermaid
 flowchart LR
   scrapers([Prometheus / vmagent]):::actor --> ingest[append_batch]:::command
-  subgraph serve [gregoreo serve: writes + alerting, strict SLA]
+  subgraph serve [writes + alerting, strict SLA, one process today]
     ingest --> wal[WAL: segments + catalog]:::aggregate
     wal --> checks{{"checks judge every sample in the write path"}}:::policy
     checks --> decisions[AlertTransition]:::event
@@ -38,7 +41,7 @@ flowchart LR
     decisions --> auditlog[audit.log]:::aggregate
   end
   deliver --> receiver([pager, chat, webhook]):::actor
-  subgraph query [gregoreo query: dashboards + API, looser SLA, planned]
+  subgraph query [dashboards + API, looser SLA: planned second process]
     reader[segment reader]:::planned --> promql[PromQL engine]:::planned
     downsampler{{"downsample closed segments"}}:::planned --> blocks[aggregate blocks]:::planned
     blocks --> promql
@@ -171,6 +174,16 @@ Early. What exists today:
   gone the next generation is written without its series. Series IDs are
   never reused (ADR 0030).
 
+- **Audit log** — `audit.log`, next to the segments, keeps every domain
+  fact but raw data past retention, and gregoreo never deletes it: every
+  FIRING and OK with what decided it (the sample's labels and value, or
+  the drop's reason, note and series), configs and removed checks, drops
+  (an operator's with every series' labels, a TTL sweep as a count and an
+  ID range), forced deletions and deliveries. Written after the WAL, one
+  synced record per write, before the caller hears; a crash in between is
+  caught up at the next start. `store.audit()` reads it, in order
+  (ADR 0031).
+
 - **Quarantine** — a projection (a check included) whose `apply()` raises
   is taken out of dispatch and listed in `store.quarantined` with the LSN of
   the record and the error; `append()` succeeds and the other checks carry
@@ -206,7 +219,8 @@ with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
 
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
 a check), a gap rule for `NOfMCheck`, segments on disk (they run over a
-memory medium), archive plugins, compression, remote write, sharding.
+memory medium), archive plugins, cold storage for closed segments and the
+audit log, compression, remote write, sharding.
 
 ## Layout
 

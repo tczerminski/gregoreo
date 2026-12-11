@@ -66,8 +66,8 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   catalog definition nor its drop, so the registry, the checks and every
   projection never hear of it, which is the truth of the log from there
   on. The `SERIES_DROPPED` record aged out with its segment, as a
-  `RetentionForced` does (ADR 0029, "Forced records age too"); an audit
-  trail past the TTL is an archive plugin's job (ADR 0019). The catalog
+  `RetentionForced` does (ADR 0029, "Forced records age too"); the audit
+  log keeps the drop past the TTL (ADR 0031). The catalog
   still keeps the definition and the entry, to keep the series dropped and
   to be checked: recovery holds them to the same rules as the segments'
   events (the drop names series defined before it, none dropped twice).
@@ -279,9 +279,9 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   by a dropped series", and a fourth item under "What a receiver must
   handle") asks them to present it differently from a recovery: the
   problem may not be fixed, only no longer observed.
-- **A drop's audit trail lasts as long as its segment.** After that the
-  catalog knows only which series went, and where; a permanent trail is
-  an archive plugin's job (ADR 0019).
+- **A drop's record in the WAL lasts as long as its segment.** After that
+  the catalog knows only which series went, and where; the permanent
+  trail is the audit log (ADR 0031).
 - **The catalog no longer only grows.** It holds what retained segments
   and live series need, and the next ID. The counter that keeps IDs from
   being reused is rebuilt from the generation's header and the entries,
@@ -290,7 +290,7 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   replays every definition it wrote says 0) and `compact_catalog()`.
 - **The catalog is not an audit trail.** A dropped series leaves it with
   its drop; what was dropped, and why, outlives that only in the audit log
-  (to come).
+  (ADR 0031).
 - **A check subscribed after a drop warms up without the dropped series**:
   while the drop's segment is retained it replays the drop, after that it
   never sees the series at all.

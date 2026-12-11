@@ -1,6 +1,7 @@
 # 29. Retention: a TTL per tenant, segments deleted at the roll
 
-- Status: Accepted
+- Status: Accepted; refined by [0031](0031-audit-log.md) (the disk limit
+  leaves out the audit log, which retention never deletes)
 - Date: 2026-12-10
 - Refines: [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
   (the window it speaks of, made concrete; plugins are still to come)
@@ -118,7 +119,7 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   the catalog must keep.
 - **Forced records age too.** A `RetentionForced` lives in a segment that
   a later forced deletion may delete; projections see every one as it is
-  written. A permanent audit trail is an archive plugin's job (ADR 0019).
+  written. The audit log keeps every one past retention (ADR 0031).
 - **Deletes are failure points.** `MemoryMedium.fail_after(..., deletes=True)`
   (and `for_each_failure(..., deletes=True)`) counts a delete as a write:
   clean, the file stays; "torn", it is gone and the process dies right

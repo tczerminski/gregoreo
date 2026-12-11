@@ -1,7 +1,9 @@
 # 19. The WAL is the truth within retention; older history goes out through plugins
 
 - Status: Accepted (direction); the window refined by
-  [0029](0029-retention-ttl-per-tenant.md)
+  [0029](0029-retention-ttl-per-tenant.md); refined by
+  [0031](0031-audit-log.md): the history of decisions, drops, configs and
+  deliveries is kept by the audit log, not a plugin
 - Date: 2026-12-10
 - Answers: the retention question left open in ADR 0018
 - Refined by: [0029](0029-retention-ttl-per-tenant.md) — the window is a
