@@ -460,8 +460,20 @@ class TimeSeriesStore:
         # a roll is the only moment a segment can become deletable (only
         # closed ones are). Options were a timer (a thread, which the store
         # has none of, and a pass while a batch is half applied) or this.
-        if self._log.roll(self._snapshot) and self._retention is not None:
-            self._retain(self._retention)
+        if (
+            self._log.roll(self._snapshot)
+            and self._retention is not None
+            and self._retain(self._retention)
+        ):
+            # A TTL drop's closings are queued; a tenant that stopped writing
+            # would keep a dead alert FIRING until its next write, and that
+            # is exactly when TTL drops happen. So one more round, here.
+            # Options were leaving them to the next call (the wait above),
+            # looping deliver() (which could roll again, and run retention
+            # on a segment the drop's own records just started), or one
+            # bare round (this): it appends a Delivered but never rolls, so
+            # it cannot recurse; the next call rolls if that filled the segment.
+            self._deliver_round()
 
     def _deliver_round(self) -> None:
         # docs/adr/0006. Why at least once and not exactly once: exactly once would need the
@@ -524,8 +536,8 @@ class TimeSeriesStore:
         now = self._clock()
         return now - self._retention.ttl_ms, now + self._retention.future_margin_ms
 
-    def _retain(self, retention: Retention) -> None:
-        """One retention pass, after a roll (docs/adr/0029).
+    def _retain(self, retention: Retention) -> bool:
+        """One retention pass, after a roll (docs/adr/0029); True if it dropped series.
 
         Retention compares data time (a segment's newest sample) with the
         wall clock. Checks decide in data time only (docs/adr/0005); this is
@@ -582,7 +594,8 @@ class TimeSeriesStore:
         # would drop on start, and a snapshot restart and a full replay
         # could disagree) or this: the decision is a fact in the log, the
         # SeriesDropped record, and replay applies what it recorded, so the
-        # next roll after a restart does what the start did not.
+        # first roll after a start does what the replay did not (which may be at
+        # the start itself: it ends with deliver(), which may roll).
         #
         # After the segment deletes, before eviction: a series' newest time
         # is kept by the registry past its samples' eviction, so the order
@@ -592,6 +605,7 @@ class TimeSeriesStore:
         if stale:
             self._drop(stale, DropReason.TTL, "")
         self._registry.evict_before(cutoff)
+        return bool(stale)
 
     def _delete_up_to(self, end: int) -> None:
         """Delete the oldest closed segments that end at or before `end`."""
@@ -635,7 +649,7 @@ class TimeSeriesStore:
         """Write a drop, dispatch it record by record, and queue what it decided.
 
         The one write path for dropping (docs/adr/0030), whoever drops: an
-        operator (drop_series) or, later, retention by TTL. Delivery is the
+        operator (drop_series) or retention by TTL. Delivery is the
         caller's: drop_series delivers at once, retention runs inside a
         round already. Options were each caller writing and dispatching on
         its own (two copies of the order record, dispatch, decide, which

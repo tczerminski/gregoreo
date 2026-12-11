@@ -1,8 +1,10 @@
 """Retention: a tenant keeps its data for a TTL, then segments go (docs/adr/0029).
 
-The spec in one line: retention never changes a decision. A store that
+The spec in one line: retention changes no decision but one. A store that
 deletes segments past its TTL notifies exactly what a store that keeps
-everything does, and restarts into the same state.
+everything does, and restarts into the same state; the exception is a TTL
+drop (docs/adr/0030), which closes the alert of a series that went quiet,
+with cause `series_dropped`.
 """
 
 import math
@@ -403,6 +405,21 @@ def test_a_series_past_the_ttl_is_dropped_at_the_next_roll():
         s.append(_host("b"), 1200, 1.0)
         assert _drops_seen(recorder) == [SeriesDropped((SeriesId(1),), DropReason.TTL, "", 1200)]
         assert [labels for _, labels, _ in s.latest(CPU)] == [Labels.of(_host("b"))]
+
+
+def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns():
+    clock, notifier = Clock(1000), snap.Notifier()
+    hot = [ThresholdCheck("hot", CPU, 50.0)]
+    with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
+        s.append(_host("a"), 1000, 99.0)
+        s.append(_host("b"), 1000, 1.0)
+        clock.now = 1200
+        s.append(_host("b"), 1200, 1.0)  # the last write: its roll drops a
+        assert [(n.to_state, n.cause) for n in notifier.sent] == [
+            (CheckState.FIRING, Cause.SAMPLE),
+            (CheckState.OK, Cause.SERIES_DROPPED),
+        ]
+        assert s.pending == ()
 
 
 def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause():

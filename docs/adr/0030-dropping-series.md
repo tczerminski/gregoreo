@@ -128,7 +128,8 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
 - **The drop is decided on the live path only.** It reads the wall clock,
   which a replay must not: recovery applies the `SeriesDropped` records
   the log holds and decides nothing, so a store restarted after a long
-  pause drops at its next roll, not at its start, and a restart from a
+  pause drops at the first roll after the start (which may be at the start
+  itself, its last step being a delivery that may roll), and a restart from a
   snapshot and a full replay cannot disagree. The decision is a fact in
   the log from then on. Options were deciding again at the end of a
   recovery (a start would then write, and the same log would give
@@ -138,8 +139,9 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   registry per segment.
 - **A series can outlive its TTL by up to one segment's time**, as a
   segment can (ADR 0029): the pass runs at a roll, and a quiet tenant rolls
-  rarely. A closing it causes is queued at the roll and goes out with the
-  next delivery round, that is, with the next write.
+  rarely. A closing it causes goes out in the same pass: one more delivery
+  round after the retention pass, which never rolls, so it cannot recurse.
+  A tenant that stopped writing does not keep a dead alert FIRING.
 - **An alert held open by such a series is closed with cause
   `series_dropped`**, like any drop's: a host that went quiet at 100% CPU
   is not reported as recovered.
