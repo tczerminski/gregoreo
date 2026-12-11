@@ -445,6 +445,38 @@ def test_the_audit_caught_up_after_any_crash_equals_the_live_one():
     assert for_each_failure(lambda m: _failover(m, [], []), check) > 10
 
 
+# Two clusters change leader in one record, twice: elections, then takeovers.
+_TWO_CHANGES = [
+    [("eu", "a", 1), ("us", "x", 1)],
+    [("eu", "b", 100), ("us", "y", 100)],
+]
+
+
+def _two_changes(m: MemoryMedium) -> None:
+    with _open(m, ha=_FAST, segment_size=64) as s:
+        for batch in _TWO_CHANGES:
+            s.append_batch([(_pair(c, r, host="web"), t, float(t)) for c, r, t in batch])
+
+
+def test_two_changes_in_one_record_are_caught_up_as_live():
+    # Each record holds two changes, each with the sample at its own index;
+    # a crash between the WAL write and the audit write must be caught up
+    # to the same entries (ADR 0031) at every point, segment cuts included.
+    m = MemoryMedium()
+    _two_changes(m)
+    with _open(m.crash(), ha=_FAST, segment_size=64) as s:
+        live = _ha_entries(s)
+    assert len(live) == 4
+
+    def check(m: MemoryMedium) -> None:
+        with _open(m, ha=_FAST, segment_size=64) as s:
+            end = max(r.lsn for r in s._log.read())
+            caught_up = _ha_entries(s)
+        assert caught_up == [e for e in live if e[0] <= end]
+
+    assert for_each_failure(_two_changes, check) > 10
+
+
 def _with_change(change: HaLeaderChanged) -> MemoryMedium:
     """A log where a leads eu, then holds `change`, written as the store never would."""
     m = MemoryMedium()

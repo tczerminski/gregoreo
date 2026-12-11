@@ -134,6 +134,8 @@ _AT = struct.Struct("<q")
 _COUNT = struct.Struct("<I")
 # SERIES_DROPPED_TTL: AT|COUNT|LOWEST|HIGHEST.
 _TTL = struct.Struct("<qIQQ")
+# HA_LEADER_CHANGED: the WAL's change payload, then the causing sample's
+# LABELS and VALUE (NaN kept bit for bit). HA_CONFIG_APPLIED: the WAL's payload.
 
 
 # --- from what the store hands over to an entry -------------------------------------

@@ -226,7 +226,9 @@ Early. What exists today:
   FIRING and OK with what decided it (the sample's labels and value, or
   the drop's reason, note and series), configs and removed checks, drops
   (an operator's with every series' labels, a TTL sweep as a count and an
-  ID range), forced deletions and deliveries. Written after the WAL, one
+  ID range), forced deletions, deliveries, HA leader changes with the
+  sample that caused each (its stored labels and value) and HA
+  configurations. Written after the WAL, one
   synced record per write, before the caller hears; a crash in between is
   caught up at the next start. `store.audit()` reads it, in order
   (ADR 0031).
