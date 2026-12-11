@@ -36,6 +36,8 @@ Wire format, as used here:
     WIRE_TYPE 5 fixed32: 4 bytes
     WIRE_TYPE 3, 4: start/end group, a deprecated form; refused
 
+Field number 0 is reserved and refused, so zero padding is not an empty request.
+
 Every damage is a ProtobufError (a ValueError), never an IndexError or a
 wrong result: the body comes from the network.
 """
@@ -132,6 +134,10 @@ class _Reader:
     def field(self) -> tuple[int, int]:
         """The next field's (number, wire type); its payload is still unread."""
         tag = self.varint()
+        # Number 0 is reserved by protobuf. Without this check, zero padding or
+        # garbage would be skipped as an "unknown field" and decode to [].
+        if tag >> 3 == 0:
+            raise ProtobufError("protobuf field number 0 is invalid")
         return tag >> 3, tag & 0b111
 
 

@@ -203,3 +203,22 @@ def test_refuses_the_group_wire_types(wire_type):
 def test_refuses_wire_types_that_do_not_exist(wire_type):
     with pytest.raises(ProtobufError, match=f"wire type {wire_type} does not exist"):
         decode(_field(15, wire_type, b""))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        _field(0, 0, b"\x00"),  # in the request
+        _ld(1, _field(0, 0, b"\x00")),  # in a series
+        _ld(1, _ld(1, _field(0, 0, b"\x00"))),  # in a label
+        _ld(1, _ld(2, _field(0, 0, b"\x00"))),  # in a sample
+    ],
+)
+def test_refuses_field_number_0_at_every_level(data):
+    with pytest.raises(ProtobufError, match="field number 0 is invalid"):
+        decode(data)
+
+
+def test_refuses_zero_padding_instead_of_reading_it_as_an_empty_request():
+    with pytest.raises(ProtobufError, match="field number 0 is invalid"):
+        decode(b"\x00")
