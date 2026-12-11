@@ -1,6 +1,6 @@
 # 27. Every segment begins with a header and a snapshot; recovery starts from the newest
 
-- Status: Accepted
+- Status: Accepted; refined by [0038](0038-problems-are-facts.md)
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)
@@ -79,7 +79,9 @@ finds belong together.
      segment has passed its checks: a refused log is left exactly as
      found. Writing or rolling before every
      recovered event was read is refused (RuntimeError): only then are the
-     active segment's hash and events start known.
+     active segment's hash and events start known. Since ADR 0038 the store
+     reads the log twice and these repairs wait for `finish_recovery()`,
+     called after the last point where the store can refuse.
 - **Owed is the same on every path.** Three rules make a restart from a
   snapshot owe exactly what a full replay owes, and in the same order:
   - only decisions of identities applied at the snapshot's LSN stay owed

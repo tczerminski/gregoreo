@@ -1,6 +1,6 @@
 # 7. A projection whose apply raises is quarantined
 
-- Status: Accepted
+- Status: Accepted; refined by [0038](0038-problems-are-facts.md)
 - Date: 2026-12-09
 - Commits: 931ecd7
 

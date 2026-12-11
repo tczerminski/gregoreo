@@ -130,6 +130,27 @@ Early. What exists today:
   is no label, a label name sent twice or no `__name__` is refused
   (ADR 0037). See
   `gregoreo.infrastructure.http_ingest.serve`.
+- **`GET /status`** — next to `/health` (is the process up), it says whether
+  gregoreo is doing its job: 200 with no open problem, 503 with at least
+  one (a quarantined check, a delivery that keeps failing; ADR 0038). The
+  writer publishes the view after every batch, so it answers while the
+  writer is stuck, may be one batch old, and says so: `durable_lsn` ahead of
+  `as_of_lsn` means a notifier is blocking the writer.
+
+  ```json
+  {"status": "degraded", "durable_lsn": 918273, "as_of_lsn": 918273,
+   "problems": [{"id": 917005, "kind": "check_quarantined",
+                 "subject": "high_latency@3f9a1c",
+                 "since": {"lsn": 917005, "at": "2026-12-11T14:02:11Z"},
+                 "cause": {"lsn": 917004, "series": "latency{host=\"a\"}",
+                           "timestamp": 1765461731000, "value": 0.42},
+                 "error": "ZeroDivisionError: float division by zero",
+                 "impact": "the check is blind; 2 open alerts frozen",
+                 "remedy": {"text": "fix the check and deploy a new definition, or re-arm it",
+                            "actions": [{"action": "rearm_check",
+                                         "check": "high_latency@3f9a1c",
+                                         "available": false}]}}]}
+  ```
 - **Series definitions** — samples refer to a numeric series ID introduced
   once by a definition entry; label sets are canonical, samples are
   strictly ordered in time per series.
@@ -242,12 +263,15 @@ Early. What exists today:
   on. Decisions it made from earlier records are still delivered; whatever
   the failing record produced is dropped, since its state may be half
   updated. Replay hits the same record, so the projection is quarantined at
-  the same LSN again and the store always starts. Quarantine is derived
-  state, not written to the log. This determinism holds for deterministic
-  failures — a bug, or data a check can't handle. An environmental error
-  (out of memory, say) may not happen again on replay, and then the state
-  after a restart differs from the state before it. Errors in the series
-  registry stay fatal: they mean the log itself is inconsistent.
+  the same LSN again and the store always starts. A quarantine is a fact in
+  the log (`CheckQuarantined`, ADR 0038) and is audited: a restart
+  quarantines the check at the LSN the fact names, so even an environmental
+  error (out of memory, say) that does not repeat leaves the same state. The
+  check's open alerts stay open, frozen, since nothing resolved; they close
+  when a config drops the check. A notifier that keeps failing is a fact too
+  (`DeliveryFailing`, then `DeliveryRestored`), and delivery still never
+  skips. Errors in the series registry stay fatal: they mean the log itself
+  is inconsistent.
 
 ```python
 from gregoreo import open_store
