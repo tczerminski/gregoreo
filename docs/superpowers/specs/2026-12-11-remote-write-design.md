@@ -485,7 +485,28 @@ were one scraper.
   `WalCorrupted`".
 - A refusal test for each new recovery check.
 
-**Coverage:** 100% branch, with and without the fuzz file.
+**Real senders (testcontainers, added by the user 2026-12-11)**
+- Real Prometheus and vmagent containers, with pinned images, write to a
+  real gregoreo in the test process.
+- What they check:
+  - samples land, with their labels;
+  - a check fires from them;
+  - retries after 503 are idempotent, and the sender counts no failed
+    samples;
+  - Prometheus' answer to a 415 for a 2.0 message is documented;
+  - vmagent's protocol probe falls back to plain remote write;
+  - an HA pair of Prometheus servers gives one stream, and stopping the
+    leader container fails over;
+  - a misconfigured replica is rejected loudly.
+- Why: the unit and differential tests check gregoreo against the spec and
+  reference libraries. Only real senders show their retry, resharding and
+  probe behaviour.
+- They are marked `containers`, run in their own CI job on Linux, are
+  skipped without Docker, and stay outside the 100% gate, like the fuzz
+  file.
+
+**Coverage:** 100% branch, with and without the fuzz file and the container
+tests.
 
 ## Documentation
 

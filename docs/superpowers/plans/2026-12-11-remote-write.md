@@ -42,6 +42,7 @@
   - A sample with only one of the two labels is rejected: "replica label without a cluster label", "cluster label without a replica label".
   - Only samples the registry accepts count.
 - Order in every write: decide, make durable, apply, audit, then answer. The store is called from one thread only.
+- Real senders: testcontainers tests against pinned Prometheus and vmagent images (Task 8). They are marked `containers`, run in their own CI job, and stay outside the 100% coverage gate, like the fuzz file.
 - No legacy-format compatibility. Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Docs and Miro are updated with every model or architecture change, unasked (`docs/event-storming.md` + the board).
 
@@ -336,7 +337,80 @@
 - [ ] **Step 4: Run** the tests, both suites and ruff. Validate the changed Mermaid with the Mermaid Chart validator.
 - [ ] **Step 5: Commit.** "Keeps one stream per HA cluster through writes, restarts and retention (ADR 0034)".
 
-### Task 8: Benchmark through remote write, with an HA run
+### Task 8: Real senders in containers (testcontainers)
+
+**Files:**
+- Create: `tests/containers/` with `conftest.py`, `test_prometheus.py`, `test_vmagent.py`, `test_ha_pair.py` and `targets.py`. `targets.py` is a tiny `/metrics` server in the test process whose values the test controls.
+- Modify:
+  - `pyproject.toml`: the dev group gets `testcontainers`; the pytest config gets a `containers` marker, deselected by default (`-m "not containers"` in `addopts`);
+  - `.github/workflows/ci.yml`: a `containers` job on `ubuntu-latest` running `uv run --locked pytest -m containers --no-cov`;
+  - `docs/adr/0024-tested-like-sqlite.md`: a "Real senders" section;
+  - `README.md`: the Testing section.
+
+**Interfaces:**
+- Consumes:
+  - `serve` and `Writer` (Tasks 4 and 5);
+  - `store.audit()`;
+  - `BatchResult.duplicates` and `not_leader` (Tasks 3 and 7);
+  - `HaConfig` (Task 6).
+- Produces fixtures in `tests/containers/conftest.py`:
+  - `gregoreo_server`: a real store on a temp directory, served on `0.0.0.0` on a free port, in a thread;
+  - `metrics_target`: the controllable `/metrics` server;
+  - `prometheus(config)` and `vmagent(args)`: containers started with `extra_hosts={"host.docker.internal": "host-gateway"}` so they reach both servers on the host;
+  - `eventually(predicate, timeout_s=30)`: polls with a deadline and no fixed sleeps.
+
+Why this task exists:
+- The unit tests prove that gregoreo agrees with the remote write *spec* and with reference libraries.
+- These tests prove that it agrees with the *real senders*:
+  - their retry behaviour;
+  - their queue resharding;
+  - vmagent's protocol probe and fallback;
+  - Prometheus' answer to a 415.
+- These are the places where a spec and an implementation drift.
+
+Rules for these tests:
+- **Pinned images.** Pin by version *and* digest: `prom/prometheus:v3.<x>@sha256:…` and `victoriametrics/vmagent:v1.<x>@sha256:…`. Use the current releases, and write the date in a comment. This is the same practice as the pinned actions in `ci.yml`.
+- **Fast settings.** `scrape_interval: 1s`, plus a remote write `queue_config` with `batch_send_deadline: 1s` and `min_backoff: 100ms`.
+- **Outside the 100% coverage gate**, like the fuzz file is: the gate must hold without them. They run only when Docker is there, and are skipped with a reason when it isn't (macOS CI).
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_prometheus_remote_write_lands_with_its_labels`:
+    1. The target exposes `up_test{job="t"} 1`.
+    2. Prometheus scrapes it and writes to gregoreo.
+    3. `eventually` the series exists in gregoreo, with Prometheus' target labels and `external_labels`.
+    4. Prometheus' own `prometheus_remote_storage_samples_failed_total` is 0, read through its HTTP API.
+  - `test_a_check_fires_from_prometheus_samples`: a threshold check in the tenant config. When the target value crosses it, the notifier receives FIRING.
+  - `test_prometheus_retries_are_idempotent`:
+    1. Make gregoreo answer 503 for N seconds, through a test hook on the writer.
+    2. Prometheus retries.
+    3. Afterwards every scraped timestamp is in the WAL exactly once, and Prometheus counts no failed samples.
+  - `test_prometheus_v2_message_gets_415`:
+    1. Prometheus is configured with `protobuf_message: io.prometheus.write.v2.Request`.
+    2. gregoreo answers 415.
+    3. Assert and *document* what this Prometheus version then does (falls back or drops), and pin it in ADR 0033.
+  - `test_vmagent_falls_back_to_remote_write`: vmagent with `-remoteWrite.url=http://host.docker.internal:<port>/api/v1/write`. Its samples land, and its probe got the answer pinned in Task 4. This is the real check of that pin.
+  - `test_vmagent_retries_are_idempotent`: the same as the Prometheus case.
+  - `test_ha_pair_of_prometheus_gives_one_stream`:
+    1. Two Prometheus containers, with `external_labels` `gregoreo_cluster: it` and `__replica__: p0` / `p1`.
+    2. There is one series, without `__replica__`.
+    3. The audit has one `HaLeaderChanged` (the election).
+    4. The non-leader's requests are answered 204: its failed-samples counter is 0.
+  - `test_ha_failover_when_the_leader_container_stops`:
+    1. Stop the leader container.
+    2. After `failover_timeout` (set to 3 s for the test) the other replica takes over.
+    3. The audit's `HaLeaderChanged` names both replicas.
+    4. The series continues, with a gap no longer than the timeout plus one scrape.
+  - `test_ha_misconfigured_replica_without_cluster_is_rejected_loudly`: one Prometheus with only `__replica__`. Its failed-samples counter grows, and gregoreo stores nothing from it.
+- [ ] **Step 2: Run them and watch them fail.** Run `uv run pytest -m containers --no-cov -v` with Docker running.
+- [ ] **Step 3: Implement** the fixtures and the 503 test hook. A test hook in production code needs a why-comment: it is an injected callable, and it defaults to no-op. If a test shows that a sender behaves differently from what Task 4 or Task 5 assumed, fix the code in this task, add a unit test that pins the real behaviour, and note it in ADR 0033.
+- [ ] **Step 4: Run them.**
+  - The container tests (green).
+  - Both default suites, so that coverage is still 100% without containers and without fuzz.
+  - Ruff.
+  - Push the branch to check the new CI job, but only once the user has agreed to pushes for this branch.
+- [ ] **Step 5: Commit.** "Tests against real Prometheus and vmagent in containers (ADR 0024, 0033)".
+
+### Task 9: Benchmark through remote write, with an HA run
 
 **Files:**
 - Modify:
