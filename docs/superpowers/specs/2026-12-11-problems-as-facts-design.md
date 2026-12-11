@@ -151,37 +151,76 @@ is needed.
 
 ### Live
 
-- **The quarantine fact is written immediately.** `_quarantine` appends
-  `CheckQuarantined` right away, inside dispatch *(my call)*. Its LSN F
-  directly follows L. In `append_batch` it lands between the batch's
-  records, and the check sees nothing after F, so no `Delivered`,
-  `ConfigApplied` or snapshot can fall between L and F.
-- **Delivery facts are written by `deliver()`** when the round's outcome
-  changes from success to failure, or back.
-- **If a fact's append fails, the store fails stop**, as for any other log
-  write.
+**Which quarantines get a fact.** Every `Check` that is quarantined while
+the store runs live gets a fact. This includes a warm-up quarantine of an
+identity that is being applied, since that check is configured but blind
+from the start. A projection that is not a `Check` gets none *(my call)*:
+it has no identity, and its problem could never close. Whether the store is
+live or replaying is an explicit mode, so `_quarantine` never appends during
+replay *(my call)*.
+
+**The quarantine fact is written right away.** `_quarantine` appends
+`CheckQuarantined` as soon as the check is taken out of dispatch *(my
+call)*. The invariant is: **after L, the check sees nothing**. Other records
+may lie between L and F. The rest of L's batch record, or the other parts of
+a delivery round, can sit there, and that is harmless, because the check is
+already out of dispatch and was drained by the salvage rule at the moment
+of quarantine.
+
+**When delivery is failing.** Delivery has a two-state machine *(my call)*:
+
+- **`DeliveryFailing`** is written when a round ends with a failure while
+  no delivery problem is open. A round that sends some notifications and
+  then fails is a failure: its `Delivered` comes first, then `Failing`. The
+  fact names the notification that failed by its full identity (check,
+  version, group, LSN), not by LSN alone.
+- **`DeliveryRestored`** is written when a round ends without a failure
+  while the problem is open. This includes a round with nothing pending.
+  After a restart, owed decisions may have been superseded (a later
+  `CheckRemoved`), so pending can empty without anything being sent. The
+  problem must still close.
+
+**Facts are audited with their batch.** The facts written during a batch or
+a delivery round go into that batch's audit order, sorted by LSN with
+everything else *(my call)*. Auditing F on its own would move `audited_to`
+past decisions that are not yet audited, and a crash would lose them for
+good (ADR 0031).
+
+**A failed append fails the store.** If any fact's append fails, the store
+fails stop, as for any other log write.
 
 ### Recovery
 
-- **Replay obeys `CheckQuarantined`.** For an active check, it quarantines
-  the check with the salvage rule: decisions with `lsn < L` are kept, and
-  everything from L on is dropped before any drain. Live, the check made no
-  decisions between L and F. The fact is a no-op in two cases:
-  - for a check already quarantined at L, which is a deterministic bug that
-    replay hit itself;
-  - for an identity that is not configured.
-- **A fact whose `at` is not below its own LSN is refused.** The log is
-  inconsistent, and the medium is not changed.
-- **Recovery writes a missing quarantine fact.** When replay re-derives a
-  quarantine with no fact (a crash between L and F), recovery appends the
-  fact after replay and before delivery *(my call)*, the same way it
-  already appends a `ConfigApplied`. Otherwise a deterministic bug plus a
-  crash in that window would be silent again. An environmental error plus a
-  crash before F leaves no fact and no quarantine: what was never durable
-  did not happen.
-- **Delivery state starts from the last delivery fact.** If the last fact
-  is `DeliveryFailing`, the problem is open after a restart, and the next
-  successful round restores it.
+**A pre-pass reads the quarantine facts** *(my call)*. Before replay, it
+collects every `CheckQuarantined` from the snapshot and the retained
+records. Replay then quarantines each of those checks **at L itself**, live
+or not, so the check never applies L or anything after it. Without the
+pre-pass, an environmental error that doesn't repeat would let the check
+run past L on replay, possibly through a drain, and those decisions would
+then have to be undone. The pre-pass reads the log twice. Correctness comes
+first (ADR 0022).
+
+**A fact for an identity that isn't configured is a no-op.**
+
+**A fact whose `at` is not below its own LSN is refused.** The log is
+inconsistent, and the medium is left unchanged.
+
+**Recovery writes a missing fact.** If replay quarantines a configured
+check with no fact (a crash between L and F), recovery appends the fact
+after replay and before delivery, just as it already appends a
+`ConfigApplied`. Otherwise a deterministic bug plus a crash in that window
+would be silent again.
+
+An environmental error plus a crash before F leaves no fact and no
+quarantine. Something that was never durable did not happen.
+
+**Delivery state comes from the last delivery fact.** If the last one is
+`DeliveryFailing`, the problem is open after a restart. The first round
+then restores it or keeps it open.
+
+**Quarantine errors are values.** A quarantine's error is stored and
+restored as a value: type name plus message, bounded. It is never an
+exception object. `Quarantine.error` becomes that value type *(my call)*.
 
 ### Where the open problems live
 
@@ -196,6 +235,23 @@ of the snapshot.
 
 ### `GET /status`
 
+**How it reads the state** *(my call)*. Only the writer thread touches the
+store. After every batch and every delivery round, the writer publishes an
+immutable view of the open problems and the numbers `impact` needs: frozen
+alerts per check, pending count, the oldest pending LSN and `durable_lsn`.
+The HTTP handler reads the last published view.
+
+The other options were rejected:
+
+- **Asking through the writer queue.** It would answer 503 exactly when the
+  queue is full, and it would wait behind a slow `notify()`.
+- **A lock shared with the writer.** It would break the single-writer
+  invariant.
+
+So `/status` may be one batch or round stale, and it says how stale with
+`as_of_lsn`. A writer stuck in `notify()` shows up as an `as_of_lsn` that
+stops moving, which a monitor can watch.
+
 Served by `serve`, next to `/health`:
 
 - `/health` answers whether the process is up.
@@ -205,7 +261,7 @@ The body is JSON:
 
 ```json
 {"status": "ok" | "degraded",
- "durable_lsn": 918273,
+ "durable_lsn": 918273, "as_of_lsn": 918273,
  "problems": [{"id": 917005, "kind": "check_quarantined",
                "subject": "high_latency@3f9a1c",
                "since": {"lsn": 917005, "at": "2026-12-11T14:02:11Z"},
