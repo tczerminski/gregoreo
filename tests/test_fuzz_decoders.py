@@ -846,7 +846,12 @@ _AUDIT_ENTRIES = st.one_of(
         ),
     ),
     st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
-    st.builds(HaLeaderEntry, _U64, _HA_CHANGES),
+    st.builds(
+        HaLeaderEntry,
+        _U64,
+        _HA_CHANGES,
+        st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
+    ),
     st.builds(HaConfigEntry, _U64, st.builds(HaConfigApplied, st.none() | _HA_CONFIGS, _I64)),
 )
 
@@ -1003,3 +1008,15 @@ def test_a_damaged_zstd_frame_decodes_or_is_refused(series, checksum, data):
     del frame[data.draw(st.integers(0, len(frame))) :]
     frame += data.draw(st.binary(max_size=8))
     _decodes_or_is_refused_as_encoded(bytes(frame), "zstd")
+
+
+@given(_U64, _HA_CHANGES, _LABELS, st.integers(0, 2**64 - 1))
+def test_an_ha_leader_entry_keeps_any_value_bit_for_bit(lsn, change, labels, bits):
+    # NaN included, with any payload: a staleness marker can elect, so the
+    # entry keeps it. Compared by bits, as NaN != NaN.
+    value = struct.unpack("<d", struct.pack("<Q", bits))[0]
+    entry = HaLeaderEntry(lsn, change, DecidingSample(labels, value))
+    [back] = decode_write(encode_write([entry]))
+    assert isinstance(back, HaLeaderEntry)
+    assert (back.lsn, back.change, back.sample.labels) == (lsn, change, labels)
+    assert struct.pack("<d", back.sample.value) == struct.pack("<d", value)

@@ -196,7 +196,9 @@ def _delivered(audited: Audited) -> DeliveredEntry:
 
 def _ha_leader(audited: Audited) -> HaLeaderEntry:
     assert isinstance(audited.event, HaLeaderChanged)
-    return HaLeaderEntry(audited.lsn, audited.event)
+    if audited.sample is None:
+        raise ValueError(f"an HA leader change at LSN {audited.lsn} without its sample")
+    return HaLeaderEntry(audited.lsn, audited.event, audited.sample)
 
 
 def _ha_config(audited: Audited) -> HaConfigEntry:
@@ -307,7 +309,11 @@ def _encode_body(entry: AuditEntry) -> bytes:
         case DeliveredEntry():
             return encode_delivered(entry.delivered)
         case HaLeaderEntry():
-            return encode_ha_leader_changed(entry.change)
+            return (
+                encode_ha_leader_changed(entry.change)
+                + encode_labels(entry.sample.labels)
+                + _VALUE.pack(entry.sample.value)
+            )
         case HaConfigEntry():  # pragma: no branch (the nine kinds are every entry)
             return encode_ha_config_applied(entry.applied)
 
@@ -339,8 +345,10 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 entry = DeliveredEntry(lsn, decode_delivered(body))
             case AuditKind.HA_LEADER_CHANGED:
                 change, pos = decode_ha_leader_changed(body, 0)
-                _end(body, pos)
-                entry = HaLeaderEntry(lsn, change)
+                labels, pos = decode_labels(body, pos)
+                (value,) = _unpack(_VALUE, body, pos)
+                _end(body, pos + _VALUE.size)
+                entry = HaLeaderEntry(lsn, change, DecidingSample(labels, value))
             case AuditKind.HA_CONFIG_APPLIED:
                 entry = HaConfigEntry(lsn, decode_ha_config_applied(body))
             case _:

@@ -65,7 +65,7 @@ from gregoreo.infrastructure.audit_log import (
     encode_write,
     write_records,
 )
-from gregoreo.infrastructure.event_log import RecordType
+from gregoreo.infrastructure.event_log import RecordType, encode_ha_leader_changed
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
@@ -1014,6 +1014,9 @@ def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written():
 # --- HA (docs/adr/0034) ---------------------------------------------------------------
 
 
+_HA_SAMPLE = DecidingSample(Labels.of({"__name__": "cpu", "gregoreo_cluster": "prod-eu"}), 0.5)
+
+
 def test_ha_audit_kinds_are_the_ones_the_spec_fixes():
     assert (AuditKind.HA_LEADER_CHANGED, AuditKind.HA_CONFIG_APPLIED) == (7, 8)
 
@@ -1023,11 +1026,11 @@ def test_ha_audit_kinds_are_the_ones_the_spec_fixes():
     [
         (
             HaLeaderChanged("prod-eu", "a", "b", 33_000),
-            HaLeaderEntry(4096, HaLeaderChanged("prod-eu", "a", "b", 33_000)),
+            HaLeaderEntry(4096, HaLeaderChanged("prod-eu", "a", "b", 33_000), _HA_SAMPLE),
         ),
         (
             HaLeaderChanged("prod-eu", None, "a", 1_000),
-            HaLeaderEntry(4096, HaLeaderChanged("prod-eu", None, "a", 1_000)),
+            HaLeaderEntry(4096, HaLeaderChanged("prod-eu", None, "a", 1_000), _HA_SAMPLE),
         ),
         (
             HaConfigApplied(HaConfig(), 1_700_000_000_000),
@@ -1039,7 +1042,7 @@ def test_ha_audit_kinds_are_the_ones_the_spec_fixes():
 def test_ha_facts_are_audited_and_read_on_their_own(event, entry):
     # "Why did this alert resolve at 03:12": replica a went silent, b took
     # over at 33 s. The entry says so without the WAL record it came from.
-    assert encode_entry(Audited(4096, event)) == entry
+    assert encode_entry(Audited(4096, event, sample=_HA_SAMPLE)) == entry
     [record] = write_records([entry])
     assert decode_write(record[1:]) == [entry]
 
@@ -1050,7 +1053,7 @@ def test_ha_facts_are_audited_and_read_on_their_own(event, entry):
         (AuditKind.HA_LEADER_CHANGED, b"\x00" * 5, "truncated leader change"),
         (
             AuditKind.HA_LEADER_CHANGED,
-            encode_body(HaLeaderEntry(0, HaLeaderChanged("c", None, "a", 1))) + b"x",
+            encode_body(HaLeaderEntry(0, HaLeaderChanged("c", None, "a", 1), _HA_SAMPLE)) + b"x",
             "trailing bytes in audit entry",
         ),
         (
@@ -1065,6 +1068,51 @@ def test_ha_facts_are_audited_and_read_on_their_own(event, entry):
 def test_a_damaged_ha_entry_is_corruption(kind, body, match):
     with pytest.raises(WalCorrupted, match=match):
         decode_body(kind, body, 0)
+
+
+def _bits(v: float) -> bytes:
+    return struct.pack("<d", v)
+
+
+_STALENESS = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
+
+
+@pytest.mark.parametrize("value", [0.5, _STALENESS], ids=["a value", "a staleness marker"])
+def test_ha_leader_entry_round_trips_its_sample(value):
+    # Dataclass == is False for NaN, so the value is compared by its bits. A
+    # staleness marker that reaches the log can elect a leader (unlike a
+    # transition's sample, which a NaN never decides), so the entry keeps NaN
+    # and its exact payload. Options were refusing NaN (an audit that can't
+    # record a real election) or this.
+    change = HaLeaderChanged("prod-eu", "a", "b", 33_000)
+    labels = Labels.of({"__name__": "cpu", "gregoreo_cluster": "prod-eu"})
+    entry = HaLeaderEntry(7, change, DecidingSample(labels, value))
+    [back] = decode_write(encode_write([entry]))
+    assert isinstance(back, HaLeaderEntry)
+    assert back.change == change
+    assert back.sample.labels == labels
+    assert _bits(back.sample.value) == _bits(value)
+    assert decode_body(AuditKind.HA_LEADER_CHANGED, encode_body(entry), 7).lsn == 7
+
+
+def test_ha_leader_entry_without_its_sample_is_refused():
+    # An entry of the old layout (the WAL payload alone) is damage, never
+    # misread: the labels' count is missing, so decoding runs out of bytes.
+    # The medium is left as it was.
+    m = _audited_medium()
+    change = HaLeaderChanged("eu", None, "a", 1)
+    old = encode_ha_leader_changed(change)
+    entry = struct.pack("<QBI", 10**6, AuditKind.HA_LEADER_CHANGED, len(old)) + old
+    _append_audit(m, encode_audit_record(False, entry))
+    snap._refuses(m, "truncated", checks=[_hot()])
+
+
+def test_an_ha_change_handed_over_without_its_sample_is_not_encoded():
+    # Why a refusal and not an empty sample: an entry that hides that its cause
+    # is unknown is worse than a write that fails loudly (the drop's labels
+    # are refused the same way).
+    with pytest.raises(ValueError, match="without its sample"):
+        encode_entry(Audited(1, HaLeaderChanged("eu", None, "a", 1)))
 
 
 def test_leader_change_reads_on_its_own_in_the_audit():
@@ -1087,7 +1135,13 @@ def test_leader_change_reads_on_its_own_in_the_audit():
     ]
     assert entries[0] == HaConfigEntry(entries[0].lsn, HaConfigApplied(HaConfig(), 1_000))
     change = entries[2]
-    assert change == HaLeaderEntry(change.lsn, HaLeaderChanged("eu", None, "a", 1))
+    # The sample that caused it: the stored labels (the cluster kept, the
+    # replica label removed, ADR 0035) and its value.
+    assert change == HaLeaderEntry(
+        change.lsn,
+        HaLeaderChanged("eu", None, "a", 1),
+        DecidingSample(Labels.of({**CPU, "gregoreo_cluster": "eu"}), 99.0),
+    )
     assert change.lsn < entries[3].lsn == lsn
 
 

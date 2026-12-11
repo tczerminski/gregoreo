@@ -27,7 +27,7 @@ from gregoreo.domain import (
     SeriesRegistry,
     UnknownSeries,
 )
-from gregoreo.domain.audit import DATA_EVENTS, Audited, AuditEntry
+from gregoreo.domain.audit import DATA_EVENTS, Audited, AuditEntry, DecidingSample
 from gregoreo.domain.checks import (
     AlertTransition,
     Cause,
@@ -544,7 +544,7 @@ class TimeSeriesStore:
         # both are in one record: durable together or not at all.
         batch = self._registry.batch(*self._bounds())
         ha = self._ha.batch()
-        accepted: list[tuple[int, list[DomainEvent]]] = []
+        accepted: list[tuple[int, list[DomainEvent], DecidingSample]] = []
         encoded: list[Any] = []
         rejected: list[tuple[int, Exception]] = []
         duplicates: list[int] = []
@@ -583,15 +583,17 @@ class TimeSeriesStore:
                 ha.undo()  # nor its election or takeover
                 rejected.append((index, error))
                 continue
-            accepted.append((index, events))
+            # The sample as stored, which a change's audit entry carries as its
+            # cause: the WAL event holds neither its labels nor its value.
+            accepted.append((index, events, DecidingSample(Labels.of(stripped), value)))
         lsns: list[int | None] = [None] * count
         if accepted:
             facts: list[Audited] = []
             for position, event_lsns in self._log.append_encoded(encoded):
-                index, events = accepted[position]
+                index, events, sample = accepted[position]
                 for event, lsn in zip(events, event_lsns, strict=True):
                     if isinstance(event, HaLeaderChanged):
-                        facts.append(Audited(lsn, event))
+                        facts.append(Audited(lsn, event, sample=sample))
                     self._dispatch(Recorded(lsn, event))
                 lsns[index] = event_lsns[-1]  # the sample: after its change, if any
             self._log.audit(self._audit_order(facts, self._decided()))
