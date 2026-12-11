@@ -360,6 +360,7 @@ def _wal_end(m: MemoryMedium) -> int:
     log = TenantLog(m, 200)
     try:
         list(log.recover()[1])
+        log.finish_recovery()
         return log.segments()[-1].end
     finally:
         log.close()
@@ -610,6 +611,7 @@ def test_a_segment_the_audit_has_not_reached_is_not_deleted():
     m = MemoryMedium()
     log = TenantLog(m, 32, new_log_id=lambda: snap.LOG_A)
     list(log.recover()[1])
+    log.finish_recovery()
     log.audit([])
     for t in (1, 2):
         list(log.append_encoded([log.encode([*_defined(t), *_sampled(t)])]))
@@ -1268,6 +1270,7 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries():
     m = MemoryMedium()
     log = TenantLog(m, 4096, new_log_id=lambda: snap.LOG_A)
     list(log.recover()[1])
+    log.finish_recovery()
     # A quarantine failed at LSN 0, below its own (refused otherwise).
     facts = [QUARANTINED[2], FAILING[0], RESTORED[0]]
     recorded = [r for fact in facts for r in log.append(fact)]

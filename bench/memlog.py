@@ -65,6 +65,9 @@ class MemoryEventLog:
             raise NotImplementedError("the memory log keeps no history")
         return iter(())
 
+    def finish_recovery(self) -> None:
+        pass  # nothing kept, so nothing to repair
+
     def next_series_id(self) -> int:
         return 0  # keeps nothing, so no series it doesn't replay
 

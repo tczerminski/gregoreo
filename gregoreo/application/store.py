@@ -115,6 +115,16 @@ class EventLog(Protocol):
         and the projections that aren't restored from it need them."""
         ...
 
+    def finish_recovery(self) -> None:
+        """Once every event `recover` gave was read, and the reader refused nothing:
+        make the log's repairs (cut torn tails, complete what derived files
+        lack) and take writes from then on.
+
+        Deferred out of the read so a log the store refuses during its
+        replay (a snapshot it can't restore) is left exactly as found, as one
+        the log refuses itself is (docs/adr/0024)."""
+        ...
+
     def first_snapshot(self) -> Snapshot | None:
         """Once `recover` was called: the snapshot the oldest retained events
         follow, None if the log keeps none (it then holds every event).
@@ -400,17 +410,21 @@ class TimeSeriesStore:
         # those decisions would then have to be undone), (b) obeying a fact
         # when replay meets it (it comes after L, so (a)'s undo again) or
         # (c) a pass ahead of replay (this). It reads the log twice: once
-        # here, through `recover`'s own read, which checks every record and
-        # makes the log's repairs (a torn tail cut, the catalog completed)
-        # at its end; then the replay, through `read`. Correctness first,
-        # speed later (docs/adr/0022): a start decodes the retained log
-        # twice. The order matters for refusals: a record the log refuses
-        # (a quarantine not after its failed LSN, damage) stops this first
-        # read before its repairs, so the medium is left as found. The cost:
-        # what only the store refuses during replay (a snapshot section that
-        # isn't its check type's, MalformedState) now comes after those
-        # repairs; they change nothing a refused log is kept for (an
-        # unacknowledged torn tail, derived catalog entries).
+        # here, through `recover`'s own read, which checks every record; then
+        # the replay, through `read`. Correctness first, speed later
+        # (docs/adr/0022): a start decodes the retained log twice.
+        #
+        # A refused log is left exactly as found (docs/adr/0024, 0030), also
+        # when the store refuses it in the replay, after the first read has
+        # passed. The log's repairs (torn tails cut, the catalog completed)
+        # wait for finish_recovery, called once the replay is over. Options
+        # were (a) every refusal in the first read (impossible: the store
+        # refuses a snapshot section only by restoring it, which needs the
+        # registry replayed up to the snapshot), (b) a separate scan that
+        # changes nothing before the read that repairs (a copy of every
+        # check the log's read makes, to keep in step) or (c) deferring the
+        # repairs (this): the log's reads stop at a torn tail until it is cut,
+        # and it takes no write before.
         self._facts, orphaned = self._prepass(snapshot, recovered)
         entries = self._log.read()
         # docs/adr/0034. Each HA cluster's leader, from the oldest snapshot
@@ -504,6 +518,9 @@ class TimeSeriesStore:
         # segment, so the store's own logs never leave one; a log that does
         # still gets its checks taken out.
         self._obey(None)
+        # Nothing can refuse the log any more: now its repairs, before the
+        # first write (the audit's catch-up below).
+        self._log.finish_recovery()
         # The replay loop is over: from here on the store writes as a live
         # one does (the HA config, the config, delivery's facts below).
         self._live = True

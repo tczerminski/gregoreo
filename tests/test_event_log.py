@@ -12,6 +12,7 @@ import struct
 
 import pytest
 
+from gregoreo.application.store import TimeSeriesStore
 from gregoreo.domain import (
     CheckQuarantined,
     Delivered,
@@ -33,6 +34,7 @@ from gregoreo.domain import (
 from gregoreo.domain.checks import CheckState
 from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
+from gregoreo.domain.registry import UnknownSeries
 from gregoreo.infrastructure.event_log import (
     EntryType,
     RecordType,
@@ -733,6 +735,7 @@ def test_problem_facts_go_into_a_segment_like_any_other_fact():
     m = MemoryMedium()
     log = TenantLog(m, 4096)
     list(log.recover()[1])
+    log.finish_recovery()
     facts = [QUARANTINED[2], FAILING[1], RESTORED[1]]
     written = [r for event in facts for r in log.append(event)]
     log.close()
@@ -915,3 +918,22 @@ def test_a_damaged_problem_fact_is_corruption(rtype, payload, match):
         list(decode_record(0, rtype, payload))
     with pytest.raises(WalCorrupted):
         list(_log_holding(rtype, payload).recover()[1])
+
+
+def test_a_log_its_reader_refuses_keeps_its_torn_tail():
+    # The store replays a WAL whose sample names a series never defined: it
+    # refuses the log during the replay, after the log's own read passed.
+    # The torn tail is cut only by finish_recovery, so the file is left as
+    # found, as one the log refuses itself is (docs/adr/0024).
+    medium = MemoryMedium()
+    f = medium.open("log")
+    list(f.recover())
+    f.append(
+        RecordType.EVENTS, WalEventLog.encode([SampleAppended(SeriesId(7), Sample(1, 1.0))]).data
+    )
+    medium = medium.crash()
+    medium.tear("log")
+    before = list(medium._files["log"].entries)
+    with pytest.raises(UnknownSeries, match="undefined series 7"):
+        TimeSeriesStore(WalEventLog(medium.open("log")), [])
+    assert medium._files["log"].entries == before

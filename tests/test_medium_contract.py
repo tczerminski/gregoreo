@@ -286,8 +286,8 @@ def test_a_torn_tail_can_be_left_until_the_caller_has_checked_more(f_factory):
     assert f_factory.size() == size  # nothing cut yet...
     with pytest.raises(RuntimeError):  # ...so nothing may be written after it
         g.append(2, b"b")
-    with pytest.raises(RuntimeError):
-        list(g.read())
+    # Read stops at it: a reader checks the records before the cut is made.
+    assert [(lsn, p) for lsn, _, p in g.read()] == [(first, b"a")]
     g.cut_tail()
     assert f_factory.size() == g.end == first + HEADER_SIZE + 1
     assert g.append(2, b"b") == first + HEADER_SIZE + 1

@@ -153,7 +153,8 @@ class WriteAheadLog:
         the file is left as it is (docs/adr/0025).
 
         `cut=False`: a torn tail is found but left; `cut_tail` cuts it, and
-        until then the file is not recovered (append and read refuse).
+        until then the file is not recovered: append refuses, read stops at
+        the tail.
         """
         self._lsn = None
         self._torn_at = None
@@ -206,9 +207,16 @@ class WriteAheadLog:
         self._lsn, self._torn_at = at, None
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
-        """Yield (lsn, rtype, payload) of durable records from `start`; never modifies the file."""
+        """Yield (lsn, rtype, payload) of durable records from `start`; never modifies the file.
+
+        Also while a torn tail `recover(cut=False)` found waits for `cut_tail`:
+        up to it. A log that defers its repairs until its reader has checked
+        everything (the store's replay, see EventLog.finish_recovery) reads
+        its records before the cut; append still refuses until then.
+        """
+        stop = self._torn_at if self._torn_at is not None else self.end
         try:
-            yield from self._scan(start, self.end)
+            yield from self._scan(start, stop)
         except _InvalidRecord as invalid:
             raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
 

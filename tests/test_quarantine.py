@@ -763,6 +763,9 @@ class _SnapshotOnly:
     def first_snapshot(self) -> None:
         return None
 
+    def finish_recovery(self) -> None:
+        pass
+
     def next_series_id(self) -> int:
         return 0
 
@@ -807,6 +810,7 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past):
     medium = medium.crash()
     log = TenantLog(medium, _SEGMENT)
     list(log.recover()[1])
+    log.finish_recovery()
     end = log.segments()[-1].end
     log.append(CheckQuarantined("cpu_high@1", end + past, None, ErrorValue("E", ""), 0))
     log.close()
@@ -900,6 +904,7 @@ def test_a_crash_around_a_quarantine_fact_recovers_to_one_fact_audited_once(scen
         log = TenantLog(_copy(medium), _SEGMENT)
         try:
             list(log.recover()[1])
+            log.finish_recovery()
             end = log.segments()[-1].end
         finally:
             log.close()

@@ -284,8 +284,15 @@ class WalEventLog:
         return None  # one file, never cut: every event is replayed, from no state
 
     def _replay(self) -> Iterator[Recorded[DomainEvent]]:
-        for lsn, rtype, payload in self._wal.recover():
+        # Not cut here: a torn tail waits for finish_recovery, so a log its
+        # reader refuses is left as found (see TenantLog.finish_recovery).
+        for lsn, rtype, payload in self._wal.recover(cut=False):
             yield from decode_record(lsn, rtype, payload)
+
+    def finish_recovery(self) -> None:
+        """Cut the torn tail recovery found, once every event was read and the
+        reader refused nothing; then the log takes writes."""
+        self._wal.cut_tail()
 
     def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]:
         for lsn, rtype, payload in self._wal.read(start):
