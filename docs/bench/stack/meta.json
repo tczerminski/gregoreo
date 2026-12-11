@@ -1,10 +1,10 @@
 {
   "preset": "full",
-  "commit": "19c4078",
+  "commit": "28b99e2",
   "victoriametrics": "v1.158.0",
   "python": "3.13.13",
   "machine": "x86_64",
-  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "cpu": "AMD EPYC 7763 64-Core Processor",
   "cpu_count": 4,
   "os": "Linux 7.0.0-1020-azure",
   "scrape_s": 10,
