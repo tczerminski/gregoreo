@@ -322,7 +322,7 @@ Why gregoreo is shaped this way, including the options it didn't take, is in
 
 ## Development
 
-Requires Python 3.13 and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv run pytest

@@ -3,7 +3,7 @@ name = "gregoreo"
 version = "0.1.0"
 description = "A time series database where alerting checks are materialized views evaluated in the write path"
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.14"
 dependencies = []
 
 [tool.pytest.ini_options]

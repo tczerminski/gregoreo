@@ -44,3 +44,13 @@ escalations.
 - Code favours clarity and verifiable behaviour over speed.
 - Tests should describe behaviour, not Python internals, so they can serve
   as the specification for the Rust version.
+
+## Update 2026-12-11: Python 3.14
+
+The prototype moves from 3.13 to 3.14, the latest stable release (3.15 is
+still in beta). The reason is `compression.zstd` (PEP 784): vmagent's
+protocol needs a zstd decoder (ADR 0033), and the standard library now has
+one, so runtime dependencies stay at zero. The alternatives were a
+third-party wheel (a runtime dependency for one codec) or a hand-written
+decoder (an order of magnitude more code than snappy, and slow in pure
+Python). The whole suite passed on 3.14 unchanged, at 100% branch coverage.
