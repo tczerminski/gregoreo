@@ -89,13 +89,15 @@
 **Files:**
 - Create: `gregoreo/infrastructure/remote_write.py`
 - Test: `tests/test_remote_write.py`, plus a fuzz case in `tests/test_fuzz_decoders.py`
+- Create: `tests/rw_reference.py`, a test-only reference encoder that Tasks 4, 5, 7 and 8 reuse
 - Modify: `pyproject.toml` (dev: `protobuf`); `uv.lock`
 
 **Interfaces:**
 - Produces:
   - `@dataclass(frozen=True) class TimeSeries: labels: tuple[tuple[str, str], ...]; samples: tuple[tuple[int, float], ...]; histograms: int`. The labels are as sent, in order. `histograms` is a count of native histograms, which are not decoded.
   - `decode(data: bytes) -> list[TimeSeries]`;
-  - `ProtobufError(ValueError)`.
+  - `ProtobufError(ValueError)`;
+  - in `tests/rw_reference.py`: `encode_write_request(series: list[TimeSeries], *, snappy: bool = True) -> bytes`. It is built on `descriptor_pb2` plus `message_factory`, and compressed with `cramjam.snappy.compress_raw`.
 - Field numbers:
   - `WriteRequest.timeseries=1`, with `metadata=3` skipped;
   - `TimeSeries.labels=1`, `samples=2`, `exemplars=3` (skipped), `histograms=4` (counted);
@@ -126,7 +128,7 @@
   - `gregoreo/domain/series.py` (a lookup by timestamp);
   - `gregoreo/application/store.py` (`BatchResult`);
   - `docs/adr/0013-group-commit-one-record-per-batch.md` (a note).
-- Test: `tests/test_batch.py`, `tests/test_store.py`, `tests/test_faults.py` or the existing crash-sweep module for batches
+- Test: `tests/test_batch.py` (the unit tests) and `tests/test_store.py` (the `for_each_failure` resend sweep)
 
 **Interfaces:**
 - Produces:
@@ -345,7 +347,7 @@
 - Test: `tests/test_stack.py`, `tests/test_bench.py`
 
 **Interfaces:**
-- Consumes: the Task 2 reference encoder approach (bench-only `protobuf` plus `cramjam`).
+- Consumes: the Task 2 reference encoder approach (bench-only `protobuf` plus `cramjam`). Bench code can't import `tests/`, so copy `encode_write_request` into `bench/remote_write_client.py`, and add a test asserting that both produce identical bytes.
 - Produces: `bench stack --protocol remote_write|text`, with `remote_write` as the default. Adds `--ha`, which sends from two replicas with different `__replica__` and the same `gregoreo_cluster`. On VictoriaMetrics it sets `-dedup.minScrapeInterval` to the scrape interval, the way an HA pair would be set up there. A comment says why.
 
 - [ ] **Step 1: Write the failing tests.**
