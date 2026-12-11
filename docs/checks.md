@@ -206,11 +206,6 @@ would let it through, although no host has a problem. Per series,
 thousand. That is also how Prometheus counts `for`: per alert instance,
 before Alertmanager groups the instances into one notification.
 
-The price is the diagram above: a problem that moves from host to host,
-each host bad for less than `for_duration`, never fires. Catching that is
-a different question ("at least k series bad at once"), and it would get
-its own check type. It is not built.
-
 ## A removed or changed check
 
 A check's identity is its name and a hash of its definition,
