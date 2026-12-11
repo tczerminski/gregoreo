@@ -1,0 +1,106 @@
+# 36. The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle
+
+- Status: Accepted
+- Date: 2026-12-11
+- Refines: 0022 (which named Rust without weighing the alternatives)
+
+## Context
+
+ADR 0022 says that once the feature set is good, gregoreo is rewritten in
+Rust. That was a direction, not a decision. Remote write, HA pairs and the
+audit have since shown what the language has to carry:
+
+1. **Decoders of untrusted network input.** Protobuf, snappy, zstd and the
+   text format today. The PromQL parser later.
+2. **A deterministic core.** The WAL, replay, projections, the hash chain
+   and snapshots. It is tested the SQLite way (ADR 0024): crash sweeps,
+   refusal tests, equivalence machines, fuzzing.
+3. **Plain but real concurrency.** HTTP request threads and one writer
+   thread (ADR 0033). A separate query process (ADR 0032).
+4. **An ecosystem for the roadmap.** Object storage for cold segments.
+   zstd, and possibly OpenZL, for compressed segments. An MCP server
+   (agents explain alerts and, later, act). A PromQL parser. HTTP.
+
+## Options
+
+- **Rust.**
+  - Memory safety where an error is most likely and most costly: in the
+    decoders.
+  - `Send` and `Sync` check the single-writer design at compile time.
+  - Its ecosystem covers the roadmap:
+    - `object_store` for S3, GCS and Azure;
+    - `prost` and `zstd`;
+    - `axum` and `hyper`;
+    - `promql-parser`, the parser GreptimeDB uses;
+    - the official MCP SDK.
+  - Its testing tools match ours:
+    - `proptest` for properties, as Hypothesis does here;
+    - `cargo-fuzz`;
+    - `loom` to model-check the concurrency;
+    - `cargo llvm-cov` for branch coverage.
+  - Prior art: InfluxDB 3, GreptimeDB, Vector.
+  - Cost: the learning curve, and async, which can make a simple system
+    complicated.
+- **Zig.** It is the closest in philosophy. TigerBeetle has a WAL, a hash
+  chain, static allocation, and deterministic simulation as its main test
+  method. Against it:
+  - The language is still before 1.0, and each release breaks code.
+  - The ecosystem has no mature S3 client, protobuf or MCP, so we would
+    write all of it.
+  - Bounds are checked, but use-after-free is not prevented.
+- **C.** SQLite shows it can be done, with a test suite hundreds of times
+  larger than the code, and still CVEs. Decoders of network input in C
+  breed vulnerabilities. There is no ecosystem for HTTP, S3 or MCP.
+- **Jai.** It is not publicly released. A showcase that nobody can build
+  is disqualified.
+- **Go.** The language of Prometheus, VictoriaMetrics and Mimir, and of
+  the author's earlier remote write relay. Against it:
+  - less control over memory and data layout;
+  - garbage-collector pauses on the alerting path;
+  - nothing to set gregoreo apart in its own ecosystem.
+
+## Decision
+
+**Rust**, decided by the user on 2026-12-11, built on three rules.
+
+1. **A synchronous core; async only at the edges.**
+   - The store, the WAL, the projections and retention are plain,
+     single-threaded, deterministic code with no `async`, as they are
+     today.
+   - `tokio` serves HTTP and object storage.
+   - The two meet through a channel to the writer thread.
+   - The current Python architecture already has this shape (ADR 0033).
+     Async inside the core would make its order of events depend on a
+     scheduler, which would break replay determinism and the equivalence
+     tests.
+2. **Deterministic simulation, borrowed from TigerBeetle.** The clock, the
+   medium and the network are injected, and a seed replays any run.
+   `for_each_failure` and `MemoryMedium` are its seed in the Python code.
+3. **The Python prototype stays, as the oracle.**
+   - The log format is versioned bytes. The Rust and Python
+     implementations must each open the other's logs.
+   - Differential tests feed both the same inputs and files, and compare
+     events, decisions, refusals and the audit. Two independent
+     implementations of one specification is a differential test in the
+     full sense (ADR 0024).
+   - The Python code is not deleted when Rust catches up. It becomes an
+     executable specification.
+
+The rewrite still waits for the feature set (ADR 0022). This ADR decides
+the language and the rules. It does not set the date.
+
+## Consequences
+
+- **Format changes need care.** Every format change must be made in both
+  implementations, or the oracle stops being one. Format versions (the
+  WAL, snapshots, the audit) become a contract between them, not only
+  between versions of one program.
+- **The ADRs stay the specification.** The Rust code cites them as the
+  Python code does.
+- **Performance comparisons change their subject.** The stack benchmark
+  (ADR 0014) stays, but with Rust it measures the design, not the
+  interpreter. Python numbers stay recorded, not chased (ADR 0022).
+- **Some Python dependencies are temporary.** The test-only ones (`cramjam`,
+  `protobuf`, `zstandard`, Hypothesis) are reference implementations. In
+  Rust their roles go to independent crates, or to the Python
+  implementation itself.

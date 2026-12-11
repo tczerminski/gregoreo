@@ -1,6 +1,6 @@
 # 22. The Python prototype aims at correct features; performance waits for a Rust rewrite
 
-- Status: Accepted
+- Status: Accepted; refined by 0036 (the language and its rules)
 - Date: 2026-12-10
 
 ## Context
