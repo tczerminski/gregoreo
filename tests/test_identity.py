@@ -24,6 +24,7 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import (
     AlertTransition,
+    Cause,
     CheckRemoved,
     CheckState,
     Notification,
@@ -434,7 +435,9 @@ def test_config_applied_lists_identities_sorted_and_unique():
 
 def _decided(check, version, host, frm, to, lsn) -> AlertTransition:
     group = Labels.of({"host": host})
-    return AlertTransition(check, version, group, frm, to, lsn, 0, SeriesId(1), Labels.of(CPU), 0.0)
+    return AlertTransition(
+        check, version, group, frm, to, lsn, 0, SeriesId(1), Labels.of(CPU), 0.0, Cause.SAMPLE
+    )
 
 
 def test_open_alerts_keep_the_newest_decided_state_per_alert():

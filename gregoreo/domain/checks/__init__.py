@@ -1,6 +1,7 @@
 from gregoreo.domain.checks.base import (
     AlertState,
     AlertTransition,
+    Cause,
     Check,
     CheckRemoved,
     CheckState,
@@ -14,6 +15,7 @@ from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdPhase, Thr
 __all__ = [
     "AlertState",
     "AlertTransition",
+    "Cause",
     "Check",
     "CheckRemoved",
     "CheckState",

@@ -15,6 +15,7 @@ from gregoreo.domain import (
     RetentionForced,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
 )
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
@@ -305,7 +306,9 @@ class TenantLog:
         known = [t for t in (self._newest[start], *timestamps) if t is not None]
         self._newest[start] = max(known, default=None)
 
-    def append[E: (Delivered, ConfigApplied, RetentionForced)](self, event: E) -> list[Recorded[E]]:
+    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](
+        self, event: E
+    ) -> list[Recorded[E]]:
         return [
             Recorded(self._write(rtype, payload), part) for rtype, payload, part in pack_fact(event)
         ]

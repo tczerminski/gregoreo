@@ -2,10 +2,12 @@ from gregoreo.domain.delivery import Delivered, Delivery, Receipt
 from gregoreo.domain.events import (
     ConfigApplied,
     DomainEvent,
+    DropReason,
     Recorded,
     RetentionForced,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
 )
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.projection import Observer, Projection
@@ -24,6 +26,7 @@ __all__ = [
     "Delivered",
     "Delivery",
     "DomainEvent",
+    "DropReason",
     "DuplicateSeries",
     "Labels",
     "OutOfOrderSample",
@@ -36,6 +39,7 @@ __all__ = [
     "Observer",
     "Series",
     "SeriesDefined",
+    "SeriesDropped",
     "SeriesId",
     "SeriesRegistry",
     "TooFarInFuture",

@@ -3,8 +3,19 @@ import math
 
 import pytest
 
-from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.domain import (
+    DropReason,
+    Labels,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+    SeriesDropped,
+    SeriesId,
+)
 from gregoreo.domain.checks import (
+    AlertTransition,
+    Cause,
     CheckState,
     NOfMCheck,
     SeriesCheck,
@@ -436,3 +447,127 @@ def test_a_check_that_could_never_behave_is_refused_when_configured(make):
 def test_a_finite_threshold_of_any_number_type_is_accepted():
     assert ThresholdCheck("c", CPU, threshold=1).threshold == 1
     assert NOfMCheck("c", CPU, threshold=-0.5, n=1, m=1).threshold == -0.5
+
+
+# --- Dropping series (docs/adr/0030) ------------------------------------------
+
+
+def _drop(lsn: int, at: int, *ids: int) -> Recorded:
+    return Recorded(
+        lsn, SeriesDropped(tuple(SeriesId(i) for i in ids), DropReason.OPERATOR, "", at)
+    )
+
+
+def _firing(check, log: Log, ids_and_labels) -> None:
+    """Define each series and feed it a sample above the threshold (no debounce)."""
+    for series_id, labels in ids_and_labels:
+        check.apply(log.define(series_id, **labels))
+        check.apply(log.sample(series_id, 1, 1.0))
+    check.drain()
+
+
+def test_dropping_the_last_firing_series_closes_its_alert_with_the_drop_as_cause():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    _firing(check, log, [(1, {"__name__": "cpu", "h": "a"})])
+    check.apply(log.define(2, __name__="cpu", h="b"))
+    check.apply(log.sample(2, 1, 0.1))
+    check.drain()
+    check.apply(_drop(500, 1234, 1))
+    assert check.drain() == [
+        AlertTransition(
+            "cpu_high",
+            check.version,
+            Labels(()),
+            FIRING,
+            OK,
+            500,
+            1234,
+            SeriesId(1),
+            Labels.of({"__name__": "cpu", "h": "a"}),
+            None,
+            Cause.SERIES_DROPPED,
+        )
+    ]
+    assert check.states().keys() == {SeriesId(2)}  # b stays, a left every table
+    assert [a.state for a in check.alerts()] == [OK]
+
+
+def test_dropping_one_of_two_firing_series_sends_nothing():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    _firing(check, log, [(1, {"__name__": "cpu", "h": "a"}), (2, {"__name__": "cpu", "h": "b"})])
+    check.apply(_drop(500, 1, 1))
+    assert check.drain() == []
+    assert [a.state for a in check.alerts()] == [FIRING]
+    check.apply(_drop(600, 2, 2))  # the second one is the last out
+    assert [(t.series_id, t.lsn) for t in check.drain()] == [(2, 600)]
+    assert check.alerts() == []  # no series left, no alert
+
+
+def test_dropping_both_firing_series_of_a_group_in_one_record_closes_it_once():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    _firing(check, log, [(1, {"__name__": "cpu", "h": "a"}), (2, {"__name__": "cpu", "h": "b"})])
+    check.apply(_drop(500, 1, 1, 2))
+    assert [t.series_id for t in check.drain()] == [2]  # the last one out names it
+
+
+def test_dropping_a_pending_series_sends_nothing():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=1000)
+    check.apply(log.define(1, __name__="cpu"))
+    check.apply(log.sample(1, 1, 1.0))
+    assert check.state(SeriesId(1)).phase is not ThresholdPhase.OK
+    check.apply(_drop(500, 1, 1))
+    assert check.drain() == []
+    assert check.states() == {}
+
+
+def test_one_drop_of_two_groups_closes_each_once_in_id_order():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, independent_by=["c"])
+    _firing(
+        check,
+        log,
+        [
+            (1, {"__name__": "cpu", "c": "y"}),
+            (2, {"__name__": "cpu", "c": "x"}),
+            (3, {"__name__": "cpu", "c": "x"}),
+        ],
+    )
+    check.apply(_drop(500, 7, 1, 2, 3))
+    assert [(t.series_id, t.group, t.timestamp) for t in check.drain()] == [
+        (1, Labels.of({"c": "y"}), 7),
+        (3, Labels.of({"c": "x"}), 7),
+    ]
+    assert check.alerts() == []
+
+
+def test_a_check_ignores_a_drop_of_series_it_does_not_track():
+    log = Log()
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
+    _firing(check, log, [(1, {"__name__": "cpu"})])
+    before = check.states()
+    check.apply(_drop(500, 1, 7, 8))
+    assert check.drain() == [] and check.states() == before
+
+
+def test_transition_cause_and_value_agree():
+    def make(value, cause, to=OK):
+        frm = FIRING if to is OK else OK
+        return AlertTransition(
+            "c", "v", Labels(()), frm, to, 1, 1, SeriesId(1), Labels(()), value, cause
+        )
+
+    make(1.0, Cause.SAMPLE)
+    make(None, Cause.CONFIG)
+    make(None, Cause.SERIES_DROPPED)
+    with pytest.raises(ValueError):
+        make(None, Cause.SAMPLE)
+    with pytest.raises(ValueError):
+        make(1.0, Cause.CONFIG)
+    with pytest.raises(ValueError):
+        make(1.0, Cause.SERIES_DROPPED)
+    with pytest.raises(ValueError):
+        make(None, Cause.SERIES_DROPPED, to=FIRING)

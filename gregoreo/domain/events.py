@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from enum import Enum
 from typing import TYPE_CHECKING
 
 from gregoreo.domain.labels import Labels
@@ -77,12 +78,60 @@ class RetentionForced:
             raise ValueError(f"not a range of LSNs: [{self.start}, {self.end})")
 
 
+class DropReason(Enum):
+    """Why series were dropped. Record codes are a table in infrastructure/event_log.py,
+    as with check states: renaming a member must not change what a stored record means."""
+
+    TTL = "ttl"
+    OPERATOR = "operator"
+
+
+@dataclass(frozen=True, slots=True)
+class SeriesDropped:
+    """These whole series were forgotten, at wall clock `at` (ms).
+
+    Written when a series' TTL passes (`ttl`) or an operator drops it
+    (`operator`, with a `note`: who and why, free text). `series_ids` are
+    sorted and unique, so one drop of a set is always the same event, and
+    never empty: a drop of nothing is not written. `at` is wall clock like
+    ConfigApplied.at: a fact about when, not something a replay decides again.
+
+    Its LSN is where the series stop existing for registry and checks: a
+    FIRING alert whose last firing series is dropped is closed there. Why a
+    record of its own and not a tombstone sample: a sample belongs to one
+    series and the guard against out-of-order samples reads it, a drop of
+    thousands of series would be thousands of entries, and it has a reason
+    and a note a sample has no place for.
+
+    A TTL drop has no note: the reason says everything, and a decoder can
+    refuse the one thing the encoder never writes.
+    """
+
+    series_ids: tuple[SeriesId, ...]
+    reason: DropReason
+    note: str
+    at: int
+
+    def __post_init__(self) -> None:
+        if not self.series_ids:
+            raise ValueError("a drop names at least one series")
+        # Checked rather than normalized, as ConfigApplied.identities is.
+        if list(self.series_ids) != sorted(set(self.series_ids)):
+            raise ValueError("series_ids must be sorted and unique")
+        if self.reason is DropReason.TTL and self.note:
+            raise ValueError("a TTL drop has no note")
+
+
 # Delivered joined the domain events with docs/adr/0017: who was told, how,
 # where and when is part of an all-in-one alerting box, not bookkeeping.
 # ConfigApplied with docs/adr/0026: which checks ran when is what an audit
 # of a decision needs next to the data. RetentionForced with docs/adr/0029:
 # data deleted before its time is a fact a user must be able to find.
-type DomainEvent = SeriesDefined | SampleAppended | Delivered | ConfigApplied | RetentionForced
+# SeriesDropped with docs/adr/0030: forgetting a series is a fact the log
+# must replay, not a side effect of a file somewhere.
+type DomainEvent = (
+    SeriesDefined | SampleAppended | Delivered | ConfigApplied | RetentionForced | SeriesDropped
+)
 
 
 @dataclass(frozen=True, slots=True)

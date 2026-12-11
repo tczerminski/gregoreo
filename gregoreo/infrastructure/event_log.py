@@ -8,12 +8,14 @@ from gregoreo.domain import (
     Delivered,
     Delivery,
     DomainEvent,
+    DropReason,
     Labels,
     Recorded,
     RetentionForced,
     Sample,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
     SeriesId,
 )
 from gregoreo.domain.checks import CheckState
@@ -56,6 +58,9 @@ class RecordType(IntEnum):
     # Retention deleted a segment before its TTL had passed, because of the
     # tenant's disk limit (docs/adr/0029). In a segment, like any event.
     RETENTION_FORCED = 11
+    # Whole series were dropped, by TTL or by an operator (docs/adr/0030).
+    # In a segment, like any event.
+    SERIES_DROPPED = 12
 
 
 class EntryType(IntEnum):
@@ -98,6 +103,11 @@ _DELIVERED = struct.Struct("<qI")
 # Strings are u16 length + UTF-8: a target can be a URL, longer than the u8
 # that caps label names. A delivery is written once per notification, not
 # per sample, so its size matters little.
+#
+# No cause (docs/adr/0030): a delivered decision's cause is the record at its
+# LSN, which the log has (a sample, a config, a drop), so storing it here
+# would be a second copy that could disagree. Not derived anywhere yet; if a
+# reader needs it, it reads the record at that LSN.
 _DELIVERY = struct.Struct("<BqBq")
 _ALERT, _CHECK_REMOVED = 0, 1
 _U16 = struct.Struct("<H")
@@ -112,6 +122,16 @@ _CONFIG = struct.Struct("<qI")
 # RETENTION_FORCED payload: START|END|AT, then REASON (u16 length + UTF-8).
 # START and END unsigned like every LSN; AT signed like every wall time.
 _RETENTION = struct.Struct("<QQq")
+# SERIES_DROPPED payload: REASON u8 | AT i64, then NOTE (u16 length + UTF-8),
+# then COUNT u32, then COUNT x SERIES_ID u64, ascending. Ids come last and
+# are fixed-size, so a decoder can check the count against the bytes that
+# are there before it builds anything.
+_DROP_HEAD = struct.Struct("<Bq")
+_SERIES_ID = struct.Struct("<Q")
+# Explicit codes, as for states, not DropReason's order or values: renaming
+# or reordering a reason in code must not change what a stored record means.
+_REASON_CODE = {DropReason.TTL: 0, DropReason.OPERATOR: 1}
+_CODE_REASON = {code: reason for reason, code in _REASON_CODE.items()}
 # One table of state codes for log records and snapshots, owned by the
 # domain next to CheckState (checks/base.py). Options were a copy here (two
 # tables that must agree, nothing making them: edit one and snapshots and
@@ -157,9 +177,11 @@ class WalEventLog:
             lsn = self._wal.append(RecordType.EVENTS, payload)
             yield from event_lsns(batch, indexes, lsn)
 
-    def append[E: (Delivered, ConfigApplied, RetentionForced)](self, event: E) -> list[Recorded[E]]:
-        """Write a delivery round (see `pack_delivered`), an applied config or a
-        forced retention."""
+    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](
+        self, event: E
+    ) -> list[Recorded[E]]:
+        """Write a delivery round (see `pack_delivered`), an applied config, a
+        forced retention or a drop of series."""
         return [
             Recorded(self._wal.append(rtype, payload), part)
             for rtype, payload, part in pack_fact(event)
@@ -263,7 +285,7 @@ def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
     return out
 
 
-def pack_fact[E: (Delivered, ConfigApplied, RetentionForced)](
+def pack_fact[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](
     event: E,
 ) -> list[tuple[int, bytes, E]]:
     """A fact the store appends on its own, as (record type, payload, event) per record."""
@@ -271,6 +293,10 @@ def pack_fact[E: (Delivered, ConfigApplied, RetentionForced)](
         return [(RecordType.CONFIG_APPLIED, encode_config(event), event)]
     if isinstance(event, RetentionForced):
         return [(RecordType.RETENTION_FORCED, encode_retention_forced(event), event)]
+    if isinstance(event, SeriesDropped):
+        return [
+            (RecordType.SERIES_DROPPED, _encode_drop(part), part) for part in _split_drop(event)
+        ]
     return [(RecordType.DELIVERED, payload, part) for payload, part in pack_delivered(event)]
 
 
@@ -322,6 +348,82 @@ def _decode_retention_forced(payload: bytes) -> RetentionForced:
         return RetentionForced(start, end, reason, at)
     except ValueError:
         raise WalCorrupted(f"retention record of an empty range [{start}, {end})") from None
+
+
+def _drop_overhead(event: SeriesDropped) -> int:
+    return _DROP_HEAD.size + _U16.size + len(event.note.encode("utf-8")) + _U32.size
+
+
+def _split_drop(event: SeriesDropped) -> list[SeriesDropped]:
+    """The drop as one or more that each fit a record, same reason, note and time.
+
+    Why split and not refuse: a TTL sweep after a long outage can drop more
+    series than 8 bytes each fit in 64 KiB (8,000 or so). Options were a
+    limit on one drop (the caller would have to cut it, and every caller
+    would), a bigger record (the WAL's payload limit is a format decision),
+    or this. Each part is a whole SeriesDropped, so a crash between two
+    leaves a log that is true: some of the series are gone, the rest are
+    dropped by the next sweep or command. IDs stay in order across parts.
+    ValueError, before anything is written, for a note too big to leave room
+    for one ID.
+    """
+    room = (MAX_PAYLOAD_SIZE - _drop_overhead(event)) // _SERIES_ID.size
+    if room < 1:
+        raise ValueError("WAL - the note of a drop leaves no room for a series")
+    ids = event.series_ids
+    return [
+        SeriesDropped(ids[i : i + room], event.reason, event.note, event.at)
+        for i in range(0, len(ids), room)
+    ]
+
+
+def _encode_drop(event: SeriesDropped) -> bytes:
+    return b"".join(
+        (
+            _DROP_HEAD.pack(_REASON_CODE[event.reason], event.at),
+            _encode_str(event.note),
+            _U32.pack(len(event.series_ids)),
+            *(_SERIES_ID.pack(series_id) for series_id in event.series_ids),
+        )
+    )
+
+
+def encode_series_dropped(event: SeriesDropped) -> list[bytes]:
+    """SERIES_DROPPED payloads for the drop: one, or several if it doesn't fit one.
+
+    ValueError, before anything is written, for a note that can't fit even
+    with one ID, or one that can't be stored (too long for a u16 length).
+    """
+    return [_encode_drop(part) for part in _split_drop(event)]
+
+
+def decode_series_dropped(payload: bytes) -> SeriesDropped:
+    """The drop `encode_series_dropped` wrote; WalCorrupted for anything else."""
+    if len(payload) < _DROP_HEAD.size:
+        raise WalCorrupted("truncated drop record")
+    code, at = _DROP_HEAD.unpack_from(payload)
+    if code not in _CODE_REASON:
+        raise WalCorrupted(f"unknown drop reason {code}")
+    note, pos = _decode_str(payload, _DROP_HEAD.size)
+    if pos + _U32.size > len(payload):
+        raise WalCorrupted("truncated drop record")
+    (count,) = _U32.unpack_from(payload, pos)
+    pos += _U32.size
+    # Checked against the bytes there before anything is built, so a corrupt
+    # count of 4 billion allocates nothing.
+    remaining = len(payload) - pos
+    if remaining < count * _SERIES_ID.size:
+        raise WalCorrupted("truncated drop record")
+    if remaining > count * _SERIES_ID.size:
+        raise WalCorrupted("trailing bytes in drop record")
+    ids = tuple(
+        SeriesId(_SERIES_ID.unpack_from(payload, pos + i * _SERIES_ID.size)[0])
+        for i in range(count)
+    )
+    try:
+        return SeriesDropped(ids, _CODE_REASON[code], note, at)
+    except ValueError as error:
+        raise WalCorrupted(f"drop record not as we write them: {error}") from None
 
 
 def _encode_entry(event: DomainEvent) -> bytes:
@@ -463,6 +565,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, _decode_config(payload))
         case RecordType.RETENTION_FORCED:
             yield Recorded(lsn, _decode_retention_forced(payload))
+        case RecordType.SERIES_DROPPED:
+            yield Recorded(lsn, decode_series_dropped(payload))
         case RecordType.EVENTS:
             base, pos = lsn + HEADER_SIZE, 0
             if not payload:

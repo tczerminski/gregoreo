@@ -16,14 +16,17 @@ from gregoreo.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
+    DropReason,
     Labels,
     RetentionForced,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
     SeriesId,
 )
 from gregoreo.domain.checks import (
     AlertTransition,
+    Cause,
     CheckRemoved,
     CheckState,
     MalformedState,
@@ -42,6 +45,7 @@ from gregoreo.infrastructure.event_log import (
     decode_record,
     encode_config,
     encode_retention_forced,
+    encode_series_dropped,
 )
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
@@ -75,6 +79,9 @@ def _encode(events) -> bytes:
         return encode_config(events[0])
     if len(events) == 1 and isinstance(events[0], RetentionForced):
         return encode_retention_forced(events[0])
+    if len(events) == 1 and isinstance(events[0], SeriesDropped):
+        [payload] = encode_series_dropped(events[0])  # decoded from one payload: one back
+        return payload
     assert all(isinstance(e, SampleAppended | SeriesDefined) for e in events)
     return WalEventLog.encode(events).data
 
@@ -285,6 +292,45 @@ def test_a_valid_retention_forced_record_round_trips(start, length, at, reason):
 
 
 @st.composite
+def _drop_payload(draw):
+    """Bytes shaped like a SERIES_DROPPED payload: REASON|AT, NOTE, COUNT, IDS.
+
+    Reason codes past the two there are, ids not always ascending, counts
+    that lie, a TTL with a note, a note that isn't UTF-8, cut short or
+    followed by more bytes.
+    """
+    ids = draw(st.lists(st.integers(0, 6), max_size=4))
+    ids = sorted(set(ids)) if draw(st.booleans()) else ids
+    note = draw(st.binary(max_size=4) | st.just(b""))
+    count = len(ids) + draw(st.sampled_from([0, 0, 0, 1, -1])) if ids else draw(st.integers(0, 2))
+    data = struct.pack("<Bq", draw(st.integers(0, 3)), draw(st.integers(-(2**63), 2**63 - 1)))
+    data += struct.pack("<H", len(note)) + note + struct.pack("<I", max(count, 0))
+    data += b"".join(struct.pack("<Q", i) for i in ids)
+    data += draw(st.sampled_from([b"", b"\x00"]))
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_drop_payload())
+def test_drop_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.SERIES_DROPPED)
+
+
+@given(
+    st.sets(_U64, min_size=1, max_size=20).map(sorted),
+    st.sampled_from(DropReason),
+    st.text(max_size=20),
+    st.integers(-(2**63), 2**63 - 1),
+)
+def test_a_valid_series_dropped_record_round_trips(ids, reason, note, at):
+    event = SeriesDropped(
+        tuple(SeriesId(i) for i in ids), reason, "" if reason is DropReason.TTL else note, at
+    )
+    [payload] = encode_series_dropped(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.SERIES_DROPPED, payload)] == [event]
+
+
+@st.composite
 def _catalog_payload(draw):
     """Bytes shaped like catalog entries: an LSN, then something like a definition."""
     parts = []
@@ -397,18 +443,49 @@ _LABELS = st.dictionaries(_TEXT, _TEXT, max_size=3).map(Labels.of)
 _IDENTITIES = st.lists(_TEXT, max_size=4, unique=True).map(sorted)
 
 _ALERTS = _ALERT_STATES.flatmap(
-    lambda to: st.builds(
-        AlertTransition,
-        _TEXT,
-        _TEXT,
-        _LABELS,
-        st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
-        st.just(to),
-        _I64,
-        _U64,
-        _U64.map(SeriesId),
-        _LABELS,
-        st.none() | st.floats(allow_nan=False),
+    lambda to: (
+        st.builds(
+            AlertTransition,
+            _TEXT,
+            _TEXT,
+            _LABELS,
+            st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+            st.just(to),
+            _I64,
+            _U64,
+            _U64.map(SeriesId),
+            _LABELS,
+            st.just(None),
+            st.just(Cause.CONFIG),
+        )
+        | st.builds(
+            AlertTransition,
+            _TEXT,
+            _TEXT,
+            _LABELS,
+            st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+            st.just(to),
+            _I64,
+            _U64,
+            _U64.map(SeriesId),
+            _LABELS,
+            st.floats(allow_nan=False),
+            st.just(Cause.SAMPLE),
+        )
+        | st.builds(
+            AlertTransition,
+            _TEXT,
+            _TEXT,
+            _LABELS,
+            st.just(CheckState.FIRING),
+            st.just(CheckState.OK),
+            _I64,
+            _U64,
+            _U64.map(SeriesId),
+            _LABELS,
+            st.just(None),
+            st.just(Cause.SERIES_DROPPED),
+        )
     )
 )
 _REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)

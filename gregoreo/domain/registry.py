@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 
-from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined
+from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.series import (
     OutOfOrderSample,
@@ -30,7 +30,7 @@ class SeriesRegistry:
         self._by_id: dict[SeriesId, Series] = {}
         self._by_labels: dict[Labels, Series] = {}
         # Inverted index for reads: label pair -> series having it, in id order
-        # (a dict used as an ordered set). Updated only when a series is defined.
+        # (a dict used as an ordered set). Updated only when a series is defined or dropped.
         #
         # Why: without it, latest(matcher) scanned every series, and the
         # polling baseline was charged for work no real TSDB does, flattering
@@ -44,6 +44,25 @@ class SeriesRegistry:
         # sample must still be refused. One int per series; a snapshot
         # carries the map, `restore_last_timestamps` takes it back.
         self._last: dict[SeriesId, int] = {}
+        # One above the highest ID ever applied, dropped or not (docs/adr/0030).
+        # Why a counter: options were max(_by_id) + 1, which forgets the IDs
+        # of dropped series and hands the highest one out again (a late
+        # Delivered or a snapshot naming it would then mean another series),
+        # or this, which is also O(1) where max() was O(N) per batch.
+        self._next_id = 1
+
+    @property
+    def next_id(self) -> int:
+        """The ID the next new series gets; never one a series had."""
+        return self._next_id
+
+    def restore_next_id(self, next_id: int) -> None:
+        """Take back a stored counter (the catalog's): it only moves forward.
+
+        The counter may be above every defined ID, when the highest series
+        were dropped, and no log of definitions shows that.
+        """
+        self._next_id = max(self._next_id, next_id)
 
     def get(self, labels: Labels) -> Series | None:
         return self._by_labels.get(labels)
@@ -118,12 +137,30 @@ class SeriesRegistry:
                 self._by_labels[labels] = series
                 for pair in labels.pairs:
                     self._postings.setdefault(pair, {})[series_id] = None
+                self._next_id = max(self._next_id, series_id + 1)
             case SampleAppended(series_id, sample):
                 series = self._by_id.get(series_id)
                 if series is None:
                     raise UnknownSeries(f"sample for undefined series {series_id}")
                 series.append(sample)
                 self._last[series_id] = sample.timestamp
+            case SeriesDropped(series_ids):
+                # All or nothing: a drop naming one unknown series changes none.
+                for series_id in series_ids:
+                    if series_id not in self._by_id:
+                        raise UnknownSeries(f"drop of undefined series {series_id}")
+                for series_id in series_ids:
+                    series = self._by_id.pop(series_id)
+                    del self._by_labels[series.labels]
+                    # A series defined and never sampled has no newest time yet.
+                    self._last.pop(series_id, None)
+                    for pair in series.labels.pairs:
+                        postings = self._postings[pair]
+                        del postings[series_id]
+                        if not postings:
+                            # A pair no series has is not kept: churn (pods that
+                            # come and go) would grow the index without bound.
+                            del self._postings[pair]
 
 
 class RecordBatch:
@@ -172,12 +209,9 @@ class RecordBatch:
             self._last[series_id] = sample.timestamp
             return [SampleAppended(series_id, sample)]
         if self._next_id is None:
-            # max + 1 is O(N), now once per batch rather than once per new
-            # series in it; a single-sample append still pays it per new
-            # series (the benchmark's spike shows it). A counter rebuilt on
-            # replay is the obvious fix. IDs are never reused only because
-            # series are never deleted.
-            self._next_id = max(self._registry._by_id, default=0) + 1
+            # The registry's counter, which survives drops: IDs are never
+            # reused because of it (docs/adr/0030).
+            self._next_id = self._registry.next_id
         series_id = SeriesId(self._next_id)
         self._next_id += 1
         self._new[labels] = series_id

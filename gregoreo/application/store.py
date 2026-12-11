@@ -19,12 +19,14 @@ from gregoreo.domain import (
     Sample,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
     SeriesId,
     SeriesRegistry,
     UnknownSeries,
 )
 from gregoreo.domain.checks import (
     AlertTransition,
+    Cause,
     Check,
     CheckRemoved,
     MalformedState,
@@ -67,7 +69,7 @@ class EventLog(Protocol):
 
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
     def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]: ...
-    def append[E: (Delivered, ConfigApplied, RetentionForced)](
+    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](
         self, event: E
     ) -> list[Recorded[E]]: ...
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
@@ -657,14 +659,14 @@ class TimeSeriesStore:
                 # to all would undo routing: every check touched, so drained,
                 # after every round (docs/adr/0011).
                 self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
-            # No case for "none of these": the five are every kind of
+            # No case for "none of these": the six are every kind of
             # DomainEvent, and the registry, which ran first, refuses others.
             # So the match never falls through, which coverage counts as a
             # branch never taken.
-            case ConfigApplied() | RetentionForced():  # pragma: no branch
+            case ConfigApplied() | RetentionForced() | SeriesDropped():  # pragma: no branch
                 # To every projection: rare (once per config change, once
-                # per forced deletion), and facts an audit projection may
-                # want. Checks ignore them.
+                # per forced deletion, per drop), and facts an audit
+                # projection may want. Checks act on a drop (SeriesCheck.apply).
                 self._apply_to(entry, list(self._projections))
 
     def _apply_to(self, entry: Recorded[DomainEvent], projections: list[Projection]) -> None:
@@ -731,8 +733,9 @@ class TimeSeriesStore:
             if (check := checks.get(identity)) is None:
                 continue
             # Every alert of the check, which has a series in each group it
-            # ever decided for (series are never untracked, and an identity
-            # is the same matcher), so no alert known open is left out.
+            # still decides for (a dropped series leaves its group only after
+            # closing the alert, SeriesCheck.apply, so none known open is
+            # left out).
             for alert in check.alerts():
                 # Known from Delivered and earlier closings, its own decisions
                 # being warm-up: nothing for a new check, what a subscribed
@@ -755,6 +758,7 @@ class TimeSeriesStore:
                         alert.series_id,
                         alert.labels,
                         None,  # no sample decided this, the config did
+                        Cause.CONFIG,
                     )
                     changes.append(announced)
                     self._open.record(announced)
