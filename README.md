@@ -108,8 +108,9 @@ Early. What exists today:
   scrape, a remote-write request) as one record with one sync; `append()`
   is a batch of one. Each sample still gets its own LSN, the offset of its
   entry inside the record. Bad samples (out of order, an empty label value,
-  labels the log can't encode) are rejected one by one and reported in the result; the rest are
-  written. Checks see a batch's samples once it is durable.
+  labels the log can't encode) are rejected one by one and reported in the
+  result; the rest are written. Checks see a batch's samples once it is
+  durable.
 - **HTTP ingestion** — `POST /api/v1/write` takes Prometheus remote write
   1.0 (protobuf in snappy), what Prometheus and vmagent send; both formats
   are decoded by hand, so still standard library only (ADR 0033).

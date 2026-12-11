@@ -15,6 +15,7 @@ from hypothesis import strategies as st
 
 from gregoreo import open_memory_store, open_store
 from gregoreo.application import TimeSeriesStore
+from gregoreo.domain import Labels, SeriesDefined
 from gregoreo.domain.checks import CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.http_ingest import (
@@ -32,6 +33,7 @@ from gregoreo.infrastructure.http_ingest import (
 )
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.infrastructure.wal import WriteAheadLog
 from gregoreo.infrastructure.writer import Writer
 from tests.rw_reference import encode_write_request
 
@@ -147,7 +149,7 @@ def test_health_and_unknown_paths(server):
     "line",
     [
         'm{a="1" 1',  # labels never closed
-        '{a="1"} 1',  # no metric name
+        '{a="1"} 1',  # no __name__
         'm{a="1",a="2"} 1',  # a label name twice
         "m 1 2 3",  # a field too many
         'm{a="1",b} 1',  # a label without a value
@@ -854,13 +856,21 @@ def test_zstd_content_that_is_not_protobuf_is_400(server):
     ],
     ids=["with-an-empty-value", "without"],
 )
-def test_both_paths_give_one_series_for_an_empty_value(server, text, pairs):
+def test_both_paths_give_one_series_for_an_empty_value(server, tmp_path, text, pairs):
     # The same series sent both ways is one series: m{a="1",b=""} is m{a="1"}
     # on the text endpoint too, as it always was on remote write.
     url, store, _ = server
     assert _post(url, f"{text} 1 1000") == (204, "")
     assert _rw(url, encode_write_request([TimeSeries(pairs, ((2000, 2.0),), 0)])) == (204, "")
     assert _stored(store, {}) == [({"__name__": "m", "a": "1"}, 2000, 2.0)]  # one series
+    # And one in the log: the empty label never made a second definition.
+    log = WalEventLog(WriteAheadLog(tmp_path / "wal.bin"))
+    try:
+        events = [e.event for e in log.recover()[1]]
+    finally:
+        log.close()
+    defined = [e.labels for e in events if isinstance(e, SeriesDefined)]
+    assert defined == [Labels.of({"__name__": "m", "a": "1"})]
 
 
 @pytest.mark.parametrize(

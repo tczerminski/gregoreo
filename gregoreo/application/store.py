@@ -587,7 +587,7 @@ class TimeSeriesStore:
             # refusing it (this), as an out-of-order sample is refused. First
             # in the loop, before HA decides: a refused sample elects nothing,
             # so it needs no undo and touches no registry state.
-            empty = next((name for name, label in labels.items() if not label), None)
+            empty = next((name for name, value in labels.items() if not value), None)
             if empty is not None:
                 rejected.append((index, ValueError(f"label {empty!r} has an empty value")))
                 continue
