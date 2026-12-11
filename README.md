@@ -1,21 +1,48 @@
 # gregoreo
 
-A time series database in Python where alerting checks are part of the write
-path instead of a separate system polling it.
+Alerting you can replay and explain — to people and to agents.
 
-A typical monitoring stack is a time series database, a separate rule engine
-that queries it every N seconds, Alertmanager, and configuration management
-to ship rule files around. gregoreo explores a different shape: every check
-is a materialized view over the stream of incoming samples, updated the
-moment the data arrives — no timer, no polling.
+gregoreo is a time series database in Python that runs alerting checks
+inside the write path, rather than in a separate system that polls the
+database.
+
+A typical monitoring stack has four parts:
+
+- a time series database;
+- a rule engine that queries it every N seconds;
+- Alertmanager;
+- configuration management to ship the rule files around.
+
+In that stack an alert is the result of a stateless query. Nothing records
+*why* it fired. A week later the data and the rules have both changed, and
+no one can say why it did or didn't fire.
+
+gregoreo is built differently. Every check is a materialized view over the
+stream of incoming samples, updated the moment the data arrives. There is
+no timer and no polling. Every decision is a fact in the log:
+
+- the sample that caused it;
+- the version of the check;
+- the point in the log where it happened;
+- when it was delivered, and to whom.
+
+Replaying the log rebuilds every decision exactly.
 
 > An alert is a materialized view over metrics, so let the database compute it.
+
+That history is what makes an alert explainable. A person on call, or an AI
+agent working for them, can ask "why did this fire?" or "why did nobody get
+paged?" and get back facts to cite, not a guess. Agents are the most
+demanding readers of such answers: an agent with no evidence makes one up.
+So the history is meant to be read by agents as well as by people. Agents
+will first get access through a planned MCP server that can explain alerts.
+Operating the system comes later.
 
 The name comes from the Greek γρηγορέω, "to keep watch".
 
 This is an experiment and a showcase, not a product. The goal is to measure
-the idea honestly — time to detection, CPU cost, behaviour under a traffic
-spike — and to name the places where it breaks.
+the idea honestly (time to detection, CPU cost, behaviour under a traffic
+spike) and to name the places where it breaks.
 
 ## The big picture
 
