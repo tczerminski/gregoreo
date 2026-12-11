@@ -199,7 +199,8 @@ flowchart LR
 Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
 drop's reason and note), config changes, removed checks, drops, forced
-deletions, deliveries, HA leader changes and HA configurations, and every
+deletions, deliveries, HA leader changes with the sample that caused each
+(its stored labels and value), HA configurations, and every
 event added later (`Escalated`, once it
 exists, is in by default). The store writes it after the WAL, synced,
 before the caller hears; after a crash, recovery derives the missing

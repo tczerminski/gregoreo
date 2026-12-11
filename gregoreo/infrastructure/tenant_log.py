@@ -975,6 +975,9 @@ class TenantLog:
                         missing.append((r.lsn, r.event))
                     elif not _agree(known, r.event):
                         raise WalCorrupted(f"catalog and segment disagree at LSN {r.lsn}")
+                # After each event's own checks: a change that contradicts
+                # the leaders is refused for that first.
+                _caused(events)
                 self._saw(
                     start,
                     (
@@ -1230,6 +1233,29 @@ class _Leaders:
                 f"the HA leaders in segment {start}'s snapshot disagree with the log "
                 "replayed up to it"
             )
+
+
+def _caused(events: Sequence[Recorded[DomainEvent]]) -> None:
+    """WalCorrupted for an HA leader change its record doesn't follow with its
+    sample: the next event, or the one after a SeriesDefined (docs/adr/0034).
+
+    The store writes a change just before the events of the sample that
+    caused it, in that sample's record, and the audit entry of the change
+    carries that sample (docs/adr/0031). Recovery's catch-up takes it from
+    there, so a change without it is damage. Options were the store
+    refusing it at the end of replay (but the application doesn't know
+    WalCorrupted, and it doesn't see records: a change at the end of one
+    record would take the first sample of the next as its cause) or the
+    log, which sees each record whole (this), before the store acts on any
+    of it, as _Leaders does. For every change, not only those the audit
+    lacks: a log we wrote never fails it, and damage is damage wherever.
+    """
+    for i, r in enumerate(events):
+        if not isinstance(r.event, HaLeaderChanged):
+            continue
+        after = [type(e.event) for e in events[i + 1 : i + 3]]
+        if after[:1] != [SampleAppended] and after != [SeriesDefined, SampleAppended]:
+            raise WalCorrupted(f"an HA leader change at LSN {r.lsn} without its sample")
 
 
 def _stray(lsn: int, entry: SeriesDefined | CatalogDrop) -> WalCorrupted:
