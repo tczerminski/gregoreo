@@ -566,6 +566,31 @@ class TimeSeriesStore:
             for entry in self._log.append(event):
                 self._dispatch(entry)
             self._log.delete_segment(oldest.start)
+        # docs/adr/0030. Series nobody has written to within the TTL are
+        # dropped, in one record. The comparison is ADR 0029's: the series'
+        # newest sample time against the wall clock minus the TTL, as for
+        # a segment and for the registry's samples. Options for when were
+        # a timer or a check on every append (a thread the store has none
+        # of, or a scan of every series per batch) or here, at the roll, at
+        # the cadence of the rest of retention: a series may outlive its
+        # TTL by up to one segment's time, as a segment does.
+        #
+        # Why only here, never in recovery: this decision reads the wall
+        # clock, which a replay must not (it would drop what the original
+        # run didn't, and differ with every restart). Options were deciding
+        # again at the end of a replay (a store restarted after a pause
+        # would drop on start, and a snapshot restart and a full replay
+        # could disagree) or this: the decision is a fact in the log, the
+        # SeriesDropped record, and replay applies what it recorded, so the
+        # next roll after a restart does what the start did not.
+        #
+        # After the segment deletes, before eviction: a series' newest time
+        # is kept by the registry past its samples' eviction, so the order
+        # matters only in that the drop is recorded while the series is
+        # still known, and eviction then has one series fewer to look at.
+        stale = [sid for sid, t in self._registry.last_timestamps().items() if t < cutoff]
+        if stale:
+            self._drop(stale, DropReason.TTL, "")
         self._registry.evict_before(cutoff)
 
     def _delete_up_to(self, end: int) -> None:

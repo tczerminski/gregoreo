@@ -108,13 +108,41 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   order. **An empty matcher is refused** (`ValueError`, nothing written):
   it would drop every series, which should never be one typo away. A
   matcher that selects nothing writes nothing and returns `[]`. One store
-  helper writes, dispatches and queues every drop, so drops by TTL (to
-  come) take the same path.
+  helper writes, dispatches and queues every drop, so drops by TTL take
+  the same path.
 - **The disk space is freed later, not at once.** A drop hides the data
   immediately; the bytes go when retention deletes the segments holding
   them (ADR 0029). A closed segment is immutable and hash-chained (ADR
   0027): rewriting it to cut a series out would break the chain and need
   a new atomic primitive on every medium.
+
+### (A) By TTL: at the roll
+
+- **At every roll, after the segment deletes and before the registry
+  evicts, the store drops every series whose newest sample time is before
+  `wall clock - TTL`**, with reason `ttl` and an empty note, in one
+  `SeriesDropped` (the log splits it if it is too big). None past the TTL
+  writes nothing. A tenant without retention never drops by itself. The
+  comparison is ADR 0029's: the registry's newest time per series, which
+  it keeps also after evicting the samples, against the wall clock.
+- **The drop is decided on the live path only.** It reads the wall clock,
+  which a replay must not: recovery applies the `SeriesDropped` records
+  the log holds and decides nothing, so a store restarted after a long
+  pause drops at its next roll, not at its start, and a restart from a
+  snapshot and a full replay cannot disagree. The decision is a fact in
+  the log from then on. Options were deciding again at the end of a
+  recovery (a start would then write, and the same log would give
+  different states on different days), a timer or a scan per append (a
+  thread the store has none of, or a cost on every batch) or the roll
+  (chosen): the cadence of the rest of retention, one pass over the
+  registry per segment.
+- **A series can outlive its TTL by up to one segment's time**, as a
+  segment can (ADR 0029): the pass runs at a roll, and a quiet tenant rolls
+  rarely. A closing it causes is queued at the roll and goes out with the
+  next delivery round, that is, with the next write.
+- **An alert held open by such a series is closed with cause
+  `series_dropped`**, like any drop's: a host that went quiet at 100% CPU
+  is not reported as recovered.
 
 ### IDs are never reused
 

@@ -109,9 +109,9 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   disk over its limit (to come) is what should report it. Likewise for
   state, not disk: checks keep the states, and the registry the newest
   time, of series that will never be written again, in RAM and in every
-  snapshot, for as long as the tenant lives. Both are for compaction (to
-  come: dropping series without samples within the TTL and without an
-  open alert, from the catalog, the checks and the registry).
+  snapshot. That part is now ADR 0030's: a roll drops every series past
+  the TTL, from the checks and the registry. What stays is the catalog
+  (to come: rewriting it without series whose drop's segment is gone).
 - **Forced records age too.** A `RetentionForced` lives in a segment that
   a later forced deletion may delete; projections see every one as it is
   written. A permanent audit trail is an archive plugin's job (ADR 0019).
