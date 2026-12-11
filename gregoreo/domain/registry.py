@@ -127,7 +127,7 @@ class SeriesRegistry:
         """The events one sample produces; changes no state (see RecordBatch)."""
         return self.batch().record(labels, sample)
 
-    def batch(self, oldest: int | None = None, newest: int | None = None) -> "RecordBatch":
+    def batch(self, oldest: int | None = None, newest: int | None = None) -> RecordBatch:
         """Decide the events of several samples before any of them is applied.
 
         With bounds, a sample older than `oldest` or newer than `newest` is

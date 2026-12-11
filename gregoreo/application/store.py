@@ -1034,7 +1034,7 @@ class TimeSeriesStore:
                     self._open.record(announced)
         return [*kept, *changes]
 
-    def _hold(self, snapshot: Snapshot | None) -> "_Held | None":
+    def _hold(self, snapshot: Snapshot | None) -> _Held | None:
         """Take the checks the snapshot has a section for out of dispatch until it is
         restored; None without a snapshot."""
         if snapshot is None:
@@ -1059,7 +1059,7 @@ class TimeSeriesStore:
         self._check_ids -= ids
         return kept
 
-    def _restore(self, held: "_Held") -> tuple[int, list[Notification]]:
+    def _restore(self, held: _Held) -> tuple[int, list[Notification]]:
         """Replay reached the snapshot: take its state; returns (delivered, decided)."""
         snapshot = held.snapshot
         # Decisions of checks warming up are about a past the snapshot already
@@ -1184,7 +1184,7 @@ class TimeSeriesStore:
     def close(self) -> None:
         self._log.close()
 
-    def __enter__(self) -> "TimeSeriesStore":
+    def __enter__(self) -> TimeSeriesStore:
         return self
 
     def __exit__(self, *exc) -> None:

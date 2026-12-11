@@ -321,7 +321,7 @@ def _disk_mib(path: Path) -> float:
     return round(sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) / 2**20, 1)
 
 
-def _drive(import_url: str, workload: Workload, ticks: int, meter: "_Meter") -> tuple[float, dict]:
+def _drive(import_url: str, workload: Workload, ticks: int, meter: _Meter) -> tuple[float, dict]:
     """Send every scrape to `import_url` in real time; measure from WARMUP_S to the end.
 
     Both stacks are driven by this one function: the same body, the same

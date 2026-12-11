@@ -185,7 +185,7 @@ def decode_catalog_end(rtype: int, payload: bytes) -> tuple[int, bytes]:
     return count, digest
 
 
-def _hash_record(hasher: "hashlib._Hash", lsn: int, rtype: int, payload: bytes) -> None:
+def _hash_record(hasher: hashlib._Hash, lsn: int, rtype: int, payload: bytes) -> None:
     hasher.update(_HASHED.pack(lsn, rtype, len(payload)))
     hasher.update(payload)
 
