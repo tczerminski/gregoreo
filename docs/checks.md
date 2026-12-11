@@ -30,6 +30,7 @@ These are marble diagrams: time runs left to right, one column per scrape
 | `──` / `━━` | the alert is OK / FIRING |
 | `●` | the alert fires: one notification, FIRING |
 | `○` | the alert resolves: one notification, OK |
+| `✕` | the series is dropped (by an operator); its row ends |
 
 The check in every diagram: `cpu > 90`, `for_duration = 10 s` (a series
 fires on its second sample in a row above 90), `resolve_for = 0` (it
@@ -243,6 +244,48 @@ cpu_high@9b1c…     ───────────────────�
                                                          where warm-up ended)
 ```
 
+## An alert closed by a dropped series
+
+An operator can drop whole series (`drop_series(matcher, note)`, ADR
+0030): their definition, their state in every check, and their data for
+reads. The drop is a record in the log, with who dropped them and why. A
+dropped series leaves its check at the drop's LSN, and if it was its
+alert's last firing series, **the drop closes the alert**, with a
+notification that says the drop caused it. Here a is dropped at t=40,
+between the scrapes of t=30 and t=40, while b stays `ok`:
+
+```
+t (s)                     0     10    20    30    40    50    60    70
+cpu{host=a}               ·     ▲     ▲     ▲     ✕
+  evaluation              ok   pend  FIRE  FIRE
+cpu{host=b}               ·     ·     ·     ·     ·     ·     ·     ·
+  evaluation              ok    ok    ok    ok    ok    ok    ok    ok
+alert: firing             0     0     1     1     0     0     0     0
+                        ──────────────●━━━━━━━━━━━○─────────────────────
+                                                  cause: series_dropped
+```
+
+- **t=20**: a fires; the alert goes FIRING, caused by a's sample.
+- **t=40**: a is dropped. It was the only firing series, so the alert
+  closes: one OK at the drop's LSN, with `cause = series_dropped`, no value
+  (no sample decided it), a's series and labels, and the drop's wall time
+  as its timestamp.
+- After t=40 a is gone: its samples are no longer read, and a sample with
+  the same labels later is a new series, with a new ID, which starts from
+  `ok` in every check.
+
+If another series of the group were still firing, the drop would send
+nothing, as when a series returns to `ok` while another keeps the alert
+firing. A dropped series that was `pend` sends nothing either.
+
+Why close the alert, and why say so: an alert whose only series is gone
+can't resolve on its own any more (nothing will ever sample that series
+again), and left open it would page forever. Closing it silently is the
+Prometheus pitfall: when a series disappears, its alert resolves as if the
+problem were fixed, and a host that died at 100% CPU looks healthy. So the
+OK carries `cause`: `sample` (a sample moved the alert), `config` (a new
+check announcing where its alert stands) or `series_dropped`.
+
 ## At least once: duplicates are normal
 
 A notification is marked sent by a `Delivered` record in the log. If the
@@ -264,6 +307,14 @@ key means the same decision; receivers deduplicate by it.
 - A `CheckRemoved` for an identity it holds nothing for.
 - An OK for an alert whose FIRING it never saw (the FIRING was sent before
   a crash that lost the receiver's state, for example).
+- An OK with `cause = series_dropped`: the alert closed because its last
+  firing series was dropped, not because the value went back to normal.
+  The problem may not be fixed, only no longer observed. Present it
+  differently from a recovery ("closed: series dropped"), so nobody reads
+  it as "it got better". Who dropped it and why is in the log, in the
+  `SeriesDropped` record at the notification's LSN.
 
-All three are the same rule: notifications are idempotent statements of
-state, not commands to be applied exactly once.
+The first three are the same rule: notifications are idempotent
+statements of state, not commands to be applied exactly once. The fourth
+is about what a statement means: an OK says the alert is closed, `cause`
+says why.

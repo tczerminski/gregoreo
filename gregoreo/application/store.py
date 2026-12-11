@@ -11,6 +11,7 @@ from gregoreo.domain import (
     Delivered,
     Delivery,
     DomainEvent,
+    DropReason,
     Labels,
     OutOfOrderSample,
     Projection,
@@ -64,7 +65,12 @@ class EventLog(Protocol):
     store records on its own and returns it as recorded: a delivery round
     as one Delivered, or several if the round doesn't fit one record (all
     but the last then carry no position, -1); a ConfigApplied as one, or
-    ValueError before anything is written if it doesn't fit.
+    ValueError before anything is written if it doesn't fit; a
+    RetentionForced as one; a SeriesDropped as one, or several if its
+    series don't fit one record, one Recorded per record, each a whole
+    SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
+    note too big to leave room for a single series in any record is
+    ValueError before anything is written.
     """
 
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
@@ -412,16 +418,7 @@ class TimeSeriesStore:
                 for event, lsn in zip(events, event_lsns, strict=True):
                     self._dispatch(Recorded(lsn, event))
                 lsns[index] = event_lsns[-1]
-            decided = sorted(self._drain_checks(), key=_order)
-            for decision in decided:
-                # As replay does (_settle): a decision of an identity that
-                # isn't applied (a check added with subscribe) is known to
-                # receivers only once delivered. Recording it here too would
-                # make a restart from a snapshot skip an announcement a full
-                # replay makes (docs/adr/0027).
-                if _identity(decision) in self._applied:
-                    self._open.record(decision)
-            self._pending.extend(decided)
+            self._decided()
             self.deliver()
         return BatchResult(tuple(lsns), tuple(rejected))
 
@@ -570,6 +567,67 @@ class TimeSeriesStore:
                 break
             self._log.delete_segment(segment.start)
 
+    def drop_series(self, matcher: Mapping[str, str], note: str) -> list[tuple[SeriesId, Labels]]:
+        """Drop every series whose labels include `matcher`; returns them, in ID order.
+
+        docs/adr/0030. An operator's command: `note` says who and why, free
+        text kept in the log. The series leave the registry, every check and
+        every read at the drop's LSN; an alert whose last firing series is
+        dropped is closed there, with cause SERIES_DROPPED. Their samples
+        stay in their segments until retention deletes those, unread. The
+        same labels written again later are a new series, with a new ID.
+
+        An empty matcher is refused (ValueError) before anything is written:
+        it would drop every series, which should never be one typo away.
+        Options were treating it as "everything", like `latest` does (a
+        read can be repeated, a drop can't be undone), or an explicit flag
+        for "all" (nobody has needed it yet). Matching nothing writes
+        nothing and returns []. Like a batch, it delivers before returning.
+        """
+        if not matcher:
+            raise ValueError("refusing to drop with an empty matcher: it matches every series")
+        selected = self._registry.select(matcher)
+        if selected:
+            self._drop([series_id for series_id, _ in selected], DropReason.OPERATOR, note)
+            self.deliver()
+        return selected
+
+    def _drop(
+        self, series_ids: Sequence[SeriesId], reason: DropReason, note: str
+    ) -> list[Recorded[SeriesDropped]]:
+        """Write a drop, dispatch it record by record, and queue what it decided.
+
+        The one write path for dropping (docs/adr/0030), whoever drops: an
+        operator (drop_series) or, later, retention by TTL. Delivery is the
+        caller's: drop_series delivers at once, retention runs inside a
+        round already. Options were each caller writing and dispatching on
+        its own (two copies of the order record, dispatch, decide, which
+        must agree on every path) or this.
+        """
+        event = SeriesDropped(tuple(sorted(series_ids)), reason, note, self._clock())
+        # The log splits a drop too big for one record; each part is
+        # dispatched once durable, as the records of a batch are.
+        recorded = self._log.append(event)  # ValueError before anything is written
+        for entry in recorded:
+            self._dispatch(entry)
+        self._decided()
+        return recorded
+
+    def _decided(self) -> None:
+        """Queue what the touched checks decided since the last drain, in delivery order."""
+        decided = sorted(self._drain_checks(), key=_order)
+        for decision in decided:
+            # As replay does (_settle): a decision of an identity that
+            # isn't applied (a check added with subscribe) is known to
+            # receivers only once delivered. Recording it here too would
+            # make a restart from a snapshot skip an announcement a full
+            # replay makes (docs/adr/0027).
+            if _identity(decision) in self._applied:
+                self._open.record(decision)
+        # Appending keeps pending in order: these LSNs are past every
+        # pending one.
+        self._pending.extend(decided)
+
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """Read-only: the newest sample of every series whose labels include `matcher`.
 
@@ -613,6 +671,10 @@ class TimeSeriesStore:
                 match entry.event:
                     case SeriesDefined(series_id, labels) if _wants(projection, labels):
                         wanted[series_id] = None
+                    case SeriesDropped(series_ids):
+                        # Gone, so no route to join (docs/adr/0030).
+                        for series_id in series_ids:
+                            wanted.pop(series_id, None)
             except Exception as error:
                 self._quarantine(projection, entry.lsn, error)
                 return
@@ -659,14 +721,26 @@ class TimeSeriesStore:
                 # to all would undo routing: every check touched, so drained,
                 # after every round (docs/adr/0011).
                 self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
+            case SeriesDropped(series_ids):
+                # The registry forgot them (it ran first), so no sample of
+                # them can come; their routes go too, or churn would grow
+                # the table without bound. Then to every projection, not
+                # just the series' observers: a drop is rare (a command, a
+                # TTL sweep), an audit projection may want it, and the
+                # routes were the series' only list of observers, so going
+                # by them would be the same set at best. Checks act on it
+                # (SeriesCheck.apply): a group's last firing series closes
+                # its alert.
+                for series_id in series_ids:
+                    del self._routes[series_id]
+                self._apply_to(entry, list(self._projections))
             # No case for "none of these": the six are every kind of
             # DomainEvent, and the registry, which ran first, refuses others.
             # So the match never falls through, which coverage counts as a
             # branch never taken.
-            case ConfigApplied() | RetentionForced() | SeriesDropped():  # pragma: no branch
+            case ConfigApplied() | RetentionForced():  # pragma: no branch
                 # To every projection: rare (once per config change, once
-                # per forced deletion, per drop), and facts an audit
-                # projection may want. Checks act on a drop (SeriesCheck.apply).
+                # per forced deletion), and facts an audit projection may want.
                 self._apply_to(entry, list(self._projections))
 
     def _apply_to(self, entry: Recorded[DomainEvent], projections: list[Projection]) -> None:

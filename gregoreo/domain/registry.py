@@ -89,20 +89,37 @@ class SeriesRegistry:
                 raise UnknownSeries(f"newest time for undefined series {series_id}")
             self._last[series_id] = max(timestamp, self._last.get(series_id, timestamp))
 
+    def _matching(self, matcher: Mapping[str, str]) -> list[SeriesId]:
+        """Every series whose labels include `matcher` (exact pairs), in id order.
+
+        Id order without sorting: postings and `_by_id` are filled as series
+        are defined, and IDs only grow (`_next_id`), so insertion order is
+        id order, also after drops (a dropped series leaves both; a series
+        defined again gets a higher ID and goes last).
+        """
+        if not matcher:
+            return list(self._by_id)
+        postings = sorted((self._postings.get(pair, {}) for pair in matcher.items()), key=len)
+        smallest, rest = postings[0], postings[1:]
+        return [sid for sid in smallest if all(sid in p for p in rest)]
+
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """The newest sample of every series whose labels include `matcher`, in id order."""
-        if not matcher:
-            candidates = self._by_id.keys()
-        else:
-            postings = sorted((self._postings.get(pair, {}) for pair in matcher.items()), key=len)
-            smallest, rest = postings[0], postings[1:]
-            candidates = [sid for sid in smallest if all(sid in p for p in rest)]
         out = []
-        for sid in candidates:
+        for sid in self._matching(matcher):
             series = self._by_id[sid]
             if series.samples:
                 out.append((sid, series.labels, series.samples[-1]))
         return out
+
+    def select(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels]]:
+        """Every series whose labels include `matcher`, in id order, sampled in RAM or not.
+
+        What a drop selects (docs/adr/0030): the same matching as `latest`
+        and as checks, but a series whose samples retention evicted from
+        RAM is still a series, and still there to drop.
+        """
+        return [(sid, self._by_id[sid].labels) for sid in self._matching(matcher)]
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
         """The events one sample produces; changes no state (see RecordBatch)."""
@@ -132,6 +149,14 @@ class SeriesRegistry:
             case SeriesDefined(series_id, labels):
                 if series_id in self._by_id or labels in self._by_labels:
                     raise DuplicateSeries(f"series {series_id} {labels} already defined")
+                # Below the counter: an ID some series had, perhaps dropped
+                # since. IDs are never reused (docs/adr/0030): a Delivered,
+                # a snapshot or a reader holding the old ID would otherwise
+                # mean another series. RecordBatch never does this, so only a
+                # log that contradicts itself gets here; recovery refuses it
+                # first, as corruption (TenantLog).
+                if series_id < self._next_id:
+                    raise DuplicateSeries(f"series {series_id}: ID handed out before")
                 series = Series(series_id, labels)
                 self._by_id[series_id] = series
                 self._by_labels[labels] = series

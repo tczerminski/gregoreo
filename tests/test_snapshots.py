@@ -32,6 +32,7 @@ from gregoreo.domain import (
     UnknownSeries,
 )
 from gregoreo.domain.checks import (
+    Cause,
     CheckRemoved,
     CheckState,
     MalformedState,
@@ -144,11 +145,14 @@ def _snapshot_of(m: MemoryMedium, name: str) -> Snapshot:
     return snapshot_codec.decode(reader.snapshot)
 
 
-def _refuses(m: MemoryMedium, match: str, **kwargs) -> None:
-    """Recovery refuses with WalCorrupted, repairing nothing."""
+def _refuses(m: MemoryMedium, match: str, opener=None, **kwargs) -> None:
+    """Recovery refuses with WalCorrupted, repairing nothing.
+
+    `opener`: how the store is opened, `_open` by default; the composition
+    root for damage only it reports as corruption (a snapshot's)."""
     before = _files(m)
     with pytest.raises(WalCorrupted, match=match):
-        _open(m, **kwargs)
+        (opener or _open)(m, **kwargs)
     assert _files(m) == before
 
 
@@ -1001,6 +1005,13 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for store in self.stores:
             store.append_batch(batch)
 
+    # Hosts h0-h2 are in batches; h3 never is, so a drop of it is a no-op,
+    # which must write nothing on either path.
+    @rule(number=st.integers(0, 3), note=st.sampled_from(["", "decommissioned"]))
+    def drop(self, number, note):
+        for store in self.stores:
+            store.drop_series({"host": f"h{number}"}, note)
+
     @rule()
     def notifier_goes_down_or_up(self):
         for n in self.notifiers:
@@ -1086,6 +1097,28 @@ def test_the_state_machine_closes_a_subscribed_check_on_both_paths():
     for notifier in machine.notifiers:
         # flap leaves with config 0 too; sub was in no config at all.
         assert [n.check for n in notifier.sent if isinstance(n, CheckRemoved)] == ["flap", "sub"]
+    machine.teardown()
+
+
+def test_the_state_machine_drops_series_on_both_paths():
+    # A drop closes h0's alert on both paths, and a restart from a snapshot
+    # taken after it holds neither the series nor its alert.
+    machine = SnapshotEquivalence()
+    machine.restart(5)
+    machine.append([99.0, 10.0])
+    machine.append([99.0, 10.0])
+    machine.drop(0, "decommissioned")
+    machine.the_same()
+    machine.drop(3, "")  # nothing matches
+    machine.the_same()
+    machine.restart(5)
+    machine.the_same()
+    for notifier in machine.notifiers:
+        closed = [n for n in notifier.sent if getattr(n, "cause", None) is Cause.SERIES_DROPPED]
+        assert {(n.check, dict(n.group.pairs)["host"]) for n in closed} == {
+            ("hot", "h0"),
+            ("sub", "h0"),
+        }
     machine.teardown()
 
 

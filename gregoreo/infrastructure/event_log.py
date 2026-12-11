@@ -61,6 +61,11 @@ class RecordType(IntEnum):
     # Whole series were dropped, by TTL or by an operator (docs/adr/0030).
     # In a segment, like any event.
     SERIES_DROPPED = 12
+    # The series a SERIES_DROPPED record names, with its LSN. Only in the
+    # series catalog, like DEFINITIONS (docs/adr/0030): once the record's
+    # segment is gone, it is what keeps the catalog's definitions of those
+    # series from bringing them back.
+    CATALOG_DROPS = 13
 
 
 class EntryType(IntEnum):

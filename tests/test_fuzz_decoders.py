@@ -52,9 +52,11 @@ from gregoreo.infrastructure.tenant_log import (
     SegmentHeader,
     SegmentReader,
     decode_catalog,
+    decode_catalog_drops,
     decode_catalog_header,
     decode_segment_header,
     encode_catalog,
+    encode_catalog_drops,
     encode_segment_header,
 )
 from gregoreo.infrastructure.wal import (
@@ -352,6 +354,32 @@ def test_any_catalog_record_decodes_exactly_or_is_corruption(payload, rtype):
         return
     assert rtype == RecordType.DEFINITIONS
     assert encode_catalog(entries) == payload
+
+
+@st.composite
+def _catalog_drops_payload(draw):
+    """Bytes shaped like a CATALOG_DROPS payload: DROP_LSN, COUNT, IDS.
+
+    Counts that lie (zero too), ids not always ascending or unique, cut
+    short or followed by more bytes.
+    """
+    ids = draw(st.lists(st.integers(0, 6), max_size=4))
+    ids = sorted(set(ids)) if draw(st.booleans()) else ids
+    count = max(len(ids) + draw(st.sampled_from([0, 0, 0, 1, -1])), 0)
+    data = struct.pack("<QI", draw(_U64), count) + b"".join(struct.pack("<Q", i) for i in ids)
+    data += draw(st.sampled_from([b"", b"\x00"]))
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(st.binary(max_size=512) | _catalog_drops_payload(), _RECORD_TYPES)
+def test_any_catalog_drops_record_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        lsn, ids = decode_catalog_drops(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.CATALOG_DROPS
+    assert encode_catalog_drops(lsn, ids) == payload
 
 
 # --- check state and snapshots (docs/adr/0026) --------------------------------

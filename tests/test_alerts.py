@@ -26,6 +26,7 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import (
     AlertTransition,
+    Cause,
     CheckRemoved,
     CheckState,
     NOfMCheck,
@@ -188,6 +189,49 @@ def test_evaluation_stays_per_series():
         cpu_high(for_duration=20_000),
     )
     assert sent == []
+
+
+def test_a_dropped_series_closes_the_alert_it_held_open():
+    # a fires at t=20; an operator drops it at t=40, between the scrapes of
+    # t=30 and t=40. It was the alert's only firing series (b stays ok), so
+    # the drop closes the alert, and the closing says the drop caused it.
+    sent = run_dropping(
+        {
+            "host=a": "·  ▲  ▲  ▲  ✕",
+            "host=b": "·  ·  ·  ·  ·  ·  ·  ·",
+        }
+    )
+    assert heard(sent) == [({}, FIRING, 20, "a"), ({}, OK, 40, "a")]
+    fired, closed = sent
+    assert (fired.cause, closed.cause) == (Cause.SAMPLE, Cause.SERIES_DROPPED)
+    assert closed.value is None  # no sample decided it
+
+
+def run_dropping(rows: dict[str, str]) -> list:
+    """`run`, where ✕ drops the row's series through the store before that
+    column's scrape, at that column's wall time; the row ends there."""
+    notifier, now = Recorder(), [0]
+    series = [
+        ({"__name__": "cpu", **API, **dict(p.split("=") for p in name.split(","))}, marbles.split())
+        for name, marbles in rows.items()
+    ]
+    columns = max(len(marbles) for _, marbles in series)
+    clock = lambda: now[0]  # noqa: E731
+    with open_memory_store(MemoryMedium(), [cpu_high()], notifier, clock) as store:
+        for t in range(columns):
+            now[0] = t * 10_000
+            live = [(labels, marbles[t]) for labels, marbles in series if t < len(marbles)]
+            for labels, mark in live:
+                if mark == "✕":
+                    store.drop_series(labels, "decommissioned")
+            store.append_batch(
+                [
+                    (labels, now[0], ABOVE if mark == "▲" else BELOW)
+                    for labels, mark in live
+                    if mark != "✕"
+                ]
+            )
+    return notifier.sent
 
 
 def test_pending_series_do_not_open_the_alert():

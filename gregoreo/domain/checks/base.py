@@ -94,11 +94,12 @@ class AlertTransition:
     `series_id`, `labels` and `value` are the sample that changed the
     alert, as context: which series fired it or resolved it. `value` is
     None when no sample decided: the config did (a new identity announcing
-    what is firing where its warm-up ended), or a drop did (the group's last
-    firing series was dropped, docs/adr/0030); `series_id` and `labels` are
-    then a series of the group in that state, or the one dropped. Why None, not NaN as before:
-    NaN != NaN, so such a decision never compared equal to itself, and a
-    value that means "none" should say so in its type.
+    what is firing where its warm-up ended), or a drop did (the group's
+    last firing series was dropped, docs/adr/0030); `series_id` and
+    `labels` are then a series of the group in that state, or the one
+    dropped. Why None, not NaN as before: NaN != NaN, so such a decision
+    never compared equal to itself, and a value that means "none" should
+    say so in its type.
 
     `version` says which definition of the check decided (see
     SeriesCheck.version): the same name can mean different rules over time.
@@ -392,6 +393,16 @@ class SeriesCheck[S: SeriesState](ABC):
                 # restart. Options for who closes a group were the first
                 # series dropped or the last; the group's count reaching 0 is
                 # the same rule a sample uses ("the last firing series out").
+                #
+                # The order closings are emitted in here is not the order
+                # they go out in: the store sorts every decision by (LSN,
+                # closings first, identity, group) before delivery (_order
+                # in application/store.py), as it must for decisions of
+                # several checks at one LSN anyway. Options were emitting by
+                # group here too (a second order to keep in step with the
+                # store's) or leaving delivery order to the one place that
+                # owns it (this); ID order here only makes the outbox, and
+                # so a test that drains it, deterministic.
                 touched = set()
                 for series_id in series_ids:
                     if series_id not in self._states:

@@ -56,9 +56,11 @@ _I64 = struct.Struct("<q")
 _PAIR = struct.Struct("<QQ")  # SERIES_ID|TIMESTAMP
 _DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
 # KIND, CHECK, VERSION, then for an alert's decision: GROUP (labels), then
-# FROM|TO|LSN|TIMESTAMP|SERIES_ID|HAS_VALUE|VALUE, then the series' LABELS;
-# for a removal just LSN. No value (a config's announcement) is HAS_VALUE 0
-# and VALUE 0.0, one encoding, as ThresholdState's optional fields are.
+# FROM|TO|CAUSE|LSN|TIMESTAMP|SERIES_ID|HAS_VALUE|VALUE, then the series'
+# LABELS; for a removal just LSN. CAUSE is CAUSE_CODE's (checks/base.py).
+# Decisions of CONFIG (an announcement) and SERIES_DROPPED (a closing by a
+# drop, docs/adr/0030) carry no value: HAS_VALUE 0 and VALUE 0.0, one
+# encoding, as ThresholdState's optional fields are.
 _ALERT = struct.Struct("<BBBqQQBd")
 _ALERT_KIND, _REMOVED_KIND = 0, 1
 _ZERO = struct.pack("<d", 0.0)

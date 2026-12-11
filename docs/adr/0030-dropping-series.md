@@ -1,0 +1,174 @@
+# 30. Dropping series: a record in the log, and the alerts it closes say so
+
+- Status: Accepted
+- Date: 2026-12-11
+- Refines: [0025](0025-segments-and-series-catalog.md) (the catalog also
+  holds drops), [0028](0028-a-check-is-one-alert.md) (an alert can be
+  closed by a drop, not only by a sample or a config)
+
+## Context
+
+Every series that ever existed stayed forever: in the catalog (ADR 0025:
+IDs are never reused, and the catalog only grows), in every check's state
+and in the registry, in RAM and in every snapshot. A tenant with series
+churn (pods, deploys) grows without bound, and an operator had no way to
+remove a series written by mistake (a label with a request ID in it, say).
+
+An alert held open by such a series is the hard part. If the series just
+disappeared, its alert would either stay FIRING forever (nothing samples
+the series again) or, as in Prometheus, resolve as if the problem were
+fixed: a host that died at 100% CPU looks healthy. A receiver and an
+auditor must be able to tell "closed because the series was dropped" from
+"the value went back to normal". Spec:
+docs/superpowers/specs/2026-12-11-dropping-series-design.md.
+
+## Decision
+
+### The record
+
+- **One record kind drops series: `SERIES_DROPPED` (record type 12)**, for
+  the domain event `SeriesDropped(series_ids, reason, note, at)`. The IDs
+  are sorted and unique, and never empty; `reason` is `ttl` or `operator`
+  (codes 0 and 1, a table in event_log.py, not the enum's values); `note`
+  is the operator's free text (who, why), `""` for `ttl`; `at` is wall
+  clock in ms, like `ConfigApplied.at` and `RetentionForced.at`: a fact
+  about when, not something a replay decides again.
+- **One record per command, split if it doesn't fit.** A drop of more
+  series than fit 64 KiB (8,000 or so) is cut into several records, each a
+  whole `SeriesDropped` of some of the series, in ID order, each synced
+  before the next. A crash between two leaves a log that is true: some
+  series are gone, a second command drops the rest. A note too big to
+  leave room for a single series is a `ValueError` before anything is
+  written.
+- **Its effect is one code path for live, replay and restart.** At the
+  drop's LSN the registry forgets the series (labels, samples in RAM,
+  newest time), every check stops tracking it, the store removes its
+  route, and reads (`latest`) no longer see it.
+
+### WAL first, then the catalog
+
+- Each `SERIES_DROPPED` record is followed by a **`CATALOG_DROPS` entry**
+  (record type 13, catalog only): `DROP_LSN u64 | COUNT u32 | COUNT ×
+  SERIES_ID u64`, the LSN of the record and the series it names. Once
+  retention deletes the record's segment, this entry is what keeps the
+  catalog's definitions of those series from bringing them back.
+- **The order is the one of definitions (ADR 0025): the WAL record, then
+  the catalog entry, then dispatch, then the caller.** A crash in between
+  leaves a catalog that lags the WAL, which recovery repairs from the
+  record, never one that leads it, which recovery could not tell from
+  corruption. Per record, so a split drop's records are each cataloged or
+  repairable.
+- **Recovery treats a catalog drop like a catalog definition.** Below the
+  first retained segment the catalog is all there is, and its drops are
+  replayed with its definitions in LSN order; the catalog keeps no reason,
+  note or time, so such a drop is replayed with stand-ins (`ttl`, `""`,
+  0), which decide nothing (the series has no sample after its drop, so no
+  check can be firing for it). In a retained segment the record must
+  agree with its entry, or the entry may be missing, and is appended once
+  every check has passed. `delete_segment` refuses a segment whose drop
+  the catalog lacks.
+
+### The closing, and `cause`
+
+- **If a dropped series was the last FIRING series of its alert, the
+  alert goes to OK at the drop's LSN**, with `timestamp` = the drop's
+  `at`, the dropped series' ID and labels, `value = None`, and
+  **`cause = series_dropped`**. A dropped series in PENDING, or a FIRING
+  one while others of its group still fire, sends nothing. The dedup key
+  (check, version, group, lsn) is unchanged: one record makes one
+  decision per group. One drop's closings go out ordered by the store's
+  rule for every decision at one LSN: closings first, then identity, then
+  group.
+- **`AlertTransition.cause` is a field: `sample`, `config` or
+  `series_dropped`.** Before, a receiver could only infer "no sample
+  decided this" from `value is None`, which config announcements share.
+  An inferred property would give two causes one signal, and the next
+  cause too; a field says it, is checked against `value` (a value exactly
+  when a sample decided) and is encoded wherever pending notifications
+  are (the snapshot codec). Not in `Delivered` records: a delivered
+  decision's cause is the record at its LSN, which the log has.
+
+### What can be dropped, and how
+
+- **Whole series only.** Deleting a time range of a living series would
+  need filtering on every read and every replay, and an answer for the
+  decisions those samples already made. Nobody needs it yet.
+- **`TimeSeriesStore.drop_series(matcher, note)`**, with the same exact
+  label matching as checks, drops every series the matcher selects (also
+  one whose samples retention evicted from RAM) and returns them, in ID
+  order. **An empty matcher is refused** (`ValueError`, nothing written):
+  it would drop every series, which should never be one typo away. A
+  matcher that selects nothing writes nothing and returns `[]`. One store
+  helper writes, dispatches and queues every drop, so drops by TTL (to
+  come) take the same path.
+- **The disk space is freed later, not at once.** A drop hides the data
+  immediately; the bytes go when retention deletes the segments holding
+  them (ADR 0029). A closed segment is immutable and hash-chained (ADR
+  0027): rewriting it to cut a series out would break the chain and need
+  a new atomic primitive on every medium.
+
+### IDs are never reused
+
+- The registry counts IDs (`next_id`, one above every ID ever applied,
+  dropped or not) instead of taking `max(ID) + 1`, which would hand the
+  highest dropped ID out again; a `Delivered`, a snapshot or a reader
+  holding the old ID would then mean another series. The labels of a
+  dropped series may be defined again, as a new series with a new ID.
+- **Recovery refuses a log that contradicts this** (`WalCorrupted`, the
+  medium left as found): a definition whose ID is below one handed out
+  before; a definition repeating the labels of a series not dropped before
+  it; a sample of a series after its drop; a drop of a series never
+  defined, or one dropped twice; a catalog drop entry naming other series
+  than its record, or with no drop record at its LSN in the retained log.
+  A snapshot taken after a drop that still holds the series (in a check's
+  section or in the newest times) is refused by the store as damage in the
+  snapshot, which the composition root reports as `WalCorrupted`.
+
+## Options
+
+- **A record, or a silent cleanup.** Recovery treats a catalog entry the
+  retained log contradicts as corruption, so a series that just vanished
+  from the catalog would read as damage; and a drop is a fact an audit
+  must find. A record (chosen).
+- **A tombstone sample, or a record of its own.** A sample belongs to one
+  series and the out-of-order guard reads it; a drop of thousands of
+  series would be thousands of entries; a sample has no place for a
+  reason and a note. A record of its own (chosen).
+- **How a receiver learns the cause.** Inferred from `value is None` (two
+  causes, one signal), a separate notification type (every consumer of an
+  OK would have to handle a second kind of OK), or a field on the
+  transition (chosen).
+- **Where recovery's checks live.** In the registry, which raises for most
+  of them (`UnknownSeries`, `DuplicateSeries`, right for code that passes
+  a bad event), translated by the store (the application would have to
+  know the infrastructure's error) or by the composition root (it would
+  also call a bug elsewhere corruption); or in the tenant log, which knows
+  the events came from a medium and checks them before the store acts on
+  any (chosen). The registry keeps its own refusal of an ID below its
+  counter as a guard for code paths that never read a medium.
+- **The catalog entry's content.** The whole record (reason, note, time: a
+  second copy of the audit trail, which ADR 0019's plugins are for) or
+  which series and where (chosen): enough to keep them dropped.
+
+## Consequences
+
+- **Receivers see a new kind of OK.** `docs/checks.md` ("An alert closed
+  by a dropped series", and a fourth item under "What a receiver must
+  handle") asks them to present it differently from a recovery: the
+  problem may not be fixed, only no longer observed.
+- **A drop's audit trail lasts as long as its segment.** After that the
+  catalog knows only which series went, and where; a permanent trail is
+  an archive plugin's job (ADR 0019).
+- **The catalog still only grows**, now with drops too, until a later
+  change rewrites it without the series whose drop's segment is gone.
+  Until then, the counter that keeps IDs from being reused is rebuilt
+  from the catalog's definitions, so it survives restarts.
+- **A check subscribed after a drop warms up without the dropped series**:
+  the log serves the catalog's drops with its definitions, so a series
+  dropped before the first retained segment is dropped in the warm-up too.
+- **Tested like SQLite (ADR 0024):** a refusal test per recovery check,
+  every write of a drop under `for_each_failure` (the record, its catalog
+  entry, a split drop's records, the delivery round and a roll after it),
+  the `CATALOG_DROPS` decoder fuzzed, and drops in the state machine that
+  compares a restart from snapshots with a full replay (the same
+  notifications, check states and bytes).
