@@ -25,6 +25,7 @@ from gregoreo.domain import (
     SeriesRegistry,
     UnknownSeries,
 )
+from gregoreo.domain.audit import DATA_EVENTS, Audited, AuditEntry
 from gregoreo.domain.checks import (
     AlertTransition,
     Cause,
@@ -104,6 +105,23 @@ class EventLog(Protocol):
         ...
 
     def close(self) -> None: ...
+
+    # The audit log (docs/adr/0031): every domain fact but raw data, kept
+    # past retention. A log that keeps one has it reach every write the
+    # store makes: the store calls `audit` after each, with what it made
+    # auditable (possibly nothing), before the caller hears of it.
+    def audit(self, entries: Sequence[Audited]) -> None:
+        """Append the entries, skipping those the audit already holds (by
+        SOURCE_LSN: recovery's catch-up hands over some it has)."""
+        ...
+
+    def audited_to(self) -> int | None:
+        """Once recovered: the audit's last SOURCE_LSN, -1 if empty; None for a log
+        that keeps no audit (one that deletes nothing has every fact in its
+        records, so recovery then derives nothing for it)."""
+        ...
+
+    def read_audit(self) -> Iterator[AuditEntry]: ...
 
     # Retention (docs/adr/0029), asked only of a log that rolled, so of one
     # with segments: the retained ones, oldest first, the last active; the
@@ -284,10 +302,24 @@ class TimeSeriesStore:
         # already holds what it decided.
         held = self._hold(snapshot)
         forced = -1  # the end of the last range a RetentionForced names
+        # docs/adr/0031. The audit lags the log by at most the last write
+        # (WAL first, then audit). Its facts from there on are taken as
+        # replay meets them; their decisions come with every other one.
+        audited_to = self._log.audited_to()
+        facts: list[Audited] = []
         for entry in entries:
             if held is not None and entry.lsn >= held.snapshot.lsn:
                 delivered, decided = self._restore(held)
                 held = None
+            # Before dispatch: a drop's labels are the registry's until then.
+            # Anything not raw data, so an event type added later reaches
+            # the audit (and fails there without an encoder) by default.
+            if (
+                audited_to is not None
+                and entry.lsn >= audited_to
+                and type(entry.event) not in DATA_EVENTS
+            ):
+                facts.append(self._fact(entry))
             match entry.event:
                 case Delivered(up_to, _):
                     delivered = max(delivered, up_to)
@@ -305,6 +337,29 @@ class TimeSeriesStore:
         # didn't replay (dropped, with their drop's segment gone), whose IDs
         # the registry never met.
         self._registry.restore_next_id(self._log.next_series_id())
+        # Every check, in check order, so replay drains like the live path.
+        # Before the deletes below: the audit must hold what replay decided
+        # before a segment may go (docs/adr/0031).
+        self._touched = {id(c): c for c in self._checks}
+        decided += self._settle()
+        # docs/adr/0031. Catching up: everything from the audit's last
+        # SOURCE_LSN on, derived again; the audit keeps what it lacks of it.
+        # Idempotent by SOURCE_LSN, so a crash during the catch-up is caught
+        # up the same way at the next start. `decided` holds the decisions
+        # of identities applied when they were made (_settle, _restore),
+        # what the live path audits too, so both write the same. On a start
+        # from a snapshot, decisions before it are only those still owed;
+        # they are below the audit's last SOURCE_LSN (a roll comes after
+        # its audit), so they are skipped like the rest.
+        if audited_to is None:
+            self._log.audit([])
+        else:
+            self._log.audit(
+                self._audit_order(
+                    facts,
+                    [n for n in decided if n.lsn >= audited_to],
+                )
+            )
         # A RetentionForced is written before its segment is deleted, so a
         # crash in between leaves segments it names: deleted now, whatever
         # the retention configured today, since the record says they went.
@@ -315,9 +370,6 @@ class TimeSeriesStore:
         # a restart would answer reads with data past the TTL.
         if self._retention is not None:
             self._registry.evict_before(self._clock() - self._retention.ttl_ms)
-        # Every check, in check order, so replay drains like the live path.
-        self._touched = {id(c): c for c in self._checks}
-        decided += self._settle()
 
         # Written whenever the set differs, so also on the first start with
         # checks and when the last check goes; two empty sets are equal, so a
@@ -341,7 +393,15 @@ class TimeSeriesStore:
         if frozenset(configured) != self._applied or self._orphans(frozenset(configured)):
             event = ConfigApplied(config_sha, configured, self._clock())
             [entry] = self._log.append(event)
-            decided += self._apply_config(entry)
+            changes = self._apply_config(entry)
+            # Its closings and announcements are of applied identities by
+            # construction; whatever was decided before it is audited already.
+            self._log.audit(
+                self._audit_order(
+                    [Audited(entry.lsn, event)], [n for n in changes if n.lsn == entry.lsn]
+                )
+            )
+            decided += changes
 
         self._delivered = delivered
         # A closing supersedes every earlier decision of its identity, owed
@@ -435,7 +495,7 @@ class TimeSeriesStore:
                 for event, lsn in zip(events, event_lsns, strict=True):
                     self._dispatch(Recorded(lsn, event))
                 lsns[index] = event_lsns[-1]
-            self._decided()
+            self._log.audit(self._audit_order([], self._decided()))
             self.deliver()
         return BatchResult(tuple(lsns), tuple(rejected))
 
@@ -522,8 +582,10 @@ class TimeSeriesStore:
             return
         # Once per round, not per transition: a storm of 500 alerts costs
         # one synced record (or a few, if it doesn't fit one), not 500.
-        for entry in self._log.append(Delivered(self._delivered, tuple(deliveries))):
+        recorded = self._log.append(Delivered(self._delivered, tuple(deliveries)))
+        for entry in recorded:
             self._dispatch(entry)
+        self._log.audit([Audited(entry.lsn, entry.event) for entry in recorded])
 
     def _bounds(self) -> tuple[int | None, int | None]:
         """The sample times a batch accepts now: (oldest, newest), None for no bound.
@@ -580,8 +642,10 @@ class TimeSeriesStore:
                 break
             oldest = closed[0]
             event = RetentionForced(oldest.start, oldest.end, "max_disk_bytes", now)
-            for entry in self._log.append(event):
+            recorded = self._log.append(event)
+            for entry in recorded:
                 self._dispatch(entry)
+            self._log.audit([Audited(entry.lsn, entry.event) for entry in recorded])
             self._log.delete_segment(oldest.start)
         # docs/adr/0030. Series nobody has written to within the TTL are
         # dropped, in one record. The comparison is ADR 0029's: the series'
@@ -672,25 +736,66 @@ class TimeSeriesStore:
         # The log splits a drop too big for one record; each part is
         # dispatched once durable, as the records of a batch are.
         recorded = self._log.append(event)  # ValueError before anything is written
+        facts = []
         for entry in recorded:
+            facts.append(self._fact(entry))  # before dispatch: the labels go with it
             self._dispatch(entry)
-        self._decided()
+        self._log.audit(self._audit_order(facts, self._decided()))
         return recorded
 
-    def _decided(self) -> None:
-        """Queue what the touched checks decided since the last drain, in delivery order."""
+    def _decided(self) -> list[AlertTransition]:
+        """Queue what the touched checks decided since the last drain, in delivery
+        order; returns those of applied identities, which the audit keeps."""
         decided = sorted(self._drain_checks(), key=_order)
-        for decision in decided:
-            # As replay does (_settle): a decision of an identity that
-            # isn't applied (a check added with subscribe) is known to
-            # receivers only once delivered. Recording it here too would
-            # make a restart from a snapshot skip an announcement a full
-            # replay makes (docs/adr/0027).
-            if _identity(decision) in self._applied:
-                self._open.record(decision)
+        # As replay does (_settle): a decision of an identity that isn't
+        # applied (a check added with subscribe) is known to receivers only
+        # once delivered. Recording it here too would make a restart from a
+        # snapshot skip an announcement a full replay makes (docs/adr/0027).
+        #
+        # The audit keeps those same decisions, and of the others only their
+        # Delivered (docs/adr/0031): replay derives no decision of an
+        # identity it doesn't apply, so an audit that kept them live could
+        # not be caught up after a crash, and two restarts of one log would
+        # leave different audits. Options were keeping them (an audit that
+        # depends on whether the process crashed) or this.
+        kept = [d for d in decided if _identity(d) in self._applied]
+        for decision in kept:
+            self._open.record(decision)
         # Appending keeps pending in order: these LSNs are past every
         # pending one.
         self._pending.extend(decided)
+        return kept
+
+    def _fact(self, entry: Recorded[DomainEvent]) -> Audited:
+        """A fact for the audit, with what the event alone doesn't say: an operator's
+        drop the labels of its series, taken before the registry forgets them."""
+        match entry.event:
+            case SeriesDropped(series_ids, DropReason.OPERATOR):
+                known = self._registry.labels()
+                return Audited(entry.lsn, entry.event, tuple(known[i] for i in series_ids))
+        return Audited(entry.lsn, entry.event)
+
+    @staticmethod
+    def _audit_order(facts: list[Audited], decisions: Sequence[Notification]) -> list[Audited]:
+        """Facts and decisions as the audit holds them: by SOURCE_LSN, at one LSN the
+        fact first, then its decisions in delivery order (docs/adr/0031). A
+        drop's closing goes with its drop, for the reason and the note."""
+        drops = {a.lsn: a.event for a in facts if isinstance(a.event, SeriesDropped)}
+        keyed = [((a.lsn, 0), a) for a in facts] + [
+            ((n.lsn, 1, *_order(n)[1:]), Audited(n.lsn, n, drop=drops.get(n.lsn)))
+            for n in decisions
+        ]
+        return [a for _, a in sorted(keyed, key=lambda pair: pair[0])]
+
+    def audit(self) -> Iterator[AuditEntry]:
+        """Read-only: the audit log, in order (docs/adr/0031); nothing for a log that
+        keeps none.
+
+        Every domain fact but raw data: decisions with what decided them,
+        configs, removed checks, drops, forced deletions and deliveries,
+        readable without the log, which may have aged out.
+        """
+        return self._log.read_audit()
 
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """Read-only: the newest sample of every series whose labels include `matcher`.

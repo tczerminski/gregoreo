@@ -24,6 +24,17 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
+from gregoreo.domain.audit import (
+    CheckRemovedEntry,
+    ConfigEntry,
+    DecidingSample,
+    DeliveredEntry,
+    DropCause,
+    OperatorDropEntry,
+    RetentionEntry,
+    TransitionEntry,
+    TtlDropEntry,
+)
 from gregoreo.domain.checks import (
     AlertTransition,
     Cause,
@@ -36,6 +47,17 @@ from gregoreo.domain.checks import (
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure.audit_log import (
+    AuditKind,
+    decode_audit_header,
+    decode_audit_record,
+    decode_body,
+    encode_audit_header,
+    encode_audit_record,
+    encode_body,
+    entry_records,
+    kind_of,
+)
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
     RecordType,
@@ -674,3 +696,125 @@ def test_any_segment_frames_exactly_or_is_corruption(records):
     for lsn, rtype, payload in framed:
         expected.update(struct.pack("<QBI", lsn, rtype, len(payload)) + payload)
     assert reader.hash.digest() == expected.digest()
+
+
+# --- the audit log (docs/adr/0031) -------------------------------------------------
+
+_AUDIT_KINDS = st.sampled_from(list(AuditKind)) | st.integers(0, 255)
+_NOTES = st.text(max_size=6)
+_AUDIT_ENTRIES = st.one_of(
+    st.builds(
+        TransitionEntry,
+        _U64,
+        _TEXT,
+        _TEXT,
+        _LABELS,
+        st.just(CheckState.OK),
+        st.just(CheckState.FIRING),
+        _U64,
+        st.just(Cause.SAMPLE),
+        st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
+        st.none(),
+    ),
+    st.tuples(_U64, _TEXT, _TEXT, _LABELS, st.booleans(), _U64).map(
+        lambda t: TransitionEntry(
+            t[0],
+            t[1],
+            t[2],
+            t[3],
+            *((CheckState.OK, CheckState.FIRING) if t[4] else (CheckState.FIRING, CheckState.OK)),
+            t[5],
+            Cause.CONFIG,
+            None,
+            None,
+        )
+    ),
+    st.builds(
+        TransitionEntry,
+        _U64,
+        _TEXT,
+        _TEXT,
+        _LABELS,
+        st.just(CheckState.FIRING),
+        st.just(CheckState.OK),
+        _U64,
+        st.just(Cause.SERIES_DROPPED),
+        st.none(),
+        st.just(DropCause(DropReason.TTL, ""))
+        | st.builds(DropCause, st.just(DropReason.OPERATOR), _NOTES),
+    ),
+    st.builds(CheckRemovedEntry, _U64, _TEXT, _TEXT),
+    st.builds(ConfigEntry, _U64, st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64)),
+    st.builds(
+        OperatorDropEntry, _U64, _I64, _NOTES, st.lists(_LABELS, min_size=1, max_size=3).map(tuple)
+    ),
+    st.tuples(_U64, _I64, st.integers(0, 2**63), st.integers(1, 5), st.integers(0, 5)).map(
+        lambda t: TtlDropEntry(
+            t[0],
+            t[1],
+            1 if t[4] == 0 else max(2, min(t[3], t[4] + 1)),
+            SeriesId(t[2]),
+            SeriesId(t[2] + t[4]),
+        )
+    ),
+    st.builds(
+        RetentionEntry,
+        _U64,
+        st.tuples(st.integers(0, 2**32), st.integers(1, 2**32), _TEXT, _I64).map(
+            lambda t: RetentionForced(t[0], t[0] + t[1], t[2], t[3])
+        ),
+    ),
+    st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
+)
+
+
+@given(_AUDIT_ENTRIES)
+def test_a_valid_audit_entry_round_trips(entry):
+    records = entry_records(entry)
+    assert all(0 < len(r) <= MAX_PAYLOAD_SIZE for r in records)
+    lsn, code, more, body = decode_audit_record(records[0])
+    assert (lsn, code, more) == (entry.lsn, kind_of(entry), False)
+    assert decode_body(code, body, lsn) == entry
+
+
+def _audit_body_decodes_exactly_or_refuses(kind: int, body: bytes) -> None:
+    try:
+        entry = decode_body(kind, body, _LSN)
+    except WalCorrupted:
+        return
+    assert (kind_of(entry), encode_body(entry)) == (kind, body)
+
+
+@given(_AUDIT_KINDS, st.binary(max_size=96))
+def test_any_audit_body_decodes_exactly_or_is_corruption(kind, body):
+    _audit_body_decodes_exactly_or_refuses(kind, body)
+
+
+@given(_AUDIT_ENTRIES, st.data())
+def test_a_damaged_audit_body_decodes_exactly_or_is_corruption(entry, data):
+    body = bytearray(encode_body(entry))
+    for _ in range(data.draw(st.integers(1, 3))):
+        if not body:
+            break
+        at = data.draw(st.integers(0, len(body) - 1))
+        body[at] = data.draw(st.integers(0, 255))
+    cut = data.draw(st.integers(0, len(body)))
+    _audit_body_decodes_exactly_or_refuses(kind_of(entry), bytes(body[:cut]))
+
+
+@given(st.binary(max_size=24))
+def test_any_audit_record_decodes_exactly_or_is_corruption(payload):
+    try:
+        lsn, code, more, chunk = decode_audit_record(payload)
+    except WalCorrupted:
+        return
+    assert encode_audit_record(lsn, code | (0x80 if more else 0), chunk) == payload
+
+
+@given(st.binary(max_size=24) | st.binary(min_size=16, max_size=16), _RECORD_TYPES)
+def test_any_audit_header_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        log_id = decode_audit_header(rtype, payload)
+    except WalCorrupted:
+        return
+    assert (rtype, encode_audit_header(log_id)) == (RecordType.AUDIT_HEADER, payload)

@@ -19,9 +19,11 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
+from gregoreo.domain.audit import Audited, AuditEntry
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.infrastructure.event_log import (
     Encoded,
     EntryType,
@@ -49,7 +51,7 @@ _LSN = struct.Struct("<Q")
 # SERIES_ID u64, ascending; DROP_LSN is that of the SERIES_DROPPED record.
 # Only which series and where, not the reason, note or time: what keeps a
 # series dropped once its record's segment is gone is the first, and the
-# record itself is the audit trail while it lasts. One entry per record,
+# reason, note and time are in the audit log (docs/adr/0031). One entry per record,
 # never split: its 12 bytes of head are fewer than the record's 15 (reason,
 # time, note length, count), so whatever fits the record fits the entry.
 _DROPS = struct.Struct("<QI")
@@ -204,11 +206,13 @@ class SegmentReader:
         self.header: SegmentHeader | None = None
         self.snapshot: list[bytes] | None = None  # payloads, once SNAPSHOT_END was read
         self.events_start = 0  # LSN right after SNAPSHOT_END
+        self.end = 0  # LSN right after the last record read
 
     def _next(self) -> tuple[int, int, bytes] | None:
         record = next(self._records, None)
         if record is not None:
             _hash_record(self.hash, *record)
+            self.end = record[0] + HEADER_SIZE + len(record[2])
         return record
 
     def read_head(self) -> bool:
@@ -334,6 +338,28 @@ class TenantLog:
         # catalog's definitions of series whose drop aged out are met but
         # not replayed, so the registry can't count them itself.
         self._next_series_id = 0
+        # docs/adr/0031. The audit log, on the same medium, opened by
+        # recover. Why here, behind the EventLog port, and not a port of its
+        # own: it lives and dies with this log (same medium, same log id,
+        # same recovery that must refuse before repairing anything), and
+        # the one guard it needs, never deleting a segment the audit hasn't
+        # reached, is this log's delete. Options were an audit port next to
+        # the log, wired by the composition root (two objects every test and
+        # root must pair, and the delete would need the other's position) or
+        # this; logs that never delete (WalEventLog, the bench's) keep none.
+        self._audit: AuditLog | None = None
+        # The WAL position the audit has accounted for: every auditable fact
+        # and decision below it is in the audit. Moved by `audit`, which the
+        # store calls after every write it makes (with nothing, if nothing
+        # was auditable); at recovery the active segment's start, since a
+        # roll comes only after the audit of everything before it.
+        #
+        # Why a position and not the audit's last SOURCE_LSN: a segment of
+        # samples that decided nothing has no entry at all, so the last
+        # SOURCE_LSN would stay below its end forever and the guard would
+        # refuse to delete it. Only the writer knows it has audited a write
+        # that had nothing to audit.
+        self._audited = 0
 
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
@@ -424,6 +450,30 @@ class TenantLog:
         self._ready()
         return self._next_series_id
 
+    def audit(self, entries: Sequence[Audited]) -> None:
+        """Append what the store's last write made auditable, synced, then note that
+        the audit has reached the log's end (docs/adr/0031).
+
+        WAL first, then the audit: the store calls this after its write is
+        durable and before the caller hears of it, with an empty list when
+        nothing in the write is auditable. Entries the audit already holds
+        are skipped (AuditLog.append), so recovery's catch-up is this call too.
+        """
+        self._ready()
+        assert self._audit is not None
+        self._audit.append(entries)
+        self._audited = self._active.end
+
+    def audited_to(self) -> int:
+        """The audit's last SOURCE_LSN (-1: none): recovery re-derives from there."""
+        assert self._audit is not None
+        return self._audit.last
+
+    def read_audit(self) -> Iterator[AuditEntry]:
+        """Every audit entry, in file order."""
+        assert self._audit is not None
+        return self._audit.read()
+
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         """Start a new segment at LSN L, beginning with `snapshot(L)`, if the active
         one's events reached the size limit (docs/adr/0027).
@@ -489,7 +539,13 @@ class TenantLog:
         # series levels off; series that are never dropped still add up,
         # and past the limit every roll deletes every closed segment
         # (docs/adr/0029, docs/adr/0030).
-        return sum(self._medium.size(name) for name in self._medium.names())
+        #
+        # Not the audit (docs/adr/0031): it is never deleted, so a limit
+        # counting it could only be met by deleting segments ever faster,
+        # until every roll deleted every closed one. Options were counting
+        # it (the limit is then "the disk", until the audit alone exceeds
+        # it) or this: the limit bounds what retention can act on.
+        return sum(self._medium.size(name) for name in self._medium.names() if name != AUDIT)
 
     def delete_segment(self, start: int) -> None:
         """Delete the oldest closed segment; its series live on in the catalog."""
@@ -499,6 +555,16 @@ class TenantLog:
         # is what recovery reads as lost data.
         if start != next(iter(self._files)):
             raise ValueError(f"only the oldest segment can be deleted, not {start}")
+        # docs/adr/0031, "never behind across a roll": the segment's facts
+        # and decisions must be in the audit before the segment goes, or
+        # the audit would lose them with it. Holds by construction (the
+        # store audits every write before the next roll); a raise, not an
+        # assert, for the same reason as below.
+        end = list(self._files)[1]
+        if self._audited < end:
+            raise RuntimeError(
+                f"segment {start} ends at {end}, past what the audit has reached ({self._audited})"
+            )
         file = self._files[start]
         # Holds by construction (WAL, then catalog; recovery reconciles
         # before anything else runs). Checked anyway, with a raise rather
@@ -636,7 +702,20 @@ class TenantLog:
         # Before opening one, which would create it: a refused log is left as found.
         if starts and not generations:
             raise WalCorrupted("segments without a catalog")
+        # The audit is written right after the first catalog generation and
+        # before the first segment, and never deleted (docs/adr/0031): with
+        # segments it is there, and without a catalog it can't be.
+        audited = AUDIT in names
+        if starts and not audited:
+            raise WalCorrupted("segments without an audit log")
+        if audited and not generations:
+            raise WalCorrupted("an audit log without a catalog")
         catalog = self._open_catalog(generations, has_segments=bool(starts))
+        if audited:
+            self._open_audit()
+            assert self._audit is not None
+            if starts and not self._audit.headed:
+                raise WalCorrupted("audit log without its header")
         self._cataloged = set(catalog)
         self._drops = {
             lsn: entry.series_ids
@@ -678,9 +757,18 @@ class TenantLog:
                 # generation is written now, before its first segment.
                 self._log_id = self._new_log_id()
                 self._catalog = self._write_generation(0, 0, [])
+            # Then the audit's header, if a crash came before it was durable.
+            if self._audit is None:
+                self._open_audit()
+            assert self._audit is not None
+            self._audit.finish(self._log_id)
             snapshot = empty_snapshot(0)
             self._start_segment(0, _NO_HASH, snapshot)
         return snapshot, self._replay(catalog)
+
+    def _open_audit(self) -> None:
+        self._audit = AuditLog(self._medium.open(AUDIT))
+        self._audit.recover(self._log_id)
 
     def _open_catalog(
         self, generations: Sequence[int], *, has_segments: bool
@@ -819,12 +907,23 @@ class TenantLog:
         for lsn, entry in catalog.items():
             if lsn >= starts[0] and lsn not in seen:
                 raise _stray(lsn, entry)
+        # The audit is written after the WAL, so it can't name an LSN the
+        # log doesn't hold (docs/adr/0031). If it does, the WAL lost
+        # acknowledged records, or the audit is another log's history.
+        assert self._audit is not None
+        if self._audit.last >= reader.end:
+            raise WalCorrupted(
+                f"audit leads the log: an entry of LSN {self._audit.last}, "
+                f"the log ends at {reader.end}"
+            )
         self._hash, self._events_start = reader.hash, reader.events_start
         # Every check passed: now the torn tails go, before anything is
         # appended after them (the catalog repair below, the next batch).
         assert self._catalog is not None
         self._catalog.cut_tail()
         file.cut_tail()
+        self._audit.finish(self._log_id)
+        self._audited = starts[-1]
         if self._dropped is not None:
             self._medium.delete(segment_name(self._dropped))
             self._dropped = None
@@ -866,6 +965,8 @@ class TenantLog:
             file.close()
         if self._catalog is not None:
             self._catalog.close()
+        if self._audit is not None:
+            self._audit.close()
 
     def _append_catalog(self, entries: Sequence[tuple[int, bytes]]) -> None:
         """Append one WAL record's definitions (LSN, encoded) to the current generation."""
@@ -1102,8 +1203,8 @@ def _below(
     first retained LSN the series doesn't exist. Nobody hears of it, the
     registry, the checks and the projections alike, which is the truth of
     the log from there on. Its record aged out with its segment, as a
-    RetentionForced does (docs/adr/0029); an audit trail past the TTL is an
-    archive plugin's job (docs/adr/0019). The catalog keeps the definition
+    RetentionForced does (docs/adr/0029); the audit log keeps it past the
+    TTL, with the series' labels (docs/adr/0031). The catalog keeps the definition
     and the entry to keep the series dropped and for recovery to check
     (_Lineage), until the catalog is rewritten without them; and the IDs
     still count (TenantLog.next_series_id), so none is handed out again.

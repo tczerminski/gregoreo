@@ -22,8 +22,8 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0015 | [HTTP ingestion: Prometheus' text format, one request per batch](0015-http-ingestion-prometheus-text.md) | Accepted |
 | 0016 | [Benchmarks run in CI; the README shows the latest master's charts](0016-benchmarks-in-ci-charts-in-the-readme.md) | Accepted |
 | 0017 | [Delivered is a domain event: what, to whom, how, where, when](0017-delivered-is-a-domain-event.md) | Accepted |
-| 0018 | [One file is the source of truth; derived files are allowed](0018-one-source-of-truth-file-derived-files-allowed.md) | Accepted; refined by 0025 (segments, series catalog) |
-| 0019 | [The WAL is the truth within retention; older history goes out through plugins](0019-retention-wal-truth-within-retention-history-to-plugins.md) | Accepted (direction); the window refined by 0029 |
+| 0018 | [One file is the source of truth; derived files are allowed](0018-one-source-of-truth-file-derived-files-allowed.md) | Accepted; refined by 0025 (segments, series catalog); second stateful file (the audit log) by 0031 |
+| 0019 | [The WAL is the truth within retention; older history goes out through plugins](0019-retention-wal-truth-within-retention-history-to-plugins.md) | Accepted (direction); the window refined by 0029; decision history kept by the audit log, 0031 |
 | 0020 | [Scale out by sharding, Kubernetes-native, with an operator and CRDs](0020-sharding-kubernetes-native-operator.md) | Accepted (direction) |
 | 0021 | [Charts are drawn twice: light, and a chosen dark theme](0021-charts-in-light-and-dark.md) | Accepted |
 | 0022 | [The Python prototype aims at correct features; performance waits for a Rust rewrite](0022-python-prototype-correctness-first-rust-later.md) | Accepted |
@@ -33,5 +33,6 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0026 | [Config comes from the repo; identity is name and content hash; ConfigApplied is in the log](0026-config-from-the-repo-identity-and-config-applied.md) | Accepted; closing of runtime-subscribed checks and alert level by 0028 |
 | 0027 | [Every segment begins with a header and a snapshot; recovery starts from the newest](0027-snapshot-at-the-start-of-each-segment.md) | Accepted; pending order and an announcement's missing value refined by 0028 |
 | 0028 | [A check is one alert; `independent_by` splits it](0028-a-check-is-one-alert.md) | Accepted; closing by a dropped series refined by 0030 |
-| 0029 | [Retention: a TTL per tenant, segments deleted at the roll](0029-retention-ttl-per-tenant.md) | Accepted |
+| 0029 | [Retention: a TTL per tenant, segments deleted at the roll](0029-retention-ttl-per-tenant.md) | Accepted; refined: the disk limit leaves out the audit log, 0031 |
 | 0030 | [Dropping series: a record in the log, and the alerts it closes say so](0030-dropping-series.md) | Accepted |
+| 0031 | [The audit log: every domain fact but raw data, kept past retention](0031-audit-log.md) | Accepted |

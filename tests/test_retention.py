@@ -33,6 +33,7 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import Cause, CheckState, ThresholdCheck
 from gregoreo.domain.series import Series
+from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import CatalogDrop, TenantLog
@@ -841,6 +842,10 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         ]
         assert snap._checked(subject) == snap._checked(reference)
         kept, full = snap._files(self.media[0]), snap._files(self.media[1])
+        # The audit outlives what retention deletes (docs/adr/0031): both
+        # stores hold the same entries, in byte-identical files.
+        assert list(subject.audit()) == list(reference.audit())
+        assert kept[AUDIT] == full[AUDIT]
         segments = [n for n in kept if n.startswith("wal/")]
         assert all(kept[name] == full[name] for name in segments)
         gone = sorted(n for n in full if n.startswith("wal/") and n not in kept)

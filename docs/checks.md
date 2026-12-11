@@ -311,10 +311,31 @@ key means the same decision; receivers deduplicate by it.
   firing series was dropped, not because the value went back to normal.
   The problem may not be fixed, only no longer observed. Present it
   differently from a recovery ("closed: series dropped"), so nobody reads
-  it as "it got better". Who dropped it and why is in the log, in the
-  `SeriesDropped` record at the notification's LSN.
+  it as "it got better". Who dropped it and why is in the audit log (see
+  below), next to the closing itself.
 
 The first three are the same rule: notifications are idempotent
 statements of state, not commands to be applied exactly once. The fourth
 is about what a statement means: an OK says the alert is closed, `cause`
 says why.
+
+## Audit
+
+Receivers are not the record: a webhook may be down, a pager may drop a
+message, and a notification says only what was decided, not from what.
+The record is the audit log (`audit.log`, ADR 0031), next to the WAL on
+the same medium, which gregoreo never deletes:
+
+- every FIRING and OK with what decided it: the sample (its series'
+  labels and value), the drop (its reason and the operator's note), or the
+  config (a new check announcing where its alert stands);
+- every config change and removed check, every drop (an operator's with
+  the labels of every series, a TTL sweep as a count and an ID range),
+  every segment deleted early for the disk limit, and every delivery: to
+  whom, how, where and when.
+
+Samples and series definitions are left out: they are the raw data
+retention is there to forget. Everything else is in, including events
+added later. Entries read on their own, with labels rather than series
+IDs, so they still mean something long after the WAL has aged out.
+`TimeSeriesStore.audit()` reads it, in order.

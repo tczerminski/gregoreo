@@ -15,8 +15,8 @@ commands from `TimeSeriesStore`.
 | 🟩 green | read model: what you can ask | `latest`, `pending`, `audit` |
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
-A dashed border means planned, not built yet: remote_write ingestion, the
-audit log (ADR 0031), escalations.
+A dashed border means planned, not built yet: remote_write ingestion and
+escalations.
 
 ```mermaid
 flowchart LR
@@ -160,19 +160,25 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-## 6. Audit (planned, ADR 0031)
+## 6. Audit (ADR 0031)
 
 Every domain event except raw data outlives retention in `audit.log`:
-decisions with the sample that caused them, config changes, drops,
-forced deletions, deliveries, and every event added later.
+decisions with what decided them (the sample's labels and value, or the
+drop's reason and note), config changes, removed checks, drops, forced
+deletions, deliveries, and every event added later (`Escalated`, once it
+exists, is in by default). The store writes it after the WAL, synced,
+before the caller hears; after a crash, recovery derives the missing
+entries again from the log and appends those the audit lacks.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · Delivered · Escalated]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::planned
-  keep --> auditlog[audit log]:::planned
-  auditlog --> audit[audit]:::planned
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · Delivered]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  escalated[Escalated]:::planned --> keep
+  keep --> auditlog[TenantLog: audit.log]:::aggregate
+  crash{{"audit behind the WAL after a crash → derive again, append what it lacks"}}:::policy --> auditlog
+  auditlog --> audit[audit]:::read
   auditor([auditor]):::actor --> audit
-  hold{{"a segment the audit hasn't reached is never deleted"}}:::planned --> auditlog
+  hold{{"a segment the audit hasn't reached is never deleted"}}:::policy --> auditlog
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000

@@ -17,6 +17,7 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import CheckState, ThresholdCheck
 from gregoreo.domain.delivery import Receipt
+from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType, decode_record
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import (
@@ -408,7 +409,7 @@ def test_an_empty_medium_gets_a_first_segment_at_zero():
     [first] = log.segments()
     assert (first.start, first.name) == (0, _segment(0))
     assert list(log.read()) == []  # a header and an empty snapshot, no events
-    assert sorted(m.names()) == sorted([CATALOG, _segment(0)])
+    assert sorted(m.names()) == sorted([AUDIT, CATALOG, _segment(0)])
 
 
 def test_closing_before_recovery_is_harmless():
@@ -490,10 +491,11 @@ def test_every_write_failure_during_reconciliation_recovers():
         list(TenantLog(m, segment_size=64).recover()[1])
         assert _catalog(m) == _segment_definitions(m)
 
-    # Creating the log (catalog header and end, segment header, snapshot,
-    # its end), three WAL records, then one catalog record for all three
-    # definitions: repaired once every segment has passed its checks.
-    assert for_each_failure(scenario, check) == 5 + 3 + 1
+    # Creating the log (catalog header and end, the audit's header, segment
+    # header, snapshot, its end), three WAL records, then one catalog record
+    # for all three definitions: repaired once every segment has passed its
+    # checks.
+    assert for_each_failure(scenario, check) == 6 + 3 + 1
 
 
 # --- catalog generations (docs/adr/0030) ----------------------------------------
@@ -504,7 +506,7 @@ def test_a_new_log_begins_catalog_generation_zero_with_an_empty_base():
     log = TenantLog(m, new_log_id=lambda: bytes(range(16)))
     list(log.recover()[1])
     assert CATALOG == "series.00000000000000000000.catalog"
-    assert sorted(m.names()) == sorted([CATALOG, _segment(0)])
+    assert sorted(m.names()) == sorted([AUDIT, CATALOG, _segment(0)])
     header, end = m.open(CATALOG).recover()
     assert decode_catalog_header(header[1], header[2]) == CatalogHeader(bytes(range(16)), 0)
     assert decode_catalog_end(end[1], end[2]) == (0, hashlib.sha256().digest())

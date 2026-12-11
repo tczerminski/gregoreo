@@ -18,6 +18,7 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
+from gregoreo.domain.audit import Audited, AuditEntry
 from gregoreo.domain.checks import CheckState
 from gregoreo.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.domain.snapshot import Snapshot
@@ -71,6 +72,12 @@ class RecordType(IntEnum):
     # catalog, like SNAPSHOT_END only in segments: a generation without it
     # was never finished, and recovery uses the one before.
     CATALOG_END = 14
+    # The audit log's first record: the log id, as in every segment and
+    # catalog header (docs/adr/0031). Only in audit.log.
+    AUDIT_HEADER = 15
+    # One fragment of an audit entry: SOURCE_LSN|KIND|part of the body
+    # (infrastructure/audit_log.py). Only in audit.log, after its header.
+    AUDIT = 16
 
 
 class EntryType(IntEnum):
@@ -214,6 +221,21 @@ class WalEventLog:
     def next_series_id(self) -> int:
         return 0  # one file, never cut: every definition is replayed
 
+    # No audit log (docs/adr/0031). Options were one in memory (it would
+    # look durable and vanish at every restart), a second file next to this
+    # one (a stateful file the single-file WAL was chosen to avoid) or none
+    # (this): the audit exists because retention deletes segments, and this
+    # log deletes nothing, so every fact the audit would keep is in its
+    # records for as long as the file lives.
+    def audit(self, entries: Sequence[Audited]) -> None:
+        pass
+
+    def audited_to(self) -> None:
+        return None
+
+    def read_audit(self) -> Iterator[AuditEntry]:
+        return iter(())
+
     def close(self) -> None:
         self._wal.close()
 
@@ -296,6 +318,29 @@ def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
         payload = _DELIVERED.pack(up_to, len(chunk)) + b"".join(entries[i] for i in chunk)
         out.append((payload, Delivered(up_to, tuple(event.deliveries[i] for i in chunk))))
     return out
+
+
+def encode_delivered(event: Delivered) -> bytes:
+    """A whole round as one DELIVERED payload, unsplit: what the audit keeps of a
+    part `pack_delivered` wrote (docs/adr/0031). No size limit: the caller cuts."""
+    return _DELIVERED.pack(event.up_to, len(event.deliveries)) + b"".join(
+        _encode_delivery(d) for d in event.deliveries
+    )
+
+
+def decode_delivered(payload: bytes) -> Delivered:
+    """The round `encode_delivered` (or a DELIVERED record) holds; WalCorrupted otherwise."""
+    return _decode_delivered(payload)
+
+
+def decode_config(payload: bytes) -> ConfigApplied:
+    """The config `encode_config` wrote; WalCorrupted otherwise."""
+    return _decode_config(payload)
+
+
+def decode_retention_forced(payload: bytes) -> RetentionForced:
+    """The forced deletion `encode_retention_forced` wrote; WalCorrupted otherwise."""
+    return _decode_retention_forced(payload)
 
 
 def pack_fact[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped)](

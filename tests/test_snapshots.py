@@ -1133,6 +1133,9 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         assert sent[0] == sent[1]
         assert [_plain(n) for n in subject.pending] == [_plain(n) for n in reference.pending]
         assert _checked(subject) == _checked(reference)
+        # The audit too (docs/adr/0031): the same entries, and since the two
+        # media must hold the same bytes, the same audit file.
+        assert list(subject.audit()) == list(reference.audit())
         assert _files(self.media[0]) == _files(self.media[1])
 
     def teardown(self):
