@@ -73,7 +73,10 @@ and `gregoreo/infrastructure/remote_write.py`. The endpoint is in
 `gregoreo/infrastructure/http_ingest.py`.
 
 - **Content-Type:** `application/x-protobuf`, with no `proto=` or with
-  `proto=prometheus.WriteRequest`.
+  `proto=prometheus.WriteRequest`. No Content-Type at all is read as
+  `application/x-protobuf` with no `proto=`, i.e. 1.0, as Prometheus' own
+  receiver does. A 2.0 sender always names its message in `proto=`, so an
+  absent header can only mean 1.0.
 - **Content-Encoding:** `snappy`.
 - The query string is ignored.
 
@@ -83,10 +86,10 @@ checks have run, as for the text endpoint (ADR 0015).
 
 | Case | Status | Body |
 |---|---|---|
-| Every sample written, or a duplicate of one already written | 204 | — |
+| Every sample written, or a duplicate of one already written (with or without a Content-Type: none is 1.0) | 204 | — |
 | Some series or samples refused: out of order, a conflicting value at the same time, a native histogram, a label name sent twice, no `__name__`, a label the log can't encode. Every valid sample is written first. | 400 | one line per reason, as on the text endpoint |
 | The body can't be decoded (bad snappy, bad protobuf), no `Content-Encoding`, or a `Content-Length` that is not a size | 400 | the reason |
-| Remote write 2.0 (another `proto=`), another `Content-Type`, another `Content-Encoding` (vmagent's zstd) | 415 | the reason |
+| Remote write 2.0 (another `proto=`), a `Content-Type` other than `application/x-protobuf` (an absent one is not refused), another `Content-Encoding` (vmagent's zstd) | 415 | the reason |
 | `Content-Length` over `MAX_BODY` (32 MiB) | 413 | the reason; the body is not read |
 | The snappy preamble declares more than `MAX_DECOMPRESSED` (64 MiB) | 413 | the reason; nothing is allocated |
 | The writer's queue is full, or the log failed | 503 | (Task 5, below) |

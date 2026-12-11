@@ -179,9 +179,7 @@ PROTOBUF = "application/x-protobuf"
 
 def _rw(url, body, *, content_type=PROTOBUF, encoding="snappy", query=""):
     """POST `body` to the remote write path with the headers Prometheus sends."""
-    headers = {"X-Prometheus-Remote-Write-Version": "0.1.0"}
-    if content_type is not None:
-        headers["Content-Type"] = content_type
+    headers = {"X-Prometheus-Remote-Write-Version": "0.1.0", "Content-Type": content_type}
     if encoding is not None:
         headers["Content-Encoding"] = encoding
     req = urllib.request.Request(url + WRITE_PATH + query, data=body, headers=headers)
@@ -232,6 +230,20 @@ def test_remote_write_is_written_and_answered_204(server, content_type):
         ({"__name__": "temp", "job": "api", "host": "a"}, 1000, 0.5),
         ({"__name__": "temp", "job": "api", "host": "b"}, 1000, 0.95),
     ]
+
+
+def test_missing_content_type_is_remote_write_1_0(server):
+    url, store, _ = server
+    # As Prometheus' own receiver does: no Content-Type means 1.0, not text/plain.
+    # http.client, because urllib adds a form Content-Type to any POST with data.
+    body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))])
+    host, port = url.removeprefix("http://").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    conn.request("POST", WRITE_PATH, body=body, headers={"Content-Encoding": "snappy"})
+    response = conn.getresponse()
+    assert (response.status, response.read()) == (204, b"")
+    conn.close()
+    assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
 
 
 def test_v2_proto_is_415(server, tmp_path):

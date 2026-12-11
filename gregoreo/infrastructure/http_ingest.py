@@ -220,16 +220,23 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
     later" (the store is busy or failed), which is safe because a resent
     sample is accepted as a duplicate, not refused.
     """
-    content_type = headers.get_content_type()
-    if content_type != "application/x-protobuf":
-        raise Refused(
-            415, f"Content-Type {content_type} is not supported, only application/x-protobuf"
-        )
-    message = headers.get_param("proto", _V1_MESSAGE)
-    if message != _V1_MESSAGE:
-        raise Refused(
-            415, f"proto={message} is not supported, only {_V1_MESSAGE} (remote write 1.0)"
-        )
+    # No Content-Type at all is read as 1.0 (application/x-protobuf, no
+    # `proto=`), as Prometheus' own receiver does. A 2.0 sender always names
+    # its message in `proto=`, so a request without the header can only mean
+    # 1.0, and refusing it would turn away an old or hand-rolled sender for
+    # nothing. Tested for presence first: `get_content_type()` reports an
+    # absent header as email's default, text/plain, which is refused below.
+    if headers.get("Content-Type") is not None:
+        content_type = headers.get_content_type()
+        if content_type != "application/x-protobuf":
+            raise Refused(
+                415, f"Content-Type {content_type} is not supported, only application/x-protobuf"
+            )
+        message = headers.get_param("proto", _V1_MESSAGE)
+        if message != _V1_MESSAGE:
+            raise Refused(
+                415, f"proto={message} is not supported, only {_V1_MESSAGE} (remote write 1.0)"
+            )
     encoding = headers.get("Content-Encoding")
     if encoding is None:
         # 400, not 415: the body is not in some other encoding the sender could
