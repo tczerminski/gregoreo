@@ -358,6 +358,12 @@
   - `metrics_target`: the controllable `/metrics` server;
   - `prometheus(config)` and `vmagent(args)`: containers started with `extra_hosts={"host.docker.internal": "host-gateway"}` so they reach both servers on the host;
   - `eventually(predicate, timeout_s=30)`: polls with a deadline and no fixed sleeps.
+  - `read_back(directory) -> WalContents`: reads what is actually on disk. Stop the server and close the store first, then open a **fresh** store on the same directory, as a new process would after a restart, and collect every recovered `Recorded` event in LSN order.
+    - Recovery must succeed, which checks the CRCs, the hash chain and the catalog.
+    - `WalContents` holds the samples per series, as `{labels: [(timestamp, value)]}`, plus the list of non-sample events and `store.audit()`.
+    - Every container test asserts on `read_back`, never only on the in-memory state of the running store.
+  - `prometheus_raw_samples(container, metric, window) -> {labels: [(timestamp, value)]}`: Prometheus' own copy of what it scraped. It is a range-vector instant query (`metric[window]`) through Prometheus' HTTP API, which returns raw samples with their exact timestamps. Prometheus wrote these samples to its own TSDB *and* sent them to gregoreo, so it is the oracle for what must be in gregoreo's WAL.
+  - The `metrics_target` serves a **counter that grows by exactly 1 per scrape** (`gregoreo_it_scrapes_total`), plus a gauge the test sets. A second oracle that needs no Prometheus API (used for vmagent): the WAL's values of the counter must be consecutive integers, with no gap and no repeat, at strictly increasing timestamps.
 
 Why this task exists:
 - The unit tests prove that gregoreo agrees with the remote write *spec* and with reference libraries.
@@ -374,6 +380,15 @@ Rules for these tests:
 - **Outside the 100% coverage gate**, like the fuzz file is: the gate must hold without them. They run only when Docker is there, and are skipped with a reason when it isn't (macOS CI).
 
 - [ ] **Step 1: Write the failing tests.**
+  - **The WAL is correct and complete (the central assertions).** Every test below ends with `read_back`, and these hold:
+    - `test_wal_equals_what_prometheus_scraped`: over a window of steady writing (the first and last scrape excluded, since they may sit outside the window), gregoreo's samples for each series equal `prometheus_raw_samples` **exactly**: the same timestamps, values equal bit for bit, the same series and labels (Prometheus' target labels plus `external_labels`, minus `__replica__`). Nothing is missing, nothing is extra, nothing is duplicated.
+    - `test_wal_counter_has_no_gap_and_no_repeat`: for both Prometheus and vmagent, the counter's values in the WAL are consecutive integers at strictly increasing timestamps.
+    - `test_wal_holds_exactly_the_expected_events`: the non-sample events are exactly the expected multiset for the scenario. That is one `SeriesDefined` per series (never two for the same labels), one `ConfigApplied` at the start, one `HaConfigApplied` when HA is on, the `HaLeaderChanged` events the scenario implies (an election, then one per failover, with `previous` and `leader` named), and the check's transitions with their deliveries. Nothing else may appear, and nothing may be missing.
+    - `test_audit_agrees_with_the_wal`: every audited fact and decision in `read_back(...).audit` has its source event in the WAL at the same LSN, and every non-sample event in the WAL is in the audit (ADR 0031).
+    - `test_restart_mid_stream_loses_and_duplicates_nothing`:
+      1. Stop gregoreo while Prometheus is writing, and start it again on the same directory.
+      2. Prometheus retries.
+      3. `read_back` still equals `prometheus_raw_samples` exactly, across the restart.
   - `test_prometheus_remote_write_lands_with_its_labels`:
     1. The target exposes `up_test{job="t"} 1`.
     2. Prometheus scrapes it and writes to gregoreo.

@@ -488,7 +488,16 @@ were one scraper.
 **Real senders (testcontainers, added by the user 2026-12-11)**
 - Real Prometheus and vmagent containers, with pinned images, write to a
   real gregoreo in the test process.
-- What they check:
+- What they check, always on what is on disk (a fresh store reopened on
+  the directory, so recovery's CRC, hash chain and catalog checks run too),
+  never only on the running store's memory:
+  - the WAL's samples equal exactly what Prometheus scraped: the same
+    timestamps and values, taken from Prometheus' own TSDB through its API
+    as the oracle. For vmagent the oracle is a counter that grows by 1 per
+    scrape, which must show no gap and no repeat;
+  - the WAL holds exactly the expected events (definitions, configuration,
+    leader changes, transitions, deliveries), and the audit agrees with it;
+  - a restart in the middle of the stream loses and duplicates nothing;
   - samples land, with their labels;
   - a check fires from them;
   - retries after 503 are idempotent, and the sender counts no failed
