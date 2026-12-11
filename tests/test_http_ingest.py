@@ -1,11 +1,15 @@
 import http.client
+import random
 import struct
 import threading
+import tracemalloc
 import urllib.error
 import urllib.request
+from email.message import Message
 
 import cramjam
 import pytest
+import zstandard
 
 from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
@@ -16,8 +20,11 @@ from gregoreo.infrastructure.http_ingest import (
     MAX_DECOMPRESSED,
     PATH,
     WRITE_PATH,
+    Refused,
     TextParser,
     _Server,
+    append_and_answer,
+    decode_write_request,
     serve,
 )
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -456,36 +463,253 @@ def test_empty_request_writes_nothing(server, tmp_path):
     assert _wal_bytes(tmp_path) == before and recorder.decisions == []
 
 
-def test_vmagent_protocol_probe_falls_back(server, tmp_path):
-    """vmagent finds out gregoreo speaks plain remote write, in either generation.
+def test_vmagent_protocol_probe_gets_version_1(server, tmp_path):
+    """vmagent up to v1.115 asks which protocol to use, and gregoreo says "1".
 
-    Source: VictoriaMetrics, app/vmagent/remotewrite/client.go.
-    - Up to v1.115.0 (checked at v1.110.0, calling
-      lib/protoparser/common/vmproto_handshake.go): before the first write,
-      vmagent POSTs an empty body with snappy headers to
-      `<url>?get_vm_proto_version=1`, and uses its own protocol only on a 200
-      whose body is an integer >= 1. Any other answer means Prometheus remote
-      write.
-    - From v1.116.0 (checked at v1.116.0 and v1.158.0, the newest on
-      2026-12-11) there is no probe. vmagent sends its first block as zstd
-      (`Content-Encoding: zstd`), and on a 415 or a 400 it repacks that block
-      as snappy, resends it, and downgrades to Prometheus remote write for
-      good (sendBlockHTTP, `case 415, 400`). Any 5xx would be retried as zstd
-      forever.
+    Source: VictoriaMetrics, app/vmagent/remotewrite/client.go, calling
+    lib/protoparser/common/vmproto_handshake.go (checked at v1.110.0):
+    before the first write, vmagent POSTs an empty body with snappy headers to
+    `<url>?get_vm_proto_version=1`, and uses its own protocol (zstd) on a 200
+    whose body is an integer >= 1. Any other answer is Prometheus remote write.
     """
-    url, store, _ = server
+    url, _, _ = server
     before = _wal_bytes(tmp_path)
-    vmagent = {"content_type": PROTOBUF}
+    status, text = _rw(url, b"", query="?get_vm_proto_version=1")
+    assert (status, text) == (200, "1")
+    assert _wal_bytes(tmp_path) == before  # a question, not a write
 
-    status, _ = _rw(url, b"", **vmagent, query="?get_vm_proto_version=1")
-    assert status == 400  # not 200 with a number: no VictoriaMetrics protocol
 
-    status, text = _rw(url, b"\x28\xb5\x2f\xfd zstd frame", **vmagent, encoding="zstd")
+def test_vmagent_protocol_probe_with_a_refusable_request_is_refused(server):
+    # The probe is read like any request first: Content-Length is checked.
+    url, _, _ = server
+    host, port = url.removeprefix("http://").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+    conn.putrequest("POST", WRITE_PATH + "?get_vm_proto_version=1")
+    conn.putheader("Content-Length", "many")
+    conn.endheaders()
+    assert conn.getresponse().status == 400
+    conn.close()
+
+
+def test_vmagent_zstd_is_written_and_answered_204(server):
+    """vmagent from v1.116 sends zstd first, and gregoreo takes it.
+
+    Source: VictoriaMetrics, app/vmagent/remotewrite/client.go (checked at
+    v1.116.0 and v1.158.0, the newest on 2026-12-11): there is no probe, the
+    first block goes out with `Content-Encoding: zstd`. On a 415 or a 400 it
+    would repack the block as snappy, resend it, and downgrade to Prometheus
+    remote write for good (sendBlockHTTP, `case 415, 400`); on a 204 it keeps
+    zstd, which is up to 4x fewer bytes. Any 5xx would be retried as zstd
+    forever. The frame is built by `zstandard`, not by the decoder's own library.
+    """
+    url, store, recorder = server
+    body = encode_write_request(
+        [
+            _series({"__name__": "temp", "job": "api", "host": "a"}, (1000, 0.5)),
+            _series({"__name__": "temp", "job": "api", "host": "b"}, (1000, 0.95)),
+        ],
+        snappy=False,
+    )
+    assert _rw(url, _zstd(body), encoding="zstd") == (204, "")
+    assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.decisions] == [
+        (CheckState.FIRING, "b")
+    ]
+    assert _stored(store, {"__name__": "temp"}) == [
+        ({"__name__": "temp", "job": "api", "host": "a"}, 1000, 0.5),
+        ({"__name__": "temp", "job": "api", "host": "b"}, 1000, 0.95),
+    ]
+
+
+def test_zstd_encoding_is_case_and_space_insensitive(server):
+    url, store, _ = server
+    body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
+    assert _rw(url, _zstd(body), encoding=" ZSTD ") == (204, "")
+    assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
+
+
+def test_another_encoding_is_415(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    status, text = _rw(url, b"\x1f\x8b gzip", encoding="gzip")
     assert status == 415
-    assert "Content-Encoding 'zstd' is not supported, only snappy" in text
+    assert "Content-Encoding 'gzip' is not supported, only snappy and zstd" in text
     assert _wal_bytes(tmp_path) == before
 
-    # The block, repacked as snappy, is then written.
-    body = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))])
-    assert _rw(url, body, **vmagent, query="?get_vm_proto_version=1") == (204, "")
-    assert _stored(store, {}) == [({"__name__": "up"}, 1000, 1.0)]
+
+def _stored_in(tmp_path, name, encoding, body):
+    """Write one request into a fresh store; return its WAL's bytes."""
+    (tmp_path / name).mkdir()
+    store = open_store(tmp_path / name / "wal.bin", [], _Recorder())
+    headers = Message()
+    headers["Content-Type"] = PROTOBUF
+    headers["Content-Encoding"] = encoding
+    try:
+        assert append_and_answer(store, *decode_write_request(headers, body)) == (204, b"")
+    finally:
+        store.close()
+    return b"".join(f.read_bytes() for f in sorted((tmp_path / name).rglob("*")) if f.is_file())
+
+
+def test_zstd_matches_snappy_for_the_same_request(tmp_path):
+    # The differential test (ADR 0024): two compressions of one request must
+    # leave the same WAL, byte for byte, so zstd is only a way of carrying the
+    # protobuf and decides nothing about what is stored.
+    request = encode_write_request(
+        [
+            _series({"__name__": "temp", "job": "api", "host": "a"}, (1000, 0.5), (2000, 0.7)),
+            _series({"__name__": "temp", "job": "api", "host": "b"}, (1000, 0.95)),
+            _series({"__name__": "up", "job": "api"}, (1000, 1.0)),
+        ],
+        snappy=False,
+    )
+    snappy_body = bytes(cramjam.snappy.compress_raw(request))
+    via_snappy = _stored_in(tmp_path, "snappy", "snappy", snappy_body)
+    via_zstd = _stored_in(tmp_path, "zstd", "zstd", _zstd(request))
+    assert via_snappy and via_snappy == via_zstd
+
+
+def _zstd(raw, **options):
+    return zstandard.ZstdCompressor(**options).compress(raw)
+
+
+def _refused(body, encoding="zstd"):
+    headers = Message()
+    headers["Content-Type"] = PROTOBUF
+    headers["Content-Encoding"] = encoding
+    with pytest.raises(Refused) as caught:
+        decode_write_request(headers, body)
+    return caught.value
+
+
+def _frame_header(*, size):
+    """A zstd frame header that declares `size` bytes of content, and nothing after it."""
+    # Magic, descriptor 0xC0 (an 8-byte content size, a window byte), window, size.
+    return b"\x28\xb5\x2f\xfd\xc0\x00" + struct.pack("<Q", size)
+
+
+def test_zstd_bomb_with_declared_size_is_413_before_decoding(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    body = _frame_header(size=MAX_DECOMPRESSED + 1)  # 14 bytes asking for 64 MiB + 1
+    tracemalloc.start()
+    try:
+        status, text = _rw(url, body, encoding="zstd")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert status == 413
+    assert f"declares {MAX_DECOMPRESSED + 1} bytes, limit is {MAX_DECOMPRESSED}" in text
+    assert peak < 1024 * 1024  # nothing like 64 MiB was ever allocated
+    assert _wal_bytes(tmp_path) == before
+
+
+def test_zstd_bomb_without_declared_size_is_413(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    # A streamed frame: the compressor did not know the size, so the header
+    # declares none. 64 MiB + 1 of zeros is a few KiB compressed.
+    compressor = zstandard.ZstdCompressor().compressobj()
+    chunk = bytes(MAX_DECOMPRESSED // 4)
+    parts = [compressor.compress(chunk) for _ in range(16)]  # 4x the limit, in all
+    body = b"".join([*parts, compressor.flush()])
+    assert len(body) < 10_000
+    tracemalloc.start()
+    try:
+        status, text = _rw(url, body, encoding="zstd")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert status == 413
+    assert f"zstd frame decodes to more than {MAX_DECOMPRESSED} bytes" in text
+    # Decoding stopped at the limit + 1 (a buffer and its resized copy: under
+    # 2x the limit), and did not run on to the frame's end at 4x.
+    assert peak < MAX_DECOMPRESSED * 3
+    assert _wal_bytes(tmp_path) == before
+
+
+def test_zstd_frame_at_the_limit_without_declared_size_is_decoded():
+    # The boundary: exactly MAX_DECOMPRESSED bytes is within the limit (then
+    # refused as protobuf, which zeros are not: 0x00 is no field).
+    compressor = zstandard.ZstdCompressor().compressobj()
+    body = compressor.compress(bytes(MAX_DECOMPRESSED)) + compressor.flush()
+    assert _refused(body).status == 400
+
+
+def test_a_zstd_body_that_is_not_a_frame_is_400(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    for body in (b"", b"not zstd at all", _zstd(b"hello")[:5]):
+        status, text = _rw(url, body, encoding="zstd")
+        assert status == 400
+        assert "zstd frame header is not readable" in text
+    assert _wal_bytes(tmp_path) == before
+
+
+def test_damaged_zstd_frame_is_400(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    request = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
+    frame = bytearray(_zstd(request, write_checksum=True))
+    frame[len(frame) // 2] ^= 0xFF  # the header is whole; the block under it is not
+    status, text = _rw(url, bytes(frame), encoding="zstd")
+    assert status == 400
+    assert "zstd frame is damaged" in text
+    assert _wal_bytes(tmp_path) == before
+
+
+def test_truncated_zstd_frame_is_400(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    frame = _zstd(bytes(range(256)) * 40, write_checksum=True)
+    status, text = _rw(url, frame[: len(frame) - 6], encoding="zstd")
+    assert status == 400
+    assert "zstd frame is shorter than its content" in text
+    assert _wal_bytes(tmp_path) == before
+
+
+def _dictionary_frame():
+    rng = random.Random(1)
+    samples = [f"sample {i} {rng.randrange(10**6)} hello world".encode() * 3 for i in range(2000)]
+    dictionary = zstandard.train_dictionary(2048, samples)
+    return dictionary, zstandard.ZstdCompressor(dict_data=dictionary).compress(b"hello world" * 10)
+
+
+def test_zstd_with_a_dictionary_is_400(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    dictionary, frame = _dictionary_frame()
+    status, text = _rw(url, frame, encoding="zstd")
+    assert status == 400
+    assert f"zstd frame needs dictionary {dictionary.dict_id()}, gregoreo has none" in text
+    assert _wal_bytes(tmp_path) == before
+
+
+def test_zstd_trailing_bytes_is_400(server, tmp_path):
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    request = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
+    status, text = _rw(url, _zstd(request) + b"junk", encoding="zstd")
+    assert status == 400
+    assert "4 bytes after the zstd frame, one frame is expected" in text
+    assert _wal_bytes(tmp_path) == before
+
+
+def test_a_second_zstd_frame_is_400(server, tmp_path):
+    # Two valid frames are not one request: they would be a protobuf message
+    # split in two, which no sender sends, and the decoder of one frame does
+    # not read the second. The same refusal as trailing bytes, on purpose.
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    request = encode_write_request([_series({"__name__": "up"}, (1000, 1.0))], snappy=False)
+    frame = _zstd(request)
+    status, text = _rw(url, frame + frame, encoding="zstd")
+    assert status == 400
+    assert f"{len(frame)} bytes after the zstd frame, one frame is expected" in text
+    assert _wal_bytes(tmp_path) == before
+
+
+def test_zstd_content_that_is_not_protobuf_is_400(server):
+    url, _, _ = server
+    status, text = _rw(url, _zstd(b"\x0a\x05ab"), encoding="zstd")
+    assert status == 400
+    assert "runs past the end of its message" in text

@@ -7,8 +7,10 @@ Two ways in, one way to the store:
   so a client (or a benchmark) can send the same request to either (ADR 0015).
 - `POST /api/v1/write` takes Prometheus remote write 1.0: a protobuf
   `WriteRequest` in one snappy block, what Prometheus and vmagent send from
-  their `remote_write` (ADR 0033). Both are decoded by hand
-  (`snappy`, `remote_write`), so there is still no runtime dependency.
+  their `remote_write`, or the same protobuf in one zstd frame, vmagent's own
+  protocol (ADR 0033). The protobuf and snappy are decoded by hand
+  (`snappy`, `remote_write`), zstd by the standard library (`compression.zstd`,
+  Python 3.14), so there is still no runtime dependency.
 
 Each request is decoded into samples first, then the whole of it is one
 `append_batch`: one WAL record per 64 KiB, one sync per record, checks run
@@ -39,8 +41,10 @@ import re
 import socketserver
 import time
 from collections.abc import Callable
+from compression import zstd
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.infrastructure import remote_write, snappy
@@ -68,6 +72,11 @@ WRITE_PATH = "/api/v1/write"
 # (one today, the HTTP threads' count once requests are threaded).
 MAX_BODY = 32 * 1024 * 1024
 MAX_DECOMPRESSED = 64 * 1024 * 1024
+
+# What vmagent's old protocol probe (`?get_vm_proto_version=1`) is answered:
+# the version of VictoriaMetrics' protocol gregoreo speaks, which is only
+# "zstd instead of snappy" (see `decode_write_request`).
+VM_PROTO_VERSION = b"1"
 
 # The only message remote write 1.0 has. `proto=` may be absent (1.0 senders
 # never set it) or name it; any other name is remote write 2.0
@@ -196,6 +205,61 @@ def to_samples(series: list[TimeSeries]) -> tuple[Samples, list[str]]:
     return samples, errors
 
 
+def _unzstd(body: bytes, limit: int) -> bytes:
+    """One zstd frame -> its content, never more than `limit` bytes of it in memory.
+
+    The frame header may declare the content size; senders that compress a
+    whole block at once (vmagent) do. Why both checks below, and not only one:
+    - A declared size over the limit is refused from the header alone, before
+      any decoding: the same rule as snappy's preamble. But the header is the
+      sender's word: a streamed frame declares nothing, and a hostile one may
+      declare little and hold more (the decoder rejects that, but only after
+      producing it).
+    - So the decoder is also bounded while it runs: `max_length = limit + 1`
+      makes it stop at one byte past the limit, so "over" is known, and the
+      memory held is `limit + 1`, however well the body compresses. The
+      options were decoding in full and checking the size after (a 100 KiB
+      body can hold gigabytes, so no), or decoding in chunks and counting
+      (more code, same bound).
+
+    Every failure is a Refused: a body that fails once fails every time, so
+    400 (never a 5xx, which vmagent would retry for ever), and a distinct
+    message per cause so a log line says which one it was.
+
+    One frame per request: bytes after it, or a second frame, are refused.
+    `compression.zstd.decompress` would accept concatenated frames, but no
+    sender produces them, and a body with something after the frame is more
+    likely damaged (or an attempt to hide content) than meant.
+    """
+    try:
+        info = zstd.get_frame_info(body)
+    except zstd.ZstdError as e:
+        raise Refused(
+            400, "zstd frame header is not readable (not a zstd frame, or cut short)"
+        ) from e
+    if info.dictionary_id:
+        raise Refused(400, f"zstd frame needs dictionary {info.dictionary_id}, gregoreo has none")
+    # None: the frame does not declare its size.
+    if info.decompressed_size is not None and info.decompressed_size > limit:
+        raise Refused(413, f"zstd frame declares {info.decompressed_size} bytes, limit is {limit}")
+    decompressor = zstd.ZstdDecompressor()
+    try:
+        raw = decompressor.decompress(body, max_length=limit + 1)
+    except zstd.ZstdError as e:
+        raise Refused(400, "zstd frame is damaged") from e
+    if len(raw) > limit:
+        raise Refused(413, f"zstd frame decodes to more than {limit} bytes")
+    if not decompressor.eof:
+        # Less than the limit came out and the input is spent: cut short.
+        raise Refused(400, "zstd frame is shorter than its content")
+    if decompressor.unused_data:
+        raise Refused(
+            400,
+            f"{len(decompressor.unused_data)} bytes after the zstd frame, one frame is expected",
+        )
+    return raw
+
+
 def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[str]]:
     """One remote write 1.0 request -> (samples, a reason per series refused).
 
@@ -204,13 +268,15 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
 
     - 415 for a body in a form gregoreo doesn't read, but the sender might
       send in another: remote write 2.0 (`proto=`), another Content-Type, or
-      another Content-Encoding (vmagent's zstd). It is the answer remote write
-      2.0's spec defines for an unsupported message or encoding, so a sender
-      can fall back, and the one on which vmagent repacks its block as snappy
-      and resends it.
-    - 400 for a body that will never decode: bad snappy, bad protobuf, no
-      Content-Encoding at all.
-    - 413 for a body whose snappy preamble declares more than MAX_DECOMPRESSED.
+      another Content-Encoding (anything but snappy and zstd). It is the
+      answer remote write 2.0's spec defines for an unsupported message or
+      encoding, so a sender can fall back.
+    - 400 for a body that will never decode: bad snappy, a damaged zstd
+      frame (including one that needs a dictionary, or has bytes after it),
+      bad protobuf, no Content-Encoding at all.
+    - 413 for a body that decodes to more than MAX_DECOMPRESSED: declared by
+      the snappy preamble or the zstd frame header, or found while streaming
+      a zstd frame that declares nothing.
 
     Why 4xx and never 5xx for these: Prometheus never resends after a 4xx and
     resends after a 5xx, for as long as its queue holds the batch. A body
@@ -242,14 +308,18 @@ def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[s
         # 400, not 415: the body is not in some other encoding the sender could
         # switch to; the request is malformed (every remote write sender sets it).
         raise Refused(400, "remote write needs Content-Encoding: snappy")
-    if encoding.strip().lower() != "snappy":
-        raise Refused(415, f"Content-Encoding {encoding!r} is not supported, only snappy")
-    try:
-        raw = snappy.decompress(body, MAX_DECOMPRESSED)
-    except snappy.TooLarge as e:
-        raise Refused(413, str(e)) from e
-    except snappy.SnappyError as e:
-        raise Refused(400, str(e)) from e
+    encoding = encoding.strip().lower()
+    if encoding == "zstd":
+        raw = _unzstd(body, MAX_DECOMPRESSED)
+    elif encoding == "snappy":
+        try:
+            raw = snappy.decompress(body, MAX_DECOMPRESSED)
+        except snappy.TooLarge as e:
+            raise Refused(413, str(e)) from e
+        except snappy.SnappyError as e:
+            raise Refused(400, str(e)) from e
+    else:
+        raise Refused(415, f"Content-Encoding {encoding!r} is not supported, only snappy and zstd")
     try:
         series = remote_write.decode(raw)
     except remote_write.ProtobufError as e:
@@ -287,17 +357,24 @@ def handler(store: TimeSeriesStore) -> type[BaseHTTPRequestHandler]:
                 self._reply(404, b"not found\n")
 
         def do_POST(self) -> None:  # noqa: N802
-            # The query string is ignored: vmagent's old protocol probe
-            # (`?get_vm_proto_version=1`) is then a plain write, refused or
-            # not like any other, and never the 200 that probe looks for.
-            path = self.path.split("?", 1)[0]
+            path, _, query = self.path.partition("?")
             if path == PATH:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(length).decode("utf-8", errors="replace")
                 samples, errors = parser.parse(body, time.time_ns() // 1_000_000)
             elif path == WRITE_PATH:
                 try:
-                    samples, errors = decode_write_request(self.headers, self._read_body())
+                    body = self._read_body()
+                    if "get_vm_proto_version" in parse_qs(query):
+                        # vmagent up to v1.115 asks before its first write
+                        # which protocol to use: 200 and a number >= 1 means
+                        # VictoriaMetrics' own, which is this request's body in
+                        # zstd. Answering lets it send zstd at once; any other
+                        # answer would make it fall back to snappy, which
+                        # also works, but ships up to 4x the bytes.
+                        self._reply(200, VM_PROTO_VERSION)
+                        return
+                    samples, errors = decode_write_request(self.headers, body)
                 except Refused as refused:
                     self._reply(refused.status, (refused.reason + "\n").encode())
                     return
@@ -323,9 +400,8 @@ def handler(store: TimeSeriesStore) -> type[BaseHTTPRequestHandler]:
                 # body, spends exactly what the limit is there to save.
                 raise Refused(413, f"body of {length} bytes, limit is {MAX_BODY}")
             # Read in full even when the headers already refuse the request
-            # (a 415 for zstd): answering with the body unread could reach the
-            # sender as a reset, which it retries as is, instead of a 415,
-            # on which vmagent falls back to snappy.
+            # (a 415): answering with the body unread could reach the sender
+            # as a reset, which it retries as is, instead of the refusal.
             return self.rfile.read(length)
 
         def _reply(self, status: int, body: bytes) -> None:

@@ -28,8 +28,9 @@ What changed is that we found both formats small enough to read by hand.
 - Prometheus never resends after a 4xx. It resends after a 5xx, with backoff,
   for as long as its queue holds the batch. It also resends after a timeout,
   so a batch that was written may arrive again.
-- vmagent first tries its own protocol (zstd, VictoriaMetrics' proto) and
-  must find out that gregoreo doesn't speak it.
+- vmagent first tries its own protocol (zstd, VictoriaMetrics' proto). It
+  is the same `WriteRequest` protobuf compressed with zstd instead of snappy,
+  which VictoriaMetrics says cuts the traffic by up to about 4x.
 
 ## Options
 
@@ -88,10 +89,12 @@ checks have run, as for the text endpoint (ADR 0015).
 |---|---|---|
 | Every sample written, or a duplicate of one already written (with or without a Content-Type: none is 1.0) | 204 | — |
 | Some series or samples refused: out of order, a conflicting value at the same time, a native histogram, a label name sent twice, no `__name__`, a label the log can't encode. Every valid sample is written first. | 400 | one line per reason, as on the text endpoint |
-| The body can't be decoded (bad snappy, bad protobuf), no `Content-Encoding`, or a `Content-Length` that is not a size | 400 | the reason |
-| Remote write 2.0 (another `proto=`), a `Content-Type` other than `application/x-protobuf` (an absent one is not refused), another `Content-Encoding` (vmagent's zstd) | 415 | the reason |
+| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is not a size | 400 | the reason |
+| Remote write 2.0 (another `proto=`), a `Content-Type` other than `application/x-protobuf` (an absent one is not refused), a `Content-Encoding` other than snappy and zstd | 415 | the reason |
 | `Content-Length` over `MAX_BODY` (32 MiB) | 413 | the reason; the body is not read |
-| The snappy preamble declares more than `MAX_DECOMPRESSED` (64 MiB) | 413 | the reason; nothing is allocated |
+| The snappy preamble or the zstd frame header declares more than `MAX_DECOMPRESSED` (64 MiB) | 413 | the reason; nothing is allocated |
+| A zstd frame that declares no size decodes to more than `MAX_DECOMPRESSED` | 413 | the reason; decoding stopped at the limit + 1 |
+| `POST /api/v1/write?get_vm_proto_version=1` (vmagent's probe) | 200 | `1` |
 | The writer's queue is full, or the log failed | 503 | (Task 5, below) |
 
 **Why 400 and not 503.**
@@ -149,22 +152,43 @@ checks have run, as for the text endpoint (ADR 0015).
   one, with a 400.
 - A time that retention evicted is out of order, as before.
 
-**vmagent falls back to plain remote write.** In VictoriaMetrics'
+**vmagent's protocol is zstd.** In VictoriaMetrics'
 `app/vmagent/remotewrite/client.go`:
 
 - **Up to v1.115.0** (read at v1.110.0, with
   `lib/protoparser/common/vmproto_handshake.go`): before the first write,
   vmagent POSTs an empty body to `<url>?get_vm_proto_version=1`. It uses its
   own protocol only on a 200 whose body is an integer of 1 or more.
-  gregoreo answers that probe like any write: a 400, because an empty body is
-  not snappy.
+  gregoreo answers `200` with `1`, so vmagent switches to zstd. The probe is
+  answered before the body is decoded, and writes nothing.
 - **From v1.116.0** (read at v1.116.0 and v1.158.0, the newest on
   2026-12-11): there is no probe. vmagent sends its first block with
-  `Content-Encoding: zstd`. On a 415 or a 400 it repacks that block as
-  snappy, resends it, and downgrades for good. gregoreo answers 415, and it
-  reads the whole body first. Answering with the body unread could reach
-  vmagent as a connection reset, which it retries as zstd forever.
-- `-remoteWrite.forcePromProto` skips the first round trip.
+  `Content-Encoding: zstd`, and keeps sending it as long as the answer is
+  not a 415 or a 400 (on those it repacks as snappy and downgrades for good,
+  which is what gregoreo's earlier answer, 415, caused).
+- `-remoteWrite.forcePromProto` makes vmagent send snappy; that still works.
+
+**zstd is decoded by the standard library, within the same limit.**
+
+- Python 3.14 has `compression.zstd` (PEP 784), so runtime dependencies stay
+  at zero (ADR 0022 records the move to 3.14). A hand-written decoder was
+  rejected: an order of magnitude more code than snappy, and slow in pure
+  Python. A third-party wheel was rejected: a runtime dependency for one codec.
+- The limit holds while decoding, not after. A frame header that declares
+  more than `MAX_DECOMPRESSED` is refused with 413 before any decoding. A
+  frame that declares nothing (a streamed one), or lies, is decoded with
+  `max_length = limit + 1`, so memory is bounded by the limit however well
+  the body compresses; over it is 413.
+- Every failure is a 400, never a 5xx, which vmagent would retry for ever:
+  a header that isn't one, a damaged block, a frame cut short, a frame
+  that needs a dictionary (gregoreo has none), and anything after the frame.
+  One frame per request: trailing bytes and a second frame are refused alike,
+  although the standard library's one-shot call would accept concatenated
+  frames. No sender produces them, and bytes after the frame are more likely
+  damage than intent.
+- Tests build frames with `zstandard` (a dev dependency only), an
+  implementation independent of the decoder. A differential test sends one
+  request as snappy and as zstd and compares the WAL bytes.
 
 **Not supported:**
 
@@ -173,8 +197,7 @@ checks have run, as for the text endpoint (ADR 0015).
 - **Native histograms:** refused per series and counted (above). Classic
   histograms (`_bucket` series) are plain floats and work.
 - **Exemplars and metadata:** skipped, as unknown protobuf fields are.
-- **vmagent's own protocol** (zstd, VictoriaMetrics' proto): 415, on which
-  vmagent falls back (above).
+- **zstd dictionaries:** 400. vmagent does not use them.
 - **Auth, TLS, and tenants in the URL** (`/insert/<tenant>/…`): one process
   serves one store, as today.
 

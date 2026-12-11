@@ -244,8 +244,9 @@ In vmagent:
 vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write
 ```
 
-vmagent tries its own protocol first and falls back to remote write on
-gregoreo's 415; `-remoteWrite.forcePromProto` skips that first round trip.
+vmagent sends its own protocol, the same request compressed with zstd instead
+of snappy (up to about 4x fewer bytes), and gregoreo reads it with Python's
+standard library. `-remoteWrite.forcePromProto` makes it send snappy instead.
 
 ## Layout
 

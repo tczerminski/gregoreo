@@ -9,7 +9,9 @@ import contextlib
 import hashlib
 import struct
 import zlib
+from email.message import Message
 
+import zstandard
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
@@ -72,6 +74,8 @@ from gregoreo.infrastructure.event_log import (
     encode_retention_forced,
     encode_series_dropped,
 )
+from gregoreo.infrastructure.http_ingest import Refused
+from gregoreo.infrastructure.http_ingest import decode_write_request as decode_request
 from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
 from gregoreo.infrastructure.remote_write import decode as decode_write_request
 from gregoreo.infrastructure.snappy import SnappyError, decompress
@@ -889,3 +893,41 @@ def test_a_damaged_write_request_decodes_or_is_refused(series, data):
         del body[data.draw(st.integers(0, len(body))) :]
     with contextlib.suppress(ProtobufError):
         decode_write_request(bytes(body))
+
+
+def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
+    """The handler's contract for one body: samples, or Refused with 400/413; never anything else."""
+    headers = Message()
+    headers["Content-Type"] = "application/x-protobuf"
+    headers["Content-Encoding"] = encoding
+    try:
+        samples, errors = decode_request(headers, body)
+    except Refused as refused:
+        # 4xx only: a 5xx would be retried by the sender for ever (ADR 0033).
+        assert refused.status in (400, 413)
+        return
+    assert isinstance(samples, list) and isinstance(errors, list)
+
+
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+@given(st.binary(max_size=256), st.booleans())
+def test_any_bytes_as_zstd_decode_or_are_refused(data, with_magic):
+    # Random bytes are nearly always refused at the header; the magic gets some past it.
+    _decodes_or_is_refused_as_encoded((_ZSTD_MAGIC if with_magic else b"") + data, "zstd")
+
+
+@given(st.lists(_WRITE_SERIES, max_size=3), st.booleans(), st.data())
+def test_a_damaged_zstd_frame_decodes_or_is_refused(series, checksum, data):
+    # Damage to a valid frame reaches the block decoder and the protobuf parsers under it.
+    frame = bytearray(
+        zstandard.ZstdCompressor(write_checksum=checksum).compress(
+            encode_write_request(series, snappy=False)
+        )
+    )
+    for _ in range(data.draw(st.integers(1, 3))):
+        frame[data.draw(st.integers(0, len(frame) - 1))] = data.draw(st.integers(0, 255))
+    del frame[data.draw(st.integers(0, len(frame))) :]
+    frame += data.draw(st.binary(max_size=8))
+    _decodes_or_is_refused_as_encoded(bytes(frame), "zstd")
