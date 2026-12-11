@@ -7,6 +7,7 @@ from gregoreo.domain import (
     OutOfOrderSample,
     Sample,
     SampleAppended,
+    SampleConflict,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -49,14 +50,16 @@ def test_sample_for_undefined_series_is_rejected():
         SeriesRegistry().apply(SampleAppended(SeriesId(7), Sample(1, 1.0)))
 
 
-@pytest.mark.parametrize("timestamp", [5, 4])
-def test_sample_not_after_the_last_one_is_rejected(timestamp):
+# At the newest time with another value it is a conflict, not out of order:
+# that time is taken (the same value would be a duplicate, test_batch.py).
+@pytest.mark.parametrize("timestamp, error", [(5, SampleConflict), (4, OutOfOrderSample)])
+def test_sample_not_after_the_last_one_is_rejected(timestamp, error):
     registry = SeriesRegistry()
     labels = Labels.of({"__name__": "cpu"})
     for e in registry.record(labels, Sample(5, 1.0)):
         registry.apply(e)
 
-    with pytest.raises(OutOfOrderSample):
+    with pytest.raises(error):
         registry.record(labels, Sample(timestamp, 2.0))
     assert registry.get(labels).samples == [Sample(5, 1.0)]
 
@@ -112,7 +115,34 @@ def test_undo_takes_back_only_the_last_record():
     # The series' clock is back at 1: 2 is after it, 1 still is not.
     assert batch.record(labels, Sample(2, 1.0)) == [SampleAppended(SeriesId(1), Sample(2, 1.0))]
     with pytest.raises(OutOfOrderSample):
-        batch.record(labels, Sample(2, 1.0))
+        batch.record(labels, Sample(0, 1.0))
+    # And the undone sample's value is gone: once the clock passes 5, a
+    # sample at 5 is late, not a duplicate of one never written.
+    batch.record(labels, Sample(6, 1.0))
+    with pytest.raises(OutOfOrderSample):
+        batch.record(labels, Sample(5, 1.0))
+
+
+def test_undo_of_a_new_series_forgets_its_sample():
+    registry = SeriesRegistry()
+    labels = Labels.of({"__name__": "cpu"})
+    batch = registry.batch()
+    batch.record(labels, Sample(5, 1.0))
+    batch.undo()
+    # Defined again (the same ID: the undone one was never handed out).
+    assert batch.record(labels, Sample(6, 1.0))[0] == SeriesDefined(SeriesId(1), labels)
+    with pytest.raises(OutOfOrderSample):
+        batch.record(labels, Sample(5, 1.0))
+
+
+def test_a_duplicate_leaves_nothing_to_undo():
+    registry = SeriesRegistry()
+    labels = Labels.of({"__name__": "cpu"})
+    batch = registry.batch()
+    batch.record(labels, Sample(5, 1.0))
+    assert batch.record(labels, Sample(5, 1.0)) == []
+    with pytest.raises(RuntimeError):
+        batch.undo()
 
 
 def test_series_dropped_requires_sorted_unique_ids_and_no_note_for_ttl():

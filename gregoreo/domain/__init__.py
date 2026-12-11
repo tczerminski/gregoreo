@@ -15,6 +15,7 @@ from gregoreo.domain.registry import DuplicateSeries, SeriesRegistry, UnknownSer
 from gregoreo.domain.series import (
     OutOfOrderSample,
     Sample,
+    SampleConflict,
     Series,
     SeriesId,
     TooFarInFuture,
@@ -36,6 +37,7 @@ __all__ = [
     "RetentionForced",
     "Sample",
     "SampleAppended",
+    "SampleConflict",
     "Observer",
     "Series",
     "SeriesDefined",

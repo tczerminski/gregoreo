@@ -1,3 +1,4 @@
+import struct
 from collections.abc import Mapping
 
 from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined, SeriesDropped
@@ -5,6 +6,7 @@ from gregoreo.domain.labels import Labels
 from gregoreo.domain.series import (
     OutOfOrderSample,
     Sample,
+    SampleConflict,
     Series,
     SeriesId,
     TooFarInFuture,
@@ -209,6 +211,12 @@ class RecordBatch:
         self._oldest, self._newest = oldest, newest
         self._new: dict[Labels, SeriesId] = {}  # series defined in this batch
         self._last: dict[SeriesId, int] = {}  # newest timestamp per series in this batch
+        # The value of every sample recorded in this batch, by (series, time):
+        # a retry inside one request (or a batch that repeats a sample) is a
+        # duplicate of a sample not yet in the registry. Kept per sample, not
+        # only per series' newest, for the same reason `Series.value_at`
+        # searches every retained one (see `record`).
+        self._values: dict[tuple[SeriesId, int], float] = {}
         self._next_id: int | None = None
         self._undo: tuple | None = None
 
@@ -227,11 +235,17 @@ class RecordBatch:
             if last is None:
                 last = self._registry._last[series_id]
             if sample.timestamp <= last:
+                if self._is_duplicate(series, series_id, sample):
+                    # Nothing to undo: a duplicate changed nothing here, and
+                    # the store doesn't encode it (it has no events).
+                    self._undo = None
+                    return []
                 raise OutOfOrderSample(
                     f"series {series_id}: sample at {sample.timestamp} is not after {last}"
                 )
-            self._undo = ("sample", series_id, self._last.get(series_id))
+            self._undo = ("sample", series_id, self._last.get(series_id), sample.timestamp)
             self._last[series_id] = sample.timestamp
+            self._values[series_id, sample.timestamp] = sample.value
             return [SampleAppended(series_id, sample)]
         if self._next_id is None:
             # The registry's counter, which survives drops: IDs are never
@@ -241,23 +255,71 @@ class RecordBatch:
         self._next_id += 1
         self._new[labels] = series_id
         self._last[series_id] = sample.timestamp
-        self._undo = ("new", labels, series_id)
+        self._values[series_id, sample.timestamp] = sample.value
+        self._undo = ("new", labels, series_id, sample.timestamp)
         return [SeriesDefined(series_id, labels), SampleAppended(series_id, sample)]
 
     def undo(self) -> None:
         """Take back the last `record`."""
         match self._undo:
-            case ("sample", series_id, previous):
+            case ("sample", series_id, previous, timestamp):
                 if previous is None:
                     del self._last[series_id]
                 else:
                     self._last[series_id] = previous
-            case ("new", labels, series_id):
+                del self._values[series_id, timestamp]
+            case ("new", labels, series_id, timestamp):
                 del self._new[labels]
                 del self._last[series_id]
+                del self._values[series_id, timestamp]
                 self._next_id = series_id  # it was the last one handed out
             # `_undo` only ever holds the two shapes above or None, so the
             # match never falls through; coverage counts that as a branch.
             case None:  # pragma: no branch
                 raise RuntimeError("nothing to undo")
         self._undo = None
+
+    def _is_duplicate(self, series: Series | None, series_id: SeriesId, sample: Sample) -> bool:
+        """True if `sample` was already written as is; SampleConflict if with another value.
+
+        False if its series has no sample at that time, in this batch or
+        retained: then it is out of order, as before.
+        """
+        # Why any retained time, not only the newest (the remote-write spec,
+        # "Idempotent retries"): Prometheus resends a batch it got no 2xx
+        # for, and a queue that is behind sends up to max_samples_per_send
+        # (2000) samples covering several scrapes, so a resent batch holds
+        # several times of one series. Comparing with the newest alone would
+        # refuse all the others as out of order: a 400, and Prometheus counts
+        # the batch as failed. Options were: refuse (today, a 400 per retry);
+        # accept a duplicate by time alone (a different value at that time
+        # would vanish silently); or this, accept it only with the same value,
+        # and refuse a different one as a conflict, naming both.
+        #
+        # This batch first: a sample recorded earlier in it is not in the
+        # registry yet. Then the retained samples. A series retention evicted
+        # still has a newest time (SeriesRegistry._last) but no values, so a
+        # resend of an evicted sample is out of order, not a duplicate: it
+        # can no longer be told from a late one, and TTL has passed it anyway.
+        key = (series_id, sample.timestamp)
+        if key in self._values:
+            stored: float | None = self._values[key]
+        elif series is not None:
+            stored = series.value_at(sample.timestamp)
+        else:
+            stored = None
+        if stored is None:
+            return False
+        # Bit for bit, not ==: a NaN is never == itself, and Prometheus marks
+        # staleness with one NaN payload (0x7ff0000000000002) that must not
+        # match another NaN; and 0.0 == -0.0, but they are different samples.
+        if _bits(stored) == _bits(sample.value):
+            return True
+        raise SampleConflict(
+            f"series {series_id}: sample at {sample.timestamp} is {sample.value!r}, "
+            f"but {stored!r} is already written there"
+        )
+
+
+def _bits(value: float) -> bytes:
+    return struct.pack("<d", value)

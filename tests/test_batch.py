@@ -1,4 +1,5 @@
 import os
+import struct
 
 import pytest
 
@@ -11,9 +12,11 @@ from gregoreo.domain import (
     OutOfOrderSample,
     Sample,
     SampleAppended,
+    SampleConflict,
     SeriesDefined,
 )
-from gregoreo.domain.checks import CheckState, ThresholdCheck
+from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks.n_of_m import NOfMState
 from gregoreo.infrastructure.event_log import RecordType, WalEventLog
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.wal import WriteAheadLog
@@ -100,9 +103,9 @@ def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path):
         store.append(CPU_A, timestamp=5, value=0.1)
         result = store.append_batch(
             [
-                (CPU_A, 5, 0.2),  # not after the stored one
+                (CPU_A, 4, 0.2),  # before the stored one
                 (CPU_B, 3, 0.3),
-                (CPU_B, 3, 0.4),  # not after the one just before it in this batch
+                (CPU_B, 2, 0.4),  # before the one just before it in this batch
                 (too_long, 1, 0.5),  # the log can't encode its labels
                 (too_long, 2, 0.6),  # and so not this one either
                 ({"__name__": "mem"}, 1, 0.7),
@@ -225,3 +228,153 @@ def test_a_sample_the_log_cannot_encode_leaves_its_series_clock_alone():
     assert [lsn is not None for lsn in result.lsns] == [False, True, False, True]
     [(_, _, latest)] = store.latest(CPU_A)
     assert latest == Sample(7, 0.5)
+
+
+# Idempotent retries (docs/superpowers/specs/2026-12-11-remote-write-design.md,
+# "Idempotent retries"): Prometheus resends a whole batch after a timeout or a
+# 5xx, so a sample already written must be accepted again without a trace.
+
+STALE_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
+OTHER_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000001))[0]
+
+
+def _medium_store(projections=()) -> tuple[MemoryMedium, TimeSeriesStore]:
+    medium = MemoryMedium()
+    return medium, TimeSeriesStore(WalEventLog(medium.open("log")), projections)
+
+
+def _written(medium: MemoryMedium) -> dict[str, list]:
+    """Everything durable on the medium, to show a call wrote nothing."""
+    return {name: list(file.entries) for name, file in medium._files.items()}
+
+
+def test_a_resent_batch_is_all_duplicates():
+    medium, store = _medium_store()
+    batch = [(labels, t, t / 10) for t in (1, 2, 3) for labels in (CPU_A, CPU_B)]
+    assert store.append_batch(batch).rejected == ()
+    before = _written(medium)
+
+    result = store.append_batch(batch)
+
+    assert result.rejected == ()
+    assert result.duplicates == (0, 1, 2, 3, 4, 5)
+    assert result.lsns == (None,) * 6
+    assert _written(medium) == before
+
+
+def test_a_duplicate_inside_one_batch_is_idempotent():
+    medium, store = _medium_store()
+    store.append(CPU_A, timestamp=1, value=0.1)
+    result = store.append_batch(
+        [
+            (CPU_A, 2, 0.2),
+            (CPU_A, 2, 0.2),  # the one just before it, in this batch
+            (CPU_B, 1, 0.3),  # a series this batch defines
+            (CPU_B, 1, 0.3),
+            (CPU_A, 1, 0.1),  # the stored one, behind this batch's newest
+        ]
+    )
+    assert result.rejected == ()
+    assert result.duplicates == (1, 3, 4)
+    assert [lsn is not None for lsn in result.lsns] == [True, False, True, False, False]
+    assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1), Sample(2, 0.2)]
+    assert store._registry.get(Labels.of(CPU_B)).samples == [Sample(1, 0.3)]
+    # Written once each: a definition for cpu{b}, and the two new samples.
+    entries = list(WalEventLog(medium.crash().open("log")).recover()[1])
+    assert [type(r.event) for r in entries] == [
+        SeriesDefined,
+        SampleAppended,
+        SampleAppended,
+        SeriesDefined,
+        SampleAppended,
+    ]
+
+
+def test_a_single_append_of_a_duplicate_has_no_lsn():
+    _, store = _medium_store()
+    assert store.append(CPU_A, timestamp=1, value=0.1) is not None
+    assert store.append(CPU_A, timestamp=1, value=0.1) is None
+
+
+def test_same_timestamp_other_value_is_a_conflict():
+    transitions = []
+
+    class Notifier:
+        def notify(self, transition) -> tuple[()]:
+            transitions.append(transition)
+            return ()
+
+    medium = MemoryMedium()
+    check = ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9)
+    store = TimeSeriesStore(WalEventLog(medium.open("log")), [check], Notifier())
+    store.append(CPU_A, timestamp=1, value=0.1)
+    before = _written(medium)
+
+    result = store.append_batch(
+        [
+            (CPU_A, 1, 1.0),  # against the stored sample, and above the threshold
+            (CPU_A, 1, -0.0),
+        ]
+    )
+
+    [(i0, e0), (i1, e1)] = result.rejected
+    assert (i0, i1) == (0, 1) and result.duplicates == ()
+    assert isinstance(e0, SampleConflict) and isinstance(e1, SampleConflict)
+    for name in ("series 1", "at 1", "0.1", "1.0"):
+        assert name in str(e0)
+    assert _written(medium) == before
+    assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1)]
+    assert check.states()[1].state is CheckState.OK and transitions == []
+
+
+def test_a_conflict_inside_one_batch_leaves_no_trace():
+    medium, store = _medium_store()
+    result = store.append_batch([(CPU_A, 1, 0.0), (CPU_A, 1, -0.0)])
+    [(index, error)] = result.rejected
+    assert index == 1 and isinstance(error, SampleConflict)
+    assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.0)]
+    entries = list(WalEventLog(medium.crash().open("log")).recover()[1])
+    assert [type(r.event) for r in entries] == [SeriesDefined, SampleAppended]
+
+
+def test_nan_duplicate_is_bitwise():
+    _, store = _medium_store()
+    store.append(CPU_A, timestamp=1, value=STALE_NAN)
+    result = store.append_batch([(CPU_A, 1, STALE_NAN), (CPU_A, 1, OTHER_NAN)])
+    assert result.duplicates == (0,)
+    [(index, error)] = result.rejected
+    assert index == 1 and isinstance(error, SampleConflict)
+
+
+def test_a_gap_timestamp_is_still_out_of_order():
+    _, store = _medium_store()
+    store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 3, 0.3)])
+    result = store.append_batch([(CPU_A, 2, 0.2), (CPU_A, 4, 0.4), (CPU_A, 3, 0.35)])
+    assert [(i, type(e)) for i, e in result.rejected] == [
+        (0, OutOfOrderSample),
+        (2, SampleConflict),
+    ]
+
+
+def test_an_evicted_timestamp_is_out_of_order():
+    _, store = _medium_store()
+    store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2)])
+    store._registry.evict_before(3)  # retention dropped both from memory
+    result = store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2)])
+    assert [(i, type(e)) for i, e in result.rejected] == [
+        (0, OutOfOrderSample),
+        (1, OutOfOrderSample),
+    ]
+    assert result.duplicates == ()
+
+
+def test_checks_do_not_see_duplicates():
+    timed = ThresholdCheck("timed", {"__name__": "cpu"}, 0.9, for_duration=30)
+    counted = NOfMCheck("counted", {"__name__": "cpu"}, 0.9, n=3, m=3)
+    _, store = _medium_store([timed, counted])
+    scrape = [(CPU_A, 10, 1.0)]
+    for _ in range(3):  # one scrape, then two resends of it
+        store.append_batch(scrape)
+    assert timed.states()[1].state is CheckState.PENDING
+    # Three samples above the threshold would fire; the check saw one.
+    assert counted.states()[1] == NOfMState(CheckState.OK, (True,))

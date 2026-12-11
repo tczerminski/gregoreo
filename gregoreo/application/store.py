@@ -140,13 +140,26 @@ class EventLog(Protocol):
 class BatchResult:
     """What became of each sample of a batch, by its index in the batch.
 
-    `lsns[i]` is the LSN of sample i, or None if it was rejected; `rejected`
-    lists (i, error) for those, in batch order. A rejected sample left no
-    trace: nothing of it was written or applied.
+    `lsns[i]` is the LSN of sample i, or None if it was rejected or a
+    duplicate; `rejected` lists (i, error) for those refused, in batch order.
+    A rejected sample left no trace: nothing of it was written or applied.
+
+    `duplicates` lists, in batch order, the indices of samples accepted as
+    already written: the same series, time and value (bit for bit) as a
+    retained sample or an earlier one of this batch. They are accepted, so
+    not in `rejected`, and wrote nothing, so their LSN is None.
     """
 
+    # Why None and not the original sample's LSN: the registry keeps samples,
+    # not where the log put them, and finding it means an index per sample
+    # or a read of the log. Nobody needs it yet: a remote-write retry only
+    # needs to hear "accepted". The spec leaves this choice to the builder.
+    #
+    # Defaults, so a new outcome (Task 7's samples of a non-leader replica)
+    # is one more field without touching every caller.
     lsns: tuple[int | None, ...]
     rejected: tuple[tuple[int, Exception], ...]
+    duplicates: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -431,10 +444,11 @@ class TimeSeriesStore:
         )
         self.deliver()
 
-    def append(self, labels: Mapping[str, str], timestamp: int, value: float) -> int:
+    def append(self, labels: Mapping[str, str], timestamp: int, value: float) -> int | None:
         """
         Append a sample, defining the series first if it is new.
-        Returns the LSN of the sample; raises if the sample is rejected.
+        Returns the LSN of the sample, or None for an exact duplicate of one
+        already written (it wrote nothing); raises if the sample is rejected.
 
         A batch of one: one record and one sync per call. Use append_batch to
         pay one sync for many samples.
@@ -442,16 +456,16 @@ class TimeSeriesStore:
         result = self.append_batch([(labels, timestamp, value)])
         if result.rejected:
             raise result.rejected[0][1]
-        lsn = result.lsns[0]
-        assert lsn is not None
-        return lsn
+        return result.lsns[0]
 
     def append_batch(self, samples: Iterable[tuple[Mapping[str, str], int, float]]) -> BatchResult:
         """Append many samples with one write and one sync (group commit).
 
         Every sample is validated first; a sample out of order (also against
         an earlier one of the same series in this batch) or one the log can't
-        encode is rejected and reported, and the rest are written. Checks see
+        encode is rejected and reported, and the rest are written. A sample
+        written before, same time and value, is accepted as a duplicate and
+        written again nowhere: a retried batch is idempotent. Checks see
         the samples once they are durable, in batch order, and transitions
         are delivered once for the whole batch.
         """
@@ -476,6 +490,7 @@ class TimeSeriesStore:
         accepted: list[tuple[int, list[DomainEvent]]] = []
         encoded: list[Any] = []
         rejected: list[tuple[int, Exception]] = []
+        duplicates: list[int] = []
         count = 0
         for index, (labels, timestamp, value) in enumerate(samples):
             count += 1
@@ -483,6 +498,11 @@ class TimeSeriesStore:
                 events = batch.record(Labels.of(labels), Sample(timestamp, value))
             except (OutOfOrderSample, ValueError) as error:
                 rejected.append((index, error))
+                continue
+            if not events:
+                # A duplicate (RecordBatch): accepted, but nothing to write
+                # or show checks, which have seen it once already.
+                duplicates.append(index)
                 continue
             try:
                 encoded.append(self._log.encode(events))
@@ -500,7 +520,7 @@ class TimeSeriesStore:
                 lsns[index] = event_lsns[-1]
             self._log.audit(self._audit_order([], self._decided()))
             self.deliver()
-        return BatchResult(tuple(lsns), tuple(rejected))
+        return BatchResult(tuple(lsns), tuple(rejected), tuple(duplicates))
 
     def deliver(self) -> None:
         """Notify pending transitions in LSN order, stopping at the first failure.

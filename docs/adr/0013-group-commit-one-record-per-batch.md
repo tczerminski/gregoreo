@@ -1,6 +1,7 @@
 # 13. Group commit: one WAL record per explicit batch
 
-- Status: Accepted, implemented 2026-12-09
+- Status: Accepted, implemented 2026-12-09; refined 2026-12-11 (a resent
+  batch is idempotent)
 - Date: 2026-12-07 (direction), 2026-12-09 (design and implementation)
 
 ## Context
@@ -46,7 +47,15 @@ What a bad sample in a batch does:
   Validation happens before anything is written: order against the stored
   series *and* earlier samples of the batch (`RecordBatch`), and whether the
   log can encode it. A definition the log refuses is undone, so later samples
-  of the batch can't refer to it and its ID isn't used up.
+  of the batch can't refer to it and its ID isn't used up. (Refined on
+  2026-12-11, for remote write's retries, see ADR 0033: a resent batch is
+  idempotent at the sample level. A sample whose series already has one at
+  that time, retained in memory or earlier in the batch, with the same value
+  bit for bit, is accepted as a duplicate: no record, no event, no check
+  sees it, its LSN is None and `BatchResult.duplicates` lists it. With
+  another value it is rejected as `SampleConflict`, naming both. Any
+  retained time, not only the newest: a resent batch spans several scrapes.
+  A time retention evicted is out of order, as before.)
 - **An event's LSN is the file offset of its entry**, inside the record.
   Unique, increasing, pointing at exactly its bytes, so `(check, series,
   lsn)` still identifies a transition. Rejected: the record's LSN for every
