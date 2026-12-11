@@ -1,0 +1,359 @@
+# Remote write ingestion with HA pairs: implementation plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Prometheus and vmagent, including HA pairs, write to gregoreo through `POST /api/v1/write` without changing anything on their side. Each HA cluster's checks see one coherent stream, and every decision that shapes what gets written is recorded in the log.
+
+**Architecture:**
+- **Decoding.** Hand-written decoders for snappy and protobuf turn a request into samples.
+- **Writing.** HTTP threads hand requests to one writer thread, which merges whatever is waiting into one `append_batch`.
+- **Inside the store.** In the decide step, an HA policy in the domain picks one leader per cluster and removes the replica label. The registry accepts exact duplicates idempotently. Leader changes and the HA configuration are WAL facts, held in snapshots and in the audit.
+
+**Tech Stack:** Python 3.13, standard library only at runtime. Dev only: `hypothesis`, `pytest`, `pytest-cov`, `ruff`, plus new `cramjam` and `protobuf`. Bench only: the same two.
+
+**Spec:** `docs/superpowers/specs/2026-12-11-remote-write-design.md`. Read it, and ADRs 0034 and 0035, which are already written.
+
+## Global Constraints
+
+- Runtime dependencies stay `[]` (`pyproject.toml`). `cramjam` and `protobuf` go only in the `dev` and `bench` groups.
+- Tested like SQLite (ADR 0024, "an absolute necessity", the user):
+  - 100% branch coverage, with and without `tests/test_fuzz_decoders.py`;
+  - `for_each_failure` sweeps for every durable scenario;
+  - a Hypothesis fuzz test for every decoder;
+  - a refusal test for every new recovery check, through `_refuses`, so the medium stays unchanged;
+  - equivalence state machines.
+- Every decision gets a why-comment that names the options and the trade-offs, and an ADR in `docs/adr`.
+- Labels (ADR 0035):
+  - labels gregoreo defines that stay in the data are prefixed `gregoreo_`;
+  - labels that are never stored are `__x__`;
+  - the defaults are `cluster_label = "gregoreo_cluster"` and `replica_label = "__replica__"`, with `failover_timeout = "30s"`.
+- Endpoint:
+  - path `POST /api/v1/write`;
+  - `Content-Encoding: snappy`, in the block format;
+  - `Content-Type: application/x-protobuf`, with no `proto=` or with `proto=prometheus.WriteRequest`. Any other `proto=` gets 415.
+- Status codes:
+  - 204: everything accepted, including duplicates and non-leader drops;
+  - 400: an undecodable body, or some samples rejected; the valid samples are still written;
+  - 413: over the size limits;
+  - 503: the queue is full, or the log failed.
+- Fail-stop. After a log failure, every waiting request gets 503 and the process exits with a non-zero status.
+- HA rule: time comes from sample timestamps, never the wall clock.
+  - A takeover needs `t > last_seen + failover_timeout`.
+  - A sample with only one of the two labels is rejected: "replica label without a cluster label", "cluster label without a replica label".
+  - Only samples the registry accepts count.
+- Order in every write: decide, make durable, apply, audit, then answer. The store is called from one thread only.
+- No legacy-format compatibility. Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Docs and Miro are updated with every model or architecture change, unasked (`docs/event-storming.md` + the board).
+
+## Review Focus
+
+1. **A label with an empty value**, e.g. `__replica__=""`. In Prometheus that is the same as the label being absent. The endpoint drops empty-valued labels before HA and before the registry (Task 4 test `test_empty_label_values_are_absent`).
+2. **A series that repeats a label name, or has none called `__name__`.** That series alone is rejected in the 400 body; the rest are written (Task 4 test `test_duplicate_label_name_rejects_only_that_series`).
+3. **A client that disconnects while waiting for the writer.** The batch is still written. Failing to send the reply neither kills the writer nor fails other requests (Task 5 test `test_a_vanished_client_does_not_stop_the_writer`).
+4. **One merged batch with two clusters, where one cluster fails over halfway.** The other cluster is unaffected, and the samples after the takeover come from the new leader (Task 7 test `test_failover_in_one_cluster_leaves_the_other_alone`).
+5. **An empty `WriteRequest`, or a series with no samples.** The answer is 204, and no record is written (Task 4 test `test_empty_request_writes_nothing`).
+
+---
+
+### Task 1: Snappy block decoder
+
+**Files:**
+- Create: `gregoreo/infrastructure/snappy.py`
+- Test: `tests/test_snappy.py`, plus a fuzz case in `tests/test_fuzz_decoders.py`
+- Modify: `pyproject.toml` (dev group: `cramjam`); `uv.lock`
+
+**Interfaces:**
+- Produces:
+  - `decompress(data: bytes, limit: int) -> bytes`;
+  - `SnappyError(ValueError)`;
+  - `TooLarge(SnappyError)`, carrying the declared length.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_round_trips_against_cramjam`: Hypothesis `binary(max_size=200_000)`, then `decompress(cramjam.snappy.compress_raw(b), limit=len(b))` must equal `b`. Also add `test_round_trips_repetitive_input` with highly repetitive input, so copies with all three offset sizes occur.
+  - `test_refuses_a_declared_length_over_the_limit_before_allocating`: a preamble varint of `2**40`, then `pytest.raises(TooLarge)`. `tracemalloc` must stay under 1 MiB.
+  - One refusal test per error, each `pytest.raises(SnappyError)`:
+    - `zero_offset`, `offset_before_start`, `copy_past_end`;
+    - `literal_past_input`, `truncated_varint`, `varint_over_32_bits`;
+    - `trailing_bytes`, `output_shorter_than_declared`.
+  - A fuzz case in `test_fuzz_decoders.py`: any `binary()` gives bytes or `SnappyError`, nothing else.
+- [ ] **Step 2: Run them and watch them fail.** `uv run pytest tests/test_snappy.py -v --no-cov` should fail with ModuleNotFoundError.
+- [ ] **Step 3: Implement `decompress` in `snappy.py`.**
+  - Read the preamble varint first and check it against `limit`. Then decode literal and copy tags (1-, 2- and 4-byte offsets) into a `bytearray` preallocated to the declared length.
+  - Copies may overlap, byte by byte when `offset < length`.
+  - The module docstring says why it is hand-written (no runtime dependency, ADR 0033) and why only the block format (it is what remote write sends).
+- [ ] **Step 4: Run them and watch them pass**, then the full suite both ways (`uv run pytest`, then `uv run pytest --ignore=tests/test_fuzz_decoders.py`) and `uv run ruff check && uv run ruff format --check`.
+- [ ] **Step 5: Commit.** "Decodes snappy's block format without a dependency (ADR 0033)".
+
+### Task 2: Remote write 1.0 protobuf decoder
+
+**Files:**
+- Create: `gregoreo/infrastructure/remote_write.py`
+- Test: `tests/test_remote_write.py`, plus a fuzz case in `tests/test_fuzz_decoders.py`
+- Modify: `pyproject.toml` (dev: `protobuf`); `uv.lock`
+
+**Interfaces:**
+- Produces:
+  - `@dataclass(frozen=True) class TimeSeries: labels: tuple[tuple[str, str], ...]; samples: tuple[tuple[int, float], ...]; histograms: int`. The labels are as sent, in order. `histograms` is a count of native histograms, which are not decoded.
+  - `decode(data: bytes) -> list[TimeSeries]`;
+  - `ProtobufError(ValueError)`.
+- Field numbers:
+  - `WriteRequest.timeseries=1`, with `metadata=3` skipped;
+  - `TimeSeries.labels=1`, `samples=2`, `exemplars=3` (skipped), `histograms=4` (counted);
+  - `Label.name=1`, `value=2`;
+  - `Sample.value=1` (fixed64 double), `timestamp=2` (varint int64, two's complement).
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_matches_the_official_protobuf_decoder`:
+    - build `WriteRequest` with `google.protobuf`'s `descriptor_pb2` plus `message_factory`, using the field numbers above. No protoc, and no generated file in the repo.
+    - Hypothesis generates the series, labels, samples and negative timestamps.
+    - Assert that `decode(msg.SerializeToString())` equals the same data.
+  - `test_skips_unknown_fields_of_every_wire_type`: insert unknown fields of wire types 0, 1, 2 and 5 at every level, then decode the same as without them.
+  - `test_accepts_fields_in_any_order`: samples before labels, and `value` after `timestamp`.
+  - One `ProtobufError` test each for:
+    - `wrong_wire_type_for_known_field`, `truncated_varint`, `length_past_end`;
+    - `non_utf8_label`, `group_wire_types_3_and_4`, `varint_over_10_bytes`.
+  - A fuzz case: any `binary()` gives a list or `ProtobufError`, nothing else.
+- [ ] **Step 2: Run them and watch them fail.**
+- [ ] **Step 3: Implement** a small `_Reader` over `memoryview`: `varint`, `fixed64`, `length_delimited` and `skip(wire_type)`. Add a docstring that lists the fields read and says why everything else is skipped.
+- [ ] **Step 4: Run** the tests, both suites and ruff.
+- [ ] **Step 5: Commit.** "Decodes remote write 1.0 by hand (ADR 0033)".
+
+### Task 3: Exact duplicates are idempotent
+
+**Files:**
+- Modify:
+  - `gregoreo/domain/registry.py` (`RecordBatch.record`);
+  - `gregoreo/domain/series.py` (a lookup by timestamp);
+  - `gregoreo/application/store.py` (`BatchResult`);
+  - `docs/adr/0013-group-commit-one-record-per-batch.md` (a note).
+- Test: `tests/test_batch.py`, `tests/test_store.py`, `tests/test_faults.py` or the existing crash-sweep module for batches
+
+**Interfaces:**
+- Produces:
+  - `class SampleConflict(ValueError)`. Its message names the series, the timestamp and both values.
+  - `RecordBatch.record` returns `[]` for an exact duplicate. An exact duplicate is a retained sample, or a sample earlier in this batch, with the same timestamp and the same value bit for bit (`struct.pack("<d")` equal).
+  - `BatchResult` gains `duplicates: tuple[int, ...]`, the indices of samples accepted as duplicates. Their `lsns[i]` is None, and they are not in `rejected`.
+  - `Series.value_at(timestamp: int) -> float | None` (bisect).
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_a_resent_batch_is_all_duplicates`: write a batch of 3 scrapes × 2 series, then send the same batch again. Then `result.rejected == ()`, `len(result.duplicates) == 6`, and the log has no new record (compare the `_files` bytes).
+  - `test_a_duplicate_inside_one_batch_is_idempotent`.
+  - `test_same_timestamp_other_value_is_a_conflict`: `SampleConflict` is in `rejected`, and it leaves no trace.
+  - `test_nan_duplicate_is_bitwise`: a staleness NaN `0x7ff0000000000002` resent is a duplicate, but a different NaN payload is a conflict.
+  - `test_a_gap_timestamp_is_still_out_of_order`.
+  - `test_an_evicted_timestamp_is_out_of_order`.
+  - `test_resend_after_crash_writes_each_sample_once`: `for_each_failure` over write-then-resend. After recovery, every sample is in the WAL exactly once, and the resend's result has no rejections.
+  - `test_checks_do_not_see_duplicates`: a `debounce: 3` check fed one scrape plus two resends stays PENDING.
+- [ ] **Step 2: Run them and watch them fail.**
+- [ ] **Step 3: Implement.**
+  - In `record`, when `timestamp <= last`, look it up in the batch's own samples, then in `Series.value_at`. Same bits: return `[]`. Different bits: raise `SampleConflict`. Not present: raise `OutOfOrderSample` as today.
+  - `undo` stays correct, because a duplicate changes nothing.
+  - Why-comment: a resent batch covers several scrapes (`max_samples_per_send` 2000), so checking only the last timestamp would 400 a retry.
+- [ ] **Step 4: Run** the tests, both suites and ruff.
+- [ ] **Step 5: Commit.** "Accepts an exact duplicate as written, so a retry is idempotent (ADR 0033)".
+
+### Task 4: `POST /api/v1/write` and ADR 0033
+
+**Files:**
+- Modify: `gregoreo/infrastructure/http_ingest.py`
+- Create: `docs/adr/0033-remote-write-ingestion.md`
+- Modify:
+  - `docs/adr/README.md` (the 0033 row; 0015's status: "refined by 0033");
+  - `docs/adr/0015-http-ingestion-prometheus-text.md` (its status line);
+  - `README.md` (Status, and how to point Prometheus and vmagent at gregoreo).
+- Test: `tests/test_http_ingest.py`
+
+**Interfaces:**
+- Consumes:
+  - `snappy.decompress`, `TooLarge`, `SnappyError` (Task 1);
+  - `remote_write.decode`, `ProtobufError` (Task 2);
+  - `BatchResult.duplicates` (Task 3).
+- Produces:
+  - `WRITE_PATH = "/api/v1/write"`;
+  - `MAX_BODY = 32 * 1024 * 1024` and `MAX_DECOMPRESSED = 64 * 1024 * 1024`, constants with why-comments;
+  - `to_samples(series: list[TimeSeries]) -> tuple[list[tuple[dict[str, str], int, float]], list[str]]`. It returns samples and a reason per rejected series or histogram. It drops empty-valued labels, and it rejects a duplicate label name or a missing `__name__` per series.
+
+- [ ] **Step 1: Write the failing tests.** Each goes through a real server on port 0, with bodies built by the Task 2 reference encoder and `cramjam`.
+  - `test_remote_write_is_written_and_answered_204`.
+  - `test_v2_proto_is_415`.
+  - `test_missing_snappy_encoding_is_400`, `test_bad_snappy_is_400`, `test_bad_protobuf_is_400`.
+  - `test_body_over_limit_is_413`, and `test_declared_length_over_limit_is_413`.
+  - `test_rejected_samples_are_400_and_the_rest_written`.
+  - `test_native_histograms_are_rejected_and_counted`.
+  - `test_exemplars_and_metadata_are_ignored`.
+  - `test_a_resent_request_is_204`.
+  - The Review Focus tests: `test_empty_label_values_are_absent`, `test_duplicate_label_name_rejects_only_that_series`, `test_empty_request_writes_nothing`.
+  - `test_vmagent_protocol_probe_falls_back`. First check vmagent's source for how it probes (`?get_vm_proto_version=1`) and which answer makes it fall back to plain remote write. Pin that answer, and cite the source in a comment.
+- [ ] **Step 2: Run them and watch them fail.**
+- [ ] **Step 3: Implement** the `do_POST` branch for `WRITE_PATH`. Keep `/api/v1/import/prometheus` and `/health` as they are. Write ADR 0033, with these sections:
+  - why remote write now;
+  - the decoders written by hand;
+  - the status code table and why 400 versus 503;
+  - idempotent retries;
+  - what is not supported (v2, native histograms, vmagent's protocol, auth).
+- [ ] **Step 4: Run** the tests, both suites and ruff.
+- [ ] **Step 5: Commit.** "Accepts Prometheus remote write at /api/v1/write (ADR 0033)".
+
+### Task 5: One writer thread that merges requests
+
+**Files:**
+- Modify: `gregoreo/infrastructure/http_ingest.py` (or create `gregoreo/infrastructure/writer.py` if the file passes about 400 lines)
+- Modify: `docs/adr/0033-remote-write-ingestion.md` (a "Writer thread" section)
+- Test: `tests/test_writer.py`
+
+**Interfaces:**
+- Produces:
+  - `class Writer` with `__init__(store: TimeSeriesStore, max_queue: int = 64, max_batch_samples: int = 50_000)`, `submit(samples) -> Future[BatchResult]` (raises `QueueFull`), `start()`, and `stop()` (drain: 503 to whatever waits, then close).
+  - `class QueueFull(Exception)`.
+  - `class LogFailed(Exception)`. Every pending future gets it, and then the writer calls `on_fatal` (default `os._exit(70)`), injected for tests.
+  - `serve(...)` uses `ThreadingHTTPServer` and one `Writer`. Both endpoints submit through it.
+- The constants get why-comments:
+  - `max_batch_samples` bounds latency and the number of 64 KiB records per merged batch (about 2,600 samples per record, each synced);
+  - `max_queue` bounds memory.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_merged_requests_equal_sequential_requests`. This is a Hypothesis `RuleBasedStateMachine` that drives two stores, A and B:
+    - A gets each request alone;
+    - B gets the same requests, in Hypothesis-chosen consecutive groups, as one merged `append_batch` per group, through `Writer` with a manual pump hook (`Writer.pump_once()` for tests).
+    - Invariants: equal sequences of data events (`SeriesDefined`, `SampleAppended`), equal check transitions with their causing samples, equal per-request `BatchResult` (rebased indices), and an equal set of delivered transitions by the end.
+    - Explicitly not compared: `Delivered` records, record boundaries, rolls and snapshot placement. Say why in a comment.
+  - `test_many_concurrent_clients_each_answered_once`: 16 threads × 50 requests against a real server. Each response arrives once, and when it arrives its samples are recoverable from the WAL. Use a medium hook that records the sync points.
+  - `test_full_queue_is_503`.
+  - `test_log_failure_answers_503_to_all_waiting_and_exits`: a `MemoryMedium` that fails a write gives 503 to every waiting request and calls `on_fatal`. Then recovery plus a resend gives each sample once.
+  - `test_a_vanished_client_does_not_stop_the_writer` (Review Focus).
+  - `test_stop_drains_with_503`.
+  - `test_no_store_call_off_the_writer_thread`: wrap the store, and assert `threading.current_thread()` on every call.
+- [ ] **Step 2: Run them and watch them fail.**
+- [ ] **Step 3: Implement.**
+  - A bounded `queue.Queue`. The writer takes one item, blocking, then drains without blocking up to `max_batch_samples`, concatenates, calls `append_batch` once, and splits `BatchResult` by offsets.
+  - `deliver()` and retention keep running inside `append_batch`, so they run on the writer thread.
+  - A why-comment says why this and not a lock or asyncio (`fsync` and socket reads release the GIL).
+- [ ] **Step 4: Run** the tests, both suites and ruff.
+- [ ] **Step 5: Commit.** "Merges concurrent writes into one batch on one writer thread (ADR 0033)".
+
+### Task 6: HA in the domain: policy, events, configuration, encoding
+
+**Files:**
+- Create: `gregoreo/domain/ha.py`
+- Modify:
+  - `gregoreo/domain/events.py` (the two events);
+  - `gregoreo/domain/snapshot.py` (fields);
+  - `gregoreo/infrastructure/event_log.py` (`EntryType.HA_LEADER_CHANGED = 2`, `RecordType.HA_CONFIG_APPLIED = 17`, encode and decode);
+  - `gregoreo/infrastructure/snapshot_codec.py` (an HA section);
+  - `gregoreo/config.py` (the `ha` key);
+  - `gregoreo/infrastructure/audit_log.py` (`AuditKind.HA_LEADER_CHANGED = 7`, `HA_CONFIG_APPLIED = 8`, encoders, `AUDITED`);
+  - `gregoreo/domain/audit.py` (the entry types).
+- Test: `tests/test_ha.py`, `tests/test_config.py`, `tests/test_snapshot_codec.py`, `tests/test_event_log.py`, `tests/test_audit_log.py`, `tests/test_fuzz_decoders.py`
+
+**Interfaces:**
+- Produces, in `domain/ha.py`:
+  - `@dataclass(frozen=True, slots=True) class HaConfig: cluster_label: str = "gregoreo_cluster"; replica_label: str = "__replica__"; failover_timeout_ms: int = 30_000`.
+  - `class MissingClusterLabel(ValueError)` and `class MissingReplicaLabel(ValueError)`, with the exact texts from the Global Constraints.
+  - `class HaLeaders`:
+    - `__init__(config: HaConfig | None)`;
+    - `batch() -> HaBatch`;
+    - `apply(event: HaLeaderChanged | HaConfigApplied) -> None`;
+    - `observe(labels: Labels, timestamp: int) -> None`, which moves `last_seen` for the label's cluster;
+    - `table() -> dict[str, tuple[str, int]]`, the cluster mapped to `(leader, last_seen)`;
+    - `restore(table, config) -> None`.
+  - `class HaBatch`:
+    - `decide(labels: Mapping[str, str], timestamp: int) -> tuple[dict[str, str] | None, HaLeaderChanged | None]`. It returns `(stripped labels, change)` to accept, or `(None, None)` for a non-leader drop, and raises the two errors;
+    - `undo() -> None`, which takes back the last `decide`, as `RecordBatch.undo` does.
+- In `events.py`:
+  - `@dataclass(frozen=True, slots=True) class HaLeaderChanged: cluster: str; previous: str | None; leader: str; at: int`, where `at` is the sample timestamp;
+  - `@dataclass(frozen=True, slots=True) class HaConfigApplied: config: HaConfig | None; at: int`, where `at` is wall-clock ms, like `ConfigApplied.at`.
+- `Snapshot` gains `ha_config: HaConfig | None` and `ha_leaders: dict[str, tuple[str, int]]`.
+- `config.Config` gains `ha: HaConfig | None`. `tenant.json` gets `"ha": {"cluster_label", "replica_label", "failover_timeout"}`, strict, with defaults per key. The two names must differ and must not be `__name__`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_ha.py`, one test per rule:
+    - `elects_first_replica`, `accepts_leader_and_moves_last_seen`, `drops_non_leader_within_timeout`;
+    - `takes_over_strictly_after_timeout`, and `does_not_take_over_at_exactly_timeout`;
+    - `passes_samples_without_either_label`;
+    - `rejects_replica_without_cluster`, `rejects_cluster_without_replica`;
+    - `strips_only_the_replica_label`;
+    - `undo_restores_leader_and_last_seen`;
+    - `two_clusters_are_independent`;
+    - `config_none_passes_everything`.
+  - `test_config.py`: the defaults, each strict refusal (an unknown key, equal names, a bad duration), and `ha` absent meaning None.
+  - Codec tests: round trips of `HaLeaderChanged` inside an `EVENTS` record next to samples, of `HaConfigApplied` (both with a config and with None), of a snapshot with an HA section, and of both audit entries. Each decoder gets a fuzz case: "exact re-encode or `WalCorrupted`".
+- [ ] **Step 2: Run them and watch them fail.**
+- [ ] **Step 3: Implement.**
+  - The policy is pure domain code, with no I/O and no clock.
+  - Encoders and decoders follow the existing layout comments (`# FIELD|FIELD` above each struct).
+  - A why-comment cites ADR 0034 for time from samples, and ADR 0035 for the defaults.
+- [ ] **Step 4: Run** the tests, both suites and ruff.
+- [ ] **Step 5: Commit.** "Decides a leader per HA cluster, recorded as events (ADR 0034)".
+
+### Task 7: HA in the store: decide, replay, recover, audit
+
+**Files:**
+- Modify:
+  - `gregoreo/application/store.py` (`__init__` gets `ha: HaConfig | None = None`; `append_batch`'s decide step; replay; snapshots; the audit facts for the batch);
+  - `gregoreo/__init__.py` and the serve wiring, which pass `config.ha`;
+  - `gregoreo/application/store.py` `EventLog` port (`first_snapshot() -> Snapshot | None`, valid after `recover()`);
+  - `gregoreo/infrastructure/tenant_log.py` (implements it, plus the new recovery checks);
+  - `gregoreo/infrastructure/event_log.py` (`WalEventLog.first_snapshot` returns None);
+  - `bench/memlog.py` (the port).
+- Modify, for docs:
+  - `docs/adr/0034-ha-pairs-a-leader-per-cluster.md` (any change found while building);
+  - `README.md` (HA setup: `external_labels` for both replicas);
+  - `docs/event-storming.md` (an Ingest process with an HA policy, and `HaLeaderChanged` and `HaConfigApplied` in the Audit process);
+  - the Miro board, regenerated with `~/.claude/projects/-Users-tomasz-czerminski-PycharmProjects-gregoreo/miro-from-mermaid.py`, keeping the existing miro-ids.
+- Test: `tests/test_ha_store.py`, `tests/test_snapshots.py` (machines), `tests/test_retention.py`, `tests/test_audit_log.py`, `tests/test_writer.py` (extend the Task 5 machine with HA labels)
+
+**Interfaces:**
+- Consumes everything from Task 6, plus `BatchResult.duplicates` (Task 3).
+- Produces:
+  - `BatchResult` gains `not_leader: tuple[int, ...]`, which are dropped samples answered as accepted;
+  - `TimeSeriesStore(..., ha: HaConfig | None = None)`. It records `HaConfigApplied` on open when the configuration differs from the log's last one, and audits it.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_ha_pair_gives_one_series_and_one_stream`: two replicas 3 s apart give one series, and `debounce: 3` fires after 3 of the leader's scrapes, not 3 samples.
+  - `test_change_and_its_samples_share_one_record`.
+  - `test_rejected_sample_elects_no_leader`: the sample is out of order, so the leader is unchanged and there is no event.
+  - `test_failover_in_one_cluster_leaves_the_other_alone` (Review Focus).
+  - `test_recovery_gives_the_same_leaders_from_any_crash_point`: `for_each_failure` over a failover scenario, compared with the uncrashed run's `table()`.
+  - `test_snapshot_and_full_replay_agree_on_leaders`: extend `SnapshotEquivalence` with HA rules (replicas, silences, offsets).
+  - `test_retention_keeps_leaders_after_their_records_age_out`: extend `RetentionEquivalence`.
+  - `test_ha_config_change_is_recorded_and_replay_uses_the_old_one`: open with one cluster label, write, then reopen with another. Replay before the change must use the old label to rebuild `last_seen`.
+  - Refusals through `_refuses`:
+    - `previous_is_not_the_leader`;
+    - `change_to_the_same_leader`;
+    - `snapshot_leaders_disagree_with_replay`;
+    - `snapshot_ha_config_disagrees_with_replay`.
+  - `test_leader_change_reads_on_its_own_in_the_audit`.
+  - The merged-equals-sequential machine from Task 5, now with HA-labeled requests. Leader changes must be equal too.
+- [ ] **Step 2: Run them and watch them fail.**
+- [ ] **Step 3: Implement.**
+  - In `append_batch`, per sample: first `HaBatch.decide`, then `RecordBatch.record`. If the registry rejects the sample, call `HaBatch.undo()`.
+  - A change goes before its sample in the batch's events, so it shares the record.
+  - Replay applies `HaLeaderChanged` and `HaConfigApplied`, and calls `observe` for every `SampleAppended` whose series carries the current config's cluster label.
+  - Recovery seeds from `first_snapshot()`, and checks each later snapshot's HA section against the replay.
+  - The batch's audit call now passes the HA facts.
+- [ ] **Step 4: Run** the tests, both suites and ruff. Validate the changed Mermaid with the Mermaid Chart validator.
+- [ ] **Step 5: Commit.** "Keeps one stream per HA cluster through writes, restarts and retention (ADR 0034)".
+
+### Task 8: Benchmark through remote write, with an HA run
+
+**Files:**
+- Modify:
+  - `bench/stack.py`, `bench/stack_node.py`, `bench/workload.py` as needed;
+  - `pyproject.toml` (the bench group: `cramjam`, `protobuf`);
+  - `docs/adr/0014-alerting-cost-against-a-real-stack.md` (a note: the input path is now remote write);
+  - `README.md` (the Benchmarks section).
+- Test: `tests/test_stack.py`, `tests/test_bench.py`
+
+**Interfaces:**
+- Consumes: the Task 2 reference encoder approach (bench-only `protobuf` plus `cramjam`).
+- Produces: `bench stack --protocol remote_write|text`, with `remote_write` as the default. Adds `--ha`, which sends from two replicas with different `__replica__` and the same `gregoreo_cluster`. On VictoriaMetrics it sets `-dedup.minScrapeInterval` to the scrape interval, the way an HA pair would be set up there. A comment says why.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `test_stack_drives_both_through_api_v1_write`, which checks the URL and the headers.
+  - `test_ha_run_sends_two_replicas`.
+  - `test_text_protocol_still_available`.
+  - Use the existing stack test fakes.
+- [ ] **Step 2: Run them and watch them fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** the tests, both suites, ruff, and `uv run python -m bench run --preset quick`.
+- [ ] **Step 5: Commit.** "Benchmarks both stacks through remote write, and an HA pair (ADR 0014, 0033)".
