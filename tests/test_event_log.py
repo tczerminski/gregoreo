@@ -691,7 +691,19 @@ HUGE = Labels.of({"a": "x" * 40_000, "b": "x" * 40_000})
 def test_a_problem_fact_round_trips(rtype, event):
     [(written_type, payload, part)] = pack_fact(event)
     assert (written_type, part) == (rtype, event)  # one record, never split
-    assert [r.event for r in decode_record(4096, rtype, payload)] == [event]
+    # A quarantine's record comes after the one it failed on.
+    lsn = event.failed_lsn + 1 if isinstance(event, CheckQuarantined) else 4096
+    assert [r.event for r in decode_record(lsn, rtype, payload)] == [event]
+
+
+@pytest.mark.parametrize("failed_lsn", [4096, 4097, 2**64 - 1])
+def test_a_quarantine_not_after_its_failed_lsn_is_corruption(failed_lsn):
+    # The fact is appended once L is durable, so it always comes after L: a
+    # record saying otherwise is an inconsistent log, refused where it is
+    # read (problems as facts, "Recovery").
+    payload = encode_check_quarantined(CheckQuarantined("c@1", failed_lsn, None, ERROR, 0))
+    with pytest.raises(WalCorrupted, match=f"failed LSN {failed_lsn} not below its own, 4096"):
+        list(decode_record(4096, RecordType.CHECK_QUARANTINED, payload))
 
 
 def test_a_quarantine_cause_keeps_nan_bit_for_bit():
@@ -708,7 +720,8 @@ def test_problem_facts_are_appended_and_recovered_as_records_of_their_own():
     f = medium.open("log")
     list(f.recover())
     log = WalEventLog(f)
-    facts = [QUARANTINED[0], FAILING[0], RESTORED[0]]
+    # The quarantine after another record: its failed LSN, 0, is below its own.
+    facts = [FAILING[0], QUARANTINED[2], RESTORED[0]]
     written = [r for event in facts for r in log.append(event)]
     assert [r.event for r in written] == facts
     restarted = WalEventLog(medium.crash().open("log"))
@@ -720,7 +733,7 @@ def test_problem_facts_go_into_a_segment_like_any_other_fact():
     m = MemoryMedium()
     log = TenantLog(m, 4096)
     list(log.recover()[1])
-    facts = [QUARANTINED[1], FAILING[1], RESTORED[1]]
+    facts = [QUARANTINED[2], FAILING[1], RESTORED[1]]
     written = [r for event in facts for r in log.append(event)]
     log.close()
     log = TenantLog(m.crash(), 4096)

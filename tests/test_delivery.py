@@ -477,7 +477,10 @@ def test_a_crash_appending_a_delivery_fact_stops_the_store():
     # ADR 0024's sweep over every write, the facts' included: a failed
     # append raises (for_each_failure refuses a scenario that swallows it),
     # and the log holds a prefix of the uncrashed run's, each fact once or
-    # not at all. What a restart makes of it is Task 4's.
+    # not at all. A restart then takes delivery's state from the last fact:
+    # with its notifier down it writes a DeliveryFailing only if none is
+    # open, so the facts still alternate, and its problem is open exactly
+    # when the last one is a DeliveryFailing.
     whole = MemoryMedium()
     _failing_scenario(whole)
     every = _logged(whole)
@@ -491,6 +494,17 @@ def test_a_crash_appending_a_delivery_fact_stops_the_store():
     def check(medium) -> None:
         kept = _logged(medium)
         assert kept == every[: len(kept)]
+        medium = medium.crash()  # _logged killed it, as a crash would
+        store = _store_on(medium, [cpu_high()], FlakyNotifier(down=True))
+        facts = [
+            type(e)
+            for e in _problem_facts(medium)
+            if isinstance(e, (DeliveryFailing, DeliveryRestored))
+        ]
+        assert facts == [DeliveryFailing, DeliveryRestored, DeliveryFailing][: len(facts)]
+        assert [p.kind for p in store.problems()] == (
+            ["delivery_failing"] if facts[-1:] == [DeliveryFailing] else []
+        )
 
     # The config, two samples, DeliveryFailing, Delivered, DeliveryRestored.
     assert for_each_failure(_failing_scenario, check) == 6

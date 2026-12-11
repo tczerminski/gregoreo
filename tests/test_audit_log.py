@@ -442,10 +442,11 @@ def test_a_drop_closing_owed_past_its_segment_restarts():
     end = _wal_end(m)
     first = _restart_owed(m)
     drop = next(e for e in first if isinstance(e, OperatorDropEntry))
-    # Nothing audited after it but what the restart wrote itself: a
-    # DeliveryFailing, its notifier down and the old one's segment gone
-    # (Problems in the snapshot is the next step, Task 4).
+    # Nothing audited after it. The restart writes no DeliveryFailing of
+    # its own though its notifier is down: the old one's segment is gone,
+    # but the snapshot's problems say delivery's problem is open.
     assert [e for e in first if e.lsn < end][-1].lsn == drop.lsn
+    assert [e for e in first if e.lsn >= end] == []
     assert not [
         n for n in TenantLog(m, 64).recover()[1] if isinstance(n.event, SeriesDropped)
     ]  # its segment is gone
@@ -1267,7 +1268,8 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries():
     m = MemoryMedium()
     log = TenantLog(m, 4096, new_log_id=lambda: snap.LOG_A)
     list(log.recover()[1])
-    facts = [QUARANTINED[0], FAILING[0], RESTORED[0]]
+    # A quarantine failed at LSN 0, below its own (refused otherwise).
+    facts = [QUARANTINED[2], FAILING[0], RESTORED[0]]
     recorded = [r for fact in facts for r in log.append(fact)]
     log.audit([Audited(r.lsn, r.event) for r in recorded])
     log.close()

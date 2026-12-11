@@ -200,9 +200,11 @@ class FactsCheck(CountingCheck):
         super().apply(entry)
 
 
+# The quarantine after another record: a fact is refused unless its failed
+# LSN (0) is below its own.
 PROBLEMS = [
-    CheckQuarantined("cpu@1", 0, None, ErrorValue("KeyError", "'x'"), 1),
     DeliveryFailing("cpu", "1", Labels(()), 0, ErrorValue("OSError", "down"), 2),
+    CheckQuarantined("cpu@1", 0, None, ErrorValue("KeyError", "'x'"), 1),
     DeliveryRestored(3),
 ]
 

@@ -117,11 +117,24 @@ def test_other_events_change_nothing():
 
 
 def test_state_and_restore_round_trip():
-    problems = _feed(Problems(), (11, _quarantined()), (12, _failing()))
+    problems = _feed(Problems(), (12, _failing()), (11, _quarantined()))
+    # Its state is the opening facts, as recorded, in LSN order: what a
+    # snapshot holds, and what recovery's pre-pass reads a quarantine's
+    # failed LSN from (a Problem does not carry it).
+    assert problems.state() == (Recorded(11, _quarantined()), Recorded(12, _failing()))
     restored = Problems()
     restored.restore(problems.state())
     assert restored.open() == problems.open()
     assert restored.delivery_failing()
+    assert restored.quarantined("hot@abc") and not restored.quarantined("other@1")
     # Replacing, not merging: what a restored projection held before is gone.
     restored.restore(())
     assert restored.open() == ()
+
+
+def test_quarantined_says_whether_an_identity_has_an_open_quarantine():
+    problems = _feed(Problems(), (11, _quarantined("a@1")), (12, _failing()))
+    assert problems.quarantined("a@1")
+    assert not problems.quarantined("notifier")  # the delivery problem is not a quarantine
+    _feed(problems, (13, ConfigApplied("", (), 5)))
+    assert not problems.quarantined("a@1")

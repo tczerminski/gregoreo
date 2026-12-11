@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 
 from gregoreo.domain.checks.base import Notification
-from gregoreo.domain.events import ConfigApplied
+from gregoreo.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailing, Recorded
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.series import SeriesId
@@ -31,6 +31,13 @@ class Snapshot:
 
     The HA fields have defaults, HA off and no leaders, which is also what a
     log that never had HA holds; the store fills them from its HaLeaders.
+
+    `problems`: the open problems, each as the fact that opened it, recorded
+    (Problems.state): a CheckQuarantined or a DeliveryFailing, below `lsn`.
+    Past retention only the snapshot says a problem is open: a restart
+    must not quarantine again what it no longer knows was quarantined, nor
+    write a second DeliveryFailing (problems as facts, "Where the open
+    problems live"). Its default, none, is what a store without problems holds.
     """
 
     lsn: int
@@ -42,3 +49,4 @@ class Snapshot:
     config: ConfigApplied | None
     ha_config: HaConfig | None = None
     ha_leaders: dict[str, tuple[str, int]] = field(default_factory=dict)
+    problems: tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailing], ...] = ()

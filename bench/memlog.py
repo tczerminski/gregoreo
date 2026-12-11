@@ -57,7 +57,13 @@ class MemoryEventLog:
         return None  # nothing kept, so nothing to seed HA leaders from
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
-        raise NotImplementedError("the memory log keeps no history")
+        # Recovery reads the log twice (problems as facts: the pre-pass, then
+        # the replay through `read`), before anything is written: then there
+        # is no history to keep, and nothing is the true answer. After a
+        # write, history is what this log leaves out.
+        if self._lsn >= 0:
+            raise NotImplementedError("the memory log keeps no history")
+        return iter(())
 
     def next_series_id(self) -> int:
         return 0  # keeps nothing, so no series it doesn't replay

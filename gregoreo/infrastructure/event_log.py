@@ -601,6 +601,26 @@ def decode_check_quarantined(payload: bytes) -> CheckQuarantined:
         raise WalCorrupted(f"quarantine record not as we write them: {reason}") from None
 
 
+def decode_quarantine_at(lsn: int, payload: bytes) -> CheckQuarantined:
+    """The fact `encode_check_quarantined` wrote, held at `lsn` (its record's, or the
+    LSN a snapshot says opened the problem); WalCorrupted otherwise.
+
+    Refused too when its failed LSN is not below `lsn`: the fact is appended
+    once L is durable, so it always comes after L, and a log saying
+    otherwise is inconsistent (problems as facts, "Recovery"). Checked here,
+    where the log is read, not in the store's pre-pass: options were the
+    store (the application layer, which can't raise WalCorrupted and would
+    see it only after the log's own checks had passed and its repairs been
+    made, so a refused log would be changed) or the decoder (this): a refusal
+    during recovery's first read, before any repair, leaves the medium as
+    found, and a snapshot's problems are held to the same rule by the same code.
+    """
+    event = decode_check_quarantined(payload)
+    if event.failed_lsn >= lsn:
+        raise WalCorrupted(f"a quarantine's failed LSN {event.failed_lsn} not below its own, {lsn}")
+    return event
+
+
 def encode_delivery_failing(event: DeliveryFailing) -> bytes:
     """A DELIVERY_FAILING payload; ValueError, before anything is written, if it can't be one."""
     kind = _CHECK_REMOVED if event.group is None else _ALERT
@@ -931,7 +951,7 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
         case RecordType.HA_CONFIG_APPLIED:
             yield Recorded(lsn, decode_ha_config_applied(payload))
         case RecordType.CHECK_QUARANTINED:
-            yield Recorded(lsn, decode_check_quarantined(payload))
+            yield Recorded(lsn, decode_quarantine_at(lsn, payload))
         case RecordType.DELIVERY_FAILING:
             yield Recorded(lsn, decode_delivery_failing(payload))
         case RecordType.DELIVERY_RESTORED:

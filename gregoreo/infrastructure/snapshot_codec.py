@@ -19,9 +19,10 @@ Whatever stores the payloads (one record each, with its own CRC) owns
 detecting damage inside one; this owns the whole.
 
 Body: LSN|DELIVERED, CONFIG, CHECKS, LAST_TIMESTAMPS, OPEN_ALERTS, PENDING,
-HA_CONFIG, HA_LEADERS. Every collection is a u32 count and its items, written sorted (pending: in
-decision order), and the decoder refuses anything unsorted or duplicated, so
-decoding is exact: what decodes encodes back to the same payloads.
+HA_CONFIG, HA_LEADERS, PROBLEMS. Every collection is a u32 count and its
+items, written sorted (pending: in decision order), and the decoder refuses
+anything unsorted or duplicated, so decoding is exact: what decodes encodes
+back to the same payloads.
 """
 
 import math
@@ -29,7 +30,14 @@ import struct
 import zlib
 from collections.abc import Callable, Sequence
 
-from gregoreo.domain import ConfigApplied, Labels, SeriesId
+from gregoreo.domain import (
+    CheckQuarantined,
+    ConfigApplied,
+    DeliveryFailing,
+    Labels,
+    Recorded,
+    SeriesId,
+)
 from gregoreo.domain.checks.base import (
     CAUSE_CODE,
     CODE_CAUSE,
@@ -43,20 +51,26 @@ from gregoreo.domain.checks.base import (
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure.event_log import (
+    RecordType,
     _decode_str,
     _encode_str,
+    decode_delivery_failing,
     decode_ha_config,
     decode_labels,
+    decode_quarantine_at,
+    encode_check_quarantined,
+    encode_delivery_failing,
     encode_ha_config,
     encode_labels,
 )
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
-# 2 since the HA section (docs/adr/0034). Bumped, not appended to version 1:
-# a version-1 snapshot is refused by its number, plainly, rather than as a
-# body that stops short of a section. No reader of version 1 is kept (no
-# legacy formats, the user's rule); no log with one is meant to exist.
-_VERSION = 2
+# 2 since the HA section (docs/adr/0034), 3 since the problems section
+# (problems as facts). Bumped, not appended to: an older snapshot is refused
+# by its number, plainly, rather than as a body that stops short of a
+# section. No reader of an older version is kept (no legacy formats, the
+# user's rule); nothing is deployed, so no log with one is meant to exist.
+_VERSION = 3
 _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32
 _POSITIONS = struct.Struct("<qq")  # LSN|DELIVERED
 _COUNT = struct.Struct("<I")
@@ -77,6 +91,13 @@ _DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
 # drop, docs/adr/0030) carry no value: HAS_VALUE 0 and VALUE 0.0, one
 # encoding, as ThresholdState's optional fields are.
 _ALERT = struct.Struct("<BBBqQQBd")
+# PROBLEMS: COUNT, then per open problem, ascending by LSN: LSN u64 (of the
+# fact that opened it) | RTYPE u8 | LENGTH u32, then the fact's payload as
+# its record holds it. RTYPE is the record's type (CHECK_QUARANTINED or
+# DELIVERY_FAILING): one vocabulary and one layout for a fact, in a record
+# or a snapshot. Options were a layout of the problem's own (a second
+# encoding of the same fact, to keep in step with the first) or this.
+_PROBLEM = struct.Struct("<QBI")
 _ALERT_KIND, _REMOVED_KIND = 0, 1
 _ZERO = struct.pack("<d", 0.0)
 
@@ -141,7 +162,20 @@ def _encode_body(s: Snapshot) -> bytes:
     parts += [encode_ha_config(s.ha_config), _COUNT.pack(len(s.ha_leaders))]
     for cluster, (leader, last_seen) in sorted(s.ha_leaders.items()):
         parts += [_encode_str(cluster), _encode_str(leader), _LAST_SEEN.pack(last_seen)]
+    parts.append(_COUNT.pack(len(s.problems)))
+    for entry in sorted(s.problems, key=lambda entry: entry.lsn):
+        rtype, payload = _encode_problem(entry.event)
+        parts += [_PROBLEM.pack(entry.lsn, rtype, len(payload)), payload]
     return b"".join(parts)
+
+
+def _encode_problem(event: CheckQuarantined | DeliveryFailing) -> tuple[int, bytes]:
+    match event:
+        case CheckQuarantined():
+            return RecordType.CHECK_QUARANTINED, encode_check_quarantined(event)
+        case DeliveryFailing():
+            return RecordType.DELIVERY_FAILING, encode_delivery_failing(event)
+    raise ValueError(f"not a fact that opens a problem: {event!r}")
 
 
 def _encode_config(config: ConfigApplied | None) -> bytes:
@@ -275,6 +309,19 @@ def _decode_body(r: _Reader) -> Snapshot:
     ha_config, r.pos = decode_ha_config(r.data, r.pos)
     leaders = r.items(lambda: (r.string(), (r.string(), r.unpack(_LAST_SEEN)[0])))
     _strictly_ascending([cluster for cluster, _ in leaders], "HA leaders")
+    problems = r.items(lambda: _decode_problem(r))
+    _strictly_ascending([entry.lsn for entry in problems], "problems")
+    if any(entry.lsn >= lsn for entry in problems):
+        raise WalCorrupted("a problem opened after its snapshot")
+    # One per kind and subject, as the projection holds them: a second would
+    # be dropped on restore (Problems keeps the first), so decoding would not
+    # be exact.
+    keys = [
+        entry.event.identity if isinstance(entry.event, CheckQuarantined) else None
+        for entry in problems
+    ]
+    if len(set(keys)) != len(keys):
+        raise WalCorrupted("two open problems of one kind and subject in a snapshot")
     return Snapshot(
         lsn,
         dict(checks),
@@ -285,7 +332,19 @@ def _decode_body(r: _Reader) -> Snapshot:
         config,
         ha_config,
         dict(leaders),
+        tuple(problems),
     )
+
+
+def _decode_problem(r: _Reader) -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:
+    lsn, rtype, length = r.unpack(_PROBLEM)
+    payload = r.raw(length)
+    match rtype:
+        case RecordType.CHECK_QUARANTINED:
+            return Recorded(lsn, decode_quarantine_at(lsn, payload))
+        case RecordType.DELIVERY_FAILING:
+            return Recorded(lsn, decode_delivery_failing(payload))
+    raise WalCorrupted(f"unknown problem record type {rtype} in a snapshot")
 
 
 def _decode_config(r: _Reader) -> ConfigApplied | None:

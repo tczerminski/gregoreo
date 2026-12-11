@@ -49,15 +49,25 @@ class Problem:
     cause: QuarantineCause | None
 
 
+type Opening = Recorded[CheckQuarantined] | Recorded[DeliveryFailing]
+
+
 class Problems:
     """The open problems, by kind and subject.
 
     A plain projection (no `observes`): it wants none of the samples, and the
     store feeds it only the facts that move it. Its `apply` never raises.
+
+    It keeps each open problem's opening fact, as recorded, and derives the
+    Problem from it. Options were keeping the Problem (but a snapshot must
+    hold what recovery's pre-pass needs, a quarantine's failed LSN, which a
+    Problem does not carry: a field added for recovery alone, in a view
+    type) or the fact (this): what the log said, whole, so a snapshot of it
+    is the same bytes as the record, and nothing is derived twice.
     """
 
     def __init__(self) -> None:
-        self._open: dict[tuple[ProblemKind, str], Problem] = {}
+        self._open: dict[tuple[ProblemKind, str], Opening] = {}
 
     def apply(self, entry: Recorded) -> None:
         # A fact for a problem already open keeps the first: the store never
@@ -68,18 +78,10 @@ class Problems:
         # built in, like the registry, so its errors are fatal); refusing a
         # log that holds one is recovery's to decide, before replay.
         match entry.event:
-            case CheckQuarantined(identity, _, cause, error, at):
-                key: tuple[ProblemKind, str] = ("check_quarantined", identity)
-                if key not in self._open:
-                    self._open[key] = Problem(
-                        entry.lsn, "check_quarantined", identity, entry.lsn, at, error, cause
-                    )
-            case DeliveryFailing(error=error, at=at):
-                key = ("delivery_failing", NOTIFIER)
-                if key not in self._open:
-                    self._open[key] = Problem(
-                        entry.lsn, "delivery_failing", NOTIFIER, entry.lsn, at, error, None
-                    )
+            case CheckQuarantined(identity=identity):
+                self._open.setdefault(("check_quarantined", identity), entry)
+            case DeliveryFailing():
+                self._open.setdefault(("delivery_failing", NOTIFIER), entry)
             case DeliveryRestored():
                 self._open.pop(("delivery_failing", NOTIFIER), None)
             case ConfigApplied(identities=identities):
@@ -96,16 +98,38 @@ class Problems:
 
     def open(self) -> tuple[Problem, ...]:
         """The open problems, oldest first: the first is usually the cause of the rest."""
-        return tuple(sorted(self._open.values(), key=lambda p: p.since_lsn))
+        return tuple(_problem(entry) for entry in self.state())
 
     def delivery_failing(self) -> bool:
         """Whether the delivery problem is open: what decides a round's fact."""
         return ("delivery_failing", NOTIFIER) in self._open
 
-    def state(self) -> tuple[Problem, ...]:
-        """What a snapshot holds of it."""
-        return self.open()
+    def quarantined(self, identity: str) -> bool:
+        """Whether a quarantine of the identity is open: recovery writes the fact of a
+        quarantine replay made only if none is."""
+        return ("check_quarantined", identity) in self._open
 
-    def restore(self, problems: Iterable[Problem]) -> None:
+    def state(self) -> tuple[Opening, ...]:
+        """What a snapshot holds of it: the opening facts, as recorded, in LSN order."""
+        return tuple(sorted(self._open.values(), key=lambda entry: entry.lsn))
+
+    def restore(self, facts: Iterable[Opening]) -> None:
         """Take a snapshot's state, replacing whatever was held."""
-        self._open = {(p.kind, p.subject): p for p in problems}
+        self._open = {}
+        for entry in facts:
+            self.apply(entry)
+
+
+def _problem(entry: Opening) -> Problem:
+    event = entry.event
+    if isinstance(event, CheckQuarantined):
+        return Problem(
+            entry.lsn,
+            "check_quarantined",
+            event.identity,
+            entry.lsn,
+            event.at,
+            event.error,
+            event.cause,
+        )
+    return Problem(entry.lsn, "delivery_failing", NOTIFIER, entry.lsn, event.at, event.error, None)

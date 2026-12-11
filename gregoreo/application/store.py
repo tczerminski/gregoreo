@@ -206,12 +206,15 @@ class Quarantine:
     `error` is a value, type name and message, never the exception: the
     quarantine is a fact a restart restores, and an exception object (its
     traceback, its frames) is neither stored nor compared. The log line
-    keeps the traceback.
+    keeps the traceback. `cause` is the sample being applied at `lsn`, None
+    if it was not a sample: what a CheckQuarantined says, kept so recovery
+    can write the fact of a quarantine replay made (see __init__).
     """
 
     projection: Projection
     lsn: int
     error: ErrorValue
+    cause: QuarantineCause | None = None
 
 
 class TimeSeriesStore:
@@ -252,15 +255,21 @@ class TimeSeriesStore:
 
     A projection whose `apply` raises is quarantined: taken out of dispatch
     and its state no longer trusted. Decisions it made from earlier records
-    are still delivered; whatever the failing record produced is dropped. Replay
-    hits the same record, so the projection is quarantined at the same LSN
-    again and the store always starts. The registry is not a projection: an
-    error there means the log itself is inconsistent, and stays fatal.
+    are still delivered; whatever the failing record produced is dropped.
+    The store always starts: replay quarantines a check where its fact says
+    (below), and a plain projection where it raises again. The registry is
+    not a projection: an error there means the log itself is inconsistent,
+    and stays fatal.
 
     Problems are facts in the log: a check quarantined while the store runs
     live gets a CheckQuarantined, and delivery's transitions from working
     to failing and back a DeliveryFailing and a DeliveryRestored. The open
     ones are `problems()`, a projection of those facts, live and on replay.
+    Recovery obeys them: a check whose fact is in force is quarantined at
+    its failed LSN, whether or not it raises there again; a quarantine
+    replay made without a fact gets one written; delivery's problem is open
+    after a restart if the last delivery fact opened it. A fact for an
+    identity not configured is a no-op (problems as facts, "Recovery").
     """
 
     def __init__(
@@ -367,6 +376,10 @@ class TimeSeriesStore:
         # restart replaying the whole log would (docs/adr/0027).
         self._resend: list[Notification] = []
         configured = tuple(sorted(c.identity for c in self._checks))
+        # Today's config (the checks given), which a problem fact must name to
+        # be obeyed or shown on replay: a fact for an identity outside it is a
+        # no-op (see _prepass), its check is not here to quarantine.
+        self._configured = frozenset(configured)
 
         # No Delivered record yet means nothing has gone out: everything is owed.
         # There are no logs from before delivery existed, so no "first start
@@ -376,7 +389,30 @@ class TimeSeriesStore:
         # record carries none (-1), and a position never moves back anyway.
         delivered = -1
         decided: list[Notification] = []
-        snapshot, entries = self._log.recover()
+        snapshot, recovered = self._log.recover()
+        # The pre-pass (problems as facts, "Recovery"): every quarantine fact
+        # in force, before replay, so replay takes each check out at its
+        # failed LSN L itself, and it never applies L or anything after it.
+        #
+        # Options were (a) re-deriving a quarantine by hitting L again (what
+        # ADR 0007 had: an environmental error, out of memory, that doesn't
+        # repeat lets the check run past L, possibly through a drain, and
+        # those decisions would then have to be undone), (b) obeying a fact
+        # when replay meets it (it comes after L, so (a)'s undo again) or
+        # (c) a pass ahead of replay (this). It reads the log twice: once
+        # here, through `recover`'s own read, which checks every record and
+        # makes the log's repairs (a torn tail cut, the catalog completed)
+        # at its end; then the replay, through `read`. Correctness first,
+        # speed later (docs/adr/0022): a start decodes the retained log
+        # twice. The order matters for refusals: a record the log refuses
+        # (a quarantine not after its failed LSN, damage) stops this first
+        # read before its repairs, so the medium is left as found. The cost:
+        # what only the store refuses during replay (a snapshot section that
+        # isn't its check type's, MalformedState) now comes after those
+        # repairs; they change nothing a refused log is kept for (an
+        # unacknowledged torn tail, derived catalog entries).
+        self._facts, orphaned = self._prepass(snapshot, recovered)
+        entries = self._log.read()
         # docs/adr/0034. Each HA cluster's leader, from the oldest snapshot
         # on, replaying every leader change, HA config and sample after it
         # (in _dispatch), never restored from the newest snapshot. Options
@@ -424,6 +460,12 @@ class TimeSeriesStore:
             if held is not None and entry.lsn >= held.snapshot.lsn:
                 delivered, decided = self._restore(held)
                 held = None
+            # Before dispatch, after a restore: a check whose fact names L
+            # never applies L, held behind the snapshot or not. One whose L
+            # is before the snapshot warmed up until L (the store writes no
+            # section for a quarantined check), and _restore dropped what
+            # that warm-up decided, its salvaged decisions too.
+            self._obey(entry.lsn)
             # Before dispatch: a drop's labels are the registry's until then.
             # Anything not raw data, so an event type added later reaches
             # the audit (and fails there without an encoder) by default.
@@ -456,6 +498,12 @@ class TimeSeriesStore:
                 pending = None
         if held is not None:
             delivered, decided = self._restore(held)
+        # Facts no retained entry reached: a snapshot's quarantine whose L
+        # and fact are older than every retained record, and nothing at or
+        # after L left to replay. Retention always keeps the newest closed
+        # segment, so the store's own logs never leave one; a log that does
+        # still gets its checks taken out.
+        self._obey(None)
         # The replay loop is over: from here on the store writes as a live
         # one does (the HA config, the config, delivery's facts below).
         self._live = True
@@ -500,6 +548,36 @@ class TimeSeriesStore:
         if self._retention is not None:
             self._registry.evict_before(self._clock() - self._retention.ttl_ms)
 
+        # The missing fact (problems as facts, "Recovery"): a check replay
+        # quarantined, with no quarantine of its identity open. A crash came
+        # between L and its fact F (a deterministic bug: replay hit it
+        # again), or the check is new in this config and raised warming up
+        # in the replay, which never appends. Without it a deterministic bug
+        # and a crash in that window would be silent again. Written here,
+        # after replay and the audit's catch-up, before delivery and before
+        # this start's ConfigApplied, as a live quarantine is written right
+        # away: at the first moment the store may write. A crash before it
+        # is durable leaves the same log, so the next start writes it then.
+        #
+        # An environmental error and a crash before F leave neither: replay
+        # applies L cleanly, the check is healthy, and nothing is written.
+        # Something that was never durable did not happen. Options were
+        # writing nothing for a quarantine replay made (a problem nobody
+        # sees) or this; a plain projection gets none, as live.
+        for quarantine in self._quarantined:
+            check = quarantine.projection
+            if isinstance(check, Check) and not self._problems.quarantined(check.identity):
+                fact = CheckQuarantined(
+                    check.identity,
+                    quarantine.lsn,
+                    quarantine.cause,
+                    quarantine.error,
+                    self._clock(),
+                )
+                self._record(fact)
+        if self._unaudited:
+            self._audit([])
+
         # docs/adr/0034. As for the checks below: written when the HA config
         # differs from the one the log last applied, so replay decides with
         # the config in force then, whatever tenant.json says today. A log
@@ -531,7 +609,25 @@ class TimeSeriesStore:
         # 0026 avoids) or (c) this: at the next start, a ConfigApplied with
         # the same set, whose closings `_apply_config` derives from what is
         # open at its LSN, so a replay of it closes the same.
-        if frozenset(configured) != self._applied or self._orphans(frozenset(configured)):
+        #
+        # And when a quarantine fact in force names an identity not
+        # configured (a check added with subscribe, quarantined, and a
+        # config without it now): replay ignored the fact (_prepass), so no
+        # quarantine is shown for a check that isn't there, but the log
+        # would still say it is open, and the identity configured at a later
+        # start would be quarantined by it. Options for closing it were (a)
+        # nothing in the log (the closing then depends on today's config
+        # alone, and the same identity coming back is not a new check), (b)
+        # a closing fact of its own (a fourth fact for what a ConfigApplied
+        # already says) or (c) this: the ConfigApplied of this start, the
+        # same set, whose identities the fact's is not in, closes it in
+        # Problems, for every replay after, as a config dropping a
+        # configured check does (ADR 0026: written when it closes something).
+        if (
+            frozenset(configured) != self._applied
+            or self._orphans(frozenset(configured))
+            or orphaned
+        ):
             event = ConfigApplied(config_sha, configured, self._clock())
             [entry] = self._log.append(event)
             changes = self._apply_config(entry)
@@ -1199,7 +1295,16 @@ class TimeSeriesStore:
                 self._ha.apply(entry.event)
                 self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
             case CheckQuarantined() | DeliveryFailing() | DeliveryRestored():
-                self._problems.apply(entry)
+                # A quarantine of an identity not configured is a no-op on
+                # replay: its check is not here, and /status must not show a
+                # quarantine of a check that isn't (see _prepass). Live, a
+                # fact is always of a check the store holds.
+                if (
+                    self._live
+                    or not isinstance(entry.event, CheckQuarantined)
+                    or entry.event.identity in self._configured
+                ):
+                    self._problems.apply(entry)
                 # Problems as facts: about the store, not about series, so
                 # as a Delivered, to every projection that isn't an Observer
                 # (a view of the problems may want them). Never to checks:
@@ -1334,8 +1439,20 @@ class TimeSeriesStore:
         # check, test doubles too, would need one) or this: one without a
         # codec gets no section and warms up from the retained log on every
         # start, which is correct, only slower.
+        #
+        # Nor a check quarantined before the snapshot. The store never writes a
+        # section for one (a quarantined check is out of _checks), so one
+        # there is not ours to trust; and held, it would sit out of dispatch
+        # when replay meets its L, so _obey could not take it out, and the
+        # restore would put it back to run. Not held, it warms up until L and
+        # is quarantined there like any other.
+        before = {f.identity for f in self._facts if f.failed_lsn < snapshot.lsn}
         held = [
-            c for c in self._checks if isinstance(c, SeriesCheck) and c.identity in snapshot.checks
+            c
+            for c in self._checks
+            if isinstance(c, SeriesCheck)
+            and c.identity in snapshot.checks
+            and c.identity not in before
         ]
         ids = {id(c) for c in held}
         kept = _Held(
@@ -1389,6 +1506,15 @@ class TimeSeriesStore:
             # from a snapshot (this).
             raise MalformedState(f"last timestamps: {error}") from error
         self._open.restore(snapshot.open_alerts)
+        # The open problems: delivery's, so a restart while it fails writes no
+        # second DeliveryFailing, and the quarantines, of configured
+        # identities only, as on replay (_dispatch).
+        self._problems.restore(
+            entry
+            for entry in snapshot.problems
+            if not isinstance(entry.event, CheckQuarantined)
+            or entry.event.identity in self._configured
+        )
         self._config = snapshot.config
         self._applied = frozenset(snapshot.config.identities if snapshot.config else ())
         # Only decisions of identities applied at L stay owed, as on replay,
@@ -1421,6 +1547,7 @@ class TimeSeriesStore:
             # snapshot without them would say so silently (docs/adr/0034).
             ha_config=self._ha.config,
             ha_leaders=self._ha.table(),
+            problems=self._problems.state(),
         )
 
     def _touch(self, projection: Projection) -> None:
@@ -1460,9 +1587,26 @@ class TimeSeriesStore:
         # already reflect) or this. Never on replay: replay only obeys
         # facts. Only for a Check: a plain projection has no identity, so
         # its problem could be named by nothing and closed by nothing.
-        lsn = entry.lsn
         name = getattr(projection, "name", type(projection).__name__)
-        logger.error("projection %s quarantined at LSN %d", name, lsn, exc_info=error)
+        logger.error("projection %s quarantined at LSN %d", name, entry.lsn, exc_info=error)
+        cause = _cause(entry, self._registry.labels_of if labels_of is None else labels_of)
+        failure = ErrorValue.of(error)
+        self._take_out(projection, entry.lsn, failure, cause)
+        if self._live and isinstance(projection, Check):
+            self._record(
+                CheckQuarantined(projection.identity, entry.lsn, cause, failure, self._clock())
+            )
+
+    def _take_out(
+        self,
+        projection: Projection,
+        lsn: int,
+        failure: ErrorValue,
+        cause: QuarantineCause | None,
+    ) -> None:
+        """Take a projection out of dispatch from `lsn` on, keeping what it decided
+        before; both ways in: it raised (_quarantine), or its fact says (_obey)."""
+        name = getattr(projection, "name", type(projection).__name__)
         # By identity: two projections may well compare equal.
         self._projections = [p for p in self._projections if p is not projection]
         # O(series) per quarantine, accepted: it happens once per broken
@@ -1481,11 +1625,62 @@ class TimeSeriesStore:
                 self._salvaged += [t for t in projection.drain() if t.lsn < lsn]
             except Exception:
                 logger.exception("could not drain quarantined check %s", name)
-        failure = ErrorValue.of(error)
-        self._quarantined.append(Quarantine(projection, lsn, failure))
-        if self._live and isinstance(projection, Check):
-            cause = _cause(entry, self._registry.labels_of if labels_of is None else labels_of)
-            self._record(CheckQuarantined(projection.identity, lsn, cause, failure, self._clock()))
+        self._quarantined.append(Quarantine(projection, lsn, failure, cause))
+
+    def _prepass(
+        self, snapshot: Snapshot | None, entries: Iterable[Recorded[DomainEvent]]
+    ) -> tuple[list[CheckQuarantined], set[str]]:
+        """Before replay: the quarantine facts in force, of configured identities,
+        by failed LSN; and the identities not configured that one names.
+
+        In force: in the snapshot's problems or the retained records, and not
+        followed by a ConfigApplied that leaves its identity out. That one
+        ended the quarantine (the check went), and the identity coming back
+        later is a new check. Of an identity's facts in force the first is
+        kept, as the Problems projection keeps the first (the store writes no
+        second one while the first is in force). So what replay obeys is what
+        Problems holds open at the end of it, for the same log.
+        """
+        in_force: dict[str, Recorded[CheckQuarantined]] = {}
+        if snapshot is not None:
+            for opening in snapshot.problems:
+                if isinstance(opening.event, CheckQuarantined):
+                    in_force[opening.event.identity] = opening  # type: ignore[assignment]
+        for entry in entries:
+            match entry.event:
+                case CheckQuarantined(identity=identity):
+                    in_force.setdefault(identity, entry)  # type: ignore[arg-type]
+                case ConfigApplied(identities=identities):
+                    # A snapshot's fact may come after a record before it.
+                    kept = set(identities)
+                    in_force = {
+                        identity: fact
+                        for identity, fact in in_force.items()
+                        if identity in kept or fact.lsn > entry.lsn
+                    }
+        facts = sorted(
+            (fact.event for fact in in_force.values() if fact.event.identity in self._configured),
+            key=lambda fact: fact.failed_lsn,
+        )
+        return facts, set(in_force) - self._configured
+
+    def _obey(self, upto: int | None) -> None:
+        """On replay: quarantine each check whose fact's failed LSN is at or before
+        `upto` (every one left, for None), before it applies anything there (see
+        _prepass)."""
+        while self._facts and (upto is None or self._facts[0].failed_lsn <= upto):
+            fact = self._facts.pop(0)
+            check = next((c for c in self._checks if c.identity == fact.identity), None)
+            # None: replay quarantined it already, earlier than its fact says
+            # (it raised before L this time). It stays out from there; the
+            # fact's problem stays open, so recovery writes no second one.
+            if check is not None:
+                logger.error(
+                    "check %s quarantined at LSN %d, as its fact says",
+                    fact.identity,
+                    fact.failed_lsn,
+                )
+                self._take_out(check, fact.failed_lsn, fact.error, fact.cause)
 
     def _check_names(self) -> set[str]:
         """Names of active and quarantined checks: a quarantined check's

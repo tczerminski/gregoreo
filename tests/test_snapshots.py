@@ -1043,7 +1043,24 @@ CONFIGS = [
     lambda: [],
     # One alert per host (docs/adr/0028), and the subscribed check configured.
     lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1, independent_by=["host"]), _sub()],
+    # A check that raises in a bad environment (problems as facts).
+    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1), Fragile()],
 ]
+
+
+class Fragile(ThresholdCheck):
+    """A check that raises while `Fragile.bad` (an out of memory, say): live, not
+    on replay. Only its fact keeps it quarantined across a restart."""
+
+    bad = False
+
+    def __init__(self) -> None:
+        super().__init__("fragile", CPU, 50.0)
+
+    def evaluate(self, current, sample):
+        if Fragile.bad:
+            raise MemoryError("out of memory")
+        return super().evaluate(current, sample)
 
 
 def _sub() -> ThresholdCheck:
@@ -1148,6 +1165,17 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for n in self.notifiers:
             n.down = not n.down
 
+    # A batch in a bad environment: the fragile check, when configured,
+    # raises in apply on both stores at the same LSN, and is quarantined
+    # with a fact. Only that fact keeps it out after a restart.
+    @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=2, max_size=3))
+    def raise_in_apply(self, values):
+        Fragile.bad = True
+        try:
+            self.append(values)
+        finally:
+            Fragile.bad = False
+
     @rule()
     def subscribe(self):
         # Added at runtime, in no ConfigApplied: at the next start it is
@@ -1196,10 +1224,16 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         assert list(subject.audit()) == list(reference.audit())
         assert _files(self.media[0]) == _files(self.media[1])
         assert _leaders(subject) == _leaders(reference)
+        assert subject.problems() == reference.problems()
+        assert _quarantined(subject) == _quarantined(reference)
 
     def teardown(self):
         for store in self.stores:
             store.close()
+
+
+def _quarantined(store: TimeSeriesStore) -> list:
+    return [(q.projection.identity, q.lsn, q.error) for q in store.quarantined]
 
 
 def _leaders(store: TimeSeriesStore) -> tuple:
@@ -1311,4 +1345,24 @@ def test_snapshot_and_full_replay_agree_on_leaders():
     for store in machine.stores:
         assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
     assert len(_segments(machine.media[0])) > 1
+    machine.teardown()
+
+
+def test_the_state_machine_quarantines_alike_from_a_snapshot_and_from_the_whole_log():
+    # What the raise_in_apply rule is there for: the fragile check raises
+    # live only, then both stores restart from logs that roll and snapshot.
+    machine = SnapshotEquivalence()
+    machine.restart(6)
+    machine.append([99.0, 10.0])
+    machine.raise_in_apply([10.0, 10.0])
+    machine.notifier_goes_down_or_up()
+    for _ in range(4):
+        machine.append([99.0, 10.0])
+    machine.the_same()
+    machine.restart(6)
+    machine.the_same()
+    for store in machine.stores:
+        assert [i for i, *_ in _quarantined(store)] == [Fragile().identity]
+        assert sorted(p.kind for p in store.problems()) == ["check_quarantined", "delivery_failing"]
+    assert len(_segments(machine.media[0])) > 2
     machine.teardown()

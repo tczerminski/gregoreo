@@ -28,6 +28,7 @@ from gregoreo.domain import (
     HaLeaderChanged,
     Labels,
     QuarantineCause,
+    Recorded,
     RetentionForced,
     SampleAppended,
     SeriesDefined,
@@ -479,7 +480,8 @@ def test_a_valid_check_quarantined_record_round_trips(identity, failed_lsn, caus
     # The cause at the failed LSN, as CheckQuarantined requires.
     cause = None if cause is None else QuarantineCause(*cause, failed_lsn)
     payload = encode_check_quarantined(CheckQuarantined(identity, failed_lsn, cause, error, at))
-    [recorded] = decode_record(_LSN, RecordType.CHECK_QUARANTINED, payload)
+    # In a record after the one it failed on: anywhere else it is refused.
+    [recorded] = decode_record(failed_lsn + 1, RecordType.CHECK_QUARANTINED, payload)
     # As bytes, not events: NaN != NaN, so an event holding one never equals itself.
     assert encode_check_quarantined(recorded.event) == payload
 
@@ -808,6 +810,47 @@ _REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
 
 
 @st.composite
+def _problems(draw, below: int):
+    """Open problems as a snapshot at LSN `below` holds them: one per kind and
+    subject (quarantines of distinct identities, at most one failing
+    delivery), each opened by a fact below the snapshot, a quarantine's
+    failed LSN below its fact's. No NaN in a cause: the round trip compares
+    snapshots, and NaN != NaN (its bits are fuzzed on the record)."""
+    if below < 2:
+        return ()
+    identities = draw(st.lists(_TEXT, unique=True, max_size=2))
+    kinds: list[str | None] = [*identities, *([None] if draw(st.booleans()) else [])]
+    kinds = draw(st.permutations(kinds))
+    lsns = draw(
+        st.lists(
+            st.integers(1, below - 1), unique=True, min_size=len(kinds), max_size=len(kinds)
+        ).map(sorted)
+    )
+    problems = []
+    for lsn, identity in zip(lsns, kinds, strict=True):
+        if identity is None:
+            group = draw(st.none() | _PROBLEM_LABELS)
+            fact = DeliveryFailing(
+                *draw(st.tuples(_TEXT, _TEXT)), group, draw(_U64), draw(_ERRORS), draw(_I64)
+            )
+        else:
+            failed_lsn = draw(st.integers(0, lsn - 1))
+            cause = draw(
+                st.none()
+                | st.builds(
+                    QuarantineCause,
+                    _PROBLEM_LABELS,
+                    _U64,
+                    st.floats(allow_nan=False),
+                    st.just(failed_lsn),
+                )
+            )
+            fact = CheckQuarantined(identity, failed_lsn, cause, draw(_ERRORS), draw(_I64))
+        problems.append(Recorded(lsn, fact))
+    return tuple(problems)
+
+
+@st.composite
 def _snapshots(draw):
     identities = draw(_IDENTITIES)
     decided_keys = draw(
@@ -818,8 +861,9 @@ def _snapshots(draw):
     decided = tuple((i, g, draw(_I64), draw(_ALERT_STATES)) for i, g in decided_keys)
     closed = tuple(draw(st.dictionaries(_TEXT, _I64, max_size=3)).items())
     config = draw(st.none() | st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64))
+    lsn = draw(_I64)
     return Snapshot(
-        draw(_I64),
+        lsn,
         {i: draw(st.binary(max_size=12)) for i in identities},
         tuple(draw(st.lists(_ALERTS | _REMOVALS, max_size=3))),
         draw(_I64),
@@ -828,6 +872,7 @@ def _snapshots(draw):
         config,
         draw(st.none() | _HA_CONFIGS),
         draw(st.dictionaries(_TEXT, st.tuples(_TEXT, _U64), max_size=3)),
+        draw(_problems(lsn)),
     )
 
 
