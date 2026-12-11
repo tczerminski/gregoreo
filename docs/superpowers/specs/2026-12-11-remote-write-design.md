@@ -29,9 +29,9 @@ These three words carry the HA design, so they mean exactly this here.
   - It is a set of scrapers (Prometheus or vmagent) with the same scrape
     config, scraping the same targets, so that one of them is enough. It
     names *the source of a stream*, not a machine.
-  - It is the value of the cluster label (default `ha_cluster`), set as an
+  - It is the value of the cluster label (default `gregoreo_cluster`), set as an
     `external_labels` entry, and it is **the same on every member**: for
-    example `ha_cluster="prod-eu"`.
+    example `gregoreo_cluster="prod-eu"`.
   - gregoreo **keeps** it on the series, so it is part of the series'
     identity. Two different clusters scraping a target of the same name give
     two series, because they are two sources.
@@ -54,20 +54,20 @@ Example: an HA pair of two Prometheus servers.
 # prometheus-0                       # prometheus-1
 global:                              global:
   external_labels:                     external_labels:
-    ha_cluster: prod-eu                  ha_cluster: prod-eu      # same: one cluster
-    __replica__: prometheus-0            __replica__: prometheus-1 # differs: two replicas
+    gregoreo_cluster: prod-eu            gregoreo_cluster: prod-eu    # same: one cluster
+    __replica__: prometheus-0            __replica__: prometheus-1    # differs: two replicas
 ```
 
-Both send `node_cpu{instance="web-1", ha_cluster="prod-eu", __replica__=…}`.
+Both send `node_cpu{instance="web-1", gregoreo_cluster="prod-eu", __replica__=…}`.
 gregoreo stores the single series `node_cpu{instance="web-1",
-ha_cluster="prod-eu"}`, fed by the leader, say `prometheus-0`.
+gregoreo_cluster="prod-eu"}`, fed by the leader, say `prometheus-0`.
 
 What these words do **not** mean here:
 
 - **Not a Kubernetes cluster.** Service discovery often gives targets a
   `cluster` label naming the Kubernetes cluster. That is a property of the
   target, not of who scraped it. This is why the default cluster label is
-  `ha_cluster` and not `cluster` (see the HA rule).
+  `gregoreo_cluster` and not `cluster` (see the HA rule).
 - **Not gregoreo's own replicas or shards** (ADR 0020). This design is about
   the senders being redundant. gregoreo itself is still one process per store.
 - **Not VictoriaMetrics' `-replicationFactor`**, which copies data between
@@ -318,11 +318,11 @@ as failed: the anti-goal.
 **Configuration in `tenant.json`, strict like the rest:**
 
 ```json
-"ha": {"cluster_label": "ha_cluster", "replica_label": "__replica__", "failover_timeout": "30s"}
+"ha": {"cluster_label": "gregoreo_cluster", "replica_label": "__replica__", "failover_timeout": "30s"}
 ```
 
 - The replica label's default follows Mimir's HA tracker (`__replica__`).
-  The cluster label's default is `ha_cluster`, not Mimir's `cluster`: see
+  The cluster label's default is `gregoreo_cluster`, not Mimir's `cluster`: see
   the rule for a cluster label without a replica label, below.
 - With no `ha` key, HA is off.
 
@@ -348,7 +348,8 @@ the log.
   Cost of (a): the cluster label's name must be one no target uses; with
   Kubernetes discovery adding `cluster` to targets, and target labels
   winning over `external_labels` in Prometheus, the default is
-  `ha_cluster`, not `cluster`. A misconfiguration is a loud 400, not a
+  `gregoreo_cluster`, not `cluster`: gregoreo's own namespace (the user,
+  2026-12-11), which no exporter or discovery mechanism uses. A misconfiguration is a loud 400, not a
   silent merge.
 - For a sample with both labels, cluster C, replica R and timestamp t:
   1. **C has no leader.** R is elected: a `HaLeaderChanged(C, previous=None,
