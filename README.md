@@ -121,7 +121,13 @@ Early. What exists today:
   (`max_disk_bytes`) deletes earlier and records each such deletion as a
   `RetentionForced` event. Retention never changes a decision of a check
   that runs throughout; a check that starts (new, or warming up) sees only
-  the retained window (ADR 0029).
+  the retained window (ADR 0029). Series can be dropped, by an operator
+  (`store.drop_series(matcher, note)`) or by retention once they are quiet
+  past the TTL; an alert a dropped series held open is closed with cause
+  `series_dropped`. The catalog shrinks with them: it is a sequence of
+  generation files, `series.<LSN>.catalog`, and once a drop's segment is
+  gone the next generation is written without its series. Series IDs are
+  never reused (ADR 0030).
 
 - **Quarantine** — a projection (a check included) whose `apply()` raises
   is taken out of dispatch and listed in `store.quarantined` with the LSN of

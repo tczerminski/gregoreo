@@ -1,6 +1,7 @@
 # 25. The log is split into segments; series live on in a catalog
 
-- Status: Accepted
+- Status: Accepted; refined by [0030](0030-dropping-series.md) (the
+  catalog holds drops too, and shrinks through generations)
 - Date: 2026-12-10
 - Refines: [0009](0009-delivered-records-in-the-wal.md) and
   [0018](0018-one-source-of-truth-file-derived-files-allowed.md) (the
@@ -33,7 +34,8 @@ the definitions kept somewhere that outlives those pieces.
   recovered strictly (`RecordFile.recover(strict=True)`): any invalid
   bytes in it, even after its last record, are corruption, and the file is
   left untouched. Only the oldest closed segment may be deleted.
-- **The series catalog**, `series.catalog`, is a second source of truth (the
+- **The series catalog**, `series.catalog` (since ADR 0030 a sequence of
+  generation files, `series.<LSN>.catalog`), is a second source of truth (the
   user's choice): every definition with the LSN of its WAL record, in the
   same record format. **WAL first, then the catalog**, each synced, then
   the caller hears of it. The catalog can lag the WAL (a crash between the
@@ -43,7 +45,9 @@ the definitions kept somewhere that outlives those pieces.
   is passed on. A catalog entry the retained log contradicts, or holds and
   the log doesn't, is corruption.
 - **It only grows.** Series IDs are never reused (next ID = highest + 1, as
-  before); cleaning up dead series is future work.
+  before); cleaning up dead series is future work. No longer so: ADR 0030
+  drops series, and a dropped series leaves the catalog once its drop's
+  segment is gone, with the next ID kept in the generation's header.
 - A segment is deleted only once the catalog holds all its definitions.
   This holds by construction and is still checked, with an explicit raise
   (not an `assert`, which `python -O` strips): the delete can't be undone.

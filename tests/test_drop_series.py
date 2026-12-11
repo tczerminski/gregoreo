@@ -29,18 +29,27 @@ from gregoreo.domain.checks import Cause, CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.infrastructure.tenant_log import (
-    CATALOG,
+    CatalogDrop,
+    CatalogHeader,
     TenantLog,
+    catalog_name,
     decode_catalog_drops,
+    decode_catalog_end,
+    decode_catalog_header,
     encode_catalog_drops,
+    encode_catalog_end,
+    encode_catalog_header,
 )
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.test_retention import Clock, Recorder
+from tests.test_retention import Clock, Recorder, Uncompacted
 
 CPU = {"__name__": "cpu"}
 LOG = bytes(16)
+# The first catalog generation (docs/adr/0030): what every log here keeps
+# unless a test says it compacted.
+CATALOG = catalog_name(0)
 OK, FIRING = CheckState.OK, CheckState.FIRING
 # A note that leaves room for one series per record: a drop of n series is
 # then n records, each with its own catalog entry (event_log._split_drop).
@@ -291,12 +300,17 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path():
 
 def _aged_out_drop() -> tuple[MemoryMedium, Clock, int]:
     """A log where a (ID 1) was dropped and retention then deleted the segments
-    holding its definition and its drop; b (ID 2) lives. Returns the drop's LSN."""
+    holding its definition and its drop; b (ID 2) lives. Returns the drop's LSN.
+
+    The catalog is not compacted (Uncompacted): it still holds a's definition
+    and drop, as it does between the delete and the compaction that follows
+    in the same pass, if a crash comes in between."""
     clock = Clock(1)
     m = MemoryMedium()
-    with _store(m, clock, segment_size=32, retention=_TTL) as s:
+    with _store(m, clock, segment_size=32, retention=_TTL, log=Uncompacted) as s:
         s.append(host("a"), 1, 1.0)
-        drop = _drops(s)[0].lsn if s.drop_series({"host": "a"}, "") else -1
+        s.drop_series({"host": "a"}, "")
+        drop = _drops(s)[0].lsn
         for t in range(2, 10):
             clock.now = t
             s.append(host("b"), t, 1.0)
@@ -336,7 +350,7 @@ def test_ids_are_not_reused_after_the_highest_aged_out_with_its_drop():
     # gets 4, on both paths.
     clock = Clock(1)
     m = MemoryMedium()
-    with _store(m, clock, segment_size=32, retention=_TTL) as s:
+    with _store(m, clock, segment_size=32, retention=_TTL, log=Uncompacted) as s:
         for name in ("a", "b", "c"):
             s.append(host(name), 1, 1.0)
         s.drop_series({"host": "c"}, "")
@@ -442,12 +456,12 @@ def test_a_crash_between_the_drop_and_its_catalog_entry_is_repaired():
         with pytest.raises(SimulatedCrash):
             s.drop_series(CPU, "")
     m = m.crash()
-    _, *records = m.open(CATALOG).recover()
+    _, _, *records = m.open(CATALOG).recover()  # after the header and the end
     assert [r[1] for r in records] == [RecordType.DEFINITIONS]
     with _store(m, Clock()) as s:
         assert s.latest(CPU) == []
         [drop] = _drops(s)
-    _, *records = m.crash().open(CATALOG).recover()
+    _, _, *records = m.crash().open(CATALOG).recover()
     assert decode_catalog_drops(records[-1][1], records[-1][2]) == (drop.lsn, (SeriesId(1),))
 
 
@@ -471,7 +485,7 @@ def test_a_catalog_lagging_by_definitions_and_drops_is_caught_up_in_lsn_order():
             SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0),
             SeriesDefined(SeriesId(2), b),
         ]
-    _, *records = m.crash().open(CATALOG).recover()
+    _, _, *records = m.crash().open(CATALOG).recover()
     assert [r[1] for r in records] == [
         RecordType.DEFINITIONS,
         RecordType.CATALOG_DROPS,
@@ -674,7 +688,7 @@ def test_a_catalog_drop_without_any_segment_is_refused():
     m = m.crash()
     m.delete(snap._segments(m)[0])
     _catalog_append(m, encode_catalog_drops(1, (SeriesId(1),)))
-    snap._refuses(m, "catalog holds definitions the log doesn't", checks=[])
+    snap._refuses(m, "catalog holds a drop the log doesn't", checks=[])
 
 
 def test_a_catalog_only_drop_of_a_series_never_defined_is_refused():
@@ -696,3 +710,264 @@ def test_a_restart_from_the_composition_root_reads_drops_too():
     m = _dropped_a()
     with contextlib.closing(open_memory_store(m)) as s:
         assert _hosts(s) == {"b": SeriesId(2)}
+
+
+# --- the catalog shrinks: generations (docs/adr/0030) ----------------------------------
+
+
+def _entries(m: MemoryMedium, name: str) -> dict:
+    """A generation's entries, base and appended: WAL LSN -> definition or drop."""
+    return snap._catalog_entries(m, name)
+
+
+def _highest_compacted() -> tuple[MemoryMedium, Clock]:
+    """a, b, c (IDs 1-3) defined, c dropped; a and b go on until retention has
+    deleted c's drop's segment and the catalog was compacted without c."""
+    clock, m = Clock(1), MemoryMedium()
+    with _store(m, clock, segment_size=32, retention=_TTL) as s:
+        s.append_batch([(host(name), 1, 1.0) for name in "abc"])
+        s.drop_series({"host": "c"}, "")
+        for t in range(2, 10):
+            clock.now = t
+            s.append_batch([(host("a"), t, 1.0), (host("b"), t, 1.0)])
+    return m.crash(), clock
+
+
+def test_a_dropped_definition_leaves_the_catalog_once_its_drop_segment_is_gone():
+    m, clock = MemoryMedium(), Clock(1)
+    with _store(m, clock, segment_size=32, retention=_TTL) as s:
+        s.append_batch([(host("a"), 1, 1.0), (host("b"), 1, 1.0)])
+        s.drop_series({"host": "a"}, "")
+        drop = _drops(s)[0].lsn
+        before = m.size(CATALOG)
+        for t in range(2, 20):
+            if s._log.segments()[0].start > drop:
+                break
+            # Kept while any retained segment may still hold a's records.
+            assert snap._generations(m) == [CATALOG]
+            clock.now = t
+            s.append(host("b"), t, 1.0)
+        else:
+            pytest.fail("retention never deleted the drop's segment")
+        # In the same pass as the delete: a new generation, without a.
+        [current] = snap._generations(m)
+        assert current != CATALOG
+        assert list(_entries(m, current).values()) == [
+            SeriesDefined(SeriesId(2), Labels.of(host("b")))
+        ]
+        assert m.size(current) < before
+        header, *_ = m.open(current).recover()
+        assert decode_catalog_header(header[1], header[2]) == CatalogHeader(LOG, 3)
+        assert _hosts(s) == {"b": SeriesId(2)}
+    with _store(m.crash(), clock) as s:
+        assert _hosts(s) == {"b": SeriesId(2)}
+
+
+def test_ids_are_not_reused_after_the_highest_was_compacted_away():
+    # 1..3 defined, 3 dropped and compacted away: no file holds ID 3 any
+    # more but the generation's header, and a new series still gets 4.
+    m, clock = _highest_compacted()
+    [current] = snap._generations(m)
+    assert current != CATALOG
+    assert [e.series_id for e in _entries(m, current).values()] == [SeriesId(1), SeriesId(2)]
+    for log in (TenantLog, snap.FullReplay):
+        m, other = snap._fork(m)
+        with _store(other, clock, segment_size=32, retention=_TTL, log=log) as s:
+            assert _hosts(s) == {"a": SeriesId(1), "b": SeriesId(2)}
+            s.append(host("c"), clock.now, 1.0)
+            assert _hosts(s)["c"] == SeriesId(4)
+
+
+def test_a_crash_while_writing_a_generation_keeps_the_previous_one():
+    # The new generation's header, its base (b's definition), its end: a
+    # crash at any of them leaves a generation without an end, which
+    # recovery deletes, going on with the previous one as it was.
+    for n in (1, 2, 3):
+        for torn in (False, True):
+            m, clock, _ = _aged_out_drop()
+            before = snap._files(m)[CATALOG]
+            log = _log_only(m)
+            m.fail_after(n, torn=torn)
+            with pytest.raises(SimulatedCrash):
+                log.compact_catalog(3)
+            m = m.crash()
+            assert len(snap._generations(m)) == 2
+            with _store(m, clock) as s:
+                assert _hosts(s) == {"b": SeriesId(2)}
+            m = m.crash()
+            assert snap._generations(m) == [CATALOG]
+            assert snap._files(m)[CATALOG] == before
+
+
+def test_a_crash_after_the_new_generation_and_before_the_old_delete_keeps_the_new_one():
+    for torn in (False, True):  # the old file still there, or gone
+        m, clock, _ = _aged_out_drop()
+        log = _log_only(m)
+        m.fail_after(4, torn=torn, deletes=True)  # header, base, end, then the delete
+        with pytest.raises(SimulatedCrash):
+            log.compact_catalog(3)
+        m = m.crash()
+        *old, new = snap._generations(m)
+        assert old == ([] if torn else [CATALOG])
+        assert list(_entries(m, new).values()) == [SeriesDefined(SeriesId(2), Labels.of(host("b")))]
+        with _store(m, clock) as s:
+            assert _hosts(s) == {"b": SeriesId(2)}
+        assert snap._generations(m.crash()) == [new]
+
+
+def test_compaction_refuses_a_next_series_id_already_handed_out_before_writing():
+    # The header would promise IDs from 2 on, though the catalog holds
+    # series 2: a generation recovery would refuse, so none is written.
+    m, _, _ = _aged_out_drop()
+    log = _log_only(m)
+    before = snap._files(m)
+    with pytest.raises(ValueError, match="next series ID 2, yet series 2 exist"):
+        log.compact_catalog(2)
+    assert snap._files(m) == before
+
+
+def test_every_failure_around_catalog_compaction_recovers():
+    # a and b defined in one record, a dropped, then b alone roll after roll
+    # until retention deletes the drop's segment and the catalog is
+    # compacted. After a crash at any write or delete: recovery succeeds,
+    # one generation is left, a stays dropped once its drop is durable
+    # anywhere, and a new series never gets an ID handed out before.
+    clock = Clock()
+
+    def scenario(m: MemoryMedium) -> None:
+        clock.now = 1
+        with _store(m, clock, segment_size=32, retention=_TTL) as s:
+            s.append_batch([(host("a"), 1, 1.0), (host("b"), 1, 1.0)])
+            s.drop_series({"host": "a"}, "")
+            for t in range(2, 10):
+                clock.now = t
+                s.append(host("b"), t, 1.0)
+
+    def check(m: MemoryMedium) -> None:
+        with _store(m, Clock(clock.now)) as s:  # no retention: it compacts nothing itself
+            [generation] = snap._generations(m)
+            records = [r.event for r in s._log.read()]
+            entries = _entries(m, generation).values()
+            hosts = _hosts(s)
+            s.append(host("z"), 99, 1.0)
+            z = _hosts(s)["z"]
+        defined = generation != CATALOG or any(isinstance(e, SeriesDefined) for e in entries)
+        dropped = (
+            generation != CATALOG
+            or any(isinstance(e, SeriesDropped) for e in records)
+            or any(isinstance(e, CatalogDrop) for e in entries)
+        )
+        assert z == (SeriesId(3) if defined else SeriesId(1))
+        if dropped:
+            assert "a" not in hosts
+        elif defined:
+            assert "a" in hosts
+
+    whole = MemoryMedium()
+    scenario(whole)
+    assert snap._generations(whole) != [CATALOG]  # it does compact
+    assert for_each_failure(scenario, check, deletes=True) > 40
+
+
+def test_restart_after_the_drop_segment_is_gone_but_before_compaction_keeps_the_series_dropped():
+    # The catalog still holds a's definition and drop, and no segment
+    # anything of a: a stays dropped, and the next roll compacts.
+    m, clock, _ = _aged_out_drop()
+    assert snap._generations(m) == [CATALOG]
+    for log in (TenantLog, snap.FullReplay):
+        m, other = snap._fork(m)
+        later = Clock(clock.now + 1)
+        with _store(other, later, segment_size=32, retention=_TTL, log=log) as s:
+            assert _hosts(s) == {"b": SeriesId(2)}
+            s.append(host("b"), later.now, 1.0)  # its roll compacts
+            assert _hosts(s) == {"b": SeriesId(2)}
+        [current] = snap._generations(other)
+        assert current != CATALOG
+        assert SeriesId(1) not in {e.series_id for e in _entries(other, current).values()}
+        with _store(other.crash(), later, log=log) as s:
+            assert _hosts(s) == {"b": SeriesId(2)}
+
+
+# --- refusals of a generation, the medium left as found ----------------------------------
+
+
+def _generation(m: MemoryMedium) -> list:
+    """The records of the medium's one generation, to damage in place."""
+    [name] = snap._generations(m)
+    return m._files[name].entries
+
+
+def test_catalog_files_without_a_complete_generation_are_refused():
+    m, _ = _highest_compacted()
+    records = _generation(m)
+    end = next(i for i, r in enumerate(records) if r[1] == RecordType.CATALOG_END)
+    del records[end:]  # as a crash while writing it would leave it, with no older one
+    snap._refuses(m, "no complete catalog generation", checks=[])
+
+
+def test_a_catalog_end_counting_other_records_is_refused():
+    m, _ = _highest_compacted()
+    records = _generation(m)
+    i, (lsn, rtype, payload) = next(
+        (i, r) for i, r in enumerate(records) if r[1] == RecordType.CATALOG_END
+    )
+    count, digest = decode_catalog_end(rtype, payload)
+    records[i] = (lsn, rtype, encode_catalog_end(count + 1, digest))
+    snap._refuses(m, f"counts {count + 1} records, not {count}", checks=[])
+
+
+def test_a_catalog_end_with_another_hash_is_refused():
+    # A base record damaged but whole (its CRC taken after the damage): only
+    # the end's hash tells.
+    m, _ = _highest_compacted()
+    records = _generation(m)
+    lsn, rtype, payload = records[1]
+    assert rtype == RecordType.DEFINITIONS
+    records[1] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
+    snap._refuses(m, "does not hash to its end", checks=[])
+
+
+def test_a_catalog_header_with_a_next_series_id_too_low_is_refused():
+    m, _ = _highest_compacted()
+    records = _generation(m)
+    lsn, rtype, payload = records[0]
+    header = decode_catalog_header(rtype, payload)
+    assert header.next_series_id == 4
+    records[0] = (lsn, rtype, encode_catalog_header(CatalogHeader(header.log_id, 2)))
+    snap._refuses(m, "next series ID 2, yet holds series 2", checks=[])
+
+
+def test_a_generation_of_another_log_is_refused():
+    m, _ = _highest_compacted()
+    records = _generation(m)
+    lsn, rtype, payload = records[0]
+    header = decode_catalog_header(rtype, payload)
+    records[0] = (lsn, rtype, encode_catalog_header(CatalogHeader(bytes([7]) * 16, 4)))
+    assert header.log_id == LOG
+    snap._refuses(m, "belongs to another log", checks=[])
+
+
+def test_a_definition_reusing_a_compacted_id_is_refused():
+    # 3 is in no file but the header: the generation says no series defined
+    # after it may get less than 4, and the log is held to that.
+    m, _ = _highest_compacted()
+    m = _written(
+        m,
+        [
+            SeriesDefined(SeriesId(3), Labels.of(host("c"))),
+            SampleAppended(SeriesId(3), Sample(10, 1.0)),
+        ],
+    )
+    snap._refuses(m, "series 3 defined at LSN .* below 4", checks=[])
+
+
+def test_a_generation_s_base_holds_only_definitions_and_drops():
+    # A second end, or a header, among the base or the appended records is
+    # no record a generation has.
+    for rtype in (RecordType.CATALOG_END, RecordType.CATALOG_HEADER):
+        m, _ = _highest_compacted()
+        [name] = snap._generations(m)
+        catalog = m.open(name)
+        list(catalog.recover())
+        catalog.append(rtype, b"x")
+        snap._refuses(m, "unknown catalog record type", checks=[])

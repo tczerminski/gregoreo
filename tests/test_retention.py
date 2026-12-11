@@ -35,7 +35,7 @@ from gregoreo.domain.checks import Cause, CheckState, ThresholdCheck
 from gregoreo.domain.series import Series
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.infrastructure.tenant_log import CatalogDrop, TenantLog
 from gregoreo.infrastructure.wal import WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
@@ -62,6 +62,15 @@ class Recorder:
 
     def apply(self, entry: Recorded) -> None:
         self.events.append(entry.event)
+
+
+class Uncompacted(TenantLog):
+    """A log whose catalog is never compacted (docs/adr/0030): what a crash
+    between a drop's segment's delete and the compaction leaves, for as
+    long as a test needs it; and the catalog before generations, that only grew."""
+
+    def compact_catalog(self, next_series_id: int) -> bool:
+        return False
 
 
 def _store(
@@ -832,9 +841,34 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         ]
         assert snap._checked(subject) == snap._checked(reference)
         kept, full = snap._files(self.media[0]), snap._files(self.media[1])
-        assert all(kept[name] == full[name] for name in kept)
-        gone = sorted(set(full) - set(kept))
+        segments = [n for n in kept if n.startswith("wal/")]
+        assert all(kept[name] == full[name] for name in segments)
+        gone = sorted(n for n in full if n.startswith("wal/") and n not in kept)
         assert gone == sorted(n for n in full if n.startswith("wal/"))[: len(gone)]
+        # The catalog: the reference never compacts (it deletes no segment,
+        # so no drop's segment is ever gone). The subject's is the same
+        # bytes until its first compaction, then the same entries but those
+        # that may leave: drops below its first segment, with the
+        # definitions of the series they named (docs/adr/0030).
+        [ours], [theirs] = snap._generations(self.media[0]), snap._generations(self.media[1])
+        assert theirs == snap.CATALOG
+        if ours == theirs:
+            assert kept[ours] == full[theirs]
+            return
+        first = min(snap._start(n) for n in segments)
+        mine = snap._catalog_entries(self.media[0], ours)
+        every = snap._catalog_entries(self.media[1], theirs)
+        assert mine.items() <= every.items()
+        left = {
+            series_id
+            for lsn, entry in every.items()
+            if isinstance(entry, CatalogDrop) and lsn < first
+            for series_id in entry.series_ids
+        }
+        for lsn in every.keys() - mine.keys():
+            entry = every[lsn]
+            assert lsn < first
+            assert isinstance(entry, CatalogDrop) or entry.series_id in left
 
 
 TestRetentionEquivalence = RetentionEquivalence.TestCase
@@ -879,6 +913,63 @@ def test_the_retention_machine_drops_series():
     assert machine.t >= now
     machine.the_same()
     machine.teardown()
+
+
+def test_the_retention_machine_compacts_the_catalog():
+    # What the quiet rule is there for, at the catalog: h1's and h2's drop
+    # ages out with its segment, and the subject's next roll compacts, while
+    # the reference, which deletes nothing, never does.
+    machine = RetentionEquivalence()
+    for _ in range(4):
+        machine.append([99.0, 10.0, 60.0])
+    machine.quiet(99.0)
+    for _ in range(20):
+        if snap._generations(machine.media[0]) != [snap.CATALOG]:
+            break
+        machine.append([99.0, 10.0, 60.0])
+        machine.the_same()
+    else:
+        pytest.fail("the subject never compacted its catalog")
+    assert snap._generations(machine.media[1]) == [snap.CATALOG]
+    machine.restart(2)
+    machine.the_same()
+    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
+    machine.the_same()
+    machine.teardown()
+
+
+def _churn(log: type[TenantLog], limit: int | None) -> tuple[TimeSeriesStore, list, list[int]]:
+    """A new series every ms, written once: each goes quiet and the TTL drops
+    it. Returns the store (closed), every RetentionForced it dispatched (the
+    log keeps only those whose segment is still there), and the log's size
+    after every append."""
+    clock, recorder = Clock(1), Recorder()
+    store = _store(MemoryMedium(), clock, Retention(3, max_disk_bytes=limit), [recorder], log=log)
+    sizes = []
+    for t in range(1, 200):
+        clock.now = t
+        store.append(_host(f"h{t}"), t, 1.0)
+        sizes.append(store._log.size())
+    store.close()
+    forced = [e for e in recorder.events if isinstance(e, RetentionForced)]
+    return store, forced, sizes
+
+
+def test_churn_no_longer_makes_the_disk_limit_delete_every_segment():
+    # docs/adr/0029's degenerate case: a catalog that only grows outgrows
+    # any limit, and then every roll deletes every closed segment, within
+    # its TTL or not. With generations a dropped series leaves the catalog,
+    # so under churn the log's size levels off: a limit set above that
+    # level forces nothing, where a catalog that only grows ends up forcing
+    # every closed segment out at every roll.
+    _, _, sizes = _churn(TenantLog, None)
+    assert max(sizes[100:]) <= max(sizes[:100])  # levelled off
+    limit = 2 * max(sizes)
+    _, forced, _ = _churn(TenantLog, limit)
+    assert forced == []
+    grown, forced, _ = _churn(Uncompacted, limit)
+    assert len(forced) > 50
+    assert len(grown._log.segments()) == 1  # nothing kept but the active segment
 
 
 def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():

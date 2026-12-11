@@ -37,8 +37,8 @@ from gregoreo.infrastructure.event_log import (
 from gregoreo.infrastructure.medium import Medium, RecordFile
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
-CATALOG = "series.catalog"
 _SEGMENT_PREFIX, _SEGMENT_SUFFIX = "wal/", ".seg"
+_CATALOG_PREFIX, _CATALOG_SUFFIX = "series.", ".catalog"
 # A catalog entry: WAL_LSN, then the definition as the WAL stores it
 # (SERIES_ID|LABELS_COUNT|labels, see event_log.py). The LSN says where the
 # definition is in the log: recovery uses it to tell definitions whose
@@ -70,6 +70,11 @@ LOG_ID_SIZE = 16
 _SEGMENT_HEADER = struct.Struct("<16sQ32s")
 _HASHED = struct.Struct("<QBI")
 _NO_HASH = bytes(32)
+# CATALOG_HEADER payload: LOG_ID|NEXT_SERIES_ID u64. CATALOG_END payload:
+# COUNT u32|SHA-256 of the records between the header and the end, each
+# hashed as a segment's are (LSN|TYPE|LENGTH|payload, see _HASHED).
+_CATALOG_HEADER = struct.Struct("<16sQ")
+_CATALOG_END = struct.Struct("<I32s")
 # Records that frame a segment; anywhere else, they are corruption.
 FRAMING = frozenset({RecordType.SEGMENT_HEADER, RecordType.SNAPSHOT, RecordType.SNAPSHOT_END})
 
@@ -81,6 +86,12 @@ def _random_log_id() -> bytes:
 def segment_name(start: int) -> str:
     # Zero-padded, so names sort like the LSNs they hold; 20 digits fit any u64.
     return f"{_SEGMENT_PREFIX}{start:020d}{_SEGMENT_SUFFIX}"
+
+
+def catalog_name(lsn: int) -> str:
+    """A catalog generation's file: `lsn` is the log's end when it was started."""
+    # Padded like a segment's, so generations sort by age (docs/adr/0030).
+    return f"{_CATALOG_PREFIX}{lsn:020d}{_CATALOG_SUFFIX}"
 
 
 @dataclass(frozen=True)
@@ -128,13 +139,48 @@ def decode_segment_header(rtype: int, payload: bytes) -> SegmentHeader:
     return SegmentHeader(*_SEGMENT_HEADER.unpack(payload))
 
 
-def decode_catalog_header(rtype: int, payload: bytes) -> bytes:
-    """The log id the catalog's first record holds."""
+@dataclass(frozen=True)
+class CatalogHeader:
+    """A catalog generation's first record (docs/adr/0030).
+
+    `next_series_id`: no series defined after the generation was started
+    gets a lower ID. Here, not only in the entries: once the highest ID is
+    compacted away, nothing else on the medium says it was handed out.
+    """
+
+    log_id: bytes
+    next_series_id: int
+
+
+def encode_catalog_header(header: CatalogHeader) -> bytes:
+    if len(header.log_id) != LOG_ID_SIZE:
+        raise ValueError("log id of the wrong size")
+    return _CATALOG_HEADER.pack(header.log_id, header.next_series_id)
+
+
+def decode_catalog_header(rtype: int, payload: bytes) -> CatalogHeader:
+    """What a generation's first record holds; WalCorrupted for anything else."""
     if rtype != RecordType.CATALOG_HEADER:
         raise WalCorrupted("catalog does not begin with a header")
-    if len(payload) != LOG_ID_SIZE:
+    if len(payload) != _CATALOG_HEADER.size:
         raise WalCorrupted("bad catalog header")
-    return payload
+    return CatalogHeader(*_CATALOG_HEADER.unpack(payload))
+
+
+def encode_catalog_end(count: int, digest: bytes) -> bytes:
+    if len(digest) != len(_NO_HASH):
+        raise ValueError("hash of the wrong size")
+    return _CATALOG_END.pack(count, digest)
+
+
+def decode_catalog_end(rtype: int, payload: bytes) -> tuple[int, bytes]:
+    """(COUNT, SHA-256) of a generation's base, from its CATALOG_END."""
+    if rtype != RecordType.CATALOG_END:
+        raise WalCorrupted(f"record of type {rtype} is not a catalog end")
+    if len(payload) != _CATALOG_END.size:
+        raise WalCorrupted("bad catalog end")
+    count, digest = _CATALOG_END.unpack(payload)
+    return count, digest
 
 
 def _hash_record(hasher: "hashlib._Hash", lsn: int, rtype: int, payload: bytes) -> None:
@@ -222,7 +268,9 @@ class TenantLog:
     synced. The catalog may lag the WAL (a crash between the two), never
     lead it; recovery appends what it lacks. Once the catalog holds a
     segment's definitions and drops, the segment can go: its series stay
-    defined, and its dropped series stay dropped.
+    defined, and its dropped series stay dropped. Once a drop's segment is
+    gone too, its series leave the catalog: `compact_catalog` writes the
+    next generation without them (docs/adr/0030).
     """
 
     def __init__(
@@ -254,6 +302,16 @@ class TenantLog:
         # itself; enough to reconcile and to check a deletion without
         # rereading the catalog file.
         self._cataloged: set[int] = set()
+        # The catalog's drop entries: DROP_LSN -> the series named. What
+        # compaction looks at, at every retention pass, to know without
+        # reading the catalog whether any definition can leave; one entry
+        # per drop record until its definitions leave with it.
+        self._drops: dict[int, tuple[SeriesId, ...]] = {}
+        # The current generation: (its LSN, the next series ID its header
+        # gives). Other generations found by recovery, to delete once it
+        # has passed (see _open_catalog).
+        self._generation = (0, 0)
+        self._stale: list[str] = []
         self._new_log_id = new_log_id
         self._log_id = b""
         # SHA-256 of the active segment's records so far, kept as they are
@@ -358,7 +416,11 @@ class TenantLog:
         return out
 
     def next_series_id(self) -> int:
-        """No new series may get an ID below this (docs/adr/0030); once recovered."""
+        """No new series may get an ID below this (docs/adr/0030); once recovered.
+
+        The larger of the current generation's header and one above every
+        ID recovery met.
+        """
         self._ready()
         return self._next_series_id
 
@@ -421,10 +483,12 @@ class TenantLog:
 
     def size(self) -> int:
         """Bytes on the medium, every segment and the catalog: what a disk limit counts."""
-        # The catalog too, though retention never shrinks it: a limit that
-        # left it out would not be what the disk holds. The cost: with enough
-        # series churn the catalog and the active segment alone exceed the
-        # limit, and every roll deletes every closed segment (docs/adr/0029).
+        # The catalog too: a limit that left it out would not be what the
+        # disk holds. It grows with every series defined and shrinks as
+        # dropped ones leave it (compact_catalog), so churn that drops its
+        # series levels off; series that are never dropped still add up,
+        # and past the limit every roll deletes every closed segment
+        # (docs/adr/0029, docs/adr/0030).
         return sum(self._medium.size(name) for name in self._medium.names())
 
     def delete_segment(self, start: int) -> None:
@@ -456,14 +520,94 @@ class TenantLog:
         del self._files[start], self._newest[start]
         self._medium.delete(segment_name(start))
 
+    def compact_catalog(self, next_series_id: int) -> bool:
+        """Write the catalog's next generation without the series that can leave;
+        False, writing nothing, if none can (docs/adr/0030).
+
+        A series can leave once the oldest retained segment starts after
+        its drop: every record of a series lies at or before its drop, so
+        no retained segment holds anything of it, and nothing on the medium
+        needs its definition to be read. Its drop entry leaves with it.
+        Options were earlier (as soon as it is dropped: a retained segment
+        would then hold samples recovery can't decode, of a series it no
+        longer knows) or this.
+
+        `next_series_id` goes in the new header, from the caller (the store
+        passes its registry's counter; the log doesn't know the registry):
+        once the highest ID has left, the header is all that keeps it from
+        being handed out again. ValueError, before anything is written, if
+        it isn't above every ID the generation holds.
+
+        Generations rather than rewriting the file in place: a new file is
+        written in full and synced, and only then is the old one deleted.
+        A crash in between leaves two, and recovery takes the newest whole
+        one. Options were a `Medium.replace` (write, fsync, rename, fsync
+        the directory: one catalog always, but an atomic primitive every
+        medium must provide, the in-memory one simulate with its crashes,
+        and object storage has none) or carrying definitions in segment
+        snapshots (rejected in docs/adr/0025). This needs only what Medium
+        has, the pattern of SNAPSHOT_END.
+        """
+        self._ready()
+        first = next(iter(self._files))
+        leaving = {lsn for lsn in self._drops if lsn < first}
+        if not leaving:
+            return False
+        assert self._catalog is not None
+        gone = {series_id for lsn in leaving for series_id in self._drops[lsn]}
+        entries = _generation_entries(self._catalog.read())
+        held = [e.series_id for _, e in entries if isinstance(e, SeriesDefined)]
+        if next_series_id <= max(held, default=-1):
+            raise ValueError(f"next series ID {next_series_id}, yet series {max(held)} exist")
+        kept = [
+            (lsn, entry)
+            for lsn, entry in entries
+            if lsn not in leaving
+            and not (isinstance(entry, SeriesDefined) and entry.series_id in gone)
+        ]
+        old = catalog_name(self._generation[0])
+        lsn = self._active.end
+        file = self._write_generation(lsn, next_series_id, kept)
+        # Switched before the old file's delete: the new generation is the
+        # catalog from the moment its end is durable, so a delete that
+        # fails (an I/O error, not a crash) leaves a stale file for the next
+        # recovery, never a log still appending to the file it was deleting.
+        self._catalog.close()
+        self._catalog, self._generation = file, (lsn, next_series_id)
+        self._cataloged = {lsn for lsn, _ in kept}
+        for drop in leaving:
+            del self._drops[drop]
+        self._next_series_id = max(self._next_series_id, next_series_id)
+        self._medium.delete(old)
+        return True
+
+    def _write_generation(
+        self,
+        lsn: int,
+        next_series_id: int,
+        entries: Iterable[tuple[int, SeriesDefined | CatalogDrop]],
+    ) -> RecordFile:
+        """A whole generation, each record synced: header, base, then its end."""
+        file = self._medium.open(catalog_name(lsn))
+        list(file.recover())  # a new file: no records; sets its end
+        header = CatalogHeader(self._log_id, next_series_id)
+        file.append(RecordType.CATALOG_HEADER, encode_catalog_header(header))
+        hasher, count = hashlib.sha256(), 0
+        for rtype, payload in _catalog_records(entries):
+            _hash_record(hasher, file.append(rtype, payload), rtype, payload)
+            count += 1
+        file.append(RecordType.CATALOG_END, encode_catalog_end(count, hasher.digest()))
+        return file
+
     def recover(self) -> tuple[Snapshot, Iterator[Recorded[DomainEvent]]]:
         """The newest segment's snapshot, and every retained event.
 
-        Done here, before returning: the catalog is read (and created with
-        the log id for a new log); a newest segment without a whole snapshot
-        (a crash during a roll; it holds no events) is deleted, after making
-        sure the segment before it has one; a log without segments gets its
-        first, beginning with the empty snapshot.
+        Done here, before returning: the catalog's newest complete
+        generation is read and checked (_open_catalog), or the first one
+        created with the log id for a new log; a newest segment without a
+        whole snapshot (a crash during a roll; it holds no events) is
+        deleted, after making sure the segment before it has one; a log
+        without segments gets its first, beginning with the empty snapshot.
 
         Then, lazily: the catalog's definitions and drops whose segment is
         gone (LSN below the first retained segment), in LSN order, then
@@ -473,9 +617,10 @@ class TenantLog:
         follow the frame, a closed one ends where the next begins, and its
         hash is the next one's PREV_HASH (the oldest retained segment's own
         PREV_HASH can't be checked: its predecessor is gone). Definitions
-        and drops the catalog lacks are appended to it, and the torn tails of the
-        catalog and the active segment cut, once every segment has passed,
-        so a refused log is left exactly as it was found.
+        and drops the catalog lacks are appended to it, the torn tails of
+        the catalog and the active segment cut, and the catalog's other
+        generations deleted, once every segment has passed, so a refused
+        log is left exactly as it was found.
         """
         names = self._medium.names()
         starts = sorted(
@@ -483,27 +628,21 @@ class TenantLog:
             for name in names
             if name.startswith(_SEGMENT_PREFIX) and name.endswith(_SEGMENT_SUFFIX)
         )
-        # Before opening it, which would create it: a refused log is left as found.
-        if starts and CATALOG not in names:
+        generations = sorted(
+            int(name[len(_CATALOG_PREFIX) : -len(_CATALOG_SUFFIX)])
+            for name in names
+            if name.startswith(_CATALOG_PREFIX) and name.endswith(_CATALOG_SUFFIX)
+        )
+        # Before opening one, which would create it: a refused log is left as found.
+        if starts and not generations:
             raise WalCorrupted("segments without a catalog")
-        self._catalog = self._medium.open(CATALOG)
-        # Its torn tail, if any, is cut once every segment has passed (end
-        # of _replay), like the active segment's: a refused log is left as
-        # found, and the catalog is read before any segment is checked.
-        records = list(self._catalog.recover(cut=False))
-        catalog: dict[int, SeriesDefined | CatalogDrop] = {}
-        if records:
-            self._log_id = decode_catalog_header(records[0][1], records[0][2])
-            for _, rtype, payload in records[1:]:
-                for lsn, entry in _catalog_entries(rtype, payload):
-                    if lsn in catalog:
-                        raise WalCorrupted(f"catalog defines LSN {lsn} twice")
-                    catalog[lsn] = entry
-        elif starts:
-            # The catalog header is written before the first segment, so
-            # segments without it mean a lost or foreign catalog.
-            raise WalCorrupted("segments without a catalog header")
+        catalog = self._open_catalog(generations, has_segments=bool(starts))
         self._cataloged = set(catalog)
+        self._drops = {
+            lsn: entry.series_ids
+            for lsn, entry in catalog.items()
+            if isinstance(entry, CatalogDrop)
+        }
         self._files = {s: self._medium.open(segment_name(s), s) for s in starts}
         self._newest = dict.fromkeys(starts)
 
@@ -532,16 +671,60 @@ class TenantLog:
                 self._medium.delete(segment_name(dropped))
         if snapshot is None:
             if catalog:
-                raise WalCorrupted("catalog holds definitions the log doesn't")
-            if not records:
+                lsn = min(catalog)
+                raise _stray(lsn, catalog[lsn])
+            if self._catalog is None:
+                # A new log: nothing in it can refuse it, so its first
+                # generation is written now, before its first segment.
                 self._log_id = self._new_log_id()
-                # A new log: nothing in it can refuse it, so the tail (a
-                # crash during the header's write) goes now, before the header.
-                self._catalog.cut_tail()
-                self._catalog.append(RecordType.CATALOG_HEADER, self._log_id)
+                self._catalog = self._write_generation(0, 0, [])
             snapshot = empty_snapshot(0)
             self._start_segment(0, _NO_HASH, snapshot)
         return snapshot, self._replay(catalog)
+
+    def _open_catalog(
+        self, generations: Sequence[int], *, has_segments: bool
+    ) -> dict[int, SeriesDefined | CatalogDrop]:
+        """Open the newest complete generation and return its entries, checked;
+        {} with no catalog opened for a log that has none yet.
+
+        docs/adr/0030. A generation is complete once its CATALOG_END is
+        durable, as a segment's head is once its SNAPSHOT_END is. A newer
+        one without it is a crash while it was written, and an older one a
+        crash before the old file's delete: both are left for _replay to
+        delete once every check has passed.
+        """
+        partial: list[tuple[int, list[tuple[int, int, bytes]]]] = []
+        for lsn in reversed(generations):
+            file = self._medium.open(catalog_name(lsn))
+            # Not cut: the chosen one is cut at the end of _replay, the
+            # others are deleted there.
+            records = list(file.recover(cut=False))
+            if any(rtype == RecordType.CATALOG_END for _, rtype, _ in records[1:]):
+                break
+            file.close()
+            partial.append((lsn, records))
+        else:
+            # The first generation is written before the first segment, so
+            # with segments, or with a later generation, one was finished:
+            # without it the catalog was lost or damaged.
+            if has_segments or list(generations) not in ([], [0]):
+                raise WalCorrupted("no complete catalog generation")
+            # A crash creating the log, before its first generation's end:
+            # nothing refers to it yet, so the log starts again, with a new id.
+            for lsn in generations:
+                self._medium.delete(catalog_name(lsn))
+            return {}
+        header, catalog = _read_generation(lsn, records)
+        self._log_id = header.log_id
+        for other, begun in partial:
+            # As for a partial newest segment: one of another log is never
+            # deleted as ours. A crash before its header leaves no records.
+            if begun and decode_catalog_header(*begun[0][1:]).log_id != self._log_id:
+                raise WalCorrupted(f"catalog generation {other} belongs to another log")
+        self._catalog, self._generation = file, (lsn, header.next_series_id)
+        self._stale = [catalog_name(g) for g in generations if g != lsn]
+        return catalog
 
     def _head(self, start: int, *, strict: bool) -> Snapshot | None:
         """A segment's snapshot, or None if the segment ends before its end."""
@@ -569,7 +752,7 @@ class TenantLog:
         self, catalog: dict[int, SeriesDefined | CatalogDrop]
     ) -> Iterator[Recorded[DomainEvent]]:
         starts = list(self._files)
-        lineage = _Lineage()
+        lineage = _Lineage(*self._generation)
         # Leading segments may be gone (retention deleted them); their series
         # are known from the catalog alone. Every entry there is held to the
         # same rules as the segments' events (lineage), in one LSN order, but
@@ -635,8 +818,7 @@ class TenantLog:
         # or a drop the retained log doesn't. If it does, one of them was damaged.
         for lsn, entry in catalog.items():
             if lsn >= starts[0] and lsn not in seen:
-                kind = "a drop" if isinstance(entry, CatalogDrop) else "definitions"
-                raise WalCorrupted(f"catalog holds {kind} the log doesn't (LSN {lsn})")
+                raise _stray(lsn, entry)
         self._hash, self._events_start = reader.hash, reader.events_start
         # Every check passed: now the torn tails go, before anything is
         # appended after them (the catalog repair below, the next batch).
@@ -646,6 +828,12 @@ class TenantLog:
         if self._dropped is not None:
             self._medium.delete(segment_name(self._dropped))
             self._dropped = None
+        # The catalog's other generations, a partial newer one and a stale
+        # older one, go with the torn tails: like them, a repair, so only
+        # once nothing can refuse the log any more.
+        for name in self._stale:
+            self._medium.delete(name)
+        self._stale = []
         # Repaired only now, every check passed: options were per record as
         # met (a refusal later in the pass would leave a catalog changed
         # by a log it then refused, perhaps with a foreign segment's
@@ -654,7 +842,10 @@ class TenantLog:
         # first, then catalog), and a crash in the middle of the repair
         # leaves a catalog the next recovery continues from.
         self._repair(missing)
-        self._next_series_id = lineage.next_id
+        # The larger of the two: the header's counts IDs compacted away,
+        # which no entry holds any more; the lineage's counts definitions
+        # written since the header, which it doesn't.
+        self._next_series_id = max(lineage.next_id, self._generation[1])
         self._recovered = True
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
@@ -662,16 +853,9 @@ class TenantLog:
         first = next(iter(self._files))
         if start < first:
             assert self._catalog is not None
-            _, *records = self._catalog.read()  # the header first, then entries
-            entries = sorted(
-                (
-                    (lsn, e)
-                    for _, rtype, payload in records
-                    for lsn, e in _catalog_entries(rtype, payload)
-                    if lsn < first
-                ),
-                key=lambda e: e[0],
-            )
+            entries = [
+                (lsn, e) for lsn, e in _generation_entries(self._catalog.read()) if lsn < first
+            ]
             yield from (r for r in _below(entries) if r.lsn >= start)
         for info, file in zip(self.segments(), list(self._files.values()), strict=True):
             if info.end > start:
@@ -683,45 +867,32 @@ class TenantLog:
         if self._catalog is not None:
             self._catalog.close()
 
-    def _append_catalog(self, entries: Iterable[tuple[int, bytes]]) -> None:
-        # One record for one WAL record's definitions, as a rule; more only
-        # when they don't fit, since a catalog entry is 7 bytes longer than
-        # the WAL's (an LSN in place of an entry type). Each record is synced
-        # before the next, as with every multi-record write.
+    def _append_catalog(self, entries: Sequence[tuple[int, bytes]]) -> None:
+        """Append one WAL record's definitions (LSN, encoded) to the current generation."""
         assert self._catalog is not None
-        chunk: list[bytes] = []
-        size = 0
-        for lsn, definition in entries:
-            entry = _LSN.pack(lsn) + definition
-            # `chunk` non-empty: never an empty record, which the decoder
-            # refuses (encode guarantees any single entry fits).
-            if chunk and size + len(entry) > MAX_PAYLOAD_SIZE:
-                self._catalog.append(RecordType.DEFINITIONS, b"".join(chunk))
-                chunk, size = [], 0
-            chunk.append(entry)
-            size += len(entry)
-            self._cataloged.add(lsn)
-        self._catalog.append(RecordType.DEFINITIONS, b"".join(chunk))
+        # Each record synced before the next, as with every multi-record write.
+        for payload in _definition_payloads(entries):
+            self._catalog.append(RecordType.DEFINITIONS, payload)
+        self._cataloged.update(lsn for lsn, _ in entries)
 
     def _append_drop(self, lsn: int, series_ids: Sequence[SeriesId]) -> None:
         assert self._catalog is not None
         self._catalog.append(RecordType.CATALOG_DROPS, encode_catalog_drops(lsn, series_ids))
         self._cataloged.add(lsn)
+        self._drops[lsn] = tuple(series_ids)
 
     def _repair(self, missing: Sequence[tuple[int, SeriesDefined | SeriesDropped]]) -> None:
         """Append what the catalog lacks, in LSN order: runs of definitions as
         DEFINITIONS records, each drop as its own CATALOG_DROPS record."""
-        definitions: list[tuple[int, bytes]] = []
-        for lsn, event in missing:
-            if isinstance(event, SeriesDefined):
-                definitions.append((lsn, encode_definition(event.series_id, event.labels)))
-                continue
-            if definitions:
-                self._append_catalog(definitions)
-                definitions = []
-            self._append_drop(lsn, event.series_ids)
-        if definitions:
-            self._append_catalog(definitions)
+        assert self._catalog is not None
+        entries = [
+            (lsn, CatalogDrop(e.series_ids) if isinstance(e, SeriesDropped) else e)
+            for lsn, e in missing
+        ]
+        for rtype, payload in _catalog_records(entries):
+            self._catalog.append(rtype, payload)
+        self._cataloged.update(lsn for lsn, _ in entries)
+        self._drops.update((lsn, e.series_ids) for lsn, e in entries if isinstance(e, CatalogDrop))
 
 
 class _Lineage:
@@ -731,7 +902,9 @@ class _Lineage:
     catalog's below the first segment included. A log we wrote never fails
     these; one that does was damaged or mixed with another, and the store
     must not start on it:
-      - a series ID below one already handed out (IDs are never reused);
+      - a series ID below one already handed out (IDs are never reused),
+        or, after the catalog generation's start, below the next ID its
+        header gives (the IDs compacted away count too);
       - a definition repeating the labels of a series not dropped before it;
       - a sample of a series dropped before it, or never defined;
       - a drop of a series never defined, or of one dropped already.
@@ -748,11 +921,15 @@ class _Lineage:
     runs, freed after it.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, generation: int = 0, floor: int = 0) -> None:
         self._alive: dict[SeriesId, Labels] = {}
         self._by_labels: dict[Labels, SeriesId] = {}
         self._dropped: set[SeriesId] = set()
         self._next_id = 0
+        # The current catalog generation's LSN and the next ID its header
+        # gives: every series defined at or after that LSN has an ID at
+        # least that (docs/adr/0030).
+        self._generation, self._floor = generation, floor
 
     def check(self, entry: Recorded[DomainEvent]) -> None:
         match entry.event:
@@ -761,6 +938,11 @@ class _Lineage:
                     raise WalCorrupted(
                         f"series {series_id} defined again at LSN {entry.lsn}: "
                         "its ID was handed out before"
+                    )
+                if entry.lsn >= self._generation and series_id < self._floor:
+                    raise WalCorrupted(
+                        f"series {series_id} defined at LSN {entry.lsn}, after catalog "
+                        f"generation {self._generation}: below {self._floor}, the next ID it gives"
                     )
                 if (other := self._by_labels.get(labels)) is not None:
                     raise WalCorrupted(
@@ -795,6 +977,108 @@ class _Lineage:
     def next_id(self) -> int:
         """One above every ID met, dropped or not: what no new series may get below."""
         return self._next_id
+
+
+def _stray(lsn: int, entry: SeriesDefined | CatalogDrop) -> WalCorrupted:
+    """A catalog entry no retained segment holds, though it should."""
+    kind = "a drop" if isinstance(entry, CatalogDrop) else "definitions"
+    return WalCorrupted(f"catalog holds {kind} the log doesn't (LSN {lsn})")
+
+
+def _read_generation(
+    lsn: int, records: Sequence[tuple[int, int, bytes]]
+) -> tuple[CatalogHeader, dict[int, SeriesDefined | CatalogDrop]]:
+    """A complete generation's header and entries, checked (docs/adr/0030).
+
+    Its end must count and hash the base records exactly, and its header's
+    next ID must be above every ID the base holds. Only the base: entries
+    appended later are of series defined after the header was written, so
+    above its next ID by construction (which _Lineage checks against the log).
+    """
+    header = decode_catalog_header(*records[0][1:])
+    end = next(i for i, r in enumerate(records) if i and r[1] == RecordType.CATALOG_END)
+    base = records[1:end]
+    count, digest = decode_catalog_end(*records[end][1:])
+    if count != len(base):
+        raise WalCorrupted(
+            f"catalog generation {lsn}: its end counts {count} records, not {len(base)}"
+        )
+    hasher = hashlib.sha256()
+    for record in base:
+        _hash_record(hasher, *record)
+    if hasher.digest() != digest:
+        raise WalCorrupted(f"catalog generation {lsn} does not hash to its end")
+    catalog: dict[int, SeriesDefined | CatalogDrop] = {}
+    highest = -1
+    for index, (_, rtype, payload) in enumerate(records):
+        if index in (0, end):
+            continue
+        for entry_lsn, entry in _catalog_entries(rtype, payload):
+            if entry_lsn in catalog:
+                raise WalCorrupted(f"catalog defines LSN {entry_lsn} twice")
+            catalog[entry_lsn] = entry
+            if index < end and isinstance(entry, SeriesDefined):
+                highest = max(highest, entry.series_id)
+    if header.next_series_id <= highest:
+        raise WalCorrupted(
+            f"catalog generation {lsn} gives next series ID {header.next_series_id}, "
+            f"yet holds series {highest}"
+        )
+    return header, catalog
+
+
+def _generation_entries(
+    records: Iterable[tuple[int, int, bytes]],
+) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
+    """A generation's entries, base and appended, in LSN order; its header and end skipped."""
+    _, *rest = records
+    return sorted(
+        (
+            (lsn, entry)
+            for _, rtype, payload in rest
+            if rtype != RecordType.CATALOG_END
+            for lsn, entry in _catalog_entries(rtype, payload)
+        ),
+        key=lambda e: e[0],
+    )
+
+
+def _catalog_records(
+    entries: Iterable[tuple[int, SeriesDefined | CatalogDrop]],
+) -> Iterator[tuple[int, bytes]]:
+    """(type, payload) of the catalog records for entries in LSN order: runs of
+    definitions as DEFINITIONS records, each drop as its own CATALOG_DROPS."""
+    run: list[tuple[int, bytes]] = []
+    for lsn, entry in entries:
+        if isinstance(entry, SeriesDefined):
+            run.append((lsn, encode_definition(entry.series_id, entry.labels)))
+            continue
+        yield from ((RecordType.DEFINITIONS, p) for p in _definition_payloads(run))
+        run = []
+        yield RecordType.CATALOG_DROPS, encode_catalog_drops(lsn, entry.series_ids)
+    yield from ((RecordType.DEFINITIONS, p) for p in _definition_payloads(run))
+
+
+def _definition_payloads(entries: Iterable[tuple[int, bytes]]) -> Iterator[bytes]:
+    """DEFINITIONS payloads for (LSN, encoded definition) entries: as few as fit.
+
+    One record for one WAL record's definitions, as a rule; more only when
+    they don't fit, since a catalog entry is 7 bytes longer than the WAL's
+    (an LSN in place of an entry type). None for no entries.
+    """
+    chunk: list[bytes] = []
+    size = 0
+    for lsn, definition in entries:
+        entry = _LSN.pack(lsn) + definition
+        # `chunk` non-empty: never an empty record, which the decoder
+        # refuses (encode guarantees any single entry fits).
+        if chunk and size + len(entry) > MAX_PAYLOAD_SIZE:
+            yield b"".join(chunk)
+            chunk, size = [], 0
+        chunk.append(entry)
+        size += len(entry)
+    if chunk:
+        yield b"".join(chunk)
 
 
 def _agree(catalog: SeriesDefined | CatalogDrop, logged: SeriesDefined | SeriesDropped) -> bool:

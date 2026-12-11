@@ -1,5 +1,7 @@
 """A tenant's log: WAL segments and the series catalog over a medium (docs/adr/0025)."""
 
+import hashlib
+
 import pytest
 
 from gregoreo import open_memory_store
@@ -18,16 +20,23 @@ from gregoreo.domain.delivery import Receipt
 from gregoreo.infrastructure.event_log import RecordType, decode_record
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import (
-    CATALOG,
     FRAMING,
+    CatalogHeader,
     TenantLog,
+    catalog_name,
     decode_catalog,
+    decode_catalog_end,
+    decode_catalog_header,
     encode_catalog,
+    encode_catalog_end,
+    encode_catalog_header,
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 from tests.faults import for_each_failure
 
 CPU = {"__name__": "cpu"}
+# The first catalog generation (docs/adr/0030); nothing here compacts it.
+CATALOG = catalog_name(0)
 
 
 def _segment(start: int) -> str:
@@ -43,8 +52,8 @@ def _recovered(m: MemoryMedium, segment_size: int = 64) -> TenantLog:
 def _catalog(m: MemoryMedium) -> dict[int, SeriesDefined]:
     """What the catalog file holds: WAL LSN -> definition."""
     out: dict[int, SeriesDefined] = {}
-    header, *records = m.open(CATALOG).recover()
-    assert header[1] == RecordType.CATALOG_HEADER
+    header, end, *records = m.open(CATALOG).recover()
+    assert (header[1], end[1]) == (RecordType.CATALOG_HEADER, RecordType.CATALOG_END)
     for _, rtype, payload in records:
         out.update(decode_catalog(rtype, payload))
     return out
@@ -296,11 +305,12 @@ def test_catalog_disagreeing_with_the_log_is_corruption():
         s.append(CPU, 1, 1.0)
     (lsn,) = _catalog(m)
     other = SeriesDefined(SeriesId(9), Labels.of({"__name__": "mem"}))
-    header = m._files[CATALOG].entries[0]
+    header, end = m._files[CATALOG].entries[:2]
     m.delete(CATALOG)
     catalog = m.open(CATALOG)
     list(catalog.recover())
     catalog.append(header[1], header[2])
+    catalog.append(end[1], end[2])
     catalog.append(RecordType.DEFINITIONS, encode_catalog([(lsn, other)]))
     with pytest.raises(WalCorrupted):
         _recovered(m)
@@ -342,7 +352,7 @@ def test_definitions_that_fill_a_record_are_cataloged_in_several():
     assert sum(len(e.data) for e in batch) <= MAX_PAYLOAD_SIZE
     lsns = [lsn for _, (lsn,) in log.append_encoded(batch)]
     log.close()
-    assert len(list(m.open(CATALOG).recover())) == 1 + 2  # the header, then two
+    assert len(list(m.open(CATALOG).recover())) == 2 + 2  # the header and end, then two
     assert _catalog(m) == dict(zip(lsns, defs, strict=True))
 
 
@@ -480,18 +490,56 @@ def test_every_write_failure_during_reconciliation_recovers():
         list(TenantLog(m, segment_size=64).recover()[1])
         assert _catalog(m) == _segment_definitions(m)
 
-    # Creating the log (catalog header, segment header, snapshot, its end),
-    # three WAL records, then one catalog record for all three definitions:
-    # repaired once every segment has passed its checks.
-    assert for_each_failure(scenario, check) == 4 + 3 + 1
+    # Creating the log (catalog header and end, segment header, snapshot,
+    # its end), three WAL records, then one catalog record for all three
+    # definitions: repaired once every segment has passed its checks.
+    assert for_each_failure(scenario, check) == 5 + 3 + 1
 
 
-def test_a_catalog_header_of_the_wrong_type_or_size_is_corruption():
+# --- catalog generations (docs/adr/0030) ----------------------------------------
+
+
+def test_a_new_log_begins_catalog_generation_zero_with_an_empty_base():
+    m = MemoryMedium()
+    log = TenantLog(m, new_log_id=lambda: bytes(range(16)))
+    list(log.recover()[1])
+    assert CATALOG == "series.00000000000000000000.catalog"
+    assert sorted(m.names()) == sorted([CATALOG, _segment(0)])
+    header, end = m.open(CATALOG).recover()
+    assert decode_catalog_header(header[1], header[2]) == CatalogHeader(bytes(range(16)), 0)
+    assert decode_catalog_end(end[1], end[2]) == (0, hashlib.sha256().digest())
+    assert log.next_series_id() == 0
+
+
+def test_catalog_header_and_end_round_trip_and_refuse_the_wrong_type_or_size():
     # Also fuzzed (tests/test_fuzz_decoders.py); here so coverage never
     # depends on what the fuzzer happens to draw.
-    from gregoreo.infrastructure.tenant_log import decode_catalog_header
-
+    header = CatalogHeader(bytes(range(16)), 2**64 - 1)
+    payload = encode_catalog_header(header)
+    assert decode_catalog_header(RecordType.CATALOG_HEADER, payload) == header
     with pytest.raises(WalCorrupted, match="does not begin"):
-        decode_catalog_header(RecordType.EVENTS, bytes(16))
+        decode_catalog_header(RecordType.EVENTS, payload)
     with pytest.raises(WalCorrupted, match="bad catalog header"):
-        decode_catalog_header(RecordType.CATALOG_HEADER, b"short")
+        decode_catalog_header(RecordType.CATALOG_HEADER, bytes(16))  # the old layout
+    end = encode_catalog_end(3, bytes(range(32)))
+    assert decode_catalog_end(RecordType.CATALOG_END, end) == (3, bytes(range(32)))
+    with pytest.raises(WalCorrupted, match="not a catalog end"):
+        decode_catalog_end(RecordType.DEFINITIONS, end)
+    with pytest.raises(WalCorrupted, match="bad catalog end"):
+        decode_catalog_end(RecordType.CATALOG_END, end[:-1])
+    with pytest.raises(ValueError):
+        encode_catalog_header(CatalogHeader(b"short", 0))
+    with pytest.raises(ValueError):
+        encode_catalog_end(0, b"short")
+
+
+def test_compaction_writes_nothing_when_no_definition_can_leave():
+    m = MemoryMedium()
+    with open_memory_store(m, segment_size=64) as s:
+        for t in (1, 2, 3):
+            s.append(CPU, t, float(t))
+    log = _recovered(m)
+    log.delete_segment(log.segments()[0].start)  # no drop: every series lives
+    before = {name: list(f.entries) for name, f in m._files.items()}
+    assert log.compact_catalog(2) is False
+    assert {name: list(f.entries) for name, f in m._files.items()} == before

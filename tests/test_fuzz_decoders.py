@@ -49,14 +49,18 @@ from gregoreo.infrastructure.event_log import (
 )
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
+    CatalogHeader,
     SegmentHeader,
     SegmentReader,
     decode_catalog,
     decode_catalog_drops,
+    decode_catalog_end,
     decode_catalog_header,
     decode_segment_header,
     encode_catalog,
     encode_catalog_drops,
+    encode_catalog_end,
+    encode_catalog_header,
     encode_segment_header,
 )
 from gregoreo.infrastructure.wal import (
@@ -601,14 +605,25 @@ def test_any_segment_header_decodes_exactly_or_is_corruption(payload, rtype):
     assert encode_segment_header(header) == payload
 
 
-@given(st.binary(max_size=24) | st.binary(min_size=16, max_size=16), _RECORD_TYPES)
+@given(st.binary(max_size=40) | st.binary(min_size=24, max_size=24), _RECORD_TYPES)
 def test_any_catalog_header_decodes_exactly_or_is_corruption(payload, rtype):
     try:
-        log_id = decode_catalog_header(rtype, payload)
+        header = decode_catalog_header(rtype, payload)
     except WalCorrupted:
         return
     assert rtype == RecordType.CATALOG_HEADER
-    assert log_id == payload
+    assert isinstance(header, CatalogHeader)
+    assert encode_catalog_header(header) == payload
+
+
+@given(st.binary(max_size=48) | st.binary(min_size=36, max_size=36), _RECORD_TYPES)
+def test_any_catalog_end_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        count, digest = decode_catalog_end(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.CATALOG_END
+    assert encode_catalog_end(count, digest) == payload
 
 
 _HEADER_PAYLOAD = encode_segment_header(SegmentHeader(bytes(16), 0, bytes(32)))

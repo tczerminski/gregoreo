@@ -66,6 +66,11 @@ class RecordType(IntEnum):
     # segment is gone, it is what keeps the catalog's definitions of those
     # series from bringing them back.
     CATALOG_DROPS = 13
+    # Closes a catalog generation's base (docs/adr/0030): the count and hash
+    # of the records between the generation's header and it. Only in the
+    # catalog, like SNAPSHOT_END only in segments: a generation without it
+    # was never finished, and recovery uses the one before.
+    CATALOG_END = 14
 
 
 class EntryType(IntEnum):

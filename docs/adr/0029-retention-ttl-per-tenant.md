@@ -110,8 +110,12 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   state, not disk: checks keep the states, and the registry the newest
   time, of series that will never be written again, in RAM and in every
   snapshot. That part is now ADR 0030's: a roll drops every series past
-  the TTL, from the checks and the registry. What stays is the catalog
-  (to come: rewriting it without series whose drop's segment is gone).
+  the TTL, from the checks and the registry. And the catalog now shrinks
+  (ADR 0030, "The catalog shrinks: generations"): a dropped series leaves
+  it once its drop's segment is gone, so churn whose series the TTL drops
+  levels off below a limit set above it. The case above remains for
+  series that are never dropped (a growing set of live series), which
+  the catalog must keep.
 - **Forced records age too.** A `RetentionForced` lives in a segment that
   a later forced deletion may delete; projections see every one as it is
   written. A permanent audit trail is an archive plugin's job (ADR 0019).

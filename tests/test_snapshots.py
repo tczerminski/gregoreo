@@ -44,10 +44,13 @@ from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import _TORN, MemoryMedium, SimulatedCrash
 from gregoreo.infrastructure.tenant_log import (
-    CATALOG,
+    CatalogDrop,
     SegmentHeader,
     SegmentReader,
     TenantLog,
+    catalog_name,
+    decode_catalog,
+    decode_catalog_drops,
     decode_segment_header,
     empty_snapshot,
     encode_catalog,
@@ -55,6 +58,10 @@ from gregoreo.infrastructure.tenant_log import (
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.faults import for_each_failure
+
+# The first catalog generation (docs/adr/0030): every log here keeps it, since
+# only retention compacts the catalog and these tests run none.
+CATALOG = catalog_name(0)
 
 CPU = {"__name__": "cpu"}
 MEM = {"__name__": "mem"}
@@ -133,6 +140,28 @@ def _copy_file(src: MemoryMedium, dst: MemoryMedium, name: str) -> None:
 
 def _segments(m: MemoryMedium) -> list[str]:
     return [n for n in m.names() if n.startswith("wal/")]
+
+
+def _generations(m: MemoryMedium) -> list[str]:
+    """The catalog generation files, oldest first (docs/adr/0030)."""
+    return [n for n in m.names() if n.startswith("series.") and n.endswith(".catalog")]
+
+
+def _catalog_entries(m: MemoryMedium, name: str) -> dict[int, SeriesDefined | CatalogDrop]:
+    """A generation's entries, its base and what was appended after its end:
+    WAL LSN -> definition or drop."""
+    header, *records = m._files[name].entries
+    assert header[1] == RecordType.CATALOG_HEADER
+    out: dict[int, SeriesDefined | CatalogDrop] = {}
+    for _, rtype, payload in records:
+        if rtype == RecordType.CATALOG_END:
+            continue
+        if rtype == RecordType.CATALOG_DROPS:
+            lsn, ids = decode_catalog_drops(rtype, payload)
+            out[lsn] = CatalogDrop(ids)
+        else:
+            out.update(decode_catalog(rtype, payload))
+    return out
 
 
 def _start(name: str) -> int:
@@ -366,7 +395,8 @@ def test_empty_newest_segment_is_dropped():
 
 
 def test_a_crash_creating_the_log_starts_it_again():
-    for n in (1, 2, 3, 4):  # catalog header, segment header, snapshot, its end
+    # Catalog header, catalog end, segment header, snapshot, its end.
+    for n in (1, 2, 3, 4, 5):
         for torn in (False, True):
             m = MemoryMedium()
             m.fail_after(n, torn=torn)
@@ -377,9 +407,12 @@ def test_a_crash_creating_the_log_starts_it_again():
                 s.append(CPU, 1, 1.0)
             with _open(m.crash(), [], log_id=LOG_B) as s:
                 assert [x.timestamp for _, _, x in s.latest(CPU)] == [1]
-            # The id of the catalog header if it was written, else a new one.
-            [catalog_header, *_] = m.crash().open(CATALOG).recover()
-            assert catalog_header[2] == (LOG_A if n > 1 else LOG_B)
+            # The id of the catalog generation if it was written whole, else
+            # a new one: a generation without its end is no generation.
+            after = m.crash()
+            assert _generations(after) == [CATALOG]
+            [catalog_header, *_] = after.open(CATALOG).recover()
+            assert catalog_header[2][:16] == (LOG_A if n > 2 else LOG_B)
 
 
 # --- what a snapshot restores ------------------------------------------------
@@ -620,8 +653,9 @@ def test_forks_alone_each_recover():
 def test_catalog_disagreeing_with_a_segment_is_corruption():
     m = _rolled()
     entries = m._files[CATALOG].entries
-    lsn, rtype, payload = entries[1]
-    entries[1] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
+    lsn, rtype, payload = entries[2]  # after the header and the end of an empty base
+    assert rtype == RecordType.DEFINITIONS
+    entries[2] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
     _refuses(m, "disagree", checks=[])
 
 
@@ -630,7 +664,7 @@ def test_segments_without_a_catalog_are_corruption():
     m.delete(CATALOG)
     _refuses(m, "without a catalog", checks=[])
     m.open(CATALOG)  # there, but without its header
-    _refuses(m, "without a catalog header", checks=[])
+    _refuses(m, "no complete catalog generation", checks=[])
 
 
 def test_a_catalog_whose_segments_are_gone_is_corruption():
@@ -716,6 +750,46 @@ def test_a_refused_log_keeps_its_torn_partial_newest_segment():
     a.tear(newest)
     _copy_file(b, a, _segments(a)[1])
     _refuses(a, "another log", checks=[])
+
+
+def _stale_and_partial(m: MemoryMedium) -> tuple[str, str, str]:
+    """Generation 0 written again, whole, as generation 5 (a compaction whose
+    old file's delete didn't happen), and generation 9 begun but without its
+    end (a crash while writing it). Returns (stale, current, partial)."""
+    stale, current, partial = catalog_name(0), catalog_name(5), catalog_name(9)
+    for name, count in ((current, None), (partial, 1)):
+        m.open(name)
+        m._files[name].entries = list(m._files[stale].entries[:count])
+    return stale, current, partial
+
+
+def test_recovery_keeps_the_newest_whole_generation_and_deletes_the_others():
+    m = _rolled()
+    _, current, _ = _stale_and_partial(m)
+    with _open(m, []) as s:
+        s.append(CPU, 9, 9.0)  # cataloged in the generation recovery kept
+    m = m.crash()
+    assert _generations(m) == [current]
+    with _open(m, []) as s:
+        assert [x.value for _, _, x in s.latest(CPU)] == [9.0]
+
+
+def test_a_refused_log_keeps_every_catalog_generation():
+    # Deleting the stale and the partial generation is a repair, so it waits
+    # for every check, like a torn tail's cut: here a foreign segment refuses.
+    a, b = _rolled(LOG_A), _rolled(LOG_B)
+    _stale_and_partial(a)
+    _copy_file(b, a, _segments(a)[1])
+    _refuses(a, "another log", checks=[])
+
+
+def test_a_partial_generation_of_another_log_is_not_deleted():
+    # As for a partial newest segment: what is deleted as ours must be ours.
+    a, b = _rolled(LOG_A), _rolled(LOG_B)
+    partial = catalog_name(9)
+    a.open(partial)
+    a._files[partial].entries = list(b._files[CATALOG].entries[:1])
+    _refuses(a, "catalog generation 9 belongs to another log", checks=[])
 
 
 def test_torn_tails_are_cut_once_recovery_passes():

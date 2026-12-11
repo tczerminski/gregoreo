@@ -111,6 +111,11 @@ class EventLog(Protocol):
     def segments(self) -> Sequence[Segment]: ...
     def delete_segment(self, start: int) -> None: ...
     def size(self) -> int: ...
+    def compact_catalog(self, next_series_id: int) -> bool:
+        """Let the series whose drop's segment is gone leave the log's catalog,
+        noting that no new series gets an ID below `next_series_id`; True if
+        anything left (docs/adr/0030)."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -604,6 +609,14 @@ class TimeSeriesStore:
         stale = [sid for sid, t in self._registry.last_timestamps().items() if t < cutoff]
         if stale:
             self._drop(stale, DropReason.TTL, "")
+        # docs/adr/0030. Dropped series whose drop's segment went above
+        # leave the catalog. After the deletes, since those are what let a
+        # series leave, and after the drops, so one pass sees the most;
+        # a drop just written is in the active segment and stays until
+        # that one is deleted, a TTL or more later. The registry's counter
+        # goes in the new generation's header: it is the one count of IDs
+        # handed out that survives their series leaving.
+        self._log.compact_catalog(self._registry.next_id)
         self._registry.evict_before(cutoff)
         return bool(stale)
 

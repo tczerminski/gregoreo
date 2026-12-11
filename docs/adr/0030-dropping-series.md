@@ -3,7 +3,9 @@
 - Status: Accepted
 - Date: 2026-12-11
 - Refines: [0025](0025-segments-and-series-catalog.md) (the catalog also
-  holds drops), [0028](0028-a-check-is-one-alert.md) (an alert can be
+  holds drops, and shrinks through generations),
+  [0029](0029-retention-ttl-per-tenant.md) (the disk limit's catalog
+  caveat), [0028](0028-a-check-is-one-alert.md) (an alert can be
   closed by a drop, not only by a sample or a config)
 
 ## Context
@@ -146,6 +148,57 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   `series_dropped`**, like any drop's: a host that went quiet at 100% CPU
   is not reported as recovered.
 
+### The catalog shrinks: generations
+
+- **The catalog is a sequence of generation files**,
+  `series.<LSN, 20 digits>.catalog`, where LSN is the log's end when the
+  generation was started; a new log's first is `series.00000000000000000000.catalog`. It
+  replaces ADR 0025's single `series.catalog`, with no compatibility (no
+  log written with it exists).
+- **A generation is `CATALOG_HEADER`, its base, `CATALOG_END`, then what
+  is appended while it is current.** The header (record type 9) is
+  `LOG_ID (16 bytes) | NEXT_SERIES_ID u64`. The base is the definitions
+  and drop entries still needed, as `DEFINITIONS` and `CATALOG_DROPS`
+  records in LSN order. The end (record type 14) is `COUNT u32 |
+  SHA-256`, the number of base records and their hash, each hashed as a
+  segment's records are (`LSN | TYPE | LENGTH | payload`). New
+  definitions and drops are appended after the end, as before.
+- **A definition leaves once the oldest retained segment starts after
+  its series' drop** (`DROP_LSN < S`), and the drop entry leaves with it.
+  Every record of a series lies at or before its drop, so by then no
+  retained segment holds anything of the series, and nothing on the
+  medium needs its definition to be read. Earlier, a retained segment
+  would hold samples recovery could not decode. Until then the series is
+  kept dropped by the entry, as described above.
+- **A generation is written at a roll, in the retention pass**, after the
+  segment deletes and the TTL drops and before the registry evicts, and
+  only if at least one definition can leave (`TenantLog.compact_catalog`;
+  the log keeps its drop entries' LSNs in memory, so knowing that reads
+  nothing). The new file is written in full, each record synced, then the
+  log switches to it, then the old file is deleted.
+- **`NEXT_SERIES_ID` in the header keeps IDs from being reused** once the
+  highest one has left: nothing else on the medium would say it was
+  handed out. The store passes its registry's counter. Recovery takes the
+  next ID as the larger of the header's and one above every ID it met,
+  and the store restores the registry's counter from that.
+- **Recovery uses the newest generation that has its end.** A newer one
+  without it is a crash while it was written, and older ones a crash
+  before the old file's delete: both are deleted, but only once every
+  check has passed, as torn tails are cut (ADR 0027). It refuses
+  (`WalCorrupted`, the medium left as found):
+  - generation files without a complete one (the one exception: no
+    segment and only the first generation, a crash creating the log,
+    which starts again);
+  - an end whose count or hash doesn't match the base;
+  - a header whose next ID is not above every ID in the base;
+  - a generation of another log, the partial newer one included;
+  - a definition after the generation's start with an ID below the
+    header's next ID: an ID compacted away handed out again.
+- **The disk limit gains from it** (ADR 0029): `TenantLog.size()` counts
+  the catalog, which now shrinks as dropped series leave, so churn whose
+  series the TTL drops levels off instead of growing until every roll
+  deletes every segment.
+
 ### IDs are never reused
 
 - The registry counts IDs (`next_id`, one above every ID ever applied,
@@ -188,6 +241,27 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
 - **The catalog entry's content.** The whole record (reason, note, time: a
   second copy of the audit trail, which ADR 0019's plugins are for) or
   which series and where (chosen): enough to keep them dropped.
+- **How the catalog shrinks.** Three options, from the spec:
+  - **Generations (chosen).** A new file with what is still needed,
+    closed by an end marker; once it is durable the old file goes, and
+    recovery takes the newest complete one. The pattern of `SNAPSHOT_END`,
+    and it needs nothing new from `Medium`, so it fits the coming object
+    storage, which has no atomic rename. The cost: recovery must handle
+    two files after a crash, and pick.
+  - **`Medium.replace`** (write a temporary file, fsync, rename, fsync the
+    directory). Always one catalog, so a simpler recovery; but a new
+    atomic primitive every medium must provide and the in-memory medium
+    must simulate, its crashes included, kept small since ADR 0023.
+  - **Definitions carried in segment snapshots instead of a catalog.**
+    Already rejected in ADR 0025: one place listing every series,
+    independent of snapshots.
+- **When a definition may leave.** As soon as its series is dropped (a
+  retained segment would then hold samples of a series recovery can't
+  decode), or once the segment holding its drop is deleted (chosen).
+- **Where the next ID lives.** Derived from the entries alone (lost once
+  the highest ID leaves), a file of its own (a second stateful file to
+  keep in step), or the generation's header (chosen): written with the
+  base it is checked against.
 - **What a drop whose segment is gone replays as.** A `SeriesDropped` with
   stand-ins for what the entry lacks (the first take: a made-up fact, an
   operator's drop reported as a TTL drop at time 0, which an audit
@@ -208,18 +282,25 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
 - **A drop's audit trail lasts as long as its segment.** After that the
   catalog knows only which series went, and where; a permanent trail is
   an archive plugin's job (ADR 0019).
-- **The catalog still only grows**, now with drops too, until a later
-  change rewrites it without the series whose drop's segment is gone.
-  Until then, the counter that keeps IDs from being reused is rebuilt
-  from the catalog's definitions, those it no longer replays included, so
-  it survives restarts. The `EventLog` port gained `next_series_id()` for
-  that; a log that replays every definition it wrote says 0.
+- **The catalog no longer only grows.** It holds what retained segments
+  and live series need, and the next ID. The counter that keeps IDs from
+  being reused is rebuilt from the generation's header and the entries,
+  those it no longer replays included, so it survives restarts and
+  compactions. The `EventLog` port gained `next_series_id()` (a log that
+  replays every definition it wrote says 0) and `compact_catalog()`.
+- **The catalog is not an audit trail.** A dropped series leaves it with
+  its drop; what was dropped, and why, outlives that only in the audit log
+  (to come).
 - **A check subscribed after a drop warms up without the dropped series**:
   while the drop's segment is retained it replays the drop, after that it
   never sees the series at all.
 - **Tested like SQLite (ADR 0024):** a refusal test per recovery check,
   every write of a drop under `for_each_failure` (the record, its catalog
   entry, a split drop's records, the delivery round and a roll after it),
-  the `CATALOG_DROPS` decoder fuzzed, and drops in the state machine that
-  compares a restart from snapshots with a full replay (the same
-  notifications, check states and bytes).
+  and every write and delete around a compaction (the new generation's
+  records, the old file's delete); the `CATALOG_DROPS`, catalog header and
+  `CATALOG_END` decoders fuzzed; drops in the state machine that compares
+  a restart from snapshots with a full replay (the same notifications,
+  check states and bytes), and drops by TTL and compactions in its
+  retention variant, whose catalog holds the same entries but those that
+  left.
