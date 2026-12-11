@@ -353,6 +353,110 @@ def test_problems_are_read_only():
     assert isinstance(problems, tuple) and isinstance(problems[0], Problem)
 
 
+# --- plain projections see a fact in LSN order, live as on replay -----------------
+
+
+class Seen:
+    """A plain projection that keeps the LSN of every entry it is given."""
+
+    def __init__(self) -> None:
+        self.lsns: list[int] = []
+
+    def apply(self, entry) -> None:
+        self.lsns.append(entry.lsn)
+
+
+def _increasing(lsns: list[int]) -> bool:
+    return all(a < b for a, b in itertools.pairwise(lsns))
+
+
+def test_a_plain_projection_sees_a_quarantine_fact_after_the_rest_of_its_record():
+    # The failing sample is not its record's last, and projections after the
+    # check in its route have yet to see it when the check raises: the fact
+    # (written then, with an LSN past the whole record) must still reach
+    # them after the record, as replay hands it to them.
+    medium, live, after = MemoryMedium(), Seen(), Seen()
+    store = _memory_store([BuggyCheck(), live, after], medium=medium)
+    store.append_batch(
+        [(CPU, 1, 0.5), (CPU, 2, POISON), (CPU, 3, 0.1), ({"__name__": "mem"}, 3, 1.0)]
+    )
+    [fact] = _facts(medium)
+    assert _increasing(live.lsns), live.lsns
+    assert live.lsns[-1] == fact.lsn
+    assert after.lsns == live.lsns
+    medium = medium.crash()
+    replayed = Seen()
+    _memory_store([BuggyCheck(), replayed], medium=medium)
+    assert replayed.lsns[: len(live.lsns)] == live.lsns
+
+
+def test_a_fact_written_between_two_records_of_a_batch_is_seen_between_them(monkeypatch):
+    # A batch too big for one record is written record by record, and the
+    # fact goes into the log as soon as the check raises: before the
+    # batch's next record. Projections see it there, before that record.
+    def one_per_record(batch):  # as a batch past MAX_PAYLOAD_SIZE is cut, only sooner
+        for index, encoded in enumerate(batch):
+            yield range(index, index + 1), encoded.data
+
+    monkeypatch.setattr("gregoreo.infrastructure.event_log.pack_events", one_per_record)
+    medium, seen = MemoryMedium(), Seen()
+    store = _memory_store([BuggyCheck(), seen], medium=medium)
+    store.append_batch([(CPU, 1, 0.5), (CPU, 2, POISON), *((CPU, t, 0.1) for t in range(3, 9))])
+    events = _events(medium)
+    [fact] = [r.lsn for r in events if isinstance(r.event, CheckQuarantined)]
+    assert fact < events[-1].lsn  # the batch went on after it
+    assert seen.lsns == [r.lsn for r in events]
+
+
+class FailsOnConfig(ThresholdCheck):
+    """A check with a bug on every ConfigApplied."""
+
+    def __init__(self) -> None:
+        super().__init__("fails_on_config", CPU, threshold=0.9)
+
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, ConfigApplied):
+            raise RuntimeError("bug on a config")
+        super().apply(entry)
+
+
+def test_a_check_raising_on_the_starts_config_has_its_fact_seen_after_the_config():
+    # The start path: the store's own ConfigApplied, live, raises in a check
+    # listed before a plain projection that has yet to see it.
+    medium, seen = MemoryMedium(), Seen()
+    _memory_store([FailsOnConfig(), seen], medium=medium)
+    [config] = [r.lsn for r in _events(medium) if isinstance(r.event, ConfigApplied)]
+    [fact] = _facts(medium)
+    assert fact.event.failed_lsn == config
+    assert _increasing(seen.lsns), seen.lsns
+    assert seen.lsns[-2:] == [config, fact.lsn]
+    medium = medium.crash()
+    replayed = Seen()
+    store = _memory_store([FailsOnConfig(), replayed], medium=medium)
+    assert replayed.lsns[: len(seen.lsns)] == seen.lsns
+    assert [p.id for p in store.problems()] == [fact.lsn]  # applied once, as replay does
+
+
+class FailsOnFacts:
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, CheckQuarantined):
+            raise RuntimeError("bug on a fact")
+
+
+def test_a_plain_projection_raising_on_a_fact_is_quarantined_without_one():
+    # A fact goes to plain projections only, so one raising on it writes no
+    # second fact: the queue of facts to hand out never grows while it empties.
+    medium, buggy, fails = MemoryMedium(), BuggyCheck(), FailsOnFacts()
+    store = _memory_store([buggy, fails, Seen()], medium=medium)
+    write(store)
+    [fact] = _facts(medium)
+    assert [(q.projection, q.lsn) for q in store.quarantined] == [
+        (buggy, fact.event.failed_lsn),
+        (fails, fact.lsn),
+    ]
+    assert [p.subject for p in store.problems()] == [buggy.identity]
+
+
 def _quarantine_scenario(medium: MemoryMedium) -> None:
     store = _memory_store([BuggyCheck(), ThresholdCheck("cpu_high", CPU, 0.9)], medium=medium)
     write(store)
@@ -1088,10 +1192,13 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.notifier = Toggle()
         self.config = 0
         self.t = 0
-        self.store = self._open(self.medium, self.notifier)
+        self.seen = Seen()
+        self.store = self._open(self.medium, self.notifier, self.seen)
 
-    def _open(self, medium, notifier):
-        return _open("tenant", medium, _MACHINE_CONFIGS[self.config](), notifier)
+    def _open(self, medium, notifier, seen):
+        # A plain projection last, after every check: it must see the log in
+        # LSN order, a quarantine's fact after the rest of its record.
+        return _open("tenant", medium, [*_MACHINE_CONFIGS[self.config](), seen], notifier)
 
     def _batch(self, values) -> list:
         self.t += 1
@@ -1123,7 +1230,8 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.store.close()
         self.config = config
         self.medium = self.medium.crash()
-        self.store = self._open(self.medium, self.notifier)
+        self.seen = Seen()
+        self.store = self._open(self.medium, self.notifier, self.seen)
 
     @rule(values=_VALUES, n=st.integers(1, 6), torn=st.booleans())
     def crash_during_a_batch(self, values, n, torn):
@@ -1132,13 +1240,19 @@ class LiveAndRecovered(RuleBasedStateMachine):
             self.store.append_batch(self._batch(values))
         self.medium._appends_until_failure = None  # not reached: disarm
         self.medium = self.medium.crash()
-        self.store = self._open(self.medium, self.notifier)
+        self.seen = Seen()
+        self.store = self._open(self.medium, self.notifier, self.seen)
 
     @invariant()
     def recovered_agrees(self):
-        recovered = self._open(_copy(self.medium), Down())
+        seen = Seen()
+        recovered = self._open(_copy(self.medium), Down(), seen)
         try:
             assert _state(recovered) == _state(self.store)
+            # The same entries, in the same order, live and replayed; the
+            # recovered store's own start may write more after them.
+            assert _increasing(self.seen.lsns), self.seen.lsns
+            assert seen.lsns[: len(self.seen.lsns)] == self.seen.lsns
         finally:
             recovered.close()
 
@@ -1169,4 +1283,20 @@ def test_the_live_and_recovered_machine_reaches_quarantines_and_failing_delivery
     machine.recovered_agrees()
     # Buggy warms up into the poison again: quarantined, with a new fact.
     assert [p.subject for p in machine.store.problems()] == [BuggyCheck().identity]
+    machine.teardown()
+
+
+def test_two_checks_quarantined_at_one_lsn_are_listed_live_and_recovered_alike():
+    # Found by the machine at 300 examples: flaky quarantined, both checks
+    # dropped and brought back, then both raise on one sample. A restart
+    # from the snapshot after it met flaky's older fact again in the records
+    # before the snapshot, and listed buggy first; the live store lists them
+    # in the order they raised, which is the order of their facts.
+    machine = LiveAndRecovered()
+    machine.raise_in_apply([0.1])
+    machine.restart(1)
+    machine.restart(0)
+    machine.raise_in_apply([POISON])
+    assert [q.projection.name for q in machine.store.quarantined] == ["flaky", "buggy"]
+    machine.recovered_agrees()
     machine.teardown()

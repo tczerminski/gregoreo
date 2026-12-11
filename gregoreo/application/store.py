@@ -362,6 +362,9 @@ class TimeSeriesStore:
         # would move the audit's last SOURCE_LSN past decisions of the same
         # write not yet in it, and a crash would then lose those for good).
         self._unaudited: list[Audited] = []
+        # Of those, the ones not yet dispatched to the projections, in LSN
+        # order: Problems has them, the others get them in order (_record).
+        self._queued: list[Recorded[DomainEvent]] = []
         self._salvaged: list[AlertTransition] = []  # from quarantined checks, not yet drained
         # Series -> the projections its samples go to, in projection order.
         #
@@ -824,6 +827,9 @@ class TimeSeriesStore:
                         facts.append(Audited(lsn, event, sample=sample))
                     self._dispatch(Recorded(lsn, event))
                 lsns[index] = event_lsns[-1]  # the sample: after its change, if any
+            # The batch's facts (a check raised) to the projections, after
+            # every record of it: the LSN below then counts them too.
+            self._flush()
             # Durable and applied: say so now, before the round, whose
             # notify() may take as long as the notifier likes.
             self._durable(self._durable_lsn)
@@ -1157,16 +1163,50 @@ class TimeSeriesStore:
         return Audited(entry.lsn, entry.event)
 
     def _record(self, event: CheckQuarantined | DeliveryFailing | DeliveryRestored) -> None:
-        """Write a problem fact, dispatch it, and hold it for the audit of the write
-        it happened in (see _unaudited). A failed append raises: the store
-        fails stop, as on any other write of the log."""
+        """Write a problem fact, apply it to Problems, queue it for the other
+        projections (see _queued), and hold it for the audit of the write it
+        happened in (see _unaudited). A failed append raises: the store fails
+        stop, as on any other write of the log."""
+        # Problems at once, the rest later. A fact is written in the middle
+        # of a dispatch (a check raised on an entry at L, and projections
+        # after it in L's route, and the rest of L's record, have yet to see
+        # theirs) or of a round, and its LSN is past all of that. Options
+        # were (a) dispatching it at once, as before: a plain projection then
+        # saw it before entries of lower LSN, and replay hands it over after
+        # them, so live and replay disagreed on the order; (b) queuing it
+        # whole, Problems too: delivery's two-state machine reads Problems
+        # (_delivery_fact), and a round would then read a state its own
+        # write already changed; or (c) this: Problems now, the projections
+        # in LSN order, through _dispatch, before any entry of a higher LSN
+        # and at the end of the write (_flush). Problems still sees the log
+        # in LSN order: only facts and configs feed it, and what is left of
+        # L's record (samples, definitions, a leader change) is neither.
         for entry in self._log.append(event):
             self._unaudited.append(self._fact(entry))
-            self._dispatch(entry)
+            self._problems.apply(entry)
+            self._queued.append(entry)
+
+    def _flush(self, before: int | None = None) -> None:
+        """Dispatch the queued facts with an LSN below `before` (all with None), in
+        LSN order; Problems has them already (_record)."""
+        # It cannot recurse: a fact goes to plain projections only, never to
+        # a check (_dispatch), so a projection raising on it is quarantined
+        # without a fact of its own, and the queue only empties here.
+        while self._queued and (before is None or self._queued[0].lsn < before):
+            self._dispatch(self._queued.pop(0))
 
     def _audit(self, facts: list[Audited], decisions: Sequence[Notification] = ()) -> None:
         """Audit a write: its facts and decisions, and the problem facts written
-        during it, in the audit's order."""
+        during it, in the audit's order. The write ends here: first its queued
+        facts go to the projections (_flush)."""
+        # Every write the store makes ends in an audit, and every fact queued
+        # is one not yet audited (both are filled in _record), so this is the
+        # one place that sees every write end. Options were a flush at each
+        # end of a write (the batch, the start's config, a round, subscribe,
+        # a drop, a forced delete: one forgotten leaves a fact undispatched
+        # until the next write) or this; append_batch flushes once more,
+        # earlier, so the LSN it passes on_durable counts the fact.
+        self._flush()
         written, self._unaudited = self._unaudited, []
         self._log.audit(self._audit_order([*facts, *written], decisions))
 
@@ -1313,6 +1353,9 @@ class TimeSeriesStore:
             self._check_ids.add(id(projection))
 
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
+        # Facts written before this entry go first: projections see the log
+        # in LSN order, live as on replay (see _record).
+        self._flush(entry.lsn)
         self._registry.apply(entry.event)  # fatal on error: see the class docstring
         # max, not the LSN as is: a monotone value a monitor can watch, whatever
         # order a caller dispatches in (every caller goes by LSN today).
@@ -1375,13 +1418,14 @@ class TimeSeriesStore:
                 self._ha.apply(entry.event)
                 self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
             case CheckQuarantined() | DeliveryFailing() | DeliveryRestored():
-                # A quarantine of an identity not configured is a no-op on
-                # replay: its check is not here, and /status must not show a
-                # quarantine of a check that isn't (see _prepass). Live, a
-                # fact is always of a check the store holds.
-                if (
-                    self._live
-                    or not isinstance(entry.event, CheckQuarantined)
+                # Live, every fact is written by _record, which applied it to
+                # Problems already, at its append: once is all. On replay, a
+                # quarantine of an identity not configured is a no-op: its
+                # check is not here, and /status must not show a quarantine
+                # of a check that isn't (see _prepass). Live, a fact is
+                # always of a check the store holds.
+                if not self._live and (
+                    not isinstance(entry.event, CheckQuarantined)
                     or entry.event.identity in self._configured
                 ):
                     self._problems.apply(entry)
@@ -1404,7 +1448,10 @@ class TimeSeriesStore:
                     ],
                 )
             # No case for "none of these": the eleven are every kind of
-            # DomainEvent, and the registry, which ran first, refuses others.
+            # DomainEvent, the union every caller is typed against, and
+            # every event comes from the log's decoders or the store's own
+            # writes, which make nothing else. (The registry, which ran
+            # first, ignores what it doesn't know: it guards nothing here.)
             # So the match never falls through, which coverage counts as a
             # branch never taken.
             case ConfigApplied() | RetentionForced():  # pragma: no branch
@@ -1763,10 +1810,20 @@ class TimeSeriesStore:
                         for identity, fact in in_force.items()
                         if identity in kept or fact.lsn > entry.lsn
                     }
-        facts = sorted(
-            (fact.event for fact in in_force.values() if fact.event.identity in self._configured),
-            key=lambda fact: fact.failed_lsn,
-        )
+        # By failed LSN, then by the fact's own LSN: checks that raised on one
+        # L were quarantined live in the order they raised, and their facts
+        # written in that order, so replay takes them out in it too and
+        # `quarantined` lists them as the live store did. Options were the
+        # order they were met in (a snapshot's problems are met first, then
+        # the records before it again, where an older fact of a check, closed
+        # by a ConfigApplied since, moves the check behind another: a restart
+        # listed two checks of one L the other way round, which
+        # LiveAndRecovered found) or this.
+        facts = [
+            fact.event
+            for fact in sorted(in_force.values(), key=lambda f: (f.event.failed_lsn, f.lsn))
+            if fact.event.identity in self._configured
+        ]
         return facts, set(in_force) - self._configured
 
     def _obey(self, upto: int | None) -> None:
