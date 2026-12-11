@@ -1,0 +1,135 @@
+# 34. HA pairs: a leader per cluster, recorded in the log; label names
+
+- Status: Accepted (design; the implementation follows the remote write plan)
+- Date: 2026-12-11
+- Design: [remote write](../superpowers/specs/2026-12-11-remote-write-design.md)
+- Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
+  (a second configuration recorded in the log),
+  [0027](0027-snapshot-at-the-start-of-each-segment.md) (the snapshot carries
+  the leaders), [0031](0031-audit-log.md) (a leader change is audited)
+
+## Context
+
+The scrapers that write to gregoreo run in HA pairs: two Prometheus or vmagent
+instances with the same configuration scrape the same targets, and both send
+every sample. A TSDB on its own can live with that and deduplicate at query
+time. gregoreo cannot, because its checks decide in the write path.
+
+Take replicas scraping 3 s apart every 15 s. Their samples interleave as A@0,
+B@3, A@15, B@18, and every one is strictly later than the last, so all are
+accepted. A check with `debounce: 3` would then fire after about 18 s instead
+of 45 s, on values from two different sources.
+
+## Terms
+
+- **Cluster:** a group of interchangeable scrapers. It names *the source of a
+  stream*, not a machine.
+  - It is the value of the cluster label, **the same on every member**.
+  - gregoreo **keeps** it on the series, so it is part of the series'
+    identity.
+- **Replica:** one member of a cluster, i.e. one scraper process.
+  - It is the value of the replica label, **different on every member**.
+  - gregoreo **removes** it before the series is identified, so both
+    replicas' copies of a target are one series.
+- **Leader:** the one replica of a cluster whose samples are accepted now.
+  - It is not a label. It is state, decided from the data, and recorded in
+    the log.
+
+None of these is a Kubernetes cluster, a replica or shard of gregoreo itself
+(ADR 0020), or VictoriaMetrics' `-replicationFactor`.
+
+## Options
+
+1. **A leader per cluster, as in Mimir's HA tracker (chosen).**
+   - Accept only the leader's samples and remove the replica label. Hand
+     over to another replica when the leader is silent for longer than
+     `failover_timeout`.
+   - Checks see one coherent stream, and debounce counts real scrapes.
+   - The cost is a gap in data of up to `failover_timeout` when the leader
+     dies.
+2. **A time window per series**, as in VictoriaMetrics'
+   `-dedup.minScrapeInterval`.
+   - No gap.
+   - A series still jumps between replicas, so checks still see two
+     sources.
+   - The window has to match every job's scrape interval.
+3. **Nothing at ingest.** Every check would have to know about replicas.
+
+How a cluster label without a replica label is treated, while HA is on:
+
+- **(a) Rejected (chosen).** Every accepted sample that carries the cluster
+  label then came through the HA filter.
+- **(b) Let through, with HA series marked in the log.** This is a flag in
+  the series definition: a change to the catalog format, more decoders and
+  more refusals.
+- **(c) Let through and counted as a sign of life.** A sender outside the pair
+  would keep a dead leader from ever being replaced.
+
+## Decision
+
+**A leader per cluster.**
+
+- A cluster with no leader elects the first replica that sends.
+- A non-leader replica R takes over when its sample's timestamp t satisfies
+  `t > last_seen + failover_timeout`. `last_seen` is the newest timestamp the
+  leader sent for that cluster.
+- Time comes from sample timestamps, not the wall clock (as in ADR 0005).
+  This makes every decision a function of the log.
+- Samples from non-leaders are dropped and answered as accepted, so a sender
+  doesn't retry them.
+- Only samples the registry accepts count. A rejected sample elects no
+  leader and moves nothing.
+
+**The log holds every fact that decides what gets written.**
+
+- `HaLeaderChanged(cluster, previous, leader, at)` is an event in the same
+  WAL record as the samples it lets in, so they are durable together or not
+  at all.
+- The HA configuration (label names, `failover_timeout`, on or off) is a
+  fact in the log, as `ConfigApplied` is (ADR 0026). Replay uses the
+  configuration that was in force then, not the one in today's `tenant.json`.
+- The leader table and the HA configuration go into the snapshot at each
+  segment start, so they survive retention.
+- Recovery checks every leader change against the leader it replaces.
+- A leader change is an audit entry. It answers "why did this alert resolve
+  at 03:12": replica `a` went silent and `b` took over 30 s later.
+
+**Samples with only one of the two labels are rejected (400)** while HA is on:
+
+- a replica label without a cluster label, because it would keep two series;
+- a cluster label without a replica label, choice (a) above.
+
+**Label names.**
+
+| Label | Default | Kept or removed | Why this name |
+|---|---|---|---|
+| cluster | `gregoreo_cluster` | **kept**: part of the series' identity, seen in selectors, `by (...)` and dashboards | It is a label *of the data* that users see and query, so it gets a normal name in gregoreo's own namespace. It must not be `cluster`: Kubernetes service discovery often gives targets a `cluster` label, and in Prometheus a target's label wins over an external label, so HA would silently pick up the wrong value. It must not be `__cluster__`, because Prometheus' data model reserves names starting with `__` for internal use. Tools from the Prometheus ecosystem may hide or drop such a label, and relabeling removes `__` labels from targets. That would put the Grafana compatibility goal at the mercy of each tool. |
+| replica | `__replica__` | **removed** before the series is identified, so it never reaches stored data or queries | It is a label *of the protocol*: it lives only between the sender and gregoreo, which is exactly what `__` means. It is the same name as in Mimir's HA tracker, so a Prometheus that writes to both during a migration needs one setting. |
+
+Both names can be changed in `tenant.json` (`ha.cluster_label`,
+`ha.replica_label`).
+
+**The rule for future names:**
+
+- A label that disappears before the write, or that only the system sets,
+  starts with `__`.
+- A label that gregoreo adds to stored data permanently starts with
+  `gregoreo_`.
+
+## Consequences
+
+- Checks never learn about HA. They see one series per target, as if there
+  were one scraper.
+- When a leader dies, its cluster has a gap of up to `failover_timeout`.
+  This is the price of a single coherent stream. The audit shows the gap and
+  its cause.
+- Senders must set both labels as `external_labels`, with the same cluster
+  value and a different replica value on each member. A misconfiguration is a
+  loud 400, not a silent merge.
+- Clock skew between replicas shifts the moment of a failover by the size of
+  the skew, because time comes from the samples.
+- New recovery checks, each with a refusal test that leaves the medium
+  unchanged:
+  - a leader change whose `previous` is not the leader at that point;
+  - a snapshot whose leader table or HA configuration disagrees with the
+    replayed log.

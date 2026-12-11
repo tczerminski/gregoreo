@@ -1,7 +1,7 @@
 # Remote write ingestion, with HA pairs: design
 
 - Date: 2026-12-11
-- Status: for the user's approval
+- Status: approved by the user (2026-12-11)
 - Reverses part of ADR 0015, which rejected remote write over dependencies.
   This design keeps zero runtime dependencies.
 
@@ -348,8 +348,9 @@ the log.
   Cost of (a): the cluster label's name must be one no target uses; with
   Kubernetes discovery adding `cluster` to targets, and target labels
   winning over `external_labels` in Prometheus, the default is
-  `gregoreo_cluster`, not `cluster`: gregoreo's own namespace (the user,
-  2026-12-11), which no exporter or discovery mechanism uses. A misconfiguration is a loud 400, not a
+  `gregoreo_cluster`, not `cluster` nor `__cluster__`: gregoreo's own
+  namespace (the user, 2026-12-11), and not `__`, which Prometheus reserves
+  for internal labels while this one stays in the data (ADR 0034). A misconfiguration is a loud 400, not a
   silent merge.
 - For a sample with both labels, cluster C, replica R and timestamp t:
   1. **C has no leader.** R is elected: a `HaLeaderChanged(C, previous=None,
@@ -493,9 +494,11 @@ were one scraper.
     gets a "refined by 0033" status.
   - Covers the endpoint, the decoders written by hand, the status codes and
     idempotent retries.
-- **ADR 0034: HA pairs, a leader per cluster, recorded in the log.** It covers
-  the options above, failover timed by samples, and the snapshot and audit
-  consequences.
+- **ADR 0034: HA pairs, a leader per cluster, recorded in the log; label
+  names.** Written with this design (the user asked for the naming decision
+  to be explicit): terms, options, the rejection of a lone label, and why
+  `gregoreo_cluster` (kept, data) but `__replica__` (removed, protocol). The
+  implementation updates it if anything changes.
 - **ADR 0035: the writer thread.** One writer, merged requests, and why it is
   not asyncio. It may instead be a section of 0033.
 - **README:**
