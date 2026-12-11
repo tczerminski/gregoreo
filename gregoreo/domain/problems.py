@@ -8,7 +8,7 @@ the log says it has. Nothing here reads a clock or decides anything: `/status`
 and the audit are views of what these facts say.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -47,6 +47,45 @@ class Problem:
     since_at: int
     error: ErrorValue
     cause: QuarantineCause | None
+
+
+@dataclass(frozen=True, slots=True)
+class StatusView:
+    """What `GET /status` shows, as the store had it at one moment: the open
+    problems and the numbers their impact is computed from.
+
+    Built by the store (TimeSeriesStore.status_view) on the writer thread and
+    published whole, by swapping one reference (Writer.status); the HTTP
+    handler only reads it. So it is immutable: `frozen_alerts` is a read-only
+    mapping. Here, in the domain, and not in infrastructure/status.py next to
+    its rendering: the store builds it, and the application layer imports
+    nothing from infrastructure.
+
+    `durable_lsn`: the LSN of the newest durable record the store has applied
+    (an event, or a restored snapshot's segment start), -1 for an empty log.
+    `as_of_lsn`: the LSN the view was computed at. In this design the two are
+    always equal when a view is published: the store applies a record only
+    once it is durable, and the view is computed between writes, when
+    everything durable is applied. Both are kept, as the spec has them,
+    because they mean different things to a reader: `as_of_lsn` says how old
+    the view is. A writer stuck in notify() has made its batch durable but
+    published no view since, so `as_of_lsn` stops moving while the log has
+    moved on; a monitor that sees it stand still while writes are answered
+    (or not) knows the view is stale. Were the view ever published from a
+    store between applying and syncing (it is not), they would differ.
+
+    `frozen_alerts`: per quarantined identity, its alerts still open (fired,
+    and never resolved: the check is blind). `pending`: notifications not yet
+    accepted by the notifier, `oldest_pending_lsn` the first one's LSN (None
+    when none are pending).
+    """
+
+    durable_lsn: int
+    as_of_lsn: int
+    problems: tuple[Problem, ...]
+    frozen_alerts: Mapping[str, int]
+    pending: int
+    oldest_pending_lsn: int | None
 
 
 type Opening = Recorded[CheckQuarantined] | Recorded[DeliveryFailing]

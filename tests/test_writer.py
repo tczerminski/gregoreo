@@ -97,6 +97,9 @@ class _Gated:
         self._then()
         return result
 
+    def status_view(self):
+        return self.store.status_view()
+
     def close(self):
         self.store.close()
 
@@ -335,6 +338,9 @@ def test_a_batch_takes_what_waits_up_to_the_cap():
             calls.append(len(samples))
             return store.append_batch(samples)
 
+        def status_view(self):
+            return store.status_view()
+
         def close(self):
             store.close()
 
@@ -353,6 +359,78 @@ def test_the_defaults():
     writer = Writer(open_memory_store(MemoryMedium()))
     assert (writer.max_queue, writer.max_batch_samples) == (MAX_QUEUE, MAX_BATCH_SAMPLES)
     assert (MAX_QUEUE, MAX_BATCH_SAMPLES) == (64, 50_000)  # the brief's values
+    writer.stop()
+
+
+def test_the_status_view_is_published_after_every_batch():
+    store = open_memory_store(MemoryMedium())
+    writer = Writer(store)
+    assert writer.status is None  # not started, nothing pumped: nothing published
+    future = writer.submit([(CPU, 1, 1.0)])
+    assert writer.pump_once()
+    [lsn] = future.result().lsns
+    assert writer.status == store.status_view()
+    assert writer.status.as_of_lsn == lsn
+    published = writer.status
+    writer.submit([(CPU, 1, 1.0)])  # a duplicate: nothing written, a view all the same
+    assert writer.pump_once()
+    assert writer.status == published and writer.status is not published
+    writer.stop()
+
+
+def test_start_publishes_a_view_before_it_returns():
+    medium = MemoryMedium()
+    with open_memory_store(medium) as store:
+        [lsn] = store.append_batch([(CPU, 1, 1.0)]).lsns
+    writer = Writer(open_memory_store(medium.crash()))
+    writer.start()
+    try:
+        # On the writer thread, and before start() returns: a server started
+        # after it never finds no view to answer /status with.
+        assert writer.status is not None and writer.status.as_of_lsn >= lsn
+    finally:
+        writer.stop()
+
+
+def test_a_first_view_that_fails_fails_start():
+    closed = threading.Event()
+
+    class Store:
+        def status_view(self):
+            raise RuntimeError("a bug in the view")
+
+        def close(self):
+            closed.set()
+
+    writer = Writer(Store())
+    with pytest.raises(RuntimeError, match="a bug in the view"):
+        writer.start()
+    assert closed.wait(WAIT)  # the writer thread ended, and closed the store
+    with pytest.raises(Stopped):
+        writer.submit([(CPU, 1, 1.0)])
+    writer.stop()
+
+
+def test_a_view_that_fails_after_a_batch_is_fail_stop():
+    store = open_memory_store(MemoryMedium())
+
+    class Store:
+        def append_batch(self, samples):
+            return store.append_batch(samples)
+
+        def status_view(self):
+            raise RuntimeError("a bug in the view")
+
+        def close(self):
+            store.close()
+
+    fatal = []
+    writer = Writer(Store(), on_fatal=lambda: fatal.append(True))
+    future = writer.submit([(CPU, 1, 1.0)])
+    assert writer.pump_once()
+    assert fatal == [True]
+    with pytest.raises(LogFailed):
+        future.result()
     writer.stop()
 
 
@@ -729,6 +807,9 @@ def test_an_error_outside_the_store_call_is_fail_stop_too():
         def append_batch(self, samples):
             return Broken(store.append_batch(samples))
 
+        def status_view(self):
+            return store.status_view()
+
         def close(self):
             store.close()
 
@@ -788,7 +869,8 @@ def test_no_store_call_off_the_writer_thread():
         for thread, _ in answers:
             _join(thread)
     assert [answer[0][0] for _, answer in answers] == [204] * 8
-    assert {name for name, _ in calls} == {"append_batch", "close"}
+    # status_view too: the writer publishes /status's view, on its own thread.
+    assert {name for name, _ in calls} == {"append_batch", "status_view", "close"}
     assert {thread.name for _, thread in calls} == {"gregoreo-writer"}
     assert all(thread is not threading.main_thread() for _, thread in calls)
 

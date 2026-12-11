@@ -520,7 +520,7 @@ def _logging(base: type, gregoreo: Gregoreo) -> type:
             self._body = super()._read_body()
             return self._body
 
-        def _reply(self, status: int, body: bytes) -> None:
+        def _reply(self, status: int, body: bytes, content_type: str | None = None) -> None:
             path, _, query = self.path.partition("?")
             encoding = self.headers.get("Content-Encoding")
             logged = LoggedRequest(path, query, encoding, status, len(self._body or b""))
@@ -532,7 +532,7 @@ def _logging(base: type, gregoreo: Gregoreo) -> type:
                 # Decoded once already, by gregoreo, or it would not be a 204.
                 logged.samples, _ = decode_write_request(self.headers, self._body)
             gregoreo.requests.append(logged)
-            super()._reply(status, body)
+            super()._reply(status, body, content_type)
 
     return Logged
 

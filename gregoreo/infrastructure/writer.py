@@ -20,8 +20,26 @@ this one, spec "Requests in parallel"):
   (tests/test_writer.py, the merged-equals-sequential machine).
 
 Every store call is made on the writer thread, including `deliver()`,
-retention and the roll, which run inside `append_batch`, and the final
-`close()`.
+retention and the roll, which run inside `append_batch`, the view `/status`
+reads (`status`), and the final `close()`.
+
+`/status` (docs/superpowers/specs/2026-12-11-problems-as-facts-design.md):
+the writer publishes an immutable StatusView in `status` once at start and
+after every batch, by swapping one reference; the HTTP handler reads that
+attribute and never the store. Every delivery round runs inside a batch
+(append_batch ends with deliver()), and the writer runs no store work of its
+own between batches (no timer, no idle round), so "after every batch" is
+after every round as well. Options were:
+- asking through the writer's queue: the answer would be 503 exactly when
+  the queue is full, the moment one wants it most, and it would wait behind
+  a slow notify();
+- a lock the handler shares with the writer: it breaks the single-writer
+  rule (the store is called from one thread), and also waits behind notify();
+- this: no lock, no request. Reading and swapping a reference is atomic in
+  CPython (and the view is immutable, so a reader never sees half of one).
+  The price: the view may be one batch old, and says so with `as_of_lsn`; a
+  writer stuck in notify() publishes nothing, so `as_of_lsn` stops moving
+  while /status keeps answering, which is what a monitor watches for.
 
 Fail-stop: when `append_batch` raises, the log failed (it rejects bad
 samples one by one and never raises for them). A merged batch spans several
@@ -48,6 +66,7 @@ from typing import Any
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.application.store import BatchResult
+from gregoreo.domain.problems import StatusView
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +179,11 @@ class Writer:
         # and its answer goes nowhere). A marker would need a branch in each
         # place, taken only when stop() races the writer, so untestable.
         self._wake = _Request((), Future())
+        # The view /status reads, the last one published: None until start()
+        # (or the first pump_once) publishes one. See the module docstring.
+        self.status: StatusView | None = None
+        self._started = threading.Event()
+        self._start_error: Exception | None = None
 
     def submit(self, samples: Samples) -> Future[BatchResult]:
         """Queue one request's samples; the future gets its part of the batch result.
@@ -183,11 +207,22 @@ class Writer:
         return future
 
     def start(self) -> None:
+        """Start the writer thread; returns once it has published the first view.
+
+        Waits for it so that a server started after this never meets a
+        writer with no view yet: `status` is set from here on. The first view
+        is computed on the writer thread like every other, which owns the
+        store from here on. If computing it raises (a bug), the thread
+        closes the store and ends, every request is refused, and so is this
+        call: a process that cannot say its status does not start serving."""
         # Daemon: a process that exits without stop() (a crash in main) must not
         # hang on a writer waiting for work. Killed mid-write, the WAL recovers
         # as from any crash.
         self._thread = threading.Thread(target=self._run, name="gregoreo-writer", daemon=True)
         self._thread.start()
+        self._started.wait()
+        if self._start_error is not None:
+            raise self._start_error
 
     def stop(self) -> None:
         """Answer 503 to whatever waits, let the batch being written finish, then
@@ -220,6 +255,14 @@ class Writer:
 
     def _run(self) -> None:
         try:
+            try:
+                self.status = self._store.status_view()
+            except Exception as error:
+                self._refuse(Stopped, f"the writer could not start ({error!r})")
+                self._start_error = error
+                return  # the finally closes the store
+            finally:
+                self._started.set()
             # Checked before each wait, so a stop() or a failure during a batch
             # ends the loop after it; a stop() while waiting wakes it up.
             while self._refusal is None:
@@ -257,6 +300,9 @@ class Writer:
         try:
             self._gather(batch)
             result = self._store.append_batch([s for r in batch for s in r.samples])
+            # Published before any request hears back: a sender that got its
+            # answer and then reads /status sees its batch in the view.
+            self.status = self._store.status_view()
             start = 0
             for request in batch:
                 end = start + len(request.samples)

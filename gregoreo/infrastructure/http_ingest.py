@@ -57,6 +57,8 @@ from gregoreo.application import TimeSeriesStore
 from gregoreo.application.store import BatchResult
 from gregoreo.infrastructure import remote_write, snappy
 from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.infrastructure.status import CONTENT_TYPE as STATUS_CONTENT_TYPE
+from gregoreo.infrastructure.status import render_status
 from gregoreo.infrastructure.writer import (
     MAX_QUEUE,
     Unavailable,
@@ -493,6 +495,13 @@ def handler(
         def do_GET(self) -> None:  # noqa: N802 (http.server's name)
             if self.path == "/health":
                 self._reply(200, b"OK")
+            elif self.path == "/status":
+                # The writer's last published view, read without a lock and
+                # without the writer's queue (see writer.py, "/status"): it
+                # answers while the writer is stuck, and says how old it is.
+                view = writer.status
+                assert view is not None, "serve starts the writer before it serves"
+                self._reply(*render_status(view), content_type=STATUS_CONTENT_TYPE)
             else:
                 self._reply(404, b"not found\n")
 
@@ -571,8 +580,12 @@ def handler(
             # as a reset, which it retries as is, instead of the refusal.
             return self.rfile.read(length)
 
-        def _reply(self, status: int, body: bytes) -> None:
+        def _reply(self, status: int, body: bytes, content_type: str | None = None) -> None:
+            # No Content-Type unless given: the other answers never had one,
+            # and a sender of remote write reads only the status.
             self.send_response(status)
+            if content_type is not None:
+                self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if body:

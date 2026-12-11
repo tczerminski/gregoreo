@@ -2,6 +2,7 @@ import logging
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Any, Protocol
 
 from gregoreo.application.delivery import Notifier, Silent
@@ -44,7 +45,7 @@ from gregoreo.domain.checks import (
 )
 from gregoreo.domain.ha import HaConfig, HaLeaders
 from gregoreo.domain.open_alerts import OpenAlerts
-from gregoreo.domain.problems import Problem, Problems
+from gregoreo.domain.problems import Problem, Problems, StatusView
 from gregoreo.domain.snapshot import Snapshot
 
 logger = logging.getLogger(__name__)
@@ -343,6 +344,13 @@ class TimeSeriesStore:
         # never quarantined: an error in it is fatal, like the registry's,
         # and its apply raises on nothing.
         self._problems = Problems()
+        # The LSN of the newest durable record applied (StatusView.durable_lsn):
+        # set in _dispatch, which sees every event once it is durable, live
+        # and on replay, and in _restore. -1 until the log holds anything.
+        # Options were asking the log (a method every EventLog would need,
+        # and the end it knows counts records the store never applies, a
+        # snapshot's) or this: what the store itself has seen, for free.
+        self._durable_lsn = -1
         # Facts the store wrote on its own in the middle of a write (a
         # quarantine during a batch, delivery's fact in a round), waiting for
         # that write's audit: they are audited with it, sorted by LSN with
@@ -1198,6 +1206,30 @@ class TimeSeriesStore:
         """Read-only: the open problems, oldest first, as the log's facts say them."""
         return self._problems.open()
 
+    def status_view(self) -> StatusView:
+        """Read-only: the open problems and what their impact is computed from, now.
+
+        Called by the writer, on its thread, after each batch (whose delivery
+        round runs inside it) and once at start; see Writer.status. Nothing
+        here is stored: a quarantine's frozen alerts are read from OpenAlerts,
+        delivery's backlog from what is pending, at the moment of the call.
+        """
+        problems = self._problems.open()
+        frozen = {
+            p.subject: len(self._open.open_for(p.subject))
+            for p in problems
+            if p.kind == "check_quarantined"
+        }
+        return StatusView(
+            self._durable_lsn,
+            # The same: see StatusView for why both, and when they would differ.
+            self._durable_lsn,
+            problems,
+            MappingProxyType(frozen),
+            len(self._pending),
+            self._pending[0].lsn if self._pending else None,
+        )
+
     def subscribe(self, projection: Projection) -> None:
         """Attach a new projection: warm it up from history, then keep it live.
 
@@ -1265,6 +1297,9 @@ class TimeSeriesStore:
 
     def _dispatch(self, entry: Recorded[DomainEvent]) -> None:
         self._registry.apply(entry.event)  # fatal on error: see the class docstring
+        # max, not the LSN as is: a monotone value a monitor can watch, whatever
+        # order a caller dispatches in (every caller goes by LSN today).
+        self._durable_lsn = max(self._durable_lsn, entry.lsn)
         match entry.event:
             case SampleAppended(series_id, sample):
                 # docs/adr/0034. Its cluster's `last_seen`, if its series
@@ -1534,6 +1569,9 @@ class TimeSeriesStore:
             # from a snapshot (this).
             raise MalformedState(f"last timestamps: {error}") from error
         self._open.restore(snapshot.open_alerts)
+        # The snapshot is a durable record at its segment's start: with no event
+        # after it (retention may have deleted all before), it is the newest.
+        self._durable_lsn = max(self._durable_lsn, snapshot.lsn)
         # The open problems: delivery's, so a restart while it fails writes no
         # second DeliveryFailing, and the quarantines, of configured
         # identities only, as on replay (_dispatch).
