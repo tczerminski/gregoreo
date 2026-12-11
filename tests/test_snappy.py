@@ -1,0 +1,160 @@
+"""The snappy block decoder against cramjam (the reference) and against damage.
+
+cramjam is a dev-only dependency: it is the oracle here, never a runtime
+import (docs/adr/0033). Every refusal has a hand-written input, so the
+branch coverage does not lean on the fuzz test (docs/adr/0024).
+"""
+
+import tracemalloc
+
+import cramjam
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from gregoreo.infrastructure.snappy import SnappyError, TooLarge, decompress
+
+
+def _varint(value: int) -> bytes:
+    out = bytearray()
+    while value >= 0x80:
+        out.append(value & 0x7F | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def _literal(data: bytes) -> bytes:
+    # tag 00 with the length - 1 in the top six bits (short form, up to 60 bytes)
+    assert 1 <= len(data) <= 60
+    return bytes([(len(data) - 1) << 2]) + data
+
+
+@settings(deadline=None)
+@given(st.binary(max_size=200_000))
+def test_round_trips_against_cramjam(raw):
+    assert decompress(bytes(cramjam.snappy.compress_raw(raw)), limit=len(raw)) == raw
+
+
+def test_round_trips_repetitive_input():
+    # Short period: copies overlap (offset < length). Long input with a far
+    # repeat: offsets past 2 KiB and past 64 KiB need the 2- and 4-byte forms.
+    overlapping = b"ab" * 5000
+    far = bytes(range(256)) * 400 + b"x" * 70_000 + bytes(range(256)) * 400
+    for raw in (overlapping, far, b"a" * 100_000):
+        assert decompress(bytes(cramjam.snappy.compress_raw(raw)), limit=len(raw)) == raw
+
+
+@pytest.mark.parametrize("tag_bytes", [1, 2, 3, 4])
+def test_reads_long_literals(tag_bytes):
+    # tags 60..63: the length - 1 follows in 1..4 bytes, little-endian
+    body = b"z" * 200
+    tag = bytes([(59 + tag_bytes) << 2]) + (len(body) - 1).to_bytes(tag_bytes, "little")
+    assert decompress(_varint(200) + tag + body, limit=200) == body
+
+
+def test_reads_every_copy_form_by_hand():
+    head = _varint(4 + 4 + 4 + 4) + _literal(b"abcd")
+    copy1 = bytes([0b001 | (0 << 2) | (0 << 5), 4])  # length 4, offset 4
+    copy2 = bytes([0b10 | (3 << 2)]) + (8).to_bytes(2, "little")  # length 4, offset 8
+    copy4 = bytes([0b11 | (3 << 2)]) + (12).to_bytes(4, "little")  # length 4, offset 12
+    assert decompress(head + copy1 + copy2 + copy4, limit=16) == b"abcd" * 4
+
+
+def test_copy1_offset_uses_the_top_three_tag_bits():
+    # offset = (tag >> 5) << 8 | next byte, so 3 << 8 | 0 = 768
+    raw = bytes(range(256)) * 3
+    body = b""
+    for start in range(0, 768, 60):
+        body += _literal(raw[start : min(start + 60, 768)])
+    copy = bytes([0b01 | (0 << 2) | (3 << 5), 0])
+    assert decompress(_varint(768 + 4) + body + copy, limit=772) == raw[:768] + raw[:4]
+
+
+def test_refuses_a_declared_length_over_the_limit_before_allocating():
+    tracemalloc.start()
+    try:
+        with pytest.raises(TooLarge) as caught:
+            decompress(_varint(2**40) + b"\x00", limit=1024)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert caught.value.declared == 2**40
+    assert peak < 1024 * 1024
+
+
+def test_accepts_a_declared_length_exactly_at_the_limit():
+    assert decompress(_varint(3) + _literal(b"abc"), limit=3) == b"abc"
+
+
+def test_refuses_zero_offset():
+    data = _varint(8) + _literal(b"abcd") + bytes([0b10 | (3 << 2), 0, 0])
+    with pytest.raises(SnappyError, match="offset"):
+        decompress(data, limit=8)
+
+
+def test_refuses_offset_before_start():
+    data = _varint(8) + _literal(b"abcd") + bytes([0b10 | (3 << 2), 5, 0])
+    with pytest.raises(SnappyError, match="offset"):
+        decompress(data, limit=8)
+
+
+def test_refuses_copy_past_end():
+    data = _varint(6) + _literal(b"abcd") + bytes([0b10 | (3 << 2), 4, 0])
+    with pytest.raises(SnappyError, match="past"):
+        decompress(data, limit=6)
+
+
+def test_refuses_literal_past_declared_length():
+    with pytest.raises(SnappyError, match="past"):
+        decompress(_varint(2) + _literal(b"abcd"), limit=4)
+
+
+def test_refuses_literal_past_input():
+    with pytest.raises(SnappyError, match="input"):
+        decompress(_varint(10) + bytes([9 << 2]) + b"abc", limit=10)
+
+
+def test_refuses_a_literal_length_cut_short():
+    with pytest.raises(SnappyError, match="input"):
+        decompress(_varint(10) + bytes([60 << 2]), limit=10)
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [bytes([0b01]), bytes([0b10 | (3 << 2), 1]), bytes([0b11 | (3 << 2), 1, 0, 0])],
+)
+def test_refuses_a_copy_offset_cut_short(tag):
+    with pytest.raises(SnappyError, match="input"):
+        decompress(_varint(8) + _literal(b"abcd") + tag, limit=8)
+
+
+def test_refuses_a_truncated_varint():
+    with pytest.raises(SnappyError, match="varint"):
+        decompress(b"\x80\x80", limit=100)
+    with pytest.raises(SnappyError, match="varint"):
+        decompress(b"", limit=100)
+
+
+def test_refuses_a_varint_over_32_bits():
+    # within a generous limit: 2**33 is no TooLarge, but snappy lengths are 32-bit
+    with pytest.raises(SnappyError, match="32 bits") as caught:
+        decompress(_varint(2**33) + b"\x00", limit=2**40)
+    assert not isinstance(caught.value, TooLarge)
+
+
+def test_refuses_a_varint_that_never_ends():
+    with pytest.raises(SnappyError, match="varint"):
+        decompress(b"\xff" * 11 + b"\x01", limit=2**40)
+
+
+def test_refuses_trailing_bytes():
+    # declared 3, the literal fills it, one more tag byte follows: that is a
+    # copy or literal with nothing left to write, refused as trailing bytes
+    with pytest.raises(SnappyError, match="trailing"):
+        decompress(_varint(3) + _literal(b"abc") + b"\x00", limit=3)
+
+
+def test_refuses_output_shorter_than_declared():
+    with pytest.raises(SnappyError, match="shorter"):
+        decompress(_varint(10) + _literal(b"abc"), limit=10)

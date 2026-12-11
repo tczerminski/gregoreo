@@ -30,6 +30,7 @@ bench = [
     "psutil>=7",
 ]
 dev = [
+    "cramjam>=2.15.0",
     "hypothesis>=6.170.40",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",

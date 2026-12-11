@@ -71,6 +71,7 @@ from gregoreo.infrastructure.event_log import (
     encode_retention_forced,
     encode_series_dropped,
 )
+from gregoreo.infrastructure.snappy import SnappyError, decompress
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
     CatalogHeader,
@@ -842,3 +843,13 @@ def test_any_audit_header_decodes_exactly_or_is_corruption(payload, rtype):
     except WalCorrupted:
         return
     assert (rtype, encode_audit_header(log_id)) == (RecordType.AUDIT_HEADER, payload)
+
+
+@given(st.binary(max_size=64), st.integers(0, 4096))
+def test_any_snappy_block_decodes_or_is_refused(block, limit):
+    # Nothing but bytes within the limit or a SnappyError: the body is the network's.
+    try:
+        out = decompress(block, limit)
+    except SnappyError:
+        return
+    assert len(out) <= limit
