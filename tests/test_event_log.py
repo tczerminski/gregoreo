@@ -564,6 +564,52 @@ class _SurrogateName(type):
         return "Bad\udcffError"
 
 
+class _Sly(str):
+    """A str whose encode raises: what `of` escapes with must not be its own."""
+
+    def encode(self, *args, **kwargs):  # type: ignore[override]
+        raise RuntimeError("an encode that raises")
+
+
+class _NumberName(type):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        return 42
+
+
+class _SlyName(type):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        return _Sly("Sly\udcffError")
+
+
+class _SlyMessage(Exception):
+    def __str__(self) -> str:
+        return _Sly("sly \udcff message")
+
+
+class _NumberMessage(Exception):
+    def __str__(self):  # str() itself refuses a non-str from __str__
+        return 42
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (_NumberName("E", (Exception,), {})(), ErrorValue("<unnamed>", "")),
+        (_SlyName("E", (Exception,), {})(), ErrorValue("Sly\\udcffError", "")),
+        (_SlyMessage(), ErrorValue("_SlyMessage", "sly \\udcff message")),
+        (_NumberMessage(), ErrorValue("_NumberMessage", "<unprintable _NumberMessage>")),
+    ],
+)
+def test_an_error_value_is_made_from_names_and_messages_that_are_not_plain_str(error, expected):
+    value = ErrorValue.of(error)
+    assert value == expected
+    assert type(value.type) is str and type(value.message) is str
+    [(_, payload, _)] = pack_fact(CheckQuarantined("c@1", 0, None, value, 0))
+    assert decode_check_quarantined(payload).error == value
+
+
 @pytest.mark.parametrize(
     ("error", "expected"),
     [

@@ -225,8 +225,13 @@ class ErrorValue:
           repr(error) (it can raise too, a custom __repr__ as easily as
           __str__, and then a third fallback is needed) or this fixed text.
         - The type's name is guarded the same way: a metaclass can make
-          `__name__` a property that raises ("<unnamed>") or that returns
-          anything, so the name is no safer than the message.
+          `__name__` a property that raises or returns a non-str, 42 say
+          (both "<unnamed>"), so the name is no safer than the message.
+        - Each is read and escaped inside its guard, with str's own encode,
+          not the value's: a str subclass can override encode, and
+          `__name__` or `__str__` can return one. Options were coercing
+          with str.__str__ first (a second copy, the same result) or
+          calling str.encode unbound (this).
         - Text that isn't UTF-8 encodable (lone surrogates: a file name
           decoded with os.fsdecode) is escaped with backslashreplace.
           Options were "replace" (each becomes "?", losing what the byte
@@ -237,19 +242,21 @@ class ErrorValue:
           lengthens (one surrogate is six characters escaped).
         """
         try:
-            name = type(error).__name__
+            name = _encodable(type(error).__name__)[:MAX_ERROR_TYPE]
         except Exception:
             name = "<unnamed>"
-        name = _encodable(name)[:MAX_ERROR_TYPE]
         try:
-            text = str(error)
+            text = _encodable(str(error))
         except Exception:
             text = f"<unprintable {name}>"
-        return cls(name, _encodable(text)[:MAX_ERROR_MESSAGE])
+        return cls(name, text[:MAX_ERROR_MESSAGE])
 
 
-def _encodable(text: str) -> str:
-    return text.encode("utf-8", "backslashreplace").decode("utf-8")
+def _encodable(text: object) -> str:
+    """`text` as a plain str that UTF-8 can encode; TypeError for anything not a str."""
+    if not isinstance(text, str):
+        raise TypeError(f"not a str: {type(text).__name__}")
+    return str.encode(text, "utf-8", "backslashreplace").decode("utf-8")
 
 
 @dataclass(frozen=True, slots=True)
