@@ -47,20 +47,40 @@ How it is built:
 
 - **Format.** The existing record format (CRC per record, torn tail cut
   on recovery). `AUDIT_HEADER` (type 15) holds the log id, as segment and
-  catalog headers do. Then `AUDIT` records (type 16): `SOURCE_LSN u64 |
-  KIND u8 | body fragment`. `SOURCE_LSN` is the LSN of the WAL record, or
-  of the decision, the entry came from. Kinds: `TRANSITION 0`,
-  `CHECK_REMOVED 1`, `CONFIG_APPLIED 2`, `SERIES_DROPPED_OPERATOR 3`,
-  `SERIES_DROPPED_TTL 4`, `RETENTION_FORCED 5`, `DELIVERED 6`. A config, a
-  forced deletion and a delivery round are stored as the WAL's own
-  payloads: one format, not two.
-- **An entry too big for a record spans several**: the body is cut into
-  fragments of exactly the record's room, all but the last with KIND's
-  top bit set. Options were whole entries split into smaller whole
-  entries, as a drop is (a decision can't be split, and a drop's closing
-  carries a note that may nearly fill a record by itself), or refusing
-  such notes (a limit the drop record doesn't have, met only after the WAL
-  holds the drop); fragments are one rule for every kind.
+  catalog headers do. Then `AUDIT` records (type 16), one *write* per
+  store write that made something auditable (a batch, a delivery round, a
+  drop, a retention pass, recovery's catch-up): its entries, each
+  `SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body`, as one stream, in a
+  record `FLAG u8 | stream` with `FLAG 0`. `SOURCE_LSN` is the LSN of the
+  WAL record, or of the decision, the entry came from. Kinds:
+  `TRANSITION 0`, `CHECK_REMOVED 1`, `CONFIG_APPLIED 2`,
+  `SERIES_DROPPED_OPERATOR 3`, `SERIES_DROPPED_TTL 4`,
+  `RETENTION_FORCED 5`, `DELIVERED 6`. A config, a forced deletion and a
+  delivery round are stored as the WAL's own payloads: one format, not two.
+- **One write, one record, one sync: group commit (ADR 0013).** A batch
+  that decides 500 alerts is one WAL record and one sync, so it is one
+  audit record and one sync too. The sync count is the architecture, not
+  a detail of the Python prototype. Options were a record per entry (a
+  sync per decision: an alert storm costs what group commit saved),
+  several records under one sync (a write primitive the medium doesn't
+  have, and records that could reach the disk out of order, ADR 0003) or
+  this.
+- **A write too big for a record spans several**: the stream is cut into
+  records of exactly the record's room, all but the last with `FLAG 1`.
+  Options were entries split into smaller whole entries, as a drop is (a
+  decision can't be split, and a drop's closing carries a note that may
+  nearly fill a record by itself), or refusing such notes (a limit the
+  drop record doesn't have, met only after the WAL holds the drop);
+  cutting bytes is one rule for every size.
+- **A write cut short is a torn tail.** A crash between a write's records
+  leaves records that are each valid but a write without its last one.
+  Recovery cuts it from its first record, after every refusal check has
+  passed (a refused start leaves the medium as found), then derives it
+  again. Options were completing it from the log (the rest may not be
+  derivable: a check that made its decisions may be gone from the config,
+  and the next write would then read as the unfinished one's end) or
+  this: the audit holds whole writes only. `RecordFile.cut_tail(at)` cuts
+  from a record on, for this.
 - **A projection written after the WAL, never a second source of truth.**
   The store writes each WAL record (or batch), then the audit entries it
   made auditable, synced, then tells the caller. The audit may lag the WAL
@@ -69,8 +89,10 @@ How it is built:
 - **Catching up is idempotent by SOURCE_LSN.** Recovery derives facts and
   decisions again from the retained log, from the audit's last SOURCE_LSN
   on, and hands them to the same append the live path uses, which skips
-  records below that LSN and, at it, as many as the audit holds. By record,
-  not by entry, so a crash between an entry's fragments is completed.
+  the entries at or below that LSN. That is exact because writes are
+  whole (an unfinished one is cut) and no two share a SOURCE_LSN: each
+  holds the entries of the WAL records one store write made, and their
+  decisions.
   Decisions derive the same way from the same log, the property the
   full-replay vs snapshot state machine already checks; both now also
   produce byte-identical audit files.
@@ -108,8 +130,9 @@ How it is built:
   or without its header beside segments; a header of another log; a
   record of another type; SOURCE_LSN going back, or an entry out of order
   at one LSN; a decision without the fact that caused it; an audit leading
-  the WAL; an unknown kind; a damaged body; an unfinished entry followed
-  by another; an entry cut where the encoder never cuts.
+  the WAL; an unknown kind; a damaged body; an entry longer than its
+  write; a bad record flag; an empty record; a write cut where the
+  encoder never cuts.
 
 ## Options considered
 
@@ -128,8 +151,9 @@ How it is built:
 
 - `TimeSeriesStore.audit()` reads every entry in order, for tests now and
   a CLI later.
-- A write that decided something costs one more synced record (or a few);
-  a batch that decided nothing writes nothing to the audit.
+- A write that decided something costs one more synced record, however
+  many decisions it made (a few, only when they don't fit one record); a
+  batch that decided nothing writes nothing to the audit.
 - Recovery reads and checks the whole audit at every start, which grows
   without bound. Cold storage, the next project, is where it should be cut
   into files that recovery no longer reads.

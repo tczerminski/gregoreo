@@ -75,7 +75,7 @@ class RecordType(IntEnum):
     # The audit log's first record: the log id, as in every segment and
     # catalog header (docs/adr/0031). Only in audit.log.
     AUDIT_HEADER = 15
-    # One fragment of an audit entry: SOURCE_LSN|KIND|part of the body
+    # One store write's audit entries, or a part of them: FLAG|stream
     # (infrastructure/audit_log.py). Only in audit.log, after its header.
     AUDIT = 16
 

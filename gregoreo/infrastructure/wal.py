@@ -181,11 +181,29 @@ class WriteAheadLog:
             end = invalid.offset
         self._lsn = end
 
-    def cut_tail(self) -> None:
-        """Cut the torn tail `recover(cut=False)` left, and allow writing; else nothing."""
-        if self._torn_at is not None:
-            self._truncate(self._torn_at)
-            self._lsn, self._torn_at = self._torn_at, None
+    def cut_tail(self, at: int | None = None) -> None:
+        """Cut the torn tail `recover(cut=False)` left, and allow writing; else nothing.
+
+        `at`: cut from the record at this LSN on (see RecordFile.cut_tail);
+        ValueError if no record starts there and it is not the valid end.
+        """
+        if at is None:
+            if self._torn_at is None:
+                return
+            at = self._torn_at
+        else:
+            valid = self._torn_at if self._torn_at is not None else self.end
+            # A record's LSN is its offset, so scanning from `at` to the
+            # valid end succeeds exactly when a record starts there.
+            try:
+                if not 0 <= at <= valid:
+                    raise _InvalidRecord(at)
+                for _ in self._scan(at, valid):
+                    pass
+            except _InvalidRecord:
+                raise ValueError(f"no record starts at {at}") from None
+        self._truncate(at)
+        self._lsn, self._torn_at = at, None
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
         """Yield (lsn, rtype, payload) of durable records from `start`; never modifies the file."""

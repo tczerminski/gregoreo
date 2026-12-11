@@ -1,21 +1,29 @@
 """The audit log: `audit.log`, every domain fact but raw data, kept past retention
 (docs/adr/0031).
 
-Layout: AUDIT_HEADER(log id), then AUDIT records, each one fragment of an
-entry: SOURCE_LSN u64 | KIND u8 | part of the entry's body. An entry whose
-body fits one record (nearly all) is one record. One that doesn't (a drop's
-closing with a long note, an operator's drop of thousands of series) is cut
-into records of exactly MAX_PAYLOAD_SIZE, the last shorter, every one but
-the last with the KIND's top bit (MORE) set, all with the same SOURCE_LSN
-and kind.
+Layout: AUDIT_HEADER(log id), then AUDIT records. Each store write that
+made something auditable (a batch, a delivery round, a drop, a retention
+pass, recovery's catch-up) is one *write*: its entries, each
+SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body, one after the other, as one
+byte stream. A write is one record, FLAG u8 | stream, with FLAG 0. One
+that doesn't fit is cut into records of exactly MAX_PAYLOAD_SIZE, the last
+shorter, each but the last with FLAG 1 ("the write goes on").
 
-Why fragments, and not entries split into smaller whole entries as a drop
-is (encode_series_dropped): a decision can't be split, and one closing a
-drop carries the drop's note, which may be nearly a record by itself, next
-to its group and labels. Options were refusing such notes (a limit the drop
-record doesn't have, found only after the WAL holds the drop) or cutting
-the bytes, as the snapshot codec does its stream (this): one rule for
-every kind, and the bodies stay what the WAL's encoders write.
+Why a write and not an entry per record: group commit (docs/adr/0013). A
+batch that decides 500 alerts is one WAL record and one sync, so it is one
+audit record and one sync too; the sync count is the architecture, not a
+detail of the Python prototype. Options were a record per entry (a sync
+per decision: a storm costs what group commit saved), several records
+under one sync (a write primitive the medium doesn't have, and records
+that could reach the disk out of order, docs/adr/0003) or this.
+
+Why cut the stream, and not split entries into smaller whole ones as a
+drop is (encode_series_dropped): a decision can't be split, and one closing
+a drop carries the drop's note, which may be nearly a record by itself.
+Cutting bytes, as the snapshot codec does its stream, is one rule for
+every size. A write cut short by a crash (its last record never came) is a
+torn tail, though each of its records is valid: recovery cuts it from its
+first record, after every check has passed, and derives it again.
 
 Why the audit is a projection written after the WAL, and not a second source
 of truth: the WAL decides what happened; the audit is derived from it (as
@@ -98,11 +106,11 @@ class AuditKind(IntEnum):
     DELIVERED = 6
 
 
-_HEAD = struct.Struct("<QB")  # SOURCE_LSN|KIND
-_MORE = 0x80  # in KIND: the entry's body goes on in the next record
-# The body bytes one record holds: every fragment but an entry's last has
-# exactly this many, so the cut is canonical and a decoder can refuse any other.
-CHUNK = MAX_PAYLOAD_SIZE - _HEAD.size
+_FLAG = struct.Struct("<B")  # 0: the write ends in this record; 1: it goes on
+_ENTRY = struct.Struct("<QBI")  # SOURCE_LSN|KIND|LENGTH, then LENGTH bytes of body
+# The stream bytes one record holds: every record of a write but its last
+# has exactly this many, so the cut is canonical and a decoder refuses any other.
+CHUNK = MAX_PAYLOAD_SIZE - _FLAG.size
 # TRANSITION: CHECK, VERSION, GROUP (labels), then FROM|TO|CAUSE|TIMESTAMP,
 # then for CAUSE sample the series' LABELS and VALUE, for a drop its REASON
 # and NOTE, for a config nothing. No series ID (it means nothing once the
@@ -374,33 +382,48 @@ def _decode_operator_drop(body: bytes, lsn: int) -> OperatorDropEntry:
 # --- records ---------------------------------------------------------------------------
 
 
-def encode_audit_record(lsn: int, code: int, chunk: bytes) -> bytes:
-    return _HEAD.pack(lsn, code) + chunk
+def encode_write(entries: Sequence[AuditEntry]) -> bytes:
+    """One write's entries as a stream: SOURCE_LSN|KIND|LENGTH, then the body, each."""
+    parts = []
+    for entry in entries:
+        body = encode_body(entry)
+        parts += [_ENTRY.pack(entry.lsn, kind_of(entry), len(body)), body]
+    return b"".join(parts)
 
 
-def entry_records(entry: AuditEntry) -> list[bytes]:
-    """The AUDIT payloads of one entry: its body cut into CHUNK-sized fragments."""
-    body = encode_body(entry)
-    kind = kind_of(entry)
-    chunks = [body[i : i + CHUNK] for i in range(0, len(body), CHUNK)]
-    return [
-        encode_audit_record(entry.lsn, kind | (_MORE if i < len(chunks) - 1 else 0), chunk)
-        for i, chunk in enumerate(chunks)
-    ]
+def decode_write(stream: bytes) -> list[AuditEntry]:
+    """The entries `encode_write` wrote; WalCorrupted for anything else."""
+    entries, pos = [], 0
+    while pos < len(stream):
+        lsn, kind, length = _unpack(_ENTRY, stream, pos)
+        pos += _ENTRY.size
+        if pos + length > len(stream):
+            raise WalCorrupted("truncated audit entry")
+        entries.append(decode_body(kind, stream[pos : pos + length], lsn))
+        pos += length
+    return entries
 
 
-def decode_audit_record(payload: bytes) -> tuple[int, int, bool, bytes]:
-    """(SOURCE_LSN, kind, whether the body goes on, this fragment); WalCorrupted for
-    a record `encode_audit_record` never writes."""
-    if len(payload) <= _HEAD.size:
-        raise WalCorrupted(
-            "truncated audit record" if len(payload) < _HEAD.size else "empty audit fragment"
-        )
-    lsn, code = _HEAD.unpack_from(payload)
-    kind = code & ~_MORE
-    if kind not in AuditKind:
-        raise WalCorrupted(f"unknown audit kind {kind}")
-    return lsn, kind, bool(code & _MORE), payload[_HEAD.size :]
+def encode_audit_record(more: bool, chunk: bytes) -> bytes:
+    return _FLAG.pack(more) + chunk
+
+
+def write_records(entries: Sequence[AuditEntry]) -> list[bytes]:
+    """The AUDIT payloads of one write: its stream cut into CHUNK-sized parts."""
+    stream = encode_write(entries)
+    chunks = [stream[i : i + CHUNK] for i in range(0, len(stream), CHUNK)]
+    return [encode_audit_record(i < len(chunks) - 1, chunk) for i, chunk in enumerate(chunks)]
+
+
+def decode_audit_record(payload: bytes) -> tuple[bool, bytes]:
+    """(whether the write goes on, this part of its stream); WalCorrupted for a
+    record `encode_audit_record` never writes."""
+    if len(payload) <= _FLAG.size:
+        raise WalCorrupted("empty audit record")
+    (flag,) = _FLAG.unpack_from(payload)
+    if flag > 1:
+        raise WalCorrupted(f"bad audit record flag {flag}")
+    return bool(flag), payload[_FLAG.size :]
 
 
 def encode_audit_header(log_id: bytes) -> bytes:
@@ -453,40 +476,36 @@ class _Scanner:
     """
 
     def __init__(self) -> None:
-        self.last, self.held = -1, 0  # the last record's SOURCE_LSN, records at it
-        self._run: tuple[int, int, list[bytes]] | None = None  # an entry being read
+        self.last = -1  # the SOURCE_LSN of the last whole write's last entry
+        # The first record of a write whose last record hasn't come, if any.
+        self.unfinished_at: int | None = None
+        self._parts: list[bytes] = []
         self._lsn, self._rank = -1, (0,)
         self._fact: AuditEntry | None = None
 
-    def feed(self, rtype: int, payload: bytes) -> AuditEntry | None:
-        """The entry this record completes, if it does."""
+    def feed(self, record_lsn: int, rtype: int, payload: bytes) -> list[AuditEntry]:
+        """The entries of the write this record completes, if it does."""
         if rtype != RecordType.AUDIT:
             raise WalCorrupted(f"record of type {rtype} in the audit log")
-        lsn, kind, more, chunk = decode_audit_record(payload)
-        if self._run is None:
-            if lsn < self._lsn:
-                raise WalCorrupted(f"audit entries out of order at LSN {lsn}")
-            self._run = (lsn, kind, [chunk])
-        elif self._run[:2] == (lsn, kind):
-            self._run[2].append(chunk)
-        else:
-            raise WalCorrupted(
-                f"an unfinished audit entry at LSN {self._run[0]} followed by another"
-            )
-        self.last, self.held = lsn, self.held + 1 if lsn == self.last else 1
+        more, chunk = decode_audit_record(payload)
+        if not self._parts:
+            self.unfinished_at = record_lsn
+        self._parts.append(chunk)
         if more:
             if len(chunk) != CHUNK:
-                raise WalCorrupted(f"audit entry at LSN {lsn} cut where the encoder never cuts")
-            return None
-        _, _, chunks = self._run
-        self._run = None
-        entry = decode_body(kind, b"".join(chunks), lsn)
-        self._order(entry)
-        return entry
+                raise WalCorrupted(f"audit record {record_lsn} cut where the encoder never cuts")
+            return []
+        # A record's chunk is never empty, so the stream holds an entry at least.
+        entries = decode_write(b"".join(self._parts))
+        self._parts, self.unfinished_at = [], None
+        for entry in entries:
+            self._order(entry)
+        self.last = entries[-1].lsn
+        return entries
 
     def _order(self, entry: AuditEntry) -> None:
         rank = _rank(entry)
-        if entry.lsn == self._lsn and rank <= self._rank:
+        if entry.lsn < self._lsn or (entry.lsn == self._lsn and rank <= self._rank):
             raise WalCorrupted(f"audit entries out of order at LSN {entry.lsn}")
         if entry.lsn != self._lsn:
             self._fact = None if rank[0] else entry
@@ -507,16 +526,17 @@ class AuditLog:
 
     def __init__(self, file: RecordFile) -> None:
         self._file = file
-        self._last, self._held = -1, 0
+        self._last = -1
+        self._unfinished: int | None = None
         self._headed = False
 
     def recover(self, log_id: bytes) -> None:
-        """Read and check every record; the torn tail stays for `finish` to cut.
+        """Read and check every record; torn tails stay for `finish` to cut.
 
         WalCorrupted for a header of another log or none, a record we never
-        write, or entries out of order (see _Scanner). An entry whose last
-        fragments are missing may end the file: a crash between them, which
-        the next `append` completes.
+        write, or entries out of order (see _Scanner). A write whose last
+        record is missing may end the file: a crash between its records,
+        torn like a torn record, which `finish` cuts.
         """
         records = self._file.recover(cut=False)
         first = next(records, None)
@@ -526,9 +546,9 @@ class AuditLog:
             raise WalCorrupted("audit log belongs to another log")
         self._headed = True
         scanner = _Scanner()
-        for _, rtype, payload in records:
-            scanner.feed(rtype, payload)
-        self._last, self._held = scanner.last, scanner.held
+        for lsn, rtype, payload in records:
+            scanner.feed(lsn, rtype, payload)
+        self._last, self._unfinished = scanner.last, scanner.unfinished_at
 
     @property
     def headed(self) -> bool:
@@ -537,51 +557,61 @@ class AuditLog:
 
     @property
     def last(self) -> int:
-        """The SOURCE_LSN of the last record, -1 for none: where recovery re-derives from."""
+        """The SOURCE_LSN of the last whole write's last entry, -1 for none: where
+        recovery derives again from."""
         return self._last
 
     def finish(self, log_id: bytes) -> None:
-        """Cut the torn tail `recover` left, and write the header if it isn't there."""
-        self._file.cut_tail()
+        """Cut the torn tail `recover` left, an unfinished write with it, and write
+        the header if it isn't there.
+
+        Why cut an unfinished write and not complete it: the rest of it may
+        not be derivable again (a check that made its decisions is no longer
+        configured), and a write left unfinished would make the next write
+        read as its continuation. Cut, the audit holds whole writes only,
+        and recovery derives again what it can of the one cut.
+        """
+        self._file.cut_tail(self._unfinished)
+        self._unfinished = None
         if not self._headed:
             self._file.append(RecordType.AUDIT_HEADER, encode_audit_header(log_id))
             self._headed = True
 
     def append(self, entries: Sequence[Audited]) -> None:
-        """Append the entries, each record synced, but those the audit already holds.
+        """Append the entries the audit doesn't hold yet as one write.
+
+        One write, one record and one sync as a rule (group commit), several
+        records each synced only when it doesn't fit one. Nothing at all
+        when every entry is held already, or there are none.
 
         Idempotent by SOURCE_LSN, so live writes and recovery's catch-up are
-        one path: records below the audit's last SOURCE_LSN are held, and
-        of those at it, as many as it holds. Why by record and not by entry:
-        a crash between an entry's fragments leaves part of it, and the
-        catch-up then writes exactly the rest. Entries derive the same way
-        from the same log (the store's decisions are deterministic, which
-        the full-replay vs snapshot machine checks), so what is skipped is
-        what is there. Options were a "caught up to" marker (a write per
-        batch, only to say what SOURCE_LSN already says) or comparing what
-        is skipped (a read of the tail at every start, for a mismatch that
-        decoding and ordering already refuse at recovery).
+        one path: what is at or below the audit's last SOURCE_LSN is held.
+        That is exact because a write is whole (an unfinished one is cut at
+        recovery) and no two writes share a SOURCE_LSN: each holds the
+        entries of the WAL records one store write made, and their decisions.
+        Options were a "caught up to" marker (a write per batch, only to say
+        what SOURCE_LSN already says) or comparing what is skipped (a read of
+        the tail at every start, for a mismatch that decoding and ordering
+        already refuse at recovery).
 
-        Everything is encoded before the first write: an entry that can't
-        be is TypeError or ValueError with nothing written.
+        Everything is encoded before the first write: an entry that can't be
+        is TypeError or ValueError with nothing written.
         """
-        records = [(a.lsn, r) for a in entries for r in entry_records(encode_entry(a))]
-        last, held, skipped = self._last, self._held, 0
-        for lsn, payload in records:
-            if lsn < last or (lsn == last and skipped < held):
-                skipped += lsn == last
-                continue
+        encoded = [encode_entry(a) for a in entries]
+        fresh = [e for e in encoded if e.lsn > self._last]
+        if not fresh:
+            return
+        for payload in write_records(fresh):
             self._file.append(RecordType.AUDIT, payload)
-            self._last, self._held = lsn, self._held + 1 if lsn == self._last else 1
+        self._last = fresh[-1].lsn
 
     def read(self) -> Iterator[AuditEntry]:
         """Every entry, in file order."""
         records = self._file.read()
         next(records)  # the header, checked at recovery
         scanner = _Scanner()
-        for _, rtype, payload in records:
-            if (entry := scanner.feed(rtype, payload)) is not None:
-                yield entry
+        for lsn, rtype, payload in records:
+            yield from scanner.feed(lsn, rtype, payload)
 
     def close(self) -> None:
         self._file.close()

@@ -42,8 +42,17 @@ class RecordFile(Protocol):
         """
         ...
 
-    def cut_tail(self) -> None:
-        """Cut the torn tail `recover(cut=False)` left, and allow writing; else nothing."""
+    def cut_tail(self, at: int | None = None) -> None:
+        """Cut the torn tail `recover(cut=False)` left, and allow writing; else nothing.
+
+        `at`: cut from the record at this LSN on, valid records included,
+        the torn tail with them; ValueError if no record starts there and it
+        is not the end of the valid records. For a log whose writes may span
+        records (the audit, docs/adr/0031): a write whose last record never
+        came is torn as a whole, though each record of it is valid. Options
+        were a separate truncate (a second way to change a file's end, for
+        the same repair) or this argument to the one cut recovery makes.
+        """
         ...
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]: ...
@@ -160,11 +169,21 @@ class MemoryRecordFile:
             lsn = entry[0] + HEADER_SIZE + len(entry[2])
         self._end = lsn
 
-    def cut_tail(self) -> None:
+    def cut_tail(self, at: int | None = None) -> None:
         self._medium._check_alive()
-        if self._torn_at is not None:
-            del self._file.entries[-1]  # the torn tail, always the last entry
-            self._end, self._torn_at = self._torn_at, None
+        entries = self._file.entries
+        if at is None:
+            if self._torn_at is None:
+                return
+            at = self._torn_at
+        else:
+            valid = self._torn_at if self._torn_at is not None else self.end
+            starts = {e[0] for e in entries if not isinstance(e, _Torn)}
+            if at != valid and at not in starts:
+                raise ValueError(f"no record starts at {at}")
+        kept = sum(1 for e in entries if not isinstance(e, _Torn) and e[0] < at)
+        del entries[kept:]  # the records from `at` on, and the torn tail after them
+        self._end, self._torn_at = at, None
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
         end = self.end

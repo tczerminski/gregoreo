@@ -52,11 +52,13 @@ from gregoreo.infrastructure.audit_log import (
     decode_audit_header,
     decode_audit_record,
     decode_body,
+    decode_write,
     encode_audit_header,
     encode_audit_record,
     encode_body,
-    entry_records,
+    encode_write,
     kind_of,
+    write_records,
 )
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
@@ -768,13 +770,13 @@ _AUDIT_ENTRIES = st.one_of(
 )
 
 
-@given(_AUDIT_ENTRIES)
-def test_a_valid_audit_entry_round_trips(entry):
-    records = entry_records(entry)
+@given(st.lists(_AUDIT_ENTRIES, min_size=1, max_size=4))
+def test_a_valid_audit_write_round_trips(entries):
+    records = write_records(entries)
     assert all(0 < len(r) <= MAX_PAYLOAD_SIZE for r in records)
-    lsn, code, more, body = decode_audit_record(records[0])
-    assert (lsn, code, more) == (entry.lsn, kind_of(entry), False)
-    assert decode_body(code, body, lsn) == entry
+    chunks = [decode_audit_record(r) for r in records]
+    assert [more for more, _ in chunks] == [True] * (len(records) - 1) + [False]
+    assert decode_write(b"".join(c for _, c in chunks)) == entries
 
 
 def _audit_body_decodes_exactly_or_refuses(kind: int, body: bytes) -> None:
@@ -805,10 +807,32 @@ def test_a_damaged_audit_body_decodes_exactly_or_is_corruption(entry, data):
 @given(st.binary(max_size=24))
 def test_any_audit_record_decodes_exactly_or_is_corruption(payload):
     try:
-        lsn, code, more, chunk = decode_audit_record(payload)
+        more, chunk = decode_audit_record(payload)
     except WalCorrupted:
         return
-    assert encode_audit_record(lsn, code | (0x80 if more else 0), chunk) == payload
+    assert encode_audit_record(more, chunk) == payload
+
+
+def _audit_write_decodes_exactly_or_refuses(stream: bytes) -> None:
+    try:
+        entries = decode_write(stream)
+    except WalCorrupted:
+        return
+    assert encode_write(entries) == stream
+
+
+@given(st.binary(max_size=64))
+def test_any_audit_write_decodes_exactly_or_is_corruption(stream):
+    _audit_write_decodes_exactly_or_refuses(stream)
+
+
+@given(st.lists(_AUDIT_ENTRIES, min_size=1, max_size=3), st.data())
+def test_a_damaged_audit_write_decodes_exactly_or_is_corruption(entries, data):
+    stream = bytearray(encode_write(entries))
+    for _ in range(data.draw(st.integers(1, 3))):
+        at = data.draw(st.integers(0, len(stream) - 1))
+        stream[at] = data.draw(st.integers(0, 255))
+    _audit_write_decodes_exactly_or_refuses(bytes(stream[: data.draw(st.integers(0, len(stream)))]))
 
 
 @given(st.binary(max_size=24) | st.binary(min_size=16, max_size=16), _RECORD_TYPES)
