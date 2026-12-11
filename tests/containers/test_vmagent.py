@@ -1,0 +1,138 @@
+"""A real vmagent writing to gregoreo (docs/adr/0024, Real senders; ADR 0033).
+
+vmagent has no query API to serve as an oracle, so the target's counter is:
+one more per scrape, so its values in the WAL must be consecutive integers
+at strictly increasing timestamps. What vmagent sends, and how, is read
+from the request log (`Gregoreo.requests`), which records each request's
+Content-Encoding and gregoreo's answer.
+
+What these pin about vmagent's protocol, against the real thing (ADR 0033,
+"vmagent's protocol is zstd", which Tasks 4 and 5 read from its source):
+- v1.158 asks nothing: its first write is zstd, and on a 204 it stays zstd;
+- on a 415 to zstd it resends as snappy and stays on snappy;
+- v1.115 asks `?get_vm_proto_version=1` first, and gregoreo's `1` makes it zstd;
+- with more than one queue, a block retried after a 503 can arrive after a
+  newer one of the same series (see `test_vmagent_retries_are_idempotent`).
+"""
+
+import pytest
+
+from tests.containers.conftest import (
+    VMAGENT_PROBING_IMAGE,
+    Gregoreo,
+    assert_counter_has_no_gap_and_no_repeat,
+    assert_events,
+    eventually,
+)
+from tests.containers.targets import COUNTER
+
+pytestmark = pytest.mark.containers
+
+DROPPED = "vmagent_remotewrite_packets_dropped_total"
+RETRIES = "vmagent_remotewrite_retries_count_total"
+
+
+def _acked_counter(gregoreo: Gregoreo) -> int:
+    return int(max(gregoreo.acked_values(COUNTER), default=0))
+
+
+def _writes(gregoreo: Gregoreo) -> list[tuple[str | None, int]]:
+    """(Content-Encoding, status) of every write, probes left out."""
+    return [(r.content_encoding, r.status) for r in gregoreo.requests if not r.query]
+
+
+@pytest.mark.parametrize(
+    ("flags", "encoding"),
+    [((), "zstd"), (("-remoteWrite.forcePromProto",), "snappy")],
+    ids=["zstd", "forcePromProto"],
+)
+def test_wal_counter_has_no_gap_and_no_repeat(
+    gregoreo_server, metrics_target, vmagent, flags, encoding
+):
+    gregoreo = gregoreo_server()
+    sender = vmagent(metrics_target, gregoreo, *flags)
+    eventually(lambda: _acked_counter(gregoreo) >= 8, what="8 scrapes acknowledged")
+    assert {e for e, _ in _writes(gregoreo)} == {encoding}
+
+    contents = gregoreo.read_back()
+    assert len(assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)) >= 8
+    assert_events(contents, {"ConfigApplied": 1})
+    assert sender.metric(DROPPED) == 0
+
+
+def test_vmagent_stays_on_zstd(gregoreo_server, metrics_target, vmagent):
+    # The current vmagent (v1.116 and later) asks nothing: its first block is
+    # zstd, and it keeps sending zstd for as long as it hears no 415 or 400.
+    gregoreo = gregoreo_server()
+    vmagent(metrics_target, gregoreo)
+    eventually(lambda: _acked_counter(gregoreo) >= 8, what="8 scrapes acknowledged")
+
+    assert not [r for r in gregoreo.requests if r.query], "a current vmagent sent a probe"
+    writes = _writes(gregoreo)
+    assert writes and set(writes) == {("zstd", 204)}
+    contents = gregoreo.read_back()
+    assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
+    assert_events(contents, {"ConfigApplied": 1})
+
+
+def test_vmagent_falls_back_to_remote_write(gregoreo_server, metrics_target, vmagent):
+    # gregoreo plays a receiver that reads only Prometheus' remote write, as it
+    # did before it read zstd: 415 to zstd (a test override of its answer).
+    # vmagent resends as snappy, stays on it, and loses nothing.
+    def refuse_zstd(headers, path):
+        if headers.get("Content-Encoding") == "zstd":
+            return 415, b"zstd is not read here\n"
+        return None
+
+    gregoreo = gregoreo_server(answer=refuse_zstd)
+    sender = vmagent(metrics_target, gregoreo)
+    eventually(lambda: _acked_counter(gregoreo) >= 8, what="8 scrapes acknowledged")
+
+    writes = _writes(gregoreo)
+    first_snappy = writes.index(("snappy", 204))
+    assert set(writes[:first_snappy]) == {("zstd", 415)}, writes
+    assert set(writes[first_snappy:]) == {("snappy", 204)}, "back to zstd after falling back"
+    contents = gregoreo.read_back()
+    assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
+    assert_events(contents, {"ConfigApplied": 1})
+    assert sender.metric(DROPPED) == 0
+
+
+def test_probing_vmagent_is_switched_to_zstd_by_the_probe(gregoreo_server, metrics_target, vmagent):
+    # vmagent up to v1.115 asks first; gregoreo's 200 and `1` make it send zstd.
+    gregoreo = gregoreo_server()
+    vmagent(metrics_target, gregoreo, image=VMAGENT_PROBING_IMAGE)
+    eventually(lambda: _acked_counter(gregoreo) >= 5, what="5 scrapes acknowledged")
+
+    probe, *writes = gregoreo.requests
+    assert (probe.query, probe.body_size, probe.status) == ("get_vm_proto_version=1", 0, 200)
+    assert {(r.content_encoding, r.status) for r in writes} == {("zstd", 204)}
+    contents = gregoreo.read_back()
+    assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
+    assert_events(contents, {"ConfigApplied": 1})
+
+
+def test_vmagent_retries_are_idempotent(gregoreo_server, metrics_target, vmagent):
+    # One queue: what gregoreo needs of a vmagent (README, ADR 0033). With
+    # several (its default is 2 per CPU), the blocks held back by the 503s
+    # are retried by several workers at once, so a newer block of a series
+    # can land before an older one. gregoreo refuses the older as out of
+    # order (400, series only grow in time), vmagent drops it ("skipping the
+    # block"), and a 400 also makes it give up zstd for good. Seen in this
+    # test with the default: counter values 4 to 6 missing from the WAL.
+    gregoreo = gregoreo_server()
+    sender = vmagent(metrics_target, gregoreo, "-remoteWrite.queues=1")
+    eventually(lambda: _acked_counter(gregoreo) >= 3, what="3 scrapes acknowledged")
+
+    gregoreo.unavailable_for(4.0)
+    held_at = metrics_target.scrapes
+    eventually(lambda: any(r.status == 503 for r in gregoreo.requests), what="a 503")
+    eventually(lambda: _acked_counter(gregoreo) >= held_at + 6, what="caught up after the 503s")
+
+    assert {e for e, _ in _writes(gregoreo)} == {"zstd"}
+    contents = gregoreo.read_back()
+    values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
+    assert set(range(held_at, held_at + 6)) <= set(values)
+    assert_events(contents, {"ConfigApplied": 1})
+    assert sender.metric(DROPPED) == 0
+    assert sender.metric(RETRIES) > 0

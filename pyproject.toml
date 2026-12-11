@@ -10,7 +10,13 @@ dependencies = []
 pythonpath = ["."]
 testpaths = ["tests"]
 # The coverage gate runs with every pytest, locally and in CI (docs/adr/0024).
-addopts = "--cov --cov-report=term-missing"
+# The container tests (tests/containers) are deselected: they need a container
+# runtime and minutes, and sit outside the gate. `-m containers` runs them
+# (a later -m replaces this one), with --no-cov.
+addopts = '--cov --cov-report=term-missing -m "not containers"'
+markers = [
+    "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",
+]
 
 [tool.coverage.run]
 # Branch coverage, not just lines: an `if` whose else never ran is an
@@ -36,6 +42,7 @@ dev = [
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.6",
+    "testcontainers>=4.15.0",
     "zstandard>=0.26.0",
 ]
 

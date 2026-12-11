@@ -1,0 +1,143 @@
+"""A real Prometheus writing to gregoreo (docs/adr/0024, Real senders; ADR 0033).
+
+Every test ends on `read_back`: what a fresh store recovers from the log,
+never the running store's memory. Prometheus' own TSDB is the oracle for
+what gregoreo's WAL must hold (`prometheus_raw_samples`), and the target's
+counter, one more per scrape, is the oracle that needs no sender API.
+"""
+
+import pytest
+
+from gregoreo.domain.checks import CheckState
+from gregoreo.domain.delivery import Delivered
+from tests.containers.conftest import (
+    JOB,
+    Gregoreo,
+    assert_counter_has_no_gap_and_no_repeat,
+    assert_events,
+    assert_wal_equals_prometheus,
+    eventually,
+    key,
+    prometheus_config,
+    prometheus_raw_samples,
+)
+from tests.containers.targets import COUNTER, GAUGE
+
+pytestmark = pytest.mark.containers
+
+FAILED = "prometheus_remote_storage_samples_failed_total"
+RETRIED = "prometheus_remote_storage_samples_retried_total"
+SELECTOR = f'{{job="{JOB}"}}'
+
+
+def _acked_counter(gregoreo: Gregoreo) -> int:
+    """The highest counter value gregoreo acknowledged (204), 0 for none."""
+    return int(max(gregoreo.acked_values(COUNTER), default=0))
+
+
+def test_prometheus_remote_write_lands_with_its_labels(gregoreo_server, metrics_target, prometheus):
+    gregoreo = gregoreo_server()
+    sender = prometheus(prometheus_config(metrics_target, gregoreo, external_labels={"site": "it"}))
+    want = {
+        "__name__": "up_test",
+        "job": JOB,
+        "instance": f"{gregoreo.host_alias}:{metrics_target.port}",
+        "site": "it",
+    }
+    eventually(lambda: any(labels == want for labels, _, _ in gregoreo.acked("up_test")))
+    assert sender.metric(FAILED) == 0
+
+    contents = gregoreo.read_back()
+    assert contents.samples[key(want)], "no up_test in the WAL"
+    assert {v for _, v in contents.samples[key(want)]} == {1.0}
+    assert_events(contents, {"ConfigApplied": 1})
+
+
+def test_wal_equals_what_prometheus_scraped(gregoreo_server, metrics_target, prometheus):
+    gregoreo = gregoreo_server()
+    sender = prometheus(prometheus_config(metrics_target, gregoreo, external_labels={"site": "it"}))
+    eventually(lambda: _acked_counter(gregoreo) >= 10, what="10 scrapes acknowledged")
+
+    contents = gregoreo.read_back()
+    oracle = prometheus_raw_samples(sender, SELECTOR, "10m", {"site": "it"})
+    assert assert_wal_equals_prometheus(contents, oracle) >= 7
+    assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
+    assert_events(contents, {"ConfigApplied": 1})
+    assert sender.metric(FAILED) == 0
+
+
+def test_wal_counter_has_no_gap_and_no_repeat(gregoreo_server, metrics_target, prometheus):
+    gregoreo = gregoreo_server()
+    prometheus(prometheus_config(metrics_target, gregoreo))
+    eventually(lambda: _acked_counter(gregoreo) >= 8, what="8 scrapes acknowledged")
+
+    values = assert_counter_has_no_gap_and_no_repeat(gregoreo.read_back(), COUNTER)
+    assert len(values) >= 7
+
+
+def test_restart_mid_stream_loses_and_duplicates_nothing(
+    gregoreo_server, metrics_target, prometheus
+):
+    gregoreo = gregoreo_server()
+    sender = prometheus(prometheus_config(metrics_target, gregoreo))
+    eventually(lambda: _acked_counter(gregoreo) >= 5, what="5 scrapes acknowledged")
+
+    gregoreo.stop()  # while Prometheus scrapes and writes
+    down_at = metrics_target.scrapes
+    eventually(lambda: metrics_target.scrapes >= down_at + 3, what="3 scrapes while down")
+    gregoreo.start()  # the same directory, the same port
+    up_at = metrics_target.scrapes
+    eventually(lambda: _acked_counter(gregoreo) >= up_at + 3, what="3 scrapes after the restart")
+
+    contents = gregoreo.read_back()
+    oracle = prometheus_raw_samples(sender, SELECTOR, "10m")
+    assert assert_wal_equals_prometheus(contents, oracle) >= up_at + 2
+    values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
+    assert set(range(down_at, up_at + 1)) <= set(values), "the scrapes while down are missing"
+    assert_events(contents, {"ConfigApplied": 1})  # a restart on the same config writes none
+    assert sender.metric(FAILED) == 0
+    assert sender.metric(RETRIED) > 0
+
+
+def test_prometheus_retries_are_idempotent(gregoreo_server, metrics_target, prometheus):
+    gregoreo = gregoreo_server()
+    sender = prometheus(prometheus_config(metrics_target, gregoreo))
+    eventually(lambda: _acked_counter(gregoreo) >= 3, what="3 scrapes acknowledged")
+
+    gregoreo.unavailable_for(4.0)
+    held_at = metrics_target.scrapes
+    eventually(lambda: any(r.status == 503 for r in gregoreo.requests), what="a 503")
+    eventually(lambda: _acked_counter(gregoreo) >= held_at + 6, what="caught up after the 503s")
+
+    contents = gregoreo.read_back()
+    oracle = prometheus_raw_samples(sender, SELECTOR, "10m")
+    assert_wal_equals_prometheus(contents, oracle)
+    values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
+    assert set(range(held_at, held_at + 6)) <= set(values)
+    assert_events(contents, {"ConfigApplied": 1})
+    assert sender.metric(FAILED) == 0
+    assert sender.metric(RETRIED) > 0
+
+
+def test_a_check_fires_from_prometheus_samples(gregoreo_server, metrics_target, prometheus):
+    hot = {"type": "threshold", "name": "hot", "matcher": {"__name__": GAUGE}, "threshold": 1}
+    gregoreo = gregoreo_server(checks=(hot,))
+    prometheus(prometheus_config(metrics_target, gregoreo))
+    eventually(lambda: gregoreo.acked_values(GAUGE) == {0.0}, what="the gauge at 0")
+
+    def states():
+        return [n.to_state for n in gregoreo.notifier.sent if n.check == "hot"]
+
+    metrics_target.gauge = 5.0
+    eventually(lambda: states() == [CheckState.FIRING], what="FIRING delivered")
+    metrics_target.gauge = 0.0
+    eventually(lambda: states() == [CheckState.FIRING, CheckState.OK], what="OK delivered")
+
+    contents = gregoreo.read_back()
+    assert_events(contents, {"ConfigApplied": 1, "Delivered": 2})
+    [firing, resolved] = [d for e in contents.of(Delivered) for d in e.deliveries]
+    assert (firing.check, firing.state) == ("hot", CheckState.FIRING)
+    assert (resolved.check, resolved.state) == ("hot", CheckState.OK)
+    # Each decided by a sample in the WAL, of the gauge, at the value that crossed.
+    assert contents.sample_at[firing.lsn][2] == 5.0
+    assert contents.sample_at[resolved.lsn][2] == 0.0

@@ -53,7 +53,13 @@ from gregoreo.application import TimeSeriesStore
 from gregoreo.application.store import BatchResult
 from gregoreo.infrastructure import remote_write, snappy
 from gregoreo.infrastructure.remote_write import TimeSeries
-from gregoreo.infrastructure.writer import MAX_QUEUE, Unavailable, Writer, exit_process
+from gregoreo.infrastructure.writer import (
+    MAX_QUEUE,
+    Unavailable,
+    Writer,
+    admit_every_request,
+    exit_process,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -535,6 +541,7 @@ def serve(
     max_queue: int = MAX_QUEUE,
     timeout: float = REQUEST_TIMEOUT,
     on_fatal: Callable[[], None] = exit_process,
+    before_submit: Callable[[], None] = admit_every_request,
 ) -> None:
     """Serve ingestion until shut down. Port 8428 is VictoriaMetrics' default, on purpose.
 
@@ -542,7 +549,8 @@ def serve(
     it is closed when this returns. After a log failure the server shuts
     itself down, answers what waits with 503, waits for the handlers to send
     their answers (at most `timeout`), and then calls `on_fatal` (by default
-    the process exits; tests inject one that doesn't).
+    the process exits; tests inject one that doesn't). `before_submit` is
+    the writer's test hook (see `Writer`): what it raises is answered 503.
     """
     failed = threading.Event()
     server: _Server | None = None
@@ -554,7 +562,7 @@ def serve(
         assert server is not None  # a request reached the writer, so it serves
         server.shutdown()
 
-    writer = Writer(store, max_queue=max_queue, on_fatal=fatal)
+    writer = Writer(store, max_queue=max_queue, on_fatal=fatal, before_submit=before_submit)
     writer.start()
     try:
         server = _Server((host, port), handler(writer, timeout), close_timeout=timeout)

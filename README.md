@@ -270,12 +270,20 @@ remote_write:
 In vmagent:
 
 ```sh
-vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write
+vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write -remoteWrite.queues=1
 ```
 
 vmagent sends its own protocol, the same request compressed with zstd instead
 of snappy (up to about 4x fewer bytes), and gregoreo reads it with Python's
 standard library. `-remoteWrite.forcePromProto` makes it send snappy instead.
+
+`-remoteWrite.queues=1` keeps each series in time order. With several queues
+(the default is two per CPU), blocks held back by a 503 or a slow write are
+retried by several workers at once, so a newer block of a series can arrive
+before an older one. gregoreo keeps a series in time order and refuses the
+older one (400); vmagent then drops that block, and the samples are lost
+(ADR 0033, "What the real senders do"). Prometheus needs nothing: it sends
+each series through one shard, in order.
 
 ### HA pairs of scrapers
 
@@ -402,3 +410,27 @@ uv run ruff format
 CI runs the tests, the linter and a formatting check on every push to `master` and on pull requests; the tests run
 on Linux and macOS, which make writes durable differently (`fdatasync` and
 `F_FULLFSYNC`).
+
+### Testing
+
+`uv run pytest` runs the unit tests with the 100% branch coverage gate
+(ADR 0024). Tests against real Prometheus and vmagent containers
+(`tests/containers`, ADR 0024 "Real senders") are left out of it: they need
+a container runtime and take a few minutes. Run them with:
+
+```sh
+uv run pytest -m containers --no-cov
+```
+
+They skip, with the reason, when no runtime answers. With Docker nothing is
+to set. With Podman, point testcontainers at its socket and turn off Ryuk,
+testcontainers' reaper container, which often fails on Podman:
+
+```sh
+export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
+export TESTCONTAINERS_RYUK_DISABLED=true
+```
+
+The containers reach gregoreo on the host as `host.containers.internal`
+under Podman and `host.docker.internal` under Docker; `GREGOREO_IT_HOST`
+overrides the name. CI runs them in their own job, on Linux with Docker.

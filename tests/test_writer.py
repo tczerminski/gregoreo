@@ -44,6 +44,7 @@ from gregoreo.infrastructure.writer import (
     LogFailed,
     QueueFull,
     Stopped,
+    Unavailable,
     Writer,
 )
 
@@ -446,6 +447,43 @@ def test_a_full_queue_refuses_at_once():
     with pytest.raises(QueueFull):
         writer.submit([(CPU, 2, 1.0)])
     writer.stop()
+
+
+def test_before_submit_refuses_a_request_without_queueing_it():
+    # The test hook the container tests use to make gregoreo answer 503 for a
+    # while (tests/containers): what it raises is the request's answer, and
+    # nothing of the request reaches the queue.
+    refusing = True
+
+    def before_submit():
+        if refusing:
+            raise Unavailable("held by a test")
+
+    store = open_memory_store(MemoryMedium())
+    writer = Writer(store, before_submit=before_submit)
+    with pytest.raises(Unavailable, match="held by a test"):
+        writer.submit([(CPU, 1, 1.0)])
+    assert writer.pump_once() is False  # nothing was queued
+    refusing = False
+    future = writer.submit([(CPU, 1, 1.0)])
+    assert writer.pump_once() is True
+    assert future.result().lsns[0] is not None
+    writer.stop()
+
+
+def test_serve_answers_503_while_before_submit_refuses():
+    refusing = threading.Event()
+    refusing.set()
+
+    def before_submit():
+        if refusing.is_set():
+            raise Unavailable("held by a test")
+
+    with _serving(open_memory_store(MemoryMedium()), before_submit=before_submit) as (url, _, _):
+        status, body = _post(url, "m 1 1")
+        assert (status, body) == (503, "held by a test\n")
+        refusing.clear()
+        assert _post(url, "m 1 1") == (204, "")
 
 
 def _load(request: int, samples: int) -> str:

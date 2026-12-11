@@ -193,8 +193,11 @@ checks have run, as for the text endpoint (ADR 0015).
 
 **Not supported:**
 
-- **Remote write 2.0** (`io.prometheus.write.v2.Request`): 415, so the
-  sender can fall back to 1.0.
+- **Remote write 2.0** (`io.prometheus.write.v2.Request`): 415, the answer
+  the 2.0 spec gives a sender to fall back on. Prometheus 3.17 does not fall
+  back: it drops every batch and counts its samples failed (below, "What
+  the real senders do"). A Prometheus configured for 2.0 must be set back
+  to 1.0 to write to gregoreo.
 - **Native histograms:** refused per series and counted (above). Classic
   histograms (`_bucket` series) are plain floats and work.
 - **Exemplars and metadata:** skipped, as unknown protobuf fields are.
@@ -269,6 +272,13 @@ safe):
   `max_shards` (50) wait at once.
 - **The log failed** (fail-stop, below).
 - **The server is stopping.**
+- **A test holds it** (`before_submit`, an injected callable, by default
+  doing nothing): the container tests make gregoreo answer 503 for a few
+  seconds and watch the real senders retry (ADR 0024, "Real senders").
+  Options were stopping the server (a refused connection: another path in
+  the sender, a network error rather than a 503), a proxy container in
+  front of gregoreo (one more image to pin, and the 503 not gregoreo's
+  own), or this hook; its cost is one call of an empty function per request.
 
 **Fail-stop.** `append_batch` never raises for a bad sample (it rejects them
 one by one), so when it raises, the log failed. A merged batch spans several
@@ -320,3 +330,55 @@ own HTTP thread, so it stops neither the writer nor anyone else's request.
 A client gone (a reset, a broken pipe, the request timeout) is one log line,
 not a traceback: it happens every day and is not gregoreo's error. Any other
 error in a handler keeps the traceback.
+
+## What the real senders do
+
+Checked on 2026-12-11 against Prometheus v3.17.0 and vmagent v1.158.0 (and
+v1.115.0 for the probe) in containers (`tests/containers`, ADR 0024 "Real
+senders"). Where it confirms what was read from their source above, it is
+said so; where it differs, what changed.
+
+- **Prometheus, 503s and restarts: confirmed.** While gregoreo answers 503,
+  or is down (connection refused), Prometheus retries with backoff and
+  then resends. Afterwards gregoreo's WAL equals Prometheus' own TSDB
+  sample for sample, and Prometheus counts no failed sample: the resends
+  that were written already are duplicates, answered 204.
+- **Prometheus and remote write 2.0: no fallback.** Configured with
+  `protobuf_message: io.prometheus.write.v2.Request`, Prometheus 3.17 sends
+  every batch as 2.0, logs the 415 as a "non-recoverable error", drops the
+  batch, counts its samples in
+  `prometheus_remote_storage_samples_failed_total`, and sends the next
+  batch as 2.0 again. Nothing is retried and nothing is written. The 415
+  stays the right answer (it says why, and a sender that does fall back
+  can), but it rescues no data; "so the sender can fall back" above is
+  corrected.
+- **vmagent v1.158: confirmed.** No probe; its first write is zstd, and on
+  204 it stays on zstd. To a 415 it resends the block as snappy and stays
+  on snappy, losing nothing.
+- **vmagent v1.115's probe: confirmed.** `POST
+  /api/v1/write?get_vm_proto_version=1` with an empty body (and a
+  `Content-Encoding: snappy` header); gregoreo's `200` with `1` makes every
+  later write zstd.
+- **vmagent with several queues reorders a series: new.** vmagent sends
+  from several queues at once (`-remoteWrite.queues`, by default two per
+  CPU). After a spell of 503s, the blocks held back are retried by several
+  workers at once, and a newer block of a series lands before an older
+  one. gregoreo keeps each series in time order (checks measure time
+  from samples; `Series` in `domain/series.py`), so it refuses the older
+  samples as out of order, with 400; vmagent then drops the block
+  ("rejected (skipping the block)"). The test saw three scrapes lost in a
+  row. A 400 also makes vmagent give
+  up zstd for good (as read from its source: it takes a 400 as "the
+  protocol may be wrong"), so after that it sends snappy. Prometheus does
+  not reorder: it sends each series through one shard, in order.
+
+  What changes: the README tells vmagent users to set
+  `-remoteWrite.queues=1`, and the container test of vmagent's retries
+  runs with it: then nothing is lost and vmagent stays on zstd. Options
+  were this, accepting samples out of order within a window (a change to
+  the series model and to how checks see time, a decision of its own),
+  or answering an out-of-order sample 204 (no 400, so no fall back to
+  snappy, but the sample is lost all the same, and silently). The cost
+  of one queue: one request in flight per vmagent, which gregoreo's
+  writer would merge with the others anyway. Left open: whether gregoreo
+  should take a series' samples out of order at all.

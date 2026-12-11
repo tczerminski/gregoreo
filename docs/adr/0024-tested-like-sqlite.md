@@ -88,3 +88,67 @@ What we take, adapted to a Python prototype:
 - Coverage is not correctness: 100% says every branch ran, not that every
   combination of conditions was checked. Mutation testing is the
   occasional answer to that.
+
+## Real senders
+
+Added 2026-12-11, with remote write (ADR 0033). The unit tests prove that
+gregoreo agrees with the remote write spec and with reference libraries.
+`tests/containers` proves that it agrees with the senders themselves, run
+as they run in production: a real Prometheus and a real vmagent in
+containers (testcontainers), scraping a `/metrics` server in the test
+process and writing to a real gregoreo served in a thread. That is where a
+spec and an implementation drift: retries, queues and resharding, vmagent's
+protocol choice, Prometheus' answer to a 415.
+
+**What every test asserts on.** What is in the log, read back as a new
+process would: the server is stopped, the log's events are read straight
+from it (every CRC, the hash chain and the catalog checked), and a fresh
+store is opened on it with the same config and a notifier that is down, so
+recovery as a whole must succeed and it writes nothing. Never the running
+store's memory. The oracles:
+
+- **Prometheus' own TSDB.** A range vector in an instant query
+  (`{job="t"}[10m]`) returns Prometheus' raw samples with their exact
+  timestamps. Prometheus wrote them and sent them, so over the steady
+  window gregoreo's WAL must hold exactly them: the same series and labels
+  (plus `external_labels`, minus `__replica__`), the same timestamps, the
+  values bit for bit, nothing missing, extra or twice. Across a restart of
+  gregoreo and across a spell of 503s too.
+- **A counter that grows by 1 per scrape**, for vmagent, which has no query
+  API: its values in the WAL must be consecutive integers at strictly
+  increasing timestamps, so a lost sample is a gap and a duplicate a repeat.
+- **The exact events.** The non-sample events are exactly those the
+  scenario implies, as a multiset: one definition per series, one
+  `ConfigApplied`, one `HaConfigApplied` with HA on, the elections and
+  failovers, the check's deliveries.
+- **The audit agrees with the WAL** (ADR 0031): every fact in the WAL is in
+  the audit at its LSN and every decision audited has its sample there.
+- **The request log.** A subclass of gregoreo's handler, set in `serve`'s
+  `ready` callback, records every request's encoding and answer, and the
+  samples gregoreo acknowledged; the tests wait on those, never on a fixed
+  sleep, and read vmagent's protocol choice from them.
+
+**Two logs.** The tests that ask about durability across a restart run on
+`open_store`, the one-file WAL on disk. Those that ask about the audit and
+HA run on the segmented log (`TenantLog`), with segments small enough that
+the traffic rolls them; it has no disk medium yet (ADR 0023), so it runs
+over the memory medium, and a restart is `MemoryMedium.crash()`. Options
+were one log for all (disk only has no audit to check, memory only has
+nothing on disk) or this.
+
+**Rules.**
+
+- Images pinned by version and digest (the multi-arch index, so the pin
+  runs on arm64 and amd64), the newest releases on the date in the comment.
+- Fast settings: a scrape a second, a batch sent within a second, a retry
+  after 100 ms. Still real time: the whole set takes a few minutes.
+- Outside the 100% coverage gate, like the fuzz file: deselected by default
+  (`-m "not containers"` in `addopts`), run with `-m containers --no-cov`,
+  skipped with the reason when no container runtime answers, and run in CI
+  in a job of their own, on Linux (GitHub's macOS runners have no Docker).
+- A test hook in production code only where nothing else reaches: the
+  writer's `before_submit`, which makes gregoreo answer 503 for a while.
+  It is an injected callable that does nothing by default, with its own
+  unit test, so the gate holds without the containers.
+- What they found about the real senders goes into the ADR of the feature
+  (ADR 0033, "What the real senders do").

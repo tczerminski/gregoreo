@@ -89,6 +89,10 @@ class Stopped(Unavailable):
     """The writer is stopping and takes no more requests."""
 
 
+def admit_every_request() -> None:
+    """`before_submit`'s default: refuse nothing."""
+
+
 def exit_process() -> None:  # pragma: no cover (it would end the test run, ruling R3)
     """Fail-stop's default: exit at once with EX_SOFTWARE (70), so the supervisor restarts us.
 
@@ -113,9 +117,22 @@ class Writer:
         max_queue: int = MAX_QUEUE,
         max_batch_samples: int = MAX_BATCH_SAMPLES,
         on_fatal: Callable[[], None] = exit_process,
+        before_submit: Callable[[], None] = admit_every_request,
     ) -> None:
         """`on_fatal` is called on the writer thread after a log failure, once every
-        waiting request has its LogFailed; tests inject one that doesn't exit."""
+        waiting request has its LogFailed; tests inject one that doesn't exit.
+
+        `before_submit` is a test hook, called at the start of every `submit`:
+        what it raises (an `Unavailable`) is the request's answer, a 503, and
+        the request is not queued. The container tests use it to make gregoreo
+        answer 503 for a while, and watch a real Prometheus or vmagent retry
+        (tests/containers). Why a hook in production code: the options were
+        stopping the server (a refused connection, which is another path in
+        the sender: a network error, not a 503), a proxy container in front
+        of gregoreo (one more image to pin, and the 503 would not come from
+        gregoreo's own code), or this, an injected callable that defaults to
+        doing nothing. The cost on the hot path is one call of an empty
+        function per request, not per sample."""
         if max_queue < 1:
             # queue.Queue(0) means no bound at all: the bound on memory would
             # silently be gone, so a queue that holds nothing is refused.
@@ -124,6 +141,7 @@ class Writer:
         self.max_batch_samples = max_batch_samples
         self._store = store
         self._on_fatal = on_fatal
+        self._before_submit = before_submit
         # Bounded, so a stalled log turns into 503s instead of unbounded memory.
         self._queue: queue.Queue[Any] = queue.Queue(max_queue)
         # Why a lock: a submit must not slip into the queue after stop() or a
@@ -145,10 +163,12 @@ class Writer:
     def submit(self, samples: Samples) -> Future[BatchResult]:
         """Queue one request's samples; the future gets its part of the batch result.
 
-        Raises QueueFull when `max_queue` requests already wait, and the refusal
-        in force once the writer stopped or the log failed. The future raises
+        Raises what `before_submit` raises, QueueFull when `max_queue` requests
+        already wait, and the refusal in force once the writer stopped or the
+        log failed. The future raises
         LogFailed or Stopped if the request was queued but never written.
         """
+        self._before_submit()
         future: Future[BatchResult] = Future()
         with self._lock:
             if self._refusal is not None:
