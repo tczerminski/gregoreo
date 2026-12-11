@@ -31,8 +31,13 @@ fail_under = 100
 show_missing = true
 
 [dependency-groups]
+# cramjam and protobuf are in both groups: the benchmark encodes remote write
+# with them (bench/remote_write_client.py), and the tests' reference encoder
+# is its oracle (tests/rw_reference.py). Never runtime dependencies.
 bench = [
+    "cramjam>=2.15.0",
     "matplotlib>=3.11.2",
+    "protobuf>=7.37.0",
     "psutil>=7",
 ]
 dev = [
@@ -47,7 +52,8 @@ dev = [
 ]
 
 [tool.uv]
-# `uv run python -m bench ...` needs the charting libraries; they are never runtime deps.
+# `uv run python -m bench ...` needs the charting libraries and the remote write
+# encoder's; they are never runtime deps.
 default-groups = ["dev", "bench"]
 
 [tool.ruff]

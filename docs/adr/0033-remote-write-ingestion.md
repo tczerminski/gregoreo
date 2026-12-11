@@ -222,6 +222,9 @@ checks have run, as for the text endpoint (ADR 0015).
 - A body over `MAX_BODY` is refused on its header and never read. The
   sender may then see a connection reset instead of the 413. No known sender
   sends a body near that size.
+- The stack benchmark feeds gregoreo and VictoriaMetrics through
+  `/api/v1/write` (ADR 0014, "Remote write and HA pairs"), so what it
+  measures is the production input path, decoding included.
 
 ## Writer thread
 

@@ -11,8 +11,16 @@ comparison is stack against stack.
 What is compared:
 - The whole stacks, first: gregoreo's one process against VictoriaMetrics +
   vmalert together (CPU, RSS, disk). Both get the same samples the same way:
-  the harness POSTs every scrape, in Prometheus' text format with timestamps,
-  to /api/v1/import/prometheus of either (gregoreo.infrastructure.http_ingest).
+  the harness is the sender, and POSTs every scrape as Prometheus' remote
+  write does (protobuf, snappy, at most SAMPLES_PER_REQUEST samples per
+  request) to /api/v1/write of either: the path a real deployment feeds both
+  stacks through (ADR 0014, ADR 0033). `--protocol text` sends the Prometheus
+  text format to /api/v1/import/prometheus instead, the path of the runs
+  before remote write existed, to compare with them.
+- `--ha`: an HA pair of senders (see `_drive`, ADR 0034). Each scrape is sent
+  twice, by replicas r0 and r1 with the same `gregoreo_cluster`; gregoreo
+  keeps the leader's samples, VictoriaMetrics drops the replica label and
+  deduplicates (see `_run_vm`).
 - Storage alone (K=0: VictoriaMetrics without vmalert, gregoreo without
   checks), so the totals can be split into storing and alerting. This part is
   mostly Go against Python, and is reported as such.
@@ -55,18 +63,21 @@ import tempfile
 import threading
 import time
 import urllib.request
-from dataclasses import asdict, dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import psutil
 
+from bench.remote_write_client import HEADERS, encode_write_request
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.run import cpu_model
 from bench.tools import VERSION, binary
 from bench.workload import Workload
 from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.infrastructure.remote_write import TimeSeries
 
 METRIC = "bench_value"
 SCRAPE_S = 10
@@ -75,6 +86,22 @@ WARMUP_S = 30
 SEED = 7
 DEFAULT_DELAY_S = 30  # VictoriaMetrics' -search.latencyOffset and vmalert's -rule.evalDelay
 TUNED_DELAY_S = 1
+LEAD_S = 2  # from start to tick 0: time to encode the first scrape before it is due
+
+PROTOCOLS = ("remote_write", "text")
+# Prometheus' default `max_samples_per_send`. A scrape of N series is
+# ceil(N / 2000) requests. Options were one request per scrape (what the
+# text path did: the fewest requests, so the least per-request cost in
+# either stack, which flatters whichever pays more per request, and at
+# N=100,000 a ~10 MiB body Prometheus would never send), vmagent's
+# -remoteWrite.maxRowsPerBlock (10,000), or Prometheus' (this): the smaller
+# of the two real senders' requests, so per-request costs are not hidden.
+SAMPLES_PER_REQUEST = 2000
+# The HA pair's labels, gregoreo's defaults (HaConfig, ADR 0035).
+HA_CLUSTER = "bench"
+HA_CLUSTER_LABEL = "gregoreo_cluster"
+HA_REPLICA_LABEL = "__replica__"
+HA_REPLICAS = ("r0", "r1")
 
 
 @dataclass(frozen=True)
@@ -84,11 +111,19 @@ class StackConfig:
     k: int  # 0: storage only, no alerting (the baseline)
     interval: int = 0  # vmalert's evaluation interval, s
     tuned: bool = False
+    protocol: str = "remote_write"  # how the harness sends: one of PROTOCOLS
+    ha: bool = False  # two replicas of one HA cluster send every scrape
+
+    def __post_init__(self) -> None:
+        if self.protocol not in PROTOCOLS:
+            raise ValueError(f"unknown protocol {self.protocol!r}, one of {PROTOCOLS}")
 
     @property
     def name(self) -> str:
         tail = f"-i{self.interval}" if self.system == "vm" and self.k else ""
-        return f"{self.system}-n{self.n}-k{self.k}{tail}{'-tuned' if self.tuned else ''}"
+        tail += "-tuned" if self.tuned else ""
+        tail += "-text" if self.protocol == "text" else ""
+        return f"{self.system}-n{self.n}-k{self.k}{tail}{'-ha' if self.ha else ''}"
 
     @property
     def tail_s(self) -> int:
@@ -321,30 +356,100 @@ def _disk_mib(path: Path) -> float:
     return round(sum(f.stat().st_size for f in path.rglob("*") if f.is_file()) / 2**20, 1)
 
 
-def _drive(import_url: str, workload: Workload, ticks: int, meter: _Meter) -> tuple[float, dict]:
-    """Send every scrape to `import_url` in real time; measure from WARMUP_S to the end.
+class _Sender:
+    """One sender's requests for a scrape: a Prometheus, or one replica of an HA pair.
 
-    Both stacks are driven by this one function: the same body, the same
-    timestamps, the same endpoint path, one POST per scrape (as vmagent or a
-    Prometheus remote write would batch). Returns tick 0's wall time and
-    the meter's numbers.
+    The label sets are built once, here: they are the same every scrape,
+    and building them is the harness's cost, not either stack's.
     """
-    prefixes = [_selector(labels) for labels in workload.labels]
-    t0 = time.time() + 2
-    late = []
-    for t in range(ticks):
-        due = t0 + t * SCRAPE_S
-        _sleep_until(due)
-        late.append(time.time() - due)
-        if t == WARMUP_S // SCRAPE_S:
-            meter.start()
-        ms = int(due * 1000)
-        # Building the body is the harness's cost, not either stack's.
-        values = workload.scrape(t)
-        body = "\n".join(f"{prefixes[i]} {v!r} {ms}" for i, v in enumerate(values))
-        req = urllib.request.Request(import_url, data=body.encode(), method="POST")
-        with urllib.request.urlopen(req, timeout=60) as r:
+
+    def __init__(
+        self, base_url: str, workload: Workload, protocol: str, replica: str | None
+    ) -> None:
+        self.protocol = protocol
+        ha = {HA_CLUSTER_LABEL: HA_CLUSTER, HA_REPLICA_LABEL: replica} if replica else {}
+        if protocol == "text":
+            self.url = f"{base_url}/api/v1/import/prometheus"
+            self.prefixes = [_selector(labels | ha) for labels in workload.labels]
+        else:
+            self.url = f"{base_url}/api/v1/write"
+            # Sorted by name, as Prometheus sends them.
+            self.labels = [
+                tuple(sorted({"__name__": METRIC, **labels, **ha}.items()))
+                for labels in workload.labels
+            ]
+
+    def requests(self, values: list[float], ms: int) -> list[urllib.request.Request]:
+        if self.protocol == "text":
+            body = "\n".join(f"{self.prefixes[i]} {v!r} {ms}" for i, v in enumerate(values))
+            return [urllib.request.Request(self.url, data=body.encode(), method="POST")]
+        series = [TimeSeries(self.labels[i], ((ms, v),), 0) for i, v in enumerate(values)]
+        return [
+            urllib.request.Request(
+                self.url,
+                data=encode_write_request(series[i : i + SAMPLES_PER_REQUEST]),
+                headers=HEADERS,
+                method="POST",
+            )
+            for i in range(0, len(series), SAMPLES_PER_REQUEST)
+        ]
+
+
+def _send(requests: list[urllib.request.Request]) -> None:
+    """One sender's requests for one scrape, in order, each after the last was answered.
+
+    In order, one at a time: as vmagent with `-remoteWrite.queues=1` or
+    Prometheus with one shard sends. The container tests found that
+    vmagent's default of several queues can reorder a series' samples after
+    503s and lose them (ADR 0033, "What the real senders do"); a benchmark
+    must not depend on that, so it never sends two requests of one sender
+    at once. Any status but 2xx raises
+    (urllib's HTTPError): a run that lost samples is a failed run, not a
+    slower one, so there is no retry.
+    """
+    for request in requests:
+        with urllib.request.urlopen(request, timeout=60) as r:
             r.read()
+
+
+def _drive(
+    base_url: str, workload: Workload, ticks: int, meter: _Meter, protocol: str, ha: bool
+) -> tuple[float, dict]:
+    """Send every scrape to `base_url` in real time; measure from WARMUP_S to the end.
+
+    Both stacks are driven by this one function: the same bodies, the same
+    timestamps, the same endpoint path. Returns tick 0's wall time and the
+    meter's numbers.
+
+    Each scrape's requests are built before it is due, so encoding (up to
+    ~0.5 s at N=100,000) lands neither in the measured detection latency
+    nor in either stack's CPU.
+
+    With `ha`, two replicas send every scrape at the same time, each on its
+    own thread, as two Prometheus would. Both send the same values with the
+    same timestamps. Options were identical timestamps (this) or replicas
+    scraping at an offset, as real ones do: an offset would make which
+    copy VictoriaMetrics keeps, and so its alerts' start times, depend on
+    the offset, while gregoreo keeps the leader's samples either way. The
+    measured cost, a second copy of everything received and thrown away,
+    is the same.
+    """
+    replicas = HA_REPLICAS if ha else (None,)
+    senders = [_Sender(base_url, workload, protocol, r) for r in replicas]
+    t0 = time.time() + LEAD_S
+    late = []
+    with ThreadPoolExecutor(max_workers=len(senders)) as pool:
+        for t in range(ticks):
+            due = t0 + t * SCRAPE_S
+            ms = int(due * 1000)
+            values = workload.scrape(t)
+            batches = [s.requests(values, ms) for s in senders]
+            _sleep_until(due)
+            late.append(time.time() - due)
+            if t == WARMUP_S // SCRAPE_S:
+                meter.start()
+            for done in [pool.submit(_send, b) for b in batches]:
+                done.result()
     _sleep_until(t0 + ticks * SCRAPE_S)
     row = meter.stop()
     late.sort()
@@ -376,6 +481,20 @@ def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ti
     ]
     if cfg.tuned:
         vm_args.append(f"-search.latencyOffset={delay}s")
+    if cfg.ha:
+        # VictoriaMetrics' HA pair. It has no leader election: both replicas'
+        # samples are stored, and its documented setup is to make the two
+        # copies one series, by dropping the replica label on ingestion
+        # (-relabelConfig), then keep one sample per series per interval
+        # (-dedup.minScrapeInterval, set to the scrape interval). gregoreo
+        # instead drops a follower's samples before they are written
+        # (ADR 0034). Options were sending VictoriaMetrics one copy only
+        # (not an HA pair, it would skip the cost of the second copy) or this.
+        (d / "relabel.yml").write_text(f"- action: labeldrop\n  regex: {HA_REPLICA_LABEL}\n")
+        vm_args += [
+            f"-relabelConfig={d / 'relabel.yml'}",
+            f"-dedup.minScrapeInterval={SCRAPE_S}s",
+        ]
     procs: dict[str, subprocess.Popen] = {}
     receiver = None
     logs = []
@@ -406,7 +525,7 @@ def _run_vm(cfg: StackConfig, workload: Workload, rules: list[Rule], d: Path, ti
             _wait_healthy(f"http://127.0.0.1:{alert_port}")
 
         meter = _Meter({name: p.pid for name, p in procs.items()})
-        t0, row = _drive(f"{vm_url}/api/v1/import/prometheus", workload, ticks, meter)
+        t0, row = _drive(vm_url, workload, ticks, meter, cfg.protocol, cfg.ha)
         if receiver is not None:
             row |= _summarize(match_detections(workload, t0, SCRAPE_S, receiver.alerts()))
         for name, p in procs.items():
@@ -441,13 +560,15 @@ def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> 
         f"--wal={d / 'wal'}",
         f"--out={out}",
     ]
+    if cfg.ha:
+        args.append("--ha")
     with open(d / "gregoreo.log", "w") as log:
         procs = {"gregoreo": subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)}
         try:
             _wait_healthy(f"http://127.0.0.1:{port}")
             meter = _Meter({"gregoreo": procs["gregoreo"].pid})
             t0, row = _drive(
-                f"http://127.0.0.1:{port}/api/v1/import/prometheus", workload, ticks, meter
+                f"http://127.0.0.1:{port}", workload, ticks, meter, cfg.protocol, cfg.ha
             )
             if procs["gregoreo"].poll() is not None:
                 raise RuntimeError(f"gregoreo exited early, see {d}")
@@ -464,10 +585,11 @@ def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> 
     return row
 
 
-def run_stack(preset: StackPreset) -> Path:
+def run_stack(preset: StackPreset, protocol: str = "remote_write", ha: bool = False) -> Path:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out = Path(__file__).parent / "results" / f"stack-{stamp}"
     out.mkdir(parents=True)
+    plan = [replace(c, protocol=protocol, ha=ha) for c in preset.plan()]
     commit = subprocess.run(
         ["git", "describe", "--always", "--dirty"], capture_output=True, text=True
     ).stdout.strip()
@@ -485,11 +607,13 @@ def run_stack(preset: StackPreset) -> Path:
         "workload_ticks": preset.ticks,
         "warmup_s": WARMUP_S,
         "seed": SEED,
-        "plan": [asdict(c) for c in preset.plan()],
+        "protocol": protocol,
+        "ha": ha,
+        "samples_per_request": SAMPLES_PER_REQUEST,
+        "plan": [asdict(c) for c in plan],
     }
     (out / "meta.json").write_text(json.dumps(meta, indent=2))
     rows = []
-    plan = preset.plan()
     for i, cfg in enumerate(plan, 1):
         workload = Workload.generate("mixed", cfg.n, preset.ticks, SEED)
         rules = make_rules(workload, cfg.k) if cfg.k else []
@@ -505,8 +629,8 @@ def run_stack(preset: StackPreset) -> Path:
                 else:
                     row = _run_gregoreo(cfg, workload, work, ticks)
             finally:
-                # Logs and rules are kept with the results, failed runs included.
-                for kept in [*work.glob("*.log"), *work.glob("rules.yml")]:
+                # Logs, rules and relabeling are kept with the results, failed runs included.
+                for kept in [*work.glob("*.log"), *work.glob("*.yml")]:
                     kept.rename(d / kept.name)
         row = asdict(cfg) | row
         print("   ", {k: v for k, v in row.items() if k not in asdict(cfg)}, flush=True)

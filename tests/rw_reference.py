@@ -9,8 +9,9 @@ Why descriptors and not protoc: a generated `_pb2.py` would be a checked-in
 build artefact; `descriptor_pb2` builds the same message classes in a few lines
 of Python from the field numbers in the spec, with no tool to install.
 
-Imports nothing from pytest, so it also runs outside tests (the benchmark will
-reuse it).
+Imports nothing from pytest. The benchmark has its own copy
+(bench/remote_write_client.py: bench/ does not import tests/), pinned to this
+one byte for byte by tests/test_stack.py.
 """
 
 import cramjam

@@ -2,10 +2,15 @@
 
 gregoreo replaces a TSDB and a rule engine at once, so the benchmark compares
 this whole process with VictoriaMetrics + vmalert. Both get their samples the
-same way: the harness POSTs every scrape in Prometheus' text format to
-`/api/v1/import/prometheus`, here (gregoreo.infrastructure.http_ingest) and at
-VictoriaMetrics alike. Parsing text in Python is part of what gregoreo costs,
-so it is measured, not skipped.
+same way: the harness POSTs every scrape as remote write to `/api/v1/write`
+(or, with `--protocol text`, as Prometheus' text format to
+`/api/v1/import/prometheus`), here (gregoreo.infrastructure.http_ingest) and
+at VictoriaMetrics alike. Decoding snappy and protobuf in Python is part of
+what gregoreo costs, so it is measured, not skipped.
+
+`--ha` turns on HA pairs with the default policy (`HaConfig()`: cluster
+label `gregoreo_cluster`, replica label `__replica__`, 30 s failover), what
+`bench stack --ha` sends.
 
 On SIGTERM it writes the reference check's FIRING times to --out and exits.
 Timestamps are milliseconds, as sent; the checks' for/resolve durations, which
@@ -22,6 +27,7 @@ from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
 from gregoreo import open_store
 from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.http_ingest import serve
 
 
@@ -68,6 +74,7 @@ def main() -> None:
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--wal", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--ha", action="store_true", help="HA pairs on, the default policy")
     args = p.parse_args()
 
     workload = Workload.generate("mixed", args.n, args.duration, args.seed)
@@ -79,6 +86,7 @@ def main() -> None:
             os.path.join(args.wal, "wal.bin"),
             [scaled(r, args.scrape * 1000) for r in rules],
             notifier,
+            ha=HaConfig() if args.ha else None,
         )
         serve(store, port=args.port)  # closes the store when it returns
     finally:

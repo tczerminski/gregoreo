@@ -381,16 +381,25 @@ Poll there runs in gregoreo's own process, so it models *when* a poller
 looks (latency, misses), not what polling costs. For cost, `stack` runs the
 real competitor: VictoriaMetrics and vmalert as native processes (pinned,
 checksum-verified binaries, downloaded to `bench/.tools/` on first use),
-against gregoreo as its own process, both fed the same scrapes over HTTP:
+against gregoreo as its own process. Both are fed the same scrapes the way
+production feeds them: Prometheus remote write (snappy, at most 2,000 samples
+per request, one request at a time) to `/api/v1/write`:
 
 ```sh
 uv run python -m bench stack --preset quick   # about 13 minutes
 uv run python -m bench stack --preset full    # about 1 h 40 min
+uv run python -m bench stack --preset quick --ha             # fed by an HA pair
+uv run python -m bench stack --preset quick --protocol text  # the text format, as before
 uv run python -m bench stack-report bench/results/stack-<run>
 ```
 
-It reports the whole stack (CPU, RSS, disk, detection latency) first, and
-storage alone and alerting alone as a breakdown, in `STACK.md` (ADR 0014).
+`--ha` sends every scrape twice, from replicas `__replica__="r0"` and `"r1"`
+of one `gregoreo_cluster`. gregoreo runs with HA pairs on and keeps the
+leader's samples; VictoriaMetrics runs its own HA setup, the replica label
+dropped on ingestion and `-dedup.minScrapeInterval` set to the scrape
+interval. It reports the whole stack (CPU, RSS, disk, detection latency)
+first, and storage alone and alerting alone as a breakdown, in `STACK.md`
+(ADR 0014).
 
 ## Design decisions
 

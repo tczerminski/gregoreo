@@ -32,7 +32,7 @@ def load(results: Path) -> tuple[list[dict], dict]:
             for key, value in row.items():
                 if value in ("", None):
                     row[key] = None
-                elif key == "system":
+                elif key in ("system", "protocol"):
                     continue
                 elif value in ("True", "False"):
                     row[key] = value == "True"
@@ -247,14 +247,27 @@ def _m(v: float | None) -> str:
     return "-" if v is None else f"{v * 1000:.3g}"
 
 
+def _input_path(meta: dict) -> str:
+    """How both stacks were fed. Runs from before remote write have no `protocol`: text."""
+    if meta.get("protocol", "text") == "text":
+        how = "as Prometheus' text format to `/api/v1/import/prometheus`"
+    else:
+        how = (
+            "as Prometheus remote write (snappy, at most "
+            f"{meta['samples_per_request']:,} samples per request) to `/api/v1/write`"
+        )
+    return how + (", by an HA pair of two replicas" if meta.get("ha") else "")
+
+
 def write_report(results: Path, rows, totals, meta, rendered) -> None:
     lines = [
         "# gregoreo vs VictoriaMetrics + vmalert: the whole stack",
         "",
         f"Preset `{meta['preset']['name']}`, gregoreo `{meta['commit']}`, "
         f"VictoriaMetrics {meta['victoriametrics']}, Python {meta['python']}, {meta['cpu']}, "
-        f"{meta['os']}. Mixed workload, one scrape every {meta['scrape_s']} s sent over HTTP "
-        f"to both stacks, {meta['workload_ticks']} scrapes with anomalies and a quiet tail; "
+        f"{meta['os']}. Mixed workload, one scrape every {meta['scrape_s']} s sent to both "
+        f"stacks {_input_path(meta)}, {meta['workload_ticks']} scrapes with anomalies and a "
+        "quiet tail; "
         f"CPU and RSS read after a {meta['warmup_s']} s warm-up.",
         "",
         "| stack | N | K | CPU (millicores) | processes | RSS (MiB) | processes | disk (MiB) "
@@ -284,8 +297,9 @@ def write_report(results: Path, rows, totals, meta, rendered) -> None:
         "## Caveats",
         "",
         "- **Python against Go.** gregoreo is Python; VictoriaMetrics and vmalert are Go. "
-        "Storage alone (K=0) is mostly that difference: parsing text and appending in "
-        "Python against Go. A faster language would shrink gregoreo's side, not the other.",
+        "Storage alone (K=0) is mostly that difference: decoding the requests and "
+        "appending in Python against Go. A faster language would shrink gregoreo's side, "
+        "not the other.",
         "- **gregoreo keeps every sample in memory** (the registry; no eviction, no "
         "compression yet), so its RSS grows with the run; VictoriaMetrics keeps samples "
         "on disk, compressed. Longer runs would widen that gap.",
@@ -299,6 +313,13 @@ def write_report(results: Path, rows, totals, meta, rendered) -> None:
         "- **gregoreo's endpoint** answers after the checks have run (one request at a "
         "time); VictoriaMetrics answers once the samples are buffered.",
     ]
+    if meta.get("ha"):
+        lines.append(
+            "- **HA pair.** Both replicas send every sample. gregoreo writes the leader's and "
+            "drops the follower's before the WAL (ADR 0034); VictoriaMetrics drops the replica "
+            "label on ingestion and stores both copies, deduplicated to one sample per scrape "
+            "interval (`-dedup.minScrapeInterval`) when parts merge and on query."
+        )
     if rendered:
         lines += ["", "## Charts", ""]
         lines += [f"- `charts/{name}.svg`: {title}" for name, title in rendered]
