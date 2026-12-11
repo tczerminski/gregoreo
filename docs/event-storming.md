@@ -262,16 +262,23 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-Recovery (ADR 0038) reads the log twice, and repairs the medium last:
+Recovery (ADR 0038) reads the log twice, repairs the medium once nothing can
+refuse it any more, and only then writes: first what replay owes the audit and
+retention, then the missing facts, then this start's configs, then the first
+delivery round (`TimeSeriesStore.__init__`, in this order):
 
 ```mermaid
 flowchart LR
   start([start]):::actor --> prepass[pre-pass: read the log, collect the CheckQuarantined in force, earliest failed LSN per identity]:::command
   prepass --> replay[replay: quarantine each check at its L before dispatching L, never append]:::command
-  replay --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up → append CheckQuarantined"}}:::policy
-  missing --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
   replay -. the store refuses .-> refused{{"refused log: nothing was repaired, the medium is as found"}}:::policy
-  finish --> live[live mode]:::aggregate
+  replay --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
+  finish --> live[live mode: the store may write from here on]:::aggregate
+  live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
+  settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up → append CheckQuarantined"}}:::policy
+  missing --> ha[HaConfigApplied, if the HA config changed]:::event
+  ha --> config[ConfigApplied, if the identities changed or something must close]:::event
+  config --> deliver[first deliver: the round, its delivery fact, a roll]:::command
   unconfigured{{"a fact for an identity not configured → no-op; this start's ConfigApplied closes it"}}:::policy --> replay
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000

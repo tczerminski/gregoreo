@@ -330,10 +330,13 @@ class DeliveryFailing:
 
 @dataclass(frozen=True, slots=True)
 class DeliveryRestored:
-    """The first round that delivered anything after a DeliveryFailing.
+    """Written at the first delivery round that ends without a failure while a
+    delivery problem is open (after a DeliveryFailing), a round with nothing
+    pending included: pending can empty without a send (a later CheckRemoved
+    supersedes what was owed), and the problem must still close.
 
-    Only `at`, wall clock, ms: what was delivered is the Delivered written
-    with it, so a copy here could only disagree.
+    Only `at`, wall clock, ms: what was delivered, if anything, is the
+    round's Delivered, written before it, so a copy here could only disagree.
     """
 
     at: int

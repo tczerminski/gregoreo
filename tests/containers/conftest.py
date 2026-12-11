@@ -289,8 +289,10 @@ class Recorder:
 
 
 class Down:
-    """A notifier that is down: a fresh store opened to read the log delivers
-    nothing, so it writes nothing."""
+    """A notifier that is down, for a fresh store opened to read the log back. It
+    is never called: nothing is owed, so the start's delivery round sends
+    nothing and the store writes nothing. With something owed, that round
+    would fail and write a DeliveryFailing (docs/adr/0038)."""
 
     def notify(self, notification):
         raise RuntimeError("down: a store opened to read back delivers nothing")

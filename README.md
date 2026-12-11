@@ -135,7 +135,10 @@ Early. What exists today:
   one (a quarantined check, a delivery that keeps failing; ADR 0038). The
   writer publishes the view after every batch, so it answers while the
   writer is stuck, may be one batch old, and says so: `durable_lsn` ahead of
-  `as_of_lsn` means a notifier is blocking the writer.
+  `as_of_lsn` means a notifier is blocking the writer. Delivery rounds run
+  only within a write (a batch) and at start, so after the notifier
+  recovers, an idle store keeps answering 503 until the next write: a known
+  behaviour (ADR 0038).
 
   ```json
   {"status": "degraded", "durable_lsn": 918273, "as_of_lsn": 918273,

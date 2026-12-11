@@ -105,6 +105,19 @@ never appends**.
   owed decisions may have been superseded by a later `CheckRemoved`, so
   pending can empty without anything being sent. The problem must still
   close.
+- **A fact reaches `Problems` at once, the other projections in LSN
+  order.** A fact is written in the middle of a dispatch (a check raised on
+  L, and later projections in L's route and the rest of L's record have yet
+  to see theirs) or of a round, with an LSN past all of that. `Problems`
+  applies it at its append, since delivery's two-state machine reads it
+  within the same round. For the plain projections it is queued and handed
+  out before any entry of a higher LSN, and at the end of the write, so they
+  see the log in LSN order, live as on replay. Options: dispatching it at
+  once (a plain projection saw it before entries of lower LSN, unlike on
+  replay), queuing `Problems` too (a round would read a state its own write
+  had already changed), or this. The handout cannot recurse: a fact never
+  goes to a check, and a plain projection raising on it is quarantined
+  without a fact.
 - Facts are audited with their batch or round, sorted by LSN with the
   decisions. Auditing a fact on its own would move `audited_to` past
   decisions not yet audited, and a crash would lose them for good.
@@ -131,8 +144,11 @@ undone.
   fact in force at this L"), and the pre-pass keeps, per identity, the
   fact with the smallest `failed_lsn`.
 - **A missing fact is appended after replay.** If replay quarantined a
-  configured check with no fact in force, recovery appends the fact after
-  replay and before delivery, as it already appends a `ConfigApplied`. That
+  configured check with no fact in force, recovery appends the fact at the
+  first moment the store may write: after replay, `finish_recovery`, the
+  checks' settle, the audit's catch-up and a `RetentionForced`'s deletes,
+  and before this start's `HaConfigApplied` and `ConfigApplied` and the
+  first delivery round, as it already appends a `ConfigApplied`. That
   covers a crash between L and the fact, and a check that raises during
   warm-up in replay (a new identity in today's config). Otherwise a
   deterministic bug plus a crash in that window would be silent again.
@@ -236,6 +252,14 @@ with `id`, `kind`, `subject`, `since`, `cause`, `error`, `impact` and
   `Cache-Control: no-store`, since a cache between a monitor and gregoreo
   would show a state that no longer is.
 - A process that is down does not answer, and the monitor sees that as well.
+- **An idle store stays degraded until its next write.** Delivery rounds run
+  only within a write (a batch, a drop) and at start, so after the notifier
+  recovers, a store nobody writes to keeps its `DeliveryFailing` open and
+  answers 503 until the next batch runs a round that ends without a failure.
+  A known behaviour, not fixed here: a store fed by scrapes or remote write
+  is never idle for long. An idle delivery tick (the writer running a bare
+  round when its queue has been empty for a while) is the later option; it
+  would need a timer in the writer, which today only reacts to requests.
 
 ### The audit
 
