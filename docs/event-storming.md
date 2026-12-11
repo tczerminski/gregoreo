@@ -1,0 +1,183 @@
+# Event storming: gregoreo
+
+The domain model of gregoreo as an event storm: who does what, which
+facts that leaves in the log, and which rules react to those facts. One
+diagram per process, read left to right. The names are the code's names:
+events from `gregoreo/domain/events.py` and `gregoreo/domain/checks/base.py`,
+commands from `TimeSeriesStore`.
+
+| Colour | Sticky | Here |
+|---|---|---|
+| 🟧 orange | domain event: a fact in the log, past tense | `SampleAppended`, `AlertTransition`, … |
+| 🟦 blue | command: someone asks for something | `append_batch`, `drop_series`, … |
+| 🟪 lilac | policy: "whenever …, then …" | "last firing series gone → resolve" |
+| 🟨 yellow | aggregate: decides, holds the rules | `SeriesRegistry`, a check, `TenantLog` |
+| 🟩 green | read model: what you can ask | `latest`, `pending`, `audit` |
+| 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
+
+A dashed border means planned, not built yet: remote_write ingestion, the
+audit log (ADR 0031), escalations.
+
+```mermaid
+flowchart LR
+  E[domain event]:::event --- C[command]:::command --- P[policy]:::policy --- A[aggregate]:::aggregate --- R[read model]:::read --- U[actor]:::actor --- X[planned]:::planned
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 1. Ingest and decide
+
+A batch is one WAL record and one sync (ADR 0013). Checks judge every
+sample in the write path, so a decision has the LSN of the sample that
+caused it.
+
+```mermaid
+flowchart LR
+  scraper([Prometheus / vmagent]):::actor --> rw[remote_write]:::planned
+  rw --> append[append_batch]:::command
+  client([HTTP client, text format]):::actor --> append
+  append --> registry[SeriesRegistry]:::aggregate
+  registry --> defined[SeriesDefined]:::event
+  registry --> appended[SampleAppended]:::event
+  appended --> route{{"route the sample to the checks that observe its series"}}:::policy
+  route --> check[check: threshold / n-of-m]:::aggregate
+  check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy
+  group --> transition[AlertTransition, cause = sample]:::event
+  check -. raised .-> quarantine{{"a projection that raises is quarantined, the store goes on"}}:::policy
+  transition --> pending[pending notifications]:::read
+  appended --> latest[latest]:::read
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 2. Deliver
+
+At least once (ADR 0006). Who was told, how, where and when is a domain
+fact (ADR 0017), so delivery progress lives in the log, not in a file.
+
+```mermaid
+flowchart LR
+  pending[pending notifications]:::read --> deliver[deliver]:::command
+  deliver --> notifier[notifier]:::aggregate
+  notifier --> receiver([receiver: pager, chat, webhook]):::actor
+  notifier --> delivered[Delivered]:::event
+  delivered --> open[OpenAlerts]:::aggregate
+  notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round"}}:::policy
+  retry --> deliver
+  delivered --> escalate{{"no ack in time → escalate"}}:::planned
+  escalate --> escalated[Escalated]:::planned
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 3. Change the checks
+
+Config comes from the user's repo and is applied at start (ADR 0026). A
+check's identity is `name@hash`, so a changed check is a new identity.
+
+```mermaid
+flowchart LR
+  dev([developer: commit to the config repo]):::actor --> start[start with a config]:::command
+  start --> store[TimeSeriesStore]:::aggregate
+  store --> applied[ConfigApplied]:::event
+  applied --> gone{{"identity gone, or open but not configured → close all its alerts"}}:::policy
+  gone --> removed[CheckRemoved]:::event
+  applied --> came{{"new identity → warm up on the retained log, announce what fires"}}:::policy
+  came --> announce[AlertTransition, cause = config]:::event
+  removed --> pending[pending notifications]:::read
+  announce --> pending
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 4. Drop series on an operator's command
+
+Whole series only (ADR 0030). The drop is a record, and the alerts it
+held open close with it, with a cause that says so.
+
+```mermaid
+flowchart LR
+  operator([operator]):::actor --> drop[drop_series: matcher, note]:::command
+  drop --> registry[SeriesRegistry]:::aggregate
+  registry --> dropped[SeriesDropped, reason = operator]:::event
+  dropped --> forget{{"forget the series: registry, checks, reads"}}:::policy
+  dropped --> last{{"last FIRING series of a group dropped → resolve"}}:::policy
+  last --> transition[AlertTransition, cause = series_dropped]:::event
+  transition --> pending[pending notifications]:::read
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 5. Roll a segment: retention
+
+Everything here happens at a roll, after the new segment's snapshot is
+durable (ADR 0027, 0029, 0030). The order inside one pass is the order
+of the policies below, top to bottom.
+
+```mermaid
+flowchart LR
+  full{{"active segment full → roll"}}:::policy --> roll[roll]:::command
+  roll --> log[TenantLog]:::aggregate
+  log --> ttl{{"closed segment past the TTL → delete it"}}:::policy
+  log --> limit{{"over max_disk_bytes → delete the oldest, record why first"}}:::policy
+  limit --> forced[RetentionForced]:::event
+  log --> stale{{"series with no sample within the TTL → drop it"}}:::policy
+  stale --> dropped[SeriesDropped, reason = ttl]:::event
+  dropped --> resolve[AlertTransition, cause = series_dropped]:::event
+  log --> compact{{"a drop's segment is gone → write a new catalog generation without it"}}:::policy
+  log --> evict{{"samples older than the TTL leave RAM"}}:::policy
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 6. Audit (planned, ADR 0031)
+
+Every domain event except raw data outlives retention in `audit.log`:
+decisions with the sample that caused them, config changes, drops,
+forced deletions, deliveries, and every event added later.
+
+```mermaid
+flowchart LR
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · Delivered · Escalated]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::planned
+  keep --> auditlog[audit log]:::planned
+  auditlog --> audit[audit]:::planned
+  auditor([auditor]):::actor --> audit
+  hold{{"a segment the audit hasn't reached is never deleted"}}:::planned --> auditlog
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
