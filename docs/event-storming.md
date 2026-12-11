@@ -15,8 +15,10 @@ commands from `TimeSeriesStore`.
 | 🟩 green | read model: what you can ask | `latest`, `pending`, `audit` |
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
-A dashed border means planned, not built yet: remote_write ingestion and
-escalations.
+A dashed border means planned, not built yet: remote_write ingestion,
+escalations, downsampling and the whole query side (ADR 0032).
+
+The big picture, both processes on one page, is in the README.
 
 ```mermaid
 flowchart LR
@@ -179,6 +181,58 @@ flowchart LR
   auditlog --> audit[audit]:::read
   auditor([auditor]):::actor --> audit
   hold{{"a segment the audit hasn't reached is never deleted"}}:::policy --> auditlog
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 7. Downsample (planned)
+
+Dashboards over a quarter or a year read aggregates, not raw samples
+(spec 2026-12-10, "Later"; ADR 0019, 0029). The downsampler is an internal
+consumer of closed segments, like the audit: retention waits for it. Its
+blocks outlive raw segments, so they become a source of truth of their
+own and get their own ADR. Which process runs it, `serve` or `query`,
+is decided with that ADR: retention in `serve` must know how far it got.
+
+```mermaid
+flowchart LR
+  roll[roll]:::command --> log[TenantLog: a segment closes]:::aggregate
+  log --> down{{"closed segment → aggregate into tiers, e.g. 5 min and 1 h"}}:::planned
+  down --> blocks[aggregate blocks: min, max, sum, count, a TTL per tier]:::planned
+  hold{{"a segment the downsampler hasn't consumed is never deleted"}}:::planned --> log
+  blocks --> long[long-range dashboards]:::planned
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 8. Query (planned, ADR 0032)
+
+A separate process, `gregoreo query`, with its own SLA: a heavy query can
+be refused or be slow, and alerting doesn't notice. It is one more
+projection of the log: it reads segments read-only, the active one up to
+its last complete record, through a port that cold storage implements
+later. The goal is all of PromQL, starting with the popular part.
+
+```mermaid
+flowchart LR
+  grafana([Grafana]):::actor --> api[query / query_range, PromQL]:::planned
+  api --> engine[gregoreo query: parser, AST, evaluator, functions]:::planned
+  engine --> port{{"series matching a selector, points in the window plus lookback"}}:::planned
+  port --> segments[segments: closed, and the active one read-only]:::read
+  port --> cold[cold storage]:::planned
+  port --> blocks[downsampled blocks]:::planned
+  agent([AI agent]):::actor --> mcp[MCP: why was it sent, why escalated]:::planned
+  mcp --> audit[audit]:::read
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000

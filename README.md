@@ -17,6 +17,48 @@ This is an experiment and a showcase, not a product. The goal is to measure
 the idea honestly — time to detection, CPU cost, behaviour under a traffic
 spike — and to name the places where it breaks.
 
+## The big picture
+
+Two processes from one repo, with separate SLAs ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md)).
+`gregoreo serve` writes and alerts: checks judge every sample as it arrives,
+so a heavy dashboard query can never delay an alert. `gregoreo query` serves
+dashboards and the Prometheus query API from the same segments, read-only.
+A dashed border is planned, not built yet. Each process in detail, as an
+event storm: [docs/event-storming.md](docs/event-storming.md).
+
+```mermaid
+flowchart LR
+  scrapers([Prometheus / vmagent]):::actor --> ingest[append_batch]:::command
+  subgraph serve [gregoreo serve: writes + alerting, strict SLA]
+    ingest --> wal[WAL: segments + catalog]:::aggregate
+    wal --> checks{{"checks judge every sample in the write path"}}:::policy
+    checks --> decisions[AlertTransition]:::event
+    decisions --> deliver[deliver]:::command
+    wal --> retention{{"retention: TTL, disk limit, series drops"}}:::policy
+    decisions --> auditlog[audit.log]:::aggregate
+  end
+  deliver --> receiver([pager, chat, webhook]):::actor
+  subgraph query [gregoreo query: dashboards + API, looser SLA, planned]
+    reader[segment reader]:::planned --> promql[PromQL engine]:::planned
+    downsampler{{"downsample closed segments"}}:::planned --> blocks[aggregate blocks]:::planned
+    blocks --> promql
+    explain[MCP: explain an alert]:::planned
+  end
+  wal -. read-only .-> reader
+  wal -. closed segments .-> downsampler
+  cold[(cold storage)]:::planned -.-> reader
+  auditlog -. read-only .-> explain
+  promql --> grafana([Grafana]):::actor
+  explain --> agent([AI agent]):::actor
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
 ## Status
 
 Early. What exists today:

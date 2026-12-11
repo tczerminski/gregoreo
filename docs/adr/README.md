@@ -36,3 +36,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0029 | [Retention: a TTL per tenant, segments deleted at the roll](0029-retention-ttl-per-tenant.md) | Accepted; refined: the disk limit leaves out the audit log, 0031 |
 | 0030 | [Dropping series: a record in the log, and the alerts it closes say so](0030-dropping-series.md) | Accepted |
 | 0031 | [The audit log: every domain fact but raw data, kept past retention](0031-audit-log.md) | Accepted |
+| 0032 | [Writes and alerting, and queries, are separate processes with separate SLAs](0032-serve-and-query-are-separate-processes.md) | Accepted (direction) |
