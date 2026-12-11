@@ -13,6 +13,7 @@ from gregoreo.domain.delivery import Delivered
 from tests.containers.conftest import (
     JOB,
     Gregoreo,
+    assert_acked_are_in_the_wal,
     assert_counter_has_no_gap_and_no_repeat,
     assert_events,
     assert_wal_equals_prometheus,
@@ -48,6 +49,7 @@ def test_prometheus_remote_write_lands_with_its_labels(gregoreo_server, metrics_
     assert sender.metric(FAILED) == 0
 
     contents = gregoreo.read_back()
+    assert assert_acked_are_in_the_wal(gregoreo, contents) > 0
     assert contents.samples[key(want)], "no up_test in the WAL"
     assert {v for _, v in contents.samples[key(want)]} == {1.0}
     assert_events(contents, {"ConfigApplied": 1})
@@ -61,6 +63,7 @@ def test_wal_equals_what_prometheus_scraped(gregoreo_server, metrics_target, pro
     contents = gregoreo.read_back()
     oracle = prometheus_raw_samples(sender, SELECTOR, "10m", {"site": "it"})
     assert assert_wal_equals_prometheus(contents, oracle) >= 7
+    assert_acked_are_in_the_wal(gregoreo, contents)
     assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert_events(contents, {"ConfigApplied": 1})
     assert sender.metric(FAILED) == 0
@@ -71,8 +74,10 @@ def test_wal_counter_has_no_gap_and_no_repeat(gregoreo_server, metrics_target, p
     prometheus(prometheus_config(metrics_target, gregoreo))
     eventually(lambda: _acked_counter(gregoreo) >= 8, what="8 scrapes acknowledged")
 
-    values = assert_counter_has_no_gap_and_no_repeat(gregoreo.read_back(), COUNTER)
+    contents = gregoreo.read_back()
+    values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert len(values) >= 7
+    assert_acked_are_in_the_wal(gregoreo, contents)
 
 
 def test_restart_mid_stream_loses_and_duplicates_nothing(
@@ -94,6 +99,7 @@ def test_restart_mid_stream_loses_and_duplicates_nothing(
     assert assert_wal_equals_prometheus(contents, oracle) >= up_at + 2
     values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert set(range(down_at, up_at + 1)) <= set(values), "the scrapes while down are missing"
+    assert_acked_are_in_the_wal(gregoreo, contents)
     assert_events(contents, {"ConfigApplied": 1})  # a restart on the same config writes none
     assert sender.metric(FAILED) == 0
     assert sender.metric(RETRIED) > 0
@@ -111,10 +117,47 @@ def test_prometheus_retries_are_idempotent(gregoreo_server, metrics_target, prom
 
     contents = gregoreo.read_back()
     oracle = prometheus_raw_samples(sender, SELECTOR, "10m")
-    assert_wal_equals_prometheus(contents, oracle)
+    assert assert_wal_equals_prometheus(contents, oracle) >= held_at + 4
     values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert set(range(held_at, held_at + 6)) <= set(values)
+    assert_acked_are_in_the_wal(gregoreo, contents)
+    # Held off before the store: nothing written twice, so nothing to resend.
+    assert not any(r.duplicates for r in gregoreo.requests)
     assert_events(contents, {"ConfigApplied": 1})
+    assert sender.metric(FAILED) == 0
+    assert sender.metric(RETRIED) > 0
+
+
+def test_prometheus_resends_of_written_batches_are_duplicates(
+    gregoreo_server, metrics_target, prometheus
+):
+    # The answer to a written batch is lost (written, then 503, as after a
+    # timeout or a dropped connection), so Prometheus resends samples that
+    # gregoreo already has. They are accepted as duplicates (204), written
+    # once, and Prometheus counts nothing failed (ADR 0033, idempotent retries).
+    gregoreo = gregoreo_server()
+    sender = prometheus(prometheus_config(metrics_target, gregoreo))
+    eventually(lambda: _acked_counter(gregoreo) >= 3, what="3 scrapes acknowledged")
+
+    gregoreo.drop_answers_for(3.0)
+    held_at = metrics_target.scrapes
+    eventually(
+        lambda: any(r.written and r.status == 503 for r in gregoreo.requests),
+        what="a written batch answered 503",
+    )
+    eventually(
+        lambda: any(r.status == 204 and r.duplicates for r in gregoreo.requests),
+        what="a resend answered 204 as duplicates",
+    )
+    eventually(lambda: _acked_counter(gregoreo) >= held_at + 6, what="caught up after the resends")
+
+    contents = gregoreo.read_back()
+    oracle = prometheus_raw_samples(sender, SELECTOR, "10m")
+    assert assert_wal_equals_prometheus(contents, oracle) >= held_at + 4
+    values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)  # no repeat
+    assert set(range(held_at, held_at + 6)) <= set(values)
+    assert_acked_are_in_the_wal(gregoreo, contents)
+    assert_events(contents, {"ConfigApplied": 1})  # a resend defines no series again
     assert sender.metric(FAILED) == 0
     assert sender.metric(RETRIED) > 0
 
@@ -134,6 +177,7 @@ def test_a_check_fires_from_prometheus_samples(gregoreo_server, metrics_target, 
     eventually(lambda: states() == [CheckState.FIRING, CheckState.OK], what="OK delivered")
 
     contents = gregoreo.read_back()
+    assert_acked_are_in_the_wal(gregoreo, contents)
     assert_events(contents, {"ConfigApplied": 1, "Delivered": 2})
     [firing, resolved] = [d for e in contents.of(Delivered) for d in e.deliveries]
     assert (firing.check, firing.state) == ("hot", CheckState.FIRING)

@@ -123,18 +123,26 @@ store's memory. The oracles:
   failovers, the check's deliveries.
 - **The audit agrees with the WAL** (ADR 0031): every fact in the WAL is in
   the audit at its LSN and every decision audited has its sample there.
+- **What gregoreo acknowledged.** Every sample answered 204 must be in the
+  log read back: a 204 promises it is durable. This also covers the edges
+  the windows above leave out (a sample acked just before a stop), and the
+  counter must start at 1, the target's first scrape.
 - **The request log.** A subclass of gregoreo's handler, set in `serve`'s
-  `ready` callback, records every request's encoding and answer, and the
-  samples gregoreo acknowledged; the tests wait on those, never on a fixed
-  sleep, and read vmagent's protocol choice from them.
+  `ready` callback, records every request's encoding and answer, the
+  samples gregoreo acknowledged, and how many of them were duplicates; the
+  tests wait on those, never on a fixed sleep, and read vmagent's protocol
+  choice from them.
 
-**Two logs.** The tests that ask about durability across a restart run on
-`open_store`, the one-file WAL on disk. Those that ask about the audit and
-HA run on the segmented log (`TenantLog`), with segments small enough that
-the traffic rolls them; it has no disk medium yet (ADR 0023), so it runs
-over the memory medium, and a restart is `MemoryMedium.crash()`. Options
-were one log for all (disk only has no audit to check, memory only has
-nothing on disk) or this.
+**Two logs.** Prometheus and vmagent tests run on `open_store`, the
+one-file WAL on disk. HA tests run on it too, and again on the segmented
+log (`TenantLog`), with segments small enough that the traffic rolls them.
+The segmented log has no disk medium yet (ADR 0023), so it runs over the
+memory medium, and a restart there is `MemoryMedium.crash()`. What still
+runs only in memory: the audit's agreement with the WAL (the one-file log
+keeps no audit, ADR 0031), and segments, snapshots and the catalog under
+real traffic, including the HA leaders a restart takes from a snapshot.
+Options were one log for all (disk only has no audit to check, memory only
+has nothing on disk) or this.
 
 **Rules.**
 
@@ -147,8 +155,14 @@ nothing on disk) or this.
   skipped with the reason when no container runtime answers, and run in CI
   in a job of their own, on Linux (GitHub's macOS runners have no Docker).
 - A test hook in production code only where nothing else reaches: the
-  writer's `before_submit`, which makes gregoreo answer 503 for a while.
-  It is an injected callable that does nothing by default, with its own
-  unit test, so the gate holds without the containers.
+  writer's `before_submit` (a 503 before the store, nothing written) and
+  `serve`'s `after_write` (a 503 after the batch is durable, so the sender
+  resends what gregoreo has: a real duplicate). Each is an injected
+  callable that does nothing by default, with its own unit test, so the
+  gate holds without the containers.
+- No runtime is a skip locally and a failure in CI
+  (`GREGOREO_IT_REQUIRE_RUNTIME=1`), so a missing Docker can't pass the job.
+- A loss seen and not yet decided is kept as a non-strict `xfail` whose
+  reason names the open decision, so a fix shows as XPASS.
 - What they found about the real senders goes into the ADR of the feature
   (ADR 0033, "What the real senders do").

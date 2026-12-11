@@ -416,7 +416,7 @@ on Linux and macOS, which make writes durable differently (`fdatasync` and
 `uv run pytest` runs the unit tests with the 100% branch coverage gate
 (ADR 0024). Tests against real Prometheus and vmagent containers
 (`tests/containers`, ADR 0024 "Real senders") are left out of it: they need
-a container runtime and take a few minutes. Run them with:
+a container runtime and take about ten minutes. Run them with:
 
 ```sh
 uv run pytest -m containers --no-cov
@@ -433,4 +433,6 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 The containers reach gregoreo on the host as `host.containers.internal`
 under Podman and `host.docker.internal` under Docker; `GREGOREO_IT_HOST`
-overrides the name. CI runs them in their own job, on Linux with Docker.
+overrides the name. CI runs them in their own job, on Linux with Docker,
+with `GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a
+skip into a failure.

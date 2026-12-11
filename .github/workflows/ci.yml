@@ -56,12 +56,19 @@ jobs:
     # job above; a few minutes of real scrapes and sends. The images are
     # pinned by digest in tests/containers/conftest.py.
     runs-on: ubuntu-latest
+    # About 10 minutes locally; a hung container must not hold the runner
+    # for GitHub's default of 6 hours.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version-file: .tool-versions
       - name: Tests against real senders
+        # Without a runtime the tests skip; here that is a failure, or a
+        # Docker gone missing on the runner would leave the job green.
+        env:
+          GREGOREO_IT_REQUIRE_RUNTIME: "1"
         run: uv run --locked pytest -m containers --no-cov -v
 
   bench-smoke:

@@ -486,6 +486,32 @@ def test_serve_answers_503_while_before_submit_refuses():
         assert _post(url, "m 1 1") == (204, "")
 
 
+def test_serve_answers_503_after_the_write_while_after_write_refuses(tmp_path):
+    # The other test hook: the batch is durable, then the answer is a 503, so
+    # the sender resends what is written already, which is a duplicate.
+    refusing = threading.Event()
+    refusing.set()
+    results = []
+
+    def after_write(result):
+        results.append(result)
+        if refusing.is_set():
+            raise Unavailable("answer dropped by a test")
+
+    path = tmp_path / "wal.bin"
+    with _serving(open_store(path), after_write=after_write) as (url, _, _):
+        assert _post(url, "m 1 1") == (503, "answer dropped by a test\n")
+        refusing.clear()
+        assert _post(url, "m 1 1") == (204, "")  # the resend
+    [written, resent] = results
+    assert written.lsns[0] is not None and written.duplicates == ()
+    assert resent.lsns == (None,) and resent.duplicates == (0,)
+    log = WalEventLog(WriteAheadLog(path))
+    _, entries = log.recover()
+    assert [e.event.sample.value for e in entries if isinstance(e.event, SampleAppended)] == [1.0]
+    log.close()
+
+
 def _load(request: int, samples: int) -> str:
     return "".join(f'load{{req="{request}"}} {t} {t}\n' for t in range(1, samples + 1))
 

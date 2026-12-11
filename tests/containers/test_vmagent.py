@@ -20,6 +20,7 @@ import pytest
 from tests.containers.conftest import (
     VMAGENT_PROBING_IMAGE,
     Gregoreo,
+    assert_acked_are_in_the_wal,
     assert_counter_has_no_gap_and_no_repeat,
     assert_events,
     eventually,
@@ -55,6 +56,7 @@ def test_wal_counter_has_no_gap_and_no_repeat(
     assert {e for e, _ in _writes(gregoreo)} == {encoding}
 
     contents = gregoreo.read_back()
+    assert_acked_are_in_the_wal(gregoreo, contents)
     assert len(assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)) >= 8
     assert_events(contents, {"ConfigApplied": 1})
     assert sender.metric(DROPPED) == 0
@@ -71,6 +73,7 @@ def test_vmagent_stays_on_zstd(gregoreo_server, metrics_target, vmagent):
     writes = _writes(gregoreo)
     assert writes and set(writes) == {("zstd", 204)}
     contents = gregoreo.read_back()
+    assert_acked_are_in_the_wal(gregoreo, contents)
     assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert_events(contents, {"ConfigApplied": 1})
 
@@ -93,6 +96,7 @@ def test_vmagent_falls_back_to_remote_write(gregoreo_server, metrics_target, vma
     assert set(writes[:first_snappy]) == {("zstd", 415)}, writes
     assert set(writes[first_snappy:]) == {("snappy", 204)}, "back to zstd after falling back"
     contents = gregoreo.read_back()
+    assert_acked_are_in_the_wal(gregoreo, contents)
     assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert_events(contents, {"ConfigApplied": 1})
     assert sender.metric(DROPPED) == 0
@@ -108,6 +112,7 @@ def test_probing_vmagent_is_switched_to_zstd_by_the_probe(gregoreo_server, metri
     assert (probe.query, probe.body_size, probe.status) == ("get_vm_proto_version=1", 0, 200)
     assert {(r.content_encoding, r.status) for r in writes} == {("zstd", 204)}
     contents = gregoreo.read_back()
+    assert_acked_are_in_the_wal(gregoreo, contents)
     assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert_events(contents, {"ConfigApplied": 1})
 
@@ -131,8 +136,46 @@ def test_vmagent_retries_are_idempotent(gregoreo_server, metrics_target, vmagent
 
     assert {e for e, _ in _writes(gregoreo)} == {"zstd"}
     contents = gregoreo.read_back()
+    assert_acked_are_in_the_wal(gregoreo, contents)
     values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
     assert set(range(held_at, held_at + 6)) <= set(values)
     assert_events(contents, {"ConfigApplied": 1})
     assert sender.metric(DROPPED) == 0
     assert sender.metric(RETRIES) > 0
+
+
+@pytest.mark.xfail(
+    strict=False,
+    reason=(
+        "ADR 0033, 'What the real senders do': open decision whether gregoreo "
+        "takes a series' samples out of order; until then vmagent needs "
+        "-remoteWrite.queues=1"
+    ),
+)
+def test_vmagent_with_its_default_queues_loses_nothing_after_503s(
+    gregoreo_server, metrics_target, vmagent
+):
+    """The loss `-remoteWrite.queues=1` avoids, kept as an expected failure.
+
+    What happens today (vmagent v1.158, default queues, 4 s of 503s): the
+    held blocks are retried by several workers at once, a newer block of a
+    series lands first, gregoreo answers the older one 400 ("sample at X is
+    not after Y"), vmagent drops it ("rejected (skipping the block)") and,
+    on the 400, switches from zstd to snappy for good. The counter then has
+    a gap in the WAL (values 4 to 6 in the runs of 2026-12-11). Non-strict:
+    the reorder depends on timing. If gregoreo comes to accept it (or
+    vmagent stops reordering), this passes and shows as XPASS.
+    """
+    gregoreo = gregoreo_server()
+    vmagent(metrics_target, gregoreo)
+    eventually(lambda: _acked_counter(gregoreo) >= 3, what="3 scrapes acknowledged")
+
+    gregoreo.unavailable_for(4.0)
+    held_at = metrics_target.scrapes
+    eventually(lambda: any(r.status == 503 for r in gregoreo.requests), what="a 503")
+    eventually(lambda: _acked_counter(gregoreo) >= held_at + 6, what="caught up after the 503s")
+
+    contents = gregoreo.read_back()
+    assert_acked_are_in_the_wal(gregoreo, contents)
+    values = assert_counter_has_no_gap_and_no_repeat(contents, COUNTER)
+    assert set(range(held_at, held_at + 6)) <= set(values)

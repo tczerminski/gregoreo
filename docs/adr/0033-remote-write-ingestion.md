@@ -279,6 +279,10 @@ safe):
   the sender, a network error rather than a 503), a proxy container in
   front of gregoreo (one more image to pin, and the 503 not gregoreo's
   own), or this hook; its cost is one call of an empty function per request.
+- **A test drops the answer after the write** (`after_write`, the same
+  kind of hook, in `serve`): the batch is durable, the answer is a 503, so
+  the sender resends what gregoreo already has, which a timeout causes in
+  production. It shows that a real resend is a duplicate.
 
 **Fail-stop.** `append_batch` never raises for a bad sample (it rejects them
 one by one), so when it raises, the log failed. A merged batch spans several
@@ -341,8 +345,12 @@ said so; where it differs, what changed.
 - **Prometheus, 503s and restarts: confirmed.** While gregoreo answers 503,
   or is down (connection refused), Prometheus retries with backoff and
   then resends. Afterwards gregoreo's WAL equals Prometheus' own TSDB
-  sample for sample, and Prometheus counts no failed sample: the resends
-  that were written already are duplicates, answered 204.
+  sample for sample, and Prometheus counts no failed sample.
+- **Prometheus resending what is written: confirmed.** When the answer to
+  a written batch is lost (`after_write` answers 503 after the batch is
+  durable, as a timeout would), Prometheus resends it; gregoreo answers
+  the resend 204 with its samples counted as duplicates, writes nothing
+  twice, and the WAL still equals Prometheus' TSDB with no repeat.
 - **Prometheus and remote write 2.0: no fallback.** Configured with
   `protobuf_message: io.prometheus.write.v2.Request`, Prometheus 3.17 sends
   every batch as 2.0, logs the 415 as a "non-recoverable error", drops the
@@ -374,7 +382,10 @@ said so; where it differs, what changed.
 
   What changes: the README tells vmagent users to set
   `-remoteWrite.queues=1`, and the container test of vmagent's retries
-  runs with it: then nothing is lost and vmagent stays on zstd. Options
+  runs with it: then nothing is lost and vmagent stays on zstd. The loss
+  with the default queues is kept as a non-strict expected failure
+  (`test_vmagent_with_its_default_queues_loses_nothing_after_503s`), so a
+  change that fixes it shows. Options
   were this, accepting samples out of order within a window (a change to
   the series model and to how checks see time, a decision of its own),
   or answering an out-of-order sample 204 (no 400, so no fall back to

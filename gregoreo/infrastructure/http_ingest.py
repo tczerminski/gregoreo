@@ -384,10 +384,23 @@ def answer(result: BatchResult, errors: list[str]) -> tuple[int, bytes]:
     return 204, b""
 
 
-def handler(writer: Writer, request_timeout: float) -> type[BaseHTTPRequestHandler]:
+def answer_every_write(result: BatchResult) -> None:
+    """`after_write`'s default: every written request gets its own answer."""
+
+
+def handler(
+    writer: Writer,
+    request_timeout: float,
+    after_write: Callable[[BatchResult], None] = answer_every_write,
+) -> type[BaseHTTPRequestHandler]:
     """A request handler that hands what it decodes to `writer`.
 
-    `request_timeout`: the socket timeout of each read and write (REQUEST_TIMEOUT)."""
+    `request_timeout`: the socket timeout of each read and write (REQUEST_TIMEOUT).
+    `after_write`: a test hook, see `serve`.
+
+    The container tests' request log (tests/containers/conftest.py) is a
+    subclass of this handler that overrides `_read_body` and `_reply`:
+    renaming either breaks it."""
     parser = TextParser()
 
     class Handler(BaseHTTPRequestHandler):
@@ -426,6 +439,7 @@ def handler(writer: Writer, request_timeout: float) -> type[BaseHTTPRequestHandl
                 return
             try:
                 result = writer.submit(samples).result()
+                after_write(result)
             except Unavailable as unavailable:
                 self._reply(503, (str(unavailable) + "\n").encode())
                 return
@@ -542,6 +556,7 @@ def serve(
     timeout: float = REQUEST_TIMEOUT,
     on_fatal: Callable[[], None] = exit_process,
     before_submit: Callable[[], None] = admit_every_request,
+    after_write: Callable[[BatchResult], None] = answer_every_write,
 ) -> None:
     """Serve ingestion until shut down. Port 8428 is VictoriaMetrics' default, on purpose.
 
@@ -551,6 +566,19 @@ def serve(
     their answers (at most `timeout`), and then calls `on_fatal` (by default
     the process exits; tests inject one that doesn't). `before_submit` is
     the writer's test hook (see `Writer`): what it raises is answered 503.
+
+    `after_write` is the other test hook: called on the request's own HTTP
+    thread with its part of the batch result, once that is durable and
+    checked; what it raises (an `Unavailable`) is answered 503 in place of
+    the request's answer. The container tests use it to lose the answer to
+    a written batch, so the sender resends what gregoreo already has, the
+    case a timeout or a dropped connection makes in production. Why a hook:
+    a lost answer can't be made from outside without a proxy that cuts
+    connections (one more image to pin, and timing that decides whether
+    the batch was written first); killing the process would lose it too,
+    but also whatever is in flight. It is on the HTTP thread, not the
+    writer's, so it holds up no one else's answer, and the request log can
+    read the result there. One call of an empty function per request.
     """
     failed = threading.Event()
     server: _Server | None = None
@@ -565,7 +593,7 @@ def serve(
     writer = Writer(store, max_queue=max_queue, on_fatal=fatal, before_submit=before_submit)
     writer.start()
     try:
-        server = _Server((host, port), handler(writer, timeout), close_timeout=timeout)
+        server = _Server((host, port), handler(writer, timeout, after_write), close_timeout=timeout)
         try:
             if ready is not None:
                 ready(server)

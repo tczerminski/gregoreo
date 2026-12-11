@@ -13,7 +13,8 @@ How to run (excluded by default: `addopts` has `-m "not containers"`):
 `--no-cov`: these tests are outside the 100% branch gate, as the fuzz file
 is (ADR 0024); a run of them alone would fail it.
 
-They need a container runtime and skip, with the reason, when none answers.
+They need a container runtime and skip, with the reason, when none answers
+(`GREGOREO_IT_REQUIRE_RUNTIME=1` makes that a failure, as CI does).
 testcontainers finds it as the `docker` Python client does: `DOCKER_HOST`,
 else the default socket. With Docker (CI, Docker Desktop) nothing is to set.
 With Podman, point `DOCKER_HOST` at its socket and turn Ryuk off (the
@@ -143,8 +144,15 @@ def _host_address() -> tuple[str, dict[str, str]]:
 
 @pytest.fixture(scope="session")
 def host_alias() -> str:
+    """The host's name in containers; skips the test without a runtime.
+
+    `GREGOREO_IT_REQUIRE_RUNTIME=1` makes no runtime a failure instead: CI's
+    containers job sets it, or a Docker that went missing there would turn
+    the job green with every test skipped."""
     reason, _ = _runtime()
     if reason is not None:
+        if os.environ.get("GREGOREO_IT_REQUIRE_RUNTIME") == "1":
+            pytest.fail(f"GREGOREO_IT_REQUIRE_RUNTIME=1, but {reason}")
         pytest.skip(reason)
     return _host_address()[0]
 
@@ -250,6 +258,11 @@ class LoggedRequest:
     status: int
     body_size: int
     samples: list[tuple[dict[str, str], int, float]] = field(default_factory=list)
+    # From the request's own BatchResult, when it reached the store: how
+    # many of its samples were already written (a resend), and whether the
+    # answer was a 503 dropped by the test after the write.
+    duplicates: int = 0
+    written: bool = False
 
 
 class Recorder:
@@ -290,9 +303,10 @@ class Gregoreo:
       is in memory; a restart is `MemoryMedium.crash()`, what a new process
       would find. Segments are kept small, so real traffic rolls them.
     Options were one of the two for every test (disk only: no audit to
-    check; memory only: nothing on disk), or this: the disk where the
-    question is durability across a restart, the segments where it is the
-    audit and HA's leaders in snapshots.
+    check; memory only: nothing on disk), or this: every test on disk, and
+    the HA tests on both. Only in memory, until the segmented log has a disk
+    medium: the audit's agreement with the WAL, and segments, snapshots and
+    the catalog under real traffic.
 
     `answer`: a test's override of gregoreo's answer, `(headers, path) ->
     (status, body) or None`, for a request gregoreo would read; the body is
@@ -327,6 +341,10 @@ class Gregoreo:
         self.requests: list[LoggedRequest] = []
         self.answer = answer
         self.unavailable_until = 0.0
+        self.drop_answers_until = 0.0
+        # The request's BatchResult, handed from `after_write` to the request
+        # log's `_reply`: both run on the request's own HTTP thread.
+        self._written = threading.local()
         self.fatal = threading.Event()
         self.port = 0
         self._server: Any = None
@@ -357,8 +375,18 @@ class Gregoreo:
             raise Unavailable("unavailable, held by a test")
 
     def unavailable_for(self, seconds: float) -> None:
-        """Answer every write 503 for `seconds` (the writer's test hook)."""
+        """Answer every write 503 for `seconds`, before it reaches the store."""
         self.unavailable_until = time.monotonic() + seconds
+
+    def _after_write(self, result) -> None:
+        self._written.result = result
+        if time.monotonic() < self.drop_answers_until:
+            raise Unavailable("written, but the answer is dropped by a test")
+
+    def drop_answers_for(self, seconds: float) -> None:
+        """For `seconds`, write every batch, then answer 503: the sender resends
+        what gregoreo already has, as after a timeout."""
+        self.drop_answers_until = time.monotonic() + seconds
 
     def start(self) -> None:
         """Serve; on the port of the last run, if there was one (the senders' config names it)."""
@@ -382,6 +410,7 @@ class Gregoreo:
                 "ready": ready,
                 "on_fatal": self.fatal.set,
                 "before_submit": self._before_submit,
+                "after_write": self._after_write,
             },
             daemon=True,
         )
@@ -398,6 +427,10 @@ class Gregoreo:
         assert not self._thread.is_alive(), "serve did not return"
         self._thread = None
         assert not self.fatal.is_set(), "gregoreo failed (fail-stop)"
+
+    def acked_all(self) -> list[tuple[dict[str, str], int, float]]:
+        """Every sample in the requests gregoreo answered 204."""
+        return [s for r in list(self.requests) if r.status == 204 for s in r.samples]
 
     def acked(self, name: str) -> list[tuple[dict[str, str], int, float]]:
         """The samples of metric `name` in the requests gregoreo answered 204."""
@@ -480,6 +513,10 @@ def _logging(base: type, gregoreo: Gregoreo) -> type:
             path, _, query = self.path.partition("?")
             encoding = self.headers.get("Content-Encoding")
             logged = LoggedRequest(path, query, encoding, status, len(self._body or b""))
+            result = getattr(gregoreo._written, "result", None)
+            if result is not None:
+                gregoreo._written.result = None
+                logged.written, logged.duplicates = True, len(result.duplicates)
             if path == WRITE_PATH and status == 204 and self._body:
                 # Decoded once already, by gregoreo, or it would not be a 204.
                 logged.samples, _ = decode_write_request(self.headers, self._body)
@@ -695,6 +732,9 @@ def assert_wal_equals_prometheus(contents: WalContents, oracle: dict) -> int:
     that started last (a first scrape may sit outside what both saw), `cut`
     the newest sample gregoreo has of the series it has least of (one sent
     by another shard may still have been queued when gregoreo stopped).
+    `cut` comes from gregoreo's own output, so the tail past it is checked
+    apart, against what gregoreo acknowledged (`assert_acked_are_in_the_wal`),
+    and the head by the counter starting at 1.
     Inside it: the same series, the same timestamps, the values bit for bit,
     nothing missing, extra or twice. Returns how many scrapes it spans."""
     assert set(contents.samples) == set(oracle), (
@@ -710,17 +750,47 @@ def assert_wal_equals_prometheus(contents: WalContents, oracle: dict) -> int:
     return len([t for t, _ in oracle[next(iter(oracle))] if start < t <= cut])
 
 
-def assert_counter_has_no_gap_and_no_repeat(contents: WalContents, name: str) -> list[float]:
-    """The counter's values in the WAL: consecutive integers, at strictly increasing times."""
+def assert_counter_has_no_gap_and_no_repeat(
+    contents: WalContents, name: str, first: int | None = 1
+) -> list[float]:
+    """The counter's values in the WAL: consecutive integers, at strictly increasing
+    times, from `first` (the target's first scrape is 1), so a loss at the head
+    shows too. `first=None` for a stream that may start later (an HA pair's)."""
     [(series, samples)] = contents.named(name).items()
     times = [t for t, _ in samples]
     values = [v for _, v in samples]
     assert values, f"no {name} in the WAL"
+    if first is not None:
+        assert values[0] == first, f"{series}: starts at {values[0]}, not {first}"
     assert values == [float(v) for v in range(int(values[0]), int(values[0]) + len(values))], (
         f"{series}: not consecutive: {values}"
     )
     assert all(a < b for a, b in zip(times, times[1:], strict=False)), "times not increasing"
     return values
+
+
+def assert_acked_are_in_the_wal(
+    gregoreo: Gregoreo,
+    contents: WalContents,
+    keep: Callable[[dict[str, str], int], bool] = lambda labels, timestamp: True,
+) -> int:
+    """Every sample gregoreo answered 204 is in the log: a 204 promises it is durable.
+
+    Labels as stored: the replica label is stripped (ADR 0034). `keep` picks
+    the samples to check (an HA follower's are answered 204 and dropped by
+    design). Checks the tail the oracle windows leave out: a sample acked
+    just before a stop. Returns how many were checked."""
+    stored = {s: {(t, bits(v)) for t, v in samples} for s, samples in contents.samples.items()}
+    checked = 0
+    for labels, timestamp, value in gregoreo.acked_all():
+        if not keep(labels, timestamp):
+            continue
+        series = key({k: v for k, v in labels.items() if k != "__replica__"})
+        assert (timestamp, bits(value)) in stored.get(series, set()), (
+            f"acked but not in the WAL: {dict(series)} @ {timestamp} = {value}"
+        )
+        checked += 1
+    return checked
 
 
 def assert_one_definition_per_series(contents: WalContents) -> None:
