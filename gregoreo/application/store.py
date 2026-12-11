@@ -1,7 +1,7 @@
 import logging
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from gregoreo.application.delivery import Notifier, Silent
@@ -27,7 +27,7 @@ from gregoreo.domain import (
     SeriesRegistry,
     UnknownSeries,
 )
-from gregoreo.domain.audit import DATA_EVENTS, Audited, AuditEntry
+from gregoreo.domain.audit import DATA_EVENTS, Audited, AuditEntry, DecidingSample
 from gregoreo.domain.checks import (
     AlertTransition,
     Cause,
@@ -353,6 +353,19 @@ class TimeSeriesStore:
         # replay meets them; their decisions come with every other one.
         audited_to = self._log.audited_to()
         facts: list[Audited] = []
+        # An HA leader change's fact waits here for its cause, the sample
+        # right after it: its index in `facts`. The live path knows the
+        # sample when it writes the change; replay meets the change first,
+        # then the sample's SeriesDefined (if it defined its series), then
+        # its SampleAppended. Options were putting the sample into the WAL
+        # event (the record holds those bytes already: a format change only
+        # for the audit), looking ahead in `entries` (an iterator, read
+        # once) or completing the fact when replay reaches the sample
+        # (this). The log refuses a change its record doesn't follow with a
+        # sample (TenantLog), so the next SampleAppended is that sample. If
+        # one were missing anyway, the fact would stay without a sample and
+        # the audit's encoder refuses it before writing anything.
+        pending: int | None = None
         for entry in entries:
             if held is not None and entry.lsn >= held.snapshot.lsn:
                 delivered, decided = self._restore(held)
@@ -365,6 +378,8 @@ class TimeSeriesStore:
                 and entry.lsn > audited_to
                 and type(entry.event) not in DATA_EVENTS
             ):
+                if isinstance(entry.event, HaLeaderChanged):
+                    pending = len(facts)
                 facts.append(self._fact(entry))
             match entry.event:
                 case Delivered(up_to, _):
@@ -377,6 +392,14 @@ class TimeSeriesStore:
                     self._dispatch(entry)
                 case _:
                     self._dispatch(entry)
+            # After dispatch: a SeriesDefined just before it has registered
+            # the labels, which are the stored ones (docs/adr/0035).
+            if pending is not None and isinstance(entry.event, SampleAppended):
+                sample = entry.event
+                labels = self._registry.labels_of(sample.series_id)
+                cause = DecidingSample(labels, sample.sample.value)
+                facts[pending] = replace(facts[pending], sample=cause)
+                pending = None
         if held is not None:
             delivered, decided = self._restore(held)
         # IDs are never reused (docs/adr/0030): the log may hold series it
@@ -544,7 +567,7 @@ class TimeSeriesStore:
         # both are in one record: durable together or not at all.
         batch = self._registry.batch(*self._bounds())
         ha = self._ha.batch()
-        accepted: list[tuple[int, list[DomainEvent]]] = []
+        accepted: list[tuple[int, list[DomainEvent], DecidingSample]] = []
         encoded: list[Any] = []
         rejected: list[tuple[int, Exception]] = []
         duplicates: list[int] = []
@@ -583,15 +606,17 @@ class TimeSeriesStore:
                 ha.undo()  # nor its election or takeover
                 rejected.append((index, error))
                 continue
-            accepted.append((index, events))
+            # The sample as stored, which a change's audit entry carries as its
+            # cause: the WAL event holds neither its labels nor its value.
+            accepted.append((index, events, DecidingSample(Labels.of(stripped), value)))
         lsns: list[int | None] = [None] * count
         if accepted:
             facts: list[Audited] = []
             for position, event_lsns in self._log.append_encoded(encoded):
-                index, events = accepted[position]
+                index, events, sample = accepted[position]
                 for event, lsn in zip(events, event_lsns, strict=True):
                     if isinstance(event, HaLeaderChanged):
-                        facts.append(Audited(lsn, event))
+                        facts.append(Audited(lsn, event, sample=sample))
                     self._dispatch(Recorded(lsn, event))
                 lsns[index] = event_lsns[-1]  # the sample: after its change, if any
             self._log.audit(self._audit_order(facts, self._decided()))

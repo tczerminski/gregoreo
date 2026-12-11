@@ -92,7 +92,27 @@ How a cluster label without a replica label is treated, while HA is on:
   segment start, so they survive retention.
 - Recovery checks every leader change against the leader it replaces.
 - A leader change is an audit entry. It answers "why did this alert resolve
-  at 03:12": replica `a` went silent and `b` took over 30 s later.
+  at 03:12": replica `a` went silent and `b` took over 30 s later. The entry
+  carries the sample that caused the change (decided 2026-12-11): its
+  series' labels as stored (`gregoreo_cluster` kept, the replica label
+  removed, ADR 0035) and its value, bit for bit, NaN included. That
+  sample is the proof behind "why did this alert come from `b`'s data": a
+  sample of `b` past `a`'s `last_seen + failover_timeout`. A change is a
+  decision, and ADR 0031 gives every decision its cause.
+  - **No WAL change.** The change is already written in the record of
+    the sample that caused it, just before it. The live store hands the
+    sample to the audit; recovery's catch-up takes it from that record,
+    the next `SampleAppended` (after its `SeriesDefined`, if the sample
+    defined its series), with the labels from the registry. Copying the
+    labels and value into `HaLeaderChanged` was rejected: it would
+    duplicate bytes the same record holds and change the WAL format only
+    for the audit.
+  - Recovery refuses a log whose record doesn't follow a change with its
+    sample (`TenantLog`, which sees records whole): the catch-up would
+    have no cause, or take the next record's sample as one.
+  - Audit kind 7 (`HA_LEADER_CHANGED`) changed in place: the change's WAL
+    payload, then the labels and the value. An older body without them is
+    refused as damage, never misread; nothing was deployed with it.
 
 **Samples with only one of the two labels are rejected (400)** while HA is on:
 

@@ -8,6 +8,7 @@ cluster exactly as the live store did.
 """
 
 import dataclasses
+import struct
 
 import pytest
 
@@ -19,10 +20,11 @@ from gregoreo.domain import (
     HaLeaderChanged,
     Labels,
     OutOfOrderSample,
+    Sample,
     SampleAppended,
     SeriesDefined,
 )
-from gregoreo.domain.audit import HaConfigEntry
+from gregoreo.domain.audit import HaConfigEntry, HaLeaderEntry
 from gregoreo.domain.checks import CheckState, NOfMCheck
 from gregoreo.domain.ha import HaConfig, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.infrastructure import snapshot_codec
@@ -357,6 +359,124 @@ def test_recovery_gives_the_same_leaders_from_any_crash_point():
     assert for_each_failure(lambda m: _failover(m, [], []), check) > 10
 
 
+# --- the audit: a leader change with its cause (docs/adr/0031) --------------------
+
+
+def _bits(value: float) -> bytes:
+    """A value as the audit keeps it: bit for bit. Dataclass `==` is False for NaN."""
+    return struct.pack("<d", value)
+
+
+def _ha_entries(store: TimeSeriesStore) -> list[tuple]:
+    """The audit's HA leader entries, comparable with NaN: LSN, change, labels, value bits."""
+    return [
+        (e.lsn, e.change, e.sample.labels, _bits(e.sample.value))
+        for e in store.audit()
+        if isinstance(e, HaLeaderEntry)
+    ]
+
+
+def test_an_election_and_a_takeover_are_audited_with_their_sample():
+    with _open(MemoryMedium(), ha=_FAST) as s:
+        for batch in _FAILOVER:
+            s.append_batch([(_pair(c, r, host="web"), t, float(t)) for c, r, t in batch])
+        entries = [e for e in s.audit() if isinstance(e, HaLeaderEntry)]
+        assert [e.change for e in entries] == [
+            HaLeaderChanged("eu", None, "a", 1),
+            HaLeaderChanged("us", None, "x", 2),
+            HaLeaderChanged("eu", "a", "b", 40),
+            HaLeaderChanged("us", "x", "y", 80),
+        ]
+        for e in entries:
+            assert e.sample.labels == _stored(e.change.cluster, host="web")
+            assert e.sample.value == float(e.change.at)
+    # Two clusters changing in one batch (Review Focus 3): each change gets
+    # the sample at its own index, never a neighbour's. A rejected sample
+    # first shifts the indices, so an off-by-one would show too.
+    with _open(MemoryMedium(), ha=_FAST) as s:
+        s.append_batch([(_pair("eu", "a"), 1, 1.5), (_pair("us", "x"), 1, 2.5)])
+        s.append_batch(
+            [
+                ({**CPU, "__replica__": "z"}, 100, 9.0),  # rejected: no cluster label
+                (_pair("eu", "b"), 100, 3.5),
+                (_pair("us", "y"), 100, 4.5),
+            ]
+        )
+        entries = [(change, labels, bits) for _, change, labels, bits in _ha_entries(s)]
+    assert entries == [
+        (HaLeaderChanged("eu", None, "a", 1), _stored("eu"), _bits(1.5)),
+        (HaLeaderChanged("us", None, "x", 1), _stored("us"), _bits(2.5)),
+        (HaLeaderChanged("eu", "a", "b", 100), _stored("eu"), _bits(3.5)),
+        (HaLeaderChanged("us", "x", "y", 100), _stored("us"), _bits(4.5)),
+    ]
+
+
+def test_a_nan_sample_that_elects_is_audited_with_its_bits():
+    # The staleness marker: a NaN with a payload, which a transition never
+    # takes as its cause, but which can elect a leader.
+    [stale] = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))
+    with _open(MemoryMedium()) as s:
+        s.append(_pair("eu", "a"), 1, stale)
+        [(_, change, labels, bits)] = _ha_entries(s)
+    assert change == HaLeaderChanged("eu", None, "a", 1)
+    assert labels == _stored("eu")
+    assert bits == struct.pack("<Q", 0x7FF0000000000002)
+
+
+def test_the_audit_caught_up_after_any_crash_equals_the_live_one():
+    # ADR 0031: a crash between the WAL write and the audit write makes no
+    # difference. _FAILOVER has a change whose sample defines its series
+    # (each cluster's first: SeriesDefined between the change and the
+    # sample, Review Focus 2) and one whose sample doesn't (b taking eu).
+    m = MemoryMedium()
+    _failover(m, [], [])
+    with _open(m.crash(), ha=_FAST, segment_size=64) as s:
+        live = _ha_entries(s)
+    assert len(live) == 4
+
+    def check(m: MemoryMedium) -> None:
+        with _open(m, ha=_FAST, segment_size=64) as s:
+            end = max(r.lsn for r in s._log.read())
+            caught_up = _ha_entries(s)
+        assert caught_up == [e for e in live if e[0] <= end]
+        with _open(m.crash(), ha=_FAST, segment_size=64) as s:
+            assert _ha_entries(s) == caught_up  # and a second restart agrees
+
+    assert for_each_failure(lambda m: _failover(m, [], []), check) > 10
+
+
+# Two clusters change leader in one record, twice: elections, then takeovers.
+_TWO_CHANGES = [
+    [("eu", "a", 1), ("us", "x", 1)],
+    [("eu", "b", 100), ("us", "y", 100)],
+]
+
+
+def _two_changes(m: MemoryMedium) -> None:
+    with _open(m, ha=_FAST, segment_size=64) as s:
+        for batch in _TWO_CHANGES:
+            s.append_batch([(_pair(c, r, host="web"), t, float(t)) for c, r, t in batch])
+
+
+def test_two_changes_in_one_record_are_caught_up_as_live():
+    # Each record holds two changes, each with the sample at its own index;
+    # a crash between the WAL write and the audit write must be caught up
+    # to the same entries (ADR 0031) at every point, segment cuts included.
+    m = MemoryMedium()
+    _two_changes(m)
+    with _open(m.crash(), ha=_FAST, segment_size=64) as s:
+        live = _ha_entries(s)
+    assert len(live) == 4
+
+    def check(m: MemoryMedium) -> None:
+        with _open(m, ha=_FAST, segment_size=64) as s:
+            end = max(r.lsn for r in s._log.read())
+            caught_up = _ha_entries(s)
+        assert caught_up == [e for e in live if e[0] <= end]
+
+    assert for_each_failure(_two_changes, check) > 10
+
+
 def _with_change(change: HaLeaderChanged) -> MemoryMedium:
     """A log where a leads eu, then holds `change`, written as the store never would."""
     m = MemoryMedium()
@@ -384,6 +504,77 @@ def test_change_to_the_same_leader():
         _with_change(HaLeaderChanged("eu", None, "a", 2)),
         "to 'a', which leads it already",
         opener=_open,
+    )
+
+
+def _raw_lsn(m: MemoryMedium, change: HaLeaderChanged) -> int:
+    """The LSN at which the log's records hold `change`, read without recovery."""
+    [lsn] = [
+        r.lsn
+        for name in snap._segments(m)
+        for record in m._files[name].entries
+        if record[1] == RecordType.EVENTS
+        for r in decode_record(*record)
+        if r.event == change
+    ]
+    return lsn
+
+
+def _audited_to(m: MemoryMedium) -> int:
+    log = TenantLog(m, 1 << 20, new_log_id=lambda: LOG_ID)
+    log.recover()  # the audit's position only: the replay isn't consumed
+    try:
+        return log.audited_to()
+    finally:
+        log.close()
+
+
+def test_a_change_without_its_sample_in_the_log_refuses_to_open():
+    # The store writes a change in the record of the sample that caused it,
+    # so one without it is damage. _with_change's last write reached the log
+    # but not the audit: the catch-up would meet the change and find no
+    # sample. The log refuses it before the store acts on any of it.
+    change = HaLeaderChanged("eu", "a", "b", 2)
+    m = _with_change(change)
+    lsn = _raw_lsn(m, change)
+    assert _audited_to(m) < lsn  # the audit lags: the change is the catch-up's
+    snap._refuses(m, f"an HA leader change at LSN {lsn} without its sample", opener=_open)
+
+
+def _change_then(change: HaLeaderChanged, after) -> MemoryMedium:
+    """A leads eu, then a record of `change` and the first list `after(series, unused)`
+    gives, then a record of each of the rest: written as the store never would.
+    `series` is eu's series ID, `unused` one no series has."""
+    m = MemoryMedium()
+    with _open(m) as s:
+        s.append(_pair("eu", "a"), 1, 1.0)
+        [series] = s._registry.labels()
+        first, *rest = after(series, series + 1)
+        # One write per record: a write of several is one record (group commit).
+        for events in [[change, *first], *rest]:
+            list(s._log.append_encoded([s._log.encode(events)]))
+    return m.crash()
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        # Its sample in the next record: replay alone would take it as the cause.
+        lambda series, _: ([], [SampleAppended(series, Sample(3, 1.0))]),
+        # A definition, but no sample of it.
+        lambda _, unused: ([SeriesDefined(unused, _stored("eu", host="y"))],),
+        # Another change between it and its sample.
+        lambda series, _: (
+            [HaLeaderChanged("us", None, "x", 2), SampleAppended(series, Sample(3, 1.0))],
+        ),
+    ],
+    ids=["sample-in-next-record", "definition-alone", "another-change-between"],
+)
+def test_a_change_not_followed_by_its_sample_in_its_record_is_refused(after):
+    change = HaLeaderChanged("eu", "a", "b", 2)
+    m = _change_then(change, after)
+    snap._refuses(
+        m, f"an HA leader change at LSN {_raw_lsn(m, change)} without its sample", opener=_open
     )
 
 

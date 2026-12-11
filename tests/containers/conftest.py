@@ -819,8 +819,11 @@ def assert_audit_agrees_with_the_wal(contents: WalContents) -> None:
 
     Facts are compared whole, in order. A decision's source is a sample: the
     WAL holds, at the decision's LSN, a sample of the series and value the
-    audit names. And every decision delivered (a Delivery in the WAL) is an
-    audited decision of the same check, LSN and state."""
+    audit names. An HA leader change's cause is the WAL's sample right after
+    it (its record holds the change, the sample's definition if any, then the
+    sample): the labels as stored, the value by bits, the time `change.at`.
+    And every decision delivered (a Delivery in the WAL) is an audited
+    decision of the same check, LSN and state."""
     wal_facts = [
         (r.lsn, r.event) for r in contents.events if not isinstance(r.event, SeriesDefined)
     ]
@@ -832,6 +835,13 @@ def assert_audit_agrees_with_the_wal(contents: WalContents) -> None:
         kind = next(e for e, (a, _) in _FACTS.items() if isinstance(entry, a))
         audited_facts.append((entry.lsn, getattr(entry, _FACTS[kind][1])))
     assert audited_facts == wal_facts
+    for change in (e for e in contents.audit if isinstance(e, HaLeaderEntry)):
+        series, timestamp, value = contents.sample_at[
+            min(lsn for lsn in contents.sample_at if lsn > change.lsn)
+        ]
+        assert change.sample.labels.pairs == series
+        assert bits(change.sample.value) == bits(value)
+        assert change.change.at == timestamp
     for decision in decisions:
         assert decision.cause is Cause.SAMPLE  # no config announced and nothing dropped here
         series, timestamp, value = contents.sample_at[decision.lsn]

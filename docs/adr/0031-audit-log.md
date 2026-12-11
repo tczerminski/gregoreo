@@ -44,6 +44,20 @@ The user's decisions:
   (thousands of series nobody named); its closings still name each series
   that was firing, so they read on their own once the catalog has
   forgotten the range.
+- **A leader change is a decision with its cause** (ADR 0034, user's
+  decision of 2026-12-11). It chooses whose data the checks see from then
+  on, so its entry carries the sample that caused it, as a transition
+  does: the series' labels as stored (the replica label removed, ADR
+  0035) and the value, bit for bit, NaN included (a staleness marker can
+  elect; it decides no transition). Its time is the change's `at`, its
+  replica the new leader. The WAL is unchanged: the change is written in
+  the record of that sample, just before it, so the live path hands the
+  sample over and recovery's catch-up takes it from the same record (the
+  next `SampleAppended`, after its `SeriesDefined` if it defined the
+  series). The log refuses a change its record doesn't follow with its
+  sample, so both paths write the same entry. Options were the sample in
+  the WAL event (bytes the record already holds, and a format change only
+  for the audit) or this.
 - **gregoreo never deletes it.** Cold storage may move it later.
 
 How it is built:
@@ -58,8 +72,11 @@ How it is built:
   WAL record, or of the decision, the entry came from. Kinds:
   `TRANSITION 0`, `CHECK_REMOVED 1`, `CONFIG_APPLIED 2`,
   `SERIES_DROPPED_OPERATOR 3`, `SERIES_DROPPED_TTL 4`,
-  `RETENTION_FORCED 5`, `DELIVERED 6`. A config, a forced deletion and a
-  delivery round are stored as the WAL's own payloads: one format, not two.
+  `RETENTION_FORCED 5`, `DELIVERED 6`, `HA_LEADER_CHANGED 7`,
+  `HA_CONFIG_APPLIED 8`. A config, a forced deletion, a delivery round and
+  an HA config are stored as the WAL's own payloads: one format, not two.
+  Kind 7's body is the WAL's change payload, then the causing sample's
+  LABELS and VALUE (a NaN is allowed, kept bit for bit).
 - **One write, one record, one sync: group commit (ADR 0013).** A batch
   that decides 500 alerts is one WAL record and one sync, so it is one
   audit record and one sync too. The sync count is the architecture, not

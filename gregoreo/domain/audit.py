@@ -47,6 +47,15 @@ DATA_EVENTS: frozenset[type] = frozenset({SampleAppended, SeriesDefined})
 
 
 @dataclass(frozen=True, slots=True)
+class DecidingSample:
+    """The sample that decided a transition: its series' labels and its value.
+    Its time is the transition's `timestamp`."""
+
+    labels: Labels
+    value: float
+
+
+@dataclass(frozen=True, slots=True)
 class Audited:
     """What the store hands the audit: a fact or a decision, at its SOURCE_LSN, with
     what the event alone doesn't say.
@@ -55,21 +64,15 @@ class Audited:
     order of its `series_ids`; the registry forgets them at the drop, so
     the store takes them just before. `drop`: for a decision caused by a
     drop, that drop, for its reason and note (the decision names neither).
+    `sample`: for an HA leader change, the sample that caused it (its stored
+    labels and value; the WAL event holds neither).
     """
 
     lsn: int
     event: DomainEvent | AlertTransition | CheckRemoved
     labels: tuple[Labels, ...] = ()
     drop: SeriesDropped | None = field(default=None)
-
-
-@dataclass(frozen=True, slots=True)
-class DecidingSample:
-    """The sample that decided a transition: its series' labels and its value.
-    Its time is the transition's `timestamp`."""
-
-    labels: Labels
-    value: float
+    sample: DecidingSample | None = field(default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,10 +199,23 @@ class DeliveredEntry:
 class HaLeaderEntry:
     """An HA cluster's leader changed (docs/adr/0034): which cluster, from whom
     to whom, at which sample time. Reads on its own: "replica a went silent,
-    b took over at 03:12" is the answer to why an alert resolved then."""
+    b took over at 03:12" is the answer to why an alert resolved then.
+
+    `sample` is its cause (docs/adr/0031): the sample that brought the change
+    about, with its labels as stored (the cluster label kept, the replica
+    label removed, docs/adr/0035) and its value. Its time is `change.at`, its
+    replica `change.leader`.
+
+    NaN is allowed in the value, unlike a transition's sample: a transition
+    is never decided by a NaN, but a staleness marker that reaches the log
+    can elect a leader, and the audit must record the election it caused.
+    Options were refusing NaN (an audit that can't hold a real election) or
+    this.
+    """
 
     lsn: int
     change: HaLeaderChanged
+    sample: DecidingSample
 
 
 @dataclass(frozen=True, slots=True)
