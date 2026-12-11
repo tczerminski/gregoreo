@@ -4,12 +4,16 @@ Prometheus remote write sends its protobuf body as one snappy block, not as
 the framed stream format. That block is the only thing this module reads.
 
 Why hand-written, and not a library:
-- `python-snappy` and `cramjam` are C extensions, so a runtime dependency
-  with wheels to build or ship; gregoreo has none, and the format is small
-  enough (three element types) to read in a page.
-- A library would also decompress first and let us look at the size after;
-  here the declared length is checked against `limit` before a byte is
-  allocated, so a 5-byte "bomb" cannot ask for gigabytes.
+- A library is a runtime dependency, and gregoreo has none. Both candidates
+  are compiled extensions with wheels to build or ship: `python-snappy` wraps
+  the C++ library, `cramjam` is Rust. The format is small enough (three
+  element types) to read in a page.
+- Here the size check comes first, by construction: the declared length is
+  checked against `limit` before a byte of output is allocated, so a 5-byte
+  "bomb" cannot ask for gigabytes. With a library, that guarantee would rest
+  on its API and version (whether it takes a limit, and checks it before it
+  allocates), and gregoreo would have to read the preamble itself anyway to
+  be sure.
 - cramjam stays as a dev-only reference: the tests round-trip against it.
 
 Why only the block format: the framed format adds chunk headers and CRCs for

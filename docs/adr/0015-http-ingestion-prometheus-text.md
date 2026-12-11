@@ -1,6 +1,6 @@
 # 15. HTTP ingestion: Prometheus' text format, one request per batch
 
-- Status: Accepted
+- Status: Accepted; refined by [0033](0033-remote-write-ingestion.md)
 - Date: 2026-12-09
 
 ## Context

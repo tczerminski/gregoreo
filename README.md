@@ -75,11 +75,17 @@ Early. What exists today:
   entry inside the record. Bad samples (out of order, labels the log can't
   encode) are rejected one by one and reported in the result; the rest are
   written. Checks see a batch's samples once it is durable.
-- **HTTP ingestion** — `POST /api/v1/import/prometheus` takes Prometheus'
-  text format (`name{label="v"} value [timestamp_ms]`), the path and format
-  VictoriaMetrics accepts; one request is one `append_batch`, answered after
-  the checks have run (204, or 400 listing rejected lines and samples). See
-  `gregoreo.infrastructure.http_ingest.serve`; standard library only.
+- **HTTP ingestion** — `POST /api/v1/write` takes Prometheus remote write
+  1.0 (protobuf in snappy), what Prometheus and vmagent send; both formats
+  are decoded by hand, so still standard library only (ADR 0033).
+  `POST /api/v1/import/prometheus` takes Prometheus' text format
+  (`name{label="v"} value [timestamp_ms]`), the path and format
+  VictoriaMetrics accepts. One request is one `append_batch`, answered after
+  the checks have run: 204, or 400 listing what was rejected (the rest is
+  written). A resent request is accepted as already written, so a sender's
+  retry is idempotent. Remote write 2.0 and vmagent's own protocol get 415,
+  on which senders fall back; native histograms are rejected. See
+  `gregoreo.infrastructure.http_ingest.serve`.
 - **Series definitions** — samples refer to a numeric series ID introduced
   once by a definition entry; label sets are canonical, samples are
   strictly ordered in time per series.
@@ -220,7 +226,26 @@ with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
 a check), a gap rule for `NOfMCheck`, segments on disk (they run over a
 memory medium), archive plugins, cold storage for closed segments and the
-audit log, compression, remote write, sharding.
+audit log, compression, many requests at once (one at a time today), HA
+pairs of scrapers, sharding.
+
+### Pointing Prometheus and vmagent at gregoreo
+
+`serve(store)` listens on port 8428, VictoriaMetrics' port. In Prometheus:
+
+```yaml
+remote_write:
+  - url: http://gregoreo:8428/api/v1/write
+```
+
+In vmagent:
+
+```sh
+vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write
+```
+
+vmagent tries its own protocol first and falls back to remote write on
+gregoreo's 415; `-remoteWrite.forcePromProto` skips that first round trip.
 
 ## Layout
 
@@ -228,7 +253,7 @@ audit log, compression, remote write, sharding.
 gregoreo/
 ├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
 │   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, AlertTransition
-├── infrastructure/    # WriteAheadLog, WalEventLog (events <-> records), HTTP ingestion
+├── infrastructure/    # WriteAheadLog, WalEventLog (events <-> records), HTTP ingestion, snappy + remote write decoders
 └── application/       # TimeSeriesStore (the write path), Notifier
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI

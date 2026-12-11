@@ -1,0 +1,199 @@
+# 33. Remote write ingestion: Prometheus remote write 1.0, decoded by hand
+
+- Status: Accepted
+- Date: 2026-12-11
+- Design: [remote write](../superpowers/specs/2026-12-11-remote-write-design.md)
+- Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
+  remote write over its two libraries; this keeps zero runtime dependencies
+  and adds it), [0013](0013-group-commit-one-record-per-batch.md) (a resent
+  batch is idempotent at the sample level)
+
+## Context
+
+**Why remote write now.** gregoreo replaces the VictoriaMetrics + vmalert
+stack, and the scrapers already in front of that stack, Prometheus and
+vmagent, send only remote write. Neither sends the text format that
+`/api/v1/import/prometheus` takes (ADR 0015). Without remote write, gregoreo
+cannot take the place of anything: the user's scrapers would have to change.
+The benchmark has the same need from the other side (ADR 0014): the same
+client must send the same request to both stacks, and that request is
+remote write.
+
+ADR 0015 turned remote write down because it needs protobuf and snappy, two
+libraries, and gregoreo has no runtime dependency. That reason still holds.
+What changed is that we found both formats small enough to read by hand.
+
+**What a sender expects.**
+
+- Prometheus never resends after a 4xx. It resends after a 5xx, with backoff,
+  for as long as its queue holds the batch. It also resends after a timeout,
+  so a batch that was written may arrive again.
+- vmagent first tries its own protocol (zstd, VictoriaMetrics' proto) and
+  must find out that gregoreo doesn't speak it.
+
+## Options
+
+**The decoders.**
+
+1. **Libraries** (`protobuf`, and `python-snappy` or `cramjam`). They are
+   well tested, but they are runtime dependencies: compiled extensions with
+   wheels to build or ship (`python-snappy` wraps the C++ library, `cramjam`
+   is Rust). `protobuf` also reads every field of every message, to use six
+   of them. With a library, whether the snappy length is checked before the
+   output is allocated depends on the library's API and version.
+2. **By hand (chosen).**
+   - Snappy's block format has three element types.
+   - Remote write 1.0 uses four protobuf messages and three wire types.
+   - The decoders are a few hundred lines, and they refuse damage with a
+     `ValueError` subclass, never an `IndexError` or a wrong result.
+   - The libraries stay as dev-only oracles: the tests round-trip against
+     `cramjam` and the official `protobuf` package, and the decoders are
+     fuzzed (ADR 0024).
+
+**The status code for a request that can't be decoded.**
+
+1. **503**, "try later". The sender would resend a body that fails the same
+   way every time, until it gives up, and hold back every batch behind it.
+2. **400 / 413 / 415 (chosen).** The sender drops the batch and moves on.
+   The body is what is wrong, and resending it can't help.
+
+**A resent batch.** Today a sample at the same time as the series' last one
+is out of order, a 400, and Prometheus counts the batch as failed.
+
+1. **Refuse it, as today.** A timeout then turns into a failure.
+2. **Accept it as a duplicate (chosen).** It is accepted when it has the same
+   series, time and value, bit for bit, as a retained sample. It is not
+   written again.
+
+## Decision
+
+**`POST /api/v1/write`** takes Prometheus remote write 1.0. The decoders are
+`gregoreo/infrastructure/snappy.py` (the block format, not the framed one)
+and `gregoreo/infrastructure/remote_write.py`. The endpoint is in
+`gregoreo/infrastructure/http_ingest.py`.
+
+- **Content-Type:** `application/x-protobuf`, with no `proto=` or with
+  `proto=prometheus.WriteRequest`.
+- **Content-Encoding:** `snappy`.
+- The query string is ignored.
+
+A request is first decoded into samples, then appended as one `append_batch`
+(group commit, ADR 0013). It is answered once its samples are durable and the
+checks have run, as for the text endpoint (ADR 0015).
+
+| Case | Status | Body |
+|---|---|---|
+| Every sample written, or a duplicate of one already written | 204 | — |
+| Some series or samples refused: out of order, a conflicting value at the same time, a native histogram, a label name sent twice, no `__name__`, a label the log can't encode. Every valid sample is written first. | 400 | one line per reason, as on the text endpoint |
+| The body can't be decoded (bad snappy, bad protobuf), no `Content-Encoding`, or a `Content-Length` that is not a size | 400 | the reason |
+| Remote write 2.0 (another `proto=`), another `Content-Type`, another `Content-Encoding` (vmagent's zstd) | 415 | the reason |
+| `Content-Length` over `MAX_BODY` (32 MiB) | 413 | the reason; the body is not read |
+| The snappy preamble declares more than `MAX_DECOMPRESSED` (64 MiB) | 413 | the reason; nothing is allocated |
+| The writer's queue is full, or the log failed | 503 | (Task 5, below) |
+
+**Why 400 and not 503.**
+
+- A 4xx means "this will never succeed, don't resend". The valid samples are
+  already in, the same rule as ADR 0015.
+- A 503 means "nothing is wrong with the request, resend later". That is
+  safe only because a resend is idempotent (below).
+- 415 rather than 400 when the form is wrong but another form may work. The
+  remote write 2.0 spec defines 415 for an unsupported message or encoding,
+  so a sender can fall back, and vmagent falls back on it.
+- A missing `Content-Encoding` is a 400, not a 415. The body isn't in some
+  other encoding the sender could switch to, so the request is malformed.
+- Before the writer thread exists, the store raising (an I/O error) answers
+  nothing: the connection closes, which Prometheus also resends.
+
+**Per series, before the store:**
+
+- a label with an empty value is dropped: in Prometheus' data model an empty
+  value is no label, so `m{a="1",b=""}` is `m{a="1"}`;
+- a label name sent twice refuses the series, empty values included: which
+  value is meant would be a guess;
+- a series with no `__name__` (absent, or empty) is refused;
+- native histograms are refused and counted ("2 native histograms
+  dropped"). gregoreo stores floats only. The series' float samples, if it
+  has any, are still written.
+
+**The limits are per request in flight.**
+
+- `MAX_BODY` (32 MiB) is VictoriaMetrics' own `-maxInsertRequestSize`
+  default. So anything a sender can push into the stack gregoreo replaces,
+  it can push here too.
+- `MAX_DECOMPRESSED` (64 MiB) is checked against the snappy preamble before
+  the output is allocated. So a 5-byte body can't make gregoreo allocate
+  gigabytes.
+- Neither is a total. A body that declares exactly `MAX_DECOMPRESSED` is
+  allocated in full, so decoding memory is bounded by `MAX_DECOMPRESSED`
+  times the number of requests decoded at once. That is one today, and the
+  number of HTTP threads once requests are threaded (Task 5).
+
+**Idempotent retries** (refining ADR 0013).
+
+- A sample whose series already has a retained sample at that time, or an
+  earlier one in the same batch, with the same value bit for bit, is accepted
+  as a duplicate.
+  - It writes no record and no event, and no check sees it.
+  - Its LSN is None, and `BatchResult.duplicates` lists it.
+  - A NaN equals only a NaN with the same bits, so a staleness marker
+    resends cleanly.
+- With another value it is refused as `SampleConflict`, which names both
+  values.
+- Any retained time counts, not only the newest. A queue that is behind
+  sends up to 2000 samples spanning several scrapes, so a resent batch holds
+  several times of one series. Checking only the newest would refuse all but
+  one, with a 400.
+- A time that retention evicted is out of order, as before.
+
+**vmagent falls back to plain remote write.** In VictoriaMetrics'
+`app/vmagent/remotewrite/client.go`:
+
+- **Up to v1.115.0** (read at v1.110.0, with
+  `lib/protoparser/common/vmproto_handshake.go`): before the first write,
+  vmagent POSTs an empty body to `<url>?get_vm_proto_version=1`. It uses its
+  own protocol only on a 200 whose body is an integer of 1 or more.
+  gregoreo answers that probe like any write: a 400, because an empty body is
+  not snappy.
+- **From v1.116.0** (read at v1.116.0 and v1.158.0, the newest on
+  2026-12-11): there is no probe. vmagent sends its first block with
+  `Content-Encoding: zstd`. On a 415 or a 400 it repacks that block as
+  snappy, resends it, and downgrades for good. gregoreo answers 415, and it
+  reads the whole body first. Answering with the body unread could reach
+  vmagent as a connection reset, which it retries as zstd forever.
+- `-remoteWrite.forcePromProto` skips the first round trip.
+
+**Not supported:**
+
+- **Remote write 2.0** (`io.prometheus.write.v2.Request`): 415, so the
+  sender can fall back to 1.0.
+- **Native histograms:** refused per series and counted (above). Classic
+  histograms (`_bucket` series) are plain floats and work.
+- **Exemplars and metadata:** skipped, as unknown protobuf fields are.
+- **vmagent's own protocol** (zstd, VictoriaMetrics' proto): 415, on which
+  vmagent falls back (above).
+- **Auth, TLS, and tenants in the URL** (`/insert/<tenant>/…`): one process
+  serves one store, as today.
+
+## Consequences
+
+- Prometheus and vmagent can point `remote_write` at gregoreo unchanged, and
+  there is still no runtime dependency.
+- gregoreo owns two decoders of network input. They are held to ADR 0024:
+  100% branch coverage, a refusal test per refusal, differential tests
+  against the official libraries, and fuzzing.
+- A timeout followed by a resend costs one decode and one registry lookup
+  per sample. Nothing is written twice, and no check decides twice.
+- The duplicate check needs the retained samples in memory, or an index of
+  (time, value), in the `serve` process (ADR 0032).
+- Requests are still answered one at a time, so one slow sync delays the
+  next request. The writer thread (below) addresses that.
+- A body over `MAX_BODY` is refused on its header and never read. The
+  sender may then see a connection reset instead of the 413. No known sender
+  sends a body near that size.
+
+## Writer thread: Task 5 fills this in
+
+Task 5 replaces the single-threaded server with a `ThreadingHTTPServer` and one
+writer thread that owns the store, and records here how requests are grouped,
+when 503 is answered, and how shutdown drains the queue.

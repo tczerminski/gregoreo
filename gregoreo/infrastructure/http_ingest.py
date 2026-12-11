@@ -1,41 +1,82 @@
-"""Ingestion over HTTP: Prometheus' text format, one request = one group commit.
+"""Ingestion over HTTP: Prometheus' text format and remote write, one request = one group commit.
 
-`POST /api/v1/import/prometheus` takes lines `name{label="value",...} value
-[timestamp_ms]`, the import format VictoriaMetrics accepts at the same path,
-so a client (or a benchmark) can send the same request to either. The whole
-body is one `append_batch`: one WAL record per 64 KiB, one sync per record,
-checks run before the response is sent. 204 when every sample was written;
-400 with the reasons when some were rejected (the rest are written, as
-Prometheus does).
+Two ways in, one way to the store:
 
-Why this format and not another (ADR 0015):
-- Prometheus remote write (protobuf + snappy) is what Prometheus and
-  vmagent send, but needs two libraries; gregoreo has no runtime
-  dependencies, and that is worth keeping for now.
-- JSON would be easy to parse but is gregoreo's own invention, which no
-  existing client speaks.
-- The text format is what every exporter already produces, it's trivial to
-  write by hand (curl), and VictoriaMetrics accepts it unchanged.
+- `POST /api/v1/import/prometheus` takes lines `name{label="value",...} value
+  [timestamp_ms]`, the import format VictoriaMetrics accepts at the same path,
+  so a client (or a benchmark) can send the same request to either (ADR 0015).
+- `POST /api/v1/write` takes Prometheus remote write 1.0: a protobuf
+  `WriteRequest` in one snappy block, what Prometheus and vmagent send from
+  their `remote_write` (ADR 0033). Both are decoded by hand
+  (`snappy`, `remote_write`), so there is still no runtime dependency.
 
-What it isn't, yet: no auth, no gzip, no OpenMetrics extras (exemplars,
-`# EOF`), no HELP/TYPE (comments are skipped). One request at a time
-(`HTTPServer`, not threaded): the store is single-writer, and serializing
-requests here is simpler than a lock around it.
+Each request is decoded into samples first, then the whole of it is one
+`append_batch`: one WAL record per 64 KiB, one sync per record, checks run
+before the response is sent. 204 when every sample was written (or was
+already: a resent request is idempotent); 400 with the reasons when some were
+rejected (the rest are written, as Prometheus does).
 
-A sample without a timestamp gets the time of the request, in milliseconds,
-as VictoriaMetrics does. A parsed label set is cached by its text: a scrape
-repeats the same series every time, and parsing labels is most of the work.
+Why the text format exists next to remote write: it is what every exporter
+already produces, it's trivial to write by hand (curl), and VictoriaMetrics
+accepts it unchanged. JSON was rejected: gregoreo's own invention, which no
+existing client speaks.
+
+What it isn't, yet: no auth, no TLS, no gzip, no OpenMetrics extras
+(exemplars, `# EOF`), no HELP/TYPE (comments are skipped), no remote write 2.0,
+no native histograms. One request at a time (`HTTPServer`, not threaded): the
+store is single-writer, and serializing requests here is simpler than a lock
+around it. Decoding (`decode_write_request`, `TextParser.parse`) and appending
+(`append_and_answer`) are separate functions so that a writer thread can own
+the second while HTTP threads do the first.
+
+A text sample without a timestamp gets the time of the request, in
+milliseconds, as VictoriaMetrics does. A parsed label set is cached by its
+text: a scrape repeats the same series every time, and parsing labels is most
+of the work.
 """
 
 import re
 import socketserver
 import time
 from collections.abc import Callable
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from gregoreo.application import TimeSeriesStore
+from gregoreo.infrastructure import remote_write, snappy
+from gregoreo.infrastructure.remote_write import TimeSeries
 
 PATH = "/api/v1/import/prometheus"
+WRITE_PATH = "/api/v1/write"
+
+# The limits on one remote write request, refused with 413 (docs/adr/0033).
+#
+# MAX_BODY bounds what is read from the socket. 32 MiB is VictoriaMetrics'
+# own default (`-maxInsertRequestSize`), so anything a sender can push into
+# the stack gregoreo replaces, it can push here too (ADR 0014: the same input
+# path into both). Real senders stay far below it: Prometheus sends at most
+# `max_samples_per_send` (2000) samples per request, typically some hundreds of KiB.
+#
+# MAX_DECOMPRESSED bounds what the snappy preamble may ask for. It is checked
+# before the output is allocated: that is what stops a 5-byte body from
+# making gregoreo allocate 4 GiB. VictoriaMetrics uses 32 MiB for both; 64 MiB
+# here is the same order, with room for a body near MAX_BODY that compresses
+# a little. The trade-off: the higher it is, the more one request may hold.
+# It is a limit *per request in flight*, not in total: a body that declares
+# exactly MAX_DECOMPRESSED is allocated in full, so memory for decoding is
+# bounded by MAX_DECOMPRESSED times the number of requests decoded at once
+# (one today, the HTTP threads' count once requests are threaded).
+MAX_BODY = 32 * 1024 * 1024
+MAX_DECOMPRESSED = 64 * 1024 * 1024
+
+# The only message remote write 1.0 has. `proto=` may be absent (1.0 senders
+# never set it) or name it; any other name is remote write 2.0
+# (io.prometheus.write.v2.Request), which gregoreo does not read.
+_V1_MESSAGE = "prometheus.WriteRequest"
+
+# What both decoders hand to append_batch: (labels, timestamp ms, value).
+type Samples = list[tuple[dict[str, str], int, float]]
+
 _PAIR = re.compile(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*,?')
 _ESCAPES = {"\\\\": "\\", '\\"': '"', "\\n": "\n"}
 _ESCAPE = re.compile(r"\\[\\\"n]")
@@ -99,6 +140,134 @@ class TextParser:
         return samples, errors
 
 
+class Refused(Exception):
+    """A request refused as a whole: nothing of it is written.
+
+    `status` is the HTTP answer and `reason` its body, one line.
+    """
+
+    def __init__(self, status: int, reason: str) -> None:
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+
+
+def to_samples(series: list[TimeSeries]) -> tuple[Samples, list[str]]:
+    """Decoded remote write series -> (samples for append_batch, a reason per series refused).
+
+    Per series:
+    - a label with an empty value is dropped: in Prometheus' data model an
+      empty value is the same as no label, so m{a="1",b=""} is m{a="1"};
+    - a label name sent twice refuses the series: which value would be meant
+      is a guess, and a guess would make a series the sender never had;
+    - no `__name__` (absent, or empty and so dropped) refuses the series;
+    - native histograms are refused and counted: gregoreo stores floats only.
+      The series' float samples, if it has any, are still written.
+
+    A refusal here is per series, not per request: the rest of the request is
+    written, and the reasons go into the 400 with the store's own refusals.
+    """
+    samples: Samples = []
+    errors: list[str] = []
+    for index, item in enumerate(series):
+        labels: dict[str, str] = {}
+        seen: set[str] = set()
+        refusal = None
+        for name, value in item.labels:
+            # Duplicates are checked over the labels as sent, empty ones too:
+            # `a=""` next to `a="x"` is still a name sent twice.
+            if name in seen:
+                refusal = f"duplicate label name {name!r}"
+                break
+            seen.add(name)
+            if value:
+                labels[name] = value
+        if refusal is None and "__name__" not in labels:
+            refusal = "no __name__ label"
+        if refusal is not None:
+            errors.append(f"series {index}: {refusal}")
+            continue
+        if item.histograms:
+            errors.append(
+                f"series {index}: {item.histograms} native histograms dropped,"
+                " only float samples are stored"
+            )
+        samples.extend((labels, timestamp, value) for timestamp, value in item.samples)
+    return samples, errors
+
+
+def decode_write_request(headers: Message, body: bytes) -> tuple[Samples, list[str]]:
+    """One remote write 1.0 request -> (samples, a reason per series refused).
+
+    Raises `Refused` when the request as a whole can't be read: nothing of it
+    is then written. The status codes, and why (ADR 0033):
+
+    - 415 for a body in a form gregoreo doesn't read, but the sender might
+      send in another: remote write 2.0 (`proto=`), another Content-Type, or
+      another Content-Encoding (vmagent's zstd). It is the answer remote write
+      2.0's spec defines for an unsupported message or encoding, so a sender
+      can fall back, and the one on which vmagent repacks its block as snappy
+      and resends it.
+    - 400 for a body that will never decode: bad snappy, bad protobuf, no
+      Content-Encoding at all.
+    - 413 for a body whose snappy preamble declares more than MAX_DECOMPRESSED.
+
+    Why 4xx and never 5xx for these: Prometheus never resends after a 4xx and
+    resends after a 5xx, for as long as its queue holds the batch. A body
+    that fails to decode now will fail the same way every time, so a 5xx
+    would only make the sender retry it until it gives up, holding back every
+    batch behind it. 503 is kept for "nothing wrong with the request, resend
+    later" (the store is busy or failed), which is safe because a resent
+    sample is accepted as a duplicate, not refused.
+    """
+    content_type = headers.get_content_type()
+    if content_type != "application/x-protobuf":
+        raise Refused(
+            415, f"Content-Type {content_type} is not supported, only application/x-protobuf"
+        )
+    message = headers.get_param("proto", _V1_MESSAGE)
+    if message != _V1_MESSAGE:
+        raise Refused(
+            415, f"proto={message} is not supported, only {_V1_MESSAGE} (remote write 1.0)"
+        )
+    encoding = headers.get("Content-Encoding")
+    if encoding is None:
+        # 400, not 415: the body is not in some other encoding the sender could
+        # switch to; the request is malformed (every remote write sender sets it).
+        raise Refused(400, "remote write needs Content-Encoding: snappy")
+    if encoding.strip().lower() != "snappy":
+        raise Refused(415, f"Content-Encoding {encoding!r} is not supported, only snappy")
+    try:
+        raw = snappy.decompress(body, MAX_DECOMPRESSED)
+    except snappy.TooLarge as e:
+        raise Refused(413, str(e)) from e
+    except snappy.SnappyError as e:
+        raise Refused(400, str(e)) from e
+    try:
+        series = remote_write.decode(raw)
+    except remote_write.ProtobufError as e:
+        raise Refused(400, str(e)) from e
+    return to_samples(series)
+
+
+def append_and_answer(
+    store: TimeSeriesStore, samples: Samples, errors: list[str]
+) -> tuple[int, bytes]:
+    """Append one request's samples as one batch; its answer as (status, body).
+
+    204 when every sample was written or was a duplicate of one already
+    written (a resent request: Prometheus must hear success, or it counts the
+    batch as failed). 400 with a line per reason otherwise, after every valid
+    sample was written: a refused sample will be refused again, so it must not
+    be resent (ADR 0015).
+    """
+    result = store.append_batch(samples)
+    errors = errors + [f"sample {i}: {e}" for i, e in result.rejected]
+    if errors:
+        return 400, ("\n".join(errors) + "\n").encode()
+    return 204, b""
+
+
 def handler(store: TimeSeriesStore) -> type[BaseHTTPRequestHandler]:
     """A request handler bound to one store."""
     parser = TextParser()
@@ -111,18 +280,46 @@ def handler(store: TimeSeriesStore) -> type[BaseHTTPRequestHandler]:
                 self._reply(404, b"not found\n")
 
         def do_POST(self) -> None:  # noqa: N802
-            if self.path.split("?", 1)[0] != PATH:
+            # The query string is ignored: vmagent's old protocol probe
+            # (`?get_vm_proto_version=1`) is then a plain write, refused or
+            # not like any other, and never the 200 that probe looks for.
+            path = self.path.split("?", 1)[0]
+            if path == PATH:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length).decode("utf-8", errors="replace")
+                samples, errors = parser.parse(body, time.time_ns() // 1_000_000)
+            elif path == WRITE_PATH:
+                try:
+                    samples, errors = decode_write_request(self.headers, self._read_body())
+                except Refused as refused:
+                    self._reply(refused.status, (refused.reason + "\n").encode())
+                    return
+            else:
                 self._reply(404, b"not found\n")
                 return
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length).decode("utf-8", errors="replace")
-            samples, errors = parser.parse(body, time.time_ns() // 1_000_000)
-            result = store.append_batch(samples)
-            errors += [f"sample {i}: {e}" for i, e in result.rejected]
-            if errors:
-                self._reply(400, ("\n".join(errors) + "\n").encode())
-            else:
-                self._reply(204, b"")
+            self._reply(*append_and_answer(store, samples, errors))
+
+        def _read_body(self) -> bytes:
+            """The whole body, read before any answer, unless it is over MAX_BODY."""
+            raw = self.headers.get("Content-Length") or "0"
+            try:
+                length = int(raw)
+            except ValueError:
+                length = -1
+            if length < 0:
+                raise Refused(400, f"Content-Length {raw!r} is not a size")
+            if length > MAX_BODY:
+                # Refused on the header, before a byte is read. The connection
+                # then closes with the body unread (HTTP/1.0: one request per
+                # connection), and the sender may see a reset instead of the
+                # 413. The other option, reading and discarding up to the whole
+                # body, spends exactly what the limit is there to save.
+                raise Refused(413, f"body of {length} bytes, limit is {MAX_BODY}")
+            # Read in full even when the headers already refuse the request
+            # (a 415 for zstd): answering with the body unread could reach the
+            # sender as a reset, which it retries as is, instead of a 415,
+            # on which vmagent falls back to snappy.
+            return self.rfile.read(length)
 
         def _reply(self, status: int, body: bytes) -> None:
             self.send_response(status)
