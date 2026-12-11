@@ -37,8 +37,10 @@ text: a scrape repeats the same series every time, and parsing labels is most
 of the work.
 """
 
+import logging
 import re
 import socketserver
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -52,6 +54,8 @@ from gregoreo.application.store import BatchResult
 from gregoreo.infrastructure import remote_write, snappy
 from gregoreo.infrastructure.remote_write import TimeSeries
 from gregoreo.infrastructure.writer import MAX_QUEUE, Unavailable, Writer, exit_process
+
+logger = logging.getLogger(__name__)
 
 PATH = "/api/v1/import/prometheus"
 WRITE_PATH = "/api/v1/write"
@@ -75,6 +79,21 @@ WRITE_PATH = "/api/v1/write"
 # (the HTTP threads decoding, plus the writer's queue, MAX_QUEUE requests).
 MAX_BODY = 32 * 1024 * 1024
 MAX_DECOMPRESSED = 64 * 1024 * 1024
+
+# How long a connection may stay silent: the socket timeout of every read and
+# write a handler makes, and how long closing the server waits for handlers.
+#
+# Why a bound at all: handler threads are joined before the process exits
+# (see _Server), so without one a client that sends half a body and stops (a
+# slowloris, or a network partition) would hold off the exit after a log
+# failure for ever, hang a SIGTERM shutdown, and keep a thread per idle
+# connection. Options were daemon threads alone (no wait, but the 503s still
+# being written are cut off, and the senders see resets), no timeout (an
+# exit that may never come), or a timeout (this): a stalled client costs at
+# most this long. 30 s is Prometheus' default `remote_timeout`: by then the
+# sender has given up on the request anyway. It bounds a silence, not a
+# request: a slow sender that keeps sending is not cut off.
+REQUEST_TIMEOUT = 30.0
 
 # What vmagent's old protocol probe (`?get_vm_proto_version=1`) is answered:
 # the version of VictoriaMetrics' protocol gregoreo speaks, which is only
@@ -357,11 +376,15 @@ def answer(result: BatchResult, errors: list[str]) -> tuple[int, bytes]:
     return 204, b""
 
 
-def handler(writer: Writer) -> type[BaseHTTPRequestHandler]:
-    """A request handler that hands what it decodes to `writer`."""
+def handler(writer: Writer, request_timeout: float) -> type[BaseHTTPRequestHandler]:
+    """A request handler that hands what it decodes to `writer`.
+
+    `request_timeout`: the socket timeout of each read and write (REQUEST_TIMEOUT)."""
     parser = TextParser()
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = request_timeout
+
         def do_GET(self) -> None:  # noqa: N802 (http.server's name)
             if self.path == "/health":
                 self._reply(200, b"OK")
@@ -438,15 +461,58 @@ class _Server(ThreadingHTTPServer):
     # Handler threads are joined when the server closes, not left as daemons
     # (ThreadingHTTPServer's default). Why: after a log failure the process
     # exits, and the 503s the handlers are writing must reach the senders
-    # first, or they would see a reset. The price: a client that stalls
-    # mid-request holds the exit back; a liveness probe on /health, which
-    # then no longer answers, is the supervisor's way out of that.
+    # first, or they would see a reset. The join has a deadline
+    # (`close_timeout`): a handler's socket timeout bounds every read and
+    # write, and the deadline bounds whatever else could hold one (a bug),
+    # so the exit always follows. socketserver's own join has no deadline,
+    # so handlers are tracked here instead (`block_on_close` off).
     daemon_threads = False
+    block_on_close = False
     # The listen backlog: socketserver's default of 5 is fewer than the
     # connections one Prometheus opens at once (a shard each). A connection
     # past the backlog is dropped, and waits for its sender's SYN to be
     # retransmitted, a second or more later.
     request_queue_size = 128
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        handler_class: type[BaseHTTPRequestHandler],
+        close_timeout: float,
+    ) -> None:
+        self.close_timeout = close_timeout
+        self._handlers: set[threading.Thread] = set()
+        self._handlers_lock = threading.Lock()
+        super().__init__(address, handler_class)
+
+    def process_request_thread(self, request, client_address) -> None:
+        with self._handlers_lock:
+            self._handlers.add(threading.current_thread())
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._handlers_lock:
+                self._handlers.discard(threading.current_thread())
+
+    def server_close(self) -> None:
+        """Stop listening, then wait for the handlers, at most `close_timeout` in all."""
+        super().server_close()
+        deadline = time.monotonic() + self.close_timeout
+        with self._handlers_lock:
+            handlers = list(self._handlers)
+        for thread in handlers:
+            thread.join(max(0.0, deadline - time.monotonic()))
+
+    def handle_error(self, request, client_address) -> None:
+        # A client that went away (a reset, a broken pipe) or went silent (the
+        # request timeout) is not gregoreo's error, and happens every day: one
+        # line, not a traceback per disconnect. Anything else is a bug, and
+        # keeps socketserver's traceback.
+        error = sys.exception()
+        if isinstance(error, ConnectionError | TimeoutError):
+            logger.info("client %s gone: %r", client_address, error)
+            return
+        super().handle_error(request, client_address)
 
     def server_bind(self) -> None:
         # HTTPServer.server_bind resolves the host's FQDN (reverse DNS) only to
@@ -465,14 +531,16 @@ def serve(
     ready: Callable[[HTTPServer], None] | None = None,
     *,
     max_queue: int = MAX_QUEUE,
+    timeout: float = REQUEST_TIMEOUT,
     on_fatal: Callable[[], None] = exit_process,
 ) -> None:
     """Serve ingestion until shut down. Port 8428 is VictoriaMetrics' default, on purpose.
 
     Takes the store over: from here on only the writer thread calls it, and
     it is closed when this returns. After a log failure the server shuts
-    itself down, answers what waits with 503, and then calls `on_fatal`
-    (by default the process exits; tests inject one that doesn't).
+    itself down, answers what waits with 503, waits for the handlers to send
+    their answers (at most `timeout`), and then calls `on_fatal` (by default
+    the process exits; tests inject one that doesn't).
     """
     failed = threading.Event()
     server: _Server | None = None
@@ -487,7 +555,7 @@ def serve(
     writer = Writer(store, max_queue=max_queue, on_fatal=fatal)
     writer.start()
     try:
-        server = _Server((host, port), handler(writer))
+        server = _Server((host, port), handler(writer, timeout), close_timeout=timeout)
         try:
             if ready is not None:
                 ready(server)

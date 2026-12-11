@@ -274,10 +274,25 @@ safe):
 one by one), so when it raises, the log failed. A merged batch spans several
 records, each synced before the next, so part of it may be durable and
 applied while the rest is not: memory is half applied, and only recovery
-from the WAL makes it consistent again. So the writer answers 503 to the
-batch and to everything queued, refuses whatever comes after, and calls
-`on_fatal`. `serve` then stops accepting, joins the handler threads so the
-503s reach their senders, and exits with status 70. The supervisor
+from the WAL makes it consistent again. Any other error on the writer
+thread (a bug in splitting the result, say) is treated the same way: the
+store may have applied part of the batch, and a writer thread that died
+quietly would leave every later request waiting for ever. So the writer
+answers 503 to the batch and to everything queued, refuses whatever comes
+after, and calls `on_fatal`. `serve` then stops accepting, joins the handler
+threads so the 503s reach their senders, and exits with status 70.
+
+The exit is bounded. Every handler has a socket timeout (`REQUEST_TIMEOUT`,
+30 s, Prometheus' default `remote_timeout`), so a client that sends half a
+body and stops (a slowloris, or a network partition) costs at most that
+long, and the join of the handlers has the same deadline in all, so the exit
+follows even if a handler is stuck where no socket timeout reaches. The
+options were daemon handler threads alone (no wait, but 503s still being
+written are cut off and the senders see resets), no timeout (one stalled
+connection holds the exit off for ever, and every idle connection keeps a
+thread), or a timeout and a deadline (this). The timeout bounds a silence,
+not a request: a slow sender that keeps sending is not cut off. The
+supervisor
 (Kubernetes, ADR 0020) restarts the process, recovery replays the WAL, and
 senders resend. Carrying on was rejected: a store answering from
 half-applied memory could decide alerts on data the WAL doesn't have. A test
@@ -287,7 +302,8 @@ exit, and that a restart plus a resend leaves each sample in the WAL once.
 **Shutdown.** `serve` stops the writer before it closes the server. The
 writer answers 503 to whatever is still queued, lets the batch being written
 finish, and closes the store on its own thread. The server then joins its
-handler threads: they are not daemons, so no answer is cut off. `serve`
+handler threads, within the same deadline: they are not daemons, so no
+answer is cut off, and the deadline keeps a SIGTERM from hanging. `serve`
 takes the store over: the caller does not close it.
 
 **What the HTTP threads share.** The text parser's label cache is shared by
@@ -301,3 +317,6 @@ immutable `Labels`, and a test pins that.
 **A vanished client** (one that disconnects while it waits for the writer):
 its batch is still written, and failing to send its answer happens on its
 own HTTP thread, so it stops neither the writer nor anyone else's request.
+A client gone (a reset, a broken pipe, the request timeout) is one log line,
+not a traceback: it happens every day and is not gregoreo's error. Any other
+error in a handler keeps the traceback.

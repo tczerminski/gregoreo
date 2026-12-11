@@ -27,7 +27,9 @@ Fail-stop: when `append_batch` raises, the log failed (it rejects bad
 samples one by one and never raises for them). A merged batch spans several
 records, each synced before the next, so some of it may be durable and
 applied while the rest is not: memory is half applied, and only recovery
-from the WAL makes it consistent again. So every waiting request gets 503,
+from the WAL makes it consistent again. Any other error on the writer thread
+(a bug: in splitting the result, say) is treated the same, since the store
+may have applied part of the batch. So every waiting request gets 503,
 nothing more is taken, and the process exits (`on_fatal`). The supervisor
 restarts it (ADR 0020), recovery replays the WAL, and senders resend, which
 is idempotent (a resent sample is a duplicate). The option of carrying on
@@ -114,6 +116,10 @@ class Writer:
     ) -> None:
         """`on_fatal` is called on the writer thread after a log failure, once every
         waiting request has its LogFailed; tests inject one that doesn't exit."""
+        if max_queue < 1:
+            # queue.Queue(0) means no bound at all: the bound on memory would
+            # silently be gone, so a queue that holds nothing is refused.
+            raise ValueError(f"max_queue must be at least 1, not {max_queue}")
         self.max_queue = max_queue
         self.max_batch_samples = max_batch_samples
         self._store = store
@@ -188,7 +194,7 @@ class Writer:
             first = self._queue.get_nowait()
         except queue.Empty:
             return False
-        self._write(self._gather(first))
+        self._write(first)
         return True
 
     def _run(self) -> None:
@@ -200,14 +206,16 @@ class Writer:
                 if item is self._wake:
                     break
                 # A request taken while stop() drains: written and answered as usual.
-                self._write(self._gather(item))
+                self._write(item)
         finally:
             self._store.close()
 
-    def _gather(self, first: _Request) -> list[_Request]:
-        """`first` and whatever else waits, until the batch reaches the cap."""
-        batch = [first]
-        count = len(first.samples)
+    def _gather(self, batch: list[_Request]) -> None:
+        """Add to `batch` whatever else waits, until it reaches the cap.
+
+        In place, so that if this raises, every request already taken off the
+        queue is still in `batch` and gets its 503."""
+        count = sum(len(r.samples) for r in batch)
         while count < self.max_batch_samples:
             try:
                 item = self._queue.get_nowait()
@@ -215,25 +223,33 @@ class Writer:
                 break
             batch.append(item)
             count += len(item.samples)
-        return batch
 
-    def _write(self, batch: list[_Request]) -> None:
+    def _write(self, first: _Request) -> None:
+        """`first` and whatever else waits, as one batch; every request answered."""
+        batch = [first]
+        # Everything in here, not only append_batch: an error in gathering,
+        # splitting or answering (a bug) would otherwise end the writer thread
+        # with no refusal set, and every later request would wait for ever.
+        # Options were to log and carry on (the store may have applied part
+        # of the batch, the same half-applied memory as a failed write) or
+        # to treat it as one (this): fail-stop, and recovery from the WAL.
         try:
+            self._gather(batch)
             result = self._store.append_batch([s for r in batch for s in r.samples])
+            start = 0
+            for request in batch:
+                end = start + len(request.samples)
+                request.future.set_result(_part(result, start, end))
+                start = end
         except Exception as error:
             self._fail(batch, error)
-            return
-        start = 0
-        for request in batch:
-            end = start + len(request.samples)
-            request.future.set_result(_part(result, start, end))
-            start = end
 
     def _fail(self, batch: list[_Request], error: Exception) -> None:
-        logger.critical("the log failed under a batch; exiting", exc_info=error)
+        logger.critical("the writer failed under a batch; exiting", exc_info=error)
         self._refuse(LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later")
         for request in batch:
-            request.future.set_exception(self._unavailable(error))
+            if not request.future.done():  # those answered before the error keep their answer
+                request.future.set_exception(self._unavailable(error))
         self._drain(error)
         self._on_fatal()
 

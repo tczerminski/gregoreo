@@ -85,8 +85,9 @@ Early. What exists today:
   have run: 204, 400 listing what was rejected (the rest is written), or
   503 to resend later (the queue is full, or the log failed, after which
   the process exits). A resent request is accepted as already written, so a sender's
-  retry is idempotent. Remote write 2.0 and vmagent's own protocol get 415,
-  on which senders fall back; native histograms are rejected. See
+  retry is idempotent. vmagent's own protocol (the same request in zstd) is
+  read too. Remote write 2.0 gets 415, on which senders fall back; native
+  histograms are rejected. See
   `gregoreo.infrastructure.http_ingest.serve`.
 - **Series definitions** — samples refer to a numeric series ID introduced
   once by a definition entry; label sets are canonical, samples are

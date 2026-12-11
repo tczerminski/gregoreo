@@ -14,6 +14,7 @@ needs it, and events, semaphores and joins say when the other side got there.
 
 import contextlib
 import dataclasses
+import logging
 import os
 import socket
 import struct
@@ -33,7 +34,7 @@ from gregoreo.application.store import BatchResult
 from gregoreo.domain import SampleAppended, SeriesDefined
 from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
 from gregoreo.infrastructure.event_log import WalEventLog
-from gregoreo.infrastructure.http_ingest import PATH, TextParser, serve
+from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, handler, serve
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.wal import WriteAheadLog
 from gregoreo.infrastructure.writer import (
@@ -518,6 +519,131 @@ def test_stop_drains_with_503():
     _join(stopping)
     assert writing.result(WAIT).lsns[0] is not None
     assert [s.timestamp for _, _, s in store.latest(CPU)] == [1]
+
+
+def _stalled(server, declared=100, sent=10):
+    """A connection that sends its headers and part of its body, then nothing more."""
+    client = socket.create_connection(server.server_address[:2], timeout=WAIT)
+    client.sendall(
+        b"POST " + PATH.encode() + b" HTTP/1.0\r\n"
+        b"Content-Length: " + str(declared).encode() + b"\r\n\r\n" + b"m" * sent
+    )
+    return client
+
+
+def test_a_stalled_connection_does_not_hold_off_fail_stop():
+    """A client that stops partway through its body (a slowloris, or a network
+    partition) must not keep the process from exiting after a log failure:
+    its handler gives up after the request timeout, and on_fatal follows."""
+    medium = MemoryMedium()
+    store = open_memory_store(medium)
+    medium.fail_after(1)
+    exited = threading.Event()
+    with _serving(store, timeout=0.2, on_fatal=exited.set) as (url, server, serving):
+        # Accepted first, so its handler runs before the failing request reaches the writer.
+        stalled = _stalled(server)
+        try:
+            assert _post(url, "m 1 1")[0] == 503
+            assert exited.wait(WAIT), "on_fatal never came: a stalled handler held the exit"
+            serving.join(WAIT)
+            assert not serving.is_alive()
+        finally:
+            stalled.close()
+
+
+def test_closing_the_server_waits_for_handlers_only_until_the_deadline():
+    """Even a handler stuck where no socket timeout reaches (here: waiting for a
+    writer that never answers) cannot hold the close past its deadline."""
+    store = open_memory_store(MemoryMedium())
+    gated = _Gated(store)
+    writer = Writer(gated)
+    writer.start()
+    server = _Server(("127.0.0.1", 0), handler(writer, WAIT), close_timeout=0.2)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    held, answer = _in_thread(_post, url, "m 1 1")
+    assert gated.entered.wait(WAIT)
+    server.shutdown()
+    closing, _ = _in_thread(server.server_close)
+    closing.join(WAIT)
+    assert not closing.is_alive(), "server_close waited past its deadline"
+    assert held.is_alive()  # still waiting: the close did not wait for it
+    gated.release.set()
+    _join(held)
+    assert answer[0][0] == 204
+    writer.stop()
+    serving.join(WAIT)
+
+
+def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(caplog, capsys):
+    server = _Server(("127.0.0.1", 0), handler(Writer(open_memory_store(MemoryMedium())), 1), 1)
+    try:
+        for gone in (ConnectionResetError("reset"), BrokenPipeError("pipe"), TimeoutError("slow")):
+            with caplog.at_level(logging.INFO, logger="gregoreo.infrastructure.http_ingest"):
+                try:
+                    raise gone
+                except OSError:
+                    server.handle_error(None, ("10.0.0.1", 1234))
+        assert capsys.readouterr().err == ""
+        assert len(caplog.records) == 3
+        assert all("10.0.0.1" in r.getMessage() and not r.exc_info for r in caplog.records)
+        try:
+            raise ValueError("a bug")
+        except ValueError:
+            server.handle_error(None, ("10.0.0.1", 1234))
+        assert "Traceback" in capsys.readouterr().err
+    finally:
+        server.server_close()
+
+
+def test_an_error_outside_the_store_call_is_fail_stop_too():
+    """Splitting the result, answering a request: anything the writer raises is
+    fail-stop, never a writer thread that dies and leaves every later request
+    waiting for ever."""
+    store = open_memory_store(MemoryMedium())
+
+    class Broken:
+        """A result whose rejections can be read once: the second request's split raises."""
+
+        def __init__(self, result):
+            self.lsns, self.duplicates, self._rejected = result.lsns, result.duplicates, result
+            self.reads = 0
+
+        @property
+        def rejected(self):
+            self.reads += 1
+            if self.reads > 1:
+                raise RuntimeError("a bug in the split")
+            return self._rejected.rejected
+
+    class Store:
+        def append_batch(self, samples):
+            return Broken(store.append_batch(samples))
+
+        def close(self):
+            store.close()
+
+    exited = threading.Event()
+    writer = Writer(Store(), on_fatal=exited.set)
+    first = writer.submit([(CPU, 1, 1.0)])
+    second = writer.submit([(CPU, 2, 1.0)])
+    writer.start()
+    assert exited.wait(WAIT)
+    assert first.result(WAIT).lsns[0] is not None  # answered before the bug: stays answered
+    with pytest.raises(LogFailed) as error:
+        second.result(WAIT)
+    assert isinstance(error.value.__cause__, RuntimeError)
+    with pytest.raises(LogFailed):
+        writer.submit([(CPU, 3, 1.0)])
+    writer.stop()
+
+
+@pytest.mark.parametrize("max_queue", [0, -1])
+def test_a_queue_must_hold_at_least_one_request(max_queue):
+    # queue.Queue(0) is unbounded: the bound on memory would silently be gone.
+    with pytest.raises(ValueError, match="max_queue"):
+        Writer(open_memory_store(MemoryMedium()), max_queue=max_queue)
 
 
 def test_stop_twice_is_once():
