@@ -130,6 +130,22 @@ def test_order_within_a_scrape_is_the_order_samples_are_written():
     assert heard(sent) == [({}, FIRING, 20, "a"), ({}, OK, 60, "b")]
 
 
+def test_resolve_for_hands_the_alert_over_between_series():
+    rows = {
+        "host=a": "·  ▲  ▲  ▲  ·  ·  ·  ·",
+        "host=b": "·  ·  ·  ·  ▲  ▲  ▲  ▲",
+    }
+    # resolve_for 20 s: a still counts as firing until t=60, b fires at t=50,
+    # so the alert stays open across the handover and nothing more is sent.
+    assert heard(run(rows, cpu_high(resolve_for=20_000))) == [({}, FIRING, 20, "a")]
+    # resolve_for 0: a returns to ok at t=40, before b fires.
+    assert heard(run(rows)) == [
+        ({}, FIRING, 20, "a"),
+        ({}, OK, 40, "a"),
+        ({}, FIRING, 50, "b"),
+    ]
+
+
 def test_independent_by_gives_one_alert_per_label_value():
     sent = run(
         {
