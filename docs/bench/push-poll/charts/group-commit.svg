@@ -2,12 +2,12 @@
 <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
   "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
 <svg xmlns:xlink="http://www.w3.org/1999/xlink" width="576pt" height="360pt" viewBox="0 0 576 360" xmlns="http://www.w3.org/2000/svg" version="1.1">
- <title>Syncing once per scrape cuts a WAL append from 243 µs to 9.77 µs per sample at N=100 and 11.2 µs at N=10,000; push then fires 89.3 ms after the sample, once its scrape is on disk</title>
+ <title>Syncing once per scrape cuts a WAL append from 221 µs to 8.73 µs per sample at N=100 and 10.8 µs at N=10,000; push then fires 84.8 ms after the sample, once its scrape is on disk</title>
  <metadata>
   <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
    <cc:Work>
     <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
-    <dc:title>Syncing once per scrape cuts a WAL append from 243 µs to 9.77 µs per sample at N=100 and 11.2 µs at N=10,000; push then fires 89.3 ms after the sample, once its scrape is on disk</dc:title>
+    <dc:title>Syncing once per scrape cuts a WAL append from 221 µs to 8.73 µs per sample at N=100 and 10.8 µs at N=10,000; push then fires 84.8 ms after the sample, once its scrape is on disk</dc:title>
     <dc:format>image/svg+xml</dc:format>
     <dc:creator>
      <cc:Agent>
@@ -87,21 +87,21 @@ L -3 0
 " style="stroke: #666666; stroke-width: 0.8"/>
       </defs>
       <g>
-       <use xlink:href="#m68131aa7af" x="69.12" y="264.852023" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m68131aa7af" x="69.12" y="262.835223" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_5">
-      <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: end; fill: #666666" x="62.62" y="268.270968" transform="rotate(-0 62.62 268.270968)">10 µs</text>
+      <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: end; fill: #666666" x="62.62" y="266.254168" transform="rotate(-0 62.62 266.254168)">10 µs</text>
      </g>
     </g>
     <g id="ytick_2">
      <g id="line2d_5">
       <g>
-       <use xlink:href="#m68131aa7af" x="69.12" y="175.925536" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
+       <use xlink:href="#m68131aa7af" x="69.12" y="172.699945" style="fill: #666666; stroke: #666666; stroke-width: 0.8"/>
       </g>
      </g>
      <g id="text_6">
-      <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: end; fill: #666666" x="62.62" y="179.344481" transform="rotate(-0 62.62 179.344481)">100 µs</text>
+      <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: end; fill: #666666" x="62.62" y="176.11889" transform="rotate(-0 62.62 176.11889)">100 µs</text>
      </g>
     </g>
     <g id="text_7">
@@ -110,8 +110,8 @@ L -3 0
    </g>
    <g id="line2d_6">
     <path d="M 96.717468 280.041136 
-L 253.44 278.661566 
-L 410.162532 269.564082 
+L 253.44 278.596312 
+L 410.162532 267.09846 
 " clip-path="url(#p93c4ae4fcb)" style="fill: none; stroke-dasharray: 5.55,2.4; stroke-dashoffset: 0; stroke: #666666; stroke-width: 1.5"/>
    </g>
    <g id="patch_3">
@@ -125,25 +125,25 @@ L 437.76 286.96
 " style="fill: none; stroke: #b3b3b3; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="line2d_7">
-    <path d="M 96.717468 265.764555 
-L 253.44 272.807797 
-L 410.162532 260.508229 
+    <path d="M 96.717468 268.134858 
+L 253.44 279.57803 
+L 410.162532 259.737433 
 " clip-path="url(#p93c4ae4fcb)" style="fill: none; stroke: #257de0; stroke-width: 2; stroke-linecap: square"/>
    </g>
    <g id="text_8">
-    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #191919" x="106.717468" y="143.872203" transform="rotate(-0 106.717468 143.872203)">WAL, sync per sample: 243 µs</text>
+    <text style="font-size: 8.5px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #191919" x="106.717468" y="143.872203" transform="rotate(-0 106.717468 143.872203)">WAL, sync per sample: 221 µs</text>
    </g>
    <g id="text_9">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #666666" x="418.162532" y="271.901973" transform="rotate(-0 418.162532 271.901973)">■</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #666666" x="418.162532" y="269.436351" transform="rotate(-0 418.162532 269.436351)">■</text>
    </g>
    <g id="text_10">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #191919" x="429.162532" y="271.901973" transform="rotate(-0 429.162532 271.901973)">memory, no sync: 8.85 µs</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #191919" x="429.162532" y="269.436351" transform="rotate(-0 429.162532 269.436351)">memory, no sync: 8.97 µs</text>
    </g>
    <g id="text_11">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #257de0" x="418.162532" y="259.751973" transform="rotate(-0 418.162532 259.751973)">■</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #257de0" x="418.162532" y="257.286351" transform="rotate(-0 418.162532 257.286351)">■</text>
    </g>
    <g id="text_12">
-    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #191919" x="429.162532" y="259.751973" transform="rotate(-0 429.162532 259.751973)">WAL, sync per scrape: 11.2 µs</text>
+    <text style="font-size: 9px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #191919" x="429.162532" y="257.286351" transform="rotate(-0 429.162532 257.286351)">WAL, sync per scrape: 10.8 µs</text>
    </g>
    <g id="line2d_8">
     <defs>
@@ -160,17 +160,17 @@ z
 " style="stroke: #ffffff; stroke-width: 1.5"/>
     </defs>
     <g clip-path="url(#p93c4ae4fcb)">
-     <use xlink:href="#m412acdf9a2" x="96.717468" y="265.764555" style="fill: #257de0; stroke: #ffffff; stroke-width: 1.5"/>
+     <use xlink:href="#m412acdf9a2" x="96.717468" y="268.134858" style="fill: #257de0; stroke: #ffffff; stroke-width: 1.5"/>
     </g>
    </g>
    <g id="line2d_9">
     <g clip-path="url(#p93c4ae4fcb)">
-     <use xlink:href="#m412acdf9a2" x="253.44" y="272.807797" style="fill: #257de0; stroke: #ffffff; stroke-width: 1.5"/>
+     <use xlink:href="#m412acdf9a2" x="253.44" y="279.57803" style="fill: #257de0; stroke: #ffffff; stroke-width: 1.5"/>
     </g>
    </g>
    <g id="line2d_10">
     <g clip-path="url(#p93c4ae4fcb)">
-     <use xlink:href="#m412acdf9a2" x="410.162532" y="260.508229" style="fill: #257de0; stroke: #ffffff; stroke-width: 1.5"/>
+     <use xlink:href="#m412acdf9a2" x="410.162532" y="259.737433" style="fill: #257de0; stroke: #ffffff; stroke-width: 1.5"/>
     </g>
    </g>
    <g id="line2d_11">
@@ -193,8 +193,8 @@ z
    </g>
   </g>
   <g id="text_13">
-   <text style="font-weight: 700; font-size: 13px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #191919" transform="translate(11.52 29.011406)">Syncing once per scrape cuts a WAL append from 243 µs to 9.77 µs per</text>
-   <text style="font-weight: 700; font-size: 13px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #191919" transform="translate(11.52 44.005078)">sample at N=100 and 11.2 µs at N=10,000; push then fires 89.3 ms after</text>
+   <text style="font-weight: 700; font-size: 13px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #191919" transform="translate(11.52 29.011406)">Syncing once per scrape cuts a WAL append from 221 µs to 8.73 µs per</text>
+   <text style="font-weight: 700; font-size: 13px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #191919" transform="translate(11.52 44.005078)">sample at N=100 and 10.8 µs at N=10,000; push then fires 84.8 ms after</text>
    <text style="font-weight: 700; font-size: 13px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #191919" transform="translate(11.52 58.962188)">the sample, once its scrape is on disk</text>
   </g>
   <g id="text_14">
@@ -203,7 +203,7 @@ z
    <text style="font-size: 9.5px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; fill: #666666" transform="translate(11.52 103.378906)">records). Sync: fdatasync.</text>
   </g>
   <g id="text_15">
-   <text style="font-size: 6.5px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #666666" x="11.52" y="349.798477" transform="rotate(-0 11.52 349.798477)">gregoreo 45b8fe8 · fdatasync · Python 3.13.13 · AMD EPYC 9V74 80-Core Processor · Linux 7.0.0-1020-azure · preset full</text>
+   <text style="font-size: 6.5px; font-family: 'DejaVu Sans', 'Bitstream Vera Sans', 'Computer Modern Sans Serif', 'Lucida Grande', 'Verdana', 'Geneva', 'Lucid', 'Arial', 'Helvetica', 'Avant Garde', sans-serif; text-anchor: start; fill: #666666" x="11.52" y="349.798477" transform="rotate(-0 11.52 349.798477)">gregoreo 19c4078 · fdatasync · Python 3.13.13 · AMD EPYC 9V45 96-Core Processor · Linux 7.0.0-1020-azure · preset full</text>
   </g>
  </g>
  <defs>
