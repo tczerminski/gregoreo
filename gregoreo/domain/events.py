@@ -198,10 +198,44 @@ class ErrorValue:
         # we never write, and silently change them) or this.
         if len(self.message) > MAX_ERROR_MESSAGE:
             raise ValueError(f"error message longer than {MAX_ERROR_MESSAGE} characters")
+        # Checked here, not first in the encoder: a fact that can't be
+        # encoded would fail where it is written, after the decision to
+        # write it. `of` escapes, so only a caller building one by hand gets here.
+        for text in (self.type, self.message):
+            try:
+                text.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ValueError(f"error text not UTF-8 encodable: {text!r}") from None
 
     @classmethod
     def of(cls, error: BaseException) -> ErrorValue:
-        return cls(type(error).__name__, str(error)[:MAX_ERROR_MESSAGE])
+        """The error as a value; never raises, whatever the exception is.
+
+        A quarantine must be written, not turn into a stopped store
+        (docs/adr/0007), so nothing the exception does may stop this.
+
+        - A `__str__` that raises gives "<unprintable TYPE>". Options were
+          repr(error) (it can raise too, a custom __repr__ as easily as
+          __str__, and then a third fallback is needed) or this fixed text.
+        - Text that isn't UTF-8 encodable (lone surrogates: a file name
+          decoded with os.fsdecode) is escaped with backslashreplace.
+          Options were "replace" (each becomes "?", losing what the byte
+          was, which is what a person debugging wants) or backslashreplace
+          (this: "\\udcff", readable and exact). Not the type's name:
+          Python refuses a class name that isn't UTF-8 encodable.
+        - Cut to MAX_ERROR_MESSAGE characters after escaping, because
+          escaping lengthens (one surrogate is six characters escaped).
+        """
+        name = type(error).__name__
+        try:
+            text = str(error)
+        except Exception:
+            text = f"<unprintable {name}>"
+        return cls(name, _encodable(text)[:MAX_ERROR_MESSAGE])
+
+
+def _encodable(text: str) -> str:
+    return text.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,11 +273,26 @@ class CheckQuarantined:
     error: ErrorValue
     at: int
 
+    def __post_init__(self) -> None:
+        # The cause is the sample being applied at the failed LSN, so its LSN
+        # is that one. Checked, as ConfigApplied's identities are: the store
+        # never writes another, so a decoder getting one reads bytes we
+        # didn't write. Both are kept rather than the cause's dropped: the
+        # cause is a value of its own (the audit's entry), whole with its LSN.
+        if self.cause is not None and self.cause.lsn != self.failed_lsn:
+            raise ValueError(
+                f"cause at LSN {self.cause.lsn}, not at the failed LSN {self.failed_lsn}"
+            )
+
 
 @dataclass(frozen=True, slots=True)
 class DeliveryFailing:
     """Delivery failed: the first failed round after a successful one, or after the
     start. Names the notification that failed: check, version, group and LSN.
+
+    `group` is None for a removed check's closing (docs/adr/0026), as in
+    Delivery.group. Not the empty Labels: that is a real group, the one of
+    a check without independent_by, so it can't also mean "no group".
 
     Only this transition is a fact, not every failed round: those go to the
     log line, or a notifier down for an hour would fill the WAL with the same
@@ -252,7 +301,7 @@ class DeliveryFailing:
 
     check: str
     version: str
-    group: Labels
+    group: Labels | None
     lsn: int
     error: ErrorValue
     at: int

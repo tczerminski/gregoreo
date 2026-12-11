@@ -196,12 +196,14 @@ _U64 = struct.Struct("<Q")
 # decoder knows the shape of what follows before it reads a string.
 _QUARANTINE_HEAD = struct.Struct("<qQB")
 _CAUSE = struct.Struct("<QdQ")
-# DELIVERY_FAILING payload: AT i64 | LSN u64, then CHECK, VERSION, GROUP
-# (encode_labels, as a delivery's group), then the error. Always a group,
-# no kind byte as in a delivery: DeliveryFailing.group is Labels, never
-# None. A removed check's closing has no group (Delivery.group is None);
-# which group a failing one names is decided where the fact is written.
-_FAILING_HEAD = struct.Struct("<qQ")
+# DELIVERY_FAILING payload: AT i64 | LSN u64 | KIND u8, then CHECK, VERSION,
+# for KIND 0 the GROUP (encode_labels), then the error. KIND as in a
+# delivery (_ALERT, _CHECK_REMOVED): 0 a notification about one alert, 1 a
+# removed check's closing, which has no group (DeliveryFailing.group None).
+# A kind byte rather than an empty group meaning "none", for the reason a
+# delivery has one: the empty group is a real one (a check without
+# independent_by).
+_FAILING_HEAD = struct.Struct("<qQB")
 # DELIVERY_RESTORED payload: AT i64, nothing else (_AT).
 #
 # Explicit codes, as for states, not DropReason's order or values: renaming
@@ -537,12 +539,13 @@ def _encode_error(error: ErrorValue) -> bytes:
     return _encode_str(error.type) + _encode_str(error.message)
 
 
-def _decode_error(payload: bytes, pos: int) -> tuple[ErrorValue, int]:
-    """The error at `pos`, and where it ends. ValueError for a message longer than
-    ErrorValue allows: the caller says which record it was in."""
+def _decode_error(payload: bytes, pos: int) -> tuple[tuple[str, str], int]:
+    """The error's TYPE and MESSAGE at `pos`, and where they end. Strings, not yet
+    an ErrorValue: the caller builds it with the rest of its fact, so one
+    refusal (a message past 512 characters, say) says which record it was in."""
     type_, pos = _decode_str(payload, pos)
     message, pos = _decode_str(payload, pos)
-    return ErrorValue(type_, message), pos
+    return (type_, message), pos
 
 
 def _whole(payload: bytes, what: str) -> bytes:
@@ -589,19 +592,20 @@ def decode_check_quarantined(payload: bytes) -> CheckQuarantined:
         timestamp, value, lsn = _CAUSE.unpack_from(payload, pos)
         labels, pos = decode_labels(payload, pos + _CAUSE.size)
         cause = QuarantineCause(labels, timestamp, value, lsn)
-    try:
-        error, pos = _decode_error(payload, pos)
-    except ValueError as reason:
-        raise WalCorrupted(f"quarantine record not as we write them: {reason}") from None
+    error, pos = _decode_error(payload, pos)
     if pos != len(payload):
         raise WalCorrupted("trailing bytes in quarantine record")
-    return CheckQuarantined(identity, failed_lsn, cause, error, at)
+    try:
+        return CheckQuarantined(identity, failed_lsn, cause, ErrorValue(*error), at)
+    except ValueError as reason:
+        raise WalCorrupted(f"quarantine record not as we write them: {reason}") from None
 
 
 def encode_delivery_failing(event: DeliveryFailing) -> bytes:
     """A DELIVERY_FAILING payload; ValueError, before anything is written, if it can't be one."""
+    kind = _CHECK_REMOVED if event.group is None else _ALERT
     try:
-        head = _FAILING_HEAD.pack(event.at, event.lsn)
+        head = _FAILING_HEAD.pack(event.at, event.lsn, kind)
     except struct.error as error:
         raise ValueError(f"delivery failing can't be encoded: {error}") from None
     payload = b"".join(
@@ -609,7 +613,7 @@ def encode_delivery_failing(event: DeliveryFailing) -> bytes:
             head,
             _encode_str(event.check),
             _encode_str(event.version),
-            encode_labels(event.group),
+            b"" if event.group is None else encode_labels(event.group),
             _encode_error(event.error),
         )
     )
@@ -620,17 +624,21 @@ def decode_delivery_failing(payload: bytes) -> DeliveryFailing:
     """The fact `encode_delivery_failing` wrote; WalCorrupted otherwise."""
     if len(payload) < _FAILING_HEAD.size:
         raise WalCorrupted("truncated delivery failing record")
-    at, lsn = _FAILING_HEAD.unpack_from(payload)
+    at, lsn, kind = _FAILING_HEAD.unpack_from(payload)
+    if kind not in (_ALERT, _CHECK_REMOVED):
+        raise WalCorrupted(f"bad delivery failing kind {kind}")
     check, pos = _decode_str(payload, _FAILING_HEAD.size)
     version, pos = _decode_str(payload, pos)
-    group, pos = decode_labels(payload, pos)
-    try:
-        error, pos = _decode_error(payload, pos)
-    except ValueError as reason:
-        raise WalCorrupted(f"delivery failing record not as we write them: {reason}") from None
+    group = None
+    if kind == _ALERT:
+        group, pos = decode_labels(payload, pos)
+    error, pos = _decode_error(payload, pos)
     if pos != len(payload):
         raise WalCorrupted("trailing bytes in delivery failing record")
-    return DeliveryFailing(check, version, group, lsn, error, at)
+    try:
+        return DeliveryFailing(check, version, group, lsn, ErrorValue(*error), at)
+    except ValueError as reason:
+        raise WalCorrupted(f"delivery failing record not as we write them: {reason}") from None
 
 
 def encode_delivery_restored(event: DeliveryRestored) -> bytes:

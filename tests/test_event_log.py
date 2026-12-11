@@ -7,6 +7,7 @@ tests (test_fuzz_decoders.py) look for the cases nobody thought of.
 """
 
 import dataclasses
+import os
 import struct
 
 import pytest
@@ -532,12 +533,55 @@ def test_an_error_value_is_a_frozen_slotted_value():
     assert not hasattr(error, "__dict__")
 
 
+class Unprintable(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("a __str__ that raises")
+
+
+def test_an_error_value_is_made_from_any_exception():
+    # Never raises, whatever the exception: a quarantine must be written, not
+    # stop the store (docs/adr/0007). A lone surrogate (a file name decoded
+    # with os.fsdecode, say) is escaped, so the fact can be encoded.
+    error = ErrorValue.of(OSError(os.fsdecode(b"bad \xff name")))
+    assert error == ErrorValue("OSError", "bad \\udcff name")
+    pack_fact(CheckQuarantined("c@1", 0, None, error, 0))
+    assert ErrorValue.of(Unprintable()) == ErrorValue("Unprintable", "<unprintable Unprintable>")
+    # A type name can't hold one: Python refuses it, so `of` takes the name
+    # as it is. Pinned, as what `of` relies on.
+    with pytest.raises(UnicodeEncodeError):
+        type("Bad\udcffError", (Exception,), {})
+    with pytest.raises(UnicodeEncodeError):
+        Unprintable.__name__ = "Bad\udcffError"
+
+
+def test_an_error_value_is_cut_after_escaping():
+    # Escaping lengthens: 300 surrogates are 1,800 characters once escaped,
+    # cut to 512, which still encode.
+    error = ErrorValue.of(ValueError("\udcff" * 300))
+    assert error.message == ("\\udcff" * 300)[:512]
+    pack_fact(CheckQuarantined("c@1", 0, None, error, 0))
+
+
+def test_an_error_value_that_cannot_be_encoded_is_refused():
+    with pytest.raises(ValueError, match="not UTF-8"):
+        ErrorValue("T", "\udcff")
+    with pytest.raises(ValueError, match="not UTF-8"):
+        ErrorValue("\udcff", "m")
+
+
 def test_an_error_value_longer_than_we_ever_cut_is_refused():
     # Checked, not cut again: only ErrorValue.of makes one from an exception,
     # so a longer message is a bug in the caller or bytes we didn't write.
     ErrorValue("T", "x" * 512)
     with pytest.raises(ValueError, match="longer than 512"):
         ErrorValue("T", "x" * 513)
+
+
+def test_a_quarantine_cause_is_the_sample_at_the_failed_lsn():
+    # The cause is what was being applied at L, so its LSN is L: anything
+    # else is a caller's bug, or bytes we never wrote.
+    with pytest.raises(ValueError, match="cause at LSN 5, not at the failed LSN 4"):
+        CheckQuarantined("c@1", 4, QuarantineCause(CPU, 1, 0.5, 5), ERROR, 0)
 
 
 QUARANTINED = [
@@ -551,6 +595,8 @@ QUARANTINED = [
 ]
 FAILING = [
     DeliveryFailing("cpu", "1", CPU, 4096, ERROR, 1_700_000_000_000),
+    # A removed check's closing: no group, as Delivery.group (docs/adr/0026).
+    DeliveryFailing("cpu", "1", None, 4096, ERROR, 1),
     DeliveryFailing("", "", Labels(()), 2**64 - 1, ErrorValue("OSError", "ü" * 512), -(2**63)),
 ]
 RESTORED = [DeliveryRestored(1_700_000_000_000), DeliveryRestored(-(2**63))]
@@ -628,7 +674,7 @@ def test_check_quarantined_is_laid_out_as_documented():
 def test_delivery_failing_and_restored_are_laid_out_as_documented():
     event = DeliveryFailing("c", "v", Labels.of({"a": "b"}), 4, ErrorValue("E", "m"), 9)
     assert encode_delivery_failing(event) == (
-        struct.pack("<qQ", 9, 4)
+        struct.pack("<qQB", 9, 4, 0)
         + _str(b"c")
         + _str(b"v")
         + struct.pack("<I", 1)
@@ -636,6 +682,10 @@ def test_delivery_failing_and_restored_are_laid_out_as_documented():
         + _str(b"b")
         + _str(b"E")
         + _str(b"m")
+    )
+    closing = DeliveryFailing("c", "v", None, 4, ErrorValue("E", "m"), 9)
+    assert encode_delivery_failing(closing) == (
+        struct.pack("<qQB", 9, 4, 1) + _str(b"c") + _str(b"v") + _str(b"E") + _str(b"m")
     )
     assert encode_delivery_restored(DeliveryRestored(9)) == struct.pack("<q", 9)
 
@@ -648,12 +698,13 @@ def test_delivery_failing_and_restored_are_laid_out_as_documented():
         (CheckQuarantined("c", -1, None, ERROR, 0), "can't be encoded"),
         (CheckQuarantined("c", 0, None, ERROR, 2**63), "can't be encoded"),
         (CheckQuarantined("c", 0, QuarantineCause(CPU, -1, 0.0, 0), ERROR, 0), "can't be encoded"),
-        (CheckQuarantined("c", 0, QuarantineCause(CPU, 0, 0.0, -1), ERROR, 0), "can't be encoded"),
+        (CheckQuarantined("c", -1, QuarantineCause(CPU, 0, 0.0, -1), ERROR, 0), "can't be encoded"),
         (DeliveryFailing("c", "v", CPU, -1, ERROR, 0), "can't be encoded"),
         (DeliveryFailing("c", "v", CPU, 0, ERROR, 2**63), "can't be encoded"),
         (DeliveryFailing("c", "v" * 0x10000, CPU, 0, ERROR, 0), "string too long"),
         (DeliveryRestored(2**63), "can't be encoded"),
         (CheckQuarantined("c", 0, QuarantineCause(HUGE, 0, 0.0, 0), ERROR, 0), "exceeds a record"),
+        (DeliveryFailing("c", "v", None, -1, ERROR, 0), "can't be encoded"),
         (DeliveryFailing("c", "v", HUGE, 0, ERROR, 0), "exceeds a record"),
     ],
 )
@@ -666,6 +717,7 @@ def test_a_problem_fact_that_cannot_be_written_is_refused(event, match):
 def _quarantined(
     flag=1, identity=b"c", labels=b"", tail=b"", error=None, cause=None, count=0
 ) -> bytes:
+    """A CHECK_QUARANTINED payload: failed LSN 4, by default with a cause at 4."""
     body = struct.pack("<qQB", 9, 4, flag) + _str(identity)
     if flag:
         body += cause if cause is not None else struct.pack("<QdQ", 3, 0.5, 4)
@@ -673,12 +725,12 @@ def _quarantined(
     return body + (error if error is not None else _str(b"E") + _str(b"m")) + tail
 
 
-def _failing(labels=None, tail=b"", error=None) -> bytes:
+def _failing(labels=None, tail=b"", error=None, kind=0) -> bytes:
     return (
-        struct.pack("<qQ", 9, 4)
+        struct.pack("<qQB", 9, 4, kind)
         + _str(b"c")
         + _str(b"v")
-        + (labels if labels is not None else struct.pack("<I", 0))
+        + (labels if labels is not None else struct.pack("<I", 0) if kind == 0 else b"")
         + (error if error is not None else _str(b"E") + _str(b"m"))
         + tail
     )
@@ -693,6 +745,9 @@ def test_the_controls_for_the_damaged_problem_facts_are_valid():
     )
     assert decode_delivery_failing(_failing()) == DeliveryFailing(
         "c", "v", Labels(()), 4, ErrorValue("E", "m"), 9
+    )
+    assert decode_delivery_failing(_failing(kind=1)) == DeliveryFailing(
+        "c", "v", None, 4, ErrorValue("E", "m"), 9
     )
     assert decode_delivery_restored(struct.pack("<q", 9)) == DeliveryRestored(9)
 
@@ -729,7 +784,20 @@ _TOO_LONG = _str(b"E") + _str(b"x" * 513)
             _quarantined(error=_TOO_LONG),
             "quarantine record not as we write them: .*longer than 512",
         ),
-        (RecordType.DELIVERY_FAILING, _failing()[:15], "^truncated delivery failing record$"),
+        (
+            RecordType.CHECK_QUARANTINED,
+            _quarantined(cause=struct.pack("<QdQ", 3, 0.5, 5)),
+            "quarantine record not as we write them: cause at LSN 5, not at the failed LSN 4",
+        ),
+        (RecordType.DELIVERY_FAILING, _failing()[:16], "^truncated delivery failing record$"),
+        (RecordType.DELIVERY_FAILING, _failing(kind=2), "bad delivery failing kind 2"),
+        # A closing with a group after it: read as the error, its count's
+        # bytes are an empty type and a message cut short.
+        (
+            RecordType.DELIVERY_FAILING,
+            _failing(kind=1, labels=struct.pack("<I", 0)),
+            "trailing bytes in delivery failing",
+        ),
         (RecordType.DELIVERY_FAILING, _failing(labels=_UNSORTED), "labels not sorted"),
         (RecordType.DELIVERY_FAILING, _failing(labels=b"\x01", error=b""), "truncated labels"),
         (RecordType.DELIVERY_FAILING, _failing(error=b""), "truncated string"),

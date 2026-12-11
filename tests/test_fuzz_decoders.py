@@ -466,18 +466,20 @@ _ANY_FLOAT = _U64.map(lambda bits: struct.unpack("<d", struct.pack("<Q", bits))[
 @given(
     st.text(max_size=12),
     _U64,
-    st.none() | st.builds(QuarantineCause, _PROBLEM_LABELS, _U64, _ANY_FLOAT, _U64),
+    st.none() | st.tuples(_PROBLEM_LABELS, _U64, _ANY_FLOAT),
     _ERRORS,
     _I64,
 )
 def test_a_valid_check_quarantined_record_round_trips(identity, failed_lsn, cause, error, at):
+    # The cause at the failed LSN, as CheckQuarantined requires.
+    cause = None if cause is None else QuarantineCause(*cause, failed_lsn)
     payload = encode_check_quarantined(CheckQuarantined(identity, failed_lsn, cause, error, at))
     [recorded] = decode_record(_LSN, RecordType.CHECK_QUARANTINED, payload)
     # As bytes, not events: NaN != NaN, so an event holding one never equals itself.
     assert encode_check_quarantined(recorded.event) == payload
 
 
-@given(st.text(max_size=6), st.text(max_size=6), _PROBLEM_LABELS, _U64, _ERRORS, _I64)
+@given(st.text(max_size=6), st.text(max_size=6), st.none() | _PROBLEM_LABELS, _U64, _ERRORS, _I64)
 def test_a_valid_delivery_failing_record_round_trips(check, version, group, lsn, error, at):
     event = DeliveryFailing(check, version, group, lsn, error, at)
     payload = encode_delivery_failing(event)
@@ -541,12 +543,14 @@ def _quarantined_payload(draw):
 
     A flag past 1 (with a cause after it, so a decoder reading it as 1
     would decode the rest), rarely a cause where the flag says none or none
-    where it says one, any value bits, rarely cut short or with a byte after.
+    where it says one, rarely a cause at another LSN than the failed one,
+    any value bits, rarely cut short or with a byte after.
     """
-    flag = draw(st.integers(0, 2))
-    data = struct.pack("<qQB", draw(_I64), draw(_U64), flag) + _raw_str(draw)
+    flag, failed_lsn = draw(st.integers(0, 2)), draw(_U64)
+    data = struct.pack("<qQB", draw(_I64), failed_lsn, flag) + _raw_str(draw)
     if (flag > 0) != _rarely(draw):
-        data += struct.pack("<QQQ", draw(_U64), draw(_U64), draw(_U64)) + _raw_labels(draw)
+        lsn = draw(_U64) if _rarely(draw) else failed_lsn
+        data += struct.pack("<QQQ", draw(_U64), draw(_U64), lsn) + _raw_labels(draw)
     return _cut_or_tail(draw, data + _raw_error(draw))
 
 
@@ -557,14 +561,43 @@ def test_check_quarantined_shaped_payload_decodes_exactly_or_is_corruption(paylo
 
 @st.composite
 def _failing_payload(draw):
-    """Bytes shaped like a DELIVERY_FAILING payload: AT|LSN, CHECK, VERSION, GROUP, error."""
-    data = struct.pack("<qQ", draw(_I64), draw(_U64)) + _raw_str(draw) + _raw_str(draw)
-    return _cut_or_tail(draw, data + _raw_labels(draw) + _raw_error(draw))
+    """Bytes shaped like a DELIVERY_FAILING payload: AT|LSN|KIND, CHECK, VERSION, the
+    GROUP for KIND 0, then the error.
+
+    A kind past 1, with or without a group after it, so a decoder reading
+    it as 0 or as 1 would decode the rest; rarely a group where the kind
+    says none or none where it says one; rarely cut short or with a byte after.
+    """
+    kind = draw(st.integers(0, 2))
+    data = struct.pack("<qQB", draw(_I64), draw(_U64), kind) + _raw_str(draw) + _raw_str(draw)
+    grouped = kind == 0 or (kind == 2 and draw(st.booleans()))
+    if grouped != _rarely(draw):
+        data += _raw_labels(draw)
+    return _cut_or_tail(draw, data + _raw_error(draw))
 
 
 @given(_failing_payload())
 def test_delivery_failing_shaped_payload_decodes_exactly_or_is_corruption(payload):
     _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_FAILING)
+
+
+# Any text, lone surrogates included (st.text leaves them out).
+_ANY_TEXT = st.lists(st.integers(0, 0x10FFFF), max_size=600).map(lambda cs: "".join(map(chr, cs)))
+
+
+class _Raising(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("no")
+
+
+@given(_ANY_TEXT, st.booleans())
+def test_an_error_value_is_made_from_any_exception_and_can_be_written(text, raising):
+    # A quarantine is written whatever the check raised (docs/adr/0007).
+    error = ErrorValue.of(_Raising() if raising else ValueError(text))
+    assert len(error.message) <= MAX_ERROR_MESSAGE
+    event = CheckQuarantined("c@1", 0, None, error, 0)
+    payload = encode_check_quarantined(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.CHECK_QUARANTINED, payload)] == [event]
 
 
 @given(st.binary(max_size=10))

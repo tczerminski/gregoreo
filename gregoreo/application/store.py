@@ -991,15 +991,14 @@ class TimeSeriesStore:
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
-                case (
-                    Delivered()
-                    | HaLeaderChanged()
-                    | HaConfigApplied()
-                    | CheckQuarantined()
-                    | DeliveryFailing()
-                    | DeliveryRestored()
-                ) if _is_observer(projection):
+                case Delivered() | HaLeaderChanged() | HaConfigApplied() if _is_observer(
+                    projection
+                ):
                     continue  # as live: these go to plain projections only
+                case CheckQuarantined() | DeliveryFailing() | DeliveryRestored() if _is_observer(
+                    projection
+                ) or isinstance(projection, Check):
+                    continue  # as live: to plain projections only, never to a check
             try:
                 projection.apply(entry)
                 match entry.event:
@@ -1086,8 +1085,18 @@ class TimeSeriesStore:
                 # options were every projection (each fact would touch, so
                 # drain, every check for nothing, and a check that read one
                 # could decide by the store's health, which replay of a log
-                # from a healthy store would not reproduce) or this.
-                self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
+                # from a healthy store would not reproduce) or this. Checks
+                # are excluded by id as well, not only as Observers: every
+                # check is one today, but "never to a check" should not rest
+                # on that, and the id set is there anyway (one lookup each).
+                self._apply_to(
+                    entry,
+                    [
+                        p
+                        for p in self._projections
+                        if not _is_observer(p) and id(p) not in self._check_ids
+                    ],
+                )
             # No case for "none of these": the eleven are every kind of
             # DomainEvent, and the registry, which ran first, refuses others.
             # So the match never falls through, which coverage counts as a

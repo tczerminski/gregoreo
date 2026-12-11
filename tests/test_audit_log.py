@@ -15,8 +15,11 @@ from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.domain import (
+    CheckQuarantined,
     ConfigApplied,
     Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
     DropReason,
     HaConfigApplied,
@@ -93,10 +96,6 @@ def _audit_records(m: MemoryMedium) -> list:
 # --- what goes in -----------------------------------------------------------------
 
 
-# Problems as facts, Task 1 adds CheckQuarantined, DeliveryFailing and
-# DeliveryRestored to the union; Task 2 adds their audit encoders. Strict, so
-# this turns into a failure the moment the encoders exist and the mark stays.
-@pytest.mark.xfail(strict=True, reason="Task 2: audit encoders")
 def test_every_domain_event_type_is_audited_or_data(monkeypatch):
     # A new event type in the union without an audit encoder fails here, so
     # it can't be skipped silently (docs/adr/0031). The union names Delivered
@@ -104,7 +103,12 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch):
     # avoid a cycle), so it is put in scope to evaluate the alias.
     monkeypatch.setattr(events, "Delivered", Delivered, raising=False)
     members = set(typing.get_args(DomainEvent.__value__)) | {AlertTransition, CheckRemoved}
-    assert set(AUDITED) | DATA_EVENTS == members
+    # The known gap, exactly: the problem facts have no audit entry yet.
+    # Task 2 of problems as facts adds their encoders and shrinks it to the
+    # empty set; any other type missing an encoder still fails here.
+    gap = {CheckQuarantined, DeliveryFailing, DeliveryRestored}
+    assert members - (set(AUDITED) | DATA_EVENTS) == gap
+    assert set(AUDITED) | DATA_EVENTS == members - gap
     assert not set(AUDITED) & DATA_EVENTS
 
 
