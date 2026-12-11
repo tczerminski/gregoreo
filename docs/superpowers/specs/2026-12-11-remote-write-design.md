@@ -21,6 +21,58 @@ toward a decision. For example, with replicas 3 s apart and a 15 s scrape, a
 from two different sources. HA deduplication is therefore part of this
 project, not a later extra.
 
+## Terms: cluster, replica, leader
+
+These three words carry the HA design, so they mean exactly this here.
+
+- **Cluster (HA cluster): a group of interchangeable scrapers.**
+  - It is a set of scrapers (Prometheus or vmagent) with the same scrape
+    config, scraping the same targets, so that one of them is enough. It
+    names *the source of a stream*, not a machine.
+  - It is the value of the cluster label (default `ha_cluster`), set as an
+    `external_labels` entry, and it is **the same on every member**: for
+    example `ha_cluster="prod-eu"`.
+  - gregoreo **keeps** it on the series, so it is part of the series'
+    identity. Two different clusters scraping a target of the same name give
+    two series, because they are two sources.
+- **Replica: one member of a cluster.**
+  - It is one scraper process: one Prometheus, one vmagent, one pod.
+  - It is the value of the replica label (default `__replica__`), and it is
+    **different on every member**: `__replica__="a"` and `__replica__="b"`, or
+    the pod names `prometheus-0` and `prometheus-1`.
+  - gregoreo **removes** it before the series is identified. That is what
+    makes the two replicas' copies of a target the same series.
+- **Leader: the one replica of a cluster whose samples gregoreo accepts right
+  now.**
+  - The other replicas' samples are dropped as duplicates, answered 204.
+  - The leader changes only by the failover rule below, and every change is a
+    `HaLeaderChanged` fact in the log.
+
+Example: an HA pair of two Prometheus servers.
+
+```yaml
+# prometheus-0                       # prometheus-1
+global:                              global:
+  external_labels:                     external_labels:
+    ha_cluster: prod-eu                  ha_cluster: prod-eu      # same: one cluster
+    __replica__: prometheus-0            __replica__: prometheus-1 # differs: two replicas
+```
+
+Both send `node_cpu{instance="web-1", ha_cluster="prod-eu", __replica__=…}`.
+gregoreo stores the single series `node_cpu{instance="web-1",
+ha_cluster="prod-eu"}`, fed by the leader, say `prometheus-0`.
+
+What these words do **not** mean here:
+
+- **Not a Kubernetes cluster.** Service discovery often gives targets a
+  `cluster` label naming the Kubernetes cluster. That is a property of the
+  target, not of who scraped it. This is why the default cluster label is
+  `ha_cluster` and not `cluster` (see the HA rule).
+- **Not gregoreo's own replicas or shards** (ADR 0020). This design is about
+  the senders being redundant. gregoreo itself is still one process per store.
+- **Not VictoriaMetrics' `-replicationFactor`**, which copies data between
+  storage nodes.
+
 ## Goals
 
 1. **`POST /api/v1/write`**: Prometheus remote write 1.0, which is protobuf
