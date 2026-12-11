@@ -316,7 +316,7 @@ class TimeSeriesStore:
             # the audit (and fails there without an encoder) by default.
             if (
                 audited_to is not None
-                and entry.lsn >= audited_to
+                and entry.lsn > audited_to
                 and type(entry.event) not in DATA_EVENTS
             ):
                 facts.append(self._fact(entry))
@@ -342,8 +342,11 @@ class TimeSeriesStore:
         # before a segment may go (docs/adr/0031).
         self._touched = {id(c): c for c in self._checks}
         decided += self._settle()
-        # docs/adr/0031. Catching up: everything from the audit's last
-        # SOURCE_LSN on, derived again; the audit keeps what it lacks of it.
+        # docs/adr/0031. Catching up: everything after the audit's last
+        # SOURCE_LSN, derived again; the audit keeps what it lacks of it.
+        # After, not from: writes are whole and no two share a SOURCE_LSN,
+        # so what is at it is held already, and may not be derivable any
+        # more (a drop's closing still owed, its drop's segment gone).
         # Idempotent by SOURCE_LSN, so a crash during the catch-up is caught
         # up the same way at the next start. `decided` holds the decisions
         # of identities applied when they were made (_settle, _restore),
@@ -357,7 +360,7 @@ class TimeSeriesStore:
             self._log.audit(
                 self._audit_order(
                     facts,
-                    [n for n in decided if n.lsn >= audited_to],
+                    [n for n in decided if n.lsn > audited_to],
                 )
             )
         # A RetentionForced is written before its segment is deleted, so a
@@ -815,7 +818,11 @@ class TimeSeriesStore:
         return tuple(self._quarantined)
 
     def subscribe(self, projection: Projection) -> None:
-        """Attach a new projection: warm it up from history, then keep it live."""
+        """Attach a new projection: warm it up from history, then keep it live.
+
+        A test tool: production checks come only from the repo's YAML config,
+        and the decisions of a check added here alone are not in the audit.
+        """
         # A check added here is not a config change: no ConfigApplied, its
         # warm-up decisions discarded, its live ones delivered from now on.
         # Options were writing a ConfigApplied here too (then a runtime add

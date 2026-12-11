@@ -38,9 +38,12 @@ The user's decisions:
 - **Entries read on their own**: labels, never bare series IDs, which mean
   nothing once the catalog is compacted (ADR 0030). A decision by a sample
   carries the series' labels and the value; a drop's closing the drop's
-  reason and note; a config's announcement neither. An operator's drop
-  carries the labels of every series it dropped. A TTL drop is compact: a
-  count and the lowest and highest ID (thousands of series nobody named).
+  reason and note and the dropped series' labels; a config's announcement
+  neither. An operator's drop carries the labels of every series it
+  dropped. A TTL drop is compact: a count and the lowest and highest ID
+  (thousands of series nobody named); its closings still name each series
+  that was firing, so they read on their own once the catalog has
+  forgotten the range.
 - **gregoreo never deletes it.** Cold storage may move it later.
 
 How it is built:
@@ -87,12 +90,17 @@ How it is built:
   by the last write after a crash, and never leads it: recovery refuses an
   entry whose SOURCE_LSN is past the log's end.
 - **Catching up is idempotent by SOURCE_LSN.** Recovery derives facts and
-  decisions again from the retained log, from the audit's last SOURCE_LSN
-  on, and hands them to the same append the live path uses, which skips
-  the entries at or below that LSN. That is exact because writes are
-  whole (an unfinished one is cut) and no two share a SOURCE_LSN: each
-  holds the entries of the WAL records one store write made, and their
-  decisions.
+  decisions again from the retained log, after the audit's last
+  SOURCE_LSN, and hands them to the same append the live path uses, which
+  skips the entries at or below that LSN, before encoding them. That is
+  exact because writes are whole (an unfinished one is cut) and no two
+  share a SOURCE_LSN: each holds the entries of the WAL records one store
+  write made, and their decisions. After, not from, and skipped before
+  being encoded: what is held may not be derivable any more. A drop's
+  closing still owed comes back from the snapshot after retention has
+  deleted the drop's segment, without the drop its entry needs; taking
+  it in made every start fail (found in review, now a test, a crash sweep
+  case and a state-machine case).
   Decisions derive the same way from the same log, the property the
   full-replay vs snapshot state machine already checks; both now also
   produce byte-identical audit files.

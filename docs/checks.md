@@ -327,7 +327,8 @@ The record is the audit log (`audit.log`, ADR 0031), next to the WAL on
 the same medium, which gregoreo never deletes:
 
 - every FIRING and OK with what decided it: the sample (its series'
-  labels and value), the drop (its reason and the operator's note), or the
+  labels and value), the drop (its reason, the operator's note and the
+  dropped series' labels), or the
   config (a new check announcing where its alert stands);
 - every config change and removed check, every drop (an operator's with
   the labels of every series, a TTL sweep as a count and an ID range),

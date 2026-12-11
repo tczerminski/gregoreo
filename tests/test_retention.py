@@ -874,6 +874,14 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
             entry = every[lsn]
             assert lsn < first
             assert isinstance(entry, CatalogDrop) or entry.series_id in left
+            # Never a drop gone while a definition of its series stays: the
+            # series would come back from the catalog alone, undropped.
+            if isinstance(entry, CatalogDrop):
+                assert not [
+                    kept
+                    for kept in mine.values()
+                    if isinstance(kept, SeriesDefined) and kept.series_id in entry.series_ids
+                ]
 
 
 TestRetentionEquivalence = RetentionEquivalence.TestCase
@@ -916,6 +924,24 @@ def test_the_retention_machine_drops_series():
     now = machine.t
     machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
     assert machine.t >= now
+    machine.the_same()
+    machine.teardown()
+
+
+def test_the_retention_machine_keeps_a_drop_closing_owed_past_its_segment():
+    # Found in review: a drop's closing still owed when retention deletes
+    # the drop's segment, nothing audited after the drop, then a restart
+    # from a snapshot: the catch-up took the owed closing without its drop.
+    machine = RetentionEquivalence()
+    for _ in range(3):
+        machine.append([10.0, 99.0, 10.0])
+    machine.deliver()
+    machine.notifier_goes_down_or_up()
+    machine.drop(1, "decommissioned")
+    for _ in range(30):
+        machine.append([10.0, 10.0, 10.0])
+    assert len(snap._segments(machine.media[0])) < len(snap._segments(machine.media[1]))
+    machine.restart(1)
     machine.the_same()
     machine.teardown()
 

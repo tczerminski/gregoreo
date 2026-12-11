@@ -143,7 +143,7 @@ def test_a_drop_closing_is_audited_with_reason_and_note():
         Cause.SERIES_DROPPED,
     )
     assert (closing.timestamp, closing.sample) == (2_000, None)
-    assert closing.drop == DropCause(DropReason.OPERATOR, "decommissioned")
+    assert closing.drop == DropCause(DropReason.OPERATOR, "decommissioned", Labels.of(host("a")))
 
 
 def test_an_operator_drop_is_audited_with_every_series_labels():
@@ -171,6 +171,26 @@ def test_a_ttl_drop_is_audited_as_a_count_and_id_range():
         [entry] = _of(s, TtlDropEntry)
         [record] = [r for r in s._log.read() if isinstance(r.event, SeriesDropped)]
     assert entry == TtlDropEntry(record.lsn, 100, 3, SeriesId(1), SeriesId(3))
+
+
+def test_a_ttl_drop_closing_names_its_series():
+    # The TTL drop's own entry is a count and a range; its closings read on
+    # their own all the same: each names the series whose drop closed it,
+    # which no catalog may know any more once it has been compacted.
+    clock = Clock(1)
+    checks = [ThresholdCheck("hot", CPU, 50.0, independent_by=["host"])]
+    with _store(
+        MemoryMedium(), clock, checks, segment_size=32, retention=Retention(ttl_ms=10)
+    ) as s:
+        for name in ("a", "b"):
+            s.append(host(name), 1, 99.0)
+        clock.now = 100
+        s.append(host("c"), 100, 1.0)  # rolls; a and b are past the TTL
+        [drop] = _of(s, TtlDropEntry)
+        closings = [e for e in _of(s, TransitionEntry) if e.lsn == drop.lsn]
+    assert [c.drop for c in closings] == [
+        DropCause(DropReason.TTL, "", Labels.of(host(name))) for name in ("a", "b")
+    ]
 
 
 def test_config_check_removed_retention_forced_and_delivered_are_audited():
@@ -260,7 +280,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries():
     a = Labels.of(host("a"))
     [fired, closed] = [e for e in audit if isinstance(e, TransitionEntry)]
     assert fired.sample == DecidingSample(a, 99.0)
-    assert closed.drop == DropCause(DropReason.OPERATOR, "decommissioned")
+    assert closed.drop == DropCause(DropReason.OPERATOR, "decommissioned", a)
     [drop] = [e for e in audit if isinstance(e, OperatorDropEntry)]
     assert drop.labels == (a,)
 
@@ -351,6 +371,60 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once():
     assert for_each_failure(_scenario, check, deletes=True) > 50
 
 
+def _owed_closing(m: MemoryMedium) -> None:
+    """A drop's closing still owed (the notifier went down) when retention
+    deletes the drop's segment, and nothing audited after the drop."""
+    clock, notifier = Clock(1), snap.Notifier()
+    with _store(m, clock, [_hot()], notifier, segment_size=64, retention=_SHORT) as s:
+        s.append(host("a"), 1, 99.0)  # FIRING, delivered
+        s.append(host("b"), 1, 10.0)
+        notifier.down = True
+        s.drop_series({"host": "a"}, "decommissioned")  # its closing owed
+        for t in range(2, 40):
+            clock.now = t
+            s.append(host("b"), t, 10.0)
+
+
+_SHORT = Retention(ttl_ms=5)
+
+
+def _restart_owed(m: MemoryMedium) -> list:
+    with _store(m, Clock(40), [_hot()], snap._down(), segment_size=64, retention=_SHORT) as s:
+        return list(s.audit())
+
+
+def test_a_drop_closing_owed_past_its_segment_restarts():
+    # Found in review: the audit's last SOURCE_LSN was the drop's, the
+    # snapshot still owed its closing, and the catch-up took entries at
+    # that LSN too: the closing, whose drop had gone with its segment, so
+    # it couldn't be encoded and no start succeeded again.
+    m = MemoryMedium()
+    _owed_closing(m)
+    m = m.crash()
+    first = _restart_owed(m)
+    drop = next(e for e in first if isinstance(e, OperatorDropEntry))
+    assert first[-1].lsn == drop.lsn  # nothing audited after it
+    assert not [
+        n for n in TenantLog(m, 64).recover()[1] if isinstance(n.event, SeriesDropped)
+    ]  # its segment is gone
+    assert _restart_owed(m.crash()) == first
+
+
+def test_a_crash_with_a_drop_closing_owed_is_caught_up_once():
+    m = MemoryMedium()
+    _owed_closing(m)
+    every = _restart_owed(m.crash())
+
+    def check(m: MemoryMedium) -> None:
+        # What the WAL kept, the audit holds exactly once; what the restart
+        # itself writes (a config the crash took back) comes after it.
+        end = _wal_end(m)
+        caught_up = [e for e in _restart_owed(m) if e.lsn < end]
+        assert caught_up == [e for e in every if e.lsn < end]
+
+    assert for_each_failure(_owed_closing, check, deletes=True) > 50
+
+
 def test_a_crash_creating_the_log_leaves_one_audit_header():
     def check(m: MemoryMedium) -> None:
         with _store(m, Clock(0)) as s:
@@ -424,7 +498,7 @@ def test_records_of_one_write_are_cut_at_the_chunk_size():
         1,
         Cause.SERIES_DROPPED,
         None,
-        DropCause(DropReason.OPERATOR, "x" * 0xFFFF),
+        DropCause(DropReason.OPERATOR, "x" * 0xFFFF, Labels(())),
     )
     entries = [CheckRemovedEntry(5, "c", "v"), closing]
     stream = encode_write(entries)
@@ -607,7 +681,7 @@ def test_a_repeated_decision_is_refused():
             1,
             Cause.SERIES_DROPPED,
             None,
-            DropCause(DropReason.TTL, ""),
+            DropCause(DropReason.TTL, "", Labels(())),
         ),  # a drop's closing, no drop
     ],
 )
@@ -631,7 +705,7 @@ def test_a_drop_closing_whose_reason_is_not_its_drop_s_is_refused():
         1,
         Cause.SERIES_DROPPED,
         None,
-        DropCause(DropReason.OPERATOR, "another note"),
+        DropCause(DropReason.OPERATOR, "another note", Labels(())),
     )
     _append_audit(m, *write_records([closing]))
     snap._refuses(m, "without the record that caused it", checks=[_hot()])
@@ -708,7 +782,7 @@ def _big_closing(lsn: int) -> TransitionEntry:
         1,
         Cause.SERIES_DROPPED,
         None,
-        DropCause(DropReason.OPERATOR, "x" * CHUNK),
+        DropCause(DropReason.OPERATOR, "x" * CHUNK, Labels(())),
     )
 
 
@@ -827,7 +901,7 @@ def test_entries_refuse_what_the_store_never_decides():
             1,
             Cause.SERIES_DROPPED,
             None,
-            DropCause(DropReason.TTL, ""),
+            DropCause(DropReason.TTL, "", Labels(())),
         )
     with pytest.raises(ValueError):  # a NaN decides nothing
         TransitionEntry(
@@ -843,7 +917,7 @@ def test_entries_refuse_what_the_store_never_decides():
             None,
         )
     with pytest.raises(ValueError):
-        DropCause(DropReason.TTL, "a note")
+        DropCause(DropReason.TTL, "a note", Labels(()))
     with pytest.raises(ValueError):
         OperatorDropEntry(0, 0, "", ())
     for count, low, high in ((0, 1, 1), (2, 1, 1), (1, 1, 2), (3, 1, 2), (1, 2, 1)):
@@ -881,7 +955,7 @@ def _closing_body() -> bytearray:
         1,
         Cause.SERIES_DROPPED,
         None,
-        DropCause(DropReason.TTL, ""),
+        DropCause(DropReason.TTL, "", Labels(())),
     )
     return bytearray(encode_body(entry))
 
@@ -928,7 +1002,7 @@ def test_an_entry_a_layout_can_t_hold_is_refused_before_it_is_written():
             1,
             Cause.CONFIG,
             None,
-            DropCause(DropReason.TTL, ""),
+            DropCause(DropReason.TTL, "", Labels(())),
         )
 
 

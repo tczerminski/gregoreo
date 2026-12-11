@@ -72,10 +72,17 @@ class DecidingSample:
 
 @dataclass(frozen=True, slots=True)
 class DropCause:
-    """The drop that closed an alert: why, and the operator's note ("" for a TTL)."""
+    """The drop that closed an alert: why, the operator's note ("" for a TTL), and
+    the dropped series whose closing it was.
+
+    `series`, its labels: a TTL drop's own entry is only a count and an ID
+    range (TtlDropEntry), and the catalog forgets the series once it has
+    been compacted, so without them a closing would name no series at all.
+    """
 
     reason: DropReason
     note: str
+    series: Labels
 
     def __post_init__(self) -> None:
         if self.reason is DropReason.TTL and self.note:

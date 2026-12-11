@@ -112,9 +112,10 @@ _ENTRY = struct.Struct("<QBI")  # SOURCE_LSN|KIND|LENGTH, then LENGTH bytes of b
 # has exactly this many, so the cut is canonical and a decoder refuses any other.
 CHUNK = MAX_PAYLOAD_SIZE - _FLAG.size
 # TRANSITION: CHECK, VERSION, GROUP (labels), then FROM|TO|CAUSE|TIMESTAMP,
-# then for CAUSE sample the series' LABELS and VALUE, for a drop its REASON
-# and NOTE, for a config nothing. No series ID (it means nothing once the
-# catalog is compacted) and no LSN (SOURCE_LSN is the decision's).
+# then for CAUSE sample the series' LABELS and VALUE, for a drop its REASON,
+# NOTE and the dropped series' LABELS, for a config nothing. No series ID (it
+# means nothing once the catalog is compacted) and no LSN (SOURCE_LSN is the
+# decision's).
 _TRANSITION = struct.Struct("<BBBQ")
 _VALUE = struct.Struct("<d")
 _REASON = struct.Struct("<B")
@@ -135,7 +136,7 @@ def _transition(audited: Audited) -> TransitionEntry:
     if t.cause is Cause.SERIES_DROPPED:
         if audited.drop is None:
             raise ValueError(f"a drop's closing at LSN {audited.lsn} without its drop")
-        drop = DropCause(audited.drop.reason, audited.drop.note)
+        drop = DropCause(audited.drop.reason, audited.drop.note, t.labels)
     sample = None if t.value is None else DecidingSample(t.labels, t.value)
     return TransitionEntry(
         audited.lsn,
@@ -258,6 +259,7 @@ def _encode_body(entry: AuditEntry) -> bytes:
                 parts += [
                     _REASON.pack(_REASON_CODE[entry.drop.reason]),
                     _encode_str(entry.drop.note),
+                    encode_labels(entry.drop.series),
                 ]
             return b"".join(parts)
         case CheckRemovedEntry():
@@ -348,7 +350,8 @@ def _decode_transition(body: bytes, lsn: int) -> TransitionEntry:
         if code not in _CODE_REASON:
             raise WalCorrupted(f"unknown drop reason {code} in audit entry")
         note, pos = _decode_str(body, pos + _REASON.size)
-        drop = DropCause(_CODE_REASON[code], note)
+        series, pos = decode_labels(body, pos)
+        drop = DropCause(_CODE_REASON[code], note, series)
     _end(body, pos)
     return TransitionEntry(
         lsn,
@@ -461,7 +464,7 @@ def _caused(decision: AuditEntry, fact: AuditEntry | None) -> bool:
             return fact is None
     assert isinstance(decision, TransitionEntry) and decision.drop is not None
     if isinstance(fact, OperatorDropEntry):
-        return decision.drop == DropCause(DropReason.OPERATOR, fact.note)
+        return decision.drop.reason is DropReason.OPERATOR and decision.drop.note == fact.note
     return isinstance(fact, TtlDropEntry) and decision.drop.reason is DropReason.TTL
 
 
@@ -517,7 +520,10 @@ class _Scanner:
 
 
 class AuditLog:
-    """audit.log over a RecordFile: recovered, appended to, read; never cut or deleted.
+    """audit.log over a RecordFile: recovered, appended to, read; never deleted.
+
+    Only an unfinished write, never acknowledged to anyone, is cut at
+    recovery (see `finish`); every whole write stays.
 
     gregoreo never deletes it (the user's call, docs/adr/0031): retention is
     for raw data, and this is the record of what was done with it. Moving
@@ -599,11 +605,14 @@ class AuditLog:
         the tail at every start, for a mismatch that decoding and ordering
         already refuse at recovery).
 
-        Everything is encoded before the first write: an entry that can't be
-        is TypeError or ValueError with nothing written.
+        What is held is skipped before it is encoded: it may no longer be
+        encodable. A drop's closing still owed after its drop's segment is
+        gone comes back from the snapshot without its drop, which the entry
+        needs, and the audit, holding it, needs nothing of it. Everything
+        else is encoded before the first write: an entry that can't be is
+        TypeError or ValueError with nothing written.
         """
-        encoded = [encode_entry(a) for a in entries]
-        fresh = [e for e in encoded if e.lsn > self._last]
+        fresh = [encode_entry(a) for a in entries if a.lsn > self._last]
         if not fresh:
             return
         for payload in write_records(fresh):

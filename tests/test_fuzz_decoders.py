@@ -742,8 +742,8 @@ _AUDIT_ENTRIES = st.one_of(
         _U64,
         st.just(Cause.SERIES_DROPPED),
         st.none(),
-        st.just(DropCause(DropReason.TTL, ""))
-        | st.builds(DropCause, st.just(DropReason.OPERATOR), _NOTES),
+        st.builds(DropCause, st.just(DropReason.TTL), st.just(""), _LABELS)
+        | st.builds(DropCause, st.just(DropReason.OPERATOR), _NOTES, _LABELS),
     ),
     st.builds(CheckRemovedEntry, _U64, _TEXT, _TEXT),
     st.builds(ConfigEntry, _U64, st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64)),
