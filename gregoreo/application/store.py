@@ -15,11 +15,13 @@ from gregoreo.domain import (
     DeliveryRestored,
     DomainEvent,
     DropReason,
+    ErrorValue,
     HaConfigApplied,
     HaLeaderChanged,
     Labels,
     OutOfOrderSample,
     Projection,
+    QuarantineCause,
     Recorded,
     RetentionForced,
     Sample,
@@ -42,6 +44,7 @@ from gregoreo.domain.checks import (
 )
 from gregoreo.domain.ha import HaConfig, HaLeaders
 from gregoreo.domain.open_alerts import OpenAlerts
+from gregoreo.domain.problems import Problem, Problems
 from gregoreo.domain.snapshot import Snapshot
 
 logger = logging.getLogger(__name__)
@@ -196,11 +199,17 @@ class BatchResult:
 
 @dataclass(frozen=True)
 class Quarantine:
-    """A projection taken out of dispatch because `apply` raised at `lsn`."""
+    """A projection taken out of dispatch because `apply` raised at `lsn`.
+
+    `error` is a value, type name and message, never the exception: the
+    quarantine is a fact a restart restores, and an exception object (its
+    traceback, its frames) is neither stored nor compared. The log line
+    keeps the traceback.
+    """
 
     projection: Projection
     lsn: int
-    error: Exception
+    error: ErrorValue
 
 
 class TimeSeriesStore:
@@ -245,6 +254,11 @@ class TimeSeriesStore:
     hits the same record, so the projection is quarantined at the same LSN
     again and the store always starts. The registry is not a projection: an
     error there means the log itself is inconsistent, and stays fatal.
+
+    Problems are facts in the log: a check quarantined while the store runs
+    live gets a CheckQuarantined, and delivery's transitions from working
+    to failing and back a DeliveryFailing and a DeliveryRestored. The open
+    ones are `problems()`, a projection of those facts, live and on replay.
     """
 
     def __init__(
@@ -291,6 +305,30 @@ class TimeSeriesStore:
             raise ValueError(f"duplicate check names: {', '.join(duplicates)}")
         self._notifier = notifier if notifier is not None else Silent()
         self._quarantined: list[Quarantine] = []
+        # Replaying the log, or running live: only live may append (the
+        # replay loop never does). An explicit mode, set where the replay
+        # loop ends. Options were telling replay apart by its call path (a
+        # parameter threaded through _dispatch into _quarantine, which every
+        # caller of _dispatch would have to pass right) or this: one flag
+        # that _quarantine reads, false exactly while the loop runs.
+        self._live = False
+        # The open problems (docs/superpowers/specs/2026-12-11-problems-as-
+        # facts-design.md). Built in and always present, fed by _dispatch as
+        # the registry is. Options were a projection the caller passes in
+        # (then a store could run without one, and the delivery machine
+        # below, which reads it, would have nothing to read), or one of
+        # self._projections (it would be quarantined if it raised, and its
+        # state be untrusted exactly when problems happen). Built in, it is
+        # never quarantined: an error in it is fatal, like the registry's,
+        # and its apply raises on nothing.
+        self._problems = Problems()
+        # Facts the store wrote on its own in the middle of a write (a
+        # quarantine during a batch, delivery's fact in a round), waiting for
+        # that write's audit: they are audited with it, sorted by LSN with
+        # everything else, never alone (docs/adr/0031: auditing one alone
+        # would move the audit's last SOURCE_LSN past decisions of the same
+        # write not yet in it, and a crash would then lose those for good).
+        self._unaudited: list[Audited] = []
         self._salvaged: list[AlertTransition] = []  # from quarantined checks, not yet drained
         # Series -> the projections its samples go to, in projection order.
         #
@@ -416,6 +454,9 @@ class TimeSeriesStore:
                 pending = None
         if held is not None:
             delivered, decided = self._restore(held)
+        # The replay loop is over: from here on the store writes as a live
+        # one does (the HA config, the config, delivery's facts below).
+        self._live = True
         # IDs are never reused (docs/adr/0030): the log may hold series it
         # didn't replay (dropped, with their drop's segment gone), whose IDs
         # the registry never met.
@@ -467,7 +508,7 @@ class TimeSeriesStore:
             applied = HaConfigApplied(ha, self._clock())
             [entry] = self._log.append(applied)
             self._dispatch(entry)
-            self._log.audit([Audited(entry.lsn, applied)])
+            self._audit([Audited(entry.lsn, applied)])
 
         # Written whenever the set differs, so also on the first start with
         # checks and when the last check goes; two empty sets are equal, so a
@@ -494,11 +535,7 @@ class TimeSeriesStore:
             changes = self._apply_config(entry)
             # Its closings and announcements are of applied identities by
             # construction; whatever was decided before it is audited already.
-            self._log.audit(
-                self._audit_order(
-                    [Audited(entry.lsn, event)], [n for n in changes if n.lsn == entry.lsn]
-                )
-            )
+            self._audit([Audited(entry.lsn, event)], [n for n in changes if n.lsn == entry.lsn])
             decided += changes
 
         self._delivered = delivered
@@ -649,7 +686,7 @@ class TimeSeriesStore:
                         facts.append(Audited(lsn, event, sample=sample))
                     self._dispatch(Recorded(lsn, event))
                 lsns[index] = event_lsns[-1]  # the sample: after its change, if any
-            self._log.audit(self._audit_order(facts, self._decided()))
+            self._audit(facts, self._decided())
             self.deliver()
         return BatchResult(tuple(lsns), tuple(rejected), tuple(duplicates), tuple(not_leader))
 
@@ -660,7 +697,9 @@ class TimeSeriesStore:
         whatever wasn't delivered stays pending for the next try. A Delivered
         record is appended once per round, and only passes an LSN when every
         transition with that LSN went out; a crash before it is durable means
-        re-delivery, which at-least-once allows.
+        re-delivery, which at-least-once allows. A round that starts or ends
+        a failure writes a fact after it, DeliveryFailing or DeliveryRestored
+        (see _delivery_fact); a failed append of either raises.
 
         Then the log may roll, starting a segment with a snapshot: here,
         after the round, so the snapshot holds what the round changed. After
@@ -705,19 +744,66 @@ class TimeSeriesStore:
         # Skipping would need a set of delivered transitions in the log.
         sent = 0
         deliveries: list[Delivery] = []
+        failed: tuple[Notification, Exception] | None = None
         for transition in self._pending:
             try:
                 receipts = self._notifier.notify(transition)
-            except Exception:
+            except Exception as error:
                 logger.exception(
                     "notifier failed; %d transition(s) stay pending", len(self._pending) - sent
                 )
+                failed = (transition, error)
                 break
             at = self._clock()
             deliveries += [Delivery.of(transition, receipt, at) for receipt in receipts]
             sent += 1
-        if not sent:
-            return
+        written = self._record_round(sent, deliveries) if sent else []
+        # Then the problem's transition, if the round made one: after the
+        # round's Delivered, so a round that sent some and then failed reads
+        # in the log as it happened.
+        if (fact := self._delivery_fact(failed)) is not None:
+            self._record(fact)
+        if written or self._unaudited:
+            self._audit(written)
+
+    def _delivery_fact(
+        self, failed: tuple[Notification, Exception] | None
+    ) -> DeliveryFailing | DeliveryRestored | None:
+        """The fact a round ends in, if it moves delivery's problem; None if not.
+
+        A two-state machine: a round that ends in a failure while no delivery
+        problem is open writes DeliveryFailing, one that ends without a
+        failure while it is open writes DeliveryRestored, a round with
+        nothing pending included. Only transitions are facts: every other
+        failed round is the log line above, or a notifier down for an hour
+        would fill the WAL with the same fact. Options for when Restored is
+        written were the first round that delivers anything (but pending can
+        empty without a send: after a restart a later CheckRemoved may
+        supersede what was owed, and the problem would never close) or this.
+        Whether it is open is the Problems projection's, the one source,
+        which replay rebuilds from the facts like the rest of the store.
+        """
+        failing = self._problems.delivery_failing()
+        if failed is not None and not failing:
+            transition, error = failed
+            # A removed check's closing names no group (docs/adr/0026), as
+            # Delivery.group says it: None, not the empty Labels, a real group.
+            group = None if isinstance(transition, CheckRemoved) else transition.group
+            return DeliveryFailing(
+                transition.check,
+                transition.version,
+                group,
+                transition.lsn,
+                ErrorValue.of(error),
+                self._clock(),
+            )
+        if failed is None and failing:
+            return DeliveryRestored(self._clock())
+        return None
+
+    def _record_round(self, sent: int, deliveries: list[Delivery]) -> list[Audited]:
+        """Take the `sent` first pending notifications as delivered and write the
+        round's Delivered, if it says anything; returns it as audited."""
         done, self._pending = self._pending[:sent], self._pending[sent:]
         # One sample can make several checks change state, so several
         # transitions share an LSN. The position may only pass an LSN once all
@@ -733,13 +819,13 @@ class TimeSeriesStore:
         # where the facts live. A restart still notifies again from the
         # position, so they may be recorded twice; at least once allows it.
         if not (moved or deliveries):
-            return
+            return []
         # Once per round, not per transition: a storm of 500 alerts costs
         # one synced record (or a few, if it doesn't fit one), not 500.
         recorded = self._log.append(Delivered(self._delivered, tuple(deliveries)))
         for entry in recorded:
             self._dispatch(entry)
-        self._log.audit([Audited(entry.lsn, entry.event) for entry in recorded])
+        return [Audited(entry.lsn, entry.event) for entry in recorded]
 
     def _bounds(self) -> tuple[int | None, int | None]:
         """The sample times a batch accepts now: (oldest, newest), None for no bound.
@@ -799,7 +885,7 @@ class TimeSeriesStore:
             recorded = self._log.append(event)
             for entry in recorded:
                 self._dispatch(entry)
-            self._log.audit([Audited(entry.lsn, entry.event) for entry in recorded])
+            self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
             self._log.delete_segment(oldest.start)
         # docs/adr/0030. Series nobody has written to within the TTL are
         # dropped, in one record. The comparison is ADR 0029's: the series'
@@ -894,7 +980,7 @@ class TimeSeriesStore:
         for entry in recorded:
             facts.append(self._fact(entry))  # before dispatch: the labels go with it
             self._dispatch(entry)
-        self._log.audit(self._audit_order(facts, self._decided()))
+        self._audit(facts, self._decided())
         return recorded
 
     def _decided(self) -> list[AlertTransition]:
@@ -928,6 +1014,20 @@ class TimeSeriesStore:
                 known = self._registry.labels()
                 return Audited(entry.lsn, entry.event, tuple(known[i] for i in series_ids))
         return Audited(entry.lsn, entry.event)
+
+    def _record(self, event: CheckQuarantined | DeliveryFailing | DeliveryRestored) -> None:
+        """Write a problem fact, dispatch it, and hold it for the audit of the write
+        it happened in (see _unaudited). A failed append raises: the store
+        fails stop, as on any other write of the log."""
+        for entry in self._log.append(event):
+            self._unaudited.append(self._fact(entry))
+            self._dispatch(entry)
+
+    def _audit(self, facts: list[Audited], decisions: Sequence[Notification] = ()) -> None:
+        """Audit a write: its facts and decisions, and the problem facts written
+        during it, in the audit's order."""
+        written, self._unaudited = self._unaudited, []
+        self._log.audit(self._audit_order([*facts, *written], decisions))
 
     @staticmethod
     def _audit_order(facts: list[Audited], decisions: Sequence[Notification]) -> list[Audited]:
@@ -968,6 +1068,10 @@ class TimeSeriesStore:
     def quarantined(self) -> tuple[Quarantine, ...]:
         return tuple(self._quarantined)
 
+    def problems(self) -> tuple[Problem, ...]:
+        """Read-only: the open problems, oldest first, as the log's facts say them."""
+        return self._problems.open()
+
     def subscribe(self, projection: Projection) -> None:
         """Attach a new projection: warm it up from history, then keep it live.
 
@@ -986,7 +1090,10 @@ class TimeSeriesStore:
             raise ValueError(f"duplicate check name: {projection.name}")
         # Routed during warm-up too, as on replay: the same samples reach the
         # projection either way, so warm-up costs what replay would.
-        wanted: dict[SeriesId, None] = {}
+        # The labels of the series it wants, which a quarantine's cause names:
+        # the registry may have forgotten a series warm-up still meets.
+        wanted: dict[SeriesId, Labels] = {}
+        failed: tuple[Recorded[DomainEvent], Exception] | None = None
         for entry in self._log.read():
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
@@ -1003,14 +1110,21 @@ class TimeSeriesStore:
                 projection.apply(entry)
                 match entry.event:
                     case SeriesDefined(series_id, labels) if _wants(projection, labels):
-                        wanted[series_id] = None
+                        wanted[series_id] = labels
                     case SeriesDropped(series_ids):
                         # Gone, so no route to join (docs/adr/0030).
                         for series_id in series_ids:
                             wanted.pop(series_id, None)
             except Exception as error:
-                self._quarantine(projection, entry.lsn, error)
-                return
+                # Out of the loop first: the quarantine may append its fact,
+                # and the log is then no longer being read.
+                failed = (entry, error)
+                break
+        if failed is not None:
+            self._quarantine(projection, *failed, labels_of=wanted.__getitem__)
+            if self._unaudited:  # a check's fact; a plain projection gets none
+                self._audit([])
+            return
         self._projections.append(projection)
         for series_id in wanted:
             self._routes[series_id] = (*self._routes[series_id], projection)
@@ -1032,7 +1146,7 @@ class TimeSeriesStore:
                         projection.apply(entry)
                         self._touch(projection)
                     except Exception as error:
-                        self._quarantine(projection, entry.lsn, error)
+                        self._quarantine(projection, entry, error)
             case SeriesDefined(series_id, labels):
                 route = []
                 for projection in tuple(self._projections):
@@ -1042,7 +1156,7 @@ class TimeSeriesStore:
                         if _wants(projection, labels):
                             route.append(projection)
                     except Exception as error:
-                        self._quarantine(projection, entry.lsn, error)
+                        self._quarantine(projection, entry, error)
                 # A projection that raised was quarantined before it could join.
                 self._routes[series_id] = tuple(route)
             case Delivered(_, deliveries):
@@ -1079,6 +1193,7 @@ class TimeSeriesStore:
                 self._ha.apply(entry.event)
                 self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
             case CheckQuarantined() | DeliveryFailing() | DeliveryRestored():
+                self._problems.apply(entry)
                 # Problems as facts: about the store, not about series, so
                 # as a Delivered, to every projection that isn't an Observer
                 # (a view of the problems may want them). Never to checks:
@@ -1104,6 +1219,8 @@ class TimeSeriesStore:
             case ConfigApplied() | RetentionForced():  # pragma: no branch
                 # To every projection: rare (once per config change, once
                 # per forced deletion), and facts an audit projection may want.
+                # A config closes the quarantine of an identity it drops.
+                self._problems.apply(entry)
                 self._apply_to(entry, list(self._projections))
 
     def _apply_to(self, entry: Recorded[DomainEvent], projections: list[Projection]) -> None:
@@ -1112,7 +1229,7 @@ class TimeSeriesStore:
                 projection.apply(entry)
                 self._touch(projection)
             except Exception as error:
-                self._quarantine(projection, entry.lsn, error)
+                self._quarantine(projection, entry, error)
 
     def _settle(self) -> list[AlertTransition]:
         """On replay: drain the checks, keeping the decisions of applied identities only.
@@ -1304,7 +1421,13 @@ class TimeSeriesStore:
         if id(projection) in self._check_ids:
             self._touched[id(projection)] = projection  # type: ignore[assignment]
 
-    def _quarantine(self, projection: Projection, lsn: int, error: Exception) -> None:
+    def _quarantine(
+        self,
+        projection: Projection,
+        entry: Recorded[DomainEvent],
+        error: Exception,
+        labels_of: Callable[[SeriesId], Labels] | None = None,
+    ) -> None:
         # docs/adr/0007. Why quarantine, and not the alternatives:
         #   - fail the append: the record is already durable, so the caller
         #     would see an error for data that was in fact stored, and one
@@ -1319,6 +1442,19 @@ class TimeSeriesStore:
         # same LSN. The cost: an environmental error (out of memory) may not
         # repeat on replay, so live and restarted states can differ, and a
         # quarantined check stays out until it is replaced.
+        #
+        # Live, a check's quarantine is written down (CheckQuarantined), so
+        # it is visible (the audit, /status) and a restart can find it rather
+        # than decide it again. Right away, as soon as the check is out of
+        # dispatch: the invariant is "after the failed LSN L, the check sees
+        # nothing", and records between L and the fact (the rest of L's
+        # batch) are harmless, since the check is already out and drained.
+        # Options were writing it at the end of the batch (a crash in
+        # between leaves no fact for a quarantine the batch's other records
+        # already reflect) or this. Never on replay: replay only obeys
+        # facts. Only for a Check: a plain projection has no identity, so
+        # its problem could be named by nothing and closed by nothing.
+        lsn = entry.lsn
         name = getattr(projection, "name", type(projection).__name__)
         logger.error("projection %s quarantined at LSN %d", name, lsn, exc_info=error)
         # By identity: two projections may well compare equal.
@@ -1339,7 +1475,11 @@ class TimeSeriesStore:
                 self._salvaged += [t for t in projection.drain() if t.lsn < lsn]
             except Exception:
                 logger.exception("could not drain quarantined check %s", name)
-        self._quarantined.append(Quarantine(projection, lsn, error))
+        failure = ErrorValue.of(error)
+        self._quarantined.append(Quarantine(projection, lsn, failure))
+        if self._live and isinstance(projection, Check):
+            cause = _cause(entry, self._registry.labels_of if labels_of is None else labels_of)
+            self._record(CheckQuarantined(projection.identity, lsn, cause, failure, self._clock()))
 
     def _check_names(self) -> set[str]:
         """Names of active and quarantined checks: a quarantined check's
@@ -1380,6 +1520,17 @@ def _wants(projection: Projection, labels: Labels) -> bool:
     # runs for each projection on each new series (9,000 at once in a spike).
     observes = getattr(projection, "observes", None)
     return observes is None or observes(labels)
+
+
+def _cause(
+    entry: Recorded[DomainEvent], labels_of: Callable[[SeriesId], Labels]
+) -> QuarantineCause | None:
+    """The sample a check was applying when it raised: labels, time, value and its
+    LSN; None if the entry was not a sample (a definition, a drop, a config)."""
+    match entry.event:
+        case SampleAppended(series_id, sample):
+            return QuarantineCause(labels_of(series_id), sample.timestamp, sample.value, entry.lsn)
+    return None
 
 
 def _is_observer(projection: Projection) -> bool:
