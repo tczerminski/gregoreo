@@ -31,6 +31,8 @@ from collections.abc import Callable, Sequence
 
 from gregoreo.domain import ConfigApplied, Labels, SeriesId
 from gregoreo.domain.checks.base import (
+    CAUSE_CODE,
+    CODE_CAUSE,
     CODE_STATE,
     STATE_CODE,
     AlertTransition,
@@ -54,10 +56,12 @@ _I64 = struct.Struct("<q")
 _PAIR = struct.Struct("<QQ")  # SERIES_ID|TIMESTAMP
 _DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
 # KIND, CHECK, VERSION, then for an alert's decision: GROUP (labels), then
-# FROM|TO|LSN|TIMESTAMP|SERIES_ID|HAS_VALUE|VALUE, then the series' LABELS;
-# for a removal just LSN. No value (a config's announcement) is HAS_VALUE 0
-# and VALUE 0.0, one encoding, as ThresholdState's optional fields are.
-_ALERT = struct.Struct("<BBqQQBd")
+# FROM|TO|CAUSE|LSN|TIMESTAMP|SERIES_ID|HAS_VALUE|VALUE, then the series'
+# LABELS; for a removal just LSN. CAUSE is CAUSE_CODE's (checks/base.py).
+# Decisions of CONFIG (an announcement) and SERIES_DROPPED (a closing by a
+# drop, docs/adr/0030) carry no value: HAS_VALUE 0 and VALUE 0.0, one
+# encoding, as ThresholdState's optional fields are.
+_ALERT = struct.Struct("<BBBqQQBd")
 _ALERT_KIND, _REMOVED_KIND = 0, 1
 _ZERO = struct.pack("<d", 0.0)
 
@@ -148,6 +152,7 @@ def _encode_notification(n: Notification) -> bytes:
                     _ALERT.pack(
                         STATE_CODE[n.from_state],
                         STATE_CODE[n.to_state],
+                        CAUSE_CODE[n.cause],
                         n.lsn,
                         n.timestamp,
                         n.series_id,
@@ -217,6 +222,13 @@ def _state(code: int):
         raise WalCorrupted(f"unknown state {code}") from None
 
 
+def _cause(code: int):
+    try:
+        return CODE_CAUSE[code]
+    except KeyError:
+        raise WalCorrupted(f"unknown cause {code}") from None
+
+
 def _decode_body(r: _Reader) -> Snapshot:
     lsn, delivered = r.unpack(_POSITIONS)
     config = _decode_config(r)
@@ -275,7 +287,7 @@ def _decode_notification(r: _Reader) -> Notification:
     if kind != _ALERT_KIND:
         raise WalCorrupted(f"unknown notification kind {kind}")
     group = r.labels()
-    from_code, to_code, lsn, timestamp, series_id, has_value, value = r.unpack(_ALERT)
+    from_code, to_code, cause_code, lsn, timestamp, series_id, has_value, value = r.unpack(_ALERT)
     # One encoding per decision, so decoding stays exact: a flag is 0 or 1,
     # no value is 0.0, and a value is never NaN (a NaN sample is no sample,
     # it decides nothing: SeriesCheck.apply).
@@ -298,6 +310,7 @@ def _decode_notification(r: _Reader) -> Notification:
             SeriesId(series_id),
             labels,
             value if has_value else None,
+            _cause(cause_code),
         )
     except ValueError:
-        raise WalCorrupted("a pending alert that is not OK to FIRING or back") from None
+        raise WalCorrupted("a pending alert that is not as we write them") from None

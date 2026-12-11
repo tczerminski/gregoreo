@@ -1,6 +1,7 @@
 # 18. One file is the source of truth; derived files are allowed
 
-- Status: Accepted
+- Status: Accepted; refined by [0031](0031-audit-log.md) (a second stateful
+  file: the audit log, derived from the WAL and never deleted)
 - Date: 2026-12-10
 - Refines: ADR 0009 ("the store's whole durable state is the one WAL file")
 

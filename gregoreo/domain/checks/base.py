@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol, runtime_checkable
 
-from gregoreo.domain.events import Recorded, SampleAppended, SeriesDefined
+from gregoreo.domain.events import Recorded, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.projection import Projection
 from gregoreo.domain.series import Sample, SeriesId
@@ -26,6 +26,25 @@ class CheckState(Enum):
 # check state is encoded here, in the domain, next to the states it holds.)
 STATE_CODE = {CheckState.OK: 0, CheckState.PENDING: 1, CheckState.FIRING: 2}
 CODE_STATE = {code: state for state, code in STATE_CODE.items()}
+
+
+class Cause(Enum):
+    """What decided an alert transition: the record at its LSN (docs/adr/0030).
+
+    SAMPLE: a sample moved a series. CONFIG: a config announced where a new
+    check's alert stands. SERIES_DROPPED: the last firing series of the
+    alert was dropped.
+    """
+
+    SAMPLE = "sample"
+    CONFIG = "config"
+    SERIES_DROPPED = "series_dropped"
+
+
+# Explicit codes for the same reason as STATE_CODE: a stored pending
+# notification must keep its meaning when a member is renamed or reordered.
+CAUSE_CODE = {Cause.SAMPLE: 0, Cause.CONFIG: 1, Cause.SERIES_DROPPED: 2}
+CODE_CAUSE = {code: cause for cause, code in CAUSE_CODE.items()}
 
 
 class MalformedState(ValueError):
@@ -60,7 +79,7 @@ _SERIES_STATE = struct.Struct("<QI")
 
 @dataclass(frozen=True, slots=True)
 class AlertTransition:
-    """A check's alert for one group changed state, because of the sample at `lsn`.
+    """A check's alert for one group changed state, because of the record at `lsn`.
 
     docs/adr/0028. A check is one alert, or one per `group` with
     `independent_by`: the series' labels restricted to those names (a
@@ -74,14 +93,24 @@ class AlertTransition:
 
     `series_id`, `labels` and `value` are the sample that changed the
     alert, as context: which series fired it or resolved it. `value` is
-    None when no sample decided, the config did (a new identity announcing
-    what is firing where its warm-up ended); `series_id` and `labels` are
-    then a series of the group in that state. Why None, not NaN as before:
-    NaN != NaN, so such a decision never compared equal to itself, and a
-    value that means "none" should say so in its type.
+    None when no sample decided: the config did (a new identity announcing
+    what is firing where its warm-up ended), or a drop did (the group's
+    last firing series was dropped, docs/adr/0030); `series_id` and
+    `labels` are then a series of the group in that state, or the one
+    dropped. Why None, not NaN as before: NaN != NaN, so such a decision
+    never compared equal to itself, and a value that means "none" should
+    say so in its type.
 
     `version` says which definition of the check decided (see
     SeriesCheck.version): the same name can mean different rules over time.
+
+    `cause` says what the record at `lsn` was. Why a field, not inferred
+    from `value is None`: that also covers config announcements and drops,
+    which a receiver and an audit must tell apart. Options were an inferred
+    property (two causes share one signal, and the next cause would too) or
+    this. `value` and `cause` agree, checked below: a sample's decision has a
+    value, the others have none. A drop only ever closes (a dropped series
+    can't fire).
     """
 
     check: str
@@ -94,12 +123,17 @@ class AlertTransition:
     series_id: SeriesId
     labels: Labels
     value: float | None
+    cause: Cause
 
     def __post_init__(self) -> None:
         # Checked, not trusted: a decoder reading anything else is reading
         # bytes we didn't write (the snapshot codec turns this into WalCorrupted).
         if {self.from_state, self.to_state} != {CheckState.OK, CheckState.FIRING}:
             raise ValueError("an alert goes from OK to FIRING or back")
+        if (self.value is None) is (self.cause is Cause.SAMPLE):
+            raise ValueError("a value is there exactly when a sample decided")
+        if self.cause is Cause.SERIES_DROPPED and self.to_state is not CheckState.OK:
+            raise ValueError("a dropped series closes an alert, it can't open one")
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,8 +384,57 @@ class SeriesCheck[S: SeriesState](ABC):
                             series_id,
                             self._labels[series_id],
                             sample.value,
+                            Cause.SAMPLE,
                         )
                     )
+            case SeriesDropped(series_ids, _, _, at):
+                # Ascending ID order (series_ids is sorted), so one drop's
+                # closings come in a fixed order on every path: live, replay,
+                # restart. Options for who closes a group were the first
+                # series dropped or the last; the group's count reaching 0 is
+                # the same rule a sample uses ("the last firing series out").
+                #
+                # The order closings are emitted in here is not the order
+                # they go out in: the store sorts every decision by (LSN,
+                # closings first, identity, group) before delivery (_order
+                # in application/store.py), as it must for decisions of
+                # several checks at one LSN anyway. Options were emitting by
+                # group here too (a second order to keep in step with the
+                # store's) or leaving delivery order to the one place that
+                # owns it (this); ID order here only makes the outbox, and
+                # so a test that drains it, deterministic.
+                touched = set()
+                for series_id in series_ids:
+                    if series_id not in self._states:
+                        continue  # not tracked here: none of this check's business
+                    labels = self._labels.pop(series_id)
+                    state = self._states.pop(series_id)
+                    group = self._groups.pop(series_id)
+                    if state.state is CheckState.FIRING:
+                        self._firing[group] -= 1
+                        if self._firing[group] == 0:
+                            self._outbox.append(
+                                AlertTransition(
+                                    self.name,
+                                    self.version,
+                                    group,
+                                    CheckState.FIRING,
+                                    CheckState.OK,
+                                    entry.lsn,
+                                    at,
+                                    series_id,
+                                    labels,
+                                    None,
+                                    Cause.SERIES_DROPPED,
+                                )
+                            )
+                    touched.add(group)
+                # A group with no series left has no alert to keep. Looked at
+                # once per drop, after the loop: checking per series would
+                # scan every group each time, O(N^2) for a big drop.
+                alive = set(self._groups.values())
+                for group in touched - alive:
+                    del self._firing[group]
             # Anything else (series this check doesn't track, event types it
             # doesn't know) is none of its business.
 

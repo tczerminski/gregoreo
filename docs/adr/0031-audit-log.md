@@ -1,0 +1,170 @@
+# 31. The audit log: every domain fact but raw data, kept past retention
+
+- Status: Accepted
+- Date: 2026-12-11
+- Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
+  (a second stateful file, derived from the WAL and never deleted),
+  [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
+  (the history of decisions no longer needs an archive plugin),
+  [0029](0029-retention-ttl-per-tenant.md) (the disk limit leaves the
+  audit out)
+
+## Context
+
+Retention deletes segments (ADR 0029), and with them every record of what
+gregoreo did: the `SeriesDropped` that closed an alert, the
+`ConfigApplied` that removed a check, the `Delivered` that says who was
+paged, and the samples that decided each FIRING and OK. ADR 0019 left that
+history to archive plugins. For an all-in-one alerting box that is the
+wrong default: "was on-call paged, and why did the alert close?" must have
+an answer after the TTL, without a plugin. Spec: the section "The audit
+log" of docs/superpowers/specs/2026-12-11-dropping-series-design.md.
+
+## Decision
+
+The user's decisions:
+
+- **A separate file, `audit.log`, on the log's medium**, compact and
+  append-only. The only stateful file this project adds.
+- **Every domain event except raw data.** In: decisions (`AlertTransition`)
+  with what decided them, `CheckRemoved`, `ConfigApplied`, `SeriesDropped`,
+  `RetentionForced`, `Delivered`. Out: `SampleAppended` and
+  `SeriesDefined`. **Events added later are in by default**: `DATA_EVENTS`
+  (domain/audit.py) lists what is out, and the store hands the audit
+  everything else. `AUDITED` (infrastructure/audit_log.py) maps each type
+  to its encoder; a test checks that every member of the `DomainEvent`
+  union, plus the two decisions, is in exactly one of them, and a type
+  with no encoder fails the write (TypeError) rather than being skipped.
+- **Entries read on their own**: labels, never bare series IDs, which mean
+  nothing once the catalog is compacted (ADR 0030). A decision by a sample
+  carries the series' labels and the value; a drop's closing the drop's
+  reason and note and the dropped series' labels; a config's announcement
+  neither. An operator's drop carries the labels of every series it
+  dropped. A TTL drop is compact: a count and the lowest and highest ID
+  (thousands of series nobody named); its closings still name each series
+  that was firing, so they read on their own once the catalog has
+  forgotten the range.
+- **gregoreo never deletes it.** Cold storage may move it later.
+
+How it is built:
+
+- **Format.** The existing record format (CRC per record, torn tail cut
+  on recovery). `AUDIT_HEADER` (type 15) holds the log id, as segment and
+  catalog headers do. Then `AUDIT` records (type 16), one *write* per
+  store write that made something auditable (a batch, a delivery round, a
+  drop, a retention pass, recovery's catch-up): its entries, each
+  `SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body`, as one stream, in a
+  record `FLAG u8 | stream` with `FLAG 0`. `SOURCE_LSN` is the LSN of the
+  WAL record, or of the decision, the entry came from. Kinds:
+  `TRANSITION 0`, `CHECK_REMOVED 1`, `CONFIG_APPLIED 2`,
+  `SERIES_DROPPED_OPERATOR 3`, `SERIES_DROPPED_TTL 4`,
+  `RETENTION_FORCED 5`, `DELIVERED 6`. A config, a forced deletion and a
+  delivery round are stored as the WAL's own payloads: one format, not two.
+- **One write, one record, one sync: group commit (ADR 0013).** A batch
+  that decides 500 alerts is one WAL record and one sync, so it is one
+  audit record and one sync too. The sync count is the architecture, not
+  a detail of the Python prototype. Options were a record per entry (a
+  sync per decision: an alert storm costs what group commit saved),
+  several records under one sync (a write primitive the medium doesn't
+  have, and records that could reach the disk out of order, ADR 0003) or
+  this.
+- **A write too big for a record spans several**: the stream is cut into
+  records of exactly the record's room, all but the last with `FLAG 1`.
+  Options were entries split into smaller whole entries, as a drop is (a
+  decision can't be split, and a drop's closing carries a note that may
+  nearly fill a record by itself), or refusing such notes (a limit the
+  drop record doesn't have, met only after the WAL holds the drop);
+  cutting bytes is one rule for every size.
+- **A write cut short is a torn tail.** A crash between a write's records
+  leaves records that are each valid but a write without its last one.
+  Recovery cuts it from its first record, after every refusal check has
+  passed (a refused start leaves the medium as found), then derives it
+  again. Options were completing it from the log (the rest may not be
+  derivable: a check that made its decisions may be gone from the config,
+  and the next write would then read as the unfinished one's end) or
+  this: the audit holds whole writes only. `RecordFile.cut_tail(at)` cuts
+  from a record on, for this.
+- **A projection written after the WAL, never a second source of truth.**
+  The store writes each WAL record (or batch), then the audit entries it
+  made auditable, synced, then tells the caller. The audit may lag the WAL
+  by the last write after a crash, and never leads it: recovery refuses an
+  entry whose SOURCE_LSN is past the log's end.
+- **Catching up is idempotent by SOURCE_LSN.** Recovery derives facts and
+  decisions again from the retained log, after the audit's last
+  SOURCE_LSN, and hands them to the same append the live path uses, which
+  skips the entries at or below that LSN, before encoding them. That is
+  exact because writes are whole (an unfinished one is cut) and no two
+  share a SOURCE_LSN: each holds the entries of the WAL records one store
+  write made, and their decisions. After, not from, and skipped before
+  being encoded: what is held may not be derivable any more. A drop's
+  closing still owed comes back from the snapshot after retention has
+  deleted the drop's segment, without the drop its entry needs; taking
+  it in made every start fail (found in review, now a test, a crash sweep
+  case and a state-machine case).
+  Decisions derive the same way from the same log, the property the
+  full-replay vs snapshot state machine already checks; both now also
+  produce byte-identical audit files.
+- **Only decisions of applied identities.** A check added with
+  `subscribe` is in no `ConfigApplied`, so replay derives none of its
+  decisions and a restart owes none (ADR 0026); its notifications reach
+  the audit as deliveries only. Keeping its decisions live would make the
+  audit depend on whether the process crashed.
+- **Order at one SOURCE_LSN is checked.** The fact first, then only the
+  decisions it caused in delivery order: several decisions of one sample,
+  a drop's closings, a config's closings and announcements. A repeated
+  entry, two facts at one LSN, or a decision without its cause is
+  corruption.
+- **Never behind across a roll.** A roll comes after the batch's audit is
+  durable, so a deleted segment's facts are in the audit already.
+  `TenantLog.delete_segment` still checks it and raises (not an assert)
+  if the audit hasn't reached the segment's end. What it compares is the
+  WAL position the audit has accounted for, moved by every `audit` call
+  (empty ones too), not the last SOURCE_LSN: a segment of samples that
+  decided nothing has no entry, and its end would stay above the last
+  SOURCE_LSN forever.
+- **Where it lives: behind the `EventLog` port, inside `TenantLog`.** It
+  shares the medium, the log id and the recovery that must refuse before
+  repairing anything, and its one guard is that log's delete. The other
+  option, an audit port of its own wired by the composition root, would
+  make every root and test pair two objects, and the delete would need the
+  other's position. `WalEventLog` (one file, never cut) and the benchmark's
+  memory log keep none: the first has every fact in its own records for as
+  long as the file lives, the second keeps nothing at all.
+- **Not counted against `max_disk_bytes`.** The limit bounds what
+  retention can act on; counting a file it can never delete would make it
+  delete segments ever faster as the audit grows.
+- **Recovery refusals**, each with a test that the medium is left as
+  found: segments without an audit log; an audit log without a catalog,
+  or without its header beside segments; a header of another log; a
+  record of another type; SOURCE_LSN going back, or an entry out of order
+  at one LSN; a decision without the fact that caused it; an audit leading
+  the WAL; an unknown kind; a damaged body; an entry longer than its
+  write; a bad record flag; an empty record; a write cut where the
+  encoder never cuts.
+
+## Options considered
+
+1. **Audit fields in the catalog**: keep the drop's reason and note, the
+   config, and so on, next to the definitions. Rejected: the catalog
+   exists to decode retained segments and shrinks by design (ADR 0030); an
+   audit there would keep it growing, and decisions and deliveries have no
+   place in it.
+2. **An external archive plugin only** (ADR 0019's answer). Rejected as
+   the default: the history of what an alerting box did is part of the
+   box, not an add-on, and a plugin that misses a record loses it for good.
+3. **A separate audit log (this).** Costs a second file and a synced
+   append per write that made something auditable.
+
+## Consequences
+
+- `TimeSeriesStore.audit()` reads every entry in order, for tests now and
+  a CLI later.
+- A write that decided something costs one more synced record, however
+  many decisions it made (a few, only when they don't fit one record); a
+  batch that decided nothing writes nothing to the audit.
+- Recovery reads and checks the whole audit at every start, which grows
+  without bound. Cold storage, the next project, is where it should be cut
+  into files that recovery no longer reads.
+- A crash between the WAL and the audit, followed by a start with a config
+  that no longer has a check, loses that check's decisions of the last
+  write from the audit; its `CheckRemoved` is there, as delivery has it.

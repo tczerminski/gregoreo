@@ -13,16 +13,23 @@ import pytest
 from gregoreo.domain import (
     Delivered,
     Delivery,
+    DropReason,
     Labels,
     Sample,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
     SeriesId,
 )
 from gregoreo.domain.checks import CheckState
-from gregoreo.infrastructure.event_log import RecordType, WalEventLog
+from gregoreo.infrastructure.event_log import (
+    RecordType,
+    WalEventLog,
+    decode_series_dropped,
+    encode_series_dropped,
+)
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 SAMPLE, DEFINITION = b"\x00", b"\x01"
 
@@ -219,3 +226,104 @@ def test_a_delivery_that_cannot_be_written_is_refused_before_anything_is():
     with pytest.raises(ValueError, match="exceeds a record"):
         log.append(Delivered(5, (_delivery(target="x" * 0xFFFF),)))
     assert list(log.read()) == []
+
+
+# --- SERIES_DROPPED (docs/adr/0030) -------------------------------------------
+
+
+def _ids(*numbers: int) -> tuple[SeriesId, ...]:
+    return tuple(SeriesId(n) for n in numbers)
+
+
+def test_series_dropped_round_trips():
+    for event in (
+        SeriesDropped(_ids(1, 5, 2**64 - 1), DropReason.OPERATOR, "ünï — gone", -7),
+        SeriesDropped(_ids(3), DropReason.TTL, "", 2**62),
+    ):
+        [payload] = encode_series_dropped(event)
+        assert decode_series_dropped(payload) == event
+        # Through the log too: written as a record, read back with its LSN.
+        log = _events_log()
+        [recorded] = log.append(event)
+        assert [r.event for r in log.read()] == [event]
+        assert recorded.event == event
+
+
+def test_series_dropped_is_laid_out_as_documented():
+    event = SeriesDropped(_ids(1, 2), DropReason.OPERATOR, "x", 3)
+    [payload] = encode_series_dropped(event)
+    assert payload == (
+        b"\x01" + struct.pack("<q", 3) + b"\x01\x00x" + struct.pack("<I", 2)
+        + struct.pack("<QQ", 1, 2)
+    )  # fmt: skip
+
+
+def test_a_drop_too_big_for_one_record_is_split_in_order():
+    ids = _ids(*range(1, 20_001))
+    event = SeriesDropped(ids, DropReason.OPERATOR, "cleanup", 42)
+    payloads = encode_series_dropped(event)
+    assert len(payloads) > 1
+    assert all(len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
+    parts = [decode_series_dropped(p) for p in payloads]
+    assert all((p.reason, p.note, p.at) == (DropReason.OPERATOR, "cleanup", 42) for p in parts)
+    assert tuple(i for p in parts for i in p.series_ids) == ids
+    # Written as several records, each one a whole drop, in order.
+    log = _events_log()
+    written = log.append(event)
+    assert [r.event for r in written] == parts
+    assert [r.event for r in log.read()] == parts
+
+
+def test_a_note_that_cannot_fit_is_refused():
+    with pytest.raises(ValueError, match="no room"):
+        encode_series_dropped(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0xFFFF, 0))
+    with pytest.raises(ValueError):  # past a u16 length: no room either
+        encode_series_dropped(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0x10000, 0))
+    log = _events_log()
+    with pytest.raises(ValueError):
+        log.append(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0xFFFF, 0))
+    assert list(log.read()) == []
+
+
+def _drop_payload(
+    reason=1, at=0, note=b"", count=None, ids=(1, 2), tail=b"", note_len=None
+) -> bytes:
+    return (
+        struct.pack("<Bq", reason, at)
+        + struct.pack("<H", len(note) if note_len is None else note_len)
+        + note
+        + struct.pack("<I", len(ids) if count is None else count)
+        + b"".join(struct.pack("<Q", i) for i in ids)
+        + tail
+    )
+
+
+def test_the_control_for_the_damaged_drop_records_is_valid():
+    assert decode_series_dropped(_drop_payload(note=b"ok")).note == "ok"
+
+
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        (b"\x01\x00", "truncated"),
+        (_drop_payload(reason=2), "unknown drop reason"),
+        (_drop_payload(reason=255), "unknown drop reason"),
+        (_drop_payload(ids=()), "at least one"),
+        (_drop_payload(ids=(2, 1)), "sorted"),
+        (_drop_payload(ids=(1, 1)), "sorted"),
+        (_drop_payload(reason=0, note=b"why"), "no note"),
+        (_drop_payload(tail=b"\x00"), "trailing"),
+        (_drop_payload(count=1), "trailing"),
+        (_drop_payload(count=3), "truncated"),
+        (_drop_payload(count=2**32 - 1), "truncated"),
+        (_drop_payload(note=b"\xff"), "bad string"),
+        (_drop_payload(note=b"ab", note_len=200), "truncated string"),
+        (_drop_payload()[:10], "truncated string"),  # cut inside the note length
+        (_drop_payload()[: 9 + 2 + 2], "truncated"),  # cut inside the count
+    ],
+)
+def test_a_damaged_series_dropped_record_is_corruption(payload, match):
+    with pytest.raises(WalCorrupted, match=match):
+        decode_series_dropped(payload)
+    with pytest.raises(WalCorrupted):
+        list(_log_holding(RecordType.SERIES_DROPPED, payload).recover()[1])

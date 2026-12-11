@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 
-from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined
+from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.series import (
     OutOfOrderSample,
@@ -30,7 +30,7 @@ class SeriesRegistry:
         self._by_id: dict[SeriesId, Series] = {}
         self._by_labels: dict[Labels, Series] = {}
         # Inverted index for reads: label pair -> series having it, in id order
-        # (a dict used as an ordered set). Updated only when a series is defined.
+        # (a dict used as an ordered set). Updated only when a series is defined or dropped.
         #
         # Why: without it, latest(matcher) scanned every series, and the
         # polling baseline was charged for work no real TSDB does, flattering
@@ -44,6 +44,25 @@ class SeriesRegistry:
         # sample must still be refused. One int per series; a snapshot
         # carries the map, `restore_last_timestamps` takes it back.
         self._last: dict[SeriesId, int] = {}
+        # One above the highest ID ever applied, dropped or not (docs/adr/0030).
+        # Why a counter: options were max(_by_id) + 1, which forgets the IDs
+        # of dropped series and hands the highest one out again (a late
+        # Delivered or a snapshot naming it would then mean another series),
+        # or this, which is also O(1) where max() was O(N) per batch.
+        self._next_id = 1
+
+    @property
+    def next_id(self) -> int:
+        """The ID the next new series gets; never one a series had."""
+        return self._next_id
+
+    def restore_next_id(self, next_id: int) -> None:
+        """Take back a stored counter (the catalog's): it only moves forward.
+
+        The counter may be above every defined ID, when the highest series
+        were dropped, and no log of definitions shows that.
+        """
+        self._next_id = max(self._next_id, next_id)
 
     def get(self, labels: Labels) -> Series | None:
         return self._by_labels.get(labels)
@@ -70,20 +89,37 @@ class SeriesRegistry:
                 raise UnknownSeries(f"newest time for undefined series {series_id}")
             self._last[series_id] = max(timestamp, self._last.get(series_id, timestamp))
 
+    def _matching(self, matcher: Mapping[str, str]) -> list[SeriesId]:
+        """Every series whose labels include `matcher` (exact pairs), in id order.
+
+        Id order without sorting: postings and `_by_id` are filled as series
+        are defined, and IDs only grow (`_next_id`), so insertion order is
+        id order, also after drops (a dropped series leaves both; a series
+        defined again gets a higher ID and goes last).
+        """
+        if not matcher:
+            return list(self._by_id)
+        postings = sorted((self._postings.get(pair, {}) for pair in matcher.items()), key=len)
+        smallest, rest = postings[0], postings[1:]
+        return [sid for sid in smallest if all(sid in p for p in rest)]
+
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """The newest sample of every series whose labels include `matcher`, in id order."""
-        if not matcher:
-            candidates = self._by_id.keys()
-        else:
-            postings = sorted((self._postings.get(pair, {}) for pair in matcher.items()), key=len)
-            smallest, rest = postings[0], postings[1:]
-            candidates = [sid for sid in smallest if all(sid in p for p in rest)]
         out = []
-        for sid in candidates:
+        for sid in self._matching(matcher):
             series = self._by_id[sid]
             if series.samples:
                 out.append((sid, series.labels, series.samples[-1]))
         return out
+
+    def select(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels]]:
+        """Every series whose labels include `matcher`, in id order, sampled in RAM or not.
+
+        What a drop selects (docs/adr/0030): the same matching as `latest`
+        and as checks, but a series whose samples retention evicted from
+        RAM is still a series, and still there to drop.
+        """
+        return [(sid, self._by_id[sid].labels) for sid in self._matching(matcher)]
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
         """The events one sample produces; changes no state (see RecordBatch)."""
@@ -113,17 +149,43 @@ class SeriesRegistry:
             case SeriesDefined(series_id, labels):
                 if series_id in self._by_id or labels in self._by_labels:
                     raise DuplicateSeries(f"series {series_id} {labels} already defined")
+                # Below the counter: an ID some series had, perhaps dropped
+                # since. IDs are never reused (docs/adr/0030): a Delivered,
+                # a snapshot or a reader holding the old ID would otherwise
+                # mean another series. RecordBatch never does this, so only a
+                # log that contradicts itself gets here; recovery refuses it
+                # first, as corruption (TenantLog).
+                if series_id < self._next_id:
+                    raise DuplicateSeries(f"series {series_id}: ID handed out before")
                 series = Series(series_id, labels)
                 self._by_id[series_id] = series
                 self._by_labels[labels] = series
                 for pair in labels.pairs:
                     self._postings.setdefault(pair, {})[series_id] = None
+                self._next_id = max(self._next_id, series_id + 1)
             case SampleAppended(series_id, sample):
                 series = self._by_id.get(series_id)
                 if series is None:
                     raise UnknownSeries(f"sample for undefined series {series_id}")
                 series.append(sample)
                 self._last[series_id] = sample.timestamp
+            case SeriesDropped(series_ids):
+                # All or nothing: a drop naming one unknown series changes none.
+                for series_id in series_ids:
+                    if series_id not in self._by_id:
+                        raise UnknownSeries(f"drop of undefined series {series_id}")
+                for series_id in series_ids:
+                    series = self._by_id.pop(series_id)
+                    del self._by_labels[series.labels]
+                    # A series defined and never sampled has no newest time yet.
+                    self._last.pop(series_id, None)
+                    for pair in series.labels.pairs:
+                        postings = self._postings[pair]
+                        del postings[series_id]
+                        if not postings:
+                            # A pair no series has is not kept: churn (pods that
+                            # come and go) would grow the index without bound.
+                            del self._postings[pair]
 
 
 class RecordBatch:
@@ -172,12 +234,9 @@ class RecordBatch:
             self._last[series_id] = sample.timestamp
             return [SampleAppended(series_id, sample)]
         if self._next_id is None:
-            # max + 1 is O(N), now once per batch rather than once per new
-            # series in it; a single-sample append still pays it per new
-            # series (the benchmark's spike shows it). A counter rebuilt on
-            # replay is the obvious fix. IDs are never reused only because
-            # series are never deleted.
-            self._next_id = max(self._registry._by_id, default=0) + 1
+            # The registry's counter, which survives drops: IDs are never
+            # reused because of it (docs/adr/0030).
+            self._next_id = self._registry.next_id
         series_id = SeriesId(self._next_id)
         self._next_id += 1
         self._new[labels] = series_id

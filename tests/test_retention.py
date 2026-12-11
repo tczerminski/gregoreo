@@ -1,14 +1,16 @@
 """Retention: a tenant keeps its data for a TTL, then segments go (docs/adr/0029).
 
-The spec in one line: retention never changes a decision. A store that
+The spec in one line: retention changes no decision but one. A store that
 deletes segments past its TTL notifies exactly what a store that keeps
-everything does, and restarts into the same state.
+everything does, and restarts into the same state; the exception is a TTL
+drop (docs/adr/0030), which closes the alert of a series that went quiet,
+with cause `series_dropped`.
 """
 
 import math
 
 import pytest
-from hypothesis import settings
+from hypothesis import assume, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import invariant, rule
 
@@ -16,22 +18,25 @@ from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.domain import (
+    DropReason,
     Labels,
     Recorded,
     RetentionForced,
     Sample,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
     SeriesId,
     SeriesRegistry,
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.domain.checks import CheckState, ThresholdCheck
+from gregoreo.domain.checks import Cause, CheckState, ThresholdCheck
 from gregoreo.domain.series import Series
+from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.infrastructure.tenant_log import CatalogDrop, TenantLog
 from gregoreo.infrastructure.wal import WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
@@ -58,6 +63,15 @@ class Recorder:
 
     def apply(self, entry: Recorded) -> None:
         self.events.append(entry.event)
+
+
+class Uncompacted(TenantLog):
+    """A log whose catalog is never compacted (docs/adr/0030): what a crash
+    between a drop's segment's delete and the compaction leaves, for as
+    long as a test needs it; and the catalog before generations, that only grew."""
+
+    def compact_catalog(self, next_series_id: int) -> bool:
+        return False
 
 
 def _store(
@@ -308,20 +322,21 @@ def test_old_samples_leave_ram_but_latest_still_answers():
         clock.now = 1150  # cutoff 1050
         s.append({**CPU, "host": "new"}, 1100, 4.0)  # rolls: retention evicts
         new = s._registry.get(Labels.of({**CPU, "host": "new"}))
-        old = s._registry.get(Labels.of({**CPU, "host": "old"}))
         assert new.samples == [Sample(1100, 4.0)]
-        assert old.samples == []
-        # The newest sample answers; a series with none within the TTL has
-        # nothing to say, but stays defined and keeps its newest time.
+        # A series with none within the TTL is not kept to say nothing: it is
+        # dropped (docs/adr/0030), as the same roll's eviction empties it.
+        assert set(s._registry.last_timestamps()) == {new.id}
         assert [(dict(lbl.pairs)["host"], x) for _, lbl, x in s.latest(CPU)] == [
             ("new", Sample(1100, 4.0))
         ]
-        assert s._registry.last_timestamp(old.id) == 1000
+        # The same labels written again are a new series.
         s.append({**CPU, "host": "old"}, 1101, 5.0)
-        assert old.samples == [Sample(1101, 5.0)]
+        again = s._registry.get(Labels.of({**CPU, "host": "old"}))
+        assert again.id not in (new.id, SeriesId(1)) and again.samples == [Sample(1101, 5.0)]
 
 
 def test_a_restart_does_not_bring_evicted_samples_back():
+    A = {"__name__": "a"}
     # The newest closed segment is kept whatever its age, so it can hold
     # samples past the TTL; recovery replays it, then evicts them again.
     m = MemoryMedium()
@@ -333,17 +348,18 @@ def test_a_restart_does_not_bring_evicted_samples_back():
         count, t = len(s._log.segments()), 95
         while len(s._log.segments()) == count:  # until the next roll
             clock.now = t
-            s.append({"__name__": "b"}, t, 1.0)
+            s.append_batch([({"__name__": "a"}, t, 1.0), ({"__name__": "b"}, t, 1.0)])
             t += 1
-        assert s.latest({"__name__": "a"}) == []
+        # Both go on, so neither is dropped; a's old samples are evicted.
+        assert min(x.timestamp for x in s._registry.get(Labels.of(A)).samples) >= 95 - 10
         # The newest closed segment holds a's samples up to 29 (and b's at 95).
         old = [r for r in s._log.read() if isinstance(r.event, SampleAppended)]
         assert old[0].event.sample.timestamp < 95 - 10
     with _store(m.crash(), clock, Retention(ttl_ms=10), segment_size=400) as s:
-        assert s.latest({"__name__": "a"}) == []
-        assert s.latest({"__name__": "b"})
+        assert min(x.timestamp for x in s._registry.get(Labels.of(A)).samples) >= 85
     with _store(m.crash(), clock, None, segment_size=400) as s:
-        assert s.latest({"__name__": "a"})  # without retention, nothing is evicted
+        # without retention, nothing is evicted
+        assert s._registry.get(Labels.of(A)).samples[0].timestamp < 85
 
 
 def test_a_series_drops_only_samples_before_the_cutoff():
@@ -378,6 +394,190 @@ def test_bounds_are_checked_before_a_series_is_defined():
     assert definition.series_id == SeriesId(1)
 
 
+# --- series past the TTL are dropped at the roll (docs/adr/0030) -------------------
+
+
+def _host(name: str) -> dict[str, str]:
+    return {**CPU, "host": name}
+
+
+def _drops_seen(recorder: Recorder) -> list[SeriesDropped]:
+    return [e for e in recorder.events if isinstance(e, SeriesDropped)]
+
+
+def test_a_series_past_the_ttl_is_dropped_at_the_next_roll():
+    clock, recorder = Clock(1000), Recorder()
+    with _store(MemoryMedium(), clock, Retention(ttl_ms=100), [recorder]) as s:
+        s.append(_host("a"), 1000, 1.0)
+        s.append(_host("b"), 1000, 1.0)
+        clock.now = 1200  # a's newest sample is past the TTL now...
+        assert _drops_seen(recorder) == []  # ...but nothing goes before the next roll
+        s.append(_host("b"), 1200, 1.0)
+        assert _drops_seen(recorder) == [SeriesDropped((SeriesId(1),), DropReason.TTL, "", 1200)]
+        assert [labels for _, labels, _ in s.latest(CPU)] == [Labels.of(_host("b"))]
+
+
+def test_a_quiet_tenant_s_closing_is_delivered_before_the_rolling_call_returns():
+    clock, notifier = Clock(1000), snap.Notifier()
+    hot = [ThresholdCheck("hot", CPU, 50.0)]
+    with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
+        s.append(_host("a"), 1000, 99.0)
+        s.append(_host("b"), 1000, 1.0)
+        clock.now = 1200
+        s.append(_host("b"), 1200, 1.0)  # the last write: its roll drops a
+        assert [(n.to_state, n.cause) for n in notifier.sent] == [
+            (CheckState.FIRING, Cause.SAMPLE),
+            (CheckState.OK, Cause.SERIES_DROPPED),
+        ]
+        assert s.pending == ()
+
+
+def test_a_firing_series_past_the_ttl_closes_its_alert_with_the_drop_as_cause():
+    clock, notifier, recorder = Clock(1000), snap.Notifier(), Recorder()
+    hot = [ThresholdCheck("hot", CPU, 50.0), recorder]
+    with _store(MemoryMedium(), clock, Retention(ttl_ms=100), hot, notifier) as s:
+        s.append(_host("a"), 1000, 99.0)
+        s.append(_host("b"), 1000, 1.0)
+        clock.now = 1200
+        s.append(_host("b"), 1200, 1.0)
+        s.deliver()
+        [drop] = _drops_seen(recorder)
+    assert [(n.to_state, n.cause) for n in notifier.sent] == [
+        (CheckState.FIRING, Cause.SAMPLE),
+        (CheckState.OK, Cause.SERIES_DROPPED),
+    ]
+    closed = notifier.sent[1]
+    assert (closed.value, closed.timestamp, closed.series_id) == (None, drop.at, SeriesId(1))
+
+
+@pytest.mark.parametrize(("now", "dropped"), [(1100, False), (1101, True)])
+def test_a_series_is_dropped_only_when_its_newest_sample_is_before_the_cutoff(now, dropped):
+    # The same comparison as the registry's eviction and the segments': a
+    # sample exactly at now - ttl is within the TTL.
+    clock, recorder = Clock(1000), Recorder()
+    with _store(MemoryMedium(), clock, Retention(ttl_ms=100), [recorder]) as s:
+        s.append(_host("a"), 1000, 1.0)
+        clock.now = now
+        s.append(_host("b"), now, 1.0)
+        assert bool(_drops_seen(recorder)) is dropped
+
+
+def test_without_retention_no_series_is_dropped():
+    clock, recorder = Clock(10**12), Recorder()
+    with _store(MemoryMedium(), clock, None, [recorder]) as s:
+        s.append(_host("a"), 1, 1.0)
+        s.append(_host("b"), 2, 1.0)
+        clock.now *= 2
+        s.append(_host("b"), 3, 1.0)
+        assert _drops_seen(recorder) == []
+        assert len(s.latest(CPU)) == 2
+
+
+def test_all_the_series_past_the_ttl_go_in_one_record_and_none_means_no_record():
+    m = MemoryMedium()
+    clock, recorder = Clock(1000), Recorder()
+    with _store(m, clock, Retention(ttl_ms=100), [recorder]) as s:
+        for name in "abc":
+            s.append(_host(name), 1000, 1.0)
+        clock.now = 1050
+        s.append(_host("d"), 1050, 1.0)
+        assert _drops_seen(recorder) == []  # roll after roll, nothing is past the TTL
+        clock.now = 1200
+        s.append(_host("d"), 1200, 1.0)
+        assert [d.series_ids for d in _drops_seen(recorder)] == [
+            (SeriesId(1), SeriesId(2), SeriesId(3))
+        ]
+        s.append(_host("d"), 1201, 1.0)  # the next roll: d is the only one, and recent
+        assert len(_drops_seen(recorder)) == 1
+
+
+def test_a_restart_decides_nothing_the_next_roll_does():
+    # The decision uses the wall clock, so recovery never makes it: a start
+    # replays the drops the log holds and no more. Retention is off in the
+    # first run, so the series are old, undropped, in the log.
+    m = MemoryMedium()
+    with _store(m, Clock(1000), None) as s:
+        s.append(_host("a"), 1000, 1.0)
+        s.append(_host("b"), 1000, 1.0)
+    recorder = Recorder()
+    clock = Clock(5000)
+    with _store(m.crash(), clock, Retention(ttl_ms=100), [recorder]) as s:
+        assert _drops_seen(recorder) == []
+        # (latest has nothing: the start evicted their old samples)
+        assert set(s._registry.last_timestamps()) == {SeriesId(1), SeriesId(2)}
+        s.append(_host("c"), 5000, 1.0)  # the next roll
+        assert [d.series_ids for d in _drops_seen(recorder)] == [(SeriesId(1), SeriesId(2))]
+        assert set(s._registry.last_timestamps()) == {SeriesId(3)}
+
+
+def test_a_dropped_series_stays_dropped_after_a_restart():
+    m = MemoryMedium()
+    clock = Clock(1000)
+    with _store(m, clock, Retention(ttl_ms=100)) as s:
+        s.append(_host("a"), 1000, 1.0)
+        s.append(_host("b"), 1000, 1.0)
+        clock.now = 1200
+        s.append(_host("b"), 1200, 1.0)
+    for log in (TenantLog, snap.FullReplay):
+        with _store(m.crash(), clock, Retention(ttl_ms=100), log=log) as s:
+            assert [labels for _, labels, _ in s.latest(CPU)] == [Labels.of(_host("b"))]
+
+
+def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing():
+    # a fires, then stops; b goes on past the TTL: the roll drops a. The
+    # recovering store has no retention, so only a drop the log holds counts.
+    # After any crash the drop is whole or not there: either a is alive (its
+    # FIRING owed or delivered) or gone, its closing owed or delivered.
+    def hot() -> list:
+        return [ThresholdCheck("hot", CPU, 50.0)]
+
+    clock = Clock()
+
+    def scenario(m: MemoryMedium) -> None:
+        clock.now = 1000
+        notifier = snap.Notifier(fail_on=(2,))  # the closing waits a round
+        with _store(m, clock, Retention(ttl_ms=100), hot(), notifier, segment_size=64) as s:
+            s.append(_host("a"), 1000, 99.0)
+            s.append(_host("b"), 1000, 1.0)
+            clock.now = 1200
+            s.append(_host("b"), 1200, 1.0)
+            s.append(_host("b"), 1201, 1.0)
+
+    def check(m: MemoryMedium) -> None:
+        with _store(m, Clock(1201), None, hot(), snap._down(), segment_size=64) as s:
+            records = list(s._log.read())
+            owed = {(n.to_state, n.cause, n.lsn) for n in s.pending}
+            delivered = s._delivered
+            alive = {labels for _, labels, _ in s.latest(CPU)}
+        fired = [
+            r.lsn
+            for r in records
+            if isinstance(r.event, SampleAppended) and r.event.series_id == SeriesId(1)
+        ]
+        drops = [r for r in records if isinstance(r.event, SeriesDropped)]
+        assert {(state, cause) for state, cause, _ in owed} <= {
+            (CheckState.FIRING, Cause.SAMPLE),
+            (CheckState.OK, Cause.SERIES_DROPPED),
+        }
+        for lsn in fired:
+            assert lsn <= delivered or (CheckState.FIRING, Cause.SAMPLE, lsn) in owed
+        for drop in drops:
+            assert drop.event.reason is DropReason.TTL and drop.event.series_ids == (SeriesId(1),)
+            assert Labels.of(_host("a")) not in alive
+            assert drop.lsn <= delivered or (CheckState.OK, Cause.SERIES_DROPPED, drop.lsn) in owed
+        if not drops and fired:
+            assert Labels.of(_host("a")) in alive
+
+    # The scenario does drop a, once, without any crash.
+    whole = MemoryMedium()
+    scenario(whole)
+    with _store(whole, Clock(1201), None, hot(), snap._down(), segment_size=64) as s:
+        assert [r.event.reason for r in s._log.read() if isinstance(r.event, SeriesDropped)] == [
+            DropReason.TTL
+        ]
+    assert for_each_failure(scenario, check, deletes=True) > 10
+
+
 # --- alerts whose series' history is gone ----------------------------------------
 
 
@@ -390,8 +590,9 @@ def test_an_alert_resolves_after_its_series_history_is_gone():
         s.append(CPU, 1000, 99.0)  # FIRING, delivered
         s.append({**CPU, "host": "x"}, 1000, 1.0)
         clock.now = 2000
-        s.append({**CPU, "host": "x"}, 2000, 1.0)
-        s.append({**CPU, "host": "x"}, 2001, 1.0)
+        # Still firing: a silent series would be dropped, closing its alert.
+        s.append(CPU, 2000, 99.0)
+        s.append(CPU, 2001, 99.0)
         # The segment defining the firing series is gone; the catalog keeps it.
         assert _starts(s)[0] > 0
     notifier = snap.Notifier()
@@ -419,7 +620,7 @@ def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone():
             s.append(CPU, 1000, 99.0)  # the subscribed check's FIRING goes out
             clock.now = 2000
             for t in (1950, 1951, 1952):
-                s.append({**CPU, "host": "x"}, t, 1.0)
+                s.append(CPU, t, 99.0)
             assert _starts(s)[0] > 0
         notifier = snap.Notifier()
         with _store(m.crash(), clock, Retention(ttl_ms=100), configured, notifier) as s:
@@ -559,38 +760,65 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing():
 # --- the equivalence, as a state machine -------------------------------------------
 
 _MACHINE_TTL = 3
+_QUIET_LIMIT = 60
+
+
+class KeepAll(snap.FullReplay):
+    """The reference's log: replays everything and deletes nothing, though told to."""
+
+    def delete_segment(self, start: int) -> None:
+        pass
 
 
 class RetentionEquivalence(snap.SnapshotEquivalence):
     """Task 6's machine with retention: the subject restarts from snapshots and
     deletes segments past a TTL at every roll; the reference replays the whole
-    log and deletes nothing. Same input, same checks: the same notifications,
-    check states and bytes, but for the oldest segments the subject deleted.
+    log and deletes none (it has the same retention, so it decides the same
+    drops, but its log ignores the deletes). Same input, same checks: the same
+    notifications, check states and bytes, but for the oldest segments the
+    subject deleted.
 
-    Wall time follows the data, one batch per ms, every host in every batch
-    and no NaN: every series then has a sample per ms within the TTL. That
-    matters for checks that start (a new config, a subscribe), which warm up
-    from the retained log only: their state depends on the last three
-    samples at most, so a TTL of 3 ms lets them reach the reference's.
+    Wall time follows the data, one batch per ms and no NaN. Most batches
+    have every host, so every series has a sample per ms within the TTL;
+    that matters for checks that start (a new config, a subscribe), which
+    warm up from the retained log only: their state depends on the last
+    three samples at most, so a TTL of 3 ms lets them reach the reference's.
+    A `quiet` batch has h0 alone: the other hosts' series fall silent, and
+    past the TTL a roll drops them (docs/adr/0030), on both stores alike.
     """
 
     def _start(self) -> None:
         logs = (
             TenantLog(self.media[0], snap._SIZE, new_log_id=lambda: LOG),
-            snap.FullReplay(self.media[1], snap._SIZE, new_log_id=lambda: LOG),
+            KeepAll(self.media[1], snap._SIZE, new_log_id=lambda: LOG),
         )
         self.stores = [
             TimeSeriesStore(
-                log, snap.CONFIGS[self.config](), n, clock=lambda: self.t, retention=retention
+                log,
+                snap.CONFIGS[self.config](),
+                n,
+                clock=lambda: self.t,
+                retention=Retention(_MACHINE_TTL),
             )
-            for log, n, retention in zip(
-                logs, self.notifiers, (Retention(_MACHINE_TTL), None), strict=True
-            )
+            for log, n in zip(logs, self.notifiers, strict=True)
         ]
 
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
     def append(self, values):
         super().append(values)
+
+    @rule(value=st.sampled_from([10.0, 99.0]))
+    def quiet(self, value):
+        # h1 and h2 fall silent, and stay so until a roll drops them: a
+        # silent series that is not dropped yet would be seen by the
+        # reference's warm-up (its whole log) and not by the subject's (what
+        # retention left), which is the limit of warm-up the NaN test shows,
+        # so the rule ends only with the drop, on both stores.
+        for _ in range(_QUIET_LIMIT):
+            super().append([value])
+            if len(self.stores[0]._registry.last_timestamps()) == 1:
+                return
+        assume(False)  # no roll reached in time: not a case about drops
 
     @rule(
         values=st.lists(st.sampled_from([10.0, 99.0]), min_size=3, max_size=3),
@@ -600,8 +828,9 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     def crash_during_a_batch(self, values, n, torn):
         super().crash_during_a_batch(values, n, torn)
         # A batch the crash took back leaves no gap in time: the next one
-        # takes its millisecond.
-        self.t = max(self.stores[1]._registry.last_timestamps().values(), default=0)
+        # takes its millisecond. If every series was dropped before the
+        # crash there is no newest time to go back to: time stays.
+        self.t = max(self.stores[1]._registry.last_timestamps().values(), default=self.t)
 
     @invariant()
     def the_same(self):
@@ -613,9 +842,46 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         ]
         assert snap._checked(subject) == snap._checked(reference)
         kept, full = snap._files(self.media[0]), snap._files(self.media[1])
-        assert all(kept[name] == full[name] for name in kept)
-        gone = sorted(set(full) - set(kept))
+        # The audit outlives what retention deletes (docs/adr/0031): both
+        # stores hold the same entries, in byte-identical files.
+        assert list(subject.audit()) == list(reference.audit())
+        assert kept[AUDIT] == full[AUDIT]
+        segments = [n for n in kept if n.startswith("wal/")]
+        assert all(kept[name] == full[name] for name in segments)
+        gone = sorted(n for n in full if n.startswith("wal/") and n not in kept)
         assert gone == sorted(n for n in full if n.startswith("wal/"))[: len(gone)]
+        # The catalog: the reference never compacts (it deletes no segment,
+        # so no drop's segment is ever gone). The subject's is the same
+        # bytes until its first compaction, then the same entries but those
+        # that may leave: drops below its first segment, with the
+        # definitions of the series they named (docs/adr/0030).
+        [ours], [theirs] = snap._generations(self.media[0]), snap._generations(self.media[1])
+        assert theirs == snap.CATALOG
+        if ours == theirs:
+            assert kept[ours] == full[theirs]
+            return
+        first = min(snap._start(n) for n in segments)
+        mine = snap._catalog_entries(self.media[0], ours)
+        every = snap._catalog_entries(self.media[1], theirs)
+        assert mine.items() <= every.items()
+        left = {
+            series_id
+            for lsn, entry in every.items()
+            if isinstance(entry, CatalogDrop) and lsn < first
+            for series_id in entry.series_ids
+        }
+        for lsn in every.keys() - mine.keys():
+            entry = every[lsn]
+            assert lsn < first
+            assert isinstance(entry, CatalogDrop) or entry.series_id in left
+            # Never a drop gone while a definition of its series stays: the
+            # series would come back from the catalog alone, undropped.
+            if isinstance(entry, CatalogDrop):
+                assert not [
+                    kept
+                    for kept in mine.values()
+                    if isinstance(kept, SeriesDefined) and kept.series_id in entry.series_ids
+                ]
 
 
 TestRetentionEquivalence = RetentionEquivalence.TestCase
@@ -635,6 +901,106 @@ def test_the_retention_machine_deletes_segments():
     machine.the_same()
     assert len(snap._segments(machine.media[0])) < len(snap._segments(machine.media[1])) - 3
     machine.teardown()
+
+
+def test_the_retention_machine_drops_series():
+    machine = RetentionEquivalence()
+    for _ in range(4):
+        machine.append([99.0, 10.0, 60.0])
+        machine.the_same()
+    machine.quiet(99.0)  # h1 and h2 fall silent, then a roll drops them
+    machine.the_same()
+    for store in machine.stores:
+        drops = [r.event for r in store._log.read() if isinstance(r.event, SeriesDropped)]
+        assert [d.reason for d in drops] == [DropReason.TTL]
+        assert drops[0].series_ids == (SeriesId(2), SeriesId(3))
+    machine.append([10.0, 10.0, 10.0])  # the same labels again: new series
+    machine.restart(2)
+    machine.the_same()
+    # Every series dropped, then a crash: time must not go back to 0.
+    machine.drop(0, "")
+    machine.drop(1, "")
+    machine.drop(2, "")
+    now = machine.t
+    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
+    assert machine.t >= now
+    machine.the_same()
+    machine.teardown()
+
+
+def test_the_retention_machine_keeps_a_drop_closing_owed_past_its_segment():
+    # Found in review: a drop's closing still owed when retention deletes
+    # the drop's segment, nothing audited after the drop, then a restart
+    # from a snapshot: the catch-up took the owed closing without its drop.
+    machine = RetentionEquivalence()
+    for _ in range(3):
+        machine.append([10.0, 99.0, 10.0])
+    machine.deliver()
+    machine.notifier_goes_down_or_up()
+    machine.drop(1, "decommissioned")
+    for _ in range(30):
+        machine.append([10.0, 10.0, 10.0])
+    assert len(snap._segments(machine.media[0])) < len(snap._segments(machine.media[1]))
+    machine.restart(1)
+    machine.the_same()
+    machine.teardown()
+
+
+def test_the_retention_machine_compacts_the_catalog():
+    # What the quiet rule is there for, at the catalog: h1's and h2's drop
+    # ages out with its segment, and the subject's next roll compacts, while
+    # the reference, which deletes nothing, never does.
+    machine = RetentionEquivalence()
+    for _ in range(4):
+        machine.append([99.0, 10.0, 60.0])
+    machine.quiet(99.0)
+    for _ in range(20):
+        if snap._generations(machine.media[0]) != [snap.CATALOG]:
+            break
+        machine.append([99.0, 10.0, 60.0])
+        machine.the_same()
+    else:
+        pytest.fail("the subject never compacted its catalog")
+    assert snap._generations(machine.media[1]) == [snap.CATALOG]
+    machine.restart(2)
+    machine.the_same()
+    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
+    machine.the_same()
+    machine.teardown()
+
+
+def _churn(log: type[TenantLog], limit: int | None) -> tuple[TimeSeriesStore, list, list[int]]:
+    """A new series every ms, written once: each goes quiet and the TTL drops
+    it. Returns the store (closed), every RetentionForced it dispatched (the
+    log keeps only those whose segment is still there), and the log's size
+    after every append."""
+    clock, recorder = Clock(1), Recorder()
+    store = _store(MemoryMedium(), clock, Retention(3, max_disk_bytes=limit), [recorder], log=log)
+    sizes = []
+    for t in range(1, 200):
+        clock.now = t
+        store.append(_host(f"h{t}"), t, 1.0)
+        sizes.append(store._log.size())
+    store.close()
+    forced = [e for e in recorder.events if isinstance(e, RetentionForced)]
+    return store, forced, sizes
+
+
+def test_churn_no_longer_makes_the_disk_limit_delete_every_segment():
+    # docs/adr/0029's degenerate case: a catalog that only grows outgrows
+    # any limit, and then every roll deletes every closed segment, within
+    # its TTL or not. With generations a dropped series leaves the catalog,
+    # so under churn the log's size levels off: a limit set above that
+    # level forces nothing, where a catalog that only grows ends up forcing
+    # every closed segment out at every roll.
+    _, _, sizes = _churn(TenantLog, None)
+    assert max(sizes[100:]) <= max(sizes[:100])  # levelled off
+    limit = 2 * max(sizes)
+    _, forced, _ = _churn(TenantLog, limit)
+    assert forced == []
+    grown, forced, _ = _churn(Uncompacted, limit)
+    assert len(forced) > 50
+    assert len(grown._log.segments()) == 1  # nothing kept but the active segment
 
 
 def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():

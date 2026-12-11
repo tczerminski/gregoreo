@@ -19,6 +19,7 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import (
     AlertTransition,
+    Cause,
     CheckRemoved,
     CheckState,
     NOfMCheck,
@@ -203,7 +204,7 @@ def _group(sid: int) -> Labels:
     return Labels.of({"id": str(sid)})
 
 
-def _transition(check, version, sid, lsn, to, labels=None, value=1.5):
+def _transition(check, version, sid, lsn, to, labels=None, value=1.5, cause=Cause.SAMPLE):
     return AlertTransition(
         check,
         version,
@@ -215,6 +216,7 @@ def _transition(check, version, sid, lsn, to, labels=None, value=1.5):
         SeriesId(sid),
         labels or AnyLabels()[sid],
         value,
+        cause,
     )
 
 
@@ -391,8 +393,8 @@ def _pending(fixed: bytes, group: bytes = _LABELS_NONE, labels: bytes = _LABELS_
     return _n(1, b"\x00", _str("a"), _str("v"), group, fixed, labels)
 
 
-def _alert(frm=0, to=2, has_value=1, value=1.0) -> bytes:
-    return struct.pack("<BBqQQBd", frm, to, 5, 5, 1, has_value, value)
+def _alert(frm=0, to=2, has_value=1, value=1.0, cause=0) -> bytes:
+    return struct.pack("<BBBqQQBd", frm, to, cause, 5, 5, 1, has_value, value)
 
 
 def test_a_crafted_pending_alert_is_valid():
@@ -445,6 +447,12 @@ def test_a_crafted_pending_alert_is_valid():
         _stream(_body(pending=_pending(_alert(has_value=0, value=-0.0)))),  # not the one zero
         _stream(_body(pending=_pending(_alert(value=float("nan"))))),  # NaN decides nothing
         _stream(_body(pending=_pending(_alert(), group=_n(1, _str("x"))))),  # group cut
+        _stream(_body(pending=_pending(_alert(cause=3)))),  # unknown cause
+        _stream(_body(pending=_pending(_alert(has_value=0, value=0.0)))),  # a sample, no value
+        _stream(_body(pending=_pending(_alert(cause=1)))),  # a config, yet a value
+        _stream(
+            _body(pending=_pending(_alert(has_value=0, value=0.0, cause=2)))
+        ),  # a drop to FIRING
     ],
 )
 def test_bytes_the_encoder_never_writes_are_corruption(payloads):
@@ -482,12 +490,30 @@ def test_a_stream_of_exactly_whole_payloads_round_trips(k):
 def test_a_pending_announcement_has_no_value_and_round_trips():
     # A config's announcement has no causing sample: value None, not a NaN
     # (docs/adr/0028), and it can be pending when a snapshot is taken.
-    announced = _transition("a", "v1", 1, 100, FIRING, value=None)
-    for value in (None, float("inf"), -0.0, 0.0):
-        snapshot = _snapshot(pending=(dataclasses.replace(announced, value=value),))
+    # A sample's decision keeps whatever finite or infinite value it had.
+    announced = _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CONFIG)
+    sampled = [
+        dataclasses.replace(announced, value=v, cause=Cause.SAMPLE)
+        for v in (float("inf"), -0.0, 0.0)
+    ]
+    for pending in (announced, *sampled):
+        snapshot = _snapshot(pending=(pending,))
         payloads = snapshot_codec.encode(snapshot)
         assert snapshot_codec.decode(payloads) == snapshot
         assert snapshot_codec.encode(snapshot_codec.decode(payloads)) == payloads
+
+
+def test_a_pending_alert_round_trips_with_each_cause():
+    closed = _transition("a", "v1", 1, 100, OK, value=None, cause=Cause.SERIES_DROPPED)
+    for pending in (
+        _transition("a", "v1", 1, 100, FIRING),
+        _transition("a", "v1", 1, 100, FIRING, value=None, cause=Cause.CONFIG),
+        closed,
+    ):
+        snapshot = _snapshot(pending=(pending,))
+        decoded = snapshot_codec.decode(snapshot_codec.encode(snapshot))
+        assert decoded == snapshot
+        assert decoded.pending[0].cause is pending.cause
 
 
 def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused():

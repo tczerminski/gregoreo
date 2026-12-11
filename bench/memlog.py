@@ -1,6 +1,7 @@
 from collections.abc import Callable, Iterator, Sequence
 
 from gregoreo.domain import ConfigApplied, Delivered, DomainEvent, Recorded
+from gregoreo.domain.audit import Audited, AuditEntry
 from gregoreo.domain.snapshot import Snapshot
 
 
@@ -36,6 +37,20 @@ class MemoryEventLog:
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
         raise NotImplementedError("the memory log keeps no history")
+
+    def next_series_id(self) -> int:
+        return 0  # keeps nothing, so no series it doesn't replay
+
+    # No audit (docs/adr/0031): nothing is kept, and the audit's cost is
+    # I/O, which this log leaves out on purpose.
+    def audit(self, entries: Sequence[Audited]) -> None:
+        pass
+
+    def audited_to(self) -> None:
+        return None
+
+    def read_audit(self) -> Iterator[AuditEntry]:
+        return iter(())
 
     def close(self) -> None:
         pass

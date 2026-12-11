@@ -16,14 +16,28 @@ from gregoreo.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
+    DropReason,
     Labels,
     RetentionForced,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
     SeriesId,
+)
+from gregoreo.domain.audit import (
+    CheckRemovedEntry,
+    ConfigEntry,
+    DecidingSample,
+    DeliveredEntry,
+    DropCause,
+    OperatorDropEntry,
+    RetentionEntry,
+    TransitionEntry,
+    TtlDropEntry,
 )
 from gregoreo.domain.checks import (
     AlertTransition,
+    Cause,
     CheckRemoved,
     CheckState,
     MalformedState,
@@ -33,6 +47,19 @@ from gregoreo.domain.checks import (
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure.audit_log import (
+    AuditKind,
+    decode_audit_header,
+    decode_audit_record,
+    decode_body,
+    decode_write,
+    encode_audit_header,
+    encode_audit_record,
+    encode_body,
+    encode_write,
+    kind_of,
+    write_records,
+)
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
     RecordType,
@@ -42,15 +69,22 @@ from gregoreo.infrastructure.event_log import (
     decode_record,
     encode_config,
     encode_retention_forced,
+    encode_series_dropped,
 )
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
+    CatalogHeader,
     SegmentHeader,
     SegmentReader,
     decode_catalog,
+    decode_catalog_drops,
+    decode_catalog_end,
     decode_catalog_header,
     decode_segment_header,
     encode_catalog,
+    encode_catalog_drops,
+    encode_catalog_end,
+    encode_catalog_header,
     encode_segment_header,
 )
 from gregoreo.infrastructure.wal import (
@@ -75,6 +109,9 @@ def _encode(events) -> bytes:
         return encode_config(events[0])
     if len(events) == 1 and isinstance(events[0], RetentionForced):
         return encode_retention_forced(events[0])
+    if len(events) == 1 and isinstance(events[0], SeriesDropped):
+        [payload] = encode_series_dropped(events[0])  # decoded from one payload: one back
+        return payload
     assert all(isinstance(e, SampleAppended | SeriesDefined) for e in events)
     return WalEventLog.encode(events).data
 
@@ -285,6 +322,45 @@ def test_a_valid_retention_forced_record_round_trips(start, length, at, reason):
 
 
 @st.composite
+def _drop_payload(draw):
+    """Bytes shaped like a SERIES_DROPPED payload: REASON|AT, NOTE, COUNT, IDS.
+
+    Reason codes past the two there are, ids not always ascending, counts
+    that lie, a TTL with a note, a note that isn't UTF-8, cut short or
+    followed by more bytes.
+    """
+    ids = draw(st.lists(st.integers(0, 6), max_size=4))
+    ids = sorted(set(ids)) if draw(st.booleans()) else ids
+    note = draw(st.binary(max_size=4) | st.just(b""))
+    count = len(ids) + draw(st.sampled_from([0, 0, 0, 1, -1])) if ids else draw(st.integers(0, 2))
+    data = struct.pack("<Bq", draw(st.integers(0, 3)), draw(st.integers(-(2**63), 2**63 - 1)))
+    data += struct.pack("<H", len(note)) + note + struct.pack("<I", max(count, 0))
+    data += b"".join(struct.pack("<Q", i) for i in ids)
+    data += draw(st.sampled_from([b"", b"\x00"]))
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_drop_payload())
+def test_drop_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.SERIES_DROPPED)
+
+
+@given(
+    st.sets(_U64, min_size=1, max_size=20).map(sorted),
+    st.sampled_from(DropReason),
+    st.text(max_size=20),
+    st.integers(-(2**63), 2**63 - 1),
+)
+def test_a_valid_series_dropped_record_round_trips(ids, reason, note, at):
+    event = SeriesDropped(
+        tuple(SeriesId(i) for i in ids), reason, "" if reason is DropReason.TTL else note, at
+    )
+    [payload] = encode_series_dropped(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.SERIES_DROPPED, payload)] == [event]
+
+
+@st.composite
 def _catalog_payload(draw):
     """Bytes shaped like catalog entries: an LSN, then something like a definition."""
     parts = []
@@ -306,6 +382,32 @@ def test_any_catalog_record_decodes_exactly_or_is_corruption(payload, rtype):
         return
     assert rtype == RecordType.DEFINITIONS
     assert encode_catalog(entries) == payload
+
+
+@st.composite
+def _catalog_drops_payload(draw):
+    """Bytes shaped like a CATALOG_DROPS payload: DROP_LSN, COUNT, IDS.
+
+    Counts that lie (zero too), ids not always ascending or unique, cut
+    short or followed by more bytes.
+    """
+    ids = draw(st.lists(st.integers(0, 6), max_size=4))
+    ids = sorted(set(ids)) if draw(st.booleans()) else ids
+    count = max(len(ids) + draw(st.sampled_from([0, 0, 0, 1, -1])), 0)
+    data = struct.pack("<QI", draw(_U64), count) + b"".join(struct.pack("<Q", i) for i in ids)
+    data += draw(st.sampled_from([b"", b"\x00"]))
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(st.binary(max_size=512) | _catalog_drops_payload(), _RECORD_TYPES)
+def test_any_catalog_drops_record_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        lsn, ids = decode_catalog_drops(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.CATALOG_DROPS
+    assert encode_catalog_drops(lsn, ids) == payload
 
 
 # --- check state and snapshots (docs/adr/0026) --------------------------------
@@ -397,18 +499,49 @@ _LABELS = st.dictionaries(_TEXT, _TEXT, max_size=3).map(Labels.of)
 _IDENTITIES = st.lists(_TEXT, max_size=4, unique=True).map(sorted)
 
 _ALERTS = _ALERT_STATES.flatmap(
-    lambda to: st.builds(
-        AlertTransition,
-        _TEXT,
-        _TEXT,
-        _LABELS,
-        st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
-        st.just(to),
-        _I64,
-        _U64,
-        _U64.map(SeriesId),
-        _LABELS,
-        st.none() | st.floats(allow_nan=False),
+    lambda to: (
+        st.builds(
+            AlertTransition,
+            _TEXT,
+            _TEXT,
+            _LABELS,
+            st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+            st.just(to),
+            _I64,
+            _U64,
+            _U64.map(SeriesId),
+            _LABELS,
+            st.just(None),
+            st.just(Cause.CONFIG),
+        )
+        | st.builds(
+            AlertTransition,
+            _TEXT,
+            _TEXT,
+            _LABELS,
+            st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+            st.just(to),
+            _I64,
+            _U64,
+            _U64.map(SeriesId),
+            _LABELS,
+            st.floats(allow_nan=False),
+            st.just(Cause.SAMPLE),
+        )
+        | st.builds(
+            AlertTransition,
+            _TEXT,
+            _TEXT,
+            _LABELS,
+            st.just(CheckState.FIRING),
+            st.just(CheckState.OK),
+            _I64,
+            _U64,
+            _U64.map(SeriesId),
+            _LABELS,
+            st.just(None),
+            st.just(Cause.SERIES_DROPPED),
+        )
     )
 )
 _REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
@@ -496,14 +629,25 @@ def test_any_segment_header_decodes_exactly_or_is_corruption(payload, rtype):
     assert encode_segment_header(header) == payload
 
 
-@given(st.binary(max_size=24) | st.binary(min_size=16, max_size=16), _RECORD_TYPES)
+@given(st.binary(max_size=40) | st.binary(min_size=24, max_size=24), _RECORD_TYPES)
 def test_any_catalog_header_decodes_exactly_or_is_corruption(payload, rtype):
     try:
-        log_id = decode_catalog_header(rtype, payload)
+        header = decode_catalog_header(rtype, payload)
     except WalCorrupted:
         return
     assert rtype == RecordType.CATALOG_HEADER
-    assert log_id == payload
+    assert isinstance(header, CatalogHeader)
+    assert encode_catalog_header(header) == payload
+
+
+@given(st.binary(max_size=48) | st.binary(min_size=36, max_size=36), _RECORD_TYPES)
+def test_any_catalog_end_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        count, digest = decode_catalog_end(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.CATALOG_END
+    assert encode_catalog_end(count, digest) == payload
 
 
 _HEADER_PAYLOAD = encode_segment_header(SegmentHeader(bytes(16), 0, bytes(32)))
@@ -554,3 +698,147 @@ def test_any_segment_frames_exactly_or_is_corruption(records):
     for lsn, rtype, payload in framed:
         expected.update(struct.pack("<QBI", lsn, rtype, len(payload)) + payload)
     assert reader.hash.digest() == expected.digest()
+
+
+# --- the audit log (docs/adr/0031) -------------------------------------------------
+
+_AUDIT_KINDS = st.sampled_from(list(AuditKind)) | st.integers(0, 255)
+_NOTES = st.text(max_size=6)
+_AUDIT_ENTRIES = st.one_of(
+    st.builds(
+        TransitionEntry,
+        _U64,
+        _TEXT,
+        _TEXT,
+        _LABELS,
+        st.just(CheckState.OK),
+        st.just(CheckState.FIRING),
+        _U64,
+        st.just(Cause.SAMPLE),
+        st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
+        st.none(),
+    ),
+    st.tuples(_U64, _TEXT, _TEXT, _LABELS, st.booleans(), _U64).map(
+        lambda t: TransitionEntry(
+            t[0],
+            t[1],
+            t[2],
+            t[3],
+            *((CheckState.OK, CheckState.FIRING) if t[4] else (CheckState.FIRING, CheckState.OK)),
+            t[5],
+            Cause.CONFIG,
+            None,
+            None,
+        )
+    ),
+    st.builds(
+        TransitionEntry,
+        _U64,
+        _TEXT,
+        _TEXT,
+        _LABELS,
+        st.just(CheckState.FIRING),
+        st.just(CheckState.OK),
+        _U64,
+        st.just(Cause.SERIES_DROPPED),
+        st.none(),
+        st.builds(DropCause, st.just(DropReason.TTL), st.just(""), _LABELS)
+        | st.builds(DropCause, st.just(DropReason.OPERATOR), _NOTES, _LABELS),
+    ),
+    st.builds(CheckRemovedEntry, _U64, _TEXT, _TEXT),
+    st.builds(ConfigEntry, _U64, st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64)),
+    st.builds(
+        OperatorDropEntry, _U64, _I64, _NOTES, st.lists(_LABELS, min_size=1, max_size=3).map(tuple)
+    ),
+    st.tuples(_U64, _I64, st.integers(0, 2**63), st.integers(1, 5), st.integers(0, 5)).map(
+        lambda t: TtlDropEntry(
+            t[0],
+            t[1],
+            1 if t[4] == 0 else max(2, min(t[3], t[4] + 1)),
+            SeriesId(t[2]),
+            SeriesId(t[2] + t[4]),
+        )
+    ),
+    st.builds(
+        RetentionEntry,
+        _U64,
+        st.tuples(st.integers(0, 2**32), st.integers(1, 2**32), _TEXT, _I64).map(
+            lambda t: RetentionForced(t[0], t[0] + t[1], t[2], t[3])
+        ),
+    ),
+    st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
+)
+
+
+@given(st.lists(_AUDIT_ENTRIES, min_size=1, max_size=4))
+def test_a_valid_audit_write_round_trips(entries):
+    records = write_records(entries)
+    assert all(0 < len(r) <= MAX_PAYLOAD_SIZE for r in records)
+    chunks = [decode_audit_record(r) for r in records]
+    assert [more for more, _ in chunks] == [True] * (len(records) - 1) + [False]
+    assert decode_write(b"".join(c for _, c in chunks)) == entries
+
+
+def _audit_body_decodes_exactly_or_refuses(kind: int, body: bytes) -> None:
+    try:
+        entry = decode_body(kind, body, _LSN)
+    except WalCorrupted:
+        return
+    assert (kind_of(entry), encode_body(entry)) == (kind, body)
+
+
+@given(_AUDIT_KINDS, st.binary(max_size=96))
+def test_any_audit_body_decodes_exactly_or_is_corruption(kind, body):
+    _audit_body_decodes_exactly_or_refuses(kind, body)
+
+
+@given(_AUDIT_ENTRIES, st.data())
+def test_a_damaged_audit_body_decodes_exactly_or_is_corruption(entry, data):
+    body = bytearray(encode_body(entry))
+    for _ in range(data.draw(st.integers(1, 3))):
+        if not body:
+            break
+        at = data.draw(st.integers(0, len(body) - 1))
+        body[at] = data.draw(st.integers(0, 255))
+    cut = data.draw(st.integers(0, len(body)))
+    _audit_body_decodes_exactly_or_refuses(kind_of(entry), bytes(body[:cut]))
+
+
+@given(st.binary(max_size=24))
+def test_any_audit_record_decodes_exactly_or_is_corruption(payload):
+    try:
+        more, chunk = decode_audit_record(payload)
+    except WalCorrupted:
+        return
+    assert encode_audit_record(more, chunk) == payload
+
+
+def _audit_write_decodes_exactly_or_refuses(stream: bytes) -> None:
+    try:
+        entries = decode_write(stream)
+    except WalCorrupted:
+        return
+    assert encode_write(entries) == stream
+
+
+@given(st.binary(max_size=64))
+def test_any_audit_write_decodes_exactly_or_is_corruption(stream):
+    _audit_write_decodes_exactly_or_refuses(stream)
+
+
+@given(st.lists(_AUDIT_ENTRIES, min_size=1, max_size=3), st.data())
+def test_a_damaged_audit_write_decodes_exactly_or_is_corruption(entries, data):
+    stream = bytearray(encode_write(entries))
+    for _ in range(data.draw(st.integers(1, 3))):
+        at = data.draw(st.integers(0, len(stream) - 1))
+        stream[at] = data.draw(st.integers(0, 255))
+    _audit_write_decodes_exactly_or_refuses(bytes(stream[: data.draw(st.integers(0, len(stream)))]))
+
+
+@given(st.binary(max_size=24) | st.binary(min_size=16, max_size=16), _RECORD_TYPES)
+def test_any_audit_header_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        log_id = decode_audit_header(rtype, payload)
+    except WalCorrupted:
+        return
+    assert (rtype, encode_audit_header(log_id)) == (RecordType.AUDIT_HEADER, payload)

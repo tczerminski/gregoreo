@@ -295,6 +295,37 @@ def test_a_torn_tail_can_be_left_until_the_caller_has_checked_more(f_factory):
     assert [p for _, _, p in g.read()] == [b"a", b"b"]
 
 
+def test_a_tail_of_valid_records_can_be_cut_from_a_record_on(f_factory):
+    # For a log whose last write spans records (the audit, docs/adr/0031):
+    # a write whose last record never came is a torn tail too, though each
+    # of its records is valid, and recovery cuts it from its first record.
+    f = f_factory.open()
+    list(f.recover())
+    f.append(1, b"a")
+    second = f.append(2, b"b")
+    f.append(3, b"c")
+    f_factory.tear_tail()
+    g = f_factory.restart()
+    assert len(list(g.recover(cut=False))) == 3
+    g.cut_tail(second)
+    assert f_factory.size() == g.end == second
+    assert g.append(4, b"d") == second
+    assert [p for _, _, p in g.read()] == [b"a", b"d"]
+
+
+def test_a_cut_only_goes_from_a_record_within_the_file(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    first = f.append(1, b"a")
+    g = f_factory.restart()
+    list(g.recover(cut=False))
+    for at in (first + 1, g.end + 1, first - 1):
+        with pytest.raises(ValueError):
+            g.cut_tail(at)
+    g.cut_tail(g.end)  # the end itself: nothing to cut
+    assert [p for _, _, p in g.read()] == [b"a"]
+
+
 def test_an_intact_file_recovered_without_cutting_is_ready(f_factory):
     f = f_factory.open()
     list(f.recover())

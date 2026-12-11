@@ -1,6 +1,7 @@
 # 29. Retention: a TTL per tenant, segments deleted at the roll
 
-- Status: Accepted
+- Status: Accepted; refined by [0031](0031-audit-log.md) (the disk limit
+  leaves out the audit log, which retention never deletes)
 - Date: 2026-12-10
 - Refines: [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
   (the window it speaks of, made concrete; plugins are still to come)
@@ -109,12 +110,16 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   disk over its limit (to come) is what should report it. Likewise for
   state, not disk: checks keep the states, and the registry the newest
   time, of series that will never be written again, in RAM and in every
-  snapshot, for as long as the tenant lives. Both are for compaction (to
-  come: dropping series without samples within the TTL and without an
-  open alert, from the catalog, the checks and the registry).
+  snapshot. That part is now ADR 0030's: a roll drops every series past
+  the TTL, from the checks and the registry. And the catalog now shrinks
+  (ADR 0030, "The catalog shrinks: generations"): a dropped series leaves
+  it once its drop's segment is gone, so churn whose series the TTL drops
+  levels off below a limit set above it. The case above remains for
+  series that are never dropped (a growing set of live series), which
+  the catalog must keep.
 - **Forced records age too.** A `RetentionForced` lives in a segment that
   a later forced deletion may delete; projections see every one as it is
-  written. A permanent audit trail is an archive plugin's job (ADR 0019).
+  written. The audit log keeps every one past retention (ADR 0031).
 - **Deletes are failure points.** `MemoryMedium.fail_after(..., deletes=True)`
   (and `for_each_failure(..., deletes=True)`) counts a delete as a write:
   clean, the file stays; "torn", it is gone and the process dies right

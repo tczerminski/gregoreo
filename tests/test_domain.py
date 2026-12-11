@@ -1,12 +1,14 @@
 import pytest
 
 from gregoreo.domain import (
+    DropReason,
     DuplicateSeries,
     Labels,
     OutOfOrderSample,
     Sample,
     SampleAppended,
     SeriesDefined,
+    SeriesDropped,
     SeriesId,
     SeriesRegistry,
     UnknownSeries,
@@ -111,3 +113,77 @@ def test_undo_takes_back_only_the_last_record():
     assert batch.record(labels, Sample(2, 1.0)) == [SampleAppended(SeriesId(1), Sample(2, 1.0))]
     with pytest.raises(OutOfOrderSample):
         batch.record(labels, Sample(2, 1.0))
+
+
+def test_series_dropped_requires_sorted_unique_ids_and_no_note_for_ttl():
+    with pytest.raises(ValueError):
+        SeriesDropped((), DropReason.OPERATOR, "x", 0)
+    with pytest.raises(ValueError):
+        SeriesDropped((SeriesId(2), SeriesId(1)), DropReason.OPERATOR, "", 0)
+    with pytest.raises(ValueError):
+        SeriesDropped((SeriesId(1), SeriesId(1)), DropReason.OPERATOR, "", 0)
+    with pytest.raises(ValueError):
+        SeriesDropped((SeriesId(1),), DropReason.TTL, "why", 0)
+    SeriesDropped((SeriesId(1), SeriesId(2)), DropReason.OPERATOR, "why", 0)
+    SeriesDropped((SeriesId(1),), DropReason.TTL, "", 0)
+
+
+def _two_series() -> tuple[SeriesRegistry, Labels, Labels]:
+    registry = SeriesRegistry()
+    one, two = Labels.of({"__name__": "cpu", "h": "1"}), Labels.of({"__name__": "cpu", "h": "2"})
+    for sid, labels in ((1, one), (2, two)):
+        registry.apply(SeriesDefined(SeriesId(sid), labels))
+        registry.apply(SampleAppended(SeriesId(sid), Sample(5, 1.0)))
+    return registry, one, two
+
+
+def test_registry_forgets_a_dropped_series_and_never_reuses_its_id():
+    registry, one, two = _two_series()
+    registry.apply(SeriesDropped((SeriesId(2),), DropReason.OPERATOR, "", 9))
+    assert registry.labels() == {SeriesId(1): one}
+    assert [sid for sid, _, _ in registry.latest({})] == [SeriesId(1)]
+    assert registry.latest({"h": "2"}) == []
+    assert registry.get(two) is None
+    assert registry.last_timestamps() == {SeriesId(1): 5}
+    assert registry.next_id == 3
+    # A pair no series has any more is gone from the index, a shared one stays.
+    assert registry.latest({"__name__": "cpu"})[0][0] == SeriesId(1)
+    [defined, _] = registry.batch().record(two, Sample(6, 1.0))
+    assert defined == SeriesDefined(SeriesId(3), two)
+
+
+def test_the_id_counter_survives_dropping_the_highest_series_and_only_moves_forward():
+    registry, _, _ = _two_series()
+    registry.apply(SeriesDropped((SeriesId(1), SeriesId(2)), DropReason.TTL, "", 9))
+    assert registry.next_id == 3
+    registry.restore_next_id(2)  # a smaller number changes nothing
+    assert registry.next_id == 3
+    registry.restore_next_id(10)
+    assert registry.next_id == 10
+    assert registry.batch().record(Labels.of({"a": "b"}), Sample(1, 1.0))[0].series_id == 10
+
+
+def test_a_series_never_sampled_can_be_dropped():
+    registry = SeriesRegistry()
+    registry.apply(SeriesDefined(SeriesId(1), Labels.of({"a": "b"})))
+    registry.apply(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0))
+    assert registry.labels() == {}
+
+
+def test_labels_of_a_dropped_series_may_be_defined_again_but_not_of_a_live_one():
+    registry, one, two = _two_series()
+    registry.apply(SeriesDropped((SeriesId(2),), DropReason.OPERATOR, "", 9))
+    registry.apply(SeriesDefined(SeriesId(3), two))
+    assert registry.labels() == {SeriesId(1): one, SeriesId(3): two}
+    with pytest.raises(DuplicateSeries):
+        registry.apply(SeriesDefined(SeriesId(4), one))
+
+
+def test_dropping_an_unknown_series_raises_and_drops_none():
+    registry, one, _ = _two_series()
+    with pytest.raises(UnknownSeries):
+        registry.apply(SeriesDropped((SeriesId(1), SeriesId(9)), DropReason.OPERATOR, "", 0))
+    assert registry.get(one) is not None  # all or nothing
+    registry.apply(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0))
+    with pytest.raises(UnknownSeries):  # dropped twice
+        registry.apply(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0))

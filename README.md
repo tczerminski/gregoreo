@@ -17,6 +17,51 @@ This is an experiment and a showcase, not a product. The goal is to measure
 the idea honestly — time to detection, CPU cost, behaviour under a traffic
 spike — and to name the places where it breaks.
 
+## The big picture
+
+The direction, set by [ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md),
+is two processes from one repo, with separate SLAs: one writes and alerts
+(checks judge every sample as it arrives, so a heavy dashboard query can
+never delay an alert), the other serves dashboards and the Prometheus query
+API from the same segments, read-only. Neither is a command yet: today one
+process, the library with its HTTP ingest (`http_ingest.serve`), does the
+writes, the alerting and the ingestion, and nothing serves queries. A dashed
+border is planned, not built yet. Each process in detail, as an
+event storm: [docs/event-storming.md](docs/event-storming.md).
+
+```mermaid
+flowchart LR
+  scrapers([Prometheus / vmagent]):::actor --> ingest[append_batch]:::command
+  subgraph serve [writes + alerting, strict SLA, one process today]
+    ingest --> wal[WAL: segments + catalog]:::aggregate
+    wal --> checks{{"checks judge every sample in the write path"}}:::policy
+    checks --> decisions[AlertTransition]:::event
+    decisions --> deliver[deliver]:::command
+    wal --> retention{{"retention: TTL, disk limit, series drops"}}:::policy
+    decisions --> auditlog[audit.log]:::aggregate
+  end
+  deliver --> receiver([pager, chat, webhook]):::actor
+  subgraph query [dashboards + API, looser SLA: planned second process]
+    reader[segment reader]:::planned --> promql[PromQL engine]:::planned
+    downsampler{{"downsample closed segments"}}:::planned --> blocks[aggregate blocks]:::planned
+    blocks --> promql
+    explain[MCP: explain an alert]:::planned
+  end
+  wal -. read-only .-> reader
+  wal -. closed segments .-> downsampler
+  cold[(cold storage)]:::planned -.-> reader
+  auditlog -. read-only .-> explain
+  promql --> grafana([Grafana]):::actor
+  explain --> agent([AI agent]):::actor
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
 ## Status
 
 Early. What exists today:
@@ -121,7 +166,23 @@ Early. What exists today:
   (`max_disk_bytes`) deletes earlier and records each such deletion as a
   `RetentionForced` event. Retention never changes a decision of a check
   that runs throughout; a check that starts (new, or warming up) sees only
-  the retained window (ADR 0029).
+  the retained window (ADR 0029). Series can be dropped, by an operator
+  (`store.drop_series(matcher, note)`) or by retention once they are quiet
+  past the TTL; an alert a dropped series held open is closed with cause
+  `series_dropped`. The catalog shrinks with them: it is a sequence of
+  generation files, `series.<LSN>.catalog`, and once a drop's segment is
+  gone the next generation is written without its series. Series IDs are
+  never reused (ADR 0030).
+
+- **Audit log** — `audit.log`, next to the segments, keeps every domain
+  fact but raw data past retention, and gregoreo never deletes it: every
+  FIRING and OK with what decided it (the sample's labels and value, or
+  the drop's reason, note and series), configs and removed checks, drops
+  (an operator's with every series' labels, a TTL sweep as a count and an
+  ID range), forced deletions and deliveries. Written after the WAL, one
+  synced record per write, before the caller hears; a crash in between is
+  caught up at the next start. `store.audit()` reads it, in order
+  (ADR 0031).
 
 - **Quarantine** — a projection (a check included) whose `apply()` raises
   is taken out of dispatch and listed in `store.quarantined` with the LSN of
@@ -158,7 +219,8 @@ with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
 
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
 a check), a gap rule for `NOfMCheck`, segments on disk (they run over a
-memory medium), archive plugins, compression, remote write, sharding.
+memory medium), archive plugins, cold storage for closed segments and the
+audit log, compression, remote write, sharding.
 
 ## Layout
 
