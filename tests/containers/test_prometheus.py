@@ -141,3 +141,23 @@ def test_a_check_fires_from_prometheus_samples(gregoreo_server, metrics_target, 
     # Each decided by a sample in the WAL, of the gauge, at the value that crossed.
     assert contents.sample_at[firing.lsn][2] == 5.0
     assert contents.sample_at[resolved.lsn][2] == 0.0
+
+
+def test_prometheus_v2_message_gets_415(gregoreo_server, metrics_target, prometheus):
+    # What Prometheus 3.17 does with the 415 (ADR 0033, "What the real senders
+    # do"): no fallback to 1.0. Every batch goes as 2.0, is refused, dropped
+    # and counted failed; nothing is retried, nothing is written.
+    gregoreo = gregoreo_server()
+    config = prometheus_config(
+        metrics_target, gregoreo, protobuf_message="io.prometheus.write.v2.Request"
+    )
+    sender = prometheus(config)
+    eventually(lambda: len(gregoreo.requests) >= 3, what="three batches sent")
+    failed = eventually(lambda: sender.metric(FAILED), what="failed samples")
+    eventually(lambda: sender.metric(FAILED) > failed, what="failed samples growing")
+
+    assert {(r.content_encoding, r.status) for r in gregoreo.requests} == {("snappy", 415)}
+    assert sender.metric(RETRIED) == 0
+    contents = gregoreo.read_back()
+    assert contents.samples == {}
+    assert_events(contents, {"ConfigApplied": 1})
