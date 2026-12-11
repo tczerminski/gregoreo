@@ -499,8 +499,12 @@ were one scraper.
   to be explicit): terms, options, the rejection of a lone label, and why
   `gregoreo_cluster` (kept, data) but `__replica__` (removed, protocol). The
   implementation updates it if anything changes.
-- **ADR 0035: the writer thread.** One writer, merged requests, and why it is
-  not asyncio. It may instead be a section of 0033.
+- **The writer thread** (one writer, merged requests, why not asyncio): a
+  section of ADR 0033, or the next free ADR number if it grows. ADR 0035 is
+  taken by the label naming rule.
+- **ADR 0035: label names** (written with this design): labels gregoreo
+  defines that stay in the data are prefixed `gregoreo_`; labels never stored
+  are `__x__`.
 - **README:**
   - the Status section;
   - how to point Prometheus and vmagent at gregoreo, including HA's

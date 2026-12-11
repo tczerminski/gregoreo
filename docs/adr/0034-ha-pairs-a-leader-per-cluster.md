@@ -109,12 +109,10 @@ How a cluster label without a replica label is treated, while HA is on:
 Both names can be changed in `tenant.json` (`ha.cluster_label`,
 `ha.replica_label`).
 
-**The rule for future names:**
-
-- A label that disappears before the write, or that only the system sets,
-  starts with `__`.
-- A label that gregoreo adds to stored data permanently starts with
-  `gregoreo_`.
+Both defaults follow the project-wide label rule, decided with this ADR
+([ADR 0035](0035-label-names-gregoreo-prefix-and-dunder.md)): a label of
+ours that stays in the data is prefixed `gregoreo_`, and a label that is
+never stored is `__x__`.
 
 ## Consequences
 
