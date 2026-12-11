@@ -618,6 +618,90 @@ def test_a_restart_past_the_failing_fact_s_segment_keeps_the_problem_open():
     assert _of("tenant", medium, DeliveryFailing) == []  # and none written again
 
 
+def _flaky_on(medium, now, check=None):
+    return _open(
+        "tenant",
+        medium,
+        [check or Flaky()],
+        None,
+        lambda: now[0],
+        segment_size=64,
+        retention=Retention(ttl_ms=5),
+    )
+
+
+def test_a_quarantine_keeps_its_since_past_its_fact_s_segment():
+    # Retention deleted the segment of the CheckQuarantined: the snapshot's
+    # problems still say since when (id and at), and where the check stops.
+    medium, now = MemoryMedium(), [1]
+    store = _flaky_on(medium, now)
+    with _bad_environment():
+        store.append(CPU, 1, 1.0)
+    [fact] = _of("tenant", medium, CheckQuarantined)
+    for t in range(2, 40):
+        now[0] = t
+        store.append(CPU, t, 1.0)
+    assert _of("tenant", medium, CheckQuarantined) == []  # its segment is gone
+    store.close()
+    medium = medium.crash()
+    store = _flaky_on(medium, now)
+    [problem] = store.problems()
+    assert (problem.id, problem.since_lsn, problem.since_at) == (fact.lsn, fact.lsn, 1)
+    assert [q.lsn for q in store.quarantined] == [fact.event.failed_lsn]
+    assert _of("tenant", medium, CheckQuarantined) == []  # none written again
+
+
+def test_an_earlier_failed_lsn_is_obeyed_past_its_fact_s_segment():
+    # As above, for a quarantine with a second fact for an earlier L': the
+    # snapshot holds both, or a restart after retention deleted the second
+    # would obey the first's L again.
+    medium, now = MemoryMedium(), [1]
+    store = _flaky_on(medium, now)
+    early = store.append(CPU, 1, 0.5)  # L'
+    with _bad_environment():
+        store.append(CPU, 2, 1.0)  # L
+    store.close()
+    medium = medium.crash()
+    with _bad_environment():
+        store = _flaky_on(medium, now)  # raises at L': a fact for it
+    [first, second] = _of("tenant", medium, CheckQuarantined)
+    assert second.event.failed_lsn == early
+    for t in range(3, 40):
+        now[0] = t
+        store.append(CPU, t, 1.0)
+    assert _of("tenant", medium, CheckQuarantined) == []
+    store.close()
+    store = _flaky_on(medium.crash(), now)
+    assert [q.lsn for q in store.quarantined] == [early]
+    [problem] = store.problems()
+    assert (problem.id, problem.cause.lsn) == (first.lsn, early)
+
+
+def test_a_check_held_by_the_snapshot_is_restored_then_taken_out_at_its_fact():
+    # L at or after the newest snapshot S, and the check doesn't raise on
+    # replay: it sits out until S (held), takes the snapshot's section
+    # there, applies the records of [S, L), and is taken out at L by its
+    # fact, before applying L.
+    medium, t = MemoryMedium(), 0
+    # Big enough that the segment after S holds the rest without rolling.
+    store = _open("tenant", medium, [Flaky()], segment_size=400)
+    while len(store._log.segments()) == 1:  # until the first roll: S
+        t += 1
+        store.append(CPU, t, 0.5)
+    between = [store.append(CPU, t + 1, 0.5), store.append(CPU, t + 2, 0.5)]
+    with _bad_environment():
+        failed = store.append(CPU, t + 3, 1.0)
+    store.close()
+    medium = medium.crash()
+    snapshot = TenantLog(_copy(medium), 400).recover()[0]
+    assert Flaky().identity in snapshot.checks and snapshot.lsn <= between[0]  # S, the newest
+    check = Flaky()
+    store = _open("tenant", medium, [check], segment_size=400)
+    assert check.applied == between
+    assert [q.lsn for q in store.quarantined] == [failed]
+    assert len(_of("tenant", medium, CheckQuarantined)) == 1
+
+
 def test_a_fact_for_an_unconfigured_identity_is_a_no_op():
     # A check added with subscribe, quarantined, and a restart whose config
     # does not hold it: no quarantine, and no problem for a check that isn't
@@ -655,6 +739,7 @@ class _Watching(TimeSeriesStore):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_replay_opens_no_problem_for_an_unconfigured_identity(kind):
+    # Defence in depth: the ConfigApplied closes it anyway, so only white-box shows the filter.
     # The rule holds in the projection itself, on replay and on a restore
     # from a snapshot, not only once the ConfigApplied has closed it.
     medium = MemoryMedium()
@@ -700,22 +785,50 @@ def test_a_check_raising_in_warm_up_on_recovery_gets_its_fact():
     assert [p.id for p in store.problems()] == [fact.lsn]
 
 
-def test_a_check_raising_earlier_on_replay_than_live_is_quarantined_where_it_raised():
-    # The fact says L; a bad environment during the restart makes the check
-    # raise before L. It is out from there; the fact's problem stays open
-    # and no second fact is written.
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(kind):
+    # Run 1, live: the check decides at L' and after, then raises at L (fact
+    # F1). Delivery is down, so its decisions in [L', L) are owed.
     medium = MemoryMedium()
-    store = _memory_store([Flaky()], medium=medium)
-    early = store.append(CPU, 1, 0.5)
+    store = _open(kind, medium, [Flaky()], Down())
+    early = store.append(CPU, 1, 0.95)  # L': fires
+    store.append(CPU, 2, 0.5)  # resolves
     with _bad_environment():
-        store.append(CPU, 2, 1.0)
-    [fact] = _of("wal", medium, CheckQuarantined)
+        failed = store.append(CPU, 3, 1.0)  # L
+    store.close()
+    [first] = _of(kind, medium, CheckQuarantined)
+    assert first.event.failed_lsn == failed
+    owed = [n.lsn for n in store.pending if n.check == "flaky"]
+    assert owed and all(early <= lsn < failed for lsn in owed)
+
+    # Run 2, the environment bad again: replay quarantines the check at L',
+    # before its fact's L. Recovery writes a fact for L', so the next start
+    # obeys L' and not, by chance of the environment, L.
     medium = medium.crash()
     with _bad_environment():
-        store = _memory_store([Flaky()], medium=medium)
+        store = _open(kind, medium, [Flaky()], Down())
+    store.close()
+    _, second = _of(kind, medium, CheckQuarantined)
+    assert second.event.failed_lsn == early and second.event.cause.lsn == early
     assert [q.lsn for q in store.quarantined] == [early]
-    assert [p.id for p in store.problems()] == [fact.lsn]
-    assert len(_of("wal", medium, CheckQuarantined)) == 1
+    # One problem: opened by F1 (its id and since don't move), stopped by F2.
+    [problem] = [p for p in store.problems() if p.kind == "check_quarantined"]
+    assert (problem.id, problem.since_at) == (first.lsn, first.event.at)
+    assert problem.cause.lsn == early
+    # The check's decisions from L' on are gone with the state that made
+    # them, as a live quarantine's from L on: nothing of [L', L) is owed.
+    assert [n for n in store.pending if n.check == "flaky"] == []
+    recovered = _state(store)
+
+    # Run 3, a good environment: replay obeys L', the earliest fact in force,
+    # so the check applies nothing from L' on, and writes no fact.
+    medium = medium.crash()
+    check = Flaky()
+    store = _open(kind, medium, [check], Down())
+    store.close()
+    assert all(lsn < early for lsn in check.applied)
+    assert len(_of(kind, medium, CheckQuarantined)) == 2
+    assert _state(store) == recovered
 
 
 def test_a_snapshot_section_of_a_check_quarantined_before_it_is_not_restored():

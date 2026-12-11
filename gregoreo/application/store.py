@@ -566,11 +566,19 @@ class TimeSeriesStore:
             self._registry.evict_before(self._clock() - self._retention.ttl_ms)
 
         # The missing fact (problems as facts, "Recovery"): a check replay
-        # quarantined, with no quarantine of its identity open. A crash came
-        # between L and its fact F (a deterministic bug: replay hit it
-        # again), or the check is new in this config and raised warming up
-        # in the replay, which never appends. Without it a deterministic bug
-        # and a crash in that window would be silent again. Written here,
+        # quarantined at an LSN no fact in force says. A crash came between
+        # L and its fact F (a deterministic bug: replay hit it again), or the
+        # check is new in this config and raised warming up in the replay,
+        # which never appends. Or it raised earlier than its fact's L, at L'
+        # (an error of the environment, hit sooner this time): the fact for
+        # L' makes the next start obey L' too, rather than replay [L', L)
+        # into the check or not depending on whether the error comes back.
+        # Options were writing none (two starts of one log disagreeing on
+        # the check's decisions in [L', L)) or this, the spec's rule for a
+        # quarantine without a fact applied to one whose fact says another
+        # L. The problem stays the one already open: its id and `since` don't
+        # move (see Problems). Without it a deterministic bug and a crash in
+        # that window would be silent again. Written here,
         # after replay and the audit's catch-up, before delivery and before
         # this start's ConfigApplied, as a live quarantine is written right
         # away: at the first moment the store may write. A crash before it
@@ -583,7 +591,10 @@ class TimeSeriesStore:
         # sees) or this; a plain projection gets none, as live.
         for quarantine in self._quarantined:
             check = quarantine.projection
-            if isinstance(check, Check) and not self._problems.quarantined(check.identity):
+            if (
+                isinstance(check, Check)
+                and self._problems.failed_lsn(check.identity) != quarantine.lsn
+            ):
                 fact = CheckQuarantined(
                     check.identity,
                     quarantine.lsn,
@@ -1539,10 +1550,25 @@ class TimeSeriesStore:
         # subscribe owes nothing across a restart on either path. A check
         # configured no more is closed by the ConfigApplied of this start,
         # whose CheckRemoved then supersedes what it owed (see __init__).
+        #
+        # Nor the decisions of a check quarantined before the snapshot, from
+        # its L on: replay quarantined it there (it raised warming up, or its
+        # fact says so), and a full replay drops what it decided from L, as
+        # a live quarantine does. A snapshot can still hold some: one
+        # written while the check ran, before a restart quarantined it
+        # earlier than live (an L' below the fact's L, see recover). Options
+        # were trusting the snapshot (a log of segments owing what the same
+        # log in one file doesn't) or this.
+        stopped = {
+            q.projection.identity: q.lsn
+            for q in self._quarantined
+            if isinstance(q.projection, Check)
+        }
         return snapshot.delivered, [
             n
             for n in snapshot.pending
-            if isinstance(n, CheckRemoved) or _identity(n) in self._applied
+            if isinstance(n, CheckRemoved)
+            or (_identity(n) in self._applied and n.lsn < stopped.get(_identity(n), n.lsn + 1))
         ]
 
     def _snapshot(self, lsn: int) -> Snapshot:
@@ -1654,19 +1680,26 @@ class TimeSeriesStore:
         followed by a ConfigApplied that leaves its identity out. That one
         ended the quarantine (the check went), and the identity coming back
         later is a new check. Of an identity's facts in force the first is
-        kept, as the Problems projection keeps the first (the store writes no
-        second one while the first is in force). So what replay obeys is what
-        Problems holds open at the end of it, for the same log.
+        kept that failed earliest, as the Problems projection keeps it (a
+        second is written only for a replay that quarantined the check
+        before the first's L, see recover). So what replay obeys is what
+        Problems holds in force at the end of it, for the same log.
         """
         in_force: dict[str, Recorded[CheckQuarantined]] = {}
+
+        def meet(fact: Recorded[CheckQuarantined]) -> None:
+            known = in_force.get(fact.event.identity)
+            if known is None or fact.event.failed_lsn < known.event.failed_lsn:
+                in_force[fact.event.identity] = fact
+
         if snapshot is not None:
             for opening in snapshot.problems:
                 if isinstance(opening.event, CheckQuarantined):
-                    in_force[opening.event.identity] = opening  # type: ignore[assignment]
+                    meet(opening)  # type: ignore[arg-type]
         for entry in entries:
             match entry.event:
-                case CheckQuarantined(identity=identity):
-                    in_force.setdefault(identity, entry)  # type: ignore[arg-type]
+                case CheckQuarantined():
+                    meet(entry)  # type: ignore[arg-type]
                 case ConfigApplied(identities=identities):
                     # A snapshot's fact may come after a record before it.
                     kept = set(identities)
@@ -1689,8 +1722,8 @@ class TimeSeriesStore:
             fact = self._facts.pop(0)
             check = next((c for c in self._checks if c.identity == fact.identity), None)
             # None: replay quarantined it already, earlier than its fact says
-            # (it raised before L this time). It stays out from there; the
-            # fact's problem stays open, so recovery writes no second one.
+            # (it raised at L' before L this time). It stays out from L';
+            # recovery writes the fact for L' (see recover).
             if check is not None:
                 logger.error(
                     "check %s quarantined at LSN %d, as its fact says",

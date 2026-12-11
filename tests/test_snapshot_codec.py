@@ -328,6 +328,13 @@ def _empty() -> Snapshot:
         _snapshot(problems=()),
         _snapshot(problems=(Recorded(3000, dataclasses.replace(_QUARANTINED, cause=None)),)),
         _snapshot(problems=(Recorded(1, dataclasses.replace(_FAILING, group=Labels.of({}))),)),
+        # A quarantine with a second fact failing earlier (an L' recovery wrote).
+        _snapshot(
+            problems=(
+                Recorded(3000, _QUARANTINED),
+                Recorded(3100, dataclasses.replace(_QUARANTINED, failed_lsn=5, cause=None)),
+            )
+        ),
     ],
 )
 def test_snapshot_round_trips(snapshot):
@@ -690,6 +697,17 @@ def test_a_crafted_problems_section_is_valid():
     assert snapshot.problems == (Recorded(20, _q()), Recorded(30, _FAILING))
 
 
+def test_a_quarantine_s_second_fact_failing_earlier_is_valid():
+    # What Problems holds after recovery wrote a fact for an earlier L':
+    # the opening fact, and the one the check now stops at.
+    snapshot = snapshot_codec.decode(
+        _stream(
+            _body(pos=_AT_1000, problems=_n(2, _problem(20, _q()), _problem(30, _q(failed_lsn=5))))
+        )
+    )
+    assert snapshot.problems == (Recorded(20, _q()), Recorded(30, _q(failed_lsn=5)))
+
+
 @pytest.mark.parametrize(
     ("problems", "match"),
     [
@@ -706,6 +724,16 @@ def test_a_crafted_problems_section_is_valid():
         (_n(2, _problem(20, _q("b@1")), _problem(20, _q())), "problems not sorted"),
         # One open problem per kind and subject, as the projection holds them.
         (_n(2, _problem(20, _q()), _problem(30, _q())), "two open problems"),
+        (_n(2, _problem(20, _q()), _problem(30, _q(failed_lsn=11))), "two open problems"),
+        (
+            _n(
+                3,
+                _problem(20, _q()),
+                _problem(30, _q(failed_lsn=5)),
+                _problem(40, _q(failed_lsn=3)),
+            ),
+            "two open problems",
+        ),
         (_n(2, _problem(20, _FAILING), _problem(30, _FAILING)), "two open problems"),
         # Opened after the snapshot was taken: the snapshot is at 1000.
         (_n(1, _problem(1000, _q())), "after its snapshot"),

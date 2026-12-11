@@ -313,15 +313,20 @@ def _decode_body(r: _Reader) -> Snapshot:
     _strictly_ascending([entry.lsn for entry in problems], "problems")
     if any(entry.lsn >= lsn for entry in problems):
         raise WalCorrupted("a problem opened after its snapshot")
-    # One per kind and subject, as the projection holds them: a second would
-    # be dropped on restore (Problems keeps the first), so decoding would not
-    # be exact.
-    keys = [
-        entry.event.identity if isinstance(entry.event, CheckQuarantined) else None
-        for entry in problems
-    ]
-    if len(set(keys)) != len(keys):
-        raise WalCorrupted("two open problems of one kind and subject in a snapshot")
+    # Per kind and subject as the projection holds them: one, or of a
+    # quarantine two, the second failing earlier than the first (Problems
+    # keeps the opening fact and the one that failed earliest). Anything
+    # else would not restore to itself, so decoding would not be exact.
+    firsts: dict[str | None, Recorded] = {}
+    seconds: set[str | None] = set()
+    for entry in problems:
+        key = entry.event.identity if isinstance(entry.event, CheckQuarantined) else None
+        first = firsts.setdefault(key, entry)
+        if first is entry:
+            continue
+        if key is None or key in seconds or entry.event.failed_lsn >= first.event.failed_lsn:
+            raise WalCorrupted("two open problems of one kind and subject in a snapshot")
+        seconds.add(key)
     return Snapshot(
         lsn,
         dict(checks),

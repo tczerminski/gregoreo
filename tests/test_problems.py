@@ -29,8 +29,13 @@ DOWN = ErrorValue("RuntimeError", "notifier is down")
 CAUSE = QuarantineCause(Labels.of({"__name__": "cpu"}), 7, 0.42, 10)
 
 
-def _quarantined(identity: str = "hot@abc", cause: QuarantineCause | None = CAUSE):
-    return CheckQuarantined(identity, 10, cause, BOOM, 1_000)
+def _quarantined(
+    identity: str = "hot@abc",
+    cause: QuarantineCause | None = CAUSE,
+    failed_lsn: int = 10,
+    error: ErrorValue = BOOM,
+):
+    return CheckQuarantined(identity, failed_lsn, cause, error, 1_000)
 
 
 def _failing() -> DeliveryFailing:
@@ -126,15 +131,50 @@ def test_state_and_restore_round_trip():
     restored.restore(problems.state())
     assert restored.open() == problems.open()
     assert restored.delivery_failing()
-    assert restored.quarantined("hot@abc") and not restored.quarantined("other@1")
+    assert restored.failed_lsn("hot@abc") == 10 and restored.failed_lsn("other@1") is None
     # Replacing, not merging: what a restored projection held before is gone.
     restored.restore(())
-    assert restored.open() == ()
+    assert restored.open() == () and restored.failed_lsn("hot@abc") is None
 
 
-def test_quarantined_says_whether_an_identity_has_an_open_quarantine():
+def test_failed_lsn_is_the_open_quarantine_s():
     problems = _feed(Problems(), (11, _quarantined("a@1")), (12, _failing()))
-    assert problems.quarantined("a@1")
-    assert not problems.quarantined("notifier")  # the delivery problem is not a quarantine
+    assert problems.failed_lsn("a@1") == 10
+    assert problems.failed_lsn("notifier") is None  # the delivery problem is not a quarantine
     _feed(problems, (13, ConfigApplied("", (), 5)))
-    assert not problems.quarantined("a@1")
+    assert problems.failed_lsn("a@1") is None
+
+
+EARLY = QuarantineCause(Labels.of({"__name__": "cpu"}), 3, 0.1, 6)
+OOM = ErrorValue("MemoryError", "out of memory")
+
+
+def test_a_second_quarantine_failing_earlier_is_what_the_check_stops_at():
+    # Replay quarantined the check at L' = 6, before its fact's L = 10, and
+    # recovery wrote a fact for L'. The problem is the one opened (id and
+    # since don't move); its failed LSN, error and cause are L''s, what now
+    # stops the check.
+    problems = _feed(
+        Problems(),
+        (11, _quarantined()),
+        (20, _quarantined(cause=EARLY, failed_lsn=6, error=OOM)),
+    )
+    assert problems.open() == (Problem(11, "check_quarantined", "hot@abc", 11, 1_000, OOM, EARLY),)
+    assert problems.failed_lsn("hot@abc") == 6
+    # Both in the state: the first for since, the second for where it stops,
+    # or a restart after retention deleted record 20 would obey 10 again.
+    assert [entry.lsn for entry in problems.state()] == [11, 20]
+    restored = Problems()
+    restored.restore(problems.state())
+    assert restored.open() == problems.open() and restored.state() == problems.state()
+    # Earlier still replaces it; later is not in force and changes nothing.
+    _feed(
+        problems,
+        (30, _quarantined(cause=None, failed_lsn=8)),
+        (31, _quarantined(cause=None, failed_lsn=2)),
+    )
+    assert problems.failed_lsn("hot@abc") == 2
+    assert [entry.lsn for entry in problems.state()] == [11, 31]
+    # A config without the identity ends both.
+    _feed(problems, (40, ConfigApplied("", (), 5)))
+    assert problems.state() == () and problems.failed_lsn("hot@abc") is None

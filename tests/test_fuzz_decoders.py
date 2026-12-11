@@ -814,8 +814,10 @@ def _problems(draw, below: int):
     """Open problems as a snapshot at LSN `below` holds them: one per kind and
     subject (quarantines of distinct identities, at most one failing
     delivery), each opened by a fact below the snapshot, a quarantine's
-    failed LSN below its fact's. No NaN in a cause: the round trip compares
-    snapshots, and NaN != NaN (its bits are fuzzed on the record)."""
+    failed LSN below its fact's; a quarantine maybe with a second, later
+    fact failing earlier (what recovery writes for an earlier L'). No NaN
+    in a cause: the round trip compares snapshots, and NaN != NaN (its bits
+    are fuzzed on the record)."""
     if below < 2:
         return ()
     identities = draw(st.lists(_TEXT, unique=True, max_size=2))
@@ -826,6 +828,20 @@ def _problems(draw, below: int):
             st.integers(1, below - 1), unique=True, min_size=len(kinds), max_size=len(kinds)
         ).map(sorted)
     )
+
+    def quarantine(identity: str, failed_lsn: int) -> CheckQuarantined:
+        cause = draw(
+            st.none()
+            | st.builds(
+                QuarantineCause,
+                _PROBLEM_LABELS,
+                _U64,
+                st.floats(allow_nan=False),
+                st.just(failed_lsn),
+            )
+        )
+        return CheckQuarantined(identity, failed_lsn, cause, draw(_ERRORS), draw(_I64))
+
     problems = []
     for lsn, identity in zip(lsns, kinds, strict=True):
         if identity is None:
@@ -834,20 +850,19 @@ def _problems(draw, below: int):
                 *draw(st.tuples(_TEXT, _TEXT)), group, draw(_U64), draw(_ERRORS), draw(_I64)
             )
         else:
-            failed_lsn = draw(st.integers(0, lsn - 1))
-            cause = draw(
-                st.none()
-                | st.builds(
-                    QuarantineCause,
-                    _PROBLEM_LABELS,
-                    _U64,
-                    st.floats(allow_nan=False),
-                    st.just(failed_lsn),
-                )
-            )
-            fact = CheckQuarantined(identity, failed_lsn, cause, draw(_ERRORS), draw(_I64))
+            fact = quarantine(identity, draw(st.integers(0, lsn - 1)))
         problems.append(Recorded(lsn, fact))
-    return tuple(problems)
+    for first in list(problems):
+        used = {entry.lsn for entry in problems}
+        free = [lsn for lsn in range(first.lsn + 1, min(below, first.lsn + 64)) if lsn not in used]
+        failed = getattr(first.event, "failed_lsn", 0)
+        if failed > 0 and free and draw(st.booleans()):
+            second = draw(st.sampled_from(free))
+            identity = first.event.identity  # type: ignore[union-attr]
+            problems.append(
+                Recorded(second, quarantine(identity, draw(st.integers(0, failed - 1))))
+            )
+    return tuple(sorted(problems, key=lambda entry: entry.lsn))
 
 
 @st.composite

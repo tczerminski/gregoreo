@@ -64,10 +64,21 @@ class Problems:
     Problem does not carry: a field added for recovery alone, in a view
     type) or the fact (this): what the log said, whole, so a snapshot of it
     is the same bytes as the record, and nothing is derived twice.
+
+    A quarantine may get a second fact while open: a replay that quarantined
+    the check earlier than its fact says (at L' below L; an error of the
+    environment hit again sooner) writes one for L', which recovery obeys
+    from then on. So of a quarantine it keeps two: the opening fact, which
+    says since when, and the fact in force that failed earliest, which
+    says where the check stops. Both go into a snapshot, or a restart after
+    retention deleted the second's record would obey L again.
     """
 
     def __init__(self) -> None:
         self._open: dict[tuple[ProblemKind, str], Opening] = {}
+        # Per quarantined identity, the fact that failed earliest (often the
+        # opening one): what recovery obeys, and what /status explains.
+        self._earliest: dict[str, Recorded[CheckQuarantined]] = {}
 
     def apply(self, entry: Recorded) -> None:
         # A fact for a problem already open keeps the first: the store never
@@ -78,8 +89,11 @@ class Problems:
         # built in, like the registry, so its errors are fatal); refusing a
         # log that holds one is recovery's to decide, before replay.
         match entry.event:
-            case CheckQuarantined(identity=identity):
+            case CheckQuarantined(identity=identity, failed_lsn=failed_lsn):
                 self._open.setdefault(("check_quarantined", identity), entry)
+                earliest = self._earliest.get(identity)
+                if earliest is None or failed_lsn < earliest.event.failed_lsn:
+                    self._earliest[identity] = entry
             case DeliveryFailing():
                 self._open.setdefault(("delivery_failing", NOTIFIER), entry)
             case DeliveryRestored():
@@ -95,41 +109,56 @@ class Problems:
                     for key, problem in self._open.items()
                     if key[0] != "check_quarantined" or key[1] in kept
                 }
+                self._earliest = {i: f for i, f in self._earliest.items() if i in kept}
 
     def open(self) -> tuple[Problem, ...]:
         """The open problems, oldest first: the first is usually the cause of the rest."""
-        return tuple(_problem(entry) for entry in self.state())
+        openings = sorted(self._open.values(), key=lambda entry: entry.lsn)
+        return tuple(self._problem(entry) for entry in openings)
+
+    def _problem(self, entry: Opening) -> Problem:
+        event = entry.event
+        if isinstance(event, CheckQuarantined):
+            # Since when: the opening fact, so the problem's id and `since`
+            # don't move while it is open. Why: the fact that failed
+            # earliest, the record the check now stops at. Options were
+            # the opening fact for both (/status naming a sample the check
+            # no longer reaches, for an error that is not what stops it) or
+            # this: one fact says when, the other why.
+            stop = self._earliest[event.identity].event
+            return Problem(
+                entry.lsn,
+                "check_quarantined",
+                event.identity,
+                entry.lsn,
+                event.at,
+                stop.error,
+                stop.cause,
+            )
+        return Problem(
+            entry.lsn, "delivery_failing", NOTIFIER, entry.lsn, event.at, event.error, None
+        )
 
     def delivery_failing(self) -> bool:
         """Whether the delivery problem is open: what decides a round's fact."""
         return ("delivery_failing", NOTIFIER) in self._open
 
-    def quarantined(self, identity: str) -> bool:
-        """Whether a quarantine of the identity is open: recovery writes the fact of a
-        quarantine replay made only if none is."""
-        return ("check_quarantined", identity) in self._open
+    def failed_lsn(self, identity: str) -> int | None:
+        """The failed LSN in force for the identity's open quarantine, the earliest of
+        its facts; None if none is open. Recovery writes the fact of a
+        quarantine replay made unless one is in force at that LSN."""
+        earliest = self._earliest.get(identity)
+        return None if earliest is None else earliest.event.failed_lsn
 
     def state(self) -> tuple[Opening, ...]:
-        """What a snapshot holds of it: the opening facts, as recorded, in LSN order."""
-        return tuple(sorted(self._open.values(), key=lambda entry: entry.lsn))
+        """What a snapshot holds of it, in LSN order: the opening facts, and of a
+        quarantine the fact that failed earliest when it is not the opening one."""
+        facts = {entry.lsn: entry for entry in (*self._open.values(), *self._earliest.values())}
+        return tuple(facts[lsn] for lsn in sorted(facts))
 
     def restore(self, facts: Iterable[Opening]) -> None:
         """Take a snapshot's state, replacing whatever was held."""
         self._open = {}
+        self._earliest = {}
         for entry in facts:
             self.apply(entry)
-
-
-def _problem(entry: Opening) -> Problem:
-    event = entry.event
-    if isinstance(event, CheckQuarantined):
-        return Problem(
-            entry.lsn,
-            "check_quarantined",
-            event.identity,
-            entry.lsn,
-            event.at,
-            event.error,
-            event.cause,
-        )
-    return Problem(entry.lsn, "delivery_failing", NOTIFIER, entry.lsn, event.at, event.error, None)
