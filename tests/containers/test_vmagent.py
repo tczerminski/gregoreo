@@ -51,7 +51,11 @@ def test_wal_counter_has_no_gap_and_no_repeat(
     gregoreo_server, metrics_target, vmagent, flags, encoding
 ):
     gregoreo = gregoreo_server()
-    sender = vmagent(metrics_target, gregoreo, *flags)
+    # queues=1, as the README requires (ADR 0033, decided 2026-12-11): with
+    # vmagent's default queues a block delayed past the next one reorders the
+    # counter, the older block gets 400 and is dropped. That loss is the xfail
+    # below, not what this test is about.
+    sender = vmagent(metrics_target, gregoreo, "-remoteWrite.queues=1", *flags)
     eventually(lambda: _acked_counter(gregoreo) >= 8, what="8 scrapes acknowledged")
     assert {e for e, _ in _writes(gregoreo)} == {encoding}
 
@@ -66,7 +70,7 @@ def test_vmagent_stays_on_zstd(gregoreo_server, metrics_target, vmagent):
     # The current vmagent (v1.116 and later) asks nothing: its first block is
     # zstd, and it keeps sending zstd for as long as it hears no 415 or 400.
     gregoreo = gregoreo_server()
-    vmagent(metrics_target, gregoreo)
+    vmagent(metrics_target, gregoreo, "-remoteWrite.queues=1")  # see the test above
     eventually(lambda: _acked_counter(gregoreo) >= 8, what="8 scrapes acknowledged")
 
     assert not [r for r in gregoreo.requests if r.query], "a current vmagent sent a probe"
@@ -88,7 +92,7 @@ def test_vmagent_falls_back_to_remote_write(gregoreo_server, metrics_target, vma
         return None
 
     gregoreo = gregoreo_server(answer=refuse_zstd)
-    sender = vmagent(metrics_target, gregoreo)
+    sender = vmagent(metrics_target, gregoreo, "-remoteWrite.queues=1")  # see the first test
     eventually(lambda: _acked_counter(gregoreo) >= 8, what="8 scrapes acknowledged")
 
     writes = _writes(gregoreo)
@@ -105,7 +109,7 @@ def test_vmagent_falls_back_to_remote_write(gregoreo_server, metrics_target, vma
 def test_probing_vmagent_is_switched_to_zstd_by_the_probe(gregoreo_server, metrics_target, vmagent):
     # vmagent up to v1.115 asks first; gregoreo's 200 and `1` make it send zstd.
     gregoreo = gregoreo_server()
-    vmagent(metrics_target, gregoreo, image=VMAGENT_PROBING_IMAGE)
+    vmagent(metrics_target, gregoreo, "-remoteWrite.queues=1", image=VMAGENT_PROBING_IMAGE)
     eventually(lambda: _acked_counter(gregoreo) >= 5, what="5 scrapes acknowledged")
 
     probe, *writes = gregoreo.requests
