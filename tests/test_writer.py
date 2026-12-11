@@ -793,18 +793,33 @@ def test_no_store_call_off_the_writer_thread():
     assert all(thread is not threading.main_thread() for _, thread in calls)
 
 
-def test_cached_label_sets_are_not_changed_by_writing():
+@pytest.mark.parametrize(
+    ("ha", "line"),
+    [
+        (None, 'm{a="1"}'),
+        # HA on, and a replica's sample: the one path that removes a label
+        # (the replica label, ADR 0034) on its way into the store.
+        (HaConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
+    ],
+)
+def test_cached_label_sets_are_not_changed_by_writing(ha, line):
     """The text parser's cache is shared by every HTTP thread, and its label dicts
     go to the store as they are: nothing on the way may change them, or the
     next request with that label set would get other labels."""
     parser = TextParser()
-    writer = Writer(open_memory_store(MemoryMedium()))
-    samples, _ = parser.parse('m{a="1"} 1 1\n', now_ms=0)
+    store = open_memory_store(MemoryMedium(), ha=ha)
+    writer = Writer(store)
+    samples, _ = parser.parse(f"{line} 1 1\n", now_ms=0)
     [(labels, _, _)] = samples
+    sent = dict(labels)
     writer.submit(samples)
     assert writer.pump_once()
-    again, _ = parser.parse('m{a="1"} 2 2\n', now_ms=0)
-    assert again[0][0] is labels and labels == {"__name__": "m", "a": "1"}
+    again, _ = parser.parse(f"{line} 2 2\n", now_ms=0)
+    assert again[0][0] is labels and labels == sent
+    # The sample was written (HA on: the replica label stripped), so the
+    # path that could change the dict was taken.
+    stored = [dict(found.pairs) for _, found, _ in store.latest({"__name__": "m"})]
+    assert stored == [{k: v for k, v in sent.items() if k != "__replica__"}]
     writer.stop()
 
 

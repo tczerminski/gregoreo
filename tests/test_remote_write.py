@@ -15,7 +15,7 @@ from hypothesis import strategies as st
 
 from gregoreo.infrastructure import snappy
 from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries, decode
-from tests.rw_reference import encode_write_request
+from tests.rw_reference import decode_write_request, encode_write_request
 
 _LABELS = st.lists(st.tuples(st.text(max_size=20), st.text(max_size=20)), max_size=5)
 _SAMPLES = st.lists(
@@ -124,6 +124,58 @@ def test_accepts_fields_in_any_order():
     label = _ld(2, b"b") + _ld(1, b"a")  # value before name
     data = _ld(1, _ld(2, sample) + _ld(1, label))  # samples before labels
     assert decode(data) == [TimeSeries((("a", "b"),), ((7, 2.5),), 0)]
+
+
+_LABEL = _ld(1, b"a") + _ld(2, b"b")
+_SAMPLE = _field(1, 1, _double(2.5)) + _field(2, 0, _varint(7))
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param(_ld(1, _ld(1, _LABEL) + _ld(2, _SAMPLE)), id="plain"),
+        pytest.param(
+            _UNKNOWN
+            + _ld(1, _UNKNOWN + _ld(1, _UNKNOWN + _LABEL) + _ld(2, _SAMPLE + _UNKNOWN))
+            + _ld(3, _UNKNOWN),  # metadata, a message the official parser reads
+            id="unknown fields at every level",
+        ),
+        pytest.param(
+            _ld(
+                1,
+                _ld(2, _field(2, 0, _varint(7)) + _field(1, 1, _double(2.5)))
+                + _ld(1, _ld(2, b"b") + _ld(1, b"a")),
+            ),
+            id="fields in any order",
+        ),
+        pytest.param(
+            _ld(1, _ld(1, _ld(1, b"x") + _ld(2, b"y") + _ld(1, b"a") + _ld(2, b"b"))),
+            id="a label's name and value twice",
+        ),
+        pytest.param(
+            _ld(1, _ld(2, _field(1, 1, _double(1.0)) + _field(2, 0, _varint(3)) + _SAMPLE)),
+            id="a sample's value and timestamp twice",
+        ),
+        pytest.param(
+            _ld(1, _ld(1, _LABEL)) + _ld(1, _ld(2, _SAMPLE) + _ld(4, b"") + _ld(4, _UNKNOWN)),
+            id="two series, histograms",
+        ),
+    ],
+)
+def test_matches_the_official_parser_on_hand_built_bytes(data):
+    # The generated test above only feeds what the official encoder writes:
+    # canonical order, no unknown fields, no repeats. These are bytes it
+    # never writes but any parser must read, given to both.
+    assert decode(data) == decode_write_request(data)
+
+
+def test_a_singular_field_sent_twice_is_the_last_one():
+    # protobuf's rule for a non-repeated scalar seen twice: the last wins.
+    label = _ld(1, b"x") + _ld(2, b"y") + _ld(1, b"a") + _ld(2, b"b")
+    sample = _field(1, 1, _double(1.0)) + _field(2, 0, _varint(3)) + _SAMPLE
+    assert decode(_ld(1, _ld(1, label) + _ld(2, sample))) == [
+        TimeSeries((("a", "b"),), ((7, 2.5),), 0)
+    ]
 
 
 def test_a_varint_may_carry_bits_past_64_which_are_dropped():

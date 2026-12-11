@@ -87,3 +87,22 @@ def encode_write_request(series: list[TimeSeries], *, snappy: bool = True) -> by
             out.histograms.append(_CLASSES["Histogram"]())
     body = request.SerializeToString()
     return bytes(cramjam.snappy.compress_raw(body)) if snappy else body
+
+
+def decode_write_request(body: bytes) -> list[TimeSeries]:
+    """The official parser's reading of an un-snappied WriteRequest, as TimeSeries.
+
+    The other direction of the oracle: hand-built bytes (unknown fields,
+    fields out of order, a singular field sent twice) go to both decoders,
+    and the hand-written one must read them as protobuf does.
+    """
+    request = _CLASSES["WriteRequest"]()
+    request.ParseFromString(body)
+    return [
+        TimeSeries(
+            tuple((label.name, label.value) for label in item.labels),
+            tuple((sample.timestamp, sample.value) for sample in item.samples),
+            len(item.histograms),
+        )
+        for item in request.timeseries
+    ]

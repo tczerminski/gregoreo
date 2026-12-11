@@ -87,36 +87,58 @@ def test_accepts_a_declared_length_exactly_at_the_limit():
     assert decompress(_varint(3) + _literal(b"abc"), limit=3) == b"abc"
 
 
+def test_copy4_reaches_an_offset_past_65535():
+    # Only copy4 can say an offset that needs more than 16 bits: one long
+    # literal (tag 62: the length - 1 in 3 bytes), then a copy of its first
+    # bytes from 70,000 back, the exact start of the output.
+    raw = bytes(range(256)) * 273 + bytes(112)  # 70,000 bytes, no short repeat at the start
+    literal = bytes([62 << 2]) + (len(raw) - 1).to_bytes(3, "little") + raw
+    copy4 = bytes([0b11 | (7 << 2)]) + len(raw).to_bytes(4, "little")  # length 8
+    assert len(raw) > 65535
+    assert decompress(_varint(len(raw) + 8) + literal + copy4, limit=len(raw) + 8) == raw + raw[:8]
+
+
+def test_a_copy1_offset_equal_to_the_bytes_written_is_the_boundary():
+    # offset == written reaches back to the first byte: allowed. One more is
+    # before the start of the output: refused.
+    head = _literal(b"abcdef")
+    at_start = bytes([0b01 | (0 << 2), 6])  # length 4, offset 6
+    assert decompress(_varint(10) + head + at_start, limit=10) == b"abcdefabcd"
+    before_start = bytes([0b01 | (0 << 2), 7])
+    with pytest.raises(SnappyError, match="copy offset is zero or before the start of the output"):
+        decompress(_varint(10) + head + before_start, limit=10)
+
+
 def test_refuses_zero_offset():
     data = _varint(8) + _literal(b"abcd") + bytes([0b10 | (3 << 2), 0, 0])
-    with pytest.raises(SnappyError, match="offset"):
+    with pytest.raises(SnappyError, match="copy offset is zero or before the start of the output"):
         decompress(data, limit=8)
 
 
 def test_refuses_offset_before_start():
     data = _varint(8) + _literal(b"abcd") + bytes([0b10 | (3 << 2), 5, 0])
-    with pytest.raises(SnappyError, match="offset"):
+    with pytest.raises(SnappyError, match="copy offset is zero or before the start of the output"):
         decompress(data, limit=8)
 
 
 def test_refuses_copy_past_end():
     data = _varint(6) + _literal(b"abcd") + bytes([0b10 | (3 << 2), 4, 0])
-    with pytest.raises(SnappyError, match="past"):
+    with pytest.raises(SnappyError, match="copy runs past the declared length"):
         decompress(data, limit=6)
 
 
 def test_refuses_literal_past_declared_length():
-    with pytest.raises(SnappyError, match="past"):
+    with pytest.raises(SnappyError, match="literal runs past the declared length"):
         decompress(_varint(2) + _literal(b"abcd"), limit=4)
 
 
 def test_refuses_literal_past_input():
-    with pytest.raises(SnappyError, match="input"):
+    with pytest.raises(SnappyError, match="literal runs past the input"):
         decompress(_varint(10) + bytes([9 << 2]) + b"abc", limit=10)
 
 
 def test_refuses_a_literal_length_cut_short():
-    with pytest.raises(SnappyError, match="input"):
+    with pytest.raises(SnappyError, match="literal length runs past the input"):
         decompress(_varint(10) + bytes([60 << 2]), limit=10)
 
 
@@ -125,14 +147,14 @@ def test_refuses_a_literal_length_cut_short():
     [bytes([0b01]), bytes([0b10 | (3 << 2), 1]), bytes([0b11 | (3 << 2), 1, 0, 0])],
 )
 def test_refuses_a_copy_offset_cut_short(tag):
-    with pytest.raises(SnappyError, match="input"):
+    with pytest.raises(SnappyError, match="copy offset runs past the input"):
         decompress(_varint(8) + _literal(b"abcd") + tag, limit=8)
 
 
 def test_refuses_a_truncated_varint():
-    with pytest.raises(SnappyError, match="varint"):
+    with pytest.raises(SnappyError, match="preamble varint is truncated or too long"):
         decompress(b"\x80\x80", limit=100)
-    with pytest.raises(SnappyError, match="varint"):
+    with pytest.raises(SnappyError, match="preamble varint is truncated or too long"):
         decompress(b"", limit=100)
 
 
@@ -144,17 +166,17 @@ def test_refuses_a_varint_over_32_bits():
 
 
 def test_refuses_a_varint_that_never_ends():
-    with pytest.raises(SnappyError, match="varint"):
+    with pytest.raises(SnappyError, match="preamble varint is truncated or too long"):
         decompress(b"\xff" * 11 + b"\x01", limit=2**40)
 
 
 def test_refuses_trailing_bytes():
     # declared 3, the literal fills it, one more tag byte follows: that is a
     # copy or literal with nothing left to write, refused as trailing bytes
-    with pytest.raises(SnappyError, match="trailing"):
+    with pytest.raises(SnappyError, match="trailing bytes after the declared length"):
         decompress(_varint(3) + _literal(b"abc") + b"\x00", limit=3)
 
 
 def test_refuses_output_shorter_than_declared():
-    with pytest.raises(SnappyError, match="shorter"):
+    with pytest.raises(SnappyError, match="block is shorter than its declared length"):
         decompress(_varint(10) + _literal(b"abc"), limit=10)

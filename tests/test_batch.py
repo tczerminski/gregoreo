@@ -337,6 +337,25 @@ def test_a_conflict_inside_one_batch_leaves_no_trace():
     assert [type(r.event) for r in entries] == [SeriesDefined, SampleAppended]
 
 
+def test_a_staleness_nan_resent_after_a_restart_is_a_duplicate():
+    # The case that needs the NaN's bits to survive the log: Prometheus
+    # marks a series stale, the answer is lost, gregoreo restarts, and the
+    # resend meets a sample rebuilt from the WAL, not the one in memory.
+    medium, store = _medium_store()
+    assert store.append_batch([(CPU_A, 1, STALE_NAN)]).rejected == ()
+    store.close()
+    medium = medium.crash()
+    restarted = TimeSeriesStore(WalEventLog(medium.open("log")))
+    before = _written(medium)
+
+    result = restarted.append_batch([(CPU_A, 1, STALE_NAN)])
+    assert result.rejected == () and result.duplicates == (0,)
+    assert _written(medium) == before
+    # Another NaN at that time is not the same sample, after a restart too.
+    [(index, error)] = restarted.append_batch([(CPU_A, 1, OTHER_NAN)]).rejected
+    assert index == 0 and isinstance(error, SampleConflict)
+
+
 def test_nan_duplicate_is_bitwise():
     _, store = _medium_store()
     store.append(CPU_A, timestamp=1, value=STALE_NAN)

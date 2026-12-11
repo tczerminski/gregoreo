@@ -128,7 +128,12 @@ class SeriesRegistry:
         return [(sid, self._by_id[sid].labels) for sid in self._matching(matcher)]
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
-        """The events one sample produces; changes no state (see RecordBatch)."""
+        """The events one sample produces; changes no state (see RecordBatch).
+
+        `[]` for an exact duplicate (a retained sample with the same time and
+        value, bit for bit): accepted, and nothing to write. A refusal raises
+        (OutOfOrderSample, SampleConflict), never returns `[]`.
+        """
         return self.batch().record(labels, sample)
 
     def batch(self, oldest: int | None = None, newest: int | None = None) -> RecordBatch:

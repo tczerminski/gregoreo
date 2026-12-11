@@ -690,7 +690,10 @@ class TenantLog:
         created with the log id for a new log; a newest segment without a
         whole snapshot (a crash during a roll; it holds no events) is
         deleted, after making sure the segment before it has one; a log
-        without segments gets its first, beginning with the empty snapshot.
+        without segments gets its first, beginning with the empty snapshot;
+        and the oldest retained segment's snapshot is read (strictly, as a
+        closed segment is), kept for `first_snapshot()`: the store seeds the
+        HA leaders from it before it replays (docs/adr/0034).
 
         Then, lazily: the catalog's definitions and drops whose segment is
         gone (LSN below the first retained segment), in LSN order, then
@@ -699,7 +702,10 @@ class TenantLog:
         checked: its header names this log and its start, its records
         follow the frame, a closed one ends where the next begins, and its
         hash is the next one's PREV_HASH (the oldest retained segment's own
-        PREV_HASH can't be checked: its predecessor is gone). Definitions
+        PREV_HASH can't be checked: its predecessor is gone). The HA leader
+        changes are held to the leaders replayed from the oldest snapshot
+        (_Leaders), and every later segment's snapshot is decoded in full
+        and its HA section compared with that replay. Definitions
         and drops the catalog lacks are appended to it, the torn tails of
         the catalog and the active segment cut, and the catalog's other
         generations deleted, once every segment has passed, so a refused
@@ -941,13 +947,19 @@ class TenantLog:
                 raise WalCorrupted(f"segment {start} does not follow the one before it")
             if number:
                 # docs/adr/0034. Every later snapshot's HA section against
-                # the replay up to it: a snapshot the store restarts from
-                # with other leaders than its log's would lead differently
-                # than the live store did. Options were comparing only the
-                # newest (the one a store restarts from, but retention makes
-                # an older one the first, which the leaders are seeded from)
-                # or every one (this). The cost: every snapshot is decoded
-                # at every start, not only the newest.
+                # the replay up to it. Not for damaged bytes: the hash chain
+                # and the frame CRCs catch those already. This catches a
+                # writer bug: a well-formed snapshot whose leaders disagree
+                # with its own log. A store restarting from it would lead
+                # differently than the live store did, and once retention
+                # deletes the segments before it, it becomes the first
+                # snapshot, the seed of the leaders, and nothing is left to
+                # contradict it. So it is caught while the log behind it
+                # still exists. Options were comparing only the newest (the
+                # one a store restarts from, but it misses an older one that
+                # retention later makes the seed) or every one (this). The
+                # cost: every snapshot is decoded at every start, not only
+                # the newest.
                 assert reader.snapshot is not None
                 leaders.agree(start, snapshot_codec.decode(reader.snapshot))
             for lsn, rtype, payload in reader.rest():

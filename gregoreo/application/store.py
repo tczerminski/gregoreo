@@ -504,7 +504,8 @@ class TimeSeriesStore:
         return result.lsns[0]
 
     def append_batch(self, samples: Iterable[tuple[Mapping[str, str], int, float]]) -> BatchResult:
-        """Append many samples with one write and one sync (group commit).
+        """Append many samples as one record and one sync (group commit), or
+        a few records, each synced before the next, if they don't fit one.
 
         Every sample is validated first; a sample out of order (also against
         an earlier one of the same series in this batch) or one the log can't

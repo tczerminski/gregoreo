@@ -195,8 +195,12 @@ def test_resend_after_crash_writes_each_sample_once():
     # Prometheus resends a batch it got no 2xx for: the first send may have
     # been written whole, torn, or not at all. Whatever the crash kept, the
     # resend must be accepted (no 400) and leave every sample in the WAL once.
-    # The tenant log, small segments: the batch spans several, so the
-    # duplicates are found in samples recovery rebuilt from more than one.
+    # The tenant log, with segments so small that the first send's record
+    # fills segment 0 past its size: the log rolls, and the next start
+    # restores from the new segment's snapshot and replays segment 0
+    # behind it. So the duplicates are found among samples recovery
+    # rebuilt across a roll, not only in one segment's tail. (The batch
+    # itself is one record, in one segment: a record never spans two.)
     batch = [({"__name__": "cpu", "host": h}, t, t / 10) for t in (1, 2, 3) for h in "ab"]
 
     def send(m: MemoryMedium) -> None:
@@ -208,9 +212,12 @@ def test_resend_after_crash_writes_each_sample_once():
         send(m)  # the first send
         send(m)  # the retry, after a restart: the response was lost
 
+    snapshots = []
+
     def check(m: MemoryMedium) -> None:
         send(m)  # the retry, after the crash
-        entries = TenantLog(m.crash(), segment_size=64).recover()[1]
+        snapshot, entries = TenantLog(m.crash(), segment_size=64).recover()
+        snapshots.append(snapshot.lsn)
         written = Counter(
             (r.event.series_id, r.event.sample)
             for r in entries
@@ -221,3 +228,6 @@ def test_resend_after_crash_writes_each_sample_once():
     # The retry adds no write to the first send's: it wrote nothing at all.
     writes = for_each_failure(scenario, check)
     assert writes > 5 and writes == for_each_failure(send, check)
+    # Every check restored from a rolled segment's snapshot, not segment 0's
+    # empty one: the path the comment above describes was the one taken.
+    assert snapshots and all(lsn > 0 for lsn in snapshots)
