@@ -1,5 +1,13 @@
 # gregoreo
 
+[![CI](https://github.com/tczerminski/gregoreo/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/tczerminski/gregoreo/actions/workflows/ci.yml)
+[![Benchmark](https://github.com/tczerminski/gregoreo/actions/workflows/bench.yml/badge.svg?branch=master)](https://github.com/tczerminski/gregoreo/actions/workflows/bench.yml)
+[![branch coverage: 100%, enforced](https://img.shields.io/badge/branch%20coverage-100%25%2C%20enforced-brightgreen)](docs/adr/0024-tested-like-sqlite.md)
+[![tested like SQLite](https://img.shields.io/badge/tested%20like-SQLite-0f80cc)](#testing)
+[![Python 3.13](https://img.shields.io/badge/python-3.13-3776ab)](pyproject.toml)
+[![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)](pyproject.toml)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+
 A time series database in Python where alerting checks are part of the write
 path instead of a separate system polling it.
 
@@ -289,6 +297,53 @@ uv run python -m bench stack-report bench/results/stack-<run>
 
 It reports the whole stack (CPU, RSS, disk, detection latency) first, and
 storage alone and alerting alone as a breakdown, in `STACK.md` (ADR 0014).
+
+## Testing
+
+gregoreo is a database whose WAL is the source of truth: a bug in it loses
+acknowledged samples or alert history for good, and nobody notices until an
+incident isn't alerted. So it is tested the way [SQLite is](https://www.sqlite.org/testing.html),
+adapted to a Python prototype ([ADR 0024](docs/adr/0024-tested-like-sqlite.md)).
+Correctness first, speed later ([ADR 0022](docs/adr/0022-python-prototype-correctness-first-rust-later.md)).
+
+- **100% branch coverage, enforced.** Every `pytest` runs coverage with
+  `branch = true` and `fail_under = 100`, on Linux and macOS in CI. Branch,
+  not line: an `if` whose `else` never ran is an untested decision. Below
+  100, a new untested branch would hide among old ones. The gate holds
+  without the fuzz tests too, so coverage comes from behaviour tests, not
+  from random inputs that happen to pass through. The handful of
+  `# pragma: no cover` lines each say why (the other OS's sync call, an
+  exhaustive `match`).
+- **A failure at every write.** `tests/faults.for_each_failure` runs a
+  scenario on an in-memory medium that fails at write 1, then 2, 3, ... —
+  once cleanly and once leaving a torn, half-written record — and after
+  each checks what a restart sees: nothing acknowledged is lost, and the
+  log always opens again. SQLite's anomaly loop, for every scenario
+  that writes durably: appends, deliveries, rolls, retention, drops,
+  catalog compaction, the audit log.
+- **Every decoder fuzzed.** Each decoder of bytes from disk has a
+  Hypothesis test: any bytes, damaged or random, give either exactly what
+  was written (it re-encodes to the same bytes) or `WalCorrupted`, never
+  another exception. The first run found two real bugs.
+- **Recovery refuses, and refusing changes nothing.** Each check recovery
+  makes (a record of another log, a broken hash chain, a catalog that
+  disagrees with the segments, an audit that leads the log, ...) has a
+  test that it refuses to start, and that the files on the medium are
+  byte for byte what they were before. An operator can always look at
+  the evidence.
+- **Equivalence state machines.** Hypothesis drives random sequences of
+  writes, crashes, rolls, restarts and retention, and checks that a store
+  recovered from a snapshot is indistinguishable from one replayed from
+  the whole log: the same state, the same alerts, the same audit, the same
+  bytes on disk.
+- **The same randomness in CI.** CI loads a derandomized Hypothesis
+  profile, so a run is reproducible and coverage doesn't depend on luck;
+  locally the tests keep exploring new inputs.
+
+What isn't there, and why: MC/DC (no maintained tool measures it for
+Python; mutation testing is the occasional stronger check) and
+out-of-memory injection (Python has no reliable hook, and the prototype
+doesn't promise to survive it).
 
 ## Design decisions
 
