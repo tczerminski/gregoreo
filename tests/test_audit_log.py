@@ -18,6 +18,8 @@ from gregoreo.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
     DropReason,
     ErrorValue,
@@ -377,11 +379,28 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once():
     def check(m: MemoryMedium) -> None:
         # What the WAL kept of the run, the audit holds exactly once: the
         # uncrashed run's entries up to the log's end, no more, no fewer.
-        # What the restart itself writes comes after it: a DeliveryFailing,
-        # its notifier being down, if the crash took back the run's own.
+        # What the restart itself writes comes after it, and is exactly the
+        # facts it wrote to its WAL past the end: at most one, delivery's
+        # transition. A DeliveryFailing if the crash took back the run's own
+        # (its notifier is down, something is owed); a DeliveryRestored if
+        # the crash took back the run's Restored and nothing is pending.
         config, end = _config_in_force(m), _wal_end(m)
         with _store(m, Clock(1_000), config(), snap._down()) as s:
-            assert [e for e in s.audit() if e.lsn < end] == [e for e in every if e.lsn < end]
+            audit = list(s.audit())
+            written = list(s._log.read(end))
+        assert [e for e in audit if e.lsn < end] == [e for e in every if e.lsn < end]
+        tail = [e for e in audit if e.lsn >= end]
+        assert len(tail) <= 1
+        assert tail == [
+            (
+                DeliveryFailingEntry(r.lsn, r.event)
+                if isinstance(r.event, DeliveryFailing)
+                else DeliveryRestoredEntry(r.lsn, r.event)
+            )
+            for r in written
+            if isinstance(r.event, (DeliveryFailing, DeliveryRestored))
+        ]
+        assert all(isinstance(r.event, (DeliveryFailing, DeliveryRestored)) for r in written)
 
     assert for_each_failure(_scenario, check, deletes=True) > 50
 

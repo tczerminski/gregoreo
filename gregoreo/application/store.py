@@ -1,6 +1,6 @@
 import logging
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
@@ -124,7 +124,9 @@ class EventLog(Protocol):
         snapshot is followed by every event that moved them since."""
         ...
 
-    def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]: ...
+    # A generator, not just an Iterator: subscribe closes a read it leaves
+    # early, before it appends (a quarantine's fact).
+    def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]: ...
 
     def next_series_id(self) -> int:
         """Once every recovered event is read: no new series may get an ID below
@@ -1094,7 +1096,10 @@ class TimeSeriesStore:
         # the registry may have forgotten a series warm-up still meets.
         wanted: dict[SeriesId, Labels] = {}
         failed: tuple[Recorded[DomainEvent], Exception] | None = None
-        for entry in self._log.read():
+        # Closed before a quarantine appends its fact: no read left suspended
+        # on the log while it is written to.
+        entries = self._log.read()
+        for entry in entries:
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
@@ -1121,6 +1126,7 @@ class TimeSeriesStore:
                 failed = (entry, error)
                 break
         if failed is not None:
+            entries.close()
             self._quarantine(projection, *failed, labels_of=wanted.__getitem__)
             if self._unaudited:  # a check's fact; a plain projection gets none
                 self._audit([])

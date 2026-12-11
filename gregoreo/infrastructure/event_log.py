@@ -1,5 +1,5 @@
 import struct
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -287,7 +287,7 @@ class WalEventLog:
         for lsn, rtype, payload in self._wal.recover():
             yield from decode_record(lsn, rtype, payload)
 
-    def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
+    def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]:
         for lsn, rtype, payload in self._wal.read(start):
             yield from decode_record(lsn, rtype, payload)
 

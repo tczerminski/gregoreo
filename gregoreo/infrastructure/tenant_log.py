@@ -4,7 +4,7 @@ each segment beginning with a header and a snapshot (docs/adr/0027)."""
 import hashlib
 import os
 import struct
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from gregoreo.domain import (
@@ -1050,7 +1050,7 @@ class TenantLog:
         self._next_series_id = max(lineage.next_id, self._generation[1])
         self._recovered = True
 
-    def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
+    def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]:
         """Events from `start`: the catalog's for deleted segments, then the segments'."""
         first = next(iter(self._files))
         if start < first:
