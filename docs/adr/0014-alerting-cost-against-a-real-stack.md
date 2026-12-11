@@ -69,7 +69,7 @@ process.
   VictoriaMetrics keeps compressed data on disk. The totals show the cost
   of that, and it grows with time.
 - A full run takes about 1 h 40 min.
-- Measured (run stack-20261209T141008Z, commit 34534bf, M3 Pro; whole
+- Measured, fed the text format (run stack-20261209T141008Z, commit 34534bf, M3 Pro; whole
   stack: CPU in millicores / median RSS in MiB / median detection latency):
 
   | | gregoreo | VM + vmalert every 15 s | VM + vmalert every 60 s |
@@ -131,4 +131,34 @@ path into both stacks, but not the production one. With remote write in
   with an offset, which copy VictoriaMetrics keeps, and so its alerts'
   start times, would depend on the offset; the cost measured, a second
   copy received and thrown away, is the same.
+
+Measured on 2026-12-11 (commit 7697174 plus this change, M3 Pro), single
+quick-preset runs at N=1,000, K=10, vmalert every 15 s; one run each, so
+read the differences as large or small, not to the decimal. Whole stack,
+CPU in millicores / median detection latency:
+
+| input | gregoreo K=0 | gregoreo K=10 | VM alone | VM + vmalert |
+|---|---|---|---|---|
+| remote write | 5.1 | 5.35 / 64 ms | 5.45 | 7.99 / 44.9 s |
+| text | 2.35 | 2.69 / 39 ms | 5.06 | 7.04 / 42.9 s |
+| remote write, `--ha` | 8.9 | 9.1 / 102 ms | 5.5 | 7.7 / 46.0 s |
+
+- **Remote write costs gregoreo about twice the CPU of the text format**;
+  VictoriaMetrics' barely moves. Decoding snappy and protobuf by hand in
+  Python costs more than the text parser, which caches parsed label sets.
+  gregoreo's whole stack is still below VictoriaMetrics + vmalert at this
+  N, by less than over text.
+- **With `--ha` gregoreo is above VictoriaMetrics + vmalert** (9.1 against
+  7.7). The follower's requests are decoded in full before the HA filter
+  drops their samples. The WAL is the same size as without HA (0.6 MiB),
+  so the follower's samples are not written: a cost, not a correctness
+  problem.
+- Per ADR 0022 these numbers are recorded, not chased: the Python
+  prototype is not optimized. Where the cost would go: a decoder in Rust,
+  or a pre-parse that reads only the labels and drops a follower's
+  request before decoding its samples.
+- **Open: N=100,000.** A scrape is then 50 sequential, synced requests per
+  sender, 100 with `--ha`. Whether that fits in the 10 s scrape interval
+  is unmeasured; `generator_late_p99_s` in each row will show it on the
+  next full run.
 
