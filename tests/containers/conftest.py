@@ -53,10 +53,21 @@ from testcontainers.core.container import DockerContainer
 
 from gregoreo import open_memory_store, open_store
 from gregoreo.config import Config, load_config
-from gregoreo.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
+from gregoreo.domain import (
+    CheckQuarantined,
+    DeliveryFailing,
+    DeliveryRestored,
+    HaConfigApplied,
+    HaLeaderChanged,
+    SampleAppended,
+    SeriesDefined,
+)
 from gregoreo.domain.audit import (
+    CheckQuarantinedEntry,
     ConfigEntry,
     DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
     HaConfigEntry,
     HaLeaderEntry,
     TransitionEntry,
@@ -278,8 +289,10 @@ class Recorder:
 
 
 class Down:
-    """A notifier that is down: a fresh store opened to read the log delivers
-    nothing, so it writes nothing."""
+    """A notifier that is down, for a fresh store opened to read the log back. It
+    is never called: nothing is owed, so the start's delivery round sends
+    nothing and the store writes nothing. With something owed, that round
+    would fail and write a DeliveryFailing (docs/adr/0038)."""
 
     def notify(self, notification):
         raise RuntimeError("down: a store opened to read back delivers nothing")
@@ -509,7 +522,7 @@ def _logging(base: type, gregoreo: Gregoreo) -> type:
             self._body = super()._read_body()
             return self._body
 
-        def _reply(self, status: int, body: bytes) -> None:
+        def _reply(self, status: int, body: bytes, headers=()) -> None:
             path, _, query = self.path.partition("?")
             encoding = self.headers.get("Content-Encoding")
             logged = LoggedRequest(path, query, encoding, status, len(self._body or b""))
@@ -521,7 +534,7 @@ def _logging(base: type, gregoreo: Gregoreo) -> type:
                 # Decoded once already, by gregoreo, or it would not be a 204.
                 logged.samples, _ = decode_write_request(self.headers, self._body)
             gregoreo.requests.append(logged)
-            super()._reply(status, body)
+            super()._reply(status, body, headers)
 
     return Logged
 
@@ -810,6 +823,9 @@ _FACTS = {
     Delivered: (DeliveredEntry, "delivered"),
     HaLeaderChanged: (HaLeaderEntry, "change"),
     HaConfigApplied: (HaConfigEntry, "applied"),
+    CheckQuarantined: (CheckQuarantinedEntry, "fact"),
+    DeliveryFailing: (DeliveryFailingEntry, "fact"),
+    DeliveryRestored: (DeliveryRestoredEntry, "fact"),
 }
 
 

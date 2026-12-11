@@ -73,8 +73,10 @@ How it is built:
   `TRANSITION 0`, `CHECK_REMOVED 1`, `CONFIG_APPLIED 2`,
   `SERIES_DROPPED_OPERATOR 3`, `SERIES_DROPPED_TTL 4`,
   `RETENTION_FORCED 5`, `DELIVERED 6`, `HA_LEADER_CHANGED 7`,
-  `HA_CONFIG_APPLIED 8`. A config, a forced deletion, a delivery round and
-  an HA config are stored as the WAL's own payloads: one format, not two.
+  `HA_CONFIG_APPLIED 8`, `CHECK_QUARANTINED 9`, `DELIVERY_FAILING 10`,
+  `DELIVERY_RESTORED 11`. A config, a forced deletion, a delivery round, an
+  HA config and the three problem facts are stored as the WAL's own
+  payloads: one format, not two.
   Kind 7's body is the WAL's change payload, then the causing sample's
   LABELS and VALUE (a NaN is allowed, kept bit for bit).
 - **One write, one record, one sync: group commit (ADR 0013).** A batch
@@ -171,6 +173,39 @@ How it is built:
    box, not an add-on, and a plugin that misses a record loses it for good.
 3. **A separate audit log (this).** Costs a second file and a synced
    append per write that made something auditable.
+4. **The facts only in the audit, not in the WAL** (asked 2026-12-11,
+   once the audit held every fact: the readers seem to split cleanly,
+   dashboards reading samples and MCP the audit, so why keep the facts
+   twice?). Rejected:
+   - **The WAL's reader is recovery, and it needs the facts.** Samples
+     alone don't give the delivered position (`Delivered`), the checks in
+     force (`ConfigApplied`), the HA leader, the dropped series, a
+     quarantine (`CheckQuarantined`, read by recovery's pre-pass, ADR
+     0038) or whether delivery is failing. Some of them come from the
+     outside world and can't be derived again: that a webhook failed at
+     14:02 is known only because it was written down.
+   - **The audit would become a second source of truth.** It is derived
+     today: after a crash recovery catches it up from the WAL, so there is
+     never a question of which file is right. With facts only in it, a
+     state change would need two synced appends in two files, and a crash
+     between them would leave a disagreement with nothing to repair it
+     from. The single LSN order would split too, and three rules rest on
+     it: a leader change in its sample's record (one CRC, one sync, ADR
+     0034), a quarantine at exactly L (ADR 0038), and `audited_to` never
+     passing an unaudited decision.
+   - **What is duplicated is small.** Facts are transitions: a handful
+     against millions of samples. The rest doesn't overlap: samples and
+     definitions are only in the WAL, decisions with their deciding
+     sample only in the audit (the WAL derives them on replay). And the
+     duplicated facts share one format: kinds 2, 5, 6, 8 and 9 to 11 are
+     the WAL's own payloads.
+   - **The copy is what the audit is for:** it outlives retention, which
+     deletes the WAL's segments. Databases do the same: a short-lived log
+     as the truth, longer-lived views derived from it.
+
+   Worth revisiting only if facts became a real share of the WAL's size;
+   then the question would be how to share one LSN order across two
+   files, not which file to drop.
 
 ## Consequences
 

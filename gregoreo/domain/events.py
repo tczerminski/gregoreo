@@ -170,6 +170,178 @@ class HaConfigApplied:
     at: int
 
 
+# How many characters of an exception's message a fact keeps. Cut, not whole:
+# a check can raise with a message of any size (a repr of a huge dict), and a
+# fact must fit a record. Options were bytes (a cut could split a UTF-8
+# character, so the decoder would have to cope with half of one) or
+# characters (this). 512 characters is at most 2 KiB of UTF-8, far below a
+# record, and enough for any message a person reads.
+MAX_ERROR_MESSAGE = 512
+# And of its type's name. Bounded too: a class name has no limit (type()
+# takes 70,000 characters), and one past 64 KiB of UTF-8 could not be
+# written. 128 covers any real name, dotted or generated, at 512 bytes at most.
+MAX_ERROR_TYPE = 128
+
+
+@dataclass(frozen=True, slots=True)
+class ErrorValue:
+    """An error as a value in a fact: its type's name and its message.
+
+    Never the exception object: a fact is written to the log and read back
+    by another process, so it holds what can be stored and compared, not
+    a traceback and its frames.
+    """
+
+    type: str
+    message: str
+
+    def __post_init__(self) -> None:
+        # Checked, not cut again: `of` cuts, so a longer one is a caller's
+        # bug or bytes the encoder never wrote (decoders refuse those).
+        # Options were cutting here too (a decoder would then accept bytes
+        # we never write, and silently change them) or this.
+        if len(self.type) > MAX_ERROR_TYPE:
+            raise ValueError(f"error type longer than {MAX_ERROR_TYPE} characters")
+        if len(self.message) > MAX_ERROR_MESSAGE:
+            raise ValueError(f"error message longer than {MAX_ERROR_MESSAGE} characters")
+        # Checked here, not first in the encoder: a fact that can't be
+        # encoded would fail where it is written, after the decision to
+        # write it. `of` escapes, so only a caller building one by hand gets here.
+        for text in (self.type, self.message):
+            try:
+                text.encode("utf-8")
+            except UnicodeEncodeError:
+                raise ValueError(f"error text not UTF-8 encodable: {text!r}") from None
+
+    @classmethod
+    def of(cls, error: BaseException) -> ErrorValue:
+        """The error as a value; never raises, whatever the exception is.
+
+        A quarantine must be written, not turn into a stopped store
+        (docs/adr/0007), so nothing the exception or its type does may stop
+        this, and what it gives must always encode.
+
+        - A `__str__` that raises gives "<unprintable TYPE>". Options were
+          repr(error) (it can raise too, a custom __repr__ as easily as
+          __str__, and then a third fallback is needed) or this fixed text.
+        - The type's name is guarded the same way: a metaclass can make
+          `__name__` a property that raises or returns a non-str, 42 say
+          (both "<unnamed>"), so the name is no safer than the message.
+        - Each is read and escaped inside its guard, with str's own encode,
+          not the value's: a str subclass can override encode, and
+          `__name__` or `__str__` can return one. Options were coercing
+          with str.__str__ first (a second copy, the same result) or
+          calling str.encode unbound (this).
+        - Text that isn't UTF-8 encodable (lone surrogates: a file name
+          decoded with os.fsdecode) is escaped with backslashreplace.
+          Options were "replace" (each becomes "?", losing what the byte
+          was, which is what a person debugging wants) or backslashreplace
+          (this: "\\udcff", readable and exact).
+        - Both are cut, the name to MAX_ERROR_TYPE and the message to
+          MAX_ERROR_MESSAGE characters, after escaping, because escaping
+          lengthens (one surrogate is six characters escaped).
+        """
+        try:
+            name = _encodable(type(error).__name__)[:MAX_ERROR_TYPE]
+        except Exception:
+            name = "<unnamed>"
+        try:
+            text = _encodable(str(error))
+        except Exception:
+            text = f"<unprintable {name}>"
+        return cls(name, text[:MAX_ERROR_MESSAGE])
+
+
+def _encodable(text: object) -> str:
+    """`text` as a plain str that UTF-8 can encode; TypeError for anything not a str."""
+    if not isinstance(text, str):
+        raise TypeError(f"not a str: {type(text).__name__}")
+    return str.encode(text, "utf-8", "backslashreplace").decode("utf-8")
+
+
+@dataclass(frozen=True, slots=True)
+class QuarantineCause:
+    """The sample a check was applying when it raised: its series' labels, time and
+    value, and its LSN, the failed one.
+
+    In the fact, not looked up by LSN: retention may have deleted the record
+    at that LSN, and the audit must build the same entry from the fact alone
+    live and on catch-up (docs/adr/0031). `value` may be NaN, kept bit for bit.
+    """
+
+    labels: Labels
+    timestamp: int
+    value: float
+    lsn: int
+
+
+@dataclass(frozen=True, slots=True)
+class CheckQuarantined:
+    """Check `identity` (name@version) raised applying the event at `failed_lsn`,
+    and is quarantined from there on.
+
+    `cause` is the sample being applied, None when the event was not a
+    sample (a definition, a drop, a config). `at` is wall clock, ms, like
+    ConfigApplied.at: evidence of when, nothing decides by it. A record of
+    its own, synced: the quarantine is a fact a restart must find, not
+    decide again, because a check that raised live (an environmental cause)
+    may not raise on replay.
+    """
+
+    identity: str
+    failed_lsn: int
+    cause: QuarantineCause | None
+    error: ErrorValue
+    at: int
+
+    def __post_init__(self) -> None:
+        # The cause is the sample being applied at the failed LSN, so its LSN
+        # is that one. Checked, as ConfigApplied's identities are: the store
+        # never writes another, so a decoder getting one reads bytes we
+        # didn't write. Both are kept rather than the cause's dropped: the
+        # cause is a value of its own (the audit's entry), whole with its LSN.
+        if self.cause is not None and self.cause.lsn != self.failed_lsn:
+            raise ValueError(
+                f"cause at LSN {self.cause.lsn}, not at the failed LSN {self.failed_lsn}"
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryFailing:
+    """Delivery failed: the first failed round after a successful one, or after the
+    start. Names the notification that failed: check, version, group and LSN.
+
+    `group` is None for a removed check's closing (docs/adr/0026), as in
+    Delivery.group. Not the empty Labels: that is a real group, the one of
+    a check without independent_by, so it can't also mean "no group".
+
+    Only this transition is a fact, not every failed round: those go to the
+    log line, or a notifier down for an hour would fill the WAL with the same
+    fact. `at` is wall clock, ms, evidence only.
+    """
+
+    check: str
+    version: str
+    group: Labels | None
+    lsn: int
+    error: ErrorValue
+    at: int
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryRestored:
+    """Written at the first delivery round that ends without a failure while a
+    delivery problem is open (after a DeliveryFailing), a round with nothing
+    pending included: pending can empty without a send (a later CheckRemoved
+    supersedes what was owed), and the problem must still close.
+
+    Only `at`, wall clock, ms: what was delivered, if anything, is the
+    round's Delivered, written before it, so a copy here could only disagree.
+    """
+
+    at: int
+
+
 # Delivered joined the domain events with docs/adr/0017: who was told, how,
 # where and when is part of an all-in-one alerting box, not bookkeeping.
 # ConfigApplied with docs/adr/0026: which checks ran when is what an audit
@@ -178,7 +350,9 @@ class HaConfigApplied:
 # SeriesDropped with docs/adr/0030: forgetting a series is a fact the log
 # must replay, not a side effect of a file somewhere. HaLeaderChanged and
 # HaConfigApplied with docs/adr/0034: who leads a cluster, and by which
-# rule, decides which samples exist.
+# rule, decides which samples exist. CheckQuarantined, DeliveryFailing and
+# DeliveryRestored with problems as facts: a problem a restart must find,
+# and a view (/status, the audit) must explain, is in the log.
 type DomainEvent = (
     SeriesDefined
     | SampleAppended
@@ -188,6 +362,9 @@ type DomainEvent = (
     | SeriesDropped
     | HaLeaderChanged
     | HaConfigApplied
+    | CheckQuarantined
+    | DeliveryFailing
+    | DeliveryRestored
 )
 
 

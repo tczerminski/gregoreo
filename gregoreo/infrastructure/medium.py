@@ -33,9 +33,9 @@ class RecordFile(Protocol):
         in any other are damage, and cutting them would hide it.
 
         `cut=False` leaves a torn tail for `cut_tail`, and the file is not
-        recovered until then (append and read refuse). For a log of several
-        files, refused as a whole and then left exactly as found: every file
-        is checked before any is cut (docs/adr/0027). The options were this,
+        recovered until then: append refuses, read stops at the tail. For a
+        log of several files, refused as a whole and then left exactly as
+        found: every file is checked before any is cut (docs/adr/0027). The options were this,
         recovering a second time to cut (a second read of a 64 MiB active
         segment at every start), or cutting at the first append (a branch
         on every write, for a rule only recovery needs).
@@ -55,7 +55,10 @@ class RecordFile(Protocol):
         """
         ...
 
-    def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]: ...
+    def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
+        """The valid records from `start`; also while a torn tail waits for
+        `cut_tail`, up to it (append refuses until the cut)."""
+        ...
 
     def append(self, rtype: int, payload: bytes) -> int: ...
 
@@ -186,7 +189,9 @@ class MemoryRecordFile:
         self._end, self._torn_at = at, None
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
-        end = self.end
+        # Up to a torn tail waiting for cut_tail too, as WriteAheadLog.read.
+        self._medium._check_alive()
+        end = self._torn_at if self._torn_at is not None else self.end
         boundary = False
         for entry in list(self._file.entries):
             if isinstance(entry, _Torn) or entry[0] >= end:

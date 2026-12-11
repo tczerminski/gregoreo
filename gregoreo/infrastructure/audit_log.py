@@ -41,8 +41,11 @@ from collections.abc import Callable, Iterator, Sequence
 from enum import IntEnum
 
 from gregoreo.domain import (
+    CheckQuarantined,
     ConfigApplied,
     Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
     DropReason,
     HaConfigApplied,
     HaLeaderChanged,
@@ -54,10 +57,13 @@ from gregoreo.domain.audit import (
     DATA_EVENTS,
     Audited,
     AuditEntry,
+    CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
     DropCause,
     HaConfigEntry,
     HaLeaderEntry,
@@ -81,14 +87,20 @@ from gregoreo.infrastructure.event_log import (
     RecordType,
     _decode_str,
     _encode_str,
+    decode_check_quarantined,
     decode_config,
     decode_delivered,
+    decode_delivery_failing,
+    decode_delivery_restored,
     decode_ha_config_applied,
     decode_ha_leader_changed,
     decode_labels,
     decode_retention_forced,
+    encode_check_quarantined,
     encode_config,
     encode_delivered,
+    encode_delivery_failing,
+    encode_delivery_restored,
     encode_ha_config_applied,
     encode_ha_leader_changed,
     encode_labels,
@@ -114,6 +126,9 @@ class AuditKind(IntEnum):
     DELIVERED = 6
     HA_LEADER_CHANGED = 7
     HA_CONFIG_APPLIED = 8
+    CHECK_QUARANTINED = 9
+    DELIVERY_FAILING = 10
+    DELIVERY_RESTORED = 11
 
 
 _FLAG = struct.Struct("<B")  # 0: the write ends in this record; 1: it goes on
@@ -136,6 +151,13 @@ _COUNT = struct.Struct("<I")
 _TTL = struct.Struct("<qIQQ")
 # HA_LEADER_CHANGED: the WAL's change payload, then the causing sample's
 # LABELS and VALUE (NaN kept bit for bit). HA_CONFIG_APPLIED: the WAL's payload.
+# CHECK_QUARANTINED, DELIVERY_FAILING, DELIVERY_RESTORED: the WAL's payloads,
+# as the facts' own records hold them (event_log.py). Why the WAL's payload
+# and not an audit-only layout: each fact already names everything by labels
+# and strings, never IDs, so it reads on its own; a second format would be a
+# second codec to fuzz and to keep in step. Options were an audit layout
+# (e.g. leaving the error out to save bytes: the error is the point of the
+# entry) or this.
 
 
 # --- from what the store hands over to an entry -------------------------------------
@@ -208,6 +230,21 @@ def _ha_config(audited: Audited) -> HaConfigEntry:
     return HaConfigEntry(audited.lsn, audited.event)
 
 
+def _check_quarantined(audited: Audited) -> CheckQuarantinedEntry:
+    assert isinstance(audited.event, CheckQuarantined)
+    return CheckQuarantinedEntry(audited.lsn, audited.event)
+
+
+def _delivery_failing(audited: Audited) -> DeliveryFailingEntry:
+    assert isinstance(audited.event, DeliveryFailing)
+    return DeliveryFailingEntry(audited.lsn, audited.event)
+
+
+def _delivery_restored(audited: Audited) -> DeliveryRestoredEntry:
+    assert isinstance(audited.event, DeliveryRestored)
+    return DeliveryRestoredEntry(audited.lsn, audited.event)
+
+
 # Every type the audit keeps, to what makes its entry. With DATA_EVENTS it
 # covers every DomainEvent, plus the store's decisions (a test checks it):
 # a type added later without an encoder here fails that test, and the write
@@ -221,6 +258,9 @@ AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
     Delivered: _delivered,
     HaLeaderChanged: _ha_leader,
     HaConfigApplied: _ha_config,
+    CheckQuarantined: _check_quarantined,
+    DeliveryFailing: _delivery_failing,
+    DeliveryRestored: _delivery_restored,
 }
 
 __all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditKind", "AuditLog"]
@@ -247,6 +287,9 @@ _KINDS: dict[type, AuditKind] = {
     DeliveredEntry: AuditKind.DELIVERED,
     HaLeaderEntry: AuditKind.HA_LEADER_CHANGED,
     HaConfigEntry: AuditKind.HA_CONFIG_APPLIED,
+    CheckQuarantinedEntry: AuditKind.CHECK_QUARANTINED,
+    DeliveryFailingEntry: AuditKind.DELIVERY_FAILING,
+    DeliveryRestoredEntry: AuditKind.DELIVERY_RESTORED,
 }
 
 
@@ -257,9 +300,10 @@ def kind_of(entry: AuditEntry) -> AuditKind:
 def encode_body(entry: AuditEntry) -> bytes:
     """An entry's body, the bytes after SOURCE_LSN|KIND; never empty.
 
-    Config, forced retention, delivery rounds and both HA facts as the WAL's
-    own payloads and entries (event_log.py): already self-contained (a leader
-    change names its cluster and replicas, not IDs), so one format, not two.
+    Config, forced retention, delivery rounds, both HA facts and the three
+    problem facts as the WAL's own payloads and entries (event_log.py):
+    already self-contained (a leader change names its cluster and replicas,
+    not IDs), so one format, not two.
     ValueError for a number or a string the layout can't hold.
     """
     try:
@@ -316,8 +360,14 @@ def _encode_body(entry: AuditEntry) -> bytes:
                 + encode_labels(entry.sample.labels)
                 + _VALUE.pack(entry.sample.value)
             )
-        case HaConfigEntry():  # pragma: no branch (the nine kinds are every entry)
+        case HaConfigEntry():
             return encode_ha_config_applied(entry.applied)
+        case CheckQuarantinedEntry():
+            return encode_check_quarantined(entry.fact)
+        case DeliveryFailingEntry():
+            return encode_delivery_failing(entry.fact)
+        case DeliveryRestoredEntry():  # pragma: no branch (the twelve kinds are every entry)
+            return encode_delivery_restored(entry.fact)
 
 
 def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
@@ -353,6 +403,12 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 entry = HaLeaderEntry(lsn, change, DecidingSample(labels, value))
             case AuditKind.HA_CONFIG_APPLIED:
                 entry = HaConfigEntry(lsn, decode_ha_config_applied(body))
+            case AuditKind.CHECK_QUARANTINED:
+                entry = CheckQuarantinedEntry(lsn, decode_check_quarantined(body))
+            case AuditKind.DELIVERY_FAILING:
+                entry = DeliveryFailingEntry(lsn, decode_delivery_failing(body))
+            case AuditKind.DELIVERY_RESTORED:
+                entry = DeliveryRestoredEntry(lsn, decode_delivery_restored(body))
             case _:
                 raise WalCorrupted(f"unknown audit kind {kind}")
     except ValueError as error:

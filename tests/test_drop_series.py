@@ -95,6 +95,7 @@ def _log_only(m: MemoryMedium) -> TenantLog:
     """The medium's log, recovered, without a store: to write what a store never would."""
     log = TenantLog(m, 1 << 20)
     list(log.recover()[1])
+    log.finish_recovery()
     return log
 
 

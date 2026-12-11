@@ -1,6 +1,15 @@
 from collections.abc import Callable, Iterator, Sequence
 
-from gregoreo.domain import ConfigApplied, Delivered, DomainEvent, HaConfigApplied, Recorded
+from gregoreo.domain import (
+    CheckQuarantined,
+    ConfigApplied,
+    Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
+    DomainEvent,
+    HaConfigApplied,
+    Recorded,
+)
 from gregoreo.domain.audit import Audited, AuditEntry
 from gregoreo.domain.snapshot import Snapshot
 
@@ -22,7 +31,16 @@ class MemoryEventLog:
         for index, count in enumerate(batch):
             yield index, [self._next() for _ in range(count)]
 
-    def append[E: (Delivered, ConfigApplied, HaConfigApplied)](self, event: E) -> list[Recorded[E]]:
+    def append[
+        E: (
+            Delivered,
+            ConfigApplied,
+            HaConfigApplied,
+            CheckQuarantined,
+            DeliveryFailing,
+            DeliveryRestored,
+        )
+    ](self, event: E) -> list[Recorded[E]]:
         return [Recorded(self._next(), event)]
 
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
@@ -39,7 +57,16 @@ class MemoryEventLog:
         return None  # nothing kept, so nothing to seed HA leaders from
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
-        raise NotImplementedError("the memory log keeps no history")
+        # Recovery reads the log twice (problems as facts: the pre-pass, then
+        # the replay through `read`), before anything is written: then there
+        # is no history to keep, and nothing is the true answer. After a
+        # write, history is what this log leaves out.
+        if self._lsn >= 0:
+            raise NotImplementedError("the memory log keeps no history")
+        return iter(())
+
+    def finish_recovery(self) -> None:
+        pass  # nothing kept, so nothing to repair
 
     def next_series_id(self) -> int:
         return 0  # keeps nothing, so no series it doesn't replay

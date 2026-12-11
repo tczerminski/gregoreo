@@ -4,12 +4,15 @@ each segment beginning with a header and a snapshot (docs/adr/0027)."""
 import hashlib
 import os
 import struct
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from gregoreo.domain import (
+    CheckQuarantined,
     ConfigApplied,
     Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
     HaConfigApplied,
     HaLeaderChanged,
@@ -337,10 +340,14 @@ class TenantLog:
         # store seeds HA leaders from, and recovery checks them from
         # (docs/adr/0034).
         self._first: Snapshot | None = None
-        # Set when recover's events have all been read: only then are the
-        # active segment's hash and events start known, so writing or rolling
-        # before is a caller's bug, refused rather than chaining a wrong hash.
+        # Set by finish_recovery, after recover's events have all been read:
+        # only then are the active segment's hash and events start known and
+        # its torn tail cut, so writing or rolling before is a caller's bug,
+        # refused rather than chaining a wrong hash.
         self._recovered = False
+        # What finish_recovery repairs, once recover's events are all read:
+        # (definitions and drops the catalog lacks, the next series ID).
+        self._unrepaired: tuple[list[tuple[int, SeriesDefined | SeriesDropped]], int] | None = None
         # One above every series ID recovery met, dropped or not: the
         # catalog's definitions of series whose drop aged out are met but
         # not replayed, so the registry can't count them itself.
@@ -425,9 +432,18 @@ class TenantLog:
         known = [t for t in (self._newest[start], *timestamps) if t is not None]
         self._newest[start] = max(known, default=None)
 
-    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaConfigApplied)](
-        self, event: E
-    ) -> list[Recorded[E]]:
+    def append[
+        E: (
+            Delivered,
+            ConfigApplied,
+            RetentionForced,
+            SeriesDropped,
+            HaConfigApplied,
+            CheckQuarantined,
+            DeliveryFailing,
+            DeliveryRestored,
+        )
+    ](self, event: E) -> list[Recorded[E]]:
         """Write a fact; a drop's record(s) each followed by its catalog entry.
 
         `pack_fact` splits and encodes everything first, so a fact that
@@ -705,11 +721,11 @@ class TenantLog:
         PREV_HASH can't be checked: its predecessor is gone). The HA leader
         changes are held to the leaders replayed from the oldest snapshot
         (_Leaders), and every later segment's snapshot is decoded in full
-        and its HA section compared with that replay. Definitions
-        and drops the catalog lacks are appended to it, the torn tails of
-        the catalog and the active segment cut, and the catalog's other
-        generations deleted, once every segment has passed, so a refused
-        log is left exactly as it was found.
+        and its HA section compared with that replay. The repairs
+        (definitions and drops the catalog lacks appended, the torn tails cut,
+        the catalog's other generations deleted) wait for finish_recovery,
+        after every event was read and the reader refused nothing, so a
+        refused log is left exactly as it was found.
         """
         names = self._medium.names()
         starts = sorted(
@@ -765,9 +781,10 @@ class TenantLog:
             self._files.pop(dropped).close()
             del self._newest[dropped]
             if starts:
-                # Deleted once every older segment has passed its checks
-                # (end of _replay): a refused log is left as found, this file
-                # too. Only events would make it matter, and it has none.
+                # Deleted once every older segment has passed its checks and
+                # the reader its own (finish_recovery): a refused log is left
+                # as found, this file too. Only events would make it matter,
+                # and it has none.
                 self._dropped = dropped
             else:
                 # The log's first segment, about to be created again under
@@ -1008,13 +1025,42 @@ class TenantLog:
                 f"the log ends at {reader.end}"
             )
         self._hash, self._events_start = reader.hash, reader.events_start
-        # Every check passed: now the torn tails go, before anything is
-        # appended after them (the catalog repair below, the next batch).
-        assert self._catalog is not None
-        self._catalog.cut_tail()
-        file.cut_tail()
-        self._audit.finish(self._log_id)
         self._audited = starts[-1]
+        # Every check of the log passed; its repairs wait for the reader's
+        # (finish_recovery), which may still refuse it. The next series ID is
+        # the larger of two: the header's counts IDs compacted away, which no
+        # entry holds any more; the lineage's counts definitions written
+        # since the header, which it doesn't.
+        self._unrepaired = (missing, max(lineage.next_id, self._generation[1]))
+
+    def finish_recovery(self) -> None:
+        """Make recovery's repairs, once every recovered event was read and the
+        reader refused nothing; then the log takes writes.
+
+        The repairs: the torn tails cut (catalog, active segment, audit), a
+        newest segment without a whole snapshot and the catalog's other
+        generations deleted, the definitions and drops the catalog lacks
+        appended. Deferred to here, out of the read, so that a log refused
+        by its reader (the store, for a snapshot section that is not its
+        check type's, say: what only a replay up to the snapshot can tell)
+        is left exactly as found too, as one refused by this log's own
+        checks is (docs/adr/0024, docs/adr/0030). Options were making them
+        at the end of the read (what this log did: a reader refusing after
+        it, or reading the log a second time, found the medium changed),
+        or the reader checking all it checks before the read ends (it
+        can't: a snapshot section is restored only after the registry was
+        replayed up to it), or this.
+        """
+        if self._unrepaired is None:
+            raise RuntimeError("read every recovered event before finishing recovery")
+        missing, next_series_id = self._unrepaired
+        self._unrepaired = None
+        # Now the torn tails go, before anything is appended after them (the
+        # catalog repair below, the next batch).
+        assert self._catalog is not None and self._audit is not None
+        self._catalog.cut_tail()
+        self._active.cut_tail()
+        self._audit.finish(self._log_id)
         if self._dropped is not None:
             self._medium.delete(segment_name(self._dropped))
             self._dropped = None
@@ -1032,13 +1078,10 @@ class TenantLog:
         # first, then catalog), and a crash in the middle of the repair
         # leaves a catalog the next recovery continues from.
         self._repair(missing)
-        # The larger of the two: the header's counts IDs compacted away,
-        # which no entry holds any more; the lineage's counts definitions
-        # written since the header, which it doesn't.
-        self._next_series_id = max(lineage.next_id, self._generation[1])
+        self._next_series_id = next_series_id
         self._recovered = True
 
-    def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
+    def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]:
         """Events from `start`: the catalog's for deleted segments, then the segments'."""
         first = next(iter(self._files))
         if start < first:
@@ -1047,9 +1090,14 @@ class TenantLog:
                 (lsn, e) for lsn, e in _generation_entries(self._catalog.read()) if lsn < first
             ]
             yield from (r for r in _below(entries) if r.lsn >= start)
-        for info, file in zip(self.segments(), list(self._files.values()), strict=True):
-            if info.end > start:
-                yield from _decode_all(file.read(max(start, info.start)))
+        # By the next segment's start, not by segments(): the active one's end
+        # is unknown while its torn tail waits for finish_recovery, and the
+        # store replays through here before that.
+        starts = list(self._files)
+        files = list(self._files.values())
+        for begin, after, file in zip(starts, [*starts[1:], None], files, strict=True):
+            if after is None or after > start:
+                yield from _decode_all(file.read(max(start, begin)))
 
     def close(self) -> None:
         for file in self._files.values():

@@ -8,9 +8,13 @@ import zlib
 import pytest
 
 from gregoreo.domain import (
+    CheckQuarantined,
     ConfigApplied,
     Delivery,
+    DeliveryFailing,
+    ErrorValue,
     Labels,
+    QuarantineCause,
     Recorded,
     Sample,
     SampleAppended,
@@ -33,6 +37,11 @@ from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlerts
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure.event_log import (
+    RecordType,
+    encode_check_quarantined,
+    encode_delivery_failing,
+)
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
@@ -263,6 +272,19 @@ def test_restore_replaces_what_open_alerts_held():
 # --- the snapshot -----------------------------------------------------------
 
 
+BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
+# A quarantine with its cause, at a failed LSN below the fact's (3000).
+_QUARANTINED = CheckQuarantined(
+    "a@v1",
+    2900,
+    QuarantineCause(Labels.of({"__name__": "cpu", "é": "ü"}), 7, float("inf"), 2900),
+    BOOM,
+    1_700_000_000_000,
+)
+# A removed check's closing failed: no group (DeliveryFailing.group None).
+_FAILING = DeliveryFailing("gone", "v0", None, 50, ErrorValue("OSError", ""), 1)
+
+
 def _snapshot(**kw) -> Snapshot:
     alerts = OpenAlerts()
     alerts.record(_transition("a", "v1", 1, 100, FIRING))
@@ -281,6 +303,7 @@ def _snapshot(**kw) -> Snapshot:
         config=ConfigApplied("abc123", ("a@v1", "b@v1"), 1_700_000_000_000),
         ha_config=HaConfig("gregoreo_cluster", "__replica__", 30_000),
         ha_leaders={"prod-eu": ("prometheus-0", 1_000), "prød": ("b", 2**64 - 1)},
+        problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILING)),
     )
     fields.update(kw)
     return Snapshot(**fields)
@@ -300,6 +323,18 @@ def _empty() -> Snapshot:
         # again starts from them (docs/adr/0034).
         _snapshot(ha_config=None),
         _snapshot(ha_leaders={}),
+        # The open problems (problems as facts): none, a quarantine without a
+        # cause, a failing delivery of an alert (a group, the empty one).
+        _snapshot(problems=()),
+        _snapshot(problems=(Recorded(3000, dataclasses.replace(_QUARANTINED, cause=None)),)),
+        _snapshot(problems=(Recorded(1, dataclasses.replace(_FAILING, group=Labels.of({}))),)),
+        # A quarantine with a second fact failing earlier (an L' recovery wrote).
+        _snapshot(
+            problems=(
+                Recorded(3000, _QUARANTINED),
+                Recorded(3100, dataclasses.replace(_QUARANTINED, failed_lsn=5, cause=None)),
+            )
+        ),
     ],
 )
 def test_snapshot_round_trips(snapshot):
@@ -336,6 +371,17 @@ def test_encoding_is_deterministic_whatever_the_dict_order():
 def test_a_snapshot_has_no_ha_section_unless_given_one():
     # What every snapshot was before HA: HA off, no leaders.
     assert (_empty().ha_config, _empty().ha_leaders) == (None, {})
+
+
+def test_a_snapshot_has_no_problems_unless_given_them():
+    assert _empty().problems == ()
+
+
+def test_problems_are_written_in_lsn_order_whatever_the_order_given():
+    # The store gives them sorted (Problems.state); the codec does not rely on it.
+    a = _snapshot(problems=(Recorded(3000, _QUARANTINED), Recorded(3500, _FAILING)))
+    b = _snapshot(problems=(Recorded(3500, _FAILING), Recorded(3000, _QUARANTINED)))
+    assert snapshot_codec.encode(a) == snapshot_codec.encode(b)
 
 
 def test_truncated_snapshot_payload_is_corruption():
@@ -396,7 +442,7 @@ _LABELS_NONE = _ZERO
 _NO_HA = b"\x00"
 
 
-def _stream(body: bytes, version: int = 2) -> list[bytes]:
+def _stream(body: bytes, version: int = 3) -> list[bytes]:
     return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
@@ -409,8 +455,10 @@ def _body(
     pending=_ZERO,
     ha=_NO_HA,
     leaders=_ZERO,
+    problems=_ZERO,
+    pos=_POS,
 ):
-    return _POS + config + checks + stamps + decided + closed + pending + ha + leaders
+    return pos + config + checks + stamps + decided + closed + pending + ha + leaders + problems
 
 
 def _ha(cluster=b"c", replica=b"r", timeout=5) -> bytes:
@@ -435,7 +483,13 @@ def test_a_snapshot_of_the_format_before_ha_is_refused():
     # No legacy formats (the user's rule): version 1 had no HA section, and
     # is refused by its number, not misread as a body cut short.
     with pytest.raises(WalCorrupted, match="unknown snapshot version 1"):
-        snapshot_codec.decode(_stream(_body()[: -len(_NO_HA + _ZERO)], version=1))
+        snapshot_codec.decode(_stream(_body()[: -len(_NO_HA + _ZERO + _ZERO)], version=1))
+
+
+def test_a_snapshot_of_the_format_before_problems_is_refused():
+    # Version 2 had no problems section: refused by its number, as version 1.
+    with pytest.raises(WalCorrupted, match="unknown snapshot version 2"):
+        snapshot_codec.decode(_stream(_body()[: -len(_ZERO)], version=2))
 
 
 def test_the_crafted_empty_body_is_a_valid_snapshot():
@@ -522,9 +576,12 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads):
 @pytest.mark.parametrize(
     ("body", "match"),
     [
-        (_body(ha=b"", leaders=b""), "truncated HA config"),  # the body ends before it
+        (
+            _body(ha=b"", leaders=b"", problems=b""),
+            "truncated HA config",
+        ),  # the body ends before it
         (_body(ha=b"\x02"), "bad HA config flag 2"),
-        (_body(ha=_ha()[:-1], leaders=b""), "truncated HA config"),  # timeout cut
+        (_body(ha=_ha()[:-1], leaders=b"", problems=b""), "truncated HA config"),  # timeout cut
         (_body(ha=_ha(replica=b"c")), "HA config not as we write them: .*must differ"),
         (_body(ha=_ha(timeout=0)), "HA config not as we write them: .*failover_timeout"),
         (_body(ha=_ha(cluster=b"\xff")), "bad string"),
@@ -532,7 +589,7 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads):
         (_body(leaders=_n(2, _leader("y"), _leader("x"))), "HA leaders not sorted or not unique"),
         (_body(leaders=_n(2, _leader("x"), _leader("x", "b"))), "HA leaders not sorted"),
         (_body(leaders=_n(1, _leader("x")[:-1])), "truncated snapshot"),
-        (_body(leaders=_n(1, _str("x"))), "truncated string"),
+        (_body(leaders=_n(1, _str("x")), problems=b""), "truncated string"),
     ],
 )
 def test_a_damaged_ha_section_is_corruption(body, match):
@@ -602,3 +659,96 @@ def test_check_snapshot_naming_more_state_bytes_than_it_holds_is_refused():
     data = struct.pack("<I", 1) + struct.pack("<QI", 1, 100) + bytes(19)
     with pytest.raises(MalformedState, match="truncated"):
         ThresholdCheck("hot", {"__name__": "cpu"}, 5.0).restore(data, AnyLabels())
+
+
+# --- the open problems (problems as facts) -----------------------------------------
+
+# A snapshot at LSN 1000, so problems below it can be crafted.
+_AT_1000 = struct.pack("<qq", 1000, -1)
+
+
+def _problem(lsn: int, event, rtype=None, payload=None) -> bytes:
+    """One open problem: LSN|RTYPE|LENGTH, then its fact's payload as its record holds it."""
+    if payload is None:
+        encode = (
+            encode_check_quarantined
+            if isinstance(event, CheckQuarantined)
+            else encode_delivery_failing
+        )
+        payload = encode(event)
+    if rtype is None:
+        rtype = (
+            RecordType.CHECK_QUARANTINED
+            if isinstance(event, CheckQuarantined)
+            else RecordType.DELIVERY_FAILING
+        )
+    return struct.pack("<QBI", lsn, rtype, len(payload)) + payload
+
+
+def _q(identity="a@v1", failed_lsn=10) -> CheckQuarantined:
+    return CheckQuarantined(identity, failed_lsn, None, BOOM, 5)
+
+
+def test_a_crafted_problems_section_is_valid():
+    # The control for the problem cases below.
+    snapshot = snapshot_codec.decode(
+        _stream(_body(pos=_AT_1000, problems=_n(2, _problem(20, _q()), _problem(30, _FAILING))))
+    )
+    assert snapshot.problems == (Recorded(20, _q()), Recorded(30, _FAILING))
+
+
+def test_a_quarantine_s_second_fact_failing_earlier_is_valid():
+    # What Problems holds after recovery wrote a fact for an earlier L':
+    # the opening fact, and the one the check now stops at.
+    snapshot = snapshot_codec.decode(
+        _stream(
+            _body(pos=_AT_1000, problems=_n(2, _problem(20, _q()), _problem(30, _q(failed_lsn=5))))
+        )
+    )
+    assert snapshot.problems == (Recorded(20, _q()), Recorded(30, _q(failed_lsn=5)))
+
+
+@pytest.mark.parametrize(
+    ("problems", "match"),
+    [
+        (_n(1), "truncated snapshot"),
+        (_n(1, _problem(20, _q())[:-1]), "truncated snapshot"),
+        (_n(1, _problem(20, _q())) + b"x", "trailing bytes in snapshot"),
+        # The fact's own decoder refuses its bytes (a bad cause flag).
+        (_n(1, _problem(20, _q(), payload=b"\x00" * 16 + b"\x02")), "quarantine cause flag"),
+        # A closing fact never opens a problem; nor does any other record.
+        (_n(1, _problem(20, _q(), rtype=RecordType.DELIVERY_RESTORED)), "unknown problem"),
+        (_n(1, _problem(20, _q(), rtype=RecordType.CONFIG_APPLIED)), "unknown problem"),
+        (_n(2, _problem(30, _q("b@1"))), "truncated"),
+        (_n(2, _problem(30, _q("b@1")), _problem(20, _q())), "problems not sorted"),
+        (_n(2, _problem(20, _q("b@1")), _problem(20, _q())), "problems not sorted"),
+        # One open problem per kind and subject, as the projection holds them.
+        (_n(2, _problem(20, _q()), _problem(30, _q())), "two open problems"),
+        (_n(2, _problem(20, _q()), _problem(30, _q(failed_lsn=11))), "two open problems"),
+        (
+            _n(
+                3,
+                _problem(20, _q()),
+                _problem(30, _q(failed_lsn=5)),
+                _problem(40, _q(failed_lsn=3)),
+            ),
+            "two open problems",
+        ),
+        (_n(2, _problem(20, _FAILING), _problem(30, _FAILING)), "two open problems"),
+        # Opened after the snapshot was taken: the snapshot is at 1000.
+        (_n(1, _problem(1000, _q())), "after its snapshot"),
+        # The fact's failed LSN not below its own: as a record, refused.
+        (_n(1, _problem(20, _q(failed_lsn=20))), "failed LSN 20 not below its own, 20"),
+        (_n(1, _problem(20, _q(failed_lsn=21))), "not below its own"),
+    ],
+)
+def test_a_damaged_problems_section_is_corruption(problems, match):
+    with pytest.raises(WalCorrupted, match=match):
+        snapshot_codec.decode(_stream(_body(pos=_AT_1000, problems=problems)))
+
+
+def test_an_unencodable_problem_is_a_value_error():
+    with pytest.raises(ValueError):
+        snapshot_codec.encode(_snapshot(problems=(Recorded(-1, _FAILING),)))
+    with pytest.raises(ValueError):
+        snapshot_codec.encode(_snapshot(problems=(Recorded(1, "not a fact"),)))

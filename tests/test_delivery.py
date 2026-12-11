@@ -4,11 +4,23 @@ import pytest
 
 from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import Delivered, Delivery, Labels, Receipt, SampleAppended
-from gregoreo.domain.checks import AlertTransition, CheckState, ThresholdCheck
+from gregoreo.domain import (
+    Delivered,
+    Delivery,
+    DeliveryFailing,
+    DeliveryRestored,
+    ErrorValue,
+    Labels,
+    Receipt,
+    SampleAppended,
+)
+from gregoreo.domain.checks import AlertTransition, CheckRemoved, CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import RecordType, WalEventLog
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.wal import WriteAheadLog
+from tests.faults import for_each_failure
+from tests.test_drop_series import _store as _tenant_store
+from tests.test_retention import Clock
 
 FIRING = CheckState.FIRING
 CPU = {"__name__": "cpu"}
@@ -250,7 +262,8 @@ def _memory_store(medium, projections=(), notifier=None) -> TimeSeriesStore:
 def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
     # Two checks fire on one sample. The first goes out to nobody (no
     # receipts), the second fails: the position can't pass their shared LSN
-    # and there is no fact to record, so the round leaves no record.
+    # and nothing went out to anyone, so the round leaves no Delivered; its
+    # failure is a fact (problems as facts), the only record it leaves.
     class SilentThenDown:
         def __init__(self) -> None:
             self.calls = 0
@@ -267,7 +280,7 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
     fired = store.append(CPU, timestamp=1, value=1.0)
     assert [t.lsn for t in store.pending] == [fired]
     rtypes = [rtype for _, rtype, _ in medium.crash().open("log").recover()]
-    assert rtypes == [RecordType.CONFIG_APPLIED, RecordType.EVENTS]  # the config, the sample
+    assert rtypes == [RecordType.CONFIG_APPLIED, RecordType.EVENTS, RecordType.DELIVERY_FAILING]
 
 
 def test_delivery_rounds_go_to_plain_projections_not_to_observers():
@@ -297,3 +310,201 @@ def test_delivery_rounds_go_to_plain_projections_not_to_observers():
     for observer in (live, late):
         assert not any(isinstance(e, Delivered) for e in observer.events)
         assert any(isinstance(e, SampleAppended) for e in observer.events)
+
+
+# --- problems as facts: delivery's two-state machine ------------------------------
+
+
+def _store_on(medium, projections=(), notifier=None) -> TimeSeriesStore:
+    return TimeSeriesStore(WalEventLog(medium.open("log")), list(projections), notifier, lambda: 7)
+
+
+def _logged(medium) -> list:
+    log = WalEventLog(medium.crash().open("log"))
+    try:
+        return list(log.recover()[1])
+    finally:
+        log.close()
+
+
+def _problem_facts(medium) -> list:
+    kinds = (Delivered, DeliveryFailing, DeliveryRestored)
+    return [r.event for r in _logged(medium) if isinstance(r.event, kinds)]
+
+
+def test_failing_then_recovering_delivery_writes_one_failing_and_one_restored():
+    medium, notifier = MemoryMedium(), FlakyNotifier(down=True)
+    store = _store_on(medium, [cpu_high()], notifier)
+    fired = store.append(CPU, timestamp=1, value=1.0)  # round 1 fails
+    store.deliver()  # round 2 fails
+    store.deliver()  # round 3 fails
+    assert [p.kind for p in store.problems()] == ["delivery_failing"]
+    notifier.down = False
+    store.deliver()  # delivers
+    assert store.problems() == ()
+    failing = DeliveryFailing(
+        "cpu_high",
+        cpu_high().version,
+        Labels.of({}),
+        fired,
+        ErrorValue("RuntimeError", "notifier is down"),
+        7,
+    )
+    facts = _problem_facts(medium)
+    assert [type(f) for f in facts] == [DeliveryFailing, Delivered, DeliveryRestored]
+    assert facts[0] == failing
+    assert facts[2] == DeliveryRestored(7)
+
+
+def test_a_round_that_sends_then_fails_writes_delivered_then_failing():
+    medium = MemoryMedium()
+    checks = [cpu_high(), ThresholdCheck("cpu_very_high", CPU, threshold=0.95)]
+    store = _store_on(medium, checks, FlakyNotifier(fail_on_calls=(2,)))
+    fired = store.append(CPU, timestamp=1, value=1.0)
+    records = [r for r in _logged(medium) if isinstance(r.event, (Delivered, DeliveryFailing))]
+    assert [type(r.event) for r in records] == [Delivered, DeliveryFailing]
+    assert records[0].lsn < records[1].lsn
+    sent, failed = records[0].event, records[1].event
+    assert [d.check for d in sent.deliveries] == ["cpu_high"]
+    # Named by its full identity: check, version, group and LSN.
+    assert (failed.check, failed.version, failed.group, failed.lsn) == (
+        "cpu_very_high",
+        checks[1].version,
+        Labels.of({}),
+        fired,
+    )
+
+
+def test_a_failing_round_while_failing_writes_nothing_more():
+    medium, notifier = MemoryMedium(), FlakyNotifier(down=True)
+    store = _store_on(medium, [cpu_high()], notifier)
+    store.append(CPU, timestamp=1, value=1.0)
+    store.append(CPU, timestamp=2, value=0.1)
+    store.deliver()
+    assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailing]
+
+
+def test_a_healthy_round_with_no_problem_writes_no_fact():
+    medium = MemoryMedium()
+    store = _store_on(medium, [cpu_high()], FlakyNotifier())
+    store.append(CPU, timestamp=1, value=1.0)
+    store.deliver()  # nothing pending, nothing open: nothing at all
+    assert [type(f) for f in _problem_facts(medium)] == [Delivered]
+
+
+def test_restored_is_written_by_a_round_with_nothing_pending():
+    # A check added at runtime owes nothing across a restart (its decisions
+    # are not replayed), so pending empties without anything being sent:
+    # the problem must still close.
+    medium = MemoryMedium()
+    store = _store_on(medium, (), FlakyNotifier(down=True))
+    store.subscribe(cpu_high())
+    store.append(CPU, timestamp=1, value=1.0)  # fails: DeliveryFailing
+    assert [p.kind for p in store.problems()] == ["delivery_failing"]
+
+    medium = medium.crash()
+    notifier = FlakyNotifier()
+    store = _store_on(medium, (), notifier)
+    assert (store.pending, notifier.calls) == ((), 0)
+    assert store.problems() == ()
+    assert [type(f) for f in _problem_facts(medium)] == [DeliveryFailing, DeliveryRestored]
+
+
+def test_a_failing_closing_names_no_group():
+    # A removed check's closing (CheckRemoved) is about every alert of it,
+    # so the fact's group is None, as in Delivery.group.
+    medium = MemoryMedium()
+    store = _store_on(medium, [cpu_high()], FlakyNotifier())
+    store.append(CPU, timestamp=1, value=1.0)  # FIRING, delivered
+    medium = medium.crash()
+    store = _store_on(medium, (), FlakyNotifier(down=True))  # the check goes
+    [closing] = store.pending
+    assert isinstance(closing, CheckRemoved)
+    [failed] = [f for f in _problem_facts(medium) if isinstance(f, DeliveryFailing)]
+    assert (failed.check, failed.version, failed.group, failed.lsn) == (
+        "cpu_high",
+        cpu_high().version,
+        None,
+        closing.lsn,
+    )
+
+
+def test_the_facts_are_audited_in_lsn_order_with_their_batch():
+    # A quarantine during a batch and a failure in its round: each fact goes
+    # into the audit of the write it happened in, sorted by LSN with the
+    # decisions around it, never alone (ADR 0031: auditing it alone would
+    # move the audit past decisions not yet in it).
+    class Buggy(ThresholdCheck):
+        def evaluate(self, current, sample):
+            if sample.value == 666.0:
+                raise ZeroDivisionError("bug")
+            return super().evaluate(current, sample)
+
+    def healthy():
+        return [cpu_high(), ThresholdCheck("cpu_very_high", CPU, 0.95)]
+
+    m = MemoryMedium()
+    checks = [Buggy("buggy", CPU, 0.9), *healthy()]
+    with _tenant_store(m, Clock(5), checks, FlakyNotifier(fail_on_calls=(2,))) as store:
+        [_, poisoned] = store.append_batch([(CPU, 1, 0.1), (CPU, 2, 666.0)]).lsns
+        entries = list(store.audit())
+    kinds = [type(e).__name__ for e in entries]
+    assert kinds == [
+        "ConfigEntry",
+        "TransitionEntry",  # cpu_high fires at the poisoned sample
+        "TransitionEntry",  # cpu_very_high too
+        "CheckQuarantinedEntry",
+        "DeliveredEntry",  # cpu_high went out
+        "DeliveryFailingEntry",  # cpu_very_high did not
+    ]
+    assert [e.lsn for e in entries] == sorted(e.lsn for e in entries)
+    assert entries[1].lsn == entries[2].lsn == poisoned < entries[3].lsn
+    # And a restart's catch-up leaves them as they are.
+    with _tenant_store(m.crash(), Clock(5), healthy(), FlakyNotifier(down=True)) as store:
+        assert list(store.audit())[: len(entries)] == entries
+
+
+def _failing_scenario(medium) -> None:
+    notifier = FlakyNotifier(down=True)
+    store = _store_on(medium, [cpu_high()], notifier)
+    store.append(CPU, timestamp=1, value=1.0)  # fails: DeliveryFailing
+    store.append(CPU, timestamp=2, value=0.1)  # fails again: no fact
+    notifier.down = False
+    store.deliver()  # Delivered, then DeliveryRestored
+
+
+def test_a_crash_appending_a_delivery_fact_stops_the_store():
+    # ADR 0024's sweep over every write, the facts' included: a failed
+    # append raises (for_each_failure refuses a scenario that swallows it),
+    # and the log holds a prefix of the uncrashed run's, each fact once or
+    # not at all. A restart then takes delivery's state from the last fact:
+    # with its notifier down it writes a DeliveryFailing only if none is
+    # open, so the facts still alternate, and its problem is open exactly
+    # when the last one is a DeliveryFailing.
+    whole = MemoryMedium()
+    _failing_scenario(whole)
+    every = _logged(whole)
+    assert [
+        type(r.event) for r in every if isinstance(r.event, (DeliveryFailing, DeliveryRestored))
+    ] == [
+        DeliveryFailing,
+        DeliveryRestored,
+    ]
+
+    def check(medium) -> None:
+        kept = _logged(medium)
+        assert kept == every[: len(kept)]
+        medium = medium.crash()  # _logged killed it, as a crash would
+        store = _store_on(medium, [cpu_high()], FlakyNotifier(down=True))
+        facts = [
+            type(e)
+            for e in _problem_facts(medium)
+            if isinstance(e, (DeliveryFailing, DeliveryRestored))
+        ]
+        assert facts == [DeliveryFailing, DeliveryRestored, DeliveryFailing][: len(facts)]
+        assert [p.kind for p in store.problems()] == (
+            ["delivery_failing"] if facts[-1:] == [DeliveryFailing] else []
+        )
+
+    # The config, two samples, DeliveryFailing, Delivered, DeliveryRestored.
+    assert for_each_failure(_failing_scenario, check) == 6

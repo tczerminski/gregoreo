@@ -818,6 +818,11 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     def append(self, values):
         super().append(values)
 
+    # With every host, as append: see quiet.
+    @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
+    def raise_in_apply(self, values):
+        super().raise_in_apply(values)
+
     # With every host: a ms without them would leave the gap in their series
     # that warm-up can't see past (see quiet).
     @rule(

@@ -47,6 +47,7 @@ def _segment(start: int) -> str:
 def _recovered(m: MemoryMedium, segment_size: int = 64) -> TenantLog:
     log = TenantLog(m, segment_size=segment_size)
     list(log.recover()[1])
+    log.finish_recovery()
     return log
 
 
@@ -485,10 +486,10 @@ def test_every_write_failure_during_reconciliation_recovers():
         # Records written to the WAL alone, as a crash before the catalog leaves them.
         for i in range(1, 4):
             log._write(RecordType.EVENTS, TenantLog.encode([_definition(i)]).data)
-        list(TenantLog(m, segment_size=64).recover()[1])
+        _recovered(m)
 
     def check(m: MemoryMedium) -> None:
-        list(TenantLog(m, segment_size=64).recover()[1])
+        _recovered(m)
         assert _catalog(m) == _segment_definitions(m)
 
     # Creating the log (catalog header and end, the audit's header, segment
@@ -505,6 +506,7 @@ def test_a_new_log_begins_catalog_generation_zero_with_an_empty_base():
     m = MemoryMedium()
     log = TenantLog(m, new_log_id=lambda: bytes(range(16)))
     list(log.recover()[1])
+    log.finish_recovery()
     assert CATALOG == "series.00000000000000000000.catalog"
     assert sorted(m.names()) == sorted([AUDIT, CATALOG, _segment(0)])
     header, end = m.open(CATALOG).recover()

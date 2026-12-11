@@ -15,23 +15,31 @@ from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.domain import (
+    CheckQuarantined,
     ConfigApplied,
     Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
     DropReason,
+    ErrorValue,
     HaConfigApplied,
     HaLeaderChanged,
     Labels,
+    QuarantineCause,
     SeriesDropped,
     SeriesId,
     events,
 )
 from gregoreo.domain.audit import (
     Audited,
+    CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
     DropCause,
     HaConfigEntry,
     HaLeaderEntry,
@@ -72,6 +80,7 @@ from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrup
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.test_drop_series import _store, host
+from tests.test_event_log import FAILING, QUARANTINED, RESTORED
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -100,6 +109,7 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch):
     # avoid a cycle), so it is put in scope to evaluate the alias.
     monkeypatch.setattr(events, "Delivered", Delivered, raising=False)
     members = set(typing.get_args(DomainEvent.__value__)) | {AlertTransition, CheckRemoved}
+    assert members <= set(AUDITED) | DATA_EVENTS
     assert set(AUDITED) | DATA_EVENTS == members
     assert not set(AUDITED) & DATA_EVENTS
 
@@ -350,6 +360,7 @@ def _wal_end(m: MemoryMedium) -> int:
     log = TenantLog(m, 200)
     try:
         list(log.recover()[1])
+        log.finish_recovery()
         return log.segments()[-1].end
     finally:
         log.close()
@@ -369,22 +380,45 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once():
     def check(m: MemoryMedium) -> None:
         # What the WAL kept of the run, the audit holds exactly once: the
         # uncrashed run's entries up to the log's end, no more, no fewer.
+        # What the restart itself writes comes after it, and is exactly the
+        # facts it wrote to its WAL past the end: at most one, delivery's
+        # transition. A DeliveryFailing if the crash took back the run's own
+        # (its notifier is down, something is owed); a DeliveryRestored if
+        # the crash took back the run's Restored and nothing is pending.
         config, end = _config_in_force(m), _wal_end(m)
         with _store(m, Clock(1_000), config(), snap._down()) as s:
-            assert list(s.audit()) == [e for e in every if e.lsn < end]
+            audit = list(s.audit())
+            written = list(s._log.read(end))
+        assert [e for e in audit if e.lsn < end] == [e for e in every if e.lsn < end]
+        tail = [e for e in audit if e.lsn >= end]
+        assert len(tail) <= 1
+        assert tail == [
+            (
+                DeliveryFailingEntry(r.lsn, r.event)
+                if isinstance(r.event, DeliveryFailing)
+                else DeliveryRestoredEntry(r.lsn, r.event)
+            )
+            for r in written
+            if isinstance(r.event, (DeliveryFailing, DeliveryRestored))
+        ]
+        assert all(isinstance(r.event, (DeliveryFailing, DeliveryRestored)) for r in written)
 
     assert for_each_failure(_scenario, check, deletes=True) > 50
 
 
 def _owed_closing(m: MemoryMedium) -> None:
-    """A drop's closing still owed (the notifier went down) when retention
-    deletes the drop's segment, and nothing audited after the drop."""
+    """A drop's closing still owed (the notifier is down) when retention
+    deletes the drop's segment, and nothing audited after the drop.
+
+    Down from the start, so delivery's problem opens at the FIRING's round,
+    before the drop: had it opened at the drop's round, its DeliveryFailing
+    would be audited after the drop, and the audit would not end at it."""
     clock, notifier = Clock(1), snap.Notifier()
+    notifier.down = True
     with _store(m, clock, [_hot()], notifier, segment_size=64, retention=_SHORT) as s:
-        s.append(host("a"), 1, 99.0)  # FIRING, delivered
+        s.append(host("a"), 1, 99.0)  # FIRING, owed: DeliveryFailing
         s.append(host("b"), 1, 10.0)
-        notifier.down = True
-        s.drop_series({"host": "a"}, "decommissioned")  # its closing owed
+        s.drop_series({"host": "a"}, "decommissioned")  # its closing owed too
         for t in range(2, 40):
             clock.now = t
             s.append(host("b"), t, 10.0)
@@ -406,9 +440,14 @@ def test_a_drop_closing_owed_past_its_segment_restarts():
     m = MemoryMedium()
     _owed_closing(m)
     m = m.crash()
+    end = _wal_end(m)
     first = _restart_owed(m)
     drop = next(e for e in first if isinstance(e, OperatorDropEntry))
-    assert first[-1].lsn == drop.lsn  # nothing audited after it
+    # Nothing audited after it. The restart writes no DeliveryFailing of
+    # its own though its notifier is down: the old one's segment is gone,
+    # but the snapshot's problems say delivery's problem is open.
+    assert [e for e in first if e.lsn < end][-1].lsn == drop.lsn
+    assert [e for e in first if e.lsn >= end] == []
     assert not [
         n for n in TenantLog(m, 64).recover()[1] if isinstance(n.event, SeriesDropped)
     ]  # its segment is gone
@@ -454,9 +493,10 @@ def test_a_write_too_big_for_a_record_spans_several_and_reads_whole():
     closing = audit[-1]
     assert isinstance(closing, TransitionEntry) and closing.drop is not None
     assert closing.drop.note == _LONG_NOTE
-    # The header, the config's write, the trigger's write, then the drop's
-    # write: the drop and its closing, each with the note, in three records.
-    assert len(_audit_records(m)) == 1 + 1 + 1 + 3
+    # The header, the config's write, the trigger's write, its round's
+    # (the notifier is down: DeliveryFailing), then the drop's write: the
+    # drop and its closing, each with the note, in three records.
+    assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 3
 
 
 def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again():
@@ -526,7 +566,9 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record():
     with _store(m, clock, [per_host], snap._down(), segment_size=1 << 20, retention=retention) as s:
         before = len(_audit_records(m))
         s.append_batch([(h, 1_000, 99.0) for h in hosts])
-        assert len(_audit_records(m)) == before + 1
+        # The write's, then its round's: the round is a write of its own, and
+        # the notifier being down, it writes a DeliveryFailing.
+        assert len(_audit_records(m)) == before + 2
         assert len(_of(s, TransitionEntry)) == 50
         before = len(_audit_records(m))
         s.drop_series(CPU, "all of them")  # 50 closings
@@ -538,8 +580,10 @@ def test_a_write_deciding_many_alerts_adds_one_audit_record():
         pass  # the start delivers the 100 owed decisions in one round
     assert len(notifier.sent) == 100
     [(_, _, payload)] = _audit_records(m)[before:]
-    [round_] = decode_write(payload[1:])
+    # The round and the fact it ends in, delivery working again: one write.
+    [round_, restored] = decode_write(payload[1:])
     assert isinstance(round_, DeliveredEntry) and len(round_.delivered.deliveries) == 100
+    assert isinstance(restored, DeliveryRestoredEntry) and restored.lsn > round_.lsn
 
 
 def test_a_retention_pass_is_one_audit_write():
@@ -567,6 +611,7 @@ def test_a_segment_the_audit_has_not_reached_is_not_deleted():
     m = MemoryMedium()
     log = TenantLog(m, 32, new_log_id=lambda: snap.LOG_A)
     list(log.recover()[1])
+    log.finish_recovery()
     log.audit([])
     for t in (1, 2):
         list(log.append_encoded([log.encode([*_defined(t), *_sampled(t)])]))
@@ -1151,3 +1196,92 @@ def test_a_log_that_deletes_nothing_keeps_no_audit(tmp_path):
         s.append(host("a"), 1, 99.0)
         assert list(s.audit()) == []
     assert sorted(p.name for p in tmp_path.iterdir()) == ["wal"]
+
+
+# --- Problems as facts: quarantine, failing and restored delivery ---------------
+
+
+def test_problem_audit_kinds_are_the_ones_the_plan_fixes():
+    # Stored codes: changing one would change what an existing audit means.
+    assert (
+        AuditKind.CHECK_QUARANTINED,
+        AuditKind.DELIVERY_FAILING,
+        AuditKind.DELIVERY_RESTORED,
+    ) == (9, 10, 11)
+
+
+_PROBLEMS = [
+    *((q, CheckQuarantinedEntry) for q in QUARANTINED),
+    *((f, DeliveryFailingEntry) for f in FAILING),
+    *((r, DeliveryRestoredEntry) for r in RESTORED),
+]
+
+
+@pytest.mark.parametrize(("fact", "entry_type"), _PROBLEMS)
+def test_problem_facts_are_audited_whole_and_read_on_their_own(fact, entry_type):
+    entry = encode_entry(Audited(4096, fact))
+    assert entry == entry_type(4096, fact)
+    # The body is the fact's own WAL payload, byte for byte: bytes, not
+    # events, as a cause's NaN != NaN.
+    [record] = write_records([entry])
+    [back] = decode_write(record[1:])
+    assert encode_body(back) == encode_body(entry)
+    assert back.lsn == 4096
+
+
+def test_a_quarantine_audit_entry_keeps_its_cause_nan_bit_for_bit():
+    odd = struct.unpack("<d", struct.pack("<Q", 0x7FF8_0000_0000_0001))[0]
+    fact = CheckQuarantined(
+        "cpu@1", 7, QuarantineCause(Labels.of(CPU), 1, odd, 7), ErrorValue("E", "m"), 3
+    )
+    [back] = decode_write(encode_write([encode_entry(Audited(7, fact))]))
+    assert isinstance(back, CheckQuarantinedEntry)
+    assert back.fact.cause is not None
+    assert _bits(back.fact.cause.value) == _bits(odd)
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "match"),
+    [
+        (AuditKind.CHECK_QUARANTINED, b"\x00" * 3, "truncated quarantine"),
+        (
+            AuditKind.CHECK_QUARANTINED,
+            encode_body(CheckQuarantinedEntry(0, QUARANTINED[1])) + b"x",
+            "trailing bytes in quarantine",
+        ),
+        (AuditKind.DELIVERY_FAILING, b"\x00" * 3, "truncated delivery failing"),
+        (
+            AuditKind.DELIVERY_FAILING,
+            encode_body(DeliveryFailingEntry(0, FAILING[1])) + b"x",
+            "trailing bytes in delivery failing",
+        ),
+        (AuditKind.DELIVERY_RESTORED, b"\x00" * 3, "truncated delivery restored"),
+        (AuditKind.DELIVERY_RESTORED, b"\x00" * 9, "trailing bytes in delivery restored"),
+    ],
+)
+def test_a_damaged_problem_entry_is_corruption(kind, body, match):
+    with pytest.raises(WalCorrupted, match=match):
+        decode_body(kind, body, 0)
+
+
+def test_a_log_holding_problem_facts_recovers_with_their_audit_entries():
+    # Task 1 left such a log unrecoverable with an audit: no encoder. The
+    # facts are appended through the log API, as the store will (Task 3).
+    m = MemoryMedium()
+    log = TenantLog(m, 4096, new_log_id=lambda: snap.LOG_A)
+    list(log.recover()[1])
+    log.finish_recovery()
+    # A quarantine failed at LSN 0, below its own (refused otherwise).
+    facts = [QUARANTINED[2], FAILING[0], RESTORED[0]]
+    recorded = [r for fact in facts for r in log.append(fact)]
+    log.audit([Audited(r.lsn, r.event) for r in recorded])
+    log.close()
+
+    again = TenantLog(m.crash(), 4096, new_log_id=lambda: snap.LOG_A)
+    try:
+        _, events = again.recover()
+        assert [r.event for r in events] == facts
+        assert [(e.lsn, e.fact) for e in again.read_audit()] == [(r.lsn, r.event) for r in recorded]
+        assert again.audited_to() == recorded[-1].lsn
+    finally:
+        again.close()

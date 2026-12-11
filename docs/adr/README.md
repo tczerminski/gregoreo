@@ -10,8 +10,8 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0003 | [Sync every record; a torn tail is cut off, anything else is corruption](0003-sync-every-record-and-torn-tail-recovery.md) | Accepted |
 | 0004 | [Series are defined once in the log; samples carry a numeric ID](0004-series-definitions-and-ids.md) | Accepted |
 | 0005 | [Checks measure time from sample timestamps; NaN is no data](0005-data-time-in-checks.md) | Accepted |
-| 0006 | [Check decisions are delivered at least once](0006-at-least-once-delivery.md) | Accepted |
-| 0007 | [A projection whose apply raises is quarantined](0007-quarantine.md) | Accepted |
+| 0006 | [Check decisions are delivered at least once](0006-at-least-once-delivery.md) | Accepted; a stuck delivery made visible by 0038 |
+| 0007 | [A projection whose apply raises is quarantined](0007-quarantine.md) | Accepted; refined by 0038 (a quarantine is a fact in the log) |
 | 0008 | [Delivery position in a cursor file next to the log](0008-delivery-cursor-file.md) | Superseded by 0009 |
 | 0009 | [Delivery position is a DELIVERED record in the WAL; the store is one file](0009-delivered-records-in-the-wal.md) | Accepted; record shape superseded by 0017, one-file rule refined by 0018 and 0025 |
 | 0010 | [latest() answers from an inverted label index](0010-inverted-label-index-for-reads.md) | Accepted |
@@ -31,7 +31,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0024 | [Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders](0024-tested-like-sqlite.md) | Accepted |
 | 0025 | [The log is split into segments; series live on in a catalog](0025-segments-and-series-catalog.md) | Accepted; segment frame and rolling refined by 0027, drops in the catalog by 0030 |
 | 0026 | [Config comes from the repo; identity is name and content hash; ConfigApplied is in the log](0026-config-from-the-repo-identity-and-config-applied.md) | Accepted; closing of runtime-subscribed checks and alert level by 0028 |
-| 0027 | [Every segment begins with a header and a snapshot; recovery starts from the newest](0027-snapshot-at-the-start-of-each-segment.md) | Accepted; pending order and an announcement's missing value refined by 0028 |
+| 0027 | [Every segment begins with a header and a snapshot; recovery starts from the newest](0027-snapshot-at-the-start-of-each-segment.md) | Accepted; pending order and an announcement's missing value refined by 0028; repairs deferred to `finish_recovery` by 0038 |
 | 0028 | [A check is one alert; `independent_by` splits it](0028-a-check-is-one-alert.md) | Accepted; closing by a dropped series refined by 0030 |
 | 0029 | [Retention: a TTL per tenant, segments deleted at the roll](0029-retention-ttl-per-tenant.md) | Accepted; refined: the disk limit leaves out the audit log, 0031 |
 | 0030 | [Dropping series: a record in the log, and the alerts it closes say so](0030-dropping-series.md) | Accepted |
@@ -42,3 +42,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0035 | [Label names: `gregoreo_` for ours that stay in the data, `__x__` for ones never stored](0035-label-names-gregoreo-prefix-and-dunder.md) | Accepted |
 | 0036 | [The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle](0036-target-language-rust.md) | Accepted |
 | 0037 | [Labels are normalized by one rule on every ingest path, and the store refuses an empty value](0037-labels-normalized-at-ingest.md) | Accepted |
+| 0038 | [Problems are facts: in the log, in the audit, and at `/status`](0038-problems-are-facts.md) | Accepted |

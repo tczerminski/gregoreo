@@ -184,7 +184,9 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
 - **Recovery uses the newest generation that has its end.** A newer one
   without it is a crash while it was written, and older ones a crash
   before the old file's delete: both are deleted, but only once every
-  check has passed, as torn tails are cut (ADR 0027). It refuses
+  check has passed, as torn tails are cut (ADR 0027; since ADR 0038 the
+  repairs wait for `finish_recovery()`, after the store's own refusals
+  too). It refuses
   (`WalCorrupted`, the medium left as found):
   - generation files without a complete one (the one exception: no
     segment and only the first generation, a crash creating the log,

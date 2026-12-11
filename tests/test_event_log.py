@@ -6,17 +6,25 @@ and never with an event that was not written (docs/adr/0024). The fuzz
 tests (test_fuzz_decoders.py) look for the cases nobody thought of.
 """
 
+import dataclasses
+import os
 import struct
 
 import pytest
 
+from gregoreo.application.store import TimeSeriesStore
 from gregoreo.domain import (
+    CheckQuarantined,
     Delivered,
     Delivery,
+    DeliveryFailing,
+    DeliveryRestored,
     DropReason,
+    ErrorValue,
     HaConfigApplied,
     HaLeaderChanged,
     Labels,
+    QuarantineCause,
     Sample,
     SampleAppended,
     SeriesDefined,
@@ -24,18 +32,28 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.checks import CheckState
+from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
+from gregoreo.domain.registry import UnknownSeries
 from gregoreo.infrastructure.event_log import (
     EntryType,
     RecordType,
     WalEventLog,
+    decode_check_quarantined,
+    decode_delivery_failing,
+    decode_delivery_restored,
     decode_ha_config_applied,
     decode_record,
     decode_series_dropped,
+    encode_check_quarantined,
+    encode_delivery_failing,
+    encode_delivery_restored,
     encode_ha_config_applied,
     encode_series_dropped,
+    pack_fact,
 )
 from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.tenant_log import TenantLog
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
 SAMPLE, DEFINITION = b"\x00", b"\x01"
@@ -476,3 +494,446 @@ def test_a_damaged_ha_config_record_is_corruption(payload, match):
         decode_ha_config_applied(payload)
     with pytest.raises(WalCorrupted):
         list(_log_holding(RecordType.HA_CONFIG_APPLIED, payload).recover()[1])
+
+
+# --- Problems as facts: a quarantined check, failing and restored delivery ---
+
+# A quiet NaN with payload bits a plain float("nan") doesn't have: kept bit
+# for bit, so compared as bytes (NaN != NaN, and so would events holding it).
+ODD_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF8_0000_0000_0001))[0]
+CPU = Labels.of({"__name__": "cpu", "host": "ą"})
+ERROR = ErrorValue("ZeroDivisionError", "division by zero")
+
+
+def _bits(x: float) -> bytes:
+    return struct.pack("<d", x)
+
+
+def test_problem_codes_are_the_ones_the_plan_fixes():
+    # Stored codes: changing one would change what an existing log means.
+    assert (
+        RecordType.CHECK_QUARANTINED,
+        RecordType.DELIVERY_FAILING,
+        RecordType.DELIVERY_RESTORED,
+    ) == (18, 19, 20)
+
+
+def test_an_error_value_is_the_type_name_and_the_message_cut_to_512():
+    assert MAX_ERROR_MESSAGE == 512
+    error = ErrorValue.of(ValueError("x" * 2000))
+    assert error == ErrorValue("ValueError", "x" * 512)
+    assert len(error.message) == 512
+    # Cut by characters, not bytes: 512 of them however long each is in UTF-8.
+    assert ErrorValue.of(KeyError("ą")) == ErrorValue("KeyError", "'ą'")
+    assert ErrorValue.of(RuntimeError()) == ErrorValue("RuntimeError", "")
+
+
+def test_an_error_value_is_a_frozen_slotted_value():
+    error = ErrorValue("T", "m")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        error.message = "other"  # type: ignore[misc]
+    assert not hasattr(error, "__dict__")
+
+
+class Unprintable(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError("a __str__ that raises")
+
+
+def test_the_error_bounds_are_the_ones_chosen():
+    assert (MAX_ERROR_TYPE, MAX_ERROR_MESSAGE) == (128, 512)
+
+
+def test_an_error_value_is_made_from_any_exception():
+    # Never raises, whatever the exception: a quarantine must be written, not
+    # stop the store (docs/adr/0007). A lone surrogate (a file name decoded
+    # with os.fsdecode, say) is escaped, so the fact can be encoded.
+    error = ErrorValue.of(OSError(os.fsdecode(b"bad \xff name")))
+    assert error == ErrorValue("OSError", "bad \\udcff name")
+    pack_fact(CheckQuarantined("c@1", 0, None, error, 0))
+    assert ErrorValue.of(Unprintable()) == ErrorValue("Unprintable", "<unprintable Unprintable>")
+
+
+class _RaisingName(type):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        raise RuntimeError("a __name__ that raises")
+
+
+class _SurrogateName(type):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        return "Bad\udcffError"
+
+
+class _Sly(str):
+    """A str whose encode raises: what `of` escapes with must not be its own."""
+
+    def encode(self, *args, **kwargs):  # type: ignore[override]
+        raise RuntimeError("an encode that raises")
+
+
+class _NumberName(type):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        return 42
+
+
+class _SlyName(type):
+    @property
+    def __name__(cls):  # type: ignore[override]
+        return _Sly("Sly\udcffError")
+
+
+class _SlyMessage(Exception):
+    def __str__(self) -> str:
+        return _Sly("sly \udcff message")
+
+
+class _NumberMessage(Exception):
+    def __str__(self):  # str() itself refuses a non-str from __str__
+        return 42
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (_NumberName("E", (Exception,), {})(), ErrorValue("<unnamed>", "")),
+        (_SlyName("E", (Exception,), {})(), ErrorValue("Sly\\udcffError", "")),
+        (_SlyMessage(), ErrorValue("_SlyMessage", "sly \\udcff message")),
+        (_NumberMessage(), ErrorValue("_NumberMessage", "<unprintable _NumberMessage>")),
+    ],
+)
+def test_an_error_value_is_made_from_names_and_messages_that_are_not_plain_str(error, expected):
+    value = ErrorValue.of(error)
+    assert value == expected
+    assert type(value.type) is str and type(value.message) is str
+    [(_, payload, _)] = pack_fact(CheckQuarantined("c@1", 0, None, value, 0))
+    assert decode_check_quarantined(payload).error == value
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        # A class name of any length: cut, as the message is.
+        (type("A" * 70_000, (Exception,), {})(), "A" * MAX_ERROR_TYPE),
+        # A metaclass can make the name anything, or nothing.
+        (_RaisingName("E", (Exception,), {})(), "<unnamed>"),
+        (_SurrogateName("E", (Exception,), {})(), "Bad\\udcffError"),
+    ],
+)
+def test_an_error_value_is_made_from_any_exception_type(error, expected):
+    value = ErrorValue.of(error)
+    assert value.type == expected
+    [(_, payload, _)] = pack_fact(CheckQuarantined("c@1", 0, None, value, 0))
+    assert decode_check_quarantined(payload).error == value
+
+
+def test_an_error_value_is_cut_after_escaping():
+    # Escaping lengthens: 300 surrogates are 1,800 characters once escaped,
+    # cut to 512, which still encode.
+    error = ErrorValue.of(ValueError("\udcff" * 300))
+    assert error.message == ("\\udcff" * 300)[:512]
+    pack_fact(CheckQuarantined("c@1", 0, None, error, 0))
+
+
+def test_an_error_value_that_cannot_be_encoded_is_refused():
+    with pytest.raises(ValueError, match="not UTF-8"):
+        ErrorValue("T", "\udcff")
+    with pytest.raises(ValueError, match="not UTF-8"):
+        ErrorValue("\udcff", "m")
+
+
+def test_an_error_value_longer_than_we_ever_cut_is_refused():
+    # Checked, not cut again: only ErrorValue.of makes one from an exception,
+    # so a longer message is a bug in the caller or bytes we didn't write.
+    ErrorValue("T", "x" * 512)
+    with pytest.raises(ValueError, match="longer than 512"):
+        ErrorValue("T", "x" * 513)
+    ErrorValue("T" * 128, "m")
+    with pytest.raises(ValueError, match="type longer than 128"):
+        ErrorValue("T" * 129, "m")
+
+
+def test_a_quarantine_cause_is_the_sample_at_the_failed_lsn():
+    # The cause is what was being applied at L, so its LSN is L: anything
+    # else is a caller's bug, or bytes we never wrote.
+    with pytest.raises(ValueError, match="cause at LSN 5, not at the failed LSN 4"):
+        CheckQuarantined("c@1", 4, QuarantineCause(CPU, 1, 0.5, 5), ERROR, 0)
+
+
+QUARANTINED = [
+    CheckQuarantined(
+        "cpu@1", 4096, QuarantineCause(CPU, 1_000, 0.5, 4096), ERROR, 1_700_000_000_000
+    ),
+    CheckQuarantined("cpu@1", 2**64 - 1, None, ErrorValue("", ""), -5),
+    CheckQuarantined(
+        "", 0, QuarantineCause(Labels(()), 2**64 - 1, float("inf"), 0), ERROR, 2**63 - 1
+    ),
+]
+FAILING = [
+    DeliveryFailing("cpu", "1", CPU, 4096, ERROR, 1_700_000_000_000),
+    # A removed check's closing: no group, as Delivery.group (docs/adr/0026).
+    DeliveryFailing("cpu", "1", None, 4096, ERROR, 1),
+    DeliveryFailing("", "", Labels(()), 2**64 - 1, ErrorValue("OSError", "ü" * 512), -(2**63)),
+]
+RESTORED = [DeliveryRestored(1_700_000_000_000), DeliveryRestored(-(2**63))]
+# Labels the log accepts one by one, but not in one record: 64 KiB and more.
+HUGE = Labels.of({"a": "x" * 40_000, "b": "x" * 40_000})
+
+
+@pytest.mark.parametrize(
+    ("rtype", "event"),
+    [
+        *((RecordType.CHECK_QUARANTINED, e) for e in QUARANTINED),
+        *((RecordType.DELIVERY_FAILING, e) for e in FAILING),
+        *((RecordType.DELIVERY_RESTORED, e) for e in RESTORED),
+    ],
+)
+def test_a_problem_fact_round_trips(rtype, event):
+    [(written_type, payload, part)] = pack_fact(event)
+    assert (written_type, part) == (rtype, event)  # one record, never split
+    # A quarantine's record comes after the one it failed on.
+    lsn = event.failed_lsn + 1 if isinstance(event, CheckQuarantined) else 4096
+    assert [r.event for r in decode_record(lsn, rtype, payload)] == [event]
+
+
+@pytest.mark.parametrize("failed_lsn", [4096, 4097, 2**64 - 1])
+def test_a_quarantine_not_after_its_failed_lsn_is_corruption(failed_lsn):
+    # The fact is appended once L is durable, so it always comes after L: a
+    # record saying otherwise is an inconsistent log, refused where it is
+    # read (problems as facts, "Recovery").
+    payload = encode_check_quarantined(CheckQuarantined("c@1", failed_lsn, None, ERROR, 0))
+    with pytest.raises(WalCorrupted, match=f"failed LSN {failed_lsn} not below its own, 4096"):
+        list(decode_record(4096, RecordType.CHECK_QUARANTINED, payload))
+
+
+def test_a_quarantine_cause_keeps_nan_bit_for_bit():
+    event = CheckQuarantined("c@1", 7, QuarantineCause(CPU, 1, ODD_NAN, 7), ERROR, 0)
+    payload = encode_check_quarantined(event)
+    decoded = decode_check_quarantined(payload)
+    assert decoded.cause is not None
+    assert _bits(decoded.cause.value) == _bits(ODD_NAN)
+    assert encode_check_quarantined(decoded) == payload
+
+
+def test_problem_facts_are_appended_and_recovered_as_records_of_their_own():
+    medium = MemoryMedium()
+    f = medium.open("log")
+    list(f.recover())
+    log = WalEventLog(f)
+    # The quarantine after another record: its failed LSN, 0, is below its own.
+    facts = [FAILING[0], QUARANTINED[2], RESTORED[0]]
+    written = [r for event in facts for r in log.append(event)]
+    assert [r.event for r in written] == facts
+    restarted = WalEventLog(medium.crash().open("log"))
+    # Synced like every fact: all three survive a crash right after.
+    assert list(restarted.recover()[1]) == written
+
+
+def test_problem_facts_go_into_a_segment_like_any_other_fact():
+    m = MemoryMedium()
+    log = TenantLog(m, 4096)
+    list(log.recover()[1])
+    log.finish_recovery()
+    facts = [QUARANTINED[2], FAILING[1], RESTORED[1]]
+    written = [r for event in facts for r in log.append(event)]
+    log.close()
+    log = TenantLog(m.crash(), 4096)
+    try:
+        assert list(log.recover()[1]) == written
+    finally:
+        log.close()
+
+
+def test_check_quarantined_is_laid_out_as_documented():
+    error = _str(b"E") + _str(b"m")
+    cause = QuarantineCause(Labels.of({"a": "b"}), 3, 0.5, 4)
+    assert encode_check_quarantined(CheckQuarantined("c", 4, cause, ErrorValue("E", "m"), 9)) == (
+        struct.pack("<qQB", 9, 4, 1)
+        + _str(b"c")
+        + struct.pack("<QdQ", 3, 0.5, 4)
+        + struct.pack("<I", 1)
+        + _str(b"a")
+        + _str(b"b")
+        + error
+    )
+    assert encode_check_quarantined(CheckQuarantined("c", 4, None, ErrorValue("E", "m"), 9)) == (
+        struct.pack("<qQB", 9, 4, 0) + _str(b"c") + error
+    )
+
+
+def test_delivery_failing_and_restored_are_laid_out_as_documented():
+    event = DeliveryFailing("c", "v", Labels.of({"a": "b"}), 4, ErrorValue("E", "m"), 9)
+    assert encode_delivery_failing(event) == (
+        struct.pack("<qQB", 9, 4, 0)
+        + _str(b"c")
+        + _str(b"v")
+        + struct.pack("<I", 1)
+        + _str(b"a")
+        + _str(b"b")
+        + _str(b"E")
+        + _str(b"m")
+    )
+    closing = DeliveryFailing("c", "v", None, 4, ErrorValue("E", "m"), 9)
+    assert encode_delivery_failing(closing) == (
+        struct.pack("<qQB", 9, 4, 1) + _str(b"c") + _str(b"v") + _str(b"E") + _str(b"m")
+    )
+    assert encode_delivery_restored(DeliveryRestored(9)) == struct.pack("<q", 9)
+
+
+@pytest.mark.parametrize(
+    ("event", "match"),
+    [
+        (CheckQuarantined("c" * 0x10000, 0, None, ERROR, 0), "string too long"),
+        (CheckQuarantined("c", -1, None, ERROR, 0), "can't be encoded"),
+        (CheckQuarantined("c", 0, None, ERROR, 2**63), "can't be encoded"),
+        (CheckQuarantined("c", 0, QuarantineCause(CPU, -1, 0.0, 0), ERROR, 0), "can't be encoded"),
+        (CheckQuarantined("c", -1, QuarantineCause(CPU, 0, 0.0, -1), ERROR, 0), "can't be encoded"),
+        (DeliveryFailing("c", "v", CPU, -1, ERROR, 0), "can't be encoded"),
+        (DeliveryFailing("c", "v", CPU, 0, ERROR, 2**63), "can't be encoded"),
+        (DeliveryFailing("c", "v" * 0x10000, CPU, 0, ERROR, 0), "string too long"),
+        (DeliveryRestored(2**63), "can't be encoded"),
+        (CheckQuarantined("c", 0, QuarantineCause(HUGE, 0, 0.0, 0), ERROR, 0), "exceeds a record"),
+        (DeliveryFailing("c", "v", None, -1, ERROR, 0), "can't be encoded"),
+        (DeliveryFailing("c", "v", HUGE, 0, ERROR, 0), "exceeds a record"),
+    ],
+)
+def test_a_problem_fact_that_cannot_be_written_is_refused(event, match):
+    # ValueError before anything is written, as for every other fact.
+    with pytest.raises(ValueError, match=match):
+        pack_fact(event)
+
+
+def _quarantined(
+    flag=1, identity=b"c", labels=b"", tail=b"", error=None, cause=None, count=0
+) -> bytes:
+    """A CHECK_QUARANTINED payload: failed LSN 4, by default with a cause at 4."""
+    body = struct.pack("<qQB", 9, 4, flag) + _str(identity)
+    if flag:
+        body += cause if cause is not None else struct.pack("<QdQ", 3, 0.5, 4)
+        body += struct.pack("<I", count) + labels
+    return body + (error if error is not None else _str(b"E") + _str(b"m")) + tail
+
+
+def _failing(labels=None, tail=b"", error=None, kind=0) -> bytes:
+    return (
+        struct.pack("<qQB", 9, 4, kind)
+        + _str(b"c")
+        + _str(b"v")
+        + (labels if labels is not None else struct.pack("<I", 0) if kind == 0 else b"")
+        + (error if error is not None else _str(b"E") + _str(b"m"))
+        + tail
+    )
+
+
+def test_the_controls_for_the_damaged_problem_facts_are_valid():
+    assert decode_check_quarantined(_quarantined()) == CheckQuarantined(
+        "c", 4, QuarantineCause(Labels(()), 3, 0.5, 4), ErrorValue("E", "m"), 9
+    )
+    assert decode_check_quarantined(_quarantined(flag=0)) == CheckQuarantined(
+        "c", 4, None, ErrorValue("E", "m"), 9
+    )
+    assert decode_delivery_failing(_failing()) == DeliveryFailing(
+        "c", "v", Labels(()), 4, ErrorValue("E", "m"), 9
+    )
+    assert decode_delivery_failing(_failing(kind=1)) == DeliveryFailing(
+        "c", "v", None, 4, ErrorValue("E", "m"), 9
+    )
+    assert decode_delivery_restored(struct.pack("<q", 9)) == DeliveryRestored(9)
+
+
+_UNSORTED = struct.pack("<I", 2) + _str(b"b") + _str(b"1") + _str(b"a") + _str(b"1")
+_TOO_LONG = _str(b"E") + _str(b"x" * 513)
+_TYPE_TOO_LONG = _str(b"E" * 129) + _str(b"m")
+
+
+@pytest.mark.parametrize(
+    ("rtype", "payload", "match"),
+    [
+        (RecordType.CHECK_QUARANTINED, _quarantined()[:16], "^truncated quarantine record$"),
+        (RecordType.CHECK_QUARANTINED, _quarantined(flag=2), "bad quarantine cause flag 2"),
+        (RecordType.CHECK_QUARANTINED, _quarantined(identity=b"\xff"), "bad string"),
+        (
+            RecordType.CHECK_QUARANTINED,
+            _quarantined()[: 17 + 3 + 23],  # head, identity "c", the cause cut
+            "^truncated quarantine cause$",
+        ),
+        (
+            RecordType.CHECK_QUARANTINED,
+            _quarantined(count=2, labels=_UNSORTED[4:]),
+            "labels not sorted",
+        ),
+        (RecordType.CHECK_QUARANTINED, _quarantined(error=_str(b"E")), "truncated string"),
+        (RecordType.CHECK_QUARANTINED, _quarantined(tail=b"\x00"), "trailing bytes in quarantine"),
+        (
+            RecordType.CHECK_QUARANTINED,
+            _quarantined(flag=0, tail=b"\x00"),
+            "trailing bytes in quarantine",
+        ),
+        (
+            RecordType.CHECK_QUARANTINED,
+            _quarantined(error=_TOO_LONG),
+            "quarantine record not as we write them: .*longer than 512",
+        ),
+        (
+            RecordType.CHECK_QUARANTINED,
+            _quarantined(error=_TYPE_TOO_LONG),
+            "quarantine record not as we write them: .*type longer than 128",
+        ),
+        (
+            RecordType.DELIVERY_FAILING,
+            _failing(error=_TYPE_TOO_LONG),
+            "delivery failing record not as we write them: .*type longer than 128",
+        ),
+        (
+            RecordType.CHECK_QUARANTINED,
+            _quarantined(cause=struct.pack("<QdQ", 3, 0.5, 5)),
+            "quarantine record not as we write them: cause at LSN 5, not at the failed LSN 4",
+        ),
+        (RecordType.DELIVERY_FAILING, _failing()[:16], "^truncated delivery failing record$"),
+        (RecordType.DELIVERY_FAILING, _failing(kind=2), "bad delivery failing kind 2"),
+        # A closing with a group after it: read as the error, its count's
+        # bytes are an empty type and a message cut short.
+        (
+            RecordType.DELIVERY_FAILING,
+            _failing(kind=1, labels=struct.pack("<I", 0)),
+            "trailing bytes in delivery failing",
+        ),
+        (RecordType.DELIVERY_FAILING, _failing(labels=_UNSORTED), "labels not sorted"),
+        (RecordType.DELIVERY_FAILING, _failing(labels=b"\x01", error=b""), "truncated labels"),
+        (RecordType.DELIVERY_FAILING, _failing(error=b""), "truncated string"),
+        (RecordType.DELIVERY_FAILING, _failing(tail=b"\x00"), "trailing bytes in delivery failing"),
+        (
+            RecordType.DELIVERY_FAILING,
+            _failing(error=_TOO_LONG),
+            "delivery failing record not as we write them: .*longer than 512",
+        ),
+        (RecordType.DELIVERY_RESTORED, b"\x00" * 7, "^truncated delivery restored record$"),
+        (RecordType.DELIVERY_RESTORED, b"\x00" * 9, "trailing bytes in delivery restored"),
+    ],
+)
+def test_a_damaged_problem_fact_is_corruption(rtype, payload, match):
+    with pytest.raises(WalCorrupted, match=match):
+        list(decode_record(0, rtype, payload))
+    with pytest.raises(WalCorrupted):
+        list(_log_holding(rtype, payload).recover()[1])
+
+
+def test_a_log_its_reader_refuses_keeps_its_torn_tail():
+    # The store replays a WAL whose sample names a series never defined: it
+    # refuses the log during the replay, after the log's own read passed.
+    # The torn tail is cut only by finish_recovery, so the file is left as
+    # found, as one the log refuses itself is (docs/adr/0024).
+    medium = MemoryMedium()
+    f = medium.open("log")
+    list(f.recover())
+    f.append(
+        RecordType.EVENTS, WalEventLog.encode([SampleAppended(SeriesId(7), Sample(1, 1.0))]).data
+    )
+    medium = medium.crash()
+    medium.tear("log")
+    before = list(medium._files["log"].entries)
+    with pytest.raises(UnknownSeries, match="undefined series 7"):
+        TimeSeriesStore(WalEventLog(medium.open("log")), [])
+    assert medium._files["log"].entries == before

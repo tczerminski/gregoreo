@@ -1,7 +1,15 @@
 import pytest
 
 from gregoreo import open_store
-from gregoreo.domain import SampleAppended, SeriesDefined
+from gregoreo.domain import (
+    CheckQuarantined,
+    DeliveryFailing,
+    DeliveryRestored,
+    ErrorValue,
+    Labels,
+    SampleAppended,
+    SeriesDefined,
+)
 from gregoreo.domain.checks import CheckState, ThresholdCheck
 
 FIRING = CheckState.FIRING
@@ -166,3 +174,83 @@ def test_only_checks_that_got_an_event_are_drained(path):
         store.append(CPU_A, timestamp=2, value=0.1)
     assert disk.drains == after_start + 1
     assert cpu.drains == after_start + 3
+
+
+class Facts:
+    """Keeps every problem fact it is given. Observer if given a name, like Counting."""
+
+    def __init__(self, name: str | None = None) -> None:
+        if name is not None:
+            self.observes = lambda labels: dict(labels.pairs)["__name__"] == name
+        self.facts: list = []
+
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
+            self.facts.append(entry.event)
+
+
+class FactsCheck(CountingCheck):
+    def __init__(self, name: str, matcher) -> None:
+        super().__init__(name, matcher)
+        self.facts: list = []
+
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
+            self.facts.append(entry.event)
+        super().apply(entry)
+
+
+# The quarantine after another record: a fact is refused unless its failed
+# LSN (0) is below its own.
+PROBLEMS = [
+    DeliveryFailing("cpu", "1", Labels(()), 0, ErrorValue("OSError", "down"), 2),
+    CheckQuarantined("cpu@1", 0, None, ErrorValue("KeyError", "'x'"), 1),
+    DeliveryRestored(3),
+]
+
+
+def test_problem_facts_reach_plain_projections_only(path):
+    # As a Delivered: about the store, not about series, so never to an
+    # Observer, and so never to a check (checks are Observers).
+    with open_store(path) as store:
+        store.append(CPU_A, timestamp=0, value=1.0)
+        for fact in PROBLEMS:
+            store._log.append(fact)
+    plain, observer, check = Facts(), Facts("cpu"), FactsCheck("cpu", {"__name__": "cpu"})
+    with open_store(path, projections=[plain, observer, check]) as store:  # replay
+        assert plain.facts == PROBLEMS
+        assert observer.facts == check.facts == []
+        assert check.samples == 1  # it was fed: just not the facts
+        late_plain, late_observer = Facts(), Facts("cpu")
+        store.subscribe(late_plain)  # warm-up
+        store.subscribe(late_observer)
+        assert late_plain.facts == PROBLEMS
+        assert late_observer.facts == []
+        assert store.quarantined == ()
+
+
+class UnobservingCheck(FactsCheck):
+    """A check that isn't an Observer: no observes, so routing gives it everything.
+
+    No check is like this today; it pins that "never to a check" doesn't rest
+    on every check being an Observer. It ignores definitions and samples, so
+    the missing `observes` is never called.
+    """
+
+    observes = None
+
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, CheckQuarantined | DeliveryFailing | DeliveryRestored):
+            self.facts.append(entry.event)
+
+
+def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path):
+    with open_store(path) as store:
+        for fact in PROBLEMS:
+            store._log.append(fact)
+    configured = UnobservingCheck("configured", {})
+    with open_store(path, projections=[configured]) as store:  # replay
+        subscribed = UnobservingCheck("subscribed", {})
+        store.subscribe(subscribed)  # warm-up
+        assert configured.facts == subscribed.facts == []
+        assert store.quarantined == ()

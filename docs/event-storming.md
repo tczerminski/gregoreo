@@ -82,7 +82,7 @@ flowchart LR
   route --> check[check: threshold / n-of-m]:::aggregate
   check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy
   group --> transition[AlertTransition, cause = sample]:::event
-  check -. raised .-> quarantine{{"a projection that raises is quarantined, the store goes on"}}:::policy
+  check -. raised .-> quarantine{{"a projection that raises is quarantined, the store goes on; a check also gets a CheckQuarantined fact (section 7)"}}:::policy
   transition --> pending[pending notifications]:::read
   appended --> latest[latest]:::read
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
@@ -106,7 +106,7 @@ flowchart LR
   notifier --> receiver([receiver: pager, chat, webhook]):::actor
   notifier --> delivered[Delivered]:::event
   delivered --> open[OpenAlerts]:::aggregate
-  notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round"}}:::policy
+  notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round; the first failed round also writes DeliveryFailing (section 7)"}}:::policy
   retry --> deliver
   delivered --> escalate{{"no ack in time → escalate"}}:::planned
   escalate --> escalated[Escalated]:::planned
@@ -200,7 +200,8 @@ Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
 drop's reason and note), config changes, removed checks, drops, forced
 deletions, deliveries, HA leader changes with the sample that caused each
-(its stored labels and value), HA configurations, and every
+(its stored labels and value), HA configurations, problem facts (a quarantine, delivery failing and
+restored), and every
 event added later (`Escalated`, once it
 exists, is in by default). The store writes it after the WAL, synced,
 before the caller hears; after a crash, recovery derives the missing
@@ -208,7 +209,7 @@ entries again from the log and appends those the audit lacks.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · Delivered · HaLeaderChanged · HaConfigApplied]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · Delivered · HaLeaderChanged · HaConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   keep --> auditlog[TenantLog: audit.log]:::aggregate
   crash{{"audit behind the WAL after a crash → derive again, append what it lacks"}}:::policy --> auditlog
@@ -224,7 +225,71 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-## 7. Downsample (planned)
+## 7. Problems (ADR 0038)
+
+When gregoreo cannot do its job, that is a fact in the log, not a log line.
+Only transitions are facts. `Problems` is a projection of them (live and on
+replay, and part of the snapshot, version 3), `/status` is its read model, and
+the audit keeps them past retention.
+
+```mermaid
+flowchart LR
+  check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
+  quarantined --> frozen{{"its open alerts stay open, frozen: nothing resolved"}}:::policy
+  notifier[notifier] -. round ends failed, none open .-> failing[DeliveryFailing]:::event
+  notifier --> restored[DeliveryRestored]:::event
+  restored --> okround{{"round ends without a failure, a problem open → restored, even with nothing pending"}}:::policy
+  quarantined --> problems[Problems]:::aggregate
+  failing --> problems
+  restored --> problems
+  config[ConfigApplied] --> closeq{{"identity no longer listed → its quarantine closes"}}:::policy
+  closeq --> problems
+  problems --> snapshot[snapshot v3]:::read
+  problems --> view[StatusView, published by the writer after every batch]:::read
+  view --> status[GET /status: 200 ok, 503 degraded]:::read
+  monitor([monitor outside gregoreo]):::actor --> status
+  quarantined --> audit[audit kinds 9, 10, 11]:::read
+  failing --> audit
+  restored --> audit
+  agent([AI agent]):::actor --> mcp[MCP: read problems, later re-arm a check]:::planned
+  mcp --> audit
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+Recovery (ADR 0038) reads the log twice, repairs the medium once nothing can
+refuse it any more, and only then writes: first what replay owes the audit and
+retention, then the missing facts, then this start's configs, then the first
+delivery round (`TimeSeriesStore.__init__`, in this order):
+
+```mermaid
+flowchart LR
+  start([start]):::actor --> prepass[pre-pass: read the log, collect the CheckQuarantined in force, earliest failed LSN per identity]:::command
+  prepass --> replay[replay: quarantine each check at its L before dispatching L, never append]:::command
+  replay -. the store refuses .-> refused{{"refused log: nothing was repaired, the medium is as found"}}:::policy
+  replay --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
+  finish --> live[live mode: the store may write from here on]:::aggregate
+  live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
+  settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up → append CheckQuarantined"}}:::policy
+  missing --> ha[HaConfigApplied, if the HA config changed]:::event
+  ha --> config[ConfigApplied, if the identities changed or something must close]:::event
+  config --> deliver[first deliver: the round, its delivery fact, a roll]:::command
+  unconfigured{{"a fact for an identity not configured → no-op; this start's ConfigApplied closes it"}}:::policy --> replay
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 8. Downsample (planned)
 
 Dashboards over a quarter or a year read aggregates, not raw samples
 (spec 2026-12-10, "Later"; ADR 0019, 0029). The downsampler is an internal
@@ -249,7 +314,7 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-## 8. Query (planned, ADR 0032)
+## 9. Query (planned, ADR 0032)
 
 A separate process, `gregoreo query`, with its own SLA: a heavy query can
 be refused or be slow, and alerting doesn't notice. It is one more

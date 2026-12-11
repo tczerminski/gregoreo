@@ -104,8 +104,10 @@ protocol choice, Prometheus' answer to a 415.
 process would: the server is stopped, the log's events are read straight
 from it (every CRC, the hash chain and the catalog checked), and a fresh
 store is opened on it with the same config and a notifier that is down, so
-recovery as a whole must succeed and it writes nothing. Never the running
-store's memory. The oracles:
+recovery as a whole must succeed and it writes nothing (nothing is owed,
+so the start's delivery round never calls the down notifier; with something
+owed, that round would write a `DeliveryFailing`, ADR 0038). Never the
+running store's memory. The oracles:
 
 - **Prometheus' own TSDB.** A range vector in an instant query
   (`{job="t"}[10m]`) returns Prometheus' raw samples with their exact

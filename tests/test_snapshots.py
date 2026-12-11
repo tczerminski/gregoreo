@@ -286,6 +286,7 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed):
     # checks, delivery and the guard need; the catalog the series.
     log = TenantLog(b, 512)
     list(log.recover()[1])
+    log.finish_recovery()
     while len(log.segments()) > 1:
         log.delete_segment(log.segments()[0].start)
     log.close()
@@ -486,6 +487,7 @@ def test_out_of_order_guard_survives_deleted_samples():
         s.append({"__name__": "mem"}, 1, 1.0)
     log = TenantLog(m.crash(), 64)
     list(log.recover()[1])
+    log.finish_recovery()
     while len(log.segments()) > 1:
         log.delete_segment(log.segments()[0].start)
     log.close()
@@ -562,6 +564,69 @@ def test_a_snapshot_naming_an_undefined_series_is_refused():
     before = _files(m)
     with pytest.raises(WalCorrupted, match="snapshot: .*undefined series"):
         open_memory_store(m, [], segment_size=32)
+    assert _files(m) == before
+
+
+def _section_not_its_type_s() -> MemoryMedium:
+    class BadSection(ThresholdCheck):
+        def snapshot(self):
+            return b"\x01"  # a count of 1 and nothing after it
+
+    m = MemoryMedium()
+    with _open(m, [BadSection("hot", CPU, 50.0)]) as s:
+        s.append(CPU, 1, 1.0)
+    return m.crash()
+
+
+def _undefined_series() -> MemoryMedium:
+    m = MemoryMedium()
+    with _open(m, []) as s:
+        s._registry.last_timestamps = lambda: {SeriesId(99): 1}
+        s.append(CPU, 1, 1.0)
+    return m.crash()
+
+
+_REFUSED = {
+    "section": (_section_not_its_type_s, [ThresholdCheck("hot", CPU, 50.0)], "snapshot"),
+    "undefined": (_undefined_series, [], "undefined series"),
+}
+
+
+def _event_after_the_snapshot(m: MemoryMedium) -> MemoryMedium:
+    log = TenantLog(m, 1 << 20)
+    list(log.recover()[1])
+    log.finish_recovery()
+    log.append(Delivered(-1, ()))  # in the active segment, after its snapshot
+    log.close()
+    return m.crash()
+
+
+def _catalog_lagging(m: MemoryMedium) -> None:
+    """The catalog without its definitions, as a crash between the WAL and it leaves."""
+    entries = m._files[CATALOG].entries
+    entries[:] = [e for e in entries if e[1] != RecordType.DEFINITIONS]
+
+
+@pytest.mark.parametrize("refused", list(_REFUSED))
+@pytest.mark.parametrize("pending", ["torn tail", "catalog repair"])
+@pytest.mark.parametrize("events_after", [False, True])
+def test_a_snapshot_the_store_refuses_leaves_pending_repairs_unmade(refused, pending, events_after):
+    # The store refuses a snapshot only while replaying (it restores the
+    # snapshot once the registry is replayed up to it), after the log's own
+    # checks passed. The log's repairs wait for that (finish_recovery), so
+    # the medium is left exactly as found: with events after the snapshot
+    # the store refuses in the middle of the replay, without them after it.
+    make, checks, match = _REFUSED[refused]
+    m = make()
+    if events_after:
+        m = _event_after_the_snapshot(m)
+    if pending == "torn tail":
+        m.tear(_segments(m)[-1])
+    else:
+        _catalog_lagging(m)
+    before = _files(m)
+    with pytest.raises(WalCorrupted, match=match):
+        open_memory_store(m, checks, segment_size=64)
     assert _files(m) == before
 
 
@@ -868,6 +933,7 @@ def test_a_snapshot_for_another_lsn_is_never_written():
     m = MemoryMedium()
     log = TenantLog(m, 1)
     list(log.recover()[1])
+    log.finish_recovery()
     log.append(Delivered(-1, ()))
     with pytest.raises(ValueError, match="snapshot at"):
         log.roll(lambda lsn: empty_snapshot(lsn + 1))
@@ -1008,7 +1074,13 @@ def test_nothing_is_written_or_rolled_before_recovery_is_read():
         log.append(Delivered(-1, ()))
     with pytest.raises(RuntimeError, match="recovered event"):
         log.roll(empty_snapshot)
+    with pytest.raises(RuntimeError, match="before finishing recovery"):
+        log.finish_recovery()
     list(events)
+    # Read, but not yet repaired: the reader may still refuse the log.
+    with pytest.raises(RuntimeError, match="recovered event"):
+        log.append(Delivered(-1, ()))
+    log.finish_recovery()
     log.append(Delivered(-1, ()))
 
 
@@ -1043,7 +1115,24 @@ CONFIGS = [
     lambda: [],
     # One alert per host (docs/adr/0028), and the subscribed check configured.
     lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1, independent_by=["host"]), _sub()],
+    # A check that raises in a bad environment (problems as facts).
+    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1), Fragile()],
 ]
+
+
+class Fragile(ThresholdCheck):
+    """A check that raises while `Fragile.bad` (an out of memory, say): live, not
+    on replay. Only its fact keeps it quarantined across a restart."""
+
+    bad = False
+
+    def __init__(self) -> None:
+        super().__init__("fragile", CPU, 50.0)
+
+    def evaluate(self, current, sample):
+        if Fragile.bad:
+            raise MemoryError("out of memory")
+        return super().evaluate(current, sample)
 
 
 def _sub() -> ThresholdCheck:
@@ -1148,6 +1237,17 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for n in self.notifiers:
             n.down = not n.down
 
+    # A batch in a bad environment: the fragile check, when configured,
+    # raises in apply on both stores at the same LSN, and is quarantined
+    # with a fact. Only that fact keeps it out after a restart.
+    @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=2, max_size=3))
+    def raise_in_apply(self, values):
+        Fragile.bad = True
+        try:
+            self.append(values)
+        finally:
+            Fragile.bad = False
+
     @rule()
     def subscribe(self):
         # Added at runtime, in no ConfigApplied: at the next start it is
@@ -1196,10 +1296,16 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         assert list(subject.audit()) == list(reference.audit())
         assert _files(self.media[0]) == _files(self.media[1])
         assert _leaders(subject) == _leaders(reference)
+        assert subject.problems() == reference.problems()
+        assert _quarantined(subject) == _quarantined(reference)
 
     def teardown(self):
         for store in self.stores:
             store.close()
+
+
+def _quarantined(store: TimeSeriesStore) -> list:
+    return [(q.projection.identity, q.lsn, q.error) for q in store.quarantined]
 
 
 def _leaders(store: TimeSeriesStore) -> tuple:
@@ -1311,4 +1417,24 @@ def test_snapshot_and_full_replay_agree_on_leaders():
     for store in machine.stores:
         assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
     assert len(_segments(machine.media[0])) > 1
+    machine.teardown()
+
+
+def test_the_state_machine_quarantines_alike_from_a_snapshot_and_from_the_whole_log():
+    # What the raise_in_apply rule is there for: the fragile check raises
+    # live only, then both stores restart from logs that roll and snapshot.
+    machine = SnapshotEquivalence()
+    machine.restart(6)
+    machine.append([99.0, 10.0])
+    machine.raise_in_apply([10.0, 10.0])
+    machine.notifier_goes_down_or_up()
+    for _ in range(4):
+        machine.append([99.0, 10.0])
+    machine.the_same()
+    machine.restart(6)
+    machine.the_same()
+    for store in machine.stores:
+        assert [i for i, *_ in _quarantined(store)] == [Fragile().identity]
+        assert sorted(p.kind for p in store.problems()) == ["check_quarantined", "delivery_failing"]
+    assert len(_segments(machine.media[0])) > 2
     machine.teardown()

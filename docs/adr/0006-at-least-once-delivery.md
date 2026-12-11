@@ -1,6 +1,6 @@
 # 6. Check decisions are delivered at least once
 
-- Status: Accepted
+- Status: Accepted; refined by [0038](0038-problems-are-facts.md)
 - Date: 2026-12-09
 - Commits: 6c031da, 7e874e3
 

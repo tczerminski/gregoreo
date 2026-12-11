@@ -1,17 +1,22 @@
 import struct
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
 from gregoreo.domain import (
+    CheckQuarantined,
     ConfigApplied,
     Delivered,
     Delivery,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
     DropReason,
+    ErrorValue,
     HaConfigApplied,
     HaLeaderChanged,
     Labels,
+    QuarantineCause,
     Recorded,
     RetentionForced,
     Sample,
@@ -85,6 +90,16 @@ class RecordType(IntEnum):
     # (docs/adr/0034). A record of its own, like CONFIG_APPLIED, not an
     # entry in EVENTS: it is written when the store opens, with no sample.
     HA_CONFIG_APPLIED = 17
+    # Problems as facts: a check was quarantined, delivery started failing,
+    # delivery works again. Records of their own, like RETENTION_FORCED, not
+    # entries in EVENTS: none is part of a sample's batch, and each is
+    # written on its own, synced, when the transition happens. Options were
+    # one PROBLEM record with a kind byte (one code fewer, but a second
+    # dispatch inside the payload every reader repeats) or a record type
+    # each (this, as every other fact has).
+    CHECK_QUARANTINED = 18
+    DELIVERY_FAILING = 19
+    DELIVERY_RESTORED = 20
 
 
 class EntryType(IntEnum):
@@ -168,6 +183,29 @@ _HA_CHANGE = struct.Struct("<QB")
 # like CONFIG_APPLIED's), then the config.
 _AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
+# An error (ErrorValue), in every problem fact: TYPE, then MESSAGE, strings
+# u16 length + UTF-8. The message is at most 512 characters (ErrorValue
+# checks it), so at most 2 KiB: the u16 is never the limit for it.
+#
+# CHECK_QUARANTINED payload: AT i64 | FAILED_LSN u64 | HAS_CAUSE u8, then
+# IDENTITY, then, only when HAS_CAUSE is 1, TIMESTAMP u64 | VALUE f64 | LSN u64
+# and LABELS (encode_labels), then the error. A flag rather than an empty
+# cause meaning "none", as for a leader change's previous leader: a decoder
+# can refuse a flag that is neither 0 nor 1. VALUE is the IEEE bits as they
+# were, NaN payload included, like a sample's. The fixed fields first, so a
+# decoder knows the shape of what follows before it reads a string.
+_QUARANTINE_HEAD = struct.Struct("<qQB")
+_CAUSE = struct.Struct("<QdQ")
+# DELIVERY_FAILING payload: AT i64 | LSN u64 | KIND u8, then CHECK, VERSION,
+# for KIND 0 the GROUP (encode_labels), then the error. KIND as in a
+# delivery (_ALERT, _CHECK_REMOVED): 0 a notification about one alert, 1 a
+# removed check's closing, which has no group (DeliveryFailing.group None).
+# A kind byte rather than an empty group meaning "none", for the reason a
+# delivery has one: the empty group is a real one (a check without
+# independent_by).
+_FAILING_HEAD = struct.Struct("<qQB")
+# DELIVERY_RESTORED payload: AT i64, nothing else (_AT).
+#
 # Explicit codes, as for states, not DropReason's order or values: renaming
 # or reordering a reason in code must not change what a stored record means.
 _REASON_CODE = {DropReason.TTL: 0, DropReason.OPERATOR: 1}
@@ -217,11 +255,20 @@ class WalEventLog:
             lsn = self._wal.append(RecordType.EVENTS, payload)
             yield from event_lsns(batch, indexes, lsn)
 
-    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaConfigApplied)](
-        self, event: E
-    ) -> list[Recorded[E]]:
+    def append[
+        E: (
+            Delivered,
+            ConfigApplied,
+            RetentionForced,
+            SeriesDropped,
+            HaConfigApplied,
+            CheckQuarantined,
+            DeliveryFailing,
+            DeliveryRestored,
+        )
+    ](self, event: E) -> list[Recorded[E]]:
         """Write a delivery round (see `pack_delivered`), an applied config, a
-        forced retention, a drop of series or an applied HA config."""
+        forced retention, a drop of series, an applied HA config or a problem fact."""
         return [
             Recorded(self._wal.append(rtype, payload), part)
             for rtype, payload, part in pack_fact(event)
@@ -237,10 +284,17 @@ class WalEventLog:
         return None  # one file, never cut: every event is replayed, from no state
 
     def _replay(self) -> Iterator[Recorded[DomainEvent]]:
-        for lsn, rtype, payload in self._wal.recover():
+        # Not cut here: a torn tail waits for finish_recovery, so a log its
+        # reader refuses is left as found (see TenantLog.finish_recovery).
+        for lsn, rtype, payload in self._wal.recover(cut=False):
             yield from decode_record(lsn, rtype, payload)
 
-    def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
+    def finish_recovery(self) -> None:
+        """Cut the torn tail recovery found, once every event was read and the
+        reader refused nothing; then the log takes writes."""
+        self._wal.cut_tail()
+
+    def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]:
         for lsn, rtype, payload in self._wal.read(start):
             yield from decode_record(lsn, rtype, payload)
 
@@ -456,10 +510,25 @@ def decode_ha_config_applied(payload: bytes) -> HaConfigApplied:
     return HaConfigApplied(config, at)
 
 
-def pack_fact[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaConfigApplied)](
-    event: E,
-) -> list[tuple[int, bytes, E]]:
+def pack_fact[
+    E: (
+        Delivered,
+        ConfigApplied,
+        RetentionForced,
+        SeriesDropped,
+        HaConfigApplied,
+        CheckQuarantined,
+        DeliveryFailing,
+        DeliveryRestored,
+    )
+](event: E) -> list[tuple[int, bytes, E]]:
     """A fact the store appends on its own, as (record type, payload, event) per record."""
+    if isinstance(event, CheckQuarantined):
+        return [(RecordType.CHECK_QUARANTINED, encode_check_quarantined(event), event)]
+    if isinstance(event, DeliveryFailing):
+        return [(RecordType.DELIVERY_FAILING, encode_delivery_failing(event), event)]
+    if isinstance(event, DeliveryRestored):
+        return [(RecordType.DELIVERY_RESTORED, encode_delivery_restored(event), event)]
     if isinstance(event, HaConfigApplied):
         return [(RecordType.HA_CONFIG_APPLIED, encode_ha_config_applied(event), event)]
     if isinstance(event, ConfigApplied):
@@ -471,6 +540,150 @@ def pack_fact[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaCo
             (RecordType.SERIES_DROPPED, _encode_drop(part), part) for part in _split_drop(event)
         ]
     return [(RecordType.DELIVERED, payload, part) for payload, part in pack_delivered(event)]
+
+
+def _encode_error(error: ErrorValue) -> bytes:
+    return _encode_str(error.type) + _encode_str(error.message)
+
+
+def _decode_error(payload: bytes, pos: int) -> tuple[tuple[str, str], int]:
+    """The error's TYPE and MESSAGE at `pos`, and where they end. Strings, not yet
+    an ErrorValue: the caller builds it with the rest of its fact, so one
+    refusal (a message past 512 characters, say) says which record it was in."""
+    type_, pos = _decode_str(payload, pos)
+    message, pos = _decode_str(payload, pos)
+    return (type_, message), pos
+
+
+def _whole(payload: bytes, what: str) -> bytes:
+    """The payload, or ValueError, before anything is written, if it exceeds a record.
+
+    One record, never split: a problem fact is one transition, and half of
+    one would read as a different fact. Only labels or strings far past any
+    real one get here (64 KiB of them).
+    """
+    if len(payload) > MAX_PAYLOAD_SIZE:
+        raise ValueError(f"WAL - the {what} exceeds a record")
+    return payload
+
+
+def encode_check_quarantined(event: CheckQuarantined) -> bytes:
+    """A CHECK_QUARANTINED payload; ValueError, before anything is written, if it
+    can't be one (a negative LSN or time, a wall time past i64, a string past
+    64 KiB, all of it past a record)."""
+    cause = event.cause
+    try:
+        head = _QUARANTINE_HEAD.pack(event.at, event.failed_lsn, cause is not None)
+        fixed = b"" if cause is None else _CAUSE.pack(cause.timestamp, cause.value, cause.lsn)
+    except struct.error as error:
+        raise ValueError(f"quarantine can't be encoded: {error}") from None
+    parts = [head, _encode_str(event.identity)]
+    if cause is not None:
+        parts += [fixed, encode_labels(cause.labels)]
+    parts.append(_encode_error(event.error))
+    return _whole(b"".join(parts), "quarantine")
+
+
+def decode_check_quarantined(payload: bytes) -> CheckQuarantined:
+    """The fact `encode_check_quarantined` wrote; WalCorrupted otherwise."""
+    if len(payload) < _QUARANTINE_HEAD.size:
+        raise WalCorrupted("truncated quarantine record")
+    at, failed_lsn, has_cause = _QUARANTINE_HEAD.unpack_from(payload)
+    if has_cause > 1:
+        raise WalCorrupted(f"bad quarantine cause flag {has_cause}")
+    identity, pos = _decode_str(payload, _QUARANTINE_HEAD.size)
+    cause = None
+    if has_cause:
+        if pos + _CAUSE.size > len(payload):
+            raise WalCorrupted("truncated quarantine cause")
+        timestamp, value, lsn = _CAUSE.unpack_from(payload, pos)
+        labels, pos = decode_labels(payload, pos + _CAUSE.size)
+        cause = QuarantineCause(labels, timestamp, value, lsn)
+    error, pos = _decode_error(payload, pos)
+    if pos != len(payload):
+        raise WalCorrupted("trailing bytes in quarantine record")
+    try:
+        return CheckQuarantined(identity, failed_lsn, cause, ErrorValue(*error), at)
+    except ValueError as reason:
+        raise WalCorrupted(f"quarantine record not as we write them: {reason}") from None
+
+
+def decode_quarantine_at(lsn: int, payload: bytes) -> CheckQuarantined:
+    """The fact `encode_check_quarantined` wrote, held at `lsn` (its record's, or the
+    LSN a snapshot says opened the problem); WalCorrupted otherwise.
+
+    Refused too when its failed LSN is not below `lsn`: the fact is appended
+    once L is durable, so it always comes after L, and a log saying
+    otherwise is inconsistent (problems as facts, "Recovery"). Checked here,
+    where the log is read, not in the store's pre-pass: options were the
+    store (the application layer, which can't raise WalCorrupted and would
+    see it only after the log's own checks had passed and its repairs been
+    made, so a refused log would be changed) or the decoder (this): a refusal
+    during recovery's first read, before any repair, leaves the medium as
+    found, and a snapshot's problems are held to the same rule by the same code.
+    """
+    event = decode_check_quarantined(payload)
+    if event.failed_lsn >= lsn:
+        raise WalCorrupted(f"a quarantine's failed LSN {event.failed_lsn} not below its own, {lsn}")
+    return event
+
+
+def encode_delivery_failing(event: DeliveryFailing) -> bytes:
+    """A DELIVERY_FAILING payload; ValueError, before anything is written, if it can't be one."""
+    kind = _CHECK_REMOVED if event.group is None else _ALERT
+    try:
+        head = _FAILING_HEAD.pack(event.at, event.lsn, kind)
+    except struct.error as error:
+        raise ValueError(f"delivery failing can't be encoded: {error}") from None
+    payload = b"".join(
+        (
+            head,
+            _encode_str(event.check),
+            _encode_str(event.version),
+            b"" if event.group is None else encode_labels(event.group),
+            _encode_error(event.error),
+        )
+    )
+    return _whole(payload, "delivery failing")
+
+
+def decode_delivery_failing(payload: bytes) -> DeliveryFailing:
+    """The fact `encode_delivery_failing` wrote; WalCorrupted otherwise."""
+    if len(payload) < _FAILING_HEAD.size:
+        raise WalCorrupted("truncated delivery failing record")
+    at, lsn, kind = _FAILING_HEAD.unpack_from(payload)
+    if kind not in (_ALERT, _CHECK_REMOVED):
+        raise WalCorrupted(f"bad delivery failing kind {kind}")
+    check, pos = _decode_str(payload, _FAILING_HEAD.size)
+    version, pos = _decode_str(payload, pos)
+    group = None
+    if kind == _ALERT:
+        group, pos = decode_labels(payload, pos)
+    error, pos = _decode_error(payload, pos)
+    if pos != len(payload):
+        raise WalCorrupted("trailing bytes in delivery failing record")
+    try:
+        return DeliveryFailing(check, version, group, lsn, ErrorValue(*error), at)
+    except ValueError as reason:
+        raise WalCorrupted(f"delivery failing record not as we write them: {reason}") from None
+
+
+def encode_delivery_restored(event: DeliveryRestored) -> bytes:
+    """A DELIVERY_RESTORED payload; ValueError for a wall time past i64."""
+    try:
+        return _AT.pack(event.at)
+    except struct.error as error:
+        raise ValueError(f"delivery restored can't be encoded: {error}") from None
+
+
+def decode_delivery_restored(payload: bytes) -> DeliveryRestored:
+    """The fact `encode_delivery_restored` wrote; WalCorrupted otherwise."""
+    if len(payload) < _AT.size:
+        raise WalCorrupted("truncated delivery restored record")
+    if len(payload) > _AT.size:
+        raise WalCorrupted("trailing bytes in delivery restored record")
+    (at,) = _AT.unpack(payload)
+    return DeliveryRestored(at)
 
 
 def encode_config(event: ConfigApplied) -> bytes:
@@ -744,6 +957,12 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, decode_series_dropped(payload))
         case RecordType.HA_CONFIG_APPLIED:
             yield Recorded(lsn, decode_ha_config_applied(payload))
+        case RecordType.CHECK_QUARANTINED:
+            yield Recorded(lsn, decode_quarantine_at(lsn, payload))
+        case RecordType.DELIVERY_FAILING:
+            yield Recorded(lsn, decode_delivery_failing(payload))
+        case RecordType.DELIVERY_RESTORED:
+            yield Recorded(lsn, decode_delivery_restored(payload))
         case RecordType.EVENTS:
             base, pos = lsn + HEADER_SIZE, 0
             if not payload:
