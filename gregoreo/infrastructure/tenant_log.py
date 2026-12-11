@@ -8,8 +8,11 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from gregoreo.domain import (
+    CheckQuarantined,
     ConfigApplied,
     Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
     HaConfigApplied,
     HaLeaderChanged,
@@ -425,9 +428,18 @@ class TenantLog:
         known = [t for t in (self._newest[start], *timestamps) if t is not None]
         self._newest[start] = max(known, default=None)
 
-    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaConfigApplied)](
-        self, event: E
-    ) -> list[Recorded[E]]:
+    def append[
+        E: (
+            Delivered,
+            ConfigApplied,
+            RetentionForced,
+            SeriesDropped,
+            HaConfigApplied,
+            CheckQuarantined,
+            DeliveryFailing,
+            DeliveryRestored,
+        )
+    ](self, event: E) -> list[Recorded[E]]:
         """Write a fact; a drop's record(s) each followed by its catalog entry.
 
         `pack_fact` splits and encodes everything first, so a fact that

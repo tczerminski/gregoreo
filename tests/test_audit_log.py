@@ -93,6 +93,10 @@ def _audit_records(m: MemoryMedium) -> list:
 # --- what goes in -----------------------------------------------------------------
 
 
+# Problems as facts, Task 1 adds CheckQuarantined, DeliveryFailing and
+# DeliveryRestored to the union; Task 2 adds their audit encoders. Strict, so
+# this turns into a failure the moment the encoders exist and the mark stays.
+@pytest.mark.xfail(strict=True, reason="Task 2: audit encoders")
 def test_every_domain_event_type_is_audited_or_data(monkeypatch):
     # A new event type in the union without an audit encoder fails here, so
     # it can't be skipped silently (docs/adr/0031). The union names Delivered

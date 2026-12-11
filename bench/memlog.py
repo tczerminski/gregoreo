@@ -1,6 +1,15 @@
 from collections.abc import Callable, Iterator, Sequence
 
-from gregoreo.domain import ConfigApplied, Delivered, DomainEvent, HaConfigApplied, Recorded
+from gregoreo.domain import (
+    CheckQuarantined,
+    ConfigApplied,
+    Delivered,
+    DeliveryFailing,
+    DeliveryRestored,
+    DomainEvent,
+    HaConfigApplied,
+    Recorded,
+)
 from gregoreo.domain.audit import Audited, AuditEntry
 from gregoreo.domain.snapshot import Snapshot
 
@@ -22,7 +31,16 @@ class MemoryEventLog:
         for index, count in enumerate(batch):
             yield index, [self._next() for _ in range(count)]
 
-    def append[E: (Delivered, ConfigApplied, HaConfigApplied)](self, event: E) -> list[Recorded[E]]:
+    def append[
+        E: (
+            Delivered,
+            ConfigApplied,
+            HaConfigApplied,
+            CheckQuarantined,
+            DeliveryFailing,
+            DeliveryRestored,
+        )
+    ](self, event: E) -> list[Recorded[E]]:
         return [Recorded(self._next(), event)]
 
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:

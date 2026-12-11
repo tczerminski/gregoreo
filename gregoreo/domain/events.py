@@ -170,6 +170,105 @@ class HaConfigApplied:
     at: int
 
 
+# How many characters of an exception's message a fact keeps. Cut, not whole:
+# a check can raise with a message of any size (a repr of a huge dict), and a
+# fact must fit a record. Options were bytes (a cut could split a UTF-8
+# character, so the decoder would have to cope with half of one) or
+# characters (this). 512 characters is at most 2 KiB of UTF-8, far below a
+# record, and enough for any message a person reads.
+MAX_ERROR_MESSAGE = 512
+
+
+@dataclass(frozen=True, slots=True)
+class ErrorValue:
+    """An error as a value in a fact: its type's name and its message.
+
+    Never the exception object: a fact is written to the log and read back
+    by another process, so it holds what can be stored and compared, not
+    a traceback and its frames.
+    """
+
+    type: str
+    message: str
+
+    def __post_init__(self) -> None:
+        # Checked, not cut again: `of` cuts, so a longer one is a caller's
+        # bug or bytes the encoder never wrote (decoders refuse those).
+        # Options were cutting here too (a decoder would then accept bytes
+        # we never write, and silently change them) or this.
+        if len(self.message) > MAX_ERROR_MESSAGE:
+            raise ValueError(f"error message longer than {MAX_ERROR_MESSAGE} characters")
+
+    @classmethod
+    def of(cls, error: BaseException) -> ErrorValue:
+        return cls(type(error).__name__, str(error)[:MAX_ERROR_MESSAGE])
+
+
+@dataclass(frozen=True, slots=True)
+class QuarantineCause:
+    """The sample a check was applying when it raised: its series' labels, time and
+    value, and its LSN, the failed one.
+
+    In the fact, not looked up by LSN: retention may have deleted the record
+    at that LSN, and the audit must build the same entry from the fact alone
+    live and on catch-up (docs/adr/0031). `value` may be NaN, kept bit for bit.
+    """
+
+    labels: Labels
+    timestamp: int
+    value: float
+    lsn: int
+
+
+@dataclass(frozen=True, slots=True)
+class CheckQuarantined:
+    """Check `identity` (name@version) raised applying the event at `failed_lsn`,
+    and is quarantined from there on.
+
+    `cause` is the sample being applied, None when the event was not a
+    sample (a definition, a drop, a config). `at` is wall clock, ms, like
+    ConfigApplied.at: evidence of when, nothing decides by it. A record of
+    its own, synced: the quarantine is a fact a restart must find, not
+    decide again, because a check that raised live (an environmental cause)
+    may not raise on replay.
+    """
+
+    identity: str
+    failed_lsn: int
+    cause: QuarantineCause | None
+    error: ErrorValue
+    at: int
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryFailing:
+    """Delivery failed: the first failed round after a successful one, or after the
+    start. Names the notification that failed: check, version, group and LSN.
+
+    Only this transition is a fact, not every failed round: those go to the
+    log line, or a notifier down for an hour would fill the WAL with the same
+    fact. `at` is wall clock, ms, evidence only.
+    """
+
+    check: str
+    version: str
+    group: Labels
+    lsn: int
+    error: ErrorValue
+    at: int
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryRestored:
+    """The first round that delivered anything after a DeliveryFailing.
+
+    Only `at`, wall clock, ms: what was delivered is the Delivered written
+    with it, so a copy here could only disagree.
+    """
+
+    at: int
+
+
 # Delivered joined the domain events with docs/adr/0017: who was told, how,
 # where and when is part of an all-in-one alerting box, not bookkeeping.
 # ConfigApplied with docs/adr/0026: which checks ran when is what an audit
@@ -178,7 +277,9 @@ class HaConfigApplied:
 # SeriesDropped with docs/adr/0030: forgetting a series is a fact the log
 # must replay, not a side effect of a file somewhere. HaLeaderChanged and
 # HaConfigApplied with docs/adr/0034: who leads a cluster, and by which
-# rule, decides which samples exist.
+# rule, decides which samples exist. CheckQuarantined, DeliveryFailing and
+# DeliveryRestored with problems as facts: a problem a restart must find,
+# and a view (/status, the audit) must explain, is in the log.
 type DomainEvent = (
     SeriesDefined
     | SampleAppended
@@ -188,6 +289,9 @@ type DomainEvent = (
     | SeriesDropped
     | HaLeaderChanged
     | HaConfigApplied
+    | CheckQuarantined
+    | DeliveryFailing
+    | DeliveryRestored
 )
 
 

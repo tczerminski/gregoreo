@@ -7,9 +7,12 @@ from typing import Any, Protocol
 from gregoreo.application.delivery import Notifier, Silent
 from gregoreo.config import Retention
 from gregoreo.domain import (
+    CheckQuarantined,
     ConfigApplied,
     Delivered,
     Delivery,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
     DropReason,
     HaConfigApplied,
@@ -74,14 +77,25 @@ class EventLog(Protocol):
     series don't fit one record, one Recorded per record, each a whole
     SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
     note too big to leave room for a single series in any record is
-    ValueError before anything is written; a HaConfigApplied as one.
+    ValueError before anything is written; a HaConfigApplied as one; a
+    CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
+    ValueError before anything is written if it doesn't fit one record.
     """
 
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
     def append_encoded(self, batch: Sequence[Any]) -> Iterator[tuple[int, list[int]]]: ...
-    def append[E: (Delivered, ConfigApplied, RetentionForced, SeriesDropped, HaConfigApplied)](
-        self, event: E
-    ) -> list[Recorded[E]]: ...
+    def append[
+        E: (
+            Delivered,
+            ConfigApplied,
+            RetentionForced,
+            SeriesDropped,
+            HaConfigApplied,
+            CheckQuarantined,
+            DeliveryFailing,
+            DeliveryRestored,
+        )
+    ](self, event: E) -> list[Recorded[E]]: ...
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
         """Start a new segment if the log has them and the active one is full.
 
@@ -977,9 +991,14 @@ class TimeSeriesStore:
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
-                case Delivered() | HaLeaderChanged() | HaConfigApplied() if _is_observer(
-                    projection
-                ):
+                case (
+                    Delivered()
+                    | HaLeaderChanged()
+                    | HaConfigApplied()
+                    | CheckQuarantined()
+                    | DeliveryFailing()
+                    | DeliveryRestored()
+                ) if _is_observer(projection):
                     continue  # as live: these go to plain projections only
             try:
                 projection.apply(entry)
@@ -1060,7 +1079,16 @@ class TimeSeriesStore:
                 # leader change would drain them all for nothing.
                 self._ha.apply(entry.event)
                 self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
-            # No case for "none of these": the eight are every kind of
+            case CheckQuarantined() | DeliveryFailing() | DeliveryRestored():
+                # Problems as facts: about the store, not about series, so
+                # as a Delivered, to every projection that isn't an Observer
+                # (a view of the problems may want them). Never to checks:
+                # options were every projection (each fact would touch, so
+                # drain, every check for nothing, and a check that read one
+                # could decide by the store's health, which replay of a log
+                # from a healthy store would not reproduce) or this.
+                self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
+            # No case for "none of these": the eleven are every kind of
             # DomainEvent, and the registry, which ran first, refuses others.
             # So the match never falls through, which coverage counts as a
             # branch never taken.

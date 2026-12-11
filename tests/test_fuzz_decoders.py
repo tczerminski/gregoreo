@@ -16,13 +16,18 @@ from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.domain import (
+    CheckQuarantined,
     ConfigApplied,
     Delivered,
     Delivery,
+    DeliveryFailing,
+    DeliveryRestored,
     DropReason,
+    ErrorValue,
     HaConfigApplied,
     HaLeaderChanged,
     Labels,
+    QuarantineCause,
     RetentionForced,
     SampleAppended,
     SeriesDefined,
@@ -51,6 +56,7 @@ from gregoreo.domain.checks import (
     NOfMCheck,
     ThresholdCheck,
 )
+from gregoreo.domain.events import MAX_ERROR_MESSAGE
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
@@ -75,7 +81,10 @@ from gregoreo.infrastructure.event_log import (
     _encode_delivery,
     _encode_str,
     decode_record,
+    encode_check_quarantined,
     encode_config,
+    encode_delivery_failing,
+    encode_delivery_restored,
     encode_ha_config_applied,
     encode_retention_forced,
     encode_series_dropped,
@@ -129,6 +138,12 @@ def _encode(events) -> bytes:
         return payload
     if len(events) == 1 and isinstance(events[0], HaConfigApplied):
         return encode_ha_config_applied(events[0])
+    if len(events) == 1 and isinstance(events[0], CheckQuarantined):
+        return encode_check_quarantined(events[0])
+    if len(events) == 1 and isinstance(events[0], DeliveryFailing):
+        return encode_delivery_failing(events[0])
+    if len(events) == 1 and isinstance(events[0], DeliveryRestored):
+        return encode_delivery_restored(events[0])
     assert all(isinstance(e, SampleAppended | SeriesDefined | HaLeaderChanged) for e in events)
     return WalEventLog.encode(events).data
 
@@ -437,6 +452,126 @@ def test_a_valid_series_dropped_record_round_trips(ids, reason, note, at):
     assert [r.event for r in decode_record(_LSN, RecordType.SERIES_DROPPED, payload)] == [event]
 
 
+_I64 = st.integers(-(2**63), 2**63 - 1)
+# Any message ErrorValue.of can give: up to 512 characters, of any width.
+_ERRORS = st.builds(ErrorValue, st.text(max_size=8), st.text(max_size=MAX_ERROR_MESSAGE))
+_PROBLEM_LABELS = st.dictionaries(st.text(max_size=4), st.text(max_size=4), max_size=3).map(
+    Labels.of
+)
+# NaN of any payload, both infinities and both zeros: a cause's value is
+# kept bit for bit, and only bytes can say it was.
+_ANY_FLOAT = _U64.map(lambda bits: struct.unpack("<d", struct.pack("<Q", bits))[0]) | st.floats()
+
+
+@given(
+    st.text(max_size=12),
+    _U64,
+    st.none() | st.builds(QuarantineCause, _PROBLEM_LABELS, _U64, _ANY_FLOAT, _U64),
+    _ERRORS,
+    _I64,
+)
+def test_a_valid_check_quarantined_record_round_trips(identity, failed_lsn, cause, error, at):
+    payload = encode_check_quarantined(CheckQuarantined(identity, failed_lsn, cause, error, at))
+    [recorded] = decode_record(_LSN, RecordType.CHECK_QUARANTINED, payload)
+    # As bytes, not events: NaN != NaN, so an event holding one never equals itself.
+    assert encode_check_quarantined(recorded.event) == payload
+
+
+@given(st.text(max_size=6), st.text(max_size=6), _PROBLEM_LABELS, _U64, _ERRORS, _I64)
+def test_a_valid_delivery_failing_record_round_trips(check, version, group, lsn, error, at):
+    event = DeliveryFailing(check, version, group, lsn, error, at)
+    payload = encode_delivery_failing(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.DELIVERY_FAILING, payload)] == [event]
+
+
+@given(_I64)
+def test_a_valid_delivery_restored_record_round_trips(at):
+    payload = encode_delivery_restored(DeliveryRestored(at))
+    assert [r.event for r in decode_record(_LSN, RecordType.DELIVERY_RESTORED, payload)] == [
+        DeliveryRestored(at)
+    ]
+
+
+# The shapes below damage one thing at a time, mostly: each corruption is
+# rare, so most payloads are valid but for one field, which is where a
+# decoder that accepts too much shows (a flag of 2 read as 1, say). With
+# every corruption at even odds, almost every payload had several, and the
+# first one refused hid the rest: found by removing a refusal and seeing
+# the fuzz still pass.
+def _rarely(draw) -> bool:
+    # sampled_from, not integers(0, 7) == 0: Hypothesis draws small integers,
+    # 0 above all, far more often than the rest, so that was not rare.
+    return draw(st.sampled_from([False] * 7 + [True]))
+
+
+def _raw_str(draw) -> bytes:
+    """A u16-length string: rarely bytes that aren't UTF-8, or a length that lies."""
+    raw = draw(st.binary(max_size=4)) if _rarely(draw) else draw(st.text(max_size=3)).encode()
+    return struct.pack("<H", len(raw) + _rarely(draw)) + raw
+
+
+def _raw_labels(draw) -> bytes:
+    """Labels as pairs: not always sorted or unique; rarely a count that lies."""
+    pairs = draw(st.integers(0, 2))
+    return struct.pack("<I", pairs + _rarely(draw)) + b"".join(
+        _raw_str(draw) for _ in range(2 * pairs)
+    )
+
+
+def _raw_error(draw) -> bytes:
+    """TYPE, then a MESSAGE, rarely a little past the 512 characters we cut to."""
+    if _rarely(draw):
+        message = draw(st.sampled_from([b"x" * 513, "ü".encode() * 513]))
+    else:
+        message = draw(st.sampled_from([b"", b"m", b"x" * 512, "ü".encode() * 512]))
+    return _raw_str(draw) + struct.pack("<H", len(message)) + message
+
+
+def _cut_or_tail(draw, data: bytes) -> bytes:
+    """The payload, rarely cut short or followed by a byte."""
+    if _rarely(draw):
+        return data[: draw(st.integers(0, len(data)))]
+    return data + b"\x00" if _rarely(draw) else data
+
+
+@st.composite
+def _quarantined_payload(draw):
+    """Bytes shaped like a CHECK_QUARANTINED payload: AT|FAILED_LSN|HAS_CAUSE, IDENTITY,
+    then the cause (TIMESTAMP|VALUE|LSN, LABELS) when the flag says so, then the error.
+
+    A flag past 1 (with a cause after it, so a decoder reading it as 1
+    would decode the rest), rarely a cause where the flag says none or none
+    where it says one, any value bits, rarely cut short or with a byte after.
+    """
+    flag = draw(st.integers(0, 2))
+    data = struct.pack("<qQB", draw(_I64), draw(_U64), flag) + _raw_str(draw)
+    if (flag > 0) != _rarely(draw):
+        data += struct.pack("<QQQ", draw(_U64), draw(_U64), draw(_U64)) + _raw_labels(draw)
+    return _cut_or_tail(draw, data + _raw_error(draw))
+
+
+@given(_quarantined_payload())
+def test_check_quarantined_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.CHECK_QUARANTINED)
+
+
+@st.composite
+def _failing_payload(draw):
+    """Bytes shaped like a DELIVERY_FAILING payload: AT|LSN, CHECK, VERSION, GROUP, error."""
+    data = struct.pack("<qQ", draw(_I64), draw(_U64)) + _raw_str(draw) + _raw_str(draw)
+    return _cut_or_tail(draw, data + _raw_labels(draw) + _raw_error(draw))
+
+
+@given(_failing_payload())
+def test_delivery_failing_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_FAILING)
+
+
+@given(st.binary(max_size=10))
+def test_any_delivery_restored_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_RESTORED)
+
+
 @st.composite
 def _catalog_payload(draw):
     """Bytes shaped like catalog entries: an LSN, then something like a definition."""
@@ -569,7 +704,6 @@ def test_any_check_snapshot_restores_exactly_or_is_refused(data):
     assert check.snapshot() == data
 
 
-_I64 = st.integers(-(2**63), 2**63 - 1)
 _TEXT = st.text(max_size=6)
 _ALERT_STATES = st.sampled_from([CheckState.OK, CheckState.FIRING])
 _LABELS = st.dictionaries(_TEXT, _TEXT, max_size=3).map(Labels.of)

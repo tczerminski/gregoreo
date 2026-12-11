@@ -1,10 +1,15 @@
 from gregoreo.domain.delivery import Delivered, Delivery, Receipt
 from gregoreo.domain.events import (
+    CheckQuarantined,
     ConfigApplied,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
     DropReason,
+    ErrorValue,
     HaConfigApplied,
     HaLeaderChanged,
+    QuarantineCause,
     Recorded,
     RetentionForced,
     SampleAppended,
@@ -25,17 +30,22 @@ from gregoreo.domain.series import (
 )
 
 __all__ = [
+    "CheckQuarantined",
     "ConfigApplied",
     "Delivered",
     "Delivery",
+    "DeliveryFailing",
+    "DeliveryRestored",
     "DomainEvent",
     "DropReason",
     "DuplicateSeries",
+    "ErrorValue",
     "HaConfigApplied",
     "HaLeaderChanged",
     "Labels",
     "OutOfOrderSample",
     "Projection",
+    "QuarantineCause",
     "Receipt",
     "Recorded",
     "RetentionForced",
