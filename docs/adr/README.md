@@ -37,7 +37,8 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0030 | [Dropping series: a record in the log, and the alerts it closes say so](0030-dropping-series.md) | Accepted |
 | 0031 | [The audit log: every domain fact but raw data, kept past retention](0031-audit-log.md) | Accepted |
 | 0032 | [Writes and alerting, and queries, are separate processes with separate SLAs](0032-serve-and-query-are-separate-processes.md) | Accepted (direction) |
-| 0033 | [Remote write ingestion: Prometheus remote write 1.0, decoded by hand](0033-remote-write-ingestion.md) | Accepted |
+| 0033 | [Remote write ingestion: Prometheus remote write 1.0, decoded by hand](0033-remote-write-ingestion.md) | Accepted; refined: label rules shared, 0037 |
 | 0034 | [HA pairs: a leader per cluster, recorded in the log; label names](0034-ha-pairs-a-leader-per-cluster.md) | Accepted |
 | 0035 | [Label names: `gregoreo_` for ours that stay in the data, `__x__` for ones never stored](0035-label-names-gregoreo-prefix-and-dunder.md) | Accepted |
 | 0036 | [The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle](0036-target-language-rust.md) | Accepted |
+| 0037 | [Labels are normalized by one rule on every ingest path, and the store refuses an empty value](0037-labels-normalized-at-ingest.md) | Accepted |

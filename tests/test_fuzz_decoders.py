@@ -80,7 +80,7 @@ from gregoreo.infrastructure.event_log import (
     encode_retention_forced,
     encode_series_dropped,
 )
-from gregoreo.infrastructure.http_ingest import Refused
+from gregoreo.infrastructure.http_ingest import Refused, TextParser, normalize_labels
 from gregoreo.infrastructure.http_ingest import decode_write_request as decode_request
 from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
 from gregoreo.infrastructure.remote_write import decode as decode_write_request
@@ -1020,3 +1020,64 @@ def test_an_ha_leader_entry_keeps_any_value_bit_for_bit(lsn, change, labels, bit
     assert isinstance(back, HaLeaderEntry)
     assert (back.lsn, back.change, back.sample.labels) == (lsn, change, labels)
     assert struct.pack("<d", back.sample.value) == struct.pack("<d", value)
+
+
+# The text parser (docs/adr/0024: every decoder is fuzzed). Its line errors
+# are its own error list; `parse` itself never raises, and what it returns
+# obeys the one label rule (ADR 0037). Built lines mix valid and damaged
+# pieces so the strategy reaches the label-pair loop, not only the first check.
+_TEXT_NAME = st.sampled_from(["m", "__name__", "a", "b", "", "9x", "a-b", "é"])
+_TEXT_VALUE = st.sampled_from(["", "1", "x", '\\"', "\\n", "\\", "a b", "}", "{", ","])
+_TEXT_PAIR = st.builds(lambda n, v: f'{n}="{v}"', _TEXT_NAME, _TEXT_VALUE) | st.sampled_from(
+    ["a", "=", '"', "a=1", ","]
+)
+_TEXT_HEAD = (
+    st.builds(
+        lambda name, pairs, close: f"{name}{{{','.join(pairs)}{close}",
+        _TEXT_NAME,
+        st.lists(_TEXT_PAIR, max_size=4),
+        st.sampled_from(["}", "}", "", " }"]),
+    )
+    | _TEXT_NAME
+)
+_TEXT_NUMBER = st.sampled_from(["1", "-2.5", "NaN", "+Inf", "1e3", "x", "", "0x1"])
+_TEXT_LINE = st.builds(
+    lambda head, value, ts: " ".join(f for f in (head, value, ts) if f),
+    _TEXT_HEAD,
+    _TEXT_NUMBER,
+    st.sampled_from(["", "", "1000", "-5", "1.5", "z"]),
+) | st.sampled_from(["", "# c", "   "])
+_TEXT_BODY = st.lists(_TEXT_LINE, max_size=6).map("\n".join) | st.text(max_size=80)
+
+
+def _same(parsed):
+    # repr, as NaN != NaN: a parse of `NaN` twice is the same, not unequal.
+    samples, errors = parsed
+    return [(dict(lb), ts, repr(v)) for lb, ts, v in samples], errors
+
+
+def _check_text_samples(samples):
+    for labels, _, _ in samples:
+        assert "__name__" in labels
+        assert all(labels.values())  # no empty value
+        assert normalize_labels(labels.items()) == labels  # already normalized
+
+
+@settings(deadline=None, max_examples=200)
+@given(_TEXT_BODY, st.integers(0, 2**63 - 1))
+def test_the_text_parser_never_raises_and_returns_normalized_labels(body, now_ms):
+    samples, errors = TextParser().parse(body, now_ms)
+    _check_text_samples(samples)
+    assert all(isinstance(e, str) and e.startswith("line ") for e in errors)
+    # A second parser with a cold cache agrees with the first.
+    assert _same(TextParser().parse(body, now_ms)) == _same((samples, errors))
+
+
+@settings(deadline=None, max_examples=200)
+@given(_TEXT_BODY, st.integers(0, 2**63 - 1))
+def test_the_text_parser_gives_the_same_with_a_warm_cache(body, now_ms):
+    parser = TextParser()
+    first = parser.parse(body, now_ms)
+    assert _same(parser.parse(body, now_ms)) == _same(first)  # the second parse hits the cache
+    # A cache too small to hold anything (the other branch) agrees as well.
+    assert _same(TextParser(max_cached=0).parse(body, now_ms)) == _same(first)

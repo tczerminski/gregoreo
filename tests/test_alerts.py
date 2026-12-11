@@ -166,11 +166,13 @@ def test_independent_by_gives_one_alert_per_label_value():
 
 
 def test_series_without_an_independent_by_label_is_in_the_empty_group():
-    # As in Prometheus, a missing label and an empty one are the same.
+    # As in Prometheus, a missing label and an empty one are the same. An
+    # empty one never reaches the store (ADR 0037: the decoders drop it, the
+    # store refuses it), so both hosts here lack the label as stored.
     sent = run(
         {
             "host=a": "·  ▲  ▲  ▲  ·",
-            "cluster=,host=b": "·  ·  ▲  ▲  ▲",
+            "host=b": "·  ·  ▲  ▲  ▲",
             "cluster=x,host=c": "·  ·  ·  ▲  ▲",
         },
         cpu_high(independent_by=["cluster"]),

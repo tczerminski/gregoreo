@@ -231,3 +231,40 @@ def test_resend_after_crash_writes_each_sample_once():
     # Every check restored from a rolled segment's snapshot, not segment 0's
     # empty one: the path the comment above describes was the one taken.
     assert snapshots and all(lsn > 0 for lsn in snapshots)
+
+
+# --- the guard: no empty label value reaches the log (docs/adr/0037) -------------
+
+
+def test_append_batch_rejects_an_empty_label_value(path):
+    view = SamplesPerSeries()
+    with open_store(path, projections=[view]) as store:
+        result = store.append_batch(
+            [
+                ({"__name__": "m", "a": "1"}, 1, 1.0),
+                ({"__name__": "m", "a": "1", "b": ""}, 2, 2.0),
+                ({"__name__": "up"}, 1, 1.0),
+            ]
+        )
+        assert [(i, type(e), str(e)) for i, e in result.rejected] == [
+            (1, ValueError, "label 'b' has an empty value")
+        ]
+        assert result.lsns[0] is not None and result.lsns[1] is None
+        assert result.lsns[2] is not None  # the rest is written
+        assert view.counts == {1: 1, 2: 1}
+    # The WAL holds nothing of the rejected sample: no series with b="", no sample at 2.
+    events = [e.event for e in _entries(path)]
+    defined = [e.labels for e in events if isinstance(e, SeriesDefined)]
+    assert defined == [Labels.of({"__name__": "m", "a": "1"}), Labels.of({"__name__": "up"})]
+    assert [e.sample.timestamp for e in events if isinstance(e, SampleAppended)] == [1, 1]
+
+
+@pytest.mark.parametrize("labels", [{"__name__": ""}, {"__name__": "m", "b": ""}])
+def test_append_rejects_an_empty_label_value_and_writes_nothing(path, labels):
+    with open_store(path) as store:
+        empty = next(name for name, value in labels.items() if not value)
+        with pytest.raises(ValueError, match=f"^label '{empty}' has an empty value$"):
+            store.append(labels, timestamp=1, value=1.0)
+        assert store.latest({}) == []
+    kinds = {type(e.event) for e in _entries(path)}
+    assert not kinds & {SeriesDefined, SampleAppended}
