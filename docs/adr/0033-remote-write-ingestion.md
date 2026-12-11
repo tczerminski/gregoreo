@@ -150,7 +150,8 @@ queue (`MAX_QUEUE` requests) would bound nothing.
   request waiting for the writer, and the process exits (fail-stop, "Writer
   thread" below).
 
-**Per series, before the store:**
+**Per series, before the store** (the label rules are `normalize_labels`,
+shared with the text endpoint since [0037](0037-labels-normalized-at-ingest.md)):
 
 - a label with an empty value is dropped: in Prometheus' data model an empty
   value is no label, so `m{a="1",b=""}` is `m{a="1"}`;

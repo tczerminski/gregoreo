@@ -107,8 +107,8 @@ Early. What exists today:
 - **Group commit** — `store.append_batch(samples)` writes many samples (a
   scrape, a remote-write request) as one record with one sync; `append()`
   is a batch of one. Each sample still gets its own LSN, the offset of its
-  entry inside the record. Bad samples (out of order, labels the log can't
-  encode) are rejected one by one and reported in the result; the rest are
+  entry inside the record. Bad samples (out of order, an empty label value,
+  labels the log can't encode) are rejected one by one and reported in the result; the rest are
   written. Checks see a batch's samples once it is durable.
 - **HTTP ingestion** — `POST /api/v1/write` takes Prometheus remote write
   1.0 (protobuf in snappy), what Prometheus and vmagent send; both formats
@@ -125,7 +125,9 @@ Early. What exists today:
   on it but drops the batches, so a Prometheus set to 2.0 must be set back
   to 1.0 (ADR 0033, "What the real senders do"). Native histograms are
   rejected. Both endpoints need a `Content-Length` and refuse a body over
-  32 MiB (413). See
+  32 MiB (413). Both turn labels into a series by one rule: an empty value
+  is no label, a label name sent twice or no `__name__` is refused
+  (ADR 0037). See
   `gregoreo.infrastructure.http_ingest.serve`.
 - **Series definitions** — samples refer to a numeric series ID introduced
   once by a definition entry; label sets are canonical, samples are

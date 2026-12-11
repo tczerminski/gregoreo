@@ -531,12 +531,13 @@ class TimeSeriesStore:
         a few records, each synced before the next, if they don't fit one.
 
         Every sample is validated first; a sample out of order (also against
-        an earlier one of the same series in this batch) or one the log can't
-        encode is rejected and reported, and the rest are written. A sample
-        written before, same time and value, is accepted as a duplicate and
-        written again nowhere: a retried batch is idempotent. Checks see
-        the samples once they are durable, in batch order, and transitions
-        are delivered once for the whole batch.
+        an earlier one of the same series in this batch), one with an empty
+        label value, or one the log can't encode is rejected and reported,
+        and the rest are written. A sample written before, same time and
+        value, is accepted as a duplicate and written again nowhere: a
+        retried batch is idempotent. Checks see the samples once they are
+        durable, in batch order, and transitions are delivered once for the
+        whole batch.
         """
         # Decide (record), make durable (log), then change state (dispatch):
         # nothing in memory ever reflects an event a crash could take back,
@@ -575,6 +576,21 @@ class TimeSeriesStore:
         count = 0
         for index, (labels, timestamp, value) in enumerate(samples):
             count += 1
+            # docs/adr/0037. A label with an empty value is no label (the
+            # decoders drop it, `normalize_labels`), so a sample still holding
+            # one came by a path that skipped the rule, and stored as given it
+            # would be a second series next to the one without the label.
+            # Options were dropping the label here (the store would silently
+            # change what it was given and hide the path's bug; nor could it
+            # see a name sent twice, it gets a dict), trusting the decoders
+            # (the next path to forget the rule drifts again, in silence) or
+            # refusing it (this), as an out-of-order sample is refused. First
+            # in the loop, before HA decides: a refused sample elects nothing,
+            # so it needs no undo and touches no registry state.
+            empty = next((name for name, label in labels.items() if not label), None)
+            if empty is not None:
+                rejected.append((index, ValueError(f"label {empty!r} has an empty value")))
+                continue
             try:
                 stripped, change = ha.decide(labels, timestamp)
             except ValueError as error:  # one of the two HA labels alone

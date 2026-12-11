@@ -29,8 +29,9 @@ from gregoreo.domain.checks import CheckState, NOfMCheck
 from gregoreo.domain.ha import HaConfig, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType, WalEventLog, decode_record
-from gregoreo.infrastructure.http_ingest import answer
+from gregoreo.infrastructure.http_ingest import TextParser, answer, to_samples
 from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.remote_write import TimeSeries
 from gregoreo.infrastructure.tenant_log import TenantLog
 from gregoreo.infrastructure.wal import WriteAheadLog
 from tests import test_snapshots as snap
@@ -664,3 +665,36 @@ def test_an_oldest_segment_without_a_whole_snapshot_is_refused_before_seeding():
 def test_the_first_snapshot_is_known_only_once_recovered():
     with pytest.raises(RuntimeError, match="recover first"):
         TenantLog(MemoryMedium()).first_snapshot()
+
+
+# --- an empty replica label (docs/adr/0037) -------------------------------------
+
+
+def test_an_empty_replica_label_is_dropped_before_ha():
+    # `__replica__=""` is no label (ADR 0037): both decoders drop it, so HA
+    # sees a lone cluster label, refused as it always was, with its message.
+    line = 'cpu{gregoreo_cluster="eu",__replica__=""} 1 1'
+    from_text, errors = TextParser().parse(line, now_ms=0)
+    assert errors == []
+    pairs = (("__name__", "cpu"), ("gregoreo_cluster", "eu"), ("__replica__", ""))
+    from_rw, errors = to_samples([TimeSeries(pairs, ((1, 1.0),), 0)])
+    assert errors == []
+    assert from_text == from_rw == [({**CPU, "gregoreo_cluster": "eu"}, 1, 1.0)]
+    with _open(MemoryMedium()) as s:
+        result = s.append_batch(from_text)
+        assert [type(e) for _, e in result.rejected] == [MissingReplicaLabel]
+        assert s._ha.table() == {}
+        assert answer(result, []) == (400, b"sample 0: cluster label without a replica label\n")
+
+
+def test_an_empty_ha_label_from_the_api_is_refused_before_ha():
+    # The direct API skips the decoders; the store's guard refuses the
+    # sample before HA decides, so it elects nothing and needs no undo.
+    with _open(MemoryMedium()) as s:
+        result = s.append_batch([(_pair("eu", ""), 1, 1.0), (_pair("", "a"), 1, 1.0)])
+        assert [(i, str(e)) for i, e in result.rejected] == [
+            (0, "label '__replica__' has an empty value"),
+            (1, "label 'gregoreo_cluster' has an empty value"),
+        ]
+        assert s._ha.table() == {}
+        assert _logged(s, HaLeaderChanged) == []

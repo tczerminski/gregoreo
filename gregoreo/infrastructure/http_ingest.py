@@ -35,6 +35,10 @@ A text sample without a timestamp gets the time of the request, in
 milliseconds, as VictoriaMetrics does. A parsed label set is cached by its
 text: a scrape repeats the same series every time, and parsing labels is most
 of the work.
+
+Both endpoints turn labels into a series by one rule, `normalize_labels`
+(docs/adr/0037): empty values dropped, a name sent twice or no `__name__`
+refused. So the same labels make the same series whichever way they came.
 """
 
 import logging
@@ -43,7 +47,7 @@ import socketserver
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from compression import zstd
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
@@ -149,8 +153,14 @@ class TextParser:
         self._max = max_cached
 
     def _parse_labels(self, head: str) -> dict[str, str]:
+        # Pairs as written, not a dict built as it goes: a dict would let a
+        # name written twice win with its last value, in silence, and hide
+        # the duplicate from `normalize_labels`. The metric name before the
+        # brace is one more pair, unless it is absent: then `{__name__="m"}`
+        # alone names the metric, as Prometheus' text format allows.
         name, brace, rest = head.partition("{")
-        labels = {"__name__": name.strip()}
+        name = name.strip()
+        pairs = [("__name__", name)] if name else []
         if brace:
             if not rest.endswith("}"):
                 raise ValueError(f"unterminated labels: {head!r}")
@@ -159,11 +169,13 @@ class TextParser:
                 m = _PAIR.match(body, pos)
                 if m is None:
                     raise ValueError(f"bad labels: {head!r}")
-                labels[m.group(1)] = _unescape(m.group(2))
+                pairs.append((m.group(1), _unescape(m.group(2))))
                 pos = m.end()
-        if not labels["__name__"]:
-            raise ValueError(f"no metric name: {head!r}")
-        return labels
+        try:
+            return normalize_labels(pairs)
+        except ValueError as e:
+            # The head too, as every other line error here names what it read.
+            raise ValueError(f"{e}: {head!r}") from None
 
     def parse(
         self, body: str, now_ms: int
@@ -185,6 +197,9 @@ class TextParser:
                     raise ValueError(f"expected value [timestamp], got {tail.strip()!r}")
                 labels = cache.get(head)
                 if labels is None:
+                    # Normalized before it is cached, and a refused head
+                    # raises before it gets here: the cache only ever holds
+                    # what the store may be given, so a hit needs no check.
                     labels = self._parse_labels(head)
                     if len(cache) < self._max:
                         cache[head] = labels
@@ -207,15 +222,48 @@ class Refused(Exception):
         self.reason = reason
 
 
+def normalize_labels(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """Label pairs as a sender wrote them -> the series' labels (docs/adr/0037).
+
+    The one rule for every ingest path, so that the same labels make the
+    same series whichever way they came:
+    - a label with an empty value is dropped: in Prometheus' data model an
+      empty value is the same as no label, so m{a="1",b=""} is m{a="1"};
+    - a label name sent twice is refused (`duplicate label name 'a'`): which
+      value would be meant is a guess, and a guess would make a series the
+      sender never had;
+    - no `__name__` (absent, or empty and so dropped) is refused
+      (`no __name__ label`).
+
+    Why one function the decoders call, and not the rule in each decoder
+    (where it was: remote write had it, the text parser kept empty values
+    and let the last of two values win), nor the store dropping empty values
+    itself: the store gets a dict, so it can't see a name sent twice, and
+    silently changing what it was given hides a decoder that forgot the
+    rule. The store refuses an empty value instead (its guard in
+    `append_batch`), so such a decoder fails loudly.
+    """
+    labels: dict[str, str] = {}
+    seen: set[str] = set()
+    for name, value in pairs:
+        # Duplicates are checked over the labels as sent, empty ones too:
+        # `a=""` next to `a="x"` is still a name sent twice.
+        if name in seen:
+            raise ValueError(f"duplicate label name {name!r}")
+        seen.add(name)
+        if value:
+            labels[name] = value
+    if "__name__" not in labels:
+        raise ValueError("no __name__ label")
+    return labels
+
+
 def to_samples(series: list[TimeSeries]) -> tuple[Samples, list[str]]:
     """Decoded remote write series -> (samples for append_batch, a reason per series refused).
 
     Per series:
-    - a label with an empty value is dropped: in Prometheus' data model an
-      empty value is the same as no label, so m{a="1",b=""} is m{a="1"};
-    - a label name sent twice refuses the series: which value would be meant
-      is a guess, and a guess would make a series the sender never had;
-    - no `__name__` (absent, or empty and so dropped) refuses the series;
+    - its labels go through `normalize_labels` (empty values dropped; a name
+      sent twice, or no `__name__`, refuses the series);
     - native histograms are refused and counted: gregoreo stores floats only.
       The series' float samples, if it has any, are still written.
 
@@ -225,21 +273,9 @@ def to_samples(series: list[TimeSeries]) -> tuple[Samples, list[str]]:
     samples: Samples = []
     errors: list[str] = []
     for index, item in enumerate(series):
-        labels: dict[str, str] = {}
-        seen: set[str] = set()
-        refusal = None
-        for name, value in item.labels:
-            # Duplicates are checked over the labels as sent, empty ones too:
-            # `a=""` next to `a="x"` is still a name sent twice.
-            if name in seen:
-                refusal = f"duplicate label name {name!r}"
-                break
-            seen.add(name)
-            if value:
-                labels[name] = value
-        if refusal is None and "__name__" not in labels:
-            refusal = "no __name__ label"
-        if refusal is not None:
+        try:
+            labels = normalize_labels(item.labels)
+        except ValueError as refusal:
             errors.append(f"series {index}: {refusal}")
             continue
         if item.histograms:

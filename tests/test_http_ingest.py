@@ -10,8 +10,10 @@ from email.message import Message
 import cramjam
 import pytest
 import zstandard
+from hypothesis import given
+from hypothesis import strategies as st
 
-from gregoreo import open_store
+from gregoreo import open_memory_store, open_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain.checks import CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import WalEventLog
@@ -24,10 +26,13 @@ from gregoreo.infrastructure.http_ingest import (
     _Server,
     answer,
     decode_write_request,
+    normalize_labels,
     serve,
+    to_samples,
 )
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.infrastructure.writer import Writer
 from tests.rw_reference import encode_write_request
 
 
@@ -143,6 +148,7 @@ def test_health_and_unknown_paths(server):
     [
         'm{a="1" 1',  # labels never closed
         '{a="1"} 1',  # no metric name
+        'm{a="1",a="2"} 1',  # a label name twice
         "m 1 2 3",  # a field too many
         'm{a="1",b} 1',  # a label without a value
     ],
@@ -835,3 +841,137 @@ def test_zstd_content_that_is_not_protobuf_is_400(server):
     status, text = _rw(url, _zstd(b"\x0a\x05ab"), encoding="zstd")
     assert status == 400
     assert "runs past the end of its message" in text
+
+
+# --- one label rule for every path (docs/adr/0037) -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "pairs"),
+    [
+        ('m{a="1",b=""}', (("__name__", "m"), ("a", "1"), ("b", ""))),
+        ('m{a="1"}', (("__name__", "m"), ("a", "1"))),
+    ],
+    ids=["with-an-empty-value", "without"],
+)
+def test_both_paths_give_one_series_for_an_empty_value(server, text, pairs):
+    # The same series sent both ways is one series: m{a="1",b=""} is m{a="1"}
+    # on the text endpoint too, as it always was on remote write.
+    url, store, _ = server
+    assert _post(url, f"{text} 1 1000") == (204, "")
+    assert _rw(url, encode_write_request([TimeSeries(pairs, ((2000, 2.0),), 0)])) == (204, "")
+    assert _stored(store, {}) == [({"__name__": "m", "a": "1"}, 2000, 2.0)]  # one series
+
+
+@pytest.mark.parametrize(
+    ("line", "name"),
+    [('m{a="1",a="2"} 1', "a"), ('m{__name__="n"} 1', "__name__")],
+    ids=["label", "metric-name-in-braces-too"],
+)
+def test_a_text_line_with_a_name_twice_is_refused(server, tmp_path, line, name):
+    # Before, the text parser built a dict as it went and the last value won
+    # in silence: a series the sender never had. Now it is a line error.
+    samples, errors = TextParser().parse(line, now_ms=0)
+    assert samples == []
+    assert errors == [f"line 1: duplicate label name {name!r}: {line[:-2]!r}"]
+    url, _, _ = server
+    before = _wal_bytes(tmp_path)
+    status, body = _post(url, line)
+    assert status == 400 and f"duplicate label name {name!r}" in body
+    assert _wal_bytes(tmp_path) == before  # nothing written
+
+
+def test_a_duplicate_with_an_empty_first_value_is_refused():
+    # Duplicates are counted over the labels as sent, before empty ones are
+    # dropped: a="" next to a="x" is still a name sent twice, on both paths.
+    _, errors = TextParser().parse('m{a="",a="x"} 1', now_ms=0)
+    assert errors == ["line 1: duplicate label name 'a': 'm{a=\"\",a=\"x\"}'"]
+    pairs = (("__name__", "m"), ("a", ""), ("a", "x"))
+    assert to_samples([TimeSeries(pairs, ((1, 1.0),), 0)]) == (
+        [],
+        ["series 0: duplicate label name 'a'"],
+    )
+    with pytest.raises(ValueError, match="^duplicate label name 'a'$"):
+        normalize_labels(pairs)
+
+
+def test_the_metric_name_may_be_given_in_braces_alone():
+    samples, errors = TextParser().parse('{__name__="m",a="1"} 1 5', now_ms=0)
+    assert errors == []
+    assert samples == [({"__name__": "m", "a": "1"}, 5, 1.0)]
+
+
+@pytest.mark.parametrize("line", ['{a="1"} 1', '{__name__=""} 1', " {} 1"])
+def test_a_text_line_without_a_name_is_refused(line):
+    _, errors = TextParser().parse(line, now_ms=0)
+    head = line.strip()[:-2]
+    assert errors == [f"line 1: no __name__ label: {head!r}"]
+
+
+def test_the_cache_holds_the_normalized_labels():
+    parser = TextParser()
+    first, _ = parser.parse('m{b="",a="1"} 1 1', now_ms=0)
+    second, _ = parser.parse('m{b="",a="1"} 2 2', now_ms=0)
+    assert first[0][0] == {"__name__": "m", "a": "1"}
+    assert first[0][0] is second[0][0]
+    assert parser._labels == {'m{b="",a="1"}': {"__name__": "m", "a": "1"}}
+
+
+def test_a_refused_head_is_never_cached():
+    parser = TextParser()
+    for _ in range(2):  # refused each time, not served from the cache the second
+        samples, errors = parser.parse('m{a="1",a="2"} 1', now_ms=0)
+        assert samples == [] and len(errors) == 1
+    assert parser._labels == {}
+
+
+def _rule_before_adr_0037(pairs):
+    """What to_samples computed per series before normalize_labels existed:
+    the labels, or the refusal. The reference for the property below."""
+    labels, seen = {}, set()
+    for name, value in pairs:
+        if name in seen:
+            return f"duplicate label name {name!r}"
+        seen.add(name)
+        if value:
+            labels[name] = value
+    if "__name__" not in labels:
+        return "no __name__ label"
+    return labels
+
+
+_PAIRS = st.lists(
+    st.tuples(st.sampled_from(["__name__", "a", "b", "c"]), st.sampled_from(["", "x", "y"])),
+    max_size=6,
+)
+
+
+@given(_PAIRS)
+def test_normalize_labels_is_the_old_remote_write_rule(pairs):
+    # Differential against the rule as to_samples held it: pulling it out
+    # into one function changed nothing for remote write.
+    expected = _rule_before_adr_0037(pairs)
+    try:
+        got = normalize_labels(pairs)
+    except ValueError as error:
+        got = str(error)
+    assert got == expected
+    samples, errors = to_samples([TimeSeries(tuple(pairs), ((1, 1.0),), 0)])
+    if isinstance(expected, str):
+        assert (samples, errors) == ([], [f"series 0: {expected}"])
+    else:
+        assert (samples, errors) == ([(expected, 1, 1.0)], [])
+
+
+def test_an_empty_label_value_from_any_path_is_a_400_naming_it():
+    # No decoder sends one (they normalize), but a path that forgot to would
+    # get the store's guard: the sample named in the 400, the rest written.
+    store = open_memory_store(MemoryMedium())
+    writer = Writer(store)
+    future = writer.submit([({"__name__": "m"}, 1, 1.0), ({"__name__": "m", "b": ""}, 2, 1.0)])
+    assert writer.pump_once()
+    result = future.result()
+    writer.stop()
+    assert answer(result, []) == (400, b"sample 1: label 'b' has an empty value\n")
+    assert result.lsns[0] is not None
+    assert [dict(labels.pairs) for _, labels, _ in store.latest({})] == [{"__name__": "m"}]
