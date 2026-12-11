@@ -41,6 +41,25 @@ after every round as well. Options were:
   writer stuck in notify() publishes nothing, so `as_of_lsn` stops moving
   while /status keeps answering, which is what a monitor watches for.
 
+How stale, against what: `durable_lsn` is not the view's but `Writer.durable_lsn`,
+an int the store sets through `on_durable` as soon as a batch's records are
+synced and applied, before its delivery round. So while notify() hangs,
+`durable_lsn` has moved past the stuck batch and `as_of_lsn` has not: the gap
+is the staleness. Options were:
+- keeping the two equal (both from the view): honest but useless, the
+  staleness would show in neither, and the field would say nothing;
+- a wall-time `as_of` (when the view was published): a monitor would need a
+  clock and a threshold, and an idle store (no writes, a view hours old) would
+  look exactly like a stuck one;
+- this: two LSNs, comparable with each other and with every problem's id,
+  equal when the writer is idle or done, apart only while work is durable but
+  not yet in a view.
+No torn read: rebinding an int attribute is atomic in CPython (the reader
+gets the old int or the new one). Nor a view ahead of `durable_lsn`: the
+writer sets `durable_lsn` before it publishes the view built from it, and the
+handler reads the view first, then `durable_lsn`, so what it reads is at least
+the view's.
+
 Fail-stop: when `append_batch` raises, the log failed (it rejects bad
 samples one by one and never raises for them). A merged batch spans several
 records, each synced before the next, so some of it may be durable and
@@ -182,6 +201,10 @@ class Writer:
         # The view /status reads, the last one published: None until start()
         # (or the first pump_once) publishes one. See the module docstring.
         self.status: StatusView | None = None
+        # The newest durable LSN the store told of (on_durable), or the last
+        # view's: see the module docstring. -1 until then.
+        self.durable_lsn = -1
+        self._watching = False
         self._started = threading.Event()
         self._start_error: Exception | None = None
 
@@ -207,7 +230,8 @@ class Writer:
         return future
 
     def start(self) -> None:
-        """Start the writer thread; returns once it has published the first view.
+        """Start the writer thread; returns once it has published the first view
+        (or, if that failed, once the thread has closed the store).
 
         Waits for it so that a server started after this never meets a
         writer with no view yet: `status` is set from here on. The first view
@@ -250,19 +274,44 @@ class Writer:
             first = self._queue.get_nowait()
         except queue.Empty:
             return False
+        self._watch()
         self._write(first)
         return True
 
+    def _watch(self) -> None:
+        """Have the store tell `durable_lsn` (on_durable), once, from the thread that
+        writes: the writer thread, or a test's pumping one. Not in __init__,
+        which runs on the caller's thread: the store is the writer's only
+        from start() on."""
+        if not self._watching:
+            self._watching = True
+            self._store.on_durable(self._durable)
+
+    def _durable(self, lsn: int) -> None:
+        self.durable_lsn = lsn
+
+    def _publish(self) -> None:
+        view = self._store.status_view()
+        # durable_lsn first, then the view: see the module docstring.
+        self.durable_lsn = max(self.durable_lsn, view.durable_lsn)
+        self.status = view
+
     def _run(self) -> None:
         try:
+            self._watch()
+            self._publish()
+        except Exception as error:
+            self._refuse(Stopped, f"the writer could not start ({error!r})")
+            self._start_error = error
+            # Closed before start() hears of it: it must not return while
+            # this thread still holds the store.
             try:
-                self.status = self._store.status_view()
-            except Exception as error:
-                self._refuse(Stopped, f"the writer could not start ({error!r})")
-                self._start_error = error
-                return  # the finally closes the store
+                self._store.close()
             finally:
                 self._started.set()
+            return
+        self._started.set()
+        try:
             # Checked before each wait, so a stop() or a failure during a batch
             # ends the loop after it; a stop() while waiting wakes it up.
             while self._refusal is None:
@@ -302,7 +351,7 @@ class Writer:
             result = self._store.append_batch([s for r in batch for s in r.samples])
             # Published before any request hears back: a sender that got its
             # answer and then reads /status sees its batch in the view.
-            self.status = self._store.status_view()
+            self._publish()
             start = 0
             for request in batch:
                 end = start + len(request.samples)

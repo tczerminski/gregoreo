@@ -52,7 +52,7 @@ def render_status(view: StatusView) -> tuple[int, bytes]:
 def _problem(problem: Problem, view: StatusView) -> dict[str, object]:
     if problem.kind == "check_quarantined":
         frozen = view.frozen_alerts[problem.subject]
-        impact = f"the check is blind; {frozen} open alerts frozen"
+        impact = f"the check is blind; {_count(frozen, 'open alert')} frozen"
         # rearm_check has no implementation yet: listed, so a person (and
         # later an agent, through MCP) knows what would fix it, and marked
         # unavailable, so a client never has to guess (the spec, "remedy").
@@ -61,7 +61,7 @@ def _problem(problem: Problem, view: StatusView) -> dict[str, object]:
             "actions": [{"action": "rearm_check", "check": problem.subject, "available": False}],
         }
     else:
-        impact = f"{view.pending} notifications pending"
+        impact = f"{_count(view.pending, 'notification')} pending"
         if view.oldest_pending_lsn is not None:
             impact += f", oldest from LSN {view.oldest_pending_lsn}"
         # No action: delivery retries every round by itself (ADR 0006, it
@@ -89,6 +89,11 @@ def _problem(problem: Problem, view: StatusView) -> dict[str, object]:
         "impact": impact,
         "remedy": remedy,
     }
+
+
+def _count(n: int, noun: str) -> str:
+    """ "1 open alert", "2 open alerts", "0 open alerts": English, for a person."""
+    return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
 
 
 def _iso(wall_ms: int) -> str:

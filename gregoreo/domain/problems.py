@@ -63,16 +63,15 @@ class StatusView:
 
     `durable_lsn`: the LSN of the newest durable record the store has applied
     (an event, or a restored snapshot's segment start), -1 for an empty log.
-    `as_of_lsn`: the LSN the view was computed at. In this design the two are
-    always equal when a view is published: the store applies a record only
-    once it is durable, and the view is computed between writes, when
-    everything durable is applied. Both are kept, as the spec has them,
-    because they mean different things to a reader: `as_of_lsn` says how old
-    the view is. A writer stuck in notify() has made its batch durable but
-    published no view since, so `as_of_lsn` stops moving while the log has
-    moved on; a monitor that sees it stand still while writes are answered
-    (or not) knows the view is stale. Were the view ever published from a
-    store between applying and syncing (it is not), they would differ.
+    `as_of_lsn`: the LSN the view was computed at. In a view as the store
+    builds it the two are equal: it applies a record only once it is
+    durable, and builds the view between writes. They part where /status
+    serves it: the handler replaces `durable_lsn` with the writer's newer one
+    (Writer.durable_lsn), which the store sets as soon as a batch is synced,
+    before its delivery round. So while a writer is stuck in notify(),
+    `durable_lsn` has moved past the stuck batch and `as_of_lsn` has not: the
+    gap is how stale the view is. writer.py names the other options (keeping
+    them equal, a wall-time `as_of`).
 
     `frozen_alerts`: per quarantined identity, its alerts still open (fired,
     and never resolved: the check is blind). `pending`: notifications not yet

@@ -100,6 +100,9 @@ class _Gated:
     def status_view(self):
         return self.store.status_view()
 
+    def on_durable(self, callback):
+        self.store.on_durable(callback)
+
     def close(self):
         self.store.close()
 
@@ -341,6 +344,9 @@ def test_a_batch_takes_what_waits_up_to_the_cap():
         def status_view(self):
             return store.status_view()
 
+        def on_durable(self, callback):
+            store.on_durable(callback)
+
         def close(self):
             store.close()
 
@@ -375,6 +381,7 @@ def test_the_status_view_is_published_after_every_batch():
     writer.submit([(CPU, 1, 1.0)])  # a duplicate: nothing written, a view all the same
     assert writer.pump_once()
     assert writer.status == published and writer.status is not published
+    assert writer.durable_lsn == lsn
     writer.stop()
 
 
@@ -396,6 +403,9 @@ def test_a_first_view_that_fails_fails_start():
     closed = threading.Event()
 
     class Store:
+        def on_durable(self, callback):
+            pass
+
         def status_view(self):
             raise RuntimeError("a bug in the view")
 
@@ -405,7 +415,8 @@ def test_a_first_view_that_fails_fails_start():
     writer = Writer(Store())
     with pytest.raises(RuntimeError, match="a bug in the view"):
         writer.start()
-    assert closed.wait(WAIT)  # the writer thread ended, and closed the store
+    # Closed before start() returned, not some time after: no wait here.
+    assert closed.is_set()
     with pytest.raises(Stopped):
         writer.submit([(CPU, 1, 1.0)])
     writer.stop()
@@ -417,6 +428,9 @@ def test_a_view_that_fails_after_a_batch_is_fail_stop():
     class Store:
         def append_batch(self, samples):
             return store.append_batch(samples)
+
+        def on_durable(self, callback):
+            store.on_durable(callback)
 
         def status_view(self):
             raise RuntimeError("a bug in the view")
@@ -810,6 +824,9 @@ def test_an_error_outside_the_store_call_is_fail_stop_too():
         def status_view(self):
             return store.status_view()
 
+        def on_durable(self, callback):
+            store.on_durable(callback)
+
         def close(self):
             store.close()
 
@@ -868,9 +885,13 @@ def test_no_store_call_off_the_writer_thread():
         answers = [_in_thread(_post, url, f'cpu{{host="h{i}"}} 99 {i + 1}') for i in range(8)]
         for thread, _ in answers:
             _join(thread)
+        # The handler reads the writer's published view, never the store.
+        with urllib.request.urlopen(url + "/status", timeout=WAIT) as r:
+            assert r.status == 200
     assert [answer[0][0] for _, answer in answers] == [204] * 8
-    # status_view too: the writer publishes /status's view, on its own thread.
-    assert {name for name, _ in calls} == {"append_batch", "status_view", "close"}
+    # status_view and on_durable too: /status's view and durable LSN, both
+    # on the writer's thread.
+    assert {name for name, _ in calls} == {"append_batch", "on_durable", "status_view", "close"}
     assert {thread.name for _, thread in calls} == {"gregoreo-writer"}
     assert all(thread is not threading.main_thread() for _, thread in calls)
 

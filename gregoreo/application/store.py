@@ -351,6 +351,10 @@ class TimeSeriesStore:
         # and the end it knows counts records the store never applies, a
         # snapshot's) or this: what the store itself has seen, for free.
         self._durable_lsn = -1
+        # Told _durable_lsn once a batch's records are synced, before its
+        # delivery round (on_durable): how /status's durable_lsn runs ahead
+        # of a view a stuck notify() keeps from being published.
+        self._durable: Callable[[int], None] = _ignore
         # Facts the store wrote on its own in the middle of a write (a
         # quarantine during a batch, delivery's fact in a round), waiting for
         # that write's audit: they are audited with it, sorted by LSN with
@@ -820,6 +824,9 @@ class TimeSeriesStore:
                         facts.append(Audited(lsn, event, sample=sample))
                     self._dispatch(Recorded(lsn, event))
                 lsns[index] = event_lsns[-1]  # the sample: after its change, if any
+            # Durable and applied: say so now, before the round, whose
+            # notify() may take as long as the notifier likes.
+            self._durable(self._durable_lsn)
             self._audit(facts, self._decided())
             self.deliver()
         return BatchResult(tuple(lsns), tuple(rejected), tuple(duplicates), tuple(not_leader))
@@ -1205,6 +1212,16 @@ class TimeSeriesStore:
     def problems(self) -> tuple[Problem, ...]:
         """Read-only: the open problems, oldest first, as the log's facts say them."""
         return self._problems.open()
+
+    def on_durable(self, callback: Callable[[int], None]) -> None:
+        """Call `callback` with the newest durable LSN once each batch's records are
+        synced and applied, before its delivery round; replaces any earlier one.
+
+        Called on the thread that writes, inside append_batch: it must be
+        quick and must not call back into the store. The writer passes one
+        that stores the int (Writer.durable_lsn), so /status can say the log
+        moved on while the round is stuck in notify()."""
+        self._durable = callback
 
     def status_view(self) -> StatusView:
         """Read-only: the open problems and what their impact is computed from, now.
@@ -1800,6 +1817,10 @@ class _Held:
     checks: list[SeriesCheck]
     projections: list[Projection]
     all_checks: list[Check]
+
+
+def _ignore(lsn: int) -> None:
+    """on_durable's default: nobody is told."""
 
 
 def _wants(projection: Projection, labels: Labels) -> bool:

@@ -11,6 +11,7 @@ What is pinned here:
 """
 
 import contextlib
+import http.client
 import json
 import math
 import threading
@@ -163,6 +164,19 @@ def test_a_quarantine_without_a_cause_has_cause_null_too():
     [problem] = body["problems"]
     assert "cause" in problem and problem["cause"] is None
     assert problem["impact"] == "the check is blind; 0 open alerts frozen"
+
+
+@pytest.mark.parametrize(
+    ("frozen", "pending", "quarantine", "delivery"),
+    [
+        (1, 1, "the check is blind; 1 open alert frozen", "1 notification pending"),
+        (2, 2, "the check is blind; 2 open alerts frozen", "2 notifications pending"),
+    ],
+)
+def test_impact_counts_in_english(frozen, pending, quarantine, delivery):
+    view = _view([_quarantine(), _failing()], {"high_latency@3f9a1c": frozen}, pending, 7)
+    _, body = _rendered(view)
+    assert [p["impact"] for p in body["problems"]] == [quarantine, f"{delivery}, oldest from LSN 7"]
 
 
 def test_problems_keep_the_view_s_order():
@@ -342,12 +356,25 @@ def _serving(store):
         assert not thread.is_alive(), "serve did not return"
 
 
-def _get(url: str, timeout: float = WAIT) -> tuple[int, str, dict]:
+def _get(url: str, timeout: float = WAIT, path: str = "/status") -> tuple[int, str, dict]:
     try:
-        with urllib.request.urlopen(url + "/status", timeout=timeout) as r:
+        with urllib.request.urlopen(url + path, timeout=timeout) as r:
+            assert r.headers["Cache-Control"] == "no-store"
             return r.status, r.headers["Content-Type"], json.loads(r.read())
     except urllib.error.HTTPError as e:
+        assert e.headers["Cache-Control"] == "no-store"
         return e.code, e.headers["Content-Type"], json.loads(e.read())
+
+
+def _head(url: str, path: str) -> tuple[int, dict, bytes]:
+    host, port = url.removeprefix("http://").split(":")
+    conn = http.client.HTTPConnection(host, int(port), timeout=WAIT)
+    try:
+        conn.request("HEAD", path)
+        response = conn.getresponse()
+        return response.status, dict(response.getheaders()), response.read()
+    finally:
+        conn.close()
 
 
 def _post(url: str, body: str) -> int:
@@ -400,7 +427,7 @@ def test_a_server_with_both_kinds_answers_503_every_field_pinned():
                 "since": {"lsn": failing, "at": "2026-12-11T14:02:11Z"},
                 "cause": None,
                 "error": "RuntimeError: notifier is down",
-                "impact": f"1 notifications pending, oldest from LSN {samples[1]}",
+                "impact": f"1 notification pending, oldest from LSN {samples[1]}",
                 "remedy": {"text": DELIVERY_REMEDY, "actions": []},
             },
             {
@@ -460,7 +487,9 @@ def test_status_answers_while_the_writer_is_stuck_in_notify_and_as_of_lsn_stops(
             # durable already, but the view is from before its batch.
             status, _, stuck = _get(url, timeout=2)
             assert status == 200
-            assert stuck["as_of_lsn"] == stuck["durable_lsn"] == before["as_of_lsn"]
+            assert stuck["as_of_lsn"] == before["as_of_lsn"]
+            # The log moved on: the stuck batch is durable, its view not out.
+            assert stuck["durable_lsn"] > stuck["as_of_lsn"]
             assert _get(url, timeout=2)[2]["as_of_lsn"] == before["as_of_lsn"]
         finally:
             notifier.release.set()
@@ -468,3 +497,37 @@ def test_status_answers_while_the_writer_is_stuck_in_notify_and_as_of_lsn_stops(
         assert writing == [204]
         _, _, after = _get(url)
     assert after["as_of_lsn"] > before["as_of_lsn"]
+    # Done: the view caught up, and the two are equal again (the round wrote
+    # a Delivered after the batch, so past where it stood while stuck).
+    assert after["durable_lsn"] == after["as_of_lsn"] >= stuck["durable_lsn"]
+
+
+def test_head_is_get_without_a_body_and_a_query_is_ignored():
+    medium = MemoryMedium()
+    with _serving(_store(medium, [BuggyCheck()], Notifier())) as url:
+        get = _get(url, path="/status?x=1")
+        length = len(render_status(_view(lsn=get[2]["as_of_lsn"]))[1])
+        status, headers, body = _head(url, "/status?x=1")
+        assert (status, body) == (200, b"")
+        assert headers["Content-Type"] == "application/json"
+        assert headers["Cache-Control"] == "no-store"
+        assert headers["Content-Length"] == str(length)
+        assert _head(url, "/health")[0::2] == (200, b"")
+        assert _head(url, "/health")[1]["Content-Length"] == "2"
+        assert _head(url, "/nope")[0::2] == (404, b"")
+    assert get[0:2] == (200, "application/json")
+
+
+def test_the_store_says_a_batch_is_durable_before_its_round():
+    told = []
+
+    class Watching(Notifier):
+        def notify(self, notification):
+            told.append(("notify", list(seen)))
+            return super().notify(notification)
+
+    seen: list[int] = []
+    store = _store(MemoryMedium(), [BuggyCheck()], Watching())
+    store.on_durable(seen.append)
+    [lsn] = store.append_batch([_sample("a", 1, 1.0)]).lsns  # fires: one notify
+    assert told == [("notify", [lsn])]

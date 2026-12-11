@@ -49,6 +49,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from compression import zstd
+from dataclasses import replace
 from email.message import Message
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from urllib.parse import parse_qs
@@ -486,24 +487,42 @@ def handler(
 
     The container tests' request log (tests/containers/conftest.py) is a
     subclass of this handler that overrides `_read_body` and `_reply`:
-    renaming either breaks it."""
+    renaming either breaks it, and so does changing `_reply`'s parameters
+    (its override must take and pass on the same ones)."""
     parser = TextParser()
 
     class Handler(BaseHTTPRequestHandler):
         timeout = request_timeout
 
         def do_GET(self) -> None:  # noqa: N802 (http.server's name)
-            if self.path == "/health":
+            # The query is ignored, not part of the path: `/status?x=1` is /status
+            # (a monitor may add one to defeat a cache on its way).
+            path = self.path.partition("?")[0]
+            if path == "/health":
                 self._reply(200, b"OK")
-            elif self.path == "/status":
+            elif path == "/status":
                 # The writer's last published view, read without a lock and
                 # without the writer's queue (see writer.py, "/status"): it
                 # answers while the writer is stuck, and says how old it is.
+                # The view first, then durable_lsn: the writer sets them in
+                # the other order, so durable_lsn read here is at least the
+                # view's (writer.py says why, and why no read is torn).
                 view = writer.status
                 assert view is not None, "serve starts the writer before it serves"
-                self._reply(*render_status(view), content_type=STATUS_CONTENT_TYPE)
+                view = replace(view, durable_lsn=writer.durable_lsn)
+                # no-store: the answer is about now; a cache between a monitor
+                # and gregoreo would show it a degraded or healthy store that
+                # no longer is.
+                self._reply(
+                    *render_status(view),
+                    (("Content-Type", STATUS_CONTENT_TYPE), ("Cache-Control", "no-store")),
+                )
             else:
                 self._reply(404, b"not found\n")
+
+        # HEAD is GET without the body (RFC 9110): the same status and headers,
+        # Content-Length included; _reply leaves the body out.
+        do_HEAD = do_GET  # noqa: N815 (http.server's name)
 
         def do_POST(self) -> None:  # noqa: N802
             path, _, query = self.path.partition("?")
@@ -580,15 +599,15 @@ def handler(
             # as a reset, which it retries as is, instead of the refusal.
             return self.rfile.read(length)
 
-        def _reply(self, status: int, body: bytes, content_type: str | None = None) -> None:
-            # No Content-Type unless given: the other answers never had one,
-            # and a sender of remote write reads only the status.
+        def _reply(self, status: int, body: bytes, headers: Iterable[tuple[str, str]] = ()) -> None:
+            # Only the headers given: the other answers never had a
+            # Content-Type, and a sender of remote write reads only the status.
             self.send_response(status)
-            if content_type is not None:
-                self.send_header("Content-Type", content_type)
+            for name, value in headers:
+                self.send_header(name, value)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            if body:
+            if body and self.command != "HEAD":
                 self.wfile.write(body)
 
         def log_message(self, *args) -> None:
