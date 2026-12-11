@@ -5,6 +5,7 @@ returns records that are really there. Any other exception would stop a
 restart with a confusing error; a wrong record would be worse.
 """
 
+import contextlib
 import hashlib
 import struct
 import zlib
@@ -71,6 +72,8 @@ from gregoreo.infrastructure.event_log import (
     encode_retention_forced,
     encode_series_dropped,
 )
+from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
+from gregoreo.infrastructure.remote_write import decode as decode_write_request
 from gregoreo.infrastructure.snappy import SnappyError, decompress
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
@@ -94,6 +97,7 @@ from gregoreo.infrastructure.wal import (
     WalCorrupted,
     WriteAheadLog,
 )
+from tests.rw_reference import encode_write_request
 
 _LSN = 4096
 _RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
@@ -853,3 +857,35 @@ def test_any_snappy_block_decodes_or_is_refused(block, limit):
     except SnappyError:
         return
     assert len(out) <= limit
+
+
+_WRITE_SERIES = st.builds(
+    TimeSeries,
+    labels=st.lists(st.tuples(st.text(max_size=8), st.text(max_size=8)), max_size=3).map(tuple),
+    samples=st.lists(st.tuples(st.integers(-(2**63), 2**63 - 1), st.floats()), max_size=3).map(
+        tuple
+    ),
+    histograms=st.integers(0, 2),
+)
+
+
+@given(st.binary(max_size=256))
+def test_any_write_request_decodes_or_is_refused(data):
+    # A list of series or a ProtobufError: the body is the network's.
+    try:
+        series = decode_write_request(data)
+    except ProtobufError:
+        return
+    assert isinstance(series, list)
+
+
+@given(st.lists(_WRITE_SERIES, max_size=3), st.data())
+def test_a_damaged_write_request_decodes_or_is_refused(series, data):
+    # Random bytes rarely get past the first tag; damage to a valid body reaches the nested parsers.
+    body = bytearray(encode_write_request(series, snappy=False))
+    if body:
+        for _ in range(data.draw(st.integers(1, 3))):
+            body[data.draw(st.integers(0, len(body) - 1))] = data.draw(st.integers(0, 255))
+        del body[data.draw(st.integers(0, len(body))) :]
+    with contextlib.suppress(ProtobufError):
+        decode_write_request(bytes(body))
