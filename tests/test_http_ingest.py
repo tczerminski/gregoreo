@@ -5,8 +5,11 @@ import urllib.request
 import pytest
 
 from gregoreo import open_store
+from gregoreo.application import TimeSeriesStore
 from gregoreo.domain.checks import CheckState, ThresholdCheck
-from gregoreo.infrastructure.http_ingest import PATH, TextParser, serve
+from gregoreo.infrastructure.event_log import WalEventLog
+from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, serve
+from gregoreo.infrastructure.medium import MemoryMedium
 
 
 def test_parses_labels_value_and_timestamp():
@@ -48,10 +51,10 @@ def test_a_label_set_is_parsed_once():
 
 class _Recorder:
     def __init__(self):
-        self.transitions = []
+        self.decisions = []
 
-    def notify(self, transition):
-        self.transitions.append(transition)
+    def notify(self, notification):
+        self.decisions.append(notification)
         return ()
 
 
@@ -93,7 +96,7 @@ def test_one_request_is_one_batch_and_checks_run_before_the_response(server):
     url, store, recorder = server
     status, _ = _post(url, 'temp{job="api",host="a"} 0.5 1000\ntemp{job="api",host="b"} 0.95 1000')
     assert status == 204
-    assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.transitions] == [
+    assert [(t.to_state, dict(t.labels.pairs)["host"]) for t in recorder.decisions] == [
         (CheckState.FIRING, "b")
     ]
 
@@ -114,3 +117,43 @@ def test_health_and_unknown_paths(server):
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(url + "/nope")
     assert e.value.code == 404
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'm{a="1" 1',  # labels never closed
+        '{a="1"} 1',  # no metric name
+        "m 1 2 3",  # a field too many
+        'm{a="1",b} 1',  # a label without a value
+    ],
+)
+def test_an_unparsable_line_is_reported_and_the_rest_kept(line):
+    samples, errors = TextParser().parse(f"ok 1 5\n{line}\n", now_ms=0)
+    assert [s[2] for s in samples] == [1.0]
+    assert len(errors) == 1 and errors[0].startswith("line 2:")
+
+
+def test_label_sets_past_the_cache_limit_are_parsed_each_time():
+    parser = TextParser(max_cached=1)
+    parser.parse('m{a="1"} 1 1', now_ms=0)
+    first, _ = parser.parse('m{a="2"} 1 1', now_ms=0)
+    second, _ = parser.parse('m{a="2"} 2 2', now_ms=0)
+    assert first[0][0] == second[0][0] and first[0][0] is not second[0][0]
+
+
+def test_posting_to_another_path_is_not_found(server):
+    url, store, _ = server
+    req = urllib.request.Request(url + "/api/v1/other", data=b"m 1", method="POST")
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req)
+    assert e.value.code == 404
+    assert store.latest({"__name__": "m"}) == []
+
+
+def test_serve_without_a_ready_callback_just_serves(monkeypatch):
+    served = []
+    monkeypatch.setattr(_Server, "serve_forever", lambda self: served.append(self.server_address))
+    serve(TimeSeriesStore(WalEventLog(MemoryMedium().open("log"))), port=0)
+    [(host, port)] = served
+    assert host == "127.0.0.1" and port > 0

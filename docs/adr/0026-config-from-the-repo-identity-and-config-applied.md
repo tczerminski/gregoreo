@@ -1,0 +1,157 @@
+# 26. Config comes from the repo; a check's identity is its name and content hash; ConfigApplied is in the log
+
+- Status: Accepted
+- Date: 2026-12-10
+- Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
+  config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is
+  what the store knows of a check that is gone)
+
+## Context
+
+The log holds **facts**: samples, series definitions, deliveries. The
+checks are **configuration**: the rules that turn facts into decisions.
+State (a check's per-series state, what is open, what is owed) is derived
+from both. Until now the store took whatever checks it was handed and
+assumed they were the same ones as before. They aren't always: a threshold
+gets edited, a check is deleted. Then:
+
+- a check that was deleted leaves every alert it had open, open forever:
+  nobody will ever send the resolve;
+- an edited check under the same name decides differently from the old
+  one, yet replay would treat the old one's decisions as its own;
+- an audit ("why did this fire at 3:02?") can't say which rules were in
+  force at that LSN.
+
+Retention snapshots (next tasks) also need a key for a check's state that
+says "the same rules", so a snapshot is reused only by the check it was
+taken from.
+
+## Decision
+
+- **Config lives in the user's repo**, as JSON now (`gregoreo/config.py`),
+  YAML later; the loader only builds check objects. Checks built in code
+  (tests, benchmarks) stay valid.
+- **A check's identity is `name@version`**, the version being a content
+  hash: SHA-256 of the built check's canonical definition (type, name,
+  matcher, every parameter), 16 hex chars (`SeriesCheck.version`).
+  `Transition` and `Delivery` carry it next to the name.
+- **A changed check is a new check.** Same name, new hash: the old identity
+  goes, a new one comes.
+- **`ConfigApplied(sha, identities, at)`** is a domain event, record type
+  `CONFIG_APPLIED` (10). The store writes it when it starts, after replay,
+  **whenever the set of identities differs** from the last ConfigApplied
+  in the log (none before the first). So: on the first start with checks,
+  on every change, when the last check goes; never for a store that never
+  had checks. `sha` is the config repo's commit, `""` when none is known
+  (checks built in code); `identities` sorted and unique; `at` wall clock,
+  like `Delivery.at`.
+- **At its LSN `L`:**
+  - every identity that went gets **one check-level closing**,
+    `CheckRemoved(check, version, lsn=L)`: "`name@version` was removed,
+    close all its alerts". It names no series and no causing sample, and
+    is sent always, whether or not anything is known to be open. It
+    supersedes every earlier decision of the identity: what it still owed
+    is dropped, not sent before it (revised in ADR 0027, so a restart from
+    a snapshot and a full replay owe the same). The notifier gets
+    it through `Notifier.notify` like a transition; the Delivered record
+    stores it as a delivery with no series and state OK, so its dedup key
+    is (check, version, no series, lsn). *Revised with the user after the
+    first implementation, which closed per series (see Options).*
+  - **Receiver contract**: a receiver closes whatever it holds open for
+    the identity, and **ignores a closing for which it holds nothing**. A
+    resolve without a trigger is to be tolerated, the same family as
+    tolerating duplicates under at least once (ADR 0006);
+  - an identity that came **announces**: its warm-up decisions are
+    discarded (as `subscribe` does), and each series it ends in FIRING gets
+    OK -> FIRING at `L`. (Precisely: from what is known to have been
+    decided for it, nothing for a new check, to FIRING if firing, else OK.
+    That also resolves an alert a `subscribe`d check told and whose resolve
+    was still owed at restart.)
+  - a check that is firing and gets edited thus shows up downstream as a
+    resolve of the old identity and a fire of the new one, at the same
+    LSN. That is the honest outcome of "a changed check is a new check".
+- **Replay does the same at every ConfigApplied in the log.** A check's
+  decisions count only while its identity is applied; before (or between
+  its configs) they are warm-up. A crash before the closings and
+  announcements went out owes them again, at the same LSN, without
+  writing another ConfigApplied. **Closings depend only on the log**: the
+  identity sets of consecutive ConfigApplied events. The same log gives
+  the same closings whatever checks are configured today.
+- Announcements carry the series' newest sample time and NaN as the value:
+  no sample decided them, the config did. What a new identity starts from
+  (`OpenAlerts`) is what is known to have been decided for it: nothing
+  for a new check, what a `subscribe`d one told (Delivered), OK after a
+  closing.
+- **Audit path**: a transition's LSN -> the last ConfigApplied before it ->
+  its `sha` -> `git show <sha>:<file>`.
+
+## Options
+
+- **The commit SHA as the check's identity.** Rejected: every commit, even
+  one touching nothing but a README, would change every identity, so every
+  snapshot would be invalid and every alert closed and re-announced.
+- **A hash of the config file's text.** Changes with whitespace, key order
+  and `0.9` vs `0.90`; misses checks built in code. The hash of the built
+  check changes only when a decision could.
+- **A version number bumped by hand.** Forgotten exactly when it matters.
+- **Writing ConfigApplied only when the commit changes, or on every
+  start.** The first misses code-built checks and leaves closings without
+  an LSN when no commit is known; the second writes a record per restart
+  that says nothing.
+- **Leaving removed checks' alerts open** (today). Receivers end up with
+  alerts nobody resolves.
+- **Not announcing new identities.** Editing a check while its problem is
+  happening would send "resolved" for the old identity and then nothing.
+- **Closing per series** (the first implementation): a transition to OK
+  for each series whose newest decided state was not OK. Rejected by the
+  user: a removed check is gone with its matcher, so the store knows its
+  series only from Delivered records, and a FIRING notified just before a
+  crash may have none; that alert stayed open forever. Its closings also
+  depended on which check objects were configured at replay (with the
+  check present, its own decisions were known too), so the same log could
+  close differently on two restarts.
+- **Check definitions in ConfigApplied** (or `CheckDefined` events, or the
+  catalog), so a removed check could be rebuilt and closed per series.
+  Rejected: the log would hold configuration, every type of check would
+  need a stable codec for its definition (the Rust rewrite included), and
+  ConfigApplied would grow from a list of identities to a config; the
+  definitions already live in the repo, at the commit the `sha` names.
+- **An outbox record before notify**: write "about to notify X" durably,
+  then notify, then Delivered, so a crash in between leaves a trace of
+  what may have gone out. Rejected: a synced write per notification round
+  more, on the hot path, to fix only this case; the check-level closing
+  covers it with no write at all.
+
+## Consequences
+
+- **No alert of a removed check is left open.** The check-level closing
+  covers every series, including one whose FIRING went out just before a
+  crash with no durable Delivered. A decision still owed when its check
+  was removed is never sent, whatever is configured later; the closing
+  covers it (ADR 0027).
+- Receivers must handle `CheckRemoved` (close all alerts of the identity,
+  ignore it if none). A notifier written for transitions only has to
+  learn one more type.
+- A removal closes even when nothing was open: one notification per
+  removed identity, sometimes about nothing.
+- The first start of a store with checks writes one more record, before
+  any sample, so every LSN after it moves by that record's size.
+- A config of more than about 2,000 checks (64 KiB of identities) is
+  refused when the store starts; splitting it over records needs a
+  "complete" marker so a torn half never reads as the whole set.
+- A check added at runtime with `subscribe` writes no ConfigApplied. On the
+  next restart it counts as new unless a ConfigApplied listed it: warmed
+  up again, and reconciled from what it told receivers.
+- **Note (Task 6b, ADR 0028):** a check added with `subscribe` whose
+  FIRING went out (a durable `Delivered`) and that is not configured at the
+  next start used to get no `CheckRemoved` (it was never in a ConfigApplied)
+  and its alert stayed open. Now every identity with an alert known open
+  (from `Delivered`, through OpenAlerts) that is not in the new set is
+  closed too, at the LSN of a ConfigApplied written for that even when the
+  set is the same. Each ConfigApplied, live or replayed, closes
+  `(previous set ∪ identities known open) − its set`; OpenAlerts at its LSN
+  is the same on every recovery path, so it closes the same. Only a
+  durable `Delivered` makes it known: a FIRING sent just before a crash
+  with none is still left open (the window is described in ADR 0028). Since ADR
+  0028, `Transition` is `AlertTransition` and OpenAlerts is kept per alert
+  (identity, group), not per series.

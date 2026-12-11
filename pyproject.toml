@@ -9,6 +9,20 @@ dependencies = []
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+# The coverage gate runs with every pytest, locally and in CI (docs/adr/0024).
+addopts = "--cov --cov-report=term-missing"
+
+[tool.coverage.run]
+# Branch coverage, not just lines: an `if` whose else never ran is an
+# untested decision, the very thing SQLite's 100% branch rule is about.
+branch = true
+source = ["gregoreo"]
+
+[tool.coverage.report]
+# 100%, not "high": below 100 a new untested branch hides among the old
+# ones. A line that can't run in tests says why in a `# pragma: no cover`.
+fail_under = 100
+show_missing = true
 
 [dependency-groups]
 bench = [
@@ -16,7 +30,9 @@ bench = [
     "psutil>=7",
 ]
 dev = [
+    "hypothesis>=6.170.40",
     "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
     "ruff>=0.17.6",
 ]
 
@@ -26,6 +42,8 @@ default-groups = ["dev", "bench"]
 
 [tool.ruff]
 line-length = 100
+# Plans and specs quote code; it is prose, not part of the build.
+extend-exclude = ["docs"]
 
 [tool.ruff.lint]
 select = [

@@ -2,7 +2,14 @@ from collections.abc import Mapping
 
 from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined
 from gregoreo.domain.labels import Labels
-from gregoreo.domain.series import OutOfOrderSample, Sample, Series, SeriesId
+from gregoreo.domain.series import (
+    OutOfOrderSample,
+    Sample,
+    Series,
+    SeriesId,
+    TooFarInFuture,
+    TooOld,
+)
 
 
 class UnknownSeries(Exception):
@@ -30,9 +37,38 @@ class SeriesRegistry:
         # push. Costs memory per label pair, and nothing per sample. Not
         # used by the write path (push routes per series, see the store).
         self._postings: dict[tuple[str, str], dict[SeriesId, None]] = {}
+        # Newest sample time per series: what the out-of-order guard checks
+        # (RecordBatch). Kept apart from the samples on purpose (docs/adr/0027):
+        # after a restart from a snapshot, or once retention drops a series'
+        # samples, the samples no longer say how far a series got, and a late
+        # sample must still be refused. One int per series; a snapshot
+        # carries the map, `restore_last_timestamps` takes it back.
+        self._last: dict[SeriesId, int] = {}
 
     def get(self, labels: Labels) -> Series | None:
         return self._by_labels.get(labels)
+
+    def labels(self) -> dict[SeriesId, Labels]:
+        """Every defined series' labels, by ID."""
+        return {sid: series.labels for sid, series in self._by_id.items()}
+
+    def last_timestamp(self, series_id: SeriesId) -> int:
+        """The newest sample time of a defined series (every series has one)."""
+        return self._last[series_id]
+
+    def last_timestamps(self) -> dict[SeriesId, int]:
+        return dict(self._last)
+
+    def restore_last_timestamps(self, timestamps: Mapping[SeriesId, int]) -> None:
+        """Take back a snapshot's newest times; UnknownSeries for one not defined.
+
+        A time only moves forward: the guard must never accept a sample
+        older than one already seen, whichever of the two knew of it.
+        """
+        for series_id, timestamp in timestamps.items():
+            if series_id not in self._by_id:
+                raise UnknownSeries(f"newest time for undefined series {series_id}")
+            self._last[series_id] = max(timestamp, self._last.get(series_id, timestamp))
 
     def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
         """The newest sample of every series whose labels include `matcher`, in id order."""
@@ -53,9 +89,24 @@ class SeriesRegistry:
         """The events one sample produces; changes no state (see RecordBatch)."""
         return self.batch().record(labels, sample)
 
-    def batch(self) -> "RecordBatch":
-        """Decide the events of several samples before any of them is applied."""
-        return RecordBatch(self)
+    def batch(self, oldest: int | None = None, newest: int | None = None) -> "RecordBatch":
+        """Decide the events of several samples before any of them is applied.
+
+        With bounds, a sample older than `oldest` or newer than `newest` is
+        refused (TooOld, TooFarInFuture): the tenant's retention window.
+        """
+        return RecordBatch(self, oldest, newest)
+
+    def evict_before(self, timestamp: int) -> None:
+        """Drop every sample older than `timestamp` (retention, docs/adr/0029).
+
+        Definitions stay, and so does each series' newest time: a series
+        whose samples all aged out is still known, keeps its ID, and still
+        refuses a sample older than one it had. O(series) per call, made once
+        per segment roll, not per sample.
+        """
+        for series in self._by_id.values():
+            series.evict_before(timestamp)
 
     def apply(self, event: DomainEvent) -> None:
         match event:
@@ -72,6 +123,7 @@ class SeriesRegistry:
                 if series is None:
                     raise UnknownSeries(f"sample for undefined series {series_id}")
                 series.append(sample)
+                self._last[series_id] = sample.timestamp
 
 
 class RecordBatch:
@@ -88,21 +140,31 @@ class RecordBatch:
     samples of the batch would refer to.
     """
 
-    def __init__(self, registry: SeriesRegistry) -> None:
+    def __init__(
+        self, registry: SeriesRegistry, oldest: int | None = None, newest: int | None = None
+    ) -> None:
         self._registry = registry
+        self._oldest, self._newest = oldest, newest
         self._new: dict[Labels, SeriesId] = {}  # series defined in this batch
         self._last: dict[SeriesId, int] = {}  # newest timestamp per series in this batch
         self._next_id: int | None = None
         self._undo: tuple | None = None
 
     def record(self, labels: Labels, sample: Sample) -> list[DomainEvent]:
+        # Bounds first, before a new series is defined for a sample refused.
+        if self._oldest is not None and sample.timestamp < self._oldest:
+            raise TooOld(f"sample at {sample.timestamp} is older than {self._oldest}")
+        if self._newest is not None and sample.timestamp > self._newest:
+            raise TooFarInFuture(f"sample at {sample.timestamp} is after {self._newest}")
         series = self._registry._by_labels.get(labels)
         if series is not None or labels in self._new:
             series_id = series.id if series is not None else self._new[labels]
+            # This batch's newest time, else the registry's (not its newest
+            # sample: see SeriesRegistry._last). A series has one either way.
             last = self._last.get(series_id)
-            if last is None and series is not None and series.samples:
-                last = series.samples[-1].timestamp
-            if last is not None and sample.timestamp <= last:
+            if last is None:
+                last = self._registry._last[series_id]
+            if sample.timestamp <= last:
                 raise OutOfOrderSample(
                     f"series {series_id}: sample at {sample.timestamp} is not after {last}"
                 )
@@ -135,6 +197,8 @@ class RecordBatch:
                 del self._new[labels]
                 del self._last[series_id]
                 self._next_id = series_id  # it was the last one handed out
-            case None:
+            # `_undo` only ever holds the two shapes above or None, so the
+            # match never falls through; coverage counts that as a branch.
+            case None:  # pragma: no branch
                 raise RuntimeError("nothing to undo")
         self._undo = None

@@ -1,0 +1,664 @@
+"""Retention: a tenant keeps its data for a TTL, then segments go (docs/adr/0029).
+
+The spec in one line: retention never changes a decision. A store that
+deletes segments past its TTL notifies exactly what a store that keeps
+everything does, and restarts into the same state.
+"""
+
+import math
+
+import pytest
+from hypothesis import settings
+from hypothesis import strategies as st
+from hypothesis.stateful import invariant, rule
+
+from gregoreo import open_memory_store
+from gregoreo.application import TimeSeriesStore
+from gregoreo.config import Retention
+from gregoreo.domain import (
+    Labels,
+    Recorded,
+    RetentionForced,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+    SeriesRegistry,
+    TooFarInFuture,
+    TooOld,
+)
+from gregoreo.domain.checks import CheckState, ThresholdCheck
+from gregoreo.domain.series import Series
+from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
+from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.infrastructure.wal import WalCorrupted
+from tests import test_snapshots as snap
+from tests.faults import for_each_failure
+
+CPU = {"__name__": "cpu"}
+LOG = bytes(16)
+
+
+class Clock:
+    """Wall time the test moves by hand, in ms."""
+
+    def __init__(self, now: int = 0) -> None:
+        self.now = now
+
+    def __call__(self) -> int:
+        return self.now
+
+
+class Recorder:
+    """A plain projection: every event it is fed."""
+
+    def __init__(self) -> None:
+        self.events: list = []
+
+    def apply(self, entry: Recorded) -> None:
+        self.events.append(entry.event)
+
+
+def _store(
+    m: MemoryMedium,
+    clock: Clock,
+    retention: Retention | None,
+    projections=(),
+    notifier=None,
+    *,
+    segment_size: int = 32,
+    log=TenantLog,
+) -> TimeSeriesStore:
+    tenant = log(m, segment_size, new_log_id=lambda: LOG)
+    return TimeSeriesStore(tenant, projections, notifier, clock=clock, retention=retention)
+
+
+def _starts(store: TimeSeriesStore) -> list[int]:
+    return [i.start for i in store._log.segments()]
+
+
+def _forced(store: TimeSeriesStore) -> list[RetentionForced]:
+    return [r.event for r in store._log.read() if isinstance(r.event, RetentionForced)]
+
+
+def _size(m: MemoryMedium) -> int:
+    return sum(m.size(n) for n in m.names())
+
+
+# --- the central property ------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(50))
+def test_retention_does_not_change_any_decision(seed):
+    # Task 6's workload: 100 batches of 20 series around both checks'
+    # threshold, a notifier failing one call in ten. The clock follows the
+    # data, and a TTL of 10 ms keeps about ten batches: most segments are
+    # deleted during the run. A has no retention, B has.
+    a, b = MemoryMedium(), MemoryMedium()
+    sent, clocks = [], []
+    for m, retention in ((a, None), (b, Retention(ttl_ms=10))):
+        clock = Clock()
+        notifier = snap.Notifier(seed, rate=0.1)
+        with _store(m, clock, retention, snap._per_host(), notifier, segment_size=512) as s:
+            for batch in snap._workload(seed):
+                clock.now = batch[0][1]
+                s.append_batch(batch)
+        sent.append([snap._plain(n) for n in notifier.sent])
+        clocks.append(clock)
+    # The same notifications, LSNs included: deletion writes nothing.
+    assert sent[0] == sent[1] and len(sent[0]) > 100
+    assert len(snap._segments(b)) * 5 < len(snap._segments(a))
+
+    assert _reopened(b, clocks[1], Retention(ttl_ms=10)) == _reopened(a, clocks[0], None)
+
+
+def _reopened(
+    m: MemoryMedium, clock: Clock, retention: Retention | None, *, lsns: bool = True
+) -> tuple:
+    """The state a restart of the workload's store rebuilds (with a notifier that is down)."""
+    checks = snap._per_host()
+    with _store(m, clock, retention, checks, snap._down(), segment_size=512) as s:
+        return snap._state(s, checks, lsns=lsns)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_a_disk_limit_does_not_change_any_decision(seed):
+    # The same workload under a disk limit of about three segments, which
+    # forces deletions the TTL would never make. RetentionForced records
+    # shift LSNs, so notifications are compared without them.
+    a, b = MemoryMedium(), MemoryMedium()
+    sent, forced, clocks = [], [], []
+    retention = Retention(ttl_ms=10**9, max_disk_bytes=12_000)
+    for m, r in ((a, None), (b, retention)):
+        clock = Clock()
+        clocks.append(clock)
+        notifier = snap.Notifier(seed, rate=0.1)
+        recorder = Recorder()
+        with _store(m, clock, r, [*snap._per_host(), recorder], notifier, segment_size=512) as s:
+            for batch in snap._workload(seed):
+                clock.now = batch[0][1]
+                s.append_batch(batch)
+        sent.append([snap._without_lsn(n) for n in notifier.sent])
+        forced.append([e for e in recorder.events if isinstance(e, RetentionForced)])
+    assert sent[0] == sent[1] and len(sent[0]) > 100
+    assert not forced[0] and len(forced[1]) > 50
+    assert len(snap._segments(b)) * 5 < len(snap._segments(a))
+    # And the same state after a restart, LSNs aside for the same reason.
+    assert _reopened(b, clocks[1], retention, lsns=False) == _reopened(
+        a, clocks[0], None, lsns=False
+    )
+
+
+# --- what is deleted, and when -------------------------------------------------
+
+
+def test_segment_past_ttl_is_deleted_at_the_next_roll():
+    m = MemoryMedium()
+    clock = Clock(1000)
+    with _store(m, clock, Retention(ttl_ms=100)) as s:
+        s.append(CPU, 1000, 1.0)  # at 32 bytes every append rolls
+        s.append(CPU, 1001, 1.0)
+        s.append(CPU, 1002, 1.0)
+        assert [i.newest_timestamp for i in s._log.segments()] == [1000, 1001, 1002, None]
+        clock.now = 1200  # all three are past the TTL now...
+        assert len(s._log.segments()) == 4  # ...but nothing goes before the next roll
+        s.append(CPU, 1150, 1.0)
+        # Every closed segment past the TTL, except the newest closed one.
+        assert [i.newest_timestamp for i in s._log.segments()] == [1150, None]
+    # Recovery reads the newest times back from the segments.
+    with _store(m.crash(), clock, Retention(ttl_ms=100)) as s:
+        assert [i.newest_timestamp for i in s._log.segments()] == [1150, None]
+
+
+def test_segment_with_a_recent_sample_is_kept():
+    m = MemoryMedium()
+    clock = Clock(1000)
+    with _store(m, clock, Retention(ttl_ms=100)) as s:
+        # One segment holding an old and a recent sample, then one holding an
+        # older sample of another series (series need not be in step).
+        s.append_batch([({**CPU, "host": "a"}, 950, 1.0), ({**CPU, "host": "b"}, 1000, 1.0)])
+        s.append({**CPU, "host": "c"}, 920, 1.0)
+        s.append({**CPU, "host": "c"}, 921, 1.0)
+        clock.now = 1080  # cutoff 980: the first segment's newest sample is within the TTL
+        s.append({**CPU, "host": "c"}, 990, 1.0)
+        # Kept, and so is everything after it, though the second segment is
+        # past the TTL: deleting it would leave a gap in the log.
+        assert [i.newest_timestamp for i in s._log.segments()] == [1000, 920, 921, 990, None]
+
+
+def test_without_retention_nothing_is_deleted():
+    m = MemoryMedium()
+    clock = Clock(10**12)
+    with _store(m, clock, None) as s:
+        s.append(CPU, 1, 1.0)  # far older than any TTL: accepted
+        s.append(CPU, 2, 1.0)
+        clock.now *= 2
+        s.append(CPU, 3, 1.0)
+        assert len(s._log.segments()) == 4
+        assert [x.timestamp for x in s._registry.get(Labels.of(CPU)).samples] == [1, 2, 3]
+
+
+def test_disk_limit_deletes_early_and_records_it():
+    m = MemoryMedium()
+    clock = Clock(1000)
+    recorder = Recorder()
+    # A TTL that never bites: only the disk limit deletes.
+    with _store(m, clock, Retention(ttl_ms=10**9, max_disk_bytes=1), [recorder]) as s:
+        for t in range(1000, 1005):
+            clock.now = t
+            s.append(CPU, t, 1.0)
+        # Over the limit, every closed segment goes, the newest closed one too;
+        # the active one can't, so the limit is a target, not a quota.
+        [active] = s._log.segments()
+        # Projections saw every record; the log keeps those not deleted since.
+        forced = [e for e in recorder.events if isinstance(e, RetentionForced)]
+        assert _forced(s) == forced[-1:]
+    assert {f.reason for f in forced} == {"max_disk_bytes"}
+    assert {f.at for f in forced} == {1000, 1001, 1002, 1003, 1004}
+    # Every deleted range is recorded, and nothing else.
+    assert forced[0].start == 0
+    assert all(x.end == y.start for x, y in zip(forced, forced[1:], strict=False))
+    assert forced[-1].end == active.start
+    # A restart replays what is left like any other event.
+    recorder = Recorder()
+    with _store(m.crash(), clock, Retention(ttl_ms=10**9), [recorder]):
+        assert [e for e in recorder.events if isinstance(e, RetentionForced)] == forced[-1:]
+
+
+def test_below_the_disk_limit_nothing_is_forced():
+    m = MemoryMedium()
+    with _store(m, Clock(1000), Retention(ttl_ms=10**9, max_disk_bytes=1 << 30)) as s:
+        for t in range(1000, 1005):
+            s.append(CPU, t, 1.0)
+        assert len(s._log.segments()) == 6
+        assert _forced(s) == []
+
+
+def test_the_ttl_deletes_first_and_the_disk_limit_only_what_is_still_over():
+    m = MemoryMedium()
+    clock = Clock(1000)
+    with _store(m, clock, Retention(ttl_ms=100)) as s:
+        for t in range(1000, 1004):
+            s.append(CPU, t, 1.0)
+        limit = _size(m) - 1  # one byte too many
+    clock.now = 1102  # 1000 and 1001 are past the TTL
+    with _store(m.crash(), clock, Retention(ttl_ms=100, max_disk_bytes=limit)) as s:
+        s.append(CPU, 1102, 1.0)
+        # The TTL took two segments, which brought the medium under the limit.
+        assert [i.newest_timestamp for i in s._log.segments()] == [1002, 1003, 1102, None]
+        assert _forced(s) == []
+
+
+def test_a_forced_deletion_cut_short_is_finished_at_recovery():
+    # The record is written first, then the segment deleted: a crash in
+    # between leaves a record naming a segment still there. Recovery finishes
+    # the deletion, so a RetentionForced is always true of the log.
+    m = MemoryMedium()
+    clock = Clock(1000)
+    with _store(m, clock, None) as s:
+        for t in range(1000, 1003):
+            s.append(CPU, t, 1.0)
+        first, second, *_ = s._log.segments()
+        s._log.append(RetentionForced(first.start, second.end, "max_disk_bytes", 1000))
+    with _store(m.crash(), clock, None) as s:
+        assert _starts(s)[0] == second.end
+        assert _forced(s) == [RetentionForced(first.start, second.end, "max_disk_bytes", 1000)]
+
+
+# --- ingestion bounds and RAM ---------------------------------------------------
+
+
+def test_too_old_and_future_samples_are_rejected():
+    m = MemoryMedium()
+    clock = Clock(1_000_000)
+    with _store(m, clock, Retention(ttl_ms=1000)) as s:
+        result = s.append_batch(
+            [
+                ({**CPU, "host": "a"}, 998_999, 1.0),  # older than now - TTL
+                ({**CPU, "host": "b"}, 999_000, 1.0),  # exactly now - TTL: kept
+                ({**CPU, "host": "c"}, 1_600_000, 1.0),  # exactly the 10 min margin
+                ({**CPU, "host": "d"}, 1_600_001, 1.0),  # past it
+            ]
+        )
+        assert [type(e) for _, e in result.rejected] == [TooOld, TooFarInFuture]
+        assert [i for i, _ in result.rejected] == [0, 3]
+        assert all(isinstance(e, ValueError) for _, e in result.rejected)
+        # A rejected sample leaves no trace: no series defined for it.
+        assert result.lsns[0] is None and result.lsns[3] is None
+        assert s._registry.get(Labels.of({**CPU, "host": "a"})) is None
+        with pytest.raises(TooOld):
+            s.append({**CPU, "host": "b"}, 1, 1.0)
+
+
+def test_the_future_margin_is_configurable():
+    with _store(MemoryMedium(), Clock(0), Retention(ttl_ms=10, future_margin_ms=5)) as s:
+        s.append(CPU, 5, 1.0)
+        with pytest.raises(TooFarInFuture):
+            s.append(CPU, 6, 1.0)
+
+
+def test_old_samples_leave_ram_but_latest_still_answers():
+    m = MemoryMedium()
+    clock = Clock(1000)
+    with _store(m, clock, Retention(ttl_ms=100)) as s:
+        s.append({**CPU, "host": "old"}, 1000, 1.0)
+        s.append({**CPU, "host": "new"}, 1000, 2.0)
+        s.append({**CPU, "host": "new"}, 1001, 3.0)
+        clock.now = 1150  # cutoff 1050
+        s.append({**CPU, "host": "new"}, 1100, 4.0)  # rolls: retention evicts
+        new = s._registry.get(Labels.of({**CPU, "host": "new"}))
+        old = s._registry.get(Labels.of({**CPU, "host": "old"}))
+        assert new.samples == [Sample(1100, 4.0)]
+        assert old.samples == []
+        # The newest sample answers; a series with none within the TTL has
+        # nothing to say, but stays defined and keeps its newest time.
+        assert [(dict(lbl.pairs)["host"], x) for _, lbl, x in s.latest(CPU)] == [
+            ("new", Sample(1100, 4.0))
+        ]
+        assert s._registry.last_timestamp(old.id) == 1000
+        s.append({**CPU, "host": "old"}, 1101, 5.0)
+        assert old.samples == [Sample(1101, 5.0)]
+
+
+def test_a_restart_does_not_bring_evicted_samples_back():
+    # The newest closed segment is kept whatever its age, so it can hold
+    # samples past the TTL; recovery replays it, then evicts them again.
+    m = MemoryMedium()
+    clock = Clock(1)
+    with _store(m, clock, Retention(ttl_ms=10), segment_size=400) as s:
+        for t in range(1, 30):
+            clock.now = t
+            s.append({"__name__": "a"}, t, 1.0)
+        count, t = len(s._log.segments()), 95
+        while len(s._log.segments()) == count:  # until the next roll
+            clock.now = t
+            s.append({"__name__": "b"}, t, 1.0)
+            t += 1
+        assert s.latest({"__name__": "a"}) == []
+        # The newest closed segment holds a's samples up to 29 (and b's at 95).
+        old = [r for r in s._log.read() if isinstance(r.event, SampleAppended)]
+        assert old[0].event.sample.timestamp < 95 - 10
+    with _store(m.crash(), clock, Retention(ttl_ms=10), segment_size=400) as s:
+        assert s.latest({"__name__": "a"}) == []
+        assert s.latest({"__name__": "b"})
+    with _store(m.crash(), clock, None, segment_size=400) as s:
+        assert s.latest({"__name__": "a"})  # without retention, nothing is evicted
+
+
+def test_a_series_drops_only_samples_before_the_cutoff():
+    series = Series(SeriesId(1), Labels.of(CPU))
+    for t in (1, 2, 3, 5):
+        series.append(Sample(t, 0.0))
+    series.evict_before(3)
+    assert [x.timestamp for x in series.samples] == [3, 5]
+    series.evict_before(10)
+    assert series.samples == []
+    series.append(Sample(1, 0.0))  # the series alone no longer guards; the registry does
+
+
+def test_the_registry_keeps_definitions_and_newest_times():
+    registry = SeriesRegistry()
+    registry.apply(SeriesDefined(SeriesId(1), Labels.of(CPU)))
+    registry.apply(SampleAppended(SeriesId(1), Sample(5, 1.0)))
+    registry.evict_before(6)
+    assert registry.labels() == {SeriesId(1): Labels.of(CPU)}
+    assert registry.last_timestamps() == {SeriesId(1): 5}
+    assert registry.latest({}) == []
+
+
+def test_bounds_are_checked_before_a_series_is_defined():
+    registry = SeriesRegistry()
+    batch = registry.batch(oldest=10, newest=20)
+    with pytest.raises(TooOld):
+        batch.record(Labels.of(CPU), Sample(9, 1.0))
+    with pytest.raises(TooFarInFuture):
+        batch.record(Labels.of(CPU), Sample(21, 1.0))
+    [definition, _] = batch.record(Labels.of(CPU), Sample(10, 1.0))
+    assert definition.series_id == SeriesId(1)
+
+
+# --- alerts whose series' history is gone ----------------------------------------
+
+
+def test_an_alert_resolves_after_its_series_history_is_gone():
+    m = MemoryMedium()
+    clock = Clock(1000)
+    hot = lambda: [ThresholdCheck("hot", CPU, 50.0)]  # noqa: E731
+    notifier = snap.Notifier()
+    with _store(m, clock, Retention(ttl_ms=100), hot(), notifier) as s:
+        s.append(CPU, 1000, 99.0)  # FIRING, delivered
+        s.append({**CPU, "host": "x"}, 1000, 1.0)
+        clock.now = 2000
+        s.append({**CPU, "host": "x"}, 2000, 1.0)
+        s.append({**CPU, "host": "x"}, 2001, 1.0)
+        # The segment defining the firing series is gone; the catalog keeps it.
+        assert _starts(s)[0] > 0
+    notifier = snap.Notifier()
+    with _store(m.crash(), clock, Retention(ttl_ms=100), hot(), notifier) as s:
+        s.append(CPU, 2002, 1.0)
+    assert [(n.check, n.to_state) for n in notifier.sent] == [("hot", CheckState.OK)]
+
+
+def test_a_subscribed_check_s_alert_is_closed_after_its_history_is_gone():
+    # A check added at runtime whose FIRING went out, and whose samples
+    # behind it are gone. A start that configures it restores its state
+    # from the snapshot (it has a section there), so the alert stays FIRING
+    # and resolves with the next sample; a start that doesn't closes it.
+    # Never left open either way.
+    sub = lambda: ThresholdCheck("sub", CPU, 50.0)  # noqa: E731
+    for configured, expected in (
+        ([sub()], [("AlertTransition", CheckState.OK)]),
+        ([], [("CheckRemoved", CheckState.OK)]),
+    ):
+        m = MemoryMedium()
+        clock = Clock(1000)
+        with _store(m, clock, Retention(ttl_ms=100), [], snap.Notifier()) as s:
+            s.append(CPU, 999, 1.0)
+            s.subscribe(sub())
+            s.append(CPU, 1000, 99.0)  # the subscribed check's FIRING goes out
+            clock.now = 2000
+            for t in (1950, 1951, 1952):
+                s.append({**CPU, "host": "x"}, t, 1.0)
+            assert _starts(s)[0] > 0
+        notifier = snap.Notifier()
+        with _store(m.crash(), clock, Retention(ttl_ms=100), configured, notifier) as s:
+            s.append(CPU, 2000, 1.0)
+        states = [(type(n).__name__, getattr(n, "to_state", CheckState.OK)) for n in notifier.sent]
+        assert states == expected
+
+
+# --- the RETENTION_FORCED record --------------------------------------------------
+
+
+def test_a_retention_forced_record_round_trips():
+    event = RetentionForced(4096, 8192, "max_disk_bytes", 1_700_000_000_000)
+    payload = encode_retention_forced(event)
+    assert list(decode_record(64, RecordType.RETENTION_FORCED, payload)) == [Recorded(64, event)]
+
+
+def test_a_retention_forced_range_is_never_empty():
+    with pytest.raises(ValueError):
+        RetentionForced(10, 10, "max_disk_bytes", 0)
+    with pytest.raises(ValueError):
+        RetentionForced(-1, 10, "max_disk_bytes", 0)
+
+
+_GOOD = encode_retention_forced(RetentionForced(0, 10, "x", 0))
+
+
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        (_GOOD[:10], "truncated"),
+        (_GOOD[:-1], "truncated string"),
+        (_GOOD + b"\x00", "trailing"),
+        (
+            encode_retention_forced(RetentionForced(5, 10, "x", 0)).replace(b"\x05", b"\x0b", 1),
+            "range",
+        ),
+    ],
+)
+def test_a_damaged_retention_forced_record_is_corruption(payload, match):
+    with pytest.raises(WalCorrupted, match=match):
+        list(decode_record(0, RecordType.RETENTION_FORCED, payload))
+
+
+# --- a failure at every write around a retention pass ------------------------------
+
+_TTL = 4
+
+
+def _values() -> list[float]:
+    # Both checks' alerts fire, resolve and fire again.
+    return [99.0, 99.0, 99.0, 10.0, 10.0, 10.0, 99.0, 99.0, 99.0, 10.0]
+
+
+def _limit() -> int:
+    """A disk limit that forces some deletions the TTL wouldn't make yet."""
+    m = MemoryMedium()
+    with _store(m, Clock(1), Retention(ttl_ms=10**9), snap._checks()) as s:
+        for t in (1, 2, 3, 4):
+            s.append(CPU, t, 99.0)
+    return _size(m)
+
+
+def _forced_run(m, returned, clock, limit, notifier, recorder=None) -> TimeSeriesStore:
+    returned.clear()
+    clock.now = 1
+    checks = [*snap._checks(), *([recorder] if recorder else [])]
+    store = _store(m, clock, Retention(_TTL, max_disk_bytes=limit), checks, notifier)
+    for t, value in enumerate(_values(), 1):
+        clock.now = t
+        returned.append((t, store.append(CPU, t, value)))
+    return store
+
+
+def test_every_failure_around_retention_recovers_without_losing_or_inventing():
+    limit = _limit()
+    reference = snap.Notifier(fail_on=(2,))
+    appended: list[tuple[int, int]] = []
+    store = _forced_run(MemoryMedium(), appended, Clock(), limit, reference)
+    decided = {snap._key(n) for n in (*reference.sent, *store.pending)}
+    # The scenario exercises both: deletions the disk limit forced, and
+    # deletions of segments past the TTL alone.
+    forced = _forced(store)
+    gone = [lsn for _, lsn in appended if lsn < _starts(store)[0]]
+    assert any(f.start <= lsn < f.end for lsn in gone for f in forced)
+    assert any(not any(f.start <= lsn < f.end for f in forced) for lsn in gone)
+    returned: list[tuple[int, int]] = []
+    clock = Clock()
+    # What the scenario's store dispatched: a RetentionForced is dispatched
+    # once durable, before its delete. The log alone can't say: a record
+    # goes when its own segment is deleted later.
+    recorder = Recorder()
+
+    def scenario(m: MemoryMedium) -> None:
+        recorder.events.clear()
+        _forced_run(m, returned, clock, limit, snap.Notifier(fail_on=(2,)), recorder).close()
+
+    def check(m: MemoryMedium) -> None:
+        now = Clock(clock.now)
+        seen = Recorder()  # what this start replays and forces itself
+        retention = Retention(_TTL, max_disk_bytes=limit)
+        with _store(m, now, retention, [*snap._checks(), seen], snap._down()) as s:
+            first = _starts(s)[0]
+            records = list(s._log.read())
+            samples = {
+                r.lsn: r.event.sample.timestamp
+                for r in records
+                if isinstance(r.event, SampleAppended)
+            }
+            logged = [r.event for r in records if isinstance(r.event, RetentionForced)]
+            owed = {snap._key(n) for n in s.pending}
+            delivered = s._delivered
+        forced = [e for e in (*recorder.events, *seen.events) if isinstance(e, RetentionForced)]
+        assert set(logged) <= set(forced)
+        # (1) every forced deletion is true of the log: its range is gone,
+        # also when the crash came between the record and the delete.
+        assert all(f.end <= first and f.reason == "max_disk_bytes" for f in forced)
+        # (2) nothing lost within retention: a returned sample is readable,
+        # past the TTL, or in a range a RetentionForced records.
+        for t, lsn in returned:
+            assert (
+                lsn in samples or t < now.now - _TTL or any(f.start <= lsn < f.end for f in forced)
+            ), (t, lsn)
+        # (3) nothing invented: only the scenario's samples and decisions.
+        assert set(samples.values()) <= set(range(1, len(_values()) + 1))
+        assert owed <= decided
+        # (4) every decision of a durable sample (returned, or still in the
+        # log) is delivered or owed.
+        durable = set(samples) | {lsn for _, lsn in returned}
+        for k in decided:
+            if k[3] in durable:
+                assert k[3] <= delivered or k in owed, k
+
+    assert for_each_failure(scenario, check, deletes=True) > 40
+
+
+# --- the equivalence, as a state machine -------------------------------------------
+
+_MACHINE_TTL = 3
+
+
+class RetentionEquivalence(snap.SnapshotEquivalence):
+    """Task 6's machine with retention: the subject restarts from snapshots and
+    deletes segments past a TTL at every roll; the reference replays the whole
+    log and deletes nothing. Same input, same checks: the same notifications,
+    check states and bytes, but for the oldest segments the subject deleted.
+
+    Wall time follows the data, one batch per ms, every host in every batch
+    and no NaN: every series then has a sample per ms within the TTL. That
+    matters for checks that start (a new config, a subscribe), which warm up
+    from the retained log only: their state depends on the last three
+    samples at most, so a TTL of 3 ms lets them reach the reference's.
+    """
+
+    def _start(self) -> None:
+        logs = (
+            TenantLog(self.media[0], snap._SIZE, new_log_id=lambda: LOG),
+            snap.FullReplay(self.media[1], snap._SIZE, new_log_id=lambda: LOG),
+        )
+        self.stores = [
+            TimeSeriesStore(
+                log, snap.CONFIGS[self.config](), n, clock=lambda: self.t, retention=retention
+            )
+            for log, n, retention in zip(
+                logs, self.notifiers, (Retention(_MACHINE_TTL), None), strict=True
+            )
+        ]
+
+    @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
+    def append(self, values):
+        super().append(values)
+
+    @rule(
+        values=st.lists(st.sampled_from([10.0, 99.0]), min_size=3, max_size=3),
+        n=st.integers(1, 12),
+        torn=st.booleans(),
+    )
+    def crash_during_a_batch(self, values, n, torn):
+        super().crash_during_a_batch(values, n, torn)
+        # A batch the crash took back leaves no gap in time: the next one
+        # takes its millisecond.
+        self.t = max(self.stores[1]._registry.last_timestamps().values(), default=0)
+
+    @invariant()
+    def the_same(self):
+        subject, reference = self.stores
+        sent = [[snap._plain(n) for n in notifier.sent] for notifier in self.notifiers]
+        assert sent[0] == sent[1]
+        assert [snap._plain(n) for n in subject.pending] == [
+            snap._plain(n) for n in reference.pending
+        ]
+        assert snap._checked(subject) == snap._checked(reference)
+        kept, full = snap._files(self.media[0]), snap._files(self.media[1])
+        assert all(kept[name] == full[name] for name in kept)
+        gone = sorted(set(full) - set(kept))
+        assert gone == sorted(n for n in full if n.startswith("wal/"))[: len(gone)]
+
+
+TestRetentionEquivalence = RetentionEquivalence.TestCase
+TestRetentionEquivalence.settings = settings(
+    max_examples=100, stateful_step_count=30, deadline=None
+)
+
+
+def test_the_retention_machine_deletes_segments():
+    machine = RetentionEquivalence()
+    for _ in range(12):
+        machine.append([99.0, 10.0, 60.0])
+        machine.the_same()
+    machine.restart(2)  # a new check warms up from what is left
+    machine.the_same()
+    machine.crash_during_a_batch([99.0, 99.0, 99.0], 1, False)
+    machine.the_same()
+    assert len(snap._segments(machine.media[0])) < len(snap._segments(machine.media[1])) - 3
+    machine.teardown()
+
+
+def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():
+    # Why the machine has no NaN: a threshold check ignores NaN, so with
+    # NaN in the retained window a new check's warm-up can't see the sample
+    # that decided the reference's state. Not a bug, the limit of warm-up.
+    values = [99.0, math.nan, math.nan, math.nan, math.nan, math.nan]
+    states = []
+    for retention in (None, Retention(ttl_ms=2)):
+        m = MemoryMedium()
+        clock = Clock()
+        with _store(m, clock, retention) as s:
+            for t, v in enumerate(values, 1):
+                clock.now = t
+                s.append(CPU, t, v)
+        hot = ThresholdCheck("hot", CPU, 50.0)
+        with _store(m.crash(), clock, retention, [hot], snap._down()):
+            states.append([x.state for x in hot.states().values()])
+    assert states == [[CheckState.FIRING], [CheckState.OK]]
+
+
+def test_the_composition_root_passes_retention_on():
+    clock = Clock(1000)
+    with open_memory_store(MemoryMedium(), clock=clock, retention=Retention(ttl_ms=100)) as s:
+        with pytest.raises(TooOld):
+            s.append(CPU, 899, 1.0)
+        s.append(CPU, 900, 1.0)

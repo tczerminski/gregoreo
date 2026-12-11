@@ -1,0 +1,269 @@
+# How checks work
+
+A check is a rule over a set of series, for example "CPU above 90% for 10
+seconds, for every series of `job=api`". gregoreo evaluates it in the write
+path: each sample is judged as it is written, and the decision is in the
+log, in the same order as the sample that caused it.
+
+A check works on two levels, and keeping them apart is the point of this
+page:
+
+1. **Evaluation, per series.** Is *this* series breaking the rule? Every
+   series has its own state (`ok`, `pend`, `FIRE`), its own clock for
+   `for_duration` / `resolve_for`, its own warm-up.
+2. **The alert, per check.** What the check tells the world. By default a
+   check is **one alert**: it fires once, when its first series fires, and
+   resolves once, when its last firing series returns to `ok`. With
+   `independent_by` it is one alert per value of the listed labels.
+
+## Reading the diagrams
+
+These are marble diagrams: time runs left to right, one column per scrape
+(every 10 s), one row per series.
+
+| Mark | Meaning |
+|---|---|
+| `·` | sample at or below the threshold |
+| `▲` | sample above the threshold |
+| `ok` / `pend` / `FIRE` | the series' evaluation state after that sample |
+| `firing` | how many series of the alert are in `FIRE` |
+| `──` / `━━` | the alert is OK / FIRING |
+| `●` | the alert fires: one notification, FIRING |
+| `○` | the alert resolves: one notification, OK |
+
+The check in every diagram: `cpu > 90`, `for_duration = 10 s` (a series
+fires on its second sample in a row above 90), `resolve_for = 0` (it
+returns to `ok` on its first sample at or below).
+
+## One alert per check (the default)
+
+```
+t (s)                     0     10    20    30    40    50    60    70
+cpu{host=a}               ·     ▲     ▲     ▲     ·     ·     ·     ·
+  evaluation              ok   pend  FIRE  FIRE   ok    ok    ok    ok
+cpu{host=b}               ·     ·     ▲     ▲     ▲     ▲     ·     ·
+  evaluation              ok    ok   pend  FIRE  FIRE  FIRE   ok    ok
+alert: firing             0     0     1     2     1     1     0     0
+                        ──────────────●━━━━━━━━━━━━━━━━━━━━━━━○─────────
+```
+
+- **t=20**: host a fires; the alert goes FIRING. One notification, caused
+  by a's sample at t=20.
+- **t=30**: b fires too. The alert is already firing: **nothing is sent**.
+- **t=40**: a returns to `ok` while b is still firing. The alert stays
+  firing: **nothing is sent**. Which series keep it firing changes; the
+  alert does not.
+- **t=60**: b, the last firing series, returns to `ok`; the alert resolves.
+  One notification, caused by b's sample at t=60.
+
+Two hosts with a problem, two notifications in total, not four. With a
+thousand hosts and a network outage that hits all of them, still two.
+
+Want separate alerts per host? Define separate checks, or use
+`independent_by`.
+
+## Order within a scrape
+
+The samples of one scrape are judged one by one, in the order they are
+written. That is what makes a live store, a replay of the log and a restart
+from a snapshot decide the same: each decision belongs to one sample, at
+one LSN. So if the last firing series leaves in the same scrape in which
+another one fires, and its sample is written first, the alert resolves and
+fires again, at the same timestamp (a written before b at t=40):
+
+```
+t (s)                     0     10    20    30    40    50    60    70
+cpu{host=a}               ·     ▲     ▲     ▲     ·     ·     ·     ·
+  evaluation              ok   pend  FIRE  FIRE   ok    ok    ok    ok
+cpu{host=b}               ·     ·     ·     ▲     ▲     ▲     ·     ·
+  evaluation              ok    ok    ok   pend  FIRE  FIRE   ok    ok
+alert: firing             0     0     1     1    0,1    1     0     0
+                        ──────────────●━━━━━━━━━━━○●━━━━━━━━━━○─────────
+```
+
+Four notifications: FIRING (a, t=20), OK (a, t=40), FIRING (b, t=40), OK
+(b, t=60). Written b first, the count goes 1, 2, 1 at t=40 and nothing is
+sent there. An alert-level hold-off (wait a moment before resolving, in
+case another series fires) would hide the difference, at the price of
+delaying every resolve and of state that waits for data that may never
+come. It is not built.
+What closes the gap instead is the series' own `resolve_for`, next.
+
+## Handing over between series: `resolve_for`
+
+A series leaving `FIRE` waits `resolve_for` before it returns to `ok`;
+until then it still counts as firing (its state shows `FIRE`). That same
+wait lets the alert pass from one series to the next without resolving.
+The check here: `for_duration = 10 s`, `resolve_for = 20 s` (a series
+returns to `ok` once it has been at or below 90 for 20 s):
+
+```
+t (s)                     0     10    20    30    40    50    60    70
+cpu{host=a}               ·     ▲     ▲     ▲     ·     ·     ·     ·
+  evaluation              ok   pend  FIRE  FIRE  FIRE  FIRE   ok    ok
+cpu{host=b}               ·     ·     ·     ·     ▲     ▲     ▲     ▲
+  evaluation              ok    ok    ok    ok   pend  FIRE  FIRE  FIRE
+alert: firing             0     0     1     1     1     2     1     1
+                        ──────────────●━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+```
+
+- **t=40**: a drops to 90 or below, but stays firing while its
+  `resolve_for` runs. b goes `pend`.
+- **t=50**: b fires. The alert is already firing: nothing is sent.
+- **t=60**: a's 20 s are up and it returns to `ok`. b is still firing, so
+  the alert stays firing: nothing is sent.
+
+The same samples with `resolve_for = 0`: a returns to `ok` at t=40, before
+b fires, so the alert resolves and fires again:
+
+```
+t (s)                     0     10    20    30    40    50    60    70
+cpu{host=a}               ·     ▲     ▲     ▲     ·     ·     ·     ·
+  evaluation              ok   pend  FIRE  FIRE   ok    ok    ok    ok
+cpu{host=b}               ·     ·     ·     ·     ▲     ▲     ▲     ▲
+  evaluation              ok    ok    ok    ok   pend  FIRE  FIRE  FIRE
+alert: firing             0     0     1     1     0     1     1     1
+                        ──────────────●━━━━━━━━━━━○─────●━━━━━━━━━━━━━━━
+```
+
+The handover is seamless when the new series fires before the old one
+returns to `ok`:
+
+```
+b's first sample above + b's for_duration  <  a's first sample below + a's resolve_for
+```
+
+Here 40 + 10 < 40 + 20. If both happen at the same timestamp, the order in
+which the samples are written decides (previous section). So to keep
+an alert open across a handover, set `resolve_for` to at least the time
+between the old series recovering and the new one breaking, plus
+`for_duration`. A longer `resolve_for` delays every resolve by as much,
+and that is the trade-off you are choosing.
+
+## One alert per label value: `independent_by`
+
+```json
+{"type": "threshold", "name": "cpu_high", "matcher": {"job": "api"},
+ "threshold": 90, "for_duration": 10000, "independent_by": ["cluster"]}
+```
+
+(Durations in check files are in milliseconds, like sample timestamps.)
+Series are grouped by the values of the listed labels; each group is its
+own alert, firing and resolving independently of the others.
+
+```
+t (s)                     0     10    20    30    40    50    60    70
+cpu{cluster=x,host=a}     ·     ▲     ▲     ▲     ▲     ·     ·     ·
+  evaluation              ok   pend  FIRE  FIRE  FIRE   ok    ok    ok
+cpu{cluster=x,host=b}     ·     ·     ▲     ▲     ▲     ▲     ·     ·
+  evaluation              ok    ok   pend  FIRE  FIRE  FIRE   ok    ok
+cpu{cluster=y,host=c}     ·     ·     ·     ·     ▲     ▲     ▲     ·
+  evaluation              ok    ok    ok    ok   pend  FIRE  FIRE   ok
+cluster=x: firing         0     0     1     2     2     1     0     0
+                        ──────────────●━━━━━━━━━━━━━━━━━━━━━━━○─────────
+cluster=y: firing         0     0     0     0     0     1     1     0
+                        ────────────────────────────────●━━━━━━━━━━━○───
+```
+
+- `cpu_high{cluster=x}` fires at t=20 and resolves at t=60. At t=30 b joins
+  it: no notification.
+- `cpu_high{cluster=y}` fires at t=50 and resolves at t=70, on its own.
+- `independent_by: []` (the default) is the first diagram: one group, one
+  alert.
+- A series without one of the listed labels belongs to the group where
+  that label is empty, the way Prometheus treats a missing label.
+
+`independent_by` is part of the check's definition, so changing it changes
+the check's identity (see below): the old alerts are closed, the new ones
+announced.
+
+## Why evaluation stays per series
+
+The same check, but `for_duration = 20 s` (a series fires on its third
+sample in a row above 90):
+
+```
+t (s)                     0     10    20    30    40    50    60    70
+cpu{host=a}               ·     ▲     ▲     ·     ·     ·     ·     ·
+  evaluation              ok   pend  pend   ok    ok    ok    ok    ok
+cpu{host=b}               ·     ·     ·     ▲     ▲     ·     ·     ·
+  evaluation              ok    ok    ok   pend  pend   ok    ok    ok
+alert: firing             0     0     0     0     0     0     0     0
+                        ────────────────────────────────────────────────
+```
+
+Some host was above 90 from t=10 to t=40, but no host was above 90 for
+20 s. "Above for 20 s" is a fact about one series' history. If the check
+kept one shared state, a's two samples and b's two samples would add up to
+four in a row, and it would fire on something that never happened. So the
+alert is built *from* per-series evaluations; it never replaces them.
+
+A shared clock also gets weaker as the alert grows. With a thousand series,
+at almost any moment some series has a short spike, and the spikes overlap.
+So "some series above 90" holds all the time, and a shared `for_duration`
+would let it through, although no host has a problem. Per series,
+`for_duration` filters spikes the same way for two series or for two
+thousand. That is also how Prometheus counts `for`: per alert instance,
+before Alertmanager groups the instances into one notification.
+
+## A removed or changed check
+
+A check's identity is its name and a hash of its definition,
+`cpu_high@3f2a…` (ADR 0026). When the config applied at start no longer
+contains an identity, gregoreo writes `ConfigApplied` to the log (LSN `C`)
+and sends **one** closing for the whole check:
+
+```
+log (LSN →)    ──S────S────S────────────────C─────────
+alert           ──────●━━━━━━━━━━━━━━━━━━━━━○─────────
+notified              FIRING                CheckRemoved(cpu_high@3f2a…, lsn=C)
+```
+
+A check added while the store runs (`subscribe`) is in no config. If it
+told receivers about an alert, and that delivery is recorded (its
+`Delivered` is durable), and it is not configured at the next start, it is
+closed the same way, at a `ConfigApplied` written for that. A FIRING sent
+just before a crash, whose `Delivered` never became durable, leaves no
+trace of having been sent: that alert is not closed (ADR 0028).
+
+`CheckRemoved` names no series and no group: "close everything you hold
+open for this identity". gregoreo can't list what was open (the check and
+its matcher are gone, and a FIRING sent just before a crash may have no
+durable `Delivered`), so receivers close what they hold and **ignore a
+closing for which they hold nothing** — a resolve without a trigger is
+normal, like a duplicate.
+
+A changed check is a new identity, so an edit while the problem is still
+happening reads downstream as close + fire:
+
+```
+log (LSN →)       ──S────S────────────C─────────────
+cpu_high@3f2a…     ──────●━━━━━━━━━━━━○──────────────   CheckRemoved at C
+cpu_high@9b1c…     ───────────────────●━━━━━━━━━━━━━━   FIRING at C (announced
+                                                         where warm-up ended)
+```
+
+## At least once: duplicates are normal
+
+A notification is marked sent by a `Delivered` record in the log. If the
+process dies after the notifier was called but before `Delivered` is
+durable, the same notification goes out again after restart:
+
+```
+store      ──S@L20──notify FIRING──✗ crash──restart──notify FIRING──Delivered──
+receiver             FIRING (L20)                    FIRING (L20) → duplicate, ignore
+```
+
+Every notification carries its key: (check, version, group, lsn) for an
+alert's FIRING or OK, (check, version, lsn) for a `CheckRemoved`. The same
+key means the same decision; receivers deduplicate by it.
+
+## What a receiver must handle
+
+- The same notification more than once (same key).
+- A `CheckRemoved` for an identity it holds nothing for.
+- An OK for an alert whose FIRING it never saw (the FIRING was sent before
+  a crash that lost the receiver's state, for example).
+
+All three are the same rule: notifications are idempotent statements of
+state, not commands to be applied exactly once.

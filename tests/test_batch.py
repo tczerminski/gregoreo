@@ -4,6 +4,7 @@ import pytest
 
 import gregoreo.infrastructure.wal as wal_module
 from gregoreo import open_store
+from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     Delivered,
     Labels,
@@ -14,6 +15,7 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import RecordType, WalEventLog
+from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.wal import WriteAheadLog
 
 FIRING = CheckState.FIRING
@@ -51,7 +53,7 @@ def records(path) -> list[tuple[int, int]]:
 def events(path) -> list:
     log = WalEventLog(WriteAheadLog(path))
     try:
-        return list(log.recover())
+        return list(log.recover()[1])
     finally:
         log.close()
 
@@ -190,7 +192,8 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
             sent.append(transition)
             return ()
 
-    with open_store(path, [ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9)], Notifier()) as s:
+    check = ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9, independent_by=["host"])
+    with open_store(path, [check], Notifier()) as s:
         result = s.append_batch([(CPU_A, 1, 1.0), (CPU_B, 1, 0.1), (CPU_B, 2, 1.0)])
     assert [(t.lsn, t.to_state) for t in sent] == [
         (result.lsns[0], FIRING),
@@ -198,3 +201,27 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
     ]
     delivered = [r.event for r in events(path) if isinstance(r.event, Delivered)]
     assert delivered == [Delivered(result.lsns[2])]
+
+
+def _memory_store() -> TimeSeriesStore:
+    return TimeSeriesStore(WalEventLog(MemoryMedium().open("log")))
+
+
+def test_a_sample_the_log_cannot_encode_leaves_its_series_clock_alone():
+    # A timestamp past u64 passes the order check but not the encoder; the
+    # series' "last timestamp" must go back to what it was, or the batch
+    # would reject later samples against a sample that was never written.
+    store = _memory_store()
+    store.append(CPU_A, timestamp=5, value=0.1)
+    result = store.append_batch(
+        [
+            (CPU_A, 2**64, 0.2),  # first of the series in this batch
+            (CPU_A, 6, 0.3),
+            (CPU_A, 2**64, 0.4),  # after one in this batch
+            (CPU_A, 7, 0.5),
+        ]
+    )
+    assert [(i, type(e)) for i, e in result.rejected] == [(0, ValueError), (2, ValueError)]
+    assert [lsn is not None for lsn in result.lsns] == [False, True, False, True]
+    [(_, _, latest)] = store.latest(CPU_A)
+    assert latest == Sample(7, 0.5)

@@ -22,9 +22,67 @@ class SampleAppended:
     sample: Sample
 
 
+@dataclass(frozen=True, slots=True)
+class ConfigApplied:
+    """The checks the store runs from now on: these identities.
+
+    docs/adr/0026. `identities` are `name@version` (Check.identity), sorted
+    and unique, so the same set is always the same event. `sha` is the
+    commit of the config repo it came from, "" when none is known (checks
+    built in code). `at` is wall clock, ms, like Delivery.at: a fact about
+    when, not something a replay decides again.
+
+    Its LSN is where the change happened: identities that went have their
+    open alerts closed there, identities that came announce there. Written
+    when the set changes, and also with the same set when an identity not
+    in it still has an alert open (a check added with subscribe, whose
+    FIRING went out): that one is closed there too (docs/adr/0028).
+    """
+
+    sha: str
+    identities: tuple[str, ...]
+    at: int
+
+    def __post_init__(self) -> None:
+        # Sorted and unique, checked rather than normalized: a caller passing
+        # anything else has a bug, and a decoder getting anything else is
+        # reading bytes we didn't write.
+        if list(self.identities) != sorted(set(self.identities)):
+            raise ValueError("identities must be sorted and unique")
+
+
+@dataclass(frozen=True, slots=True)
+class RetentionForced:
+    """The segment of LSNs [start, end) was deleted before its TTL had passed.
+
+    docs/adr/0029. Written when a tenant's disk limit (`max_disk_bytes`)
+    forces retention to delete the oldest segment; `reason` says which
+    limit ("max_disk_bytes"). `at` is wall clock, ms, like ConfigApplied.at.
+
+    Written before the segment is deleted, and a recovery that finds one
+    naming segments still there deletes them: the record is then always
+    true of the log. Options were the other order (a crash in between
+    deletes data with no trace of why) or this (a crash in between leaves
+    an intent the next start completes, as a WAL does with anything else).
+    """
+
+    start: int
+    end: int
+    reason: str
+    at: int
+
+    def __post_init__(self) -> None:
+        # A range of a deleted segment: never empty, never below the log's start.
+        if not 0 <= self.start < self.end:
+            raise ValueError(f"not a range of LSNs: [{self.start}, {self.end})")
+
+
 # Delivered joined the domain events with docs/adr/0017: who was told, how,
 # where and when is part of an all-in-one alerting box, not bookkeeping.
-type DomainEvent = SeriesDefined | SampleAppended | Delivered
+# ConfigApplied with docs/adr/0026: which checks ran when is what an audit
+# of a decision needs next to the data. RetentionForced with docs/adr/0029:
+# data deleted before its time is a fact a user must be able to find.
+type DomainEvent = SeriesDefined | SampleAppended | Delivered | ConfigApplied | RetentionForced
 
 
 @dataclass(frozen=True, slots=True)

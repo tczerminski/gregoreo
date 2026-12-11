@@ -4,7 +4,7 @@ import pytest
 
 from gregoreo import open_store
 from gregoreo.domain import Labels, SeriesId
-from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck, Transition
+from gregoreo.domain.checks import AlertTransition, CheckState, NOfMCheck, ThresholdCheck
 from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.wal import WriteAheadLog
 
@@ -14,17 +14,18 @@ CPU = {"__name__": "cpu"}
 
 class RecordingNotifier:
     def __init__(self) -> None:
-        self.sent: list[Transition] = []
+        self.sent: list[AlertTransition] = []
 
-    def notify(self, transition: Transition) -> tuple[()]:
+    def notify(self, transition: AlertTransition) -> tuple[()]:
         self.sent.append(transition)
         return ()
 
 
 def make_checks():
+    # One alert per host (docs/adr/0028), so each host's decisions are heard.
     return [
-        ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30),
-        NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3),
+        ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, independent_by=["host"]),
+        NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3, independent_by=["host"]),
     ]
 
 
@@ -72,11 +73,11 @@ def test_every_transition_can_be_replayed_from_its_lsn(path):
     notifier = RecordingNotifier()
     with open_store(path, projections=make_checks(), notifier=notifier) as store:
         write_history(store)
-    assert len(notifier.sent) > 2
+    assert len(notifier.sent) >= 2  # cpu_flapping, once per host
 
     log = WalEventLog(WriteAheadLog(path))
     try:
-        list(log.recover())
+        list(log.recover()[1])
         for transition in notifier.sent:
             fresh = {c.name: c for c in make_checks()}[transition.check]
             for entry in log.read():
@@ -101,10 +102,11 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
 
         store.append({"__name__": "cpu", "host": "a"}, timestamp=80, value=0.95)
 
+    # Host a's series fired, opening the check's one alert.
     [transition] = notifier.sent
     assert (transition.series_id, transition.from_state, transition.to_state) == (
         SeriesId(1),
-        PENDING,
+        OK,
         FIRING,
     )
 
@@ -120,7 +122,13 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
     def checks():
         return [
             ThresholdCheck(
-                "cpu_high", CPU, threshold=0.9, for_duration=30, resolve_for=20, max_gap=60
+                "cpu_high",
+                CPU,
+                threshold=0.9,
+                for_duration=30,
+                resolve_for=20,
+                max_gap=60,
+                independent_by=["host"],
             )
         ]
 
@@ -143,12 +151,12 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
             for ts, value in history:
                 store.append({"__name__": "cpu", "host": host}, timestamp=ts, value=value)
     # Host a. Without the gap rule it would fire at 100 and resolve at 250.
-    assert [(t.from_state, t.to_state, t.timestamp) for t in notifier.sent[:4]] == [
-        (OK, PENDING, 0),
-        (PENDING, FIRING, 130),
+    # (Pending at 0 and at 300 opens no alert.)
+    assert [(t.from_state, t.to_state, t.timestamp) for t in notifier.sent[:2]] == [
+        (OK, FIRING, 130),
         (FIRING, OK, 270),
-        (OK, PENDING, 300),
     ]
+    assert live[0].state(SeriesId(1)).state is PENDING  # at 300, kept across the restart
 
     rebuilt, restart_notifier = checks(), RecordingNotifier()
     with open_store(path, projections=rebuilt, notifier=restart_notifier):

@@ -1,0 +1,556 @@
+"""Decoders against arbitrary and damaged bytes (docs/adr/0024).
+
+Whatever is on disk, a decoder either refuses it with WalCorrupted or
+returns records that are really there. Any other exception would stop a
+restart with a confusing error; a wrong record would be worse.
+"""
+
+import hashlib
+import struct
+import zlib
+
+from hypothesis import assume, given, settings
+from hypothesis import strategies as st
+
+from gregoreo.domain import (
+    ConfigApplied,
+    Delivered,
+    Delivery,
+    Labels,
+    RetentionForced,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+)
+from gregoreo.domain.checks import (
+    AlertTransition,
+    CheckRemoved,
+    CheckState,
+    MalformedState,
+    NOfMCheck,
+    ThresholdCheck,
+)
+from gregoreo.domain.open_alerts import OpenAlertsState
+from gregoreo.domain.snapshot import Snapshot
+from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure.event_log import (
+    _DELIVERED,
+    RecordType,
+    WalEventLog,
+    _encode_delivery,
+    _encode_str,
+    decode_record,
+    encode_config,
+    encode_retention_forced,
+)
+from gregoreo.infrastructure.tenant_log import (
+    FRAMING,
+    SegmentHeader,
+    SegmentReader,
+    decode_catalog,
+    decode_catalog_header,
+    decode_segment_header,
+    encode_catalog,
+    encode_segment_header,
+)
+from gregoreo.infrastructure.wal import (
+    HEADER_SIZE,
+    MAX_PAYLOAD_SIZE,
+    WalCorrupted,
+    WriteAheadLog,
+)
+
+_LSN = 4096
+_RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
+
+
+def _encode(events) -> bytes:
+    """Encode decoded events back into the payload they must have come from."""
+    if len(events) == 1 and isinstance(events[0], Delivered):
+        d = events[0]
+        return _DELIVERED.pack(d.up_to, len(d.deliveries)) + b"".join(
+            _encode_delivery(x) for x in d.deliveries
+        )
+    if len(events) == 1 and isinstance(events[0], ConfigApplied):
+        return encode_config(events[0])
+    if len(events) == 1 and isinstance(events[0], RetentionForced):
+        return encode_retention_forced(events[0])
+    assert all(isinstance(e, SampleAppended | SeriesDefined) for e in events)
+    return WalEventLog.encode(events).data
+
+
+def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
+    try:
+        recorded = list(decode_record(_LSN, rtype, payload))
+    except WalCorrupted:
+        return
+    # Decoding is exact: what came out encodes back to the same bytes, and
+    # every event's LSN points inside the record it came from.
+    assert _encode([r.event for r in recorded]) == payload
+    assert all(_LSN <= r.lsn < _LSN + HEADER_SIZE + max(len(payload), 1) for r in recorded)
+
+
+@given(st.binary(max_size=512), _RECORD_TYPES)
+def test_any_payload_decodes_or_is_corruption(payload, rtype):
+    _decodes_exactly_or_refuses(payload, rtype)
+
+
+_U64 = st.integers(0, 2**64 - 1)
+
+
+@st.composite
+def _structured_payload(draw):
+    """Bytes shaped like an EVENTS payload, so fuzzing goes past the first byte."""
+    parts = []
+    for _ in range(draw(st.integers(1, 4))):
+        if draw(st.booleans()):
+            series_id, timestamp, value = draw(_U64), draw(_U64), draw(st.floats())
+            parts.append(b"\x00" + struct.pack("<QQd", series_id, timestamp, value))
+        else:
+            # Labels drawn as raw bytes: not always UTF-8, sorted or unique,
+            # and the count may not match the pairs that follow.
+            names = draw(st.lists(st.binary(max_size=8), max_size=3))
+            body = b"".join(bytes([len(n)]) + n for n in names for _ in range(2))
+            head = struct.pack("<QB", draw(_U64), draw(st.integers(0, 4)))
+            parts.append(b"\x01" + head + body)
+    data = b"".join(parts)
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_structured_payload())
+def test_events_shaped_payload_decodes_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.EVENTS)
+
+
+# No deadline: every append is synced (F_FULLFSYNC on macOS), and a slow CI
+# disk can take longer than Hypothesis' 200 ms per example without any bug.
+@settings(deadline=None)
+@given(
+    st.lists(st.binary(max_size=64), min_size=1, max_size=20),
+    st.data(),
+)
+def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, data):
+    path = tmp_path_factory.mktemp("wal") / "log"
+    wal = WriteAheadLog(path)
+    list(wal.recover())
+    written = [(wal.append(i % 256, p), i % 256, p) for i, p in enumerate(records)]
+    wal.close()
+
+    raw = bytearray(path.read_bytes())
+    if data.draw(st.booleans(), label="truncate"):
+        raw = raw[: data.draw(st.integers(0, len(raw) - 1), label="cut at")]
+    else:
+        at = data.draw(st.integers(0, len(raw) - 1), label="flip at")
+        raw[at] ^= data.draw(st.integers(1, 255), label="xor")
+    path.write_bytes(bytes(raw))
+
+    wal = WriteAheadLog(path)
+    try:
+        recovered = list(wal.recover())
+    except WalCorrupted:
+        return
+    finally:
+        wal.close()
+    assert recovered == written[: len(recovered)]
+
+
+_OK, _FIRING = CheckState.OK, CheckState.FIRING
+_WORD = st.text(max_size=4)
+_INT64 = st.integers(-(2**63), 2**63 - 1)
+# Label names from a small alphabet: Labels.of sorts them, so a group is
+# always valid, and the decoder's own checks (sorted, unique) are reached
+# by the damage below rather than by chance.
+_GROUP = st.dictionaries(st.sampled_from(["a", "b", "é"]), _WORD, max_size=3).map(Labels.of)
+
+
+def _deliveries_of(group, states):
+    return st.builds(
+        Delivery,
+        _WORD,
+        _WORD,
+        group,
+        st.integers(-1, 2**63 - 1),
+        states,
+        _WORD,
+        _WORD,
+        _WORD,
+        _WORD,
+        _INT64,
+    )
+
+
+# What the encoder writes: an alert's delivery (a group, OK or FIRING), or a
+# removed check's closing (no group, OK).
+_DELIVERIES = _deliveries_of(_GROUP, st.sampled_from([_OK, _FIRING])) | _deliveries_of(
+    st.none(), st.just(_OK)
+)
+
+
+@given(st.lists(_DELIVERIES, max_size=4), st.integers(-1, 2**63 - 1))
+def test_a_valid_delivered_record_round_trips(deliveries, up_to):
+    event = Delivered(up_to, tuple(deliveries))
+    [recorded] = decode_record(_LSN, RecordType.DELIVERED, _encode([event]))
+    assert recorded.event == event
+
+
+@st.composite
+def _delivered_payload(draw):
+    """Bytes shaped like a DELIVERED payload: mostly well-formed, sometimes damaged.
+
+    Well-formed deliveries (alerts and closings, as the encoder writes them),
+    so the decoder's valid path is reached often; then, now and then, one
+    delivery's KIND or STATE byte set to a value around the valid ones (a
+    closing with a group, a pending alert, an unknown kind or state), a
+    count that disagrees, a byte flipped or the payload cut.
+    """
+    entries = []
+    for delivery in draw(st.lists(_DELIVERIES, max_size=3)):
+        raw = bytearray(_encode_delivery(delivery))
+        fixed = len(_encode_str(delivery.check)) + len(_encode_str(delivery.version))
+        if draw(st.integers(0, 9)) == 0:  # KIND|LSN|STATE|AT: kind at 0, state at 9
+            raw[fixed + draw(st.sampled_from([0, 9]))] = draw(st.integers(0, 3))
+        entries.append(bytes(raw))
+    count = len(entries)
+    if draw(st.integers(0, 9)) == 0:
+        count = draw(st.integers(0, 4))
+    data = bytearray(_DELIVERED.pack(draw(st.integers(-1, 2**63 - 1)), count) + b"".join(entries))
+    match draw(st.integers(0, 9)):
+        case 0 if data:
+            data[draw(st.integers(0, len(data) - 1))] ^= draw(st.integers(1, 255))
+        case 1:
+            del data[draw(st.integers(0, len(data))) :]
+    return bytes(data)
+
+
+@given(_delivered_payload())
+def test_delivered_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.DELIVERED)
+
+
+@st.composite
+def _config_payload(draw):
+    """Bytes shaped like a CONFIG_APPLIED payload: SHA, AT|COUNT, identities.
+
+    Strings as raw bytes (not always UTF-8), identities not always sorted
+    or unique, the count not always matching, and sometimes cut short.
+    """
+
+    def string() -> bytes:
+        raw = draw(st.binary(max_size=6) | st.sampled_from([b"a@1", b"b@1", b"c@2"]))
+        return struct.pack("<H", len(raw)) + raw
+
+    identities = [string() for _ in range(draw(st.integers(0, 4)))]
+    count = draw(st.integers(0, 5) | st.just(len(identities)))
+    at = draw(st.integers(-(2**63), 2**63 - 1))
+    data = string() + struct.pack("<qI", at, count) + b"".join(identities)
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_config_payload())
+def test_config_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.CONFIG_APPLIED)
+
+
+@st.composite
+def _retention_payload(draw):
+    """Bytes shaped like a RETENTION_FORCED payload: START|END|AT, then REASON.
+
+    Ranges not always increasing, the reason as raw bytes (not always
+    UTF-8), sometimes cut short or with bytes after it.
+    """
+    # Mostly a short step from START (a real range), sometimes back or none.
+    start = draw(_U64)
+    end = min(max(start + draw(st.integers(-2, 1 << 20)), 0), 2**64 - 1)
+    at = draw(st.integers(-(2**63), 2**63 - 1))
+    reason = draw(st.binary(max_size=6) | st.just(b"max_disk_bytes"))
+    data = struct.pack("<QQq", start, end, at) + struct.pack("<H", len(reason)) + reason
+    data += draw(st.sampled_from([b"", b"\x00"]))
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_retention_payload())
+def test_retention_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.RETENTION_FORCED)
+
+
+@given(_U64, st.integers(1, 2**32), st.integers(-(2**63), 2**63 - 1), st.text(max_size=20))
+def test_a_valid_retention_forced_record_round_trips(start, length, at, reason):
+    assume(start + length < 2**64)
+    event = RetentionForced(start, start + length, reason, at)
+    payload = encode_retention_forced(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.RETENTION_FORCED, payload)] == [event]
+
+
+@st.composite
+def _catalog_payload(draw):
+    """Bytes shaped like catalog entries: an LSN, then something like a definition."""
+    parts = []
+    for _ in range(draw(st.integers(1, 3))):
+        names = draw(st.lists(st.binary(max_size=8), max_size=3))
+        body = b"".join(bytes([len(n)]) + n for n in names for _ in range(2))
+        head = struct.pack("<QQB", draw(_U64), draw(_U64), draw(st.integers(0, 4)))
+        parts.append(head + body)
+    data = b"".join(parts)
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(st.binary(max_size=512) | _catalog_payload(), _RECORD_TYPES)
+def test_any_catalog_record_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        entries = decode_catalog(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.DEFINITIONS
+    assert encode_catalog(entries) == payload
+
+
+# --- check state and snapshots (docs/adr/0026) --------------------------------
+
+
+@given(st.binary(max_size=40))
+def test_any_threshold_state_decodes_exactly_or_is_refused(data):
+    try:
+        state = ThresholdCheck.decode_state(data)
+    except MalformedState:
+        return
+    assert ThresholdCheck.encode_state(state) == data
+
+
+@st.composite
+def _threshold_state_bytes(draw):
+    """19 bytes with every field drawn around its valid values."""
+    flag = st.integers(0, 2)
+    value = st.sampled_from([0, 1, 2**64 - 1]) | _U64
+    return struct.pack(
+        "<BBQBQ", draw(st.integers(0, 4)), draw(flag), draw(value), draw(flag), draw(value)
+    )
+
+
+@given(_threshold_state_bytes())
+def test_threshold_shaped_state_decodes_exactly_or_is_refused(data):
+    test_any_threshold_state_decodes_exactly_or_is_refused.hypothesis.inner_test(data)
+
+
+@given(st.binary(max_size=24))
+def test_any_n_of_m_state_decodes_exactly_or_is_refused(data):
+    try:
+        state = NOfMCheck.decode_state(data)
+    except MalformedState:
+        return
+    assert NOfMCheck.encode_state(state) == data
+
+
+@st.composite
+def _n_of_m_state_bytes(draw):
+    body = draw(st.lists(st.integers(0, 2), max_size=6))
+    count = draw(st.integers(0, 7) | st.just(len(body)))
+    return struct.pack("<BI", draw(st.integers(0, 3)), count) + bytes(body)
+
+
+@given(_n_of_m_state_bytes())
+def test_n_of_m_shaped_state_decodes_exactly_or_is_refused(data):
+    test_any_n_of_m_state_decodes_exactly_or_is_refused.hypothesis.inner_test(data)
+
+
+class _AllLabels(dict):
+    def __missing__(self, series_id):
+        return Labels(())
+
+
+@st.composite
+def _check_snapshot_bytes(draw):
+    """A check snapshot's shape: COUNT, then SERIES_ID|LENGTH|state per series."""
+    states = st.binary(max_size=8) | st.just(ThresholdCheck.encode_state(_THRESHOLD_STATE))
+    entries = [
+        struct.pack("<QI", draw(st.integers(0, 4)), n) + body
+        for body in draw(st.lists(states, max_size=3))
+        for n in [draw(st.just(len(body)) | st.integers(0, 20))]
+    ]
+    count = draw(st.integers(0, 4) | st.just(len(entries)))
+    data = struct.pack("<I", count) + b"".join(entries)
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+_THRESHOLD_STATE = ThresholdCheck.decode_state(bytes(19))
+
+
+@given(st.binary(max_size=64) | _check_snapshot_bytes())
+def test_any_check_snapshot_restores_exactly_or_is_refused(data):
+    check = ThresholdCheck("c", {}, 1.0)
+    try:
+        check.restore(data, _AllLabels())
+    except MalformedState:
+        assert check.states() == {}  # all or nothing
+        return
+    assert check.snapshot() == data
+
+
+_I64 = st.integers(-(2**63), 2**63 - 1)
+_TEXT = st.text(max_size=6)
+_ALERT_STATES = st.sampled_from([CheckState.OK, CheckState.FIRING])
+_LABELS = st.dictionaries(_TEXT, _TEXT, max_size=3).map(Labels.of)
+_IDENTITIES = st.lists(_TEXT, max_size=4, unique=True).map(sorted)
+
+_ALERTS = _ALERT_STATES.flatmap(
+    lambda to: st.builds(
+        AlertTransition,
+        _TEXT,
+        _TEXT,
+        _LABELS,
+        st.just(CheckState.FIRING if to is CheckState.OK else CheckState.OK),
+        st.just(to),
+        _I64,
+        _U64,
+        _U64.map(SeriesId),
+        _LABELS,
+        st.none() | st.floats(allow_nan=False),
+    )
+)
+_REMOVALS = st.builds(CheckRemoved, _TEXT, _TEXT, _I64)
+
+
+@st.composite
+def _snapshots(draw):
+    identities = draw(_IDENTITIES)
+    decided_keys = draw(
+        st.lists(st.tuples(_TEXT, _LABELS), max_size=4, unique_by=lambda k: (k[0], k[1].pairs)).map(
+            lambda keys: sorted(keys, key=lambda k: (k[0], k[1].pairs))
+        )
+    )
+    decided = tuple((i, g, draw(_I64), draw(_ALERT_STATES)) for i, g in decided_keys)
+    closed = tuple(draw(st.dictionaries(_TEXT, _I64, max_size=3)).items())
+    config = draw(st.none() | st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64))
+    return Snapshot(
+        draw(_I64),
+        {i: draw(st.binary(max_size=12)) for i in identities},
+        tuple(draw(st.lists(_ALERTS | _REMOVALS, max_size=3))),
+        draw(_I64),
+        OpenAlertsState(decided, tuple(sorted(closed))),
+        {SeriesId(s): draw(_U64) for s in draw(st.sets(_U64, max_size=4))},
+        config,
+    )
+
+
+@given(_snapshots())
+def test_a_valid_snapshot_round_trips(snapshot):
+    payloads = snapshot_codec.encode(snapshot)
+    assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
+    assert snapshot_codec.decode(payloads) == snapshot
+
+
+def _decodes_exactly_or_is_corruption(payloads) -> None:
+    try:
+        snapshot = snapshot_codec.decode(payloads)
+    except WalCorrupted:
+        return
+    assert snapshot_codec.encode(snapshot) == list(payloads)
+
+
+@given(st.lists(st.binary(max_size=64), max_size=3))
+def test_any_snapshot_payloads_decode_exactly_or_are_corruption(payloads):
+    _decodes_exactly_or_is_corruption(payloads)
+
+
+_HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32, see snapshot_codec
+
+
+@given(_snapshots(), st.data())
+def test_damaged_snapshot_decodes_exactly_or_is_corruption(snapshot, data):
+    # Damage a real encoding: a flipped byte, a cut, or bytes added at the
+    # end. A flip in the body is sealed again (length and CRC32 recomputed),
+    # as if the damage had happened before the checksum was taken: otherwise
+    # the CRC refuses it at once and fuzzing never reaches the sections'
+    # decoders, which must refuse it on their own.
+    raw = bytearray(b"".join(snapshot_codec.encode(snapshot)))
+    how = data.draw(st.sampled_from(["flip", "cut", "append"]), label="how")
+    if how == "flip":
+        raw[data.draw(st.integers(0, len(raw) - 1), label="at")] ^= data.draw(
+            st.integers(1, 255), label="xor"
+        )
+        if data.draw(st.booleans(), label="reseal"):
+            version, _, _ = _HEAD.unpack_from(raw)
+            body = bytes(raw[_HEAD.size :])
+            raw[: _HEAD.size] = _HEAD.pack(version, len(body), zlib.crc32(body))
+    elif how == "cut":
+        del raw[data.draw(st.integers(0, len(raw) - 1), label="cut at") :]
+    else:
+        raw += data.draw(st.binary(min_size=1, max_size=4), label="extra")
+    _decodes_exactly_or_is_corruption([bytes(raw)] if raw else [])
+
+
+# --- segment headers, the catalog header, a segment's frame (docs/adr/0027) ---
+
+
+@given(st.binary(max_size=80) | st.binary(min_size=56, max_size=56), _RECORD_TYPES)
+def test_any_segment_header_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        header = decode_segment_header(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.SEGMENT_HEADER
+    assert encode_segment_header(header) == payload
+
+
+@given(st.binary(max_size=24) | st.binary(min_size=16, max_size=16), _RECORD_TYPES)
+def test_any_catalog_header_decodes_exactly_or_is_corruption(payload, rtype):
+    try:
+        log_id = decode_catalog_header(rtype, payload)
+    except WalCorrupted:
+        return
+    assert rtype == RecordType.CATALOG_HEADER
+    assert log_id == payload
+
+
+_HEADER_PAYLOAD = encode_segment_header(SegmentHeader(bytes(16), 0, bytes(32)))
+_FRAME_RECORDS = st.lists(
+    st.one_of(
+        st.just((RecordType.SEGMENT_HEADER, _HEADER_PAYLOAD)),
+        st.tuples(st.sampled_from(list(RecordType)) | st.integers(0, 255), st.binary(max_size=3)),
+        st.just((RecordType.SNAPSHOT, b"s")),
+        st.just((RecordType.SNAPSHOT_END, b"")),
+        st.just((RecordType.EVENTS, b"e")),
+    ),
+    max_size=8,
+)
+
+
+@given(_FRAME_RECORDS)
+def test_any_segment_frames_exactly_or_is_corruption(records):
+    """A segment's records: header, snapshot records, end, then no framing record.
+
+    Either WalCorrupted, or what was read is exactly the records: an
+    incomplete head is a prefix of a valid one; a complete one gives the
+    header, the snapshot's payloads and the rest unchanged. The hash is of
+    every record read, LSN|TYPE|LENGTH|payload each.
+    """
+    framed = [(lsn, rtype, payload) for lsn, (rtype, payload) in enumerate(records)]
+    reader = SegmentReader(framed)
+    try:
+        complete = reader.read_head()
+        rest = list(reader.rest()) if complete else []
+    except WalCorrupted:
+        return
+    expected = hashlib.sha256()
+    if not complete:
+        # Ended early: nothing at all, or a header and snapshot records only.
+        assert reader.snapshot is None
+        assert all(r == RecordType.SNAPSHOT for r, _ in records[1:])
+        assert not records or records[0] == (RecordType.SEGMENT_HEADER, _HEADER_PAYLOAD)
+    else:
+        assert reader.header is not None
+        head = [
+            (RecordType.SEGMENT_HEADER, encode_segment_header(reader.header)),
+            *((RecordType.SNAPSHOT, p) for p in reader.snapshot),
+            (RecordType.SNAPSHOT_END, b""),
+        ]
+        assert [*head, *((r, p) for _, r, p in rest)] == records
+        assert all(r not in FRAMING for _, r, _ in rest)
+        assert reader.events_start == len(head) - 1 + HEADER_SIZE
+    for lsn, rtype, payload in framed:
+        expected.update(struct.pack("<QBI", lsn, rtype, len(payload)) + payload)
+    assert reader.hash.digest() == expected.digest()

@@ -33,10 +33,15 @@ HEADER_SIZE = _HEADER.size
 _SEED = struct.Struct("<QB")
 
 
+# Only one of the two branches below runs on a given platform, so each is
+# excluded from coverage; CI runs the tests on Linux and on macOS, so each is
+# exercised by every append there (and test_sync_method_matches_the_platform
+# checks the choice). Measuring them would need a combined report from both
+# runners, a CI step that buys nothing these tests don't already show.
 if hasattr(fcntl, "F_FULLFSYNC"):
-    SYNC_METHOD = "F_FULLFSYNC"
+    SYNC_METHOD = "F_FULLFSYNC"  # pragma: no cover (macOS only, see above)
 
-    def sync(fd: int) -> None:
+    def sync(fd: int) -> None:  # pragma: no cover (macOS only, see above)
         """Make a file's data durable.
 
         macOS needs F_FULLFSYNC: a plain fsync hands the data to the drive but
@@ -45,7 +50,7 @@ if hasattr(fcntl, "F_FULLFSYNC"):
         # Much slower than fsync (it is most of an append's cost, see the
         # benchmark), but fsync alone would make "durable" a lie on macOS.
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
-else:
+else:  # pragma: no cover (Linux only, see above)
     SYNC_METHOD = "fdatasync"
 
     def sync(fd: int) -> None:
@@ -103,6 +108,7 @@ class WriteAheadLog:
                 os.close(self._fd)
                 raise
         self._lsn: int | None = None
+        self._torn_at: int | None = None
 
     @property
     def end(self) -> int:
@@ -137,20 +143,36 @@ class WriteAheadLog:
         self._lsn = lsn + wrote
         return lsn
 
-    def recover(self) -> Iterator[tuple[int, int, bytes]]:
-        """Yield (lsn, rtype, payload) of every valid record, then cut off a torn tail."""
+    def recover(
+        self, *, strict: bool = False, cut: bool = True
+    ) -> Iterator[tuple[int, int, bytes]]:
+        """Yield (lsn, rtype, payload) of every valid record, then cut off a torn tail.
+
+        `strict`: the file is closed for writing (a segment that rolled), so
+        it can't have a torn tail; any invalid bytes are WalCorrupted and
+        the file is left as it is (docs/adr/0025).
+
+        `cut=False`: a torn tail is found but left; `cut_tail` cuts it, and
+        until then the file is not recovered (append and read refuse).
+        """
         self._lsn = None
+        self._torn_at = None
         size = os.fstat(self._fd).st_size
         end = size
         try:
             yield from self._scan(0, size)
         except _InvalidRecord as invalid:
+            if strict:
+                raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
             # Every append is synced before the next one starts, so a torn
             # write is always the last thing in the file. If any valid record
             # follows the invalid one, this was not a torn write: it is
             # corruption of acknowledged data, and truncating would lose it.
             if self._valid_record_after(invalid.offset, size):
                 raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+            if not cut:
+                self._torn_at = invalid.offset
+                return
             # A torn tail was never acknowledged (its append didn't return),
             # so cutting it off loses nothing anyone was promised. The other
             # option, refusing to start, would turn every power cut during a
@@ -158,6 +180,12 @@ class WriteAheadLog:
             self._truncate(invalid.offset)
             end = invalid.offset
         self._lsn = end
+
+    def cut_tail(self) -> None:
+        """Cut the torn tail `recover(cut=False)` left, and allow writing; else nothing."""
+        if self._torn_at is not None:
+            self._truncate(self._torn_at)
+            self._lsn, self._torn_at = self._torn_at, None
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
         """Yield (lsn, rtype, payload) of durable records from `start`; never modifies the file."""

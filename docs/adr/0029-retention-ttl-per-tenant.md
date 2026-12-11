@@ -1,0 +1,124 @@
+# 29. Retention: a TTL per tenant, segments deleted at the roll
+
+- Status: Accepted
+- Date: 2026-12-10
+- Refines: [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
+  (the window it speaks of, made concrete; plugins are still to come)
+
+## Context
+
+Segments (ADR 0025) and a snapshot at the start of each (ADR 0027) make it
+possible to delete old log without losing what it decided: the catalog
+keeps every series, the newest snapshot keeps check states, owed and
+delivered notifications, open alerts and each series' newest time. What
+was missing is the policy: what goes, when, and what keeps data time from
+fooling it. Spec: "Retention" in
+docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
+
+## Decision
+
+- **One TTL per tenant** (`Retention.ttl_ms`, config `"retention": "15d"`,
+  default 15 days as in Prometheus). Two TTLs means two tenants: one log,
+  one policy. Per-check or per-series TTLs would need a segment to be
+  split by who owns its samples.
+- **Deleted at the roll, oldest first.** After every successful roll (the
+  new segment's snapshot is durable), each closed segment whose newest
+  sample is older than `wall clock - TTL` is deleted, oldest first,
+  stopping at the first one that isn't (deleting a later one would leave
+  a gap, which recovery reads as lost data). **Never the newest closed
+  segment**: a check that starts (a new config, a subscribe) warms up
+  from the retained log, and keeps at least a segment's worth of recent
+  history that way, however short the TTL. A segment without samples
+  (deliveries, configs only) holds no data the TTL protects and goes with
+  its neighbours. Each segment's newest sample time is tracked as samples
+  are written and read back on recovery (`SegmentInfo.newest_timestamp`).
+- **Wall clock against data time.** Retention compares a segment's newest
+  sample (data time) with the wall clock. Checks keep deciding in data
+  time only (ADR 0005): retention is an operational policy, not a
+  decision, and it changes none.
+- **Ingestion bounds.** A sample older than `wall clock - TTL` is refused
+  (`TooOld`): it would be deleted at the next roll. A sample more than
+  `future_margin_ms` (default 10 min; `"future_margin"` in tenant.json, a
+  positive duration) ahead of the wall clock is refused
+  (`TooFarInFuture`): one sample stamped 2030 would make its segment, and
+  every older one, look recent for years, and its series would refuse
+  every honest sample until then. Both are `ValueError`, reported per
+  sample like any rejection. Only with retention configured.
+- **RAM.** After the pass, samples older than `wall clock - TTL` leave the
+  registry. Definitions stay, and each series' newest time, so a late
+  sample is still refused and a series keeps its ID.
+- **Disk limit, off by default** (`max_disk_bytes`, the user's option B).
+  Over it, the oldest closed segment is deleted even within its TTL (the
+  newest closed one too, the active one never, so it is a target, not a
+  quota), like Prometheus' `retention.size` taking precedence over
+  `retention.time`. Each such deletion is a `RetentionForced(start, end,
+  reason, at)` domain event (record type 11), written *before* the
+  delete; a recovery that finds one naming segments still there deletes
+  them, so the record is always true of the log. Off by default means the
+  default never loses data within the TTL; a disk that fills is for a
+  system alert (to come) to report.
+- **Over a memory medium first** (ADR 0023). The disk medium is the next
+  project: `DiskMedium(directory)`, directory syncs on create and delete,
+  then `open_store` over `TenantLog`.
+
+## Options
+
+- **When to run.** A timer (a thread, and a pass that may land in the
+  middle of a batch) or at the roll (chosen): the only moment a segment
+  becomes deletable, after the snapshot that makes it unneeded.
+- **What "old" means.** Data time alone (the newest sample seen as "now":
+  one skewed client deletes a tenant's history), wall clock alone
+  (chosen), with ingestion bounds keeping data time near it.
+- **The forced deletion's record.** After the delete (a crash in between
+  deletes data with no trace of why) or before it, completed on recovery
+  (chosen: the WAL's own discipline, intent first).
+- **Tracking a segment's newest sample.** In its header (known only once
+  the segment is closed, and a header can't be rewritten without breaking
+  the hash chain), rereading the segment when retention asks (a decode of
+  the whole segment per roll), or an int per segment kept in memory
+  (chosen).
+
+## Consequences
+
+- **Retention never changes a decision** of a check that runs throughout:
+  tested over 50 seeded workloads (the same notifications, LSNs included,
+  and the same state after a restart, as a store without retention), and
+  by Task 6's state machine with retention (tests/test_retention.py).
+- **A check that starts warms up from what is retained.** A new identity,
+  or one without a snapshot section, sees only retained samples; its
+  state matches a store that kept everything only if it depends on no
+  sample older than that. Counting checks depend on their last few
+  samples, so a TTL that holds them is enough; a run of NaN (ignored by
+  checks) can stretch that memory past any TTL. An alert is never left
+  open by it: definitions are never deleted (the catalog), so every group
+  keeps its series, and an announcement or a closing still reaches it.
+- **Eviction happens only at a roll**, of segments and of samples in RAM
+  (and once at a restart, for RAM), so a slow tenant with 64 MiB segments
+  can hold data well past its TTL until its active segment fills.
+- **The disk limit counts the catalog, which retention never shrinks.**
+  `TenantLog.size()` is every file of the tenant, the catalog included,
+  and the catalog only grows, with every series ever defined (ADR 0025).
+  Under heavy series churn, once the catalog and the active segment alone
+  exceed `max_disk_bytes`, every roll force-deletes every closed segment:
+  the tenant keeps only its active segment, and each roll writes one
+  `RetentionForced` per segment it deletes. Counting segments only was
+  the other option: the limit would then not be what the disk holds, and
+  a tenant could fill its disk while under its "limit" with no trace in
+  the log. Counting everything keeps the limit honest, and the
+  `RetentionForced` records make the cause visible; the system alert for a
+  disk over its limit (to come) is what should report it. Likewise for
+  state, not disk: checks keep the states, and the registry the newest
+  time, of series that will never be written again, in RAM and in every
+  snapshot, for as long as the tenant lives. Both are for compaction (to
+  come: dropping series without samples within the TTL and without an
+  open alert, from the catalog, the checks and the registry).
+- **Forced records age too.** A `RetentionForced` lives in a segment that
+  a later forced deletion may delete; projections see every one as it is
+  written. A permanent audit trail is an archive plugin's job (ADR 0019).
+- **Deletes are failure points.** `MemoryMedium.fail_after(..., deletes=True)`
+  (and `for_each_failure(..., deletes=True)`) counts a delete as a write:
+  clean, the file stays; "torn", it is gone and the process dies right
+  after.
+- **Not there yet:** retention blocked by archive plugins and the
+  downsampler (ADR 0019; dashboard downsampling stays inside gregoreo,
+  later), the system alert for a disk over its limit, and the disk medium.

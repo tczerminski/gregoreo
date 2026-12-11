@@ -11,7 +11,6 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
     ThresholdPhase,
     ThresholdState,
-    Transition,
 )
 
 OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
@@ -36,13 +35,34 @@ class Log:
         return self._entry(SampleAppended(SeriesId(series_id), Sample(timestamp, value)))
 
 
-def feed(check, *entries: Recorded) -> list[Transition]:
+@dataclasses.dataclass(frozen=True)
+class Move:
+    """One series changing state: what evaluation decides, per series (docs/checks.md).
+
+    Series-level moves are internal to a check (its alerts are what it
+    drains, tests/test_alerts.py), so these tests watch the series' states.
+    """
+
+    series_id: SeriesId
+    from_state: CheckState
+    to_state: CheckState
+    lsn: int
+
+
+def feed(check, *entries: Recorded) -> list[Move]:
+    out = []
     for entry in entries:
+        series_id = getattr(entry.event, "series_id", None)
+        before = check.state(series_id)
         check.apply(entry)
-    return check.drain()
+        after = check.state(series_id)
+        if before is not None and after.state is not before.state:
+            out.append(Move(series_id, before.state, after.state, entry.lsn))
+    check.drain()
+    return out
 
 
-def moves(transitions: list[Transition]) -> list[tuple[CheckState, CheckState]]:
+def moves(transitions: list[Move]) -> list[tuple[CheckState, CheckState]]:
     return [(t.from_state, t.to_state) for t in transitions]
 
 
@@ -55,18 +75,7 @@ def test_threshold_debounce_is_measured_in_data_time():
     assert feed(check, log.define(1, __name__="cpu", host="a")) == []
 
     breach = log.sample(1, timestamp=100, value=0.95)
-    assert feed(check, breach) == [
-        Transition(
-            "cpu_high",
-            SeriesId(1),
-            Labels.of({"__name__": "cpu", "host": "a"}),
-            OK,
-            PENDING,
-            lsn=breach.lsn,
-            timestamp=100,
-            value=0.95,
-        ),
-    ]
+    assert feed(check, breach) == [Move(SeriesId(1), OK, PENDING, breach.lsn)]
     assert feed(check, log.sample(1, 110, 0.97)) == []  # held 10 < 30
     fired = log.sample(1, 130, 0.99)  # held 30 >= 30
     [transition] = feed(check, fired)
@@ -318,8 +327,19 @@ def test_new_check_type_needs_only_its_own_rule():
     class FlagCheck(SeriesCheck[FlagState]):
         """Fires while the value is exactly 1."""
 
+        def definition(self) -> dict[str, object]:
+            return {"type": "flag", "name": self.name}
+
         def initial(self) -> FlagState:
             return FlagState()
+
+        @staticmethod
+        def encode_state(state: FlagState) -> bytes:
+            return bytes([state.state is FIRING])
+
+        @staticmethod
+        def decode_state(data: bytes) -> FlagState:
+            return FlagState(FIRING if data == b"\x01" else OK)
 
         def evaluate(self, current: FlagState, sample: Sample) -> FlagState:
             return FlagState(FIRING if sample.value == 1.0 else OK)
@@ -374,3 +394,45 @@ def test_n_of_m_window_does_not_move_on_nan():
     assert feed(check, log.sample(1, 1, NAN), log.sample(1, 2, NAN)) == []
     assert check.state(SeriesId(1)).recent == (True,)
     assert moves(feed(check, log.sample(1, 3, 1.0))) == [(OK, FIRING)]
+
+
+# --- Configuration --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: ThresholdCheck("c", CPU, threshold=0.9, for_duration=-1),
+        lambda: ThresholdCheck("c", CPU, threshold=0.9, resolve_for=-1),
+        lambda: ThresholdCheck("c", CPU, threshold=0.9, max_gap=0),
+        lambda: NOfMCheck("c", CPU, threshold=0.9, n=0, m=3),
+        lambda: NOfMCheck("c", CPU, threshold=0.9, n=4, m=3),
+        lambda: ThresholdCheck("c", CPU, threshold=math.nan),
+        lambda: ThresholdCheck("c", CPU, threshold=math.inf),
+        lambda: ThresholdCheck("c", CPU, threshold=-math.inf),
+        lambda: NOfMCheck("c", CPU, threshold=math.nan, n=1, m=1),
+        lambda: NOfMCheck("c", CPU, threshold=math.inf, n=1, m=1),
+    ],
+    ids=[
+        "negative for",
+        "negative resolve_for",
+        "zero max_gap",
+        "n of 0",
+        "n above m",
+        # Built in code, not only from config (which refuses them too): a NaN
+        # threshold never fires, an infinite one never or always does.
+        "threshold NaN",
+        "threshold inf",
+        "threshold -inf",
+        "n-of-m NaN",
+        "n-of-m inf",
+    ],
+)
+def test_a_check_that_could_never_behave_is_refused_when_configured(make):
+    with pytest.raises(ValueError):
+        make()
+
+
+def test_a_finite_threshold_of_any_number_type_is_accepted():
+    assert ThresholdCheck("c", CPU, threshold=1).threshold == 1
+    assert NOfMCheck("c", CPU, threshold=-0.5, n=1, m=1).threshold == -0.5

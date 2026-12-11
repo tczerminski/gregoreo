@@ -13,8 +13,8 @@ today. The log has to record it when it happens.
 
 from dataclasses import dataclass
 
-from gregoreo.domain.checks.base import CheckState, Transition
-from gregoreo.domain.series import SeriesId
+from gregoreo.domain.checks.base import CheckRemoved, CheckState, Notification
+from gregoreo.domain.labels import Labels
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,10 +36,15 @@ class Receipt:
 class Delivery:
     """One notification that went out: which decision, to whom, how, where, when."""
 
-    # What: (check, series_id, lsn) identifies the transition (see Transition),
-    # and the state it reached is kept too, so the fact reads on its own.
+    # What: (check, version, group, lsn) identifies the alert's decision (see
+    # AlertTransition), and the state it reached is kept too, so the fact
+    # reads on its own. A removed check's closing (CheckRemoved) has no
+    # group: None, and OK as the state, for every alert of the identity.
+    # Not the causing series: a delivery is about the alert, and the
+    # decision it delivered is in the log (rebuilt by replay) with its cause.
     check: str
-    series_id: SeriesId
+    version: str  # which definition of the check decided (SeriesCheck.version)
+    group: Labels | None
     lsn: int
     state: CheckState
     recipient: str
@@ -53,12 +58,14 @@ class Delivery:
     at: int
 
     @classmethod
-    def of(cls, transition: Transition, receipt: Receipt, at: int) -> "Delivery":
+    def of(cls, notification: Notification, receipt: Receipt, at: int) -> "Delivery":
+        removed = isinstance(notification, CheckRemoved)
         return cls(
-            transition.check,
-            transition.series_id,
-            transition.lsn,
-            transition.to_state,
+            notification.check,
+            notification.version,
+            None if removed else notification.group,
+            notification.lsn,
+            CheckState.OK if removed else notification.to_state,
             receipt.recipient,
             receipt.channel,
             receipt.target,
@@ -71,16 +78,16 @@ class Delivery:
 class Delivered:
     """Notifications that went out in one delivery round, and how far delivery got.
 
-    `deliveries` are the facts, possibly several per transition (one per
-    recipient) or none at all (a transition nobody is to be told about).
-    `up_to` is the position: every transition with an LSN up to it went
+    `deliveries` are the facts, possibly several per notification (one per
+    recipient) or none at all (one nobody is to be told about).
+    `up_to` is the position: every notification with an LSN up to it went
     out. -1 means "no position in this record", for the leading parts of a
     round too big for one record. On restart the highest position wins.
 
     At least once still holds (docs/adr/0006). A crash between notifying
     and this record being durable means notifying again. So one
     notification may be recorded twice; deduplicate by
-    (check, series_id, lsn, recipient, channel, target).
+    (check, version, group, lsn, recipient, channel, target).
     """
 
     up_to: int

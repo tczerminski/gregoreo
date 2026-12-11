@@ -76,29 +76,52 @@ Early. What exists today:
   so every check skips it: state, clocks and `last_seen` stay as they were,
   and for the gap rule a stretch of NaNs is the same as silence. The
   registry still stores NaN samples; this only concerns checks.
-- **Unique check names** — transitions identify a check by name, so a
+- **One alert per check** — a check evaluates every series on its own
+  (state, `for`/`resolve` clocks), but tells the world about one alert: it
+  fires when its first series fires and resolves when its last firing
+  series stops. `independent_by: ["cluster"]` makes it one alert per value
+  of the listed labels. Explained with marble diagrams in
+  [docs/checks.md](docs/checks.md) (ADR 0028).
+- **Unique check names** — decisions identify a check by name, so a
   second check with a name already taken (including by a quarantined check)
   is rejected, both at construction and in `subscribe()`.
 - **Notifications, at least once** — decisions are derived data and are not
-  written to the log, but their delivery is. Transitions wait in
+  written to the log, but their delivery is. Alert decisions wait in
   `store.pending`, in LSN order, until the notifier accepts them. The
   notifier returns a `Receipt` for each notification it sent: to whom, how
   (channel), where (target) and the receiving system's reference. After each
   round the store appends a `Delivered` domain event: every delivery (which
-  transition, to whom, how, where, when) and the LSN up to which everything
-  went out. On restart the highest position says where delivery resumes.
-  Projections see `Delivered` like any event, routed by the series it is
-  about, so escalations and alert history can be built as projections
+  alert decision, to whom, how, where, when) and the LSN up to which
+  everything went out. On restart the highest position says where delivery
+  resumes. Projections that are not Observers see `Delivered` like any
+  event, so escalations and alert history can be built as projections
   (ADR 0017). If
-  the process dies after a sample is durable but before its transition was
+  the process dies after a sample is durable but before its decision was
   delivered, the restart rebuilds the decision from the log and delivers it.
   A failing notifier is logged and never fails `append()`; the backlog goes
   out on the next append or on `store.deliver()`. Delivery only passes an
-  LSN once every transition at that LSN was delivered, so a transition can
+  LSN once every decision at that LSN was delivered, so a notification can
   arrive twice but is never lost: consumers deduplicate by
-  `(check, series_id, lsn)`. A log without any `Delivered` record has
+  `(check, version, group, lsn)`. A log without any `Delivered` record has
   delivered nothing yet, so everything in it is owed. A check warming up
   from history sends nothing about the past.
+
+- **Segments, snapshots and retention** — over a storage medium port
+  (in memory today; the disk medium is next). The log is cut into
+  segments, each beginning with a snapshot of the store's state; a
+  restart starts from the newest one, and every series lives on in a
+  catalog (ADR 0025, 0027). A tenant keeps its data for a TTL
+  (`Retention(ttl_ms)`; `load_config` defaults to 15 days, while a store
+  opened without a `Retention` keeps everything): at every segment roll,
+  closed segments whose newest sample is older than `wall clock - TTL`
+  are deleted (never the newest closed one), samples that old leave
+  memory, and samples older than the TTL or more than a margin in the
+  future (10 min by default, `future_margin` in tenant.json) are refused
+  at ingestion. An optional disk limit
+  (`max_disk_bytes`) deletes earlier and records each such deletion as a
+  `RetentionForced` event. Retention never changes a decision of a check
+  that runs throughout; a check that starts (new, or warming up) sees only
+  the retained window (ADR 0029).
 
 - **Quarantine** — a projection (a check included) whose `apply()` raises
   is taken out of dispatch and listed in `store.quarantined` with the LSN of
@@ -134,16 +157,15 @@ with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
 ```
 
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
-a check), a gap rule for `NOfMCheck`, snapshots, WAL segments, compression,
-evicting old samples from memory, remote write, sharding, check versions in
-the log.
+a check), a gap rule for `NOfMCheck`, segments on disk (they run over a
+memory medium), archive plugins, compression, remote write, sharding.
 
 ## Layout
 
 ```
 gregoreo/
 ├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
-│   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, Transition
+│   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, AlertTransition
 ├── infrastructure/    # WriteAheadLog, WalEventLog (events <-> records), HTTP ingestion
 └── application/       # TimeSeriesStore (the write path), Notifier
 bench/                 # benchmarks, not part of the package

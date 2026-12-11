@@ -1,0 +1,211 @@
+"""Checks have an identity of name and content, and load from JSON files."""
+
+import json
+
+import pytest
+
+from gregoreo import open_memory_store
+from gregoreo.config import Config, Retention, load_config
+from gregoreo.domain import Delivered
+from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.delivery import Receipt
+from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.tenant_log import TenantLog
+
+CPU = {"__name__": "cpu"}
+DAY_MS = 24 * 3600 * 1000
+
+
+def write(directory, relative, content):
+    path = directory / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content if isinstance(content, str) else json.dumps(content))
+
+
+def test_version_ignores_how_the_check_was_written():
+    a = ThresholdCheck("cpu", {"host": "a", "__name__": "cpu"}, 0.9, for_duration=30)
+    b = ThresholdCheck("cpu", {"__name__": "cpu", "host": "a"}, 0.90, for_duration=30)
+    assert a.version == b.version and a.identity == f"cpu@{a.version}"
+    assert len(a.version) == 16
+    assert ThresholdCheck("c", CPU, 1).version == ThresholdCheck("c", CPU, 1.0).version
+    assert NOfMCheck("c", CPU, 1, 1, 1).version == NOfMCheck("c", CPU, 1.0, 1, 1).version
+
+
+def test_any_parameter_change_is_a_new_version():
+    assert ThresholdCheck("cpu", CPU, 0.9).version != ThresholdCheck("cpu", CPU, 0.95).version
+    assert ThresholdCheck("cpu", CPU, 0.9).version != NOfMCheck("cpu", CPU, 0.9, 1, 1).version
+    base = ThresholdCheck("cpu", CPU, 0.9)
+    for changed in (
+        ThresholdCheck("cpu2", CPU, 0.9),
+        ThresholdCheck("cpu", {"host": "a"}, 0.9),
+        ThresholdCheck("cpu", CPU, 0.9, for_duration=1),
+        ThresholdCheck("cpu", CPU, 0.9, resolve_for=1),
+        ThresholdCheck("cpu", CPU, 0.9, max_gap=1),
+    ):
+        assert changed.version != base.version
+
+
+def test_loaded_check_has_the_version_of_the_same_check_built_in_code(tmp_path):
+    write(
+        tmp_path,
+        "checks/cpu.json",
+        {
+            "type": "threshold",
+            "name": "cpu",
+            "matcher": {"host": "a", "__name__": "cpu"},
+            "threshold": 0.90,
+            "for_duration": 30,
+            "max_gap": 60,
+        },
+    )
+    write(
+        tmp_path,
+        "checks/flap.json",
+        '{"type": "n_of_m", "name": "flap", "matcher": {}, "threshold": 1, "n": 2, "m": 3}',
+    )
+    config = load_config(tmp_path)
+    cpu, flap = config.checks
+    built = ThresholdCheck(
+        "cpu", {"__name__": "cpu", "host": "a"}, 0.9, for_duration=30, max_gap=60
+    )
+    assert cpu.version == built.version
+    assert flap.version == NOfMCheck("flap", {}, 1.0, 2, 3).version
+
+
+def test_tenant_defaults(tmp_path):
+    config = load_config(tmp_path)
+    assert config == Config(Retention(15 * DAY_MS), 64 << 20, ())
+    assert config.retention.max_disk_bytes is None
+    assert config.retention.future_margin_ms == 600_000
+    assert load_config(tmp_path).retention.ttl_ms == 15 * 24 * 3600 * 1000
+
+
+def test_tenant_file_sets_retention_and_segment_size(tmp_path):
+    write(
+        tmp_path, "tenant.json", {"retention": "36h", "max_disk_bytes": 1000, "segment_size": 4096}
+    )
+    config = load_config(tmp_path)
+    assert config.retention == Retention(36 * 3600 * 1000, 1000)
+    assert config.segment_size == 4096
+
+
+def test_tenant_file_sets_the_future_margin(tmp_path):
+    write(tmp_path, "tenant.json", {"future_margin": "30s"})
+    assert load_config(tmp_path).retention == Retention(15 * DAY_MS, None, 30_000)
+
+
+@pytest.mark.parametrize(
+    ("text", "ms"),
+    [("5ms", 5), ("2s", 2000), ("3m", 180_000), ("1h", 3_600_000), ("15d", 15 * DAY_MS)],
+)
+def test_durations_have_a_unit(tmp_path, text, ms):
+    write(tmp_path, "tenant.json", {"retention": text})
+    assert load_config(tmp_path).retention.ttl_ms == ms
+
+
+@pytest.mark.parametrize(
+    "tenant",
+    [
+        {"retention": "15"},
+        {"retention": "d"},
+        {"retention": "1w"},
+        {"retention": "0d"},
+        {"retention": 15},
+        {"max_disk_bytes": "1000"},
+        {"max_disk_bytes": True},
+        {"segment_size": 1.5},
+        {"segment_size": 0},
+        {"ttl": "1d"},
+        {"future_margin": 600_000},
+        {"future_margin": "0m"},
+        {"future_margin": "10"},
+        {"future_margin": None},
+    ],
+)
+def test_bad_tenant_file_is_rejected_with_the_file_name(tmp_path, tenant):
+    write(tmp_path, "tenant.json", tenant)
+    with pytest.raises(ValueError, match="tenant.json"):
+        load_config(tmp_path)
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", '"x"'])
+def test_a_file_that_is_not_a_json_object_is_rejected(tmp_path, text):
+    write(tmp_path, "tenant.json", text)
+    with pytest.raises(ValueError, match="tenant.json"):
+        load_config(tmp_path)
+
+
+GOOD = {"type": "threshold", "name": "cpu", "matcher": {}, "threshold": 0.9}
+
+
+def rejected(tmp_path, check, match="cpu.json"):
+    write(tmp_path, "checks/cpu.json", check)
+    with pytest.raises(ValueError, match=match):
+        load_config(tmp_path)
+
+
+def test_unknown_key_is_rejected_with_the_file_name(tmp_path):
+    rejected(tmp_path, GOOD | {"treshold": 1})
+
+
+def test_unknown_type_is_rejected_with_the_file_name(tmp_path):
+    rejected(tmp_path, GOOD | {"type": "anomaly"})
+    rejected(tmp_path, {k: v for k, v in GOOD.items() if k != "type"})
+
+
+def test_wrongly_typed_parameter_is_rejected(tmp_path):
+    rejected(tmp_path, GOOD | {"threshold": "0.9"})
+    rejected(tmp_path, GOOD | {"threshold": True})
+    rejected(tmp_path, GOOD | {"for_duration": 1.5})
+    rejected(tmp_path, GOOD | {"max_gap": "1"})
+    rejected(tmp_path, GOOD | {"name": 3})
+    rejected(tmp_path, GOOD | {"matcher": {"host": 1}})
+    rejected(tmp_path, GOOD | {"matcher": []})
+
+
+@pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity"])
+def test_non_finite_threshold_is_rejected(tmp_path, bad):
+    text = f'{{"type": "threshold", "name": "cpu", "matcher": {{}}, "threshold": {bad}}}'
+    rejected(tmp_path, text)
+
+
+def test_missing_parameter_is_rejected(tmp_path):
+    rejected(tmp_path, {k: v for k, v in GOOD.items() if k != "threshold"})
+    rejected(tmp_path, {k: v for k, v in GOOD.items() if k != "name"})
+
+
+def test_a_check_that_refuses_its_parameters_is_rejected_with_the_file_name(tmp_path):
+    rejected(tmp_path, {**GOOD, "type": "n_of_m", "n": 4, "m": 3})
+    rejected(tmp_path, GOOD | {"for_duration": -1})
+
+
+def test_two_files_with_one_check_name_are_rejected(tmp_path):
+    write(tmp_path, "checks/a.json", GOOD)
+    write(tmp_path, "checks/b.json", GOOD)
+    with pytest.raises(ValueError, match="b.json"):
+        load_config(tmp_path)
+
+
+def test_checks_load_in_file_name_order_and_other_files_are_ignored(tmp_path):
+    write(tmp_path, "checks/b.json", GOOD | {"name": "b"})
+    write(tmp_path, "checks/a.json", GOOD | {"name": "a"})
+    write(tmp_path, "checks/notes.txt", "not a check")
+    assert [c.name for c in load_config(tmp_path).checks] == ["a", "b"]
+
+
+def test_transitions_and_deliveries_carry_the_version():
+    seen = []
+
+    class Notifier:
+        def notify(self, transition):
+            seen.append(transition)
+            return [Receipt("alice", "slack", "#oncall")]
+
+    check = ThresholdCheck("hot", CPU, 0.9)
+    medium = MemoryMedium()
+    with open_memory_store(medium, [check], Notifier()) as store:
+        store.append(CPU, timestamp=1, value=1.0)
+    assert [t.version for t in seen] == [check.version]
+    log = TenantLog(medium)
+    delivered = [r.event for r in log.recover()[1] if isinstance(r.event, Delivered)]
+    assert [d.version for e in delivered for d in e.deliveries] == [check.version]

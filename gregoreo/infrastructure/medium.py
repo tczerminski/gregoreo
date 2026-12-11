@@ -1,0 +1,313 @@
+from collections.abc import Iterator
+from typing import Protocol, runtime_checkable
+
+from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+
+# Why a port: the retention core (segments, catalog, snapshots) is built and
+# tested in memory first, and a disk medium is added later (ADR 0023). The
+# core talks to these two protocols and nothing else, so the same core runs
+# over memory in tests and over files in production.
+#
+# RecordFile is exactly the surface WriteAheadLog already has, so the existing
+# WAL is a RecordFile with base 0 and needs no change. Making it a Protocol
+# (structural) rather than a base class keeps wal.py untouched. It is
+# runtime_checkable so a contract test can assert that WriteAheadLog still
+# has the whole surface; the check only looks at names, not signatures,
+# which is why the behaviour is pinned by the shared contract tests.
+
+
+@runtime_checkable
+class RecordFile(Protocol):
+    """One append-only log of typed records; LSN = byte offset (see WriteAheadLog)."""
+
+    @property
+    def end(self) -> int: ...
+
+    def recover(
+        self, *, strict: bool = False, cut: bool = True
+    ) -> Iterator[tuple[int, int, bytes]]:
+        """Every valid record, then cut a torn tail; `strict` refuses one instead.
+
+        Strict is for a file nobody writes to any more (a closed segment):
+        only the file being written can be torn by a crash, so invalid bytes
+        in any other are damage, and cutting them would hide it.
+
+        `cut=False` leaves a torn tail for `cut_tail`, and the file is not
+        recovered until then (append and read refuse). For a log of several
+        files, refused as a whole and then left exactly as found: every file
+        is checked before any is cut (docs/adr/0027). The options were this,
+        recovering a second time to cut (a second read of a 64 MiB active
+        segment at every start), or cutting at the first append (a branch
+        on every write, for a rule only recovery needs).
+        """
+        ...
+
+    def cut_tail(self) -> None:
+        """Cut the torn tail `recover(cut=False)` left, and allow writing; else nothing."""
+        ...
+
+    def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]: ...
+
+    def append(self, rtype: int, payload: bytes) -> int: ...
+
+    def close(self) -> None: ...
+
+
+class Medium(Protocol):
+    """A flat namespace of record files."""
+
+    def names(self) -> list[str]:
+        """File names, sorted."""
+        ...
+
+    def open(self, name: str, base: int = 0) -> RecordFile:
+        """Open a file, creating it if missing. `base` is the first record's LSN."""
+        ...
+
+    def delete(self, name: str) -> None: ...
+
+    def size(self, name: str) -> int:
+        """Bytes in the file, record headers included."""
+        ...
+
+
+class SimulatedCrash(Exception):
+    """Raised by `fail_after`: the process "died" before the record was stored."""
+
+
+class _Torn:
+    """A record whose write did not complete: invalid bytes at the tail."""
+
+
+_TORN = _Torn()
+# A torn write has some bytes on disk but not a whole record; the exact count
+# is arbitrary, it only has to be positive and less than a header.
+_TORN_SIZE = HEADER_SIZE - 1
+
+
+class _File:
+    """The durable content of one file; shared by every handle on it."""
+
+    def __init__(self, base: int) -> None:
+        self.base = base
+        self.entries: list[tuple[int, int, bytes] | _Torn] = []
+
+    def size(self) -> int:
+        return sum(
+            _TORN_SIZE if isinstance(e, _Torn) else HEADER_SIZE + len(e[2]) for e in self.entries
+        )
+
+
+def _tear(file: _File) -> None:
+    # One rule for tear() and torn failures: a torn tail torn again is still
+    # one torn tail.
+    if not file.entries or file.entries[-1] is not _TORN:
+        file.entries.append(_TORN)
+
+
+class MemoryRecordFile:
+    """A RecordFile in memory with the same rules as WriteAheadLog.
+
+    Everything appended is durable at once, like a synced WAL append, so a
+    crash loses nothing that `append` returned for.
+    """
+
+    def __init__(self, medium: "MemoryMedium", file: _File) -> None:
+        self._medium = medium
+        self._file = file
+        self._end: int | None = None
+        self._torn_at: int | None = None
+
+    @property
+    def end(self) -> int:
+        self._medium._check_alive()
+        if self._end is None:
+            raise RuntimeError("WAL not recovered yet")
+        return self._end
+
+    def close(self) -> None:
+        pass
+
+    def append(self, rtype: int, payload: bytes) -> int:
+        lsn = self.end
+        if len(payload) > MAX_PAYLOAD_SIZE:
+            raise ValueError("WAL - payload too large")
+        self._medium._maybe_fail(self._file)
+        self._file.entries.append((lsn, rtype, payload))
+        self._end = lsn + HEADER_SIZE + len(payload)
+        return lsn
+
+    def recover(
+        self, *, strict: bool = False, cut: bool = True
+    ) -> Iterator[tuple[int, int, bytes]]:
+        self._medium._check_alive()
+        self._end = self._torn_at = None
+        entries = self._file.entries
+        lsn = self._file.base
+        for i, entry in enumerate(entries):
+            if isinstance(entry, _Torn):
+                # Same rule as on disk: a torn record can only be the last
+                # thing, anything valid after it means acknowledged data was
+                # damaged and cutting would lose it.
+                if strict or i != len(entries) - 1:
+                    raise WalCorrupted(f"WAL corrupted at offset {lsn}")
+                if not cut:
+                    self._torn_at = lsn
+                    return
+                del entries[i:]
+                break
+            yield entry
+            lsn = entry[0] + HEADER_SIZE + len(entry[2])
+        self._end = lsn
+
+    def cut_tail(self) -> None:
+        self._medium._check_alive()
+        if self._torn_at is not None:
+            del self._file.entries[-1]  # the torn tail, always the last entry
+            self._end, self._torn_at = self._torn_at, None
+
+    def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
+        end = self.end
+        boundary = False
+        for entry in list(self._file.entries):
+            if isinstance(entry, _Torn) or entry[0] >= end:
+                break
+            if entry[0] == start:
+                boundary = True
+            if entry[0] >= start:
+                yield entry
+        if not boundary and start < end:
+            # A start inside a record is not a record: the disk WAL would read
+            # garbage there and report corruption, so the model does too.
+            raise WalCorrupted(f"WAL corrupted at offset {start}")
+
+
+class MemoryMedium:
+    """A Medium in memory that can model a crash, for tests.
+
+    Why a fake that crashes instead of a plain dict of lists: the bugs the
+    core can have are of the kind "acted before the record was durable" or
+    "assumed a half-written record was there". A naive memory log makes both
+    invisible. `crash`, `tear` and `fail_after` make them reproducible.
+    """
+
+    def __init__(self) -> None:
+        self._files: dict[str, _File] = {}
+        self._alive = True
+        self._appends_until_failure: int | None = None
+        self._torn_failure = False
+        self._failing_deletes = False
+
+    def _check_alive(self) -> None:
+        # Every entry point checks, not just open: a dead process can't
+        # delete or measure files either, and a test that does so by mistake
+        # would otherwise see a state no restart could.
+        if not self._alive:
+            raise RuntimeError("medium crashed - reopen it through crash()")
+
+    def names(self) -> list[str]:
+        self._check_alive()
+        return sorted(self._files)
+
+    def open(self, name: str, base: int = 0) -> MemoryRecordFile:
+        self._check_alive()
+        # An existing file keeps the base it was created with: a record's LSN
+        # is stored in it, so the base cannot change afterwards. Asking for
+        # another one is a caller's bug (it believes the file starts
+        # elsewhere), so it is refused rather than silently ignored.
+        file = self._files.setdefault(name, _File(base))
+        if file.base != base:
+            raise ValueError(f"{name} starts at {file.base}, not {base}")
+        return MemoryRecordFile(self, file)
+
+    def delete(self, name: str) -> None:
+        self._check_alive()
+        if self._failing_deletes and self._fails_now():
+            # A delete has no torn half (an unlink is atomic): "torn" means
+            # it reached the disk and the process died right after, before
+            # it could act on it; clean means it died just before.
+            if self._torn_failure:
+                del self._files[name]
+            self._die()
+        del self._files[name]
+
+    def size(self, name: str) -> int:
+        self._check_alive()
+        return self._files[name].size()
+
+    def crash(self) -> "MemoryMedium":
+        """What a restart sees: every file as durable, torn tails still torn.
+
+        The old medium and its open files stop working, like the handles of a
+        dead process.
+        """
+        after = MemoryMedium()
+        for name, file in self._files.items():
+            copy = _File(file.base)
+            copy.entries = list(file.entries)
+            after._files[name] = copy
+        self._alive = False
+        return after
+
+    def tear(self, name: str) -> None:
+        """Append a torn record, as a power cut in the middle of a write leaves.
+
+        Tearing a tail that is already torn changes nothing: on disk a run of
+        garbage at the end is one torn tail, however many writes left it, and
+        recovery cuts it whole. Two torn entries in a row would instead read
+        as a damaged record followed by more data.
+        """
+        self._check_alive()
+        _tear(self._files[name])
+
+    def fail_after(self, n: int, *, torn: bool = False, deletes: bool = False) -> None:
+        """The n-th next `append` on any file raises SimulatedCrash, and the medium dies.
+
+        Clean (`torn=False`): nothing of the record is stored, the power went
+        before the write. Torn: part of it is, the power went during the write.
+        Both happen on disk and recovery must handle both, which is why the
+        failure loop (tests/faults.py) runs each.
+
+        With `deletes`, a file deleted counts as a write too (retention,
+        docs/adr/0029): clean, the file stays; torn, it is gone. Opt-in, so
+        the counts of every scenario written before deletes mattered stay
+        what they were, and two media deleting differently (one with
+        retention, one without) still fail at the same append.
+        """
+        if n < 1:
+            raise ValueError("fail_after counts appends from 1")
+        self._appends_until_failure = n
+        self._torn_failure = torn
+        self._failing_deletes = deletes
+
+    def _fails_now(self) -> bool:
+        """Count one write against an armed failure; True if it is the failing one."""
+        if self._appends_until_failure is None:
+            return False
+        self._appends_until_failure -= 1
+        if self._appends_until_failure:
+            return False
+        self._appends_until_failure = None
+        return True
+
+    def _die(self) -> None:
+        # The process died here: whatever it still tries on the way out
+        # (a finally, a context manager's __exit__, a handler that logs
+        # and re-raises) must not reach the files, or a restart would see
+        # a state no real crash leaves. Dead, every call raises
+        # RuntimeError, so such a write surfaces as a failing test
+        # instead of a silently durable record. crash() still works: it
+        # is the restart, not the dead process.
+        self._alive = False
+        raise SimulatedCrash
+
+    def _maybe_fail(self, file: _File) -> None:
+        if self._fails_now():
+            if self._torn_failure:
+                _tear(file)
+            self._die()
+
+    @property
+    def failure_pending(self) -> bool:
+        """Whether a `fail_after` failure is armed and has not fired yet."""
+        return self._appends_until_failure is not None

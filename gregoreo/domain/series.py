@@ -1,3 +1,4 @@
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from typing import NewType
 
@@ -8,6 +9,17 @@ SeriesId = NewType("SeriesId", int)
 
 class OutOfOrderSample(Exception):
     pass
+
+
+# Ingestion bounds (docs/adr/0029), against the wall clock, checked before a
+# sample is written. ValueError, like any other sample the store refuses
+# on its own and reports per sample.
+class TooOld(ValueError):
+    """Older than the tenant's TTL: retention would delete it right away."""
+
+
+class TooFarInFuture(ValueError):
+    """Further ahead of the wall clock than the future margin allows."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,3 +50,12 @@ class Series:
     def append(self, sample: Sample) -> None:
         self.ensure_accepts(sample)
         self.samples.append(sample)
+
+    def evict_before(self, timestamp: int) -> None:
+        """Drop the samples older than `timestamp` (retention, docs/adr/0029).
+
+        Once they are gone this series can no longer tell how far it got; the
+        registry keeps every series' newest time for that (SeriesRegistry._last).
+        """
+        # Samples are in time order: one binary search, one slice deletion.
+        del self.samples[: bisect_left(self.samples, timestamp, key=lambda s: s.timestamp)]

@@ -1,20 +1,24 @@
 import struct
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
 from gregoreo.domain import (
+    ConfigApplied,
     Delivered,
     Delivery,
     DomainEvent,
     Labels,
     Recorded,
+    RetentionForced,
     Sample,
     SampleAppended,
     SeriesDefined,
     SeriesId,
 )
 from gregoreo.domain.checks import CheckState
+from gregoreo.domain.checks.base import CODE_STATE, STATE_CODE
+from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted, WriteAheadLog
 
 
@@ -33,6 +37,25 @@ class RecordType(IntEnum):
     # one durability mechanism, and delivery in the same trace as the
     # decisions it delivers.
     DELIVERED = 4
+    # Series definitions with the LSN of the WAL record each came from. Only
+    # in the series catalog, never in a segment (docs/adr/0025).
+    DEFINITIONS = 5
+    # A segment's start (docs/adr/0027), only in segments, in this order:
+    # SEGMENT_HEADER (the log it belongs to, where it starts, the hash of the
+    # segment before it), then the state at its start as SNAPSHOT records
+    # (one stream cut into payloads, infrastructure/snapshot_codec.py)
+    # closed by an empty SNAPSHOT_END. Events follow only after the end.
+    SNAPSHOT = 6
+    SNAPSHOT_END = 7
+    SEGMENT_HEADER = 8
+    # The catalog's first record: the log id, as in every segment header.
+    CATALOG_HEADER = 9
+    # The set of checks changed (docs/adr/0026). 10, not the next free
+    # number at the time: 6 to 9 were laid out for the records above first.
+    CONFIG_APPLIED = 10
+    # Retention deleted a segment before its TTL had passed, because of the
+    # tenant's disk limit (docs/adr/0029). In a segment, like any event.
+    RETENTION_FORCED = 11
 
 
 class EntryType(IntEnum):
@@ -66,24 +89,51 @@ _DEFINITION = struct.Struct("<QB")
 # UP_TO: the highest LSN up to which every transition went out; -1 for none
 # (nothing yet, or a leading part of a round that needed several records).
 _DELIVERED = struct.Struct("<qI")
-# One delivery: CHECK, then SERIES_ID|LSN|STATE|AT, then RECIPIENT, CHANNEL,
-# TARGET, REFERENCE. Strings are u16 length + UTF-8: a target can be a URL,
-# longer than the u8 that caps label names. A delivery is written once per
-# notification, not per sample, so its size matters little.
-_DELIVERY = struct.Struct("<QqBq")
+# One delivery: CHECK, VERSION, then KIND|LSN|STATE|AT, then for KIND 0 the
+# GROUP (labels), then RECIPIENT, CHANNEL, TARGET, REFERENCE. KIND 0: a
+# decision about one alert (docs/adr/0028), STATE OK or FIRING; 1: a removed
+# check's closing (docs/adr/0026), no group and STATE OK. A kind byte rather
+# than an empty group meaning "all": the empty group is a real one (a check
+# without independent_by), and a flag says what it means where it is read.
+# Strings are u16 length + UTF-8: a target can be a URL, longer than the u8
+# that caps label names. A delivery is written once per notification, not
+# per sample, so its size matters little.
+_DELIVERY = struct.Struct("<BqBq")
+_ALERT, _CHECK_REMOVED = 0, 1
 _U16 = struct.Struct("<H")
-# Explicit codes, not the enum's order or values: renaming or reordering a
-# state in code must not change what old records mean.
-_STATE_CODE = {CheckState.OK: 0, CheckState.PENDING: 1, CheckState.FIRING: 2}
-_CODE_STATE = {code: state for state, code in _STATE_CODE.items()}
+_U32 = struct.Struct("<I")
+# CONFIG_APPLIED payload: SHA, then AT|COUNT, then COUNT identities; strings
+# u16 length + UTF-8, as in deliveries. One record, not split like a
+# delivery round: it is written once per start, and the 64 KiB cap still
+# holds some 2,000 checks of typical names (bench: 1,000 at 23 bytes each).
+# A config past that is refused when the store starts; splitting would
+# need a "complete" marker so a torn half never reads as the whole set.
+_CONFIG = struct.Struct("<qI")
+# RETENTION_FORCED payload: START|END|AT, then REASON (u16 length + UTF-8).
+# START and END unsigned like every LSN; AT signed like every wall time.
+_RETENTION = struct.Struct("<QQq")
+# One table of state codes for log records and snapshots, owned by the
+# domain next to CheckState (checks/base.py). Options were a copy here (two
+# tables that must agree, nothing making them: edit one and snapshots and
+# log records silently disagree) or this. Explicit codes, not the enum's
+# order or values: renaming or reordering a state in code must not change
+# what old records mean.
+_STATE_CODE = STATE_CODE
+_CODE_STATE = CODE_STATE
 
 
 @dataclass(frozen=True, slots=True)
 class Encoded:
-    """The entries of one sample's events, and where each event starts in them."""
+    """The entries of one sample's events, and where each event starts in them.
+
+    `newest`: the newest sample time among them (None without a sample), so
+    a log with segments can tell each one's newest sample (docs/adr/0029)
+    without decoding again what it was just given.
+    """
 
     data: bytes
     offsets: tuple[int, ...]
+    newest: int | None = None
 
 
 class WalEventLog:
@@ -95,79 +145,183 @@ class WalEventLog:
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
         """Encode the events of one sample, or raise ValueError if they can't be."""
-        parts, offsets, size = [], [], 0
-        for event in events:
-            entry = _encode_entry(event)
-            offsets.append(size)
-            parts.append(entry)
-            size += len(entry)
-        if size > MAX_PAYLOAD_SIZE:
-            raise ValueError("WAL - one sample's events exceed a record")
-        return Encoded(b"".join(parts), tuple(offsets))
+        return encode_events(events)
 
     def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
         """Write a batch; yields (index in batch, LSN of each event) once durable.
 
-        A batch normally is one record and one sync. One that doesn't fit a
-        record is cut, between samples, into several, each synced before the
-        next is written: several unsynced records could reach the disk out of
-        order and break recovery's torn-tail rule (docs/adr/0003). Results
-        come record by record, so a caller never acts on what isn't durable.
+        See `pack_events` for how a batch becomes records. Results come record
+        by record, so a caller never acts on what isn't durable.
         """
-        start = 0
-        while start < len(batch):
-            stop, size = start, 0
-            while stop < len(batch) and size + len(batch[stop].data) <= MAX_PAYLOAD_SIZE:
-                size += len(batch[stop].data)
-                stop += 1
-            payload = b"".join(e.data for e in batch[start:stop])
-            base = self._wal.append(RecordType.EVENTS, payload) + HEADER_SIZE
-            offset = 0
-            for index in range(start, stop):
-                encoded = batch[index]
-                yield index, [base + offset + o for o in encoded.offsets]
-                offset += len(encoded.data)
-            start = stop
+        for indexes, payload in pack_events(batch):
+            lsn = self._wal.append(RecordType.EVENTS, payload)
+            yield from event_lsns(batch, indexes, lsn)
 
-    def append(self, event: Delivered) -> list[Recorded[Delivered]]:
-        """Write a delivery round; one record, or several if it doesn't fit one.
+    def append[E: (Delivered, ConfigApplied, RetentionForced)](self, event: E) -> list[Recorded[E]]:
+        """Write a delivery round (see `pack_delivered`), an applied config or a
+        forced retention."""
+        return [
+            Recorded(self._wal.append(rtype, payload), part)
+            for rtype, payload, part in pack_fact(event)
+        ]
 
-        Each record is synced before the next, as with samples. Only the last
-        carries the position; the ones before carry -1. A crash between them
-        leaves the position where it was, so the round is delivered again:
-        at least once, never a position ahead of the facts.
-        """
-        entries = [_encode_delivery(d) for d in event.deliveries]
-        limit = MAX_PAYLOAD_SIZE - _DELIVERED.size
-        chunks: list[list[int]] = [[]]
-        size = 0
-        for index, entry in enumerate(entries):
-            if len(entry) > limit:
-                raise ValueError("WAL - one delivery exceeds a record")
-            if size + len(entry) > limit:
-                chunks.append([])
-                size = 0
-            chunks[-1].append(index)
-            size += len(entry)
-        written = []
-        for number, chunk in enumerate(chunks):
-            up_to = event.up_to if number == len(chunks) - 1 else -1
-            payload = _DELIVERED.pack(up_to, len(chunk)) + b"".join(entries[i] for i in chunk)
-            lsn = self._wal.append(RecordType.DELIVERED, payload)
-            part = Delivered(up_to, tuple(event.deliveries[i] for i in chunk))
-            written.append(Recorded(lsn, part))
-        return written
+    def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
+        return False  # one file, nothing to roll, so no snapshot either
 
-    def recover(self) -> Iterator[Recorded[DomainEvent]]:
+    def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
+        return None, self._replay()
+
+    def _replay(self) -> Iterator[Recorded[DomainEvent]]:
         for lsn, rtype, payload in self._wal.recover():
-            yield from _decode(lsn, rtype, payload)
+            yield from decode_record(lsn, rtype, payload)
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
         for lsn, rtype, payload in self._wal.read(start):
-            yield from _decode(lsn, rtype, payload)
+            yield from decode_record(lsn, rtype, payload)
 
     def close(self) -> None:
         self._wal.close()
+
+
+# The payload codec, shared by every log that writes WAL records (one file
+# here, segments in tenant_log.py). Functions over bytes, not a base class:
+# the logs differ in where records go (one file, the active segment plus the
+# catalog), and a base class would have to know about both; functions only
+# know the format.
+
+
+def encode_events(events: Sequence[DomainEvent]) -> Encoded:
+    """Encode the events of one sample, or raise ValueError if they can't be."""
+    parts, offsets, size = [], [], 0
+    for event in events:
+        entry = _encode_entry(event)
+        offsets.append(size)
+        parts.append(entry)
+        size += len(entry)
+    if size > MAX_PAYLOAD_SIZE:
+        raise ValueError("WAL - one sample's events exceed a record")
+    times = [e.sample.timestamp for e in events if isinstance(e, SampleAppended)]
+    return Encoded(b"".join(parts), tuple(offsets), max(times, default=None))
+
+
+def pack_events(batch: Sequence[Encoded]) -> Iterator[tuple[range, bytes]]:
+    """Cut a batch into EVENTS payloads: (indexes in batch, payload) per record.
+
+    A batch normally is one record and one sync. One that doesn't fit a
+    record is cut, between samples, into several, each to be synced before
+    the next is written: several unsynced records could reach the disk out
+    of order and break recovery's torn-tail rule (docs/adr/0003). Lazy, so
+    a caller writes each record before the next is even built.
+    """
+    start = 0
+    while start < len(batch):
+        stop, size = start, 0
+        while stop < len(batch) and size + len(batch[stop].data) <= MAX_PAYLOAD_SIZE:
+            size += len(batch[stop].data)
+            stop += 1
+        yield range(start, stop), b"".join(e.data for e in batch[start:stop])
+        start = stop
+
+
+def event_lsns(
+    batch: Sequence[Encoded], indexes: range, record_lsn: int
+) -> Iterator[tuple[int, list[int]]]:
+    """(index in batch, LSN of each of its events) for a record written at `record_lsn`."""
+    offset = record_lsn + HEADER_SIZE
+    for index in indexes:
+        encoded = batch[index]
+        yield index, [offset + o for o in encoded.offsets]
+        offset += len(encoded.data)
+
+
+def pack_delivered(event: Delivered) -> list[tuple[bytes, Delivered]]:
+    """A delivery round as DELIVERED payloads: one, or several if it doesn't fit one.
+
+    Each record is to be synced before the next, as with samples. Only the
+    last carries the position; the ones before carry -1. A crash between
+    them leaves the position where it was, so the round is delivered again:
+    at least once, never a position ahead of the facts. Raises ValueError,
+    before anything is written, for a delivery too big for any record.
+    """
+    entries = [_encode_delivery(d) for d in event.deliveries]
+    limit = MAX_PAYLOAD_SIZE - _DELIVERED.size
+    chunks: list[list[int]] = [[]]
+    size = 0
+    for index, entry in enumerate(entries):
+        if len(entry) > limit:
+            raise ValueError("WAL - one delivery exceeds a record")
+        if size + len(entry) > limit:
+            chunks.append([])
+            size = 0
+        chunks[-1].append(index)
+        size += len(entry)
+    out = []
+    for number, chunk in enumerate(chunks):
+        up_to = event.up_to if number == len(chunks) - 1 else -1
+        payload = _DELIVERED.pack(up_to, len(chunk)) + b"".join(entries[i] for i in chunk)
+        out.append((payload, Delivered(up_to, tuple(event.deliveries[i] for i in chunk))))
+    return out
+
+
+def pack_fact[E: (Delivered, ConfigApplied, RetentionForced)](
+    event: E,
+) -> list[tuple[int, bytes, E]]:
+    """A fact the store appends on its own, as (record type, payload, event) per record."""
+    if isinstance(event, ConfigApplied):
+        return [(RecordType.CONFIG_APPLIED, encode_config(event), event)]
+    if isinstance(event, RetentionForced):
+        return [(RecordType.RETENTION_FORCED, encode_retention_forced(event), event)]
+    return [(RecordType.DELIVERED, payload, part) for payload, part in pack_delivered(event)]
+
+
+def encode_config(event: ConfigApplied) -> bytes:
+    """A CONFIG_APPLIED payload; ValueError, before anything is written, if it can't be one."""
+    payload = b"".join(
+        (
+            _encode_str(event.sha),
+            _CONFIG.pack(event.at, len(event.identities)),
+            *(_encode_str(i) for i in event.identities),
+        )
+    )
+    if len(payload) > MAX_PAYLOAD_SIZE:
+        raise ValueError("WAL - the applied config exceeds a record")
+    return payload
+
+
+def _decode_config(payload: bytes) -> ConfigApplied:
+    sha, pos = _decode_str(payload, 0)
+    if pos + _CONFIG.size > len(payload):
+        raise WalCorrupted("truncated config record")
+    at, count = _CONFIG.unpack_from(payload, pos)
+    pos += _CONFIG.size
+    identities = []
+    for _ in range(count):
+        identity, pos = _decode_str(payload, pos)
+        identities.append(identity)
+    if pos != len(payload):
+        raise WalCorrupted("trailing bytes in config record")
+    try:
+        return ConfigApplied(sha, tuple(identities), at)
+    except ValueError:
+        raise WalCorrupted("config identities not sorted or not unique") from None
+
+
+def encode_retention_forced(event: RetentionForced) -> bytes:
+    """A RETENTION_FORCED payload; ValueError if the reason can't be stored."""
+    return _RETENTION.pack(event.start, event.end, event.at) + _encode_str(event.reason)
+
+
+def _decode_retention_forced(payload: bytes) -> RetentionForced:
+    if len(payload) < _RETENTION.size:
+        raise WalCorrupted("truncated retention record")
+    start, end, at = _RETENTION.unpack_from(payload)
+    reason, pos = _decode_str(payload, _RETENTION.size)
+    if pos != len(payload):
+        raise WalCorrupted("trailing bytes in retention record")
+    try:
+        return RetentionForced(start, end, reason, at)
+    except ValueError:
+        raise WalCorrupted(f"retention record of an empty range [{start}, {end})") from None
 
 
 def _encode_entry(event: DomainEvent) -> bytes:
@@ -179,7 +333,7 @@ def _encode_entry(event: DomainEvent) -> bytes:
                 raise ValueError(f"sample can't be encoded: {error}") from None
             return _U8.pack(EntryType.SAMPLE) + packed
         case SeriesDefined(series_id, labels):
-            return _U8.pack(EntryType.DEFINITION) + _encode_definition(series_id, labels)
+            return _U8.pack(EntryType.DEFINITION) + encode_definition(series_id, labels)
     raise TypeError(f"unsupported event {event!r}")
 
 
@@ -194,7 +348,14 @@ def _encode_delivery(d: Delivery) -> bytes:
     return b"".join(
         (
             _encode_str(d.check),
-            _DELIVERY.pack(d.series_id, d.lsn, _STATE_CODE[d.state], d.at),
+            _encode_str(d.version),
+            _DELIVERY.pack(
+                _ALERT if d.group is not None else _CHECK_REMOVED,
+                d.lsn,
+                _STATE_CODE[d.state],
+                d.at,
+            ),
+            b"" if d.group is None else encode_labels(d.group),
             _encode_str(d.recipient),
             _encode_str(d.channel),
             _encode_str(d.target),
@@ -203,17 +364,48 @@ def _encode_delivery(d: Delivery) -> bytes:
     )
 
 
+def encode_labels(labels: Labels) -> bytes:
+    """COUNT (u32), then NAME and VALUE per pair as u16-length strings.
+
+    Roomier than a definition's u8 lengths (encode_definition): deliveries
+    and snapshots copy labels of whatever the log accepted, and it costs
+    nothing there. Shared with the snapshot codec, so labels are one format.
+    """
+    return b"".join(
+        (_U32.pack(len(labels.pairs)), *(_encode_str(x) for pair in labels.pairs for x in pair))
+    )
+
+
+def decode_labels(payload: bytes, pos: int) -> tuple[Labels, int]:
+    """Labels `encode_labels` wrote at `pos`, and where they end; WalCorrupted otherwise."""
+    if pos + _U32.size > len(payload):
+        raise WalCorrupted("truncated labels")
+    (count,) = _U32.unpack_from(payload, pos)
+    pos += _U32.size
+    pairs = []
+    # Not preallocated from the count: a corrupt count of 4 billion fails at
+    # the first string that isn't there, having allocated nothing.
+    for _ in range(count):
+        name, pos = _decode_str(payload, pos)
+        value, pos = _decode_str(payload, pos)
+        pairs.append((name, value))
+    try:
+        return Labels(tuple(pairs)), pos
+    except ValueError:
+        raise WalCorrupted("labels not sorted or not unique") from None
+
+
 def _decode_str(payload: bytes, pos: int) -> tuple[str, int]:
     if pos + _U16.size > len(payload):
-        raise WalCorrupted("truncated delivery")
+        raise WalCorrupted("truncated string")
     (length,) = _U16.unpack_from(payload, pos)
     pos += _U16.size
     if pos + length > len(payload):
-        raise WalCorrupted("truncated delivery")
+        raise WalCorrupted("truncated string")
     try:
         return payload[pos : pos + length].decode("utf-8"), pos + length
     except UnicodeDecodeError:
-        raise WalCorrupted("bad delivery string") from None
+        raise WalCorrupted("bad string") from None
 
 
 def _decode_delivered(payload: bytes) -> Delivered:
@@ -223,20 +415,39 @@ def _decode_delivered(payload: bytes) -> Delivered:
     pos, deliveries = _DELIVERED.size, []
     for _ in range(count):
         check, pos = _decode_str(payload, pos)
+        version, pos = _decode_str(payload, pos)
         if pos + _DELIVERY.size > len(payload):
             raise WalCorrupted("truncated delivery")
-        series_id, lsn, code, at = _DELIVERY.unpack_from(payload, pos)
+        kind, lsn, code, at = _DELIVERY.unpack_from(payload, pos)
         pos += _DELIVERY.size
         if code not in _CODE_STATE:
             raise WalCorrupted(f"unknown check state {code}")
+        state = _CODE_STATE[code]
+        if kind not in (_ALERT, _CHECK_REMOVED):
+            raise WalCorrupted(f"unknown delivery kind {kind}")
+        # What we write and nothing else: a closing is OK, an alert is OK or
+        # FIRING (a pending series opens no alert).
+        if state is CheckState.PENDING or (kind == _CHECK_REMOVED and state is not CheckState.OK):
+            raise WalCorrupted(f"delivery of kind {kind} in state {state.name}")
+        group = None
+        if kind == _ALERT:
+            group, pos = decode_labels(payload, pos)
         recipient, pos = _decode_str(payload, pos)
         channel, pos = _decode_str(payload, pos)
         target, pos = _decode_str(payload, pos)
         reference, pos = _decode_str(payload, pos)
-        state = _CODE_STATE[code]
         deliveries.append(
             Delivery(
-                check, SeriesId(series_id), lsn, state, recipient, channel, target, reference, at
+                check,
+                version,
+                group,
+                lsn,
+                state,
+                recipient,
+                channel,
+                target,
+                reference,
+                at,
             )
         )
     if pos != len(payload):
@@ -244,10 +455,14 @@ def _decode_delivered(payload: bytes) -> Delivered:
     return Delivered(up_to, tuple(deliveries))
 
 
-def _decode(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[DomainEvent]]:
+def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[DomainEvent]]:
     match rtype:
         case RecordType.DELIVERED:
             yield Recorded(lsn, _decode_delivered(payload))
+        case RecordType.CONFIG_APPLIED:
+            yield Recorded(lsn, _decode_config(payload))
+        case RecordType.RETENTION_FORCED:
+            yield Recorded(lsn, _decode_retention_forced(payload))
         case RecordType.EVENTS:
             base, pos = lsn + HEADER_SIZE, 0
             if not payload:
@@ -264,7 +479,7 @@ def _decode(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[DomainEve
                         pos += _SAMPLE.size
                         event = SampleAppended(SeriesId(series_id), Sample(timestamp, value))
                     case EntryType.DEFINITION:
-                        event, pos = _decode_definition(payload, pos)
+                        event, pos = decode_definition(payload, pos)
                     case _:
                         raise WalCorrupted(f"unknown entry type {etype}")
                 yield Recorded(entry_lsn, event)
@@ -272,7 +487,7 @@ def _decode(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[DomainEve
             raise WalCorrupted(f"unknown record type {rtype}")
 
 
-def _encode_definition(series_id: SeriesId, labels: Labels) -> bytes:
+def encode_definition(series_id: SeriesId, labels: Labels) -> bytes:
     if len(labels.pairs) > 0xFF:
         raise ValueError("too many labels")
     parts = [_DEFINITION.pack(series_id, len(labels.pairs))]
@@ -286,7 +501,7 @@ def _encode_definition(series_id: SeriesId, labels: Labels) -> bytes:
     return b"".join(parts)
 
 
-def _decode_definition(payload: bytes, pos: int) -> tuple[SeriesDefined, int]:
+def decode_definition(payload: bytes, pos: int) -> tuple[SeriesDefined, int]:
     """Decode a definition starting at `pos`; returns it and where the next entry starts."""
     if pos + _DEFINITION.size > len(payload):
         raise WalCorrupted("truncated definition")
@@ -303,7 +518,18 @@ def _decode_definition(payload: bytes, pos: int) -> tuple[SeriesDefined, int]:
             raw = payload[pos : pos + n]
             if len(raw) != n:
                 raise WalCorrupted("truncated definition")
-            pair.append(raw.decode("utf-8"))
+            try:
+                pair.append(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                raise WalCorrupted("bad label string") from None
             pos += n
         pairs.append((pair[0], pair[1]))
-    return SeriesDefined(SeriesId(series_id), Labels(tuple(pairs))), pos
+    # Labels checks its own invariant (sorted, unique names) with ValueError,
+    # right for a caller building labels; here it means the bytes are not
+    # what we wrote, so it is corruption like any other bad field. Found by
+    # the fuzz test (tests/test_fuzz_decoders.py), as was the UTF-8 case.
+    try:
+        labels = Labels(tuple(pairs))
+    except ValueError:
+        raise WalCorrupted("labels not sorted or not unique") from None
+    return SeriesDefined(SeriesId(series_id), labels), pos

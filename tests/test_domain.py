@@ -1,6 +1,7 @@
 import pytest
 
 from gregoreo.domain import (
+    DuplicateSeries,
     Labels,
     OutOfOrderSample,
     Sample,
@@ -64,3 +65,49 @@ def test_order_is_per_series():
         for e in registry.record(Labels.of(labels), Sample(ts, 1.0)):
             registry.apply(e)
     assert registry.get(Labels.of({"__name__": "mem"})).samples == [Sample(1, 1.0)]
+
+
+# Replaying a log is applying its events; a log that contradicts itself
+# (defines a series twice, or goes back in time) is refused, not repaired.
+
+
+def test_a_series_defined_twice_is_refused():
+    registry = SeriesRegistry()
+    labels = Labels.of({"__name__": "cpu"})
+    registry.apply(SeriesDefined(SeriesId(1), labels))
+    with pytest.raises(DuplicateSeries):
+        registry.apply(SeriesDefined(SeriesId(1), Labels.of({"__name__": "mem"})))
+    with pytest.raises(DuplicateSeries):
+        registry.apply(SeriesDefined(SeriesId(2), labels))
+
+
+def test_a_replayed_sample_going_back_in_time_is_refused():
+    registry = SeriesRegistry()
+    registry.apply(SeriesDefined(SeriesId(1), Labels.of({"__name__": "cpu"})))
+    registry.apply(SampleAppended(SeriesId(1), Sample(5, 1.0)))
+    with pytest.raises(OutOfOrderSample):
+        registry.apply(SampleAppended(SeriesId(1), Sample(5, 2.0)))
+
+
+def test_a_series_without_samples_has_no_latest():
+    registry = SeriesRegistry()
+    registry.apply(SeriesDefined(SeriesId(1), Labels.of({"__name__": "cpu"})))
+    assert registry.latest({"__name__": "cpu"}) == []
+    assert registry.latest({}) == []
+
+
+def test_undo_takes_back_only_the_last_record():
+    registry = SeriesRegistry()
+    labels = Labels.of({"__name__": "cpu"})
+    batch = registry.batch()
+    with pytest.raises(RuntimeError):
+        batch.undo()  # nothing recorded yet
+    batch.record(labels, Sample(1, 1.0))
+    batch.record(labels, Sample(5, 1.0))
+    batch.undo()
+    with pytest.raises(RuntimeError):
+        batch.undo()  # one step only
+    # The series' clock is back at 1: 2 is after it, 1 still is not.
+    assert batch.record(labels, Sample(2, 1.0)) == [SampleAppended(SeriesId(1), Sample(2, 1.0))]
+    with pytest.raises(OutOfOrderSample):
+        batch.record(labels, Sample(2, 1.0))
