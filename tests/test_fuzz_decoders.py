@@ -35,10 +35,13 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.audit import (
+    CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
     DropCause,
     HaConfigEntry,
     HaLeaderEntry,
@@ -1033,6 +1036,35 @@ _AUDIT_ENTRIES = st.one_of(
         st.builds(DecidingSample, _LABELS, st.floats(allow_nan=False)),
     ),
     st.builds(HaConfigEntry, _U64, st.builds(HaConfigApplied, st.none() | _HA_CONFIGS, _I64)),
+    st.builds(
+        CheckQuarantinedEntry,
+        _U64,
+        st.tuples(
+            st.text(max_size=8),
+            _U64,
+            st.none() | st.tuples(_PROBLEM_LABELS, _U64, st.floats(allow_nan=False)),
+            _ERRORS,
+            _I64,
+        ).map(
+            lambda t: CheckQuarantined(
+                t[0], t[1], None if t[2] is None else QuarantineCause(*t[2], t[1]), t[3], t[4]
+            )
+        ),
+    ),
+    st.builds(
+        DeliveryFailingEntry,
+        _U64,
+        st.builds(
+            DeliveryFailing,
+            st.text(max_size=6),
+            st.text(max_size=6),
+            st.none() | _PROBLEM_LABELS,
+            _U64,
+            _ERRORS,
+            _I64,
+        ),
+    ),
+    st.builds(DeliveryRestoredEntry, _U64, st.builds(DeliveryRestored, _I64)),
 )
 
 

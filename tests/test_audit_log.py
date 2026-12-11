@@ -18,23 +18,26 @@ from gregoreo.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
-    DeliveryFailing,
-    DeliveryRestored,
     DomainEvent,
     DropReason,
+    ErrorValue,
     HaConfigApplied,
     HaLeaderChanged,
     Labels,
+    QuarantineCause,
     SeriesDropped,
     SeriesId,
     events,
 )
 from gregoreo.domain.audit import (
     Audited,
+    CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
     DecidingSample,
     DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
     DropCause,
     HaConfigEntry,
     HaLeaderEntry,
@@ -75,6 +78,7 @@ from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrup
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.test_drop_series import _store, host
+from tests.test_event_log import FAILING, QUARANTINED, RESTORED
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -103,12 +107,8 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch):
     # avoid a cycle), so it is put in scope to evaluate the alias.
     monkeypatch.setattr(events, "Delivered", Delivered, raising=False)
     members = set(typing.get_args(DomainEvent.__value__)) | {AlertTransition, CheckRemoved}
-    # The known gap, exactly: the problem facts have no audit entry yet.
-    # Task 2 of problems as facts adds their encoders and shrinks it to the
-    # empty set; any other type missing an encoder still fails here.
-    gap = {CheckQuarantined, DeliveryFailing, DeliveryRestored}
-    assert members - (set(AUDITED) | DATA_EVENTS) == gap
-    assert set(AUDITED) | DATA_EVENTS == members - gap
+    assert members <= set(AUDITED) | DATA_EVENTS
+    assert set(AUDITED) | DATA_EVENTS == members
     assert not set(AUDITED) & DATA_EVENTS
 
 
@@ -1159,3 +1159,90 @@ def test_a_log_that_deletes_nothing_keeps_no_audit(tmp_path):
         s.append(host("a"), 1, 99.0)
         assert list(s.audit()) == []
     assert sorted(p.name for p in tmp_path.iterdir()) == ["wal"]
+
+
+# --- Problems as facts: quarantine, failing and restored delivery ---------------
+
+
+def test_problem_audit_kinds_are_the_ones_the_plan_fixes():
+    # Stored codes: changing one would change what an existing audit means.
+    assert (
+        AuditKind.CHECK_QUARANTINED,
+        AuditKind.DELIVERY_FAILING,
+        AuditKind.DELIVERY_RESTORED,
+    ) == (9, 10, 11)
+
+
+_PROBLEMS = [
+    *((q, CheckQuarantinedEntry) for q in QUARANTINED),
+    *((f, DeliveryFailingEntry) for f in FAILING),
+    *((r, DeliveryRestoredEntry) for r in RESTORED),
+]
+
+
+@pytest.mark.parametrize(("fact", "entry_type"), _PROBLEMS)
+def test_problem_facts_are_audited_whole_and_read_on_their_own(fact, entry_type):
+    entry = encode_entry(Audited(4096, fact))
+    assert entry == entry_type(4096, fact)
+    # The body is the fact's own WAL payload, byte for byte: bytes, not
+    # events, as a cause's NaN != NaN.
+    [record] = write_records([entry])
+    [back] = decode_write(record[1:])
+    assert encode_body(back) == encode_body(entry)
+    assert back.lsn == 4096
+
+
+def test_a_quarantine_audit_entry_keeps_its_cause_nan_bit_for_bit():
+    odd = struct.unpack("<d", struct.pack("<Q", 0x7FF8_0000_0000_0001))[0]
+    fact = CheckQuarantined(
+        "cpu@1", 7, QuarantineCause(Labels.of(CPU), 1, odd, 7), ErrorValue("E", "m"), 3
+    )
+    [back] = decode_write(encode_write([encode_entry(Audited(7, fact))]))
+    assert isinstance(back, CheckQuarantinedEntry)
+    assert back.fact.cause is not None
+    assert _bits(back.fact.cause.value) == _bits(odd)
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "match"),
+    [
+        (AuditKind.CHECK_QUARANTINED, b"\x00" * 3, "truncated quarantine"),
+        (
+            AuditKind.CHECK_QUARANTINED,
+            encode_body(CheckQuarantinedEntry(0, QUARANTINED[1])) + b"x",
+            "trailing bytes in quarantine",
+        ),
+        (AuditKind.DELIVERY_FAILING, b"\x00" * 3, "truncated delivery failing"),
+        (
+            AuditKind.DELIVERY_FAILING,
+            encode_body(DeliveryFailingEntry(0, FAILING[1])) + b"x",
+            "trailing bytes in delivery failing",
+        ),
+        (AuditKind.DELIVERY_RESTORED, b"\x00" * 3, "truncated delivery restored"),
+        (AuditKind.DELIVERY_RESTORED, b"\x00" * 9, "trailing bytes in delivery restored"),
+    ],
+)
+def test_a_damaged_problem_entry_is_corruption(kind, body, match):
+    with pytest.raises(WalCorrupted, match=match):
+        decode_body(kind, body, 0)
+
+
+def test_a_log_holding_problem_facts_recovers_with_their_audit_entries():
+    # Task 1 left such a log unrecoverable with an audit: no encoder. The
+    # facts are appended through the log API, as the store will (Task 3).
+    m = MemoryMedium()
+    log = TenantLog(m, 4096, new_log_id=lambda: snap.LOG_A)
+    list(log.recover()[1])
+    facts = [QUARANTINED[0], FAILING[0], RESTORED[0]]
+    recorded = [r for fact in facts for r in log.append(fact)]
+    log.audit([Audited(r.lsn, r.event) for r in recorded])
+    log.close()
+
+    again = TenantLog(m.crash(), 4096, new_log_id=lambda: snap.LOG_A)
+    try:
+        _, events = again.recover()
+        assert [r.event for r in events] == facts
+        assert [(e.lsn, e.fact) for e in again.read_audit()] == [(r.lsn, r.event) for r in recorded]
+        assert again.audited_to() == recorded[-1].lsn
+    finally:
+        again.close()

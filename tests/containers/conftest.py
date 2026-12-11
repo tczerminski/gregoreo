@@ -53,10 +53,21 @@ from testcontainers.core.container import DockerContainer
 
 from gregoreo import open_memory_store, open_store
 from gregoreo.config import Config, load_config
-from gregoreo.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
+from gregoreo.domain import (
+    CheckQuarantined,
+    DeliveryFailing,
+    DeliveryRestored,
+    HaConfigApplied,
+    HaLeaderChanged,
+    SampleAppended,
+    SeriesDefined,
+)
 from gregoreo.domain.audit import (
+    CheckQuarantinedEntry,
     ConfigEntry,
     DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
     HaConfigEntry,
     HaLeaderEntry,
     TransitionEntry,
@@ -810,6 +821,9 @@ _FACTS = {
     Delivered: (DeliveredEntry, "delivered"),
     HaLeaderChanged: (HaLeaderEntry, "change"),
     HaConfigApplied: (HaConfigEntry, "applied"),
+    CheckQuarantined: (CheckQuarantinedEntry, "fact"),
+    DeliveryFailing: (DeliveryFailingEntry, "fact"),
+    DeliveryRestored: (DeliveryRestoredEntry, "fact"),
 }
 
 

@@ -73,8 +73,10 @@ How it is built:
   `TRANSITION 0`, `CHECK_REMOVED 1`, `CONFIG_APPLIED 2`,
   `SERIES_DROPPED_OPERATOR 3`, `SERIES_DROPPED_TTL 4`,
   `RETENTION_FORCED 5`, `DELIVERED 6`, `HA_LEADER_CHANGED 7`,
-  `HA_CONFIG_APPLIED 8`. A config, a forced deletion, a delivery round and
-  an HA config are stored as the WAL's own payloads: one format, not two.
+  `HA_CONFIG_APPLIED 8`, `CHECK_QUARANTINED 9`, `DELIVERY_FAILING 10`,
+  `DELIVERY_RESTORED 11`. A config, a forced deletion, a delivery round, an
+  HA config and the three problem facts are stored as the WAL's own
+  payloads: one format, not two.
   Kind 7's body is the WAL's change payload, then the causing sample's
   LABELS and VALUE (a NaN is allowed, kept bit for bit).
 - **One write, one record, one sync: group commit (ADR 0013).** A batch

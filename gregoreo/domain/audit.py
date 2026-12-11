@@ -20,7 +20,10 @@ from dataclasses import dataclass, field
 from gregoreo.domain.checks.base import AlertTransition, Cause, CheckRemoved, CheckState
 from gregoreo.domain.delivery import Delivered
 from gregoreo.domain.events import (
+    CheckQuarantined,
     ConfigApplied,
+    DeliveryFailing,
+    DeliveryRestored,
     DomainEvent,
     DropReason,
     HaConfigApplied,
@@ -226,6 +229,37 @@ class HaConfigEntry:
     applied: HaConfigApplied
 
 
+@dataclass(frozen=True, slots=True)
+class CheckQuarantinedEntry:
+    """A check was quarantined (docs/superpowers/specs/2026-12-11-problems-as-facts-design.md):
+    its identity, the LSN it failed at, the sample it was applying, the error.
+
+    Wraps the fact whole, as ConfigEntry does, and not a copy of its fields:
+    the fact already reads on its own (labels, never IDs), and a second shape
+    would be a second thing to keep in step. Built from the fact alone, at
+    its LSN, so the live write and recovery's catch-up give the same bytes.
+    """
+
+    lsn: int
+    fact: CheckQuarantined
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryFailingEntry:
+    """Delivery got stuck behind a notification the notifier raised on."""
+
+    lsn: int
+    fact: DeliveryFailing
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryRestoredEntry:
+    """Delivery works again: the problem `DeliveryFailingEntry` opened is closed."""
+
+    lsn: int
+    fact: DeliveryRestored
+
+
 type AuditEntry = (
     TransitionEntry
     | CheckRemovedEntry
@@ -236,4 +270,7 @@ type AuditEntry = (
     | DeliveredEntry
     | HaLeaderEntry
     | HaConfigEntry
+    | CheckQuarantinedEntry
+    | DeliveryFailingEntry
+    | DeliveryRestoredEntry
 )
