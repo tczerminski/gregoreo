@@ -1,0 +1,484 @@
+"""HA pairs: one leader per cluster, decided from sample timestamps (docs/adr/0034).
+
+One test per rule of the policy, then properties over arbitrary streams.
+The store's part (decide before the registry, undo on a refusal, replay)
+is in tests/test_ha_store.py; here the policy runs on its own, the way the
+store drives it: a batch decides, then each accepted change is applied and
+each accepted sample observed, as live and replay both do.
+"""
+
+import time
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from gregoreo.domain import HaConfigApplied, HaLeaderChanged, Labels
+from gregoreo.domain.ha import (
+    HaConfig,
+    HaLeaders,
+    MissingClusterLabel,
+    MissingReplicaLabel,
+)
+
+TIMEOUT = 30_000
+CONFIG = HaConfig(failover_timeout_ms=TIMEOUT)
+
+
+def _sample(replica: str | None, cluster: str | None = "prod", **extra: str) -> dict[str, str]:
+    labels = {"__name__": "cpu", "instance": "web-1", **extra}
+    if cluster is not None:
+        labels["gregoreo_cluster"] = cluster
+    if replica is not None:
+        labels["__replica__"] = replica
+    return labels
+
+
+def _accept(leaders: HaLeaders, labels: dict[str, str], t: int):
+    """Decide one sample in a batch of its own; apply what is accepted, as the store does."""
+    stripped, change = leaders.batch().decide(labels, t)
+    if change is not None:
+        leaders.apply(change)
+    if stripped is not None:
+        leaders.observe(Labels.of(stripped), t)
+    return stripped, change
+
+
+# --- the rules, one test each ------------------------------------------------------
+
+
+def test_elects_first_replica():
+    leaders = HaLeaders(CONFIG)
+    stripped, change = _accept(leaders, _sample("a"), 1_000)
+    assert change == HaLeaderChanged("prod", None, "a", 1_000)
+    assert stripped is not None
+    assert leaders.table() == {"prod": ("a", 1_000)}
+
+
+def test_accepts_leader_and_moves_last_seen():
+    leaders = HaLeaders(CONFIG)
+    _accept(leaders, _sample("a"), 1_000)
+    stripped, change = _accept(leaders, _sample("a"), 16_000)
+    assert (stripped is not None, change) == (True, None)
+    assert leaders.table() == {"prod": ("a", 16_000)}
+    # An older sample of the leader (another series) is accepted, and
+    # last_seen never goes back: it is the newest the leader sent.
+    stripped, change = _accept(leaders, _sample("a", instance="web-2"), 5_000)
+    assert (stripped is not None, change) == (True, None)
+    assert leaders.table() == {"prod": ("a", 16_000)}
+
+
+def test_drops_non_leader_within_timeout():
+    leaders = HaLeaders(CONFIG)
+    _accept(leaders, _sample("a"), 1_000)
+    assert _accept(leaders, _sample("b"), 3_000) == (None, None)
+    assert leaders.table() == {"prod": ("a", 1_000)}  # a drop moves nothing
+
+
+def test_takes_over_strictly_after_timeout():
+    leaders = HaLeaders(CONFIG)
+    _accept(leaders, _sample("a"), 1_000)
+    stripped, change = _accept(leaders, _sample("b"), 1_000 + TIMEOUT + 1)
+    assert change == HaLeaderChanged("prod", "a", "b", 1_000 + TIMEOUT + 1)
+    assert stripped is not None
+    assert leaders.table() == {"prod": ("b", 1_000 + TIMEOUT + 1)}
+    # The old leader is now a non-leader like any other.
+    assert _accept(leaders, _sample("a"), 1_000 + TIMEOUT + 2) == (None, None)
+
+
+def test_does_not_take_over_at_exactly_timeout():
+    leaders = HaLeaders(CONFIG)
+    _accept(leaders, _sample("a"), 1_000)
+    assert _accept(leaders, _sample("b"), 1_000 + TIMEOUT) == (None, None)
+    assert leaders.table() == {"prod": ("a", 1_000)}
+
+
+def test_passes_samples_without_either_label():
+    leaders = HaLeaders(CONFIG)
+    labels = _sample(None, cluster=None)
+    assert _accept(leaders, labels, 1_000) == (labels, None)
+    assert leaders.table() == {}
+
+
+def test_rejects_replica_without_cluster():
+    leaders = HaLeaders(CONFIG)
+    with pytest.raises(MissingClusterLabel, match="^replica label without a cluster label$"):
+        leaders.batch().decide(_sample("a", cluster=None), 1_000)
+    assert leaders.table() == {}
+
+
+def test_rejects_cluster_without_replica():
+    leaders = HaLeaders(CONFIG)
+    with pytest.raises(MissingReplicaLabel, match="^cluster label without a replica label$"):
+        leaders.batch().decide(_sample(None), 1_000)
+    assert leaders.table() == {}
+
+
+def test_both_refusals_are_value_errors():
+    # The store reports a ValueError per sample as a 400 reason, as it does
+    # an out-of-order sample: one except clause, not one per HA error.
+    assert issubclass(MissingClusterLabel, ValueError)
+    assert issubclass(MissingReplicaLabel, ValueError)
+
+
+def test_strips_only_the_replica_label():
+    leaders = HaLeaders(CONFIG)
+    stripped, _ = _accept(leaders, _sample("a"), 1_000)
+    assert stripped == {"__name__": "cpu", "instance": "web-1", "gregoreo_cluster": "prod"}
+
+
+def test_undo_restores_leader_and_last_seen():
+    leaders = HaLeaders(CONFIG)
+    _accept(leaders, _sample("a"), 1_000)
+    batch = leaders.batch()
+
+    # The leader's sample, taken back: the next decision sees the old last_seen.
+    batch.decide(_sample("a"), 20_000)
+    batch.undo()
+    assert batch.decide(_sample("b"), 1_000 + TIMEOUT + 1)[1] == HaLeaderChanged(
+        "prod", "a", "b", 1_000 + TIMEOUT + 1
+    )
+    # A takeover, taken back: "a" leads again within this batch.
+    batch.undo()
+    assert batch.decide(_sample("a"), 2_000) == (_strip(_sample("a")), None)
+
+    # An election in a new cluster, taken back: the next replica is elected.
+    batch.decide(_sample("x", cluster="dev"), 5_000)
+    batch.undo()
+    assert batch.decide(_sample("y", cluster="dev"), 6_000)[1] == HaLeaderChanged(
+        "dev", None, "y", 6_000
+    )
+    # Undo never touches what is applied: the batch is all on the side.
+    assert leaders.table() == {"prod": ("a", 1_000)}
+
+
+def test_undo_takes_back_only_the_last_decision():
+    leaders = HaLeaders(CONFIG)
+    _accept(leaders, _sample("a"), 1_000)
+    batch = leaders.batch()
+    batch.decide(_sample("a"), 9_000)
+    batch.decide(_sample("a", instance="web-2"), 20_000)
+    batch.undo()
+    # last_seen is the batch's 9_000 again, not 20_000 nor the applied 1_000.
+    assert batch.decide(_sample("b"), 9_000 + TIMEOUT) == (None, None)
+    assert batch.decide(_sample("b"), 9_000 + TIMEOUT + 1)[1] == HaLeaderChanged(
+        "prod", "a", "b", 9_000 + TIMEOUT + 1
+    )
+
+
+def test_undo_of_a_pass_or_a_drop_changes_nothing():
+    leaders = HaLeaders(CONFIG)
+    _accept(leaders, _sample("a"), 1_000)
+    batch = leaders.batch()
+    batch.decide(_sample("a"), 9_000)
+    batch.decide(_sample(None, cluster=None), 9_500)  # passes: nothing to take back
+    batch.undo()
+    batch.decide(_sample("b"), 10_000)  # dropped: nothing to take back
+    batch.undo()
+    # The leader's 9_000 still counts in this batch: 9_000 + TIMEOUT is not passed.
+    assert batch.decide(_sample("b"), 9_000 + TIMEOUT) == (None, None)
+
+
+def test_undo_twice_or_before_any_decision_is_a_bug():
+    batch = HaLeaders(CONFIG).batch()
+    with pytest.raises(RuntimeError, match="nothing to undo"):
+        batch.undo()
+    batch.decide(_sample("a"), 1_000)
+    batch.undo()
+    with pytest.raises(RuntimeError, match="nothing to undo"):
+        batch.undo()
+
+
+def test_a_refused_decision_leaves_nothing_to_undo():
+    batch = HaLeaders(CONFIG).batch()
+    batch.decide(_sample("a"), 1_000)
+    with pytest.raises(MissingReplicaLabel):
+        batch.decide(_sample(None), 2_000)
+    with pytest.raises(RuntimeError, match="nothing to undo"):
+        batch.undo()
+
+
+def test_a_batch_sees_its_own_earlier_decisions():
+    batch = HaLeaders(CONFIG).batch()
+    assert batch.decide(_sample("a"), 1_000)[1] == HaLeaderChanged("prod", None, "a", 1_000)
+    assert batch.decide(_sample("b"), 2_000) == (None, None)
+    assert batch.decide(_sample("a"), 20_000)[1] is None
+    assert batch.decide(_sample("b"), 20_000 + TIMEOUT) == (None, None)
+
+
+def test_two_clusters_are_independent():
+    leaders = HaLeaders(CONFIG)
+    _accept(leaders, _sample("a", cluster="eu"), 1_000)
+    _accept(leaders, _sample("a", cluster="us"), 1_000)
+    _accept(leaders, _sample("a", cluster="eu"), 100_000)  # eu's leader stays alive
+    # us's leader went silent: b takes over there, and eu is untouched.
+    _, change = _accept(leaders, _sample("b", cluster="us"), 100_000)
+    assert change == HaLeaderChanged("us", "a", "b", 100_000)
+    assert _accept(leaders, _sample("b", cluster="eu"), 100_001) == (None, None)
+    assert leaders.table() == {"eu": ("a", 100_000), "us": ("b", 100_000)}
+
+
+def test_config_none_passes_everything():
+    leaders = HaLeaders(None)
+    for labels in (_sample("a"), _sample("a", cluster=None), _sample(None), _sample(None, None)):
+        assert leaders.batch().decide(labels, 1_000) == (labels, None)
+        leaders.observe(Labels.of(labels), 1_000)
+    assert leaders.table() == {}
+
+
+def test_other_label_names_are_used_when_configured():
+    leaders = HaLeaders(HaConfig("cluster", "replica", 1))
+    labels = {"__name__": "cpu", "cluster": "c", "replica": "r", "__replica__": "kept"}
+    stripped, change = _accept(leaders, labels, 5)
+    assert stripped == {"__name__": "cpu", "cluster": "c", "__replica__": "kept"}
+    assert change == HaLeaderChanged("c", None, "r", 5)
+    assert _accept(leaders, {**labels, "replica": "s"}, 7)[1] == HaLeaderChanged("c", "r", "s", 7)
+
+
+# --- applying, observing, restoring (what replay and snapshots use) -----------------------
+
+
+def test_observe_moves_last_seen_only_for_a_cluster_with_a_leader():
+    leaders = HaLeaders(CONFIG)
+    leaders.apply(HaLeaderChanged("prod", None, "a", 1_000))
+    leaders.observe(Labels.of(_strip(_sample("a"))), 5_000)
+    leaders.observe(Labels.of(_strip(_sample("a"))), 4_000)  # older: last_seen stays
+    leaders.observe(Labels.of({"__name__": "cpu"}), 9_000)  # no cluster label
+    # A cluster with no leader: no accepted sample under HA ever had it, so
+    # there is no last_seen to move (a series kept from before HA was on).
+    leaders.observe(Labels.of(_strip(_sample("x", cluster="old"))), 9_000)
+    assert leaders.table() == {"prod": ("a", 5_000)}
+
+
+def test_a_leader_change_sets_last_seen_to_its_time():
+    leaders = HaLeaders(CONFIG)
+    leaders.apply(HaLeaderChanged("prod", None, "a", 1_000))
+    leaders.observe(Labels.of(_strip(_sample("a"))), 9_000)
+    leaders.apply(HaLeaderChanged("prod", "a", "b", 50_000))
+    assert leaders.table() == {"prod": ("b", 50_000)}
+
+
+def test_a_config_applied_changes_the_policy_and_keeps_the_leaders():
+    leaders = HaLeaders(None)
+    leaders.apply(HaConfigApplied(CONFIG, 0))
+    assert leaders.config == CONFIG
+    _accept(leaders, _sample("a"), 1_000)
+    leaders.apply(HaConfigApplied(None, 0))
+    assert leaders.config is None
+    assert leaders.table() == {"prod": ("a", 1_000)}
+    assert leaders.batch().decide(_sample("b"), 2_000) == (_sample("b"), None)
+
+
+def test_restore_replaces_table_and_config():
+    leaders = HaLeaders(None)
+    _accept(leaders, _sample("a"), 1_000)
+    table = {"prod": ("b", 7_000)}
+    leaders.restore(table, CONFIG)
+    table["prod"] = ("x", 0)  # the caller's dict is not kept
+    assert (leaders.table(), leaders.config) == ({"prod": ("b", 7_000)}, CONFIG)
+    assert _accept(leaders, _sample("a"), 7_000 + TIMEOUT) == (None, None)
+
+
+def test_table_is_a_copy():
+    leaders = HaLeaders(CONFIG)
+    _accept(leaders, _sample("a"), 1_000)
+    leaders.table()["prod"] = ("z", 0)
+    assert leaders.table() == {"prod": ("a", 1_000)}
+
+
+# --- the configuration and the event refuse what the policy can't mean -------------------
+
+
+def test_ha_config_defaults_follow_adr_0035():
+    assert HaConfig() == HaConfig("gregoreo_cluster", "__replica__", 30_000)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"cluster_label": ""}, "label names must not be empty"),
+        ({"replica_label": ""}, "label names must not be empty"),
+        ({"cluster_label": "x", "replica_label": "x"}, "must differ"),
+        ({"cluster_label": "__name__"}, "can't be '__name__'"),
+        ({"replica_label": "__name__"}, "can't be '__name__'"),
+        ({"failover_timeout_ms": 0}, "failover_timeout"),
+        ({"failover_timeout_ms": 2**64}, "failover_timeout"),
+    ],
+)
+def test_ha_config_refuses_what_has_no_meaning(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        HaConfig(**kwargs)
+
+
+def test_a_leader_change_changes_the_leader():
+    with pytest.raises(ValueError, match="previous leader is the new one"):
+        HaLeaderChanged("prod", "a", "a", 1)
+
+
+# --- properties ------------------------------------------------------------------
+
+_CLUSTERS = st.sampled_from(["eu", "us"])
+_REPLICAS = st.sampled_from(["a", "b", "c"])
+# Small timeouts against timestamps in a small range, so takeovers, drops
+# and exact-timeout ties all happen often.
+_TIMEOUTS = st.integers(1, 20)
+_STREAM = st.lists(st.tuples(_CLUSTERS, _REPLICAS, st.integers(0, 200)), max_size=60)
+
+
+def _strip(labels: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in labels.items() if k != "__replica__"}
+
+
+def _run(timeout: int, stream, batch_size: int):
+    """Decide the stream in batches of `batch_size`, applying each batch afterwards
+    as the store does. Returns the decisions and the leaders."""
+    leaders = HaLeaders(HaConfig(failover_timeout_ms=timeout))
+    decisions = []
+    for start in range(0, len(stream), batch_size):
+        batch = leaders.batch()
+        decided = [
+            (batch.decide(_sample(r, cluster=c), t), t)
+            for c, r, t in stream[start : start + batch_size]
+        ]
+        for (stripped, change), t in decided:
+            if change is not None:
+                leaders.apply(change)
+            if stripped is not None:
+                leaders.observe(Labels.of(stripped), t)
+        decisions += [d for d, _ in decided]
+    return decisions, leaders
+
+
+@given(_TIMEOUTS, _STREAM)
+def test_one_leader_per_cluster_and_only_its_samples_are_accepted(timeout, stream):
+    decisions, _ = _run(timeout, stream, 1)
+    leader: dict[str, str] = {}
+    for (cluster, replica, _), (stripped, change) in zip(stream, decisions, strict=True):
+        if change is not None:
+            # Each change replaces the one leader there was, with another.
+            assert (change.cluster, change.previous) == (cluster, leader.get(cluster))
+            assert change.leader == replica
+            leader[cluster] = replica
+        # Accepted means it came from the leader, at that moment.
+        assert (stripped is not None) is (leader.get(cluster) == replica)
+
+
+@given(_TIMEOUTS, _STREAM)
+def test_a_takeover_happens_only_strictly_after_the_timeout(timeout, stream):
+    leaders = HaLeaders(HaConfig(failover_timeout_ms=timeout))
+    for cluster, replica, t in stream:
+        before = leaders.table().get(cluster)
+        stripped, change = _accept(leaders, _sample(replica, cluster=cluster), t)
+        if before is None:
+            assert change == HaLeaderChanged(cluster, None, replica, t)
+            continue
+        leader, last_seen = before
+        if replica == leader:
+            assert (stripped is not None, change) == (True, None)
+        elif t > last_seen + timeout:
+            assert change == HaLeaderChanged(cluster, leader, replica, t)
+        else:
+            assert (stripped, change) == (None, None)
+
+
+@given(_TIMEOUTS, _STREAM, st.integers(1, 8))
+def test_decisions_depend_on_sample_timestamps_only(timeout, stream, batch_size):
+    # The same input in the same order gives the same decisions: twice, in
+    # batches of any size (a merged batch decides as its samples one by one),
+    # and with every clock the process has made unreadable.
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("time", "time_ns", "monotonic", "monotonic_ns", "perf_counter"):
+            patch.setattr(time, name, _no_clock)
+        first, leaders = _run(timeout, stream, 1)
+        again, again_leaders = _run(timeout, stream, 1)
+        merged, merged_leaders = _run(timeout, stream, batch_size)
+    assert first == again == merged
+    assert leaders.table() == again_leaders.table() == merged_leaders.table()
+
+
+def _no_clock(*_args):
+    raise AssertionError("the HA policy read a clock")
+
+
+@given(_TIMEOUTS, _STREAM)
+def test_replaying_the_accepted_stream_gives_the_same_leaders(timeout, stream):
+    # Replay sees only what was written: the changes, and the accepted
+    # samples without their replica label. It must arrive at the same table.
+    decisions, live = _run(timeout, stream, 1)
+    replayed = HaLeaders(HaConfig(failover_timeout_ms=timeout))
+    for (_, _, t), (stripped, change) in zip(stream, decisions, strict=True):
+        if change is not None:
+            replayed.apply(change)
+        if stripped is not None:
+            replayed.observe(Labels.of(stripped), t)
+    assert replayed.table() == live.table()
+
+
+@given(
+    _TIMEOUTS,
+    _STREAM,
+    _CLUSTERS,
+    _REPLICAS,
+    st.integers(0, 200),
+    st.booleans(),
+)
+def test_a_lone_label_is_always_rejected(timeout, stream, cluster, replica, t, keep_cluster):
+    _, leaders = _run(timeout, stream, 1)
+    before = leaders.table()
+    labels = _sample(None, cluster=cluster) if keep_cluster else _sample(replica, cluster=None)
+    error = MissingReplicaLabel if keep_cluster else MissingClusterLabel
+    batch = leaders.batch()
+    with pytest.raises(error):
+        batch.decide(labels, t)
+    assert leaders.table() == before
+
+
+_MANY_CLUSTERS = st.sampled_from(["eu", "us", "ap"])
+_MIXED = st.lists(st.tuples(_MANY_CLUSTERS, _REPLICAS, st.integers(0, 200)), max_size=60)
+
+
+@given(_TIMEOUTS, _MIXED, st.integers(1, 8))
+def test_each_cluster_decides_as_if_it_were_alone(timeout, stream, batch_size):
+    # Mixed in one stream, merged into batches of any size, each cluster's
+    # decisions are exactly those of its own substream decided alone.
+    mixed, _ = _run(timeout, stream, batch_size)
+    for cluster in {c for c, _, _ in stream}:
+        indexes = [i for i, (c, _, _) in enumerate(stream) if c == cluster]
+        alone, _ = _run(timeout, [stream[i] for i in indexes], 1)
+        assert [mixed[i] for i in indexes] == alone
+
+
+@given(
+    _TIMEOUTS,
+    st.lists(st.tuples(_CLUSTERS, _REPLICAS, st.integers(0, 200), st.booleans()), max_size=60),
+    st.integers(1, 8),
+)
+def test_decide_then_undo_is_never_deciding(timeout, stream, batch_size):
+    # The path of a sample the registry refuses, or finds a duplicate (it
+    # writes nothing, so replay never sees it): decide, then undo, and drop
+    # the change it returned. That must equal never having decided it, for
+    # every later decision and for the leaders after the batch is applied.
+    def run(undo: bool):
+        # The same batches either way: a refused sample is decided and
+        # undone, or skipped as if it had never been there.
+        leaders = HaLeaders(HaConfig(failover_timeout_ms=timeout))
+        decisions = []
+        for start in range(0, len(stream), batch_size):
+            batch, kept = leaders.batch(), []
+            for c, r, t, refused in stream[start : start + batch_size]:
+                if refused:
+                    if undo:
+                        batch.decide(_sample(r, cluster=c), t)
+                        batch.undo()
+                    continue
+                kept.append((batch.decide(_sample(r, cluster=c), t), t))
+            for (stripped, change), t in kept:
+                if change is not None:
+                    leaders.apply(change)
+                if stripped is not None:
+                    leaders.observe(Labels.of(stripped), t)
+            decisions += [d for d, _ in kept]
+        return decisions, leaders.table()
+
+    with_undo, never = run(undo=True), run(undo=False)
+    assert with_undo == never

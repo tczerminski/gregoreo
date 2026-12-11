@@ -1,9 +1,10 @@
 """Everything the store needs to start from a point in the log instead of its beginning."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from gregoreo.domain.checks.base import Notification
 from gregoreo.domain.events import ConfigApplied
+from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.series import SeriesId
 
@@ -23,6 +24,13 @@ class Snapshot:
     (-1 for none), as in Delivered.up_to. `last_timestamps`: the newest sample
     time per series, for the out-of-order guard. `config`: the last
     ConfigApplied, whose identities are the checks that were running.
+    `ha_config`: the HA policy in force (None: off), and `ha_leaders`: each
+    HA cluster's (leader, last_seen), HaLeaders.table() (docs/adr/0034).
+    Both survive retention only here: the changes and samples they came
+    from age out with their segments.
+
+    The HA fields have defaults, HA off and no leaders, which is also what a
+    log that never had HA holds; the store fills them from its HaLeaders.
     """
 
     lsn: int
@@ -32,3 +40,5 @@ class Snapshot:
     open_alerts: OpenAlertsState
     last_timestamps: dict[SeriesId, int]
     config: ConfigApplied | None
+    ha_config: HaConfig | None = None
+    ha_leaders: dict[str, tuple[str, int]] = field(default_factory=dict)

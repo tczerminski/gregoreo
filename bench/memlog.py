@@ -1,6 +1,6 @@
 from collections.abc import Callable, Iterator, Sequence
 
-from gregoreo.domain import ConfigApplied, Delivered, DomainEvent, Recorded
+from gregoreo.domain import ConfigApplied, Delivered, DomainEvent, HaConfigApplied, Recorded
 from gregoreo.domain.audit import Audited, AuditEntry
 from gregoreo.domain.snapshot import Snapshot
 
@@ -22,7 +22,7 @@ class MemoryEventLog:
         for index, count in enumerate(batch):
             yield index, [self._next() for _ in range(count)]
 
-    def append[E: (Delivered, ConfigApplied)](self, event: E) -> list[Recorded[E]]:
+    def append[E: (Delivered, ConfigApplied, HaConfigApplied)](self, event: E) -> list[Recorded[E]]:
         return [Recorded(self._next(), event)]
 
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
@@ -34,6 +34,9 @@ class MemoryEventLog:
 
     def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
         return None, iter(())
+
+    def first_snapshot(self) -> None:
+        return None  # nothing kept, so nothing to seed HA leaders from
 
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
         raise NotImplementedError("the memory log keeps no history")

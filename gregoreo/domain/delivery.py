@@ -58,7 +58,7 @@ class Delivery:
     at: int
 
     @classmethod
-    def of(cls, notification: Notification, receipt: Receipt, at: int) -> "Delivery":
+    def of(cls, notification: Notification, receipt: Receipt, at: int) -> Delivery:
         removed = isinstance(notification, CheckRemoved)
         return cls(
             notification.check,

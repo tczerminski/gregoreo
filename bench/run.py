@@ -140,7 +140,7 @@ def _git(*args: str) -> str:
         return subprocess.run(
             ["git", *args], capture_output=True, text=True, check=True, cwd=RESULTS.parent
         ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
+    except OSError, subprocess.CalledProcessError:
         return "unknown"
 
 

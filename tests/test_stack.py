@@ -1,3 +1,5 @@
+import pytest
+
 from bench.rules import Rule, make_rules
 from bench.stack import (
     STACK_PRESETS,
@@ -88,3 +90,231 @@ def test_gregoreo_node_scales_every_rule_of_the_mixed_set():
 
     workload = Workload.generate("mixed", 1000, 30, 7)
     assert len([scaled(r, 10_000) for r in make_rules(workload, 100)]) == 100
+
+
+# --- the input path: remote write into both stacks (ADR 0014, ADR 0033) ------
+#
+# The fakes below stand in for the processes and the clock, not for HTTP:
+# the harness really POSTs to a local server, so the URL, the headers and
+# the bodies checked are the ones VictoriaMetrics and gregoreo would get.
+
+
+def test_bench_encoder_matches_the_reference_byte_for_byte():
+    from bench import remote_write_client
+    from gregoreo.infrastructure.remote_write import TimeSeries
+    from tests import rw_reference
+
+    series = [
+        TimeSeries((("__name__", "a"), ("job", "j")), ((1, 0.5), (2, -1e300)), 0),
+        TimeSeries((("__name__", "b"), ("x", "ż\n")), (), 2),
+        TimeSeries((), ((-5, float("inf")),), 0),
+    ]
+    for snappy in (True, False):
+        assert remote_write_client.encode_write_request(
+            series, snappy=snappy
+        ) == rw_reference.encode_write_request(series, snappy=snappy)
+    assert remote_write_client.encode_write_request([]) == rw_reference.encode_write_request([])
+
+
+class _Recorder:
+    """A local HTTP server that answers 204 and keeps (path, headers, body) of every POST."""
+
+    def __init__(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        self.requests = []
+        lock = threading.Lock()
+        recorder = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                with lock:
+                    recorder.requests.append((self.path, self.headers, body))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class _Proc:
+    """subprocess.Popen without a process: keeps its args, is always running until stopped."""
+
+    started: list[list[str]] = []
+
+    def __init__(self, args, **_):
+        import os
+
+        self.args = [str(a) for a in args]
+        self.pid = os.getpid()
+        self._stopped = False
+        _Proc.started.append(self.args)
+
+    def poll(self):
+        return 0 if self._stopped else None
+
+    def terminate(self):
+        self._stopped = True
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):  # pragma: no cover (wait never times out here)
+        self._stopped = True
+
+
+class _Meter:
+    def __init__(self, procs):
+        pass
+
+    def start(self):
+        pass
+
+    def stop(self):
+        return {"window_s": 0.0}
+
+
+@pytest.fixture
+def recorder(monkeypatch, tmp_path):
+    """Both runners wired to a _Recorder: no binaries, no processes, 10 ms scrapes."""
+    import bench.stack as stack
+
+    rec = _Recorder()
+    _Proc.started = []
+    monkeypatch.setattr(stack, "_free_port", lambda: rec.port)
+    monkeypatch.setattr(stack, "_wait_healthy", lambda url: None)
+    monkeypatch.setattr(stack, "binary", lambda name: tmp_path / name)
+    monkeypatch.setattr(stack.subprocess, "Popen", _Proc)
+    monkeypatch.setattr(stack, "_Meter", _Meter)
+    monkeypatch.setattr(stack, "SCRAPE_S", 0.01)
+    monkeypatch.setattr(stack, "WARMUP_S", 0)
+    monkeypatch.setattr(stack, "LEAD_S", 0)
+    yield rec
+    rec.close()
+
+
+def _run_both(tmp_path, workload, ticks, **cfg):
+    import bench.stack as stack
+
+    for system in ("vm", "gregoreo"):
+        d = tmp_path / system
+        d.mkdir()
+        config = StackConfig(system, workload.n, 0, **cfg)
+        if system == "vm":
+            stack._run_vm(config, workload, [], d, ticks)
+        else:
+            stack._run_gregoreo(config, workload, d, ticks)
+
+
+def _decoded(request):
+    from gregoreo.infrastructure.http_ingest import decode_write_request
+
+    _, headers, body = request
+    samples, errors = decode_write_request(headers, body)
+    assert errors == []
+    return samples
+
+
+def test_stack_drives_both_through_api_v1_write(recorder, tmp_path):
+    import bench.stack as stack
+
+    workload = Workload.generate("mixed", 2500, 30, 7)  # more than one request's worth
+    _run_both(tmp_path, workload, ticks=2)
+
+    requests = recorder.requests
+    # 2 stacks x 2 scrapes x ceil(2500 / 2000) requests per scrape.
+    assert len(requests) == 2 * 2 * 2
+    for path, headers, _ in requests:
+        assert path == "/api/v1/write"
+        assert headers["Content-Encoding"] == "snappy"
+        assert headers["Content-Type"] == "application/x-protobuf"
+        assert headers["X-Prometheus-Remote-Write-Version"] == "0.1.0"
+    assert max(len(_decoded(r)) for r in requests) == stack.SAMPLES_PER_REQUEST
+
+    # Each stack got every series of every scrape, with the workload's values
+    # and labels plus the metric name, at one timestamp per scrape.
+    per_stack = len(requests) // 2
+    for part in (requests[:per_stack], requests[per_stack:]):
+        samples = [s for r in part for s in _decoded(r)]
+        assert len(samples) == 2 * 2500
+        by_ts: dict[int, list] = {}
+        for labels, ts, value in samples:
+            by_ts.setdefault(ts, []).append((labels, value))
+        assert len(by_ts) == 2
+        for t, ts in enumerate(sorted(by_ts)):
+            got = by_ts[ts]
+            assert [v for _, v in got] == workload.scrape(t)
+            assert [lb for lb, _ in got] == [
+                {"__name__": "bench_value", **workload.labels[i]} for i in range(2500)
+            ]
+
+    vm_args, node_args = _Proc.started
+    assert not any(a.startswith(("-dedup", "-relabelConfig")) for a in vm_args)
+    assert "--ha" not in node_args
+
+
+def test_ha_run_sends_two_replicas(recorder, tmp_path):
+    import bench.stack as stack
+
+    workload = Workload.generate("mixed", 100, 30, 7)
+    _run_both(tmp_path, workload, ticks=3, ha=True)
+
+    replicas: dict[str, list] = {}
+    for request in recorder.requests:
+        for labels, ts, value in _decoded(request):
+            assert labels["gregoreo_cluster"] == stack.HA_CLUSTER
+            replicas.setdefault(labels.pop("__replica__"), []).append((labels, ts, value))
+    # Two replicas, each with every sample of both stacks' runs, the same
+    # samples: an HA pair scrapes the same targets.
+    assert sorted(replicas) == ["r0", "r1"]
+    assert len(replicas["r0"]) == 2 * 3 * 100
+    assert sorted(replicas["r0"], key=repr) == sorted(replicas["r1"], key=repr)
+
+    vm_args, node_args = _Proc.started
+    # VictoriaMetrics has no leader: an HA pair there is the replica label
+    # dropped on ingestion and the two copies deduplicated per scrape interval.
+    assert f"-dedup.minScrapeInterval={stack.SCRAPE_S}s" in vm_args
+    [relabel] = [a.split("=", 1)[1] for a in vm_args if a.startswith("-relabelConfig=")]
+    text = (tmp_path / "vm" / "relabel.yml").read_text()
+    assert relabel == str(tmp_path / "vm" / "relabel.yml")
+    assert "action: labeldrop" in text and "regex: __replica__" in text
+    assert "--ha" in node_args
+
+
+def test_text_protocol_still_available(recorder, tmp_path):
+    workload = Workload.generate("mixed", 50, 30, 7)
+    _run_both(tmp_path, workload, ticks=2, protocol="text")
+
+    assert len(recorder.requests) == 2 * 2
+    for path, _, body in recorder.requests:
+        assert path == "/api/v1/import/prometheus"
+        lines = body.decode().splitlines()
+        assert len(lines) == 50
+        assert lines[0].startswith('bench_value{instance="i0",job="j00",metric="m0",series="0"} ')
+
+
+def test_text_protocol_carries_the_replica_label_too(recorder, tmp_path):
+    workload = Workload.generate("mixed", 5, 30, 7)
+    _run_both(tmp_path, workload, ticks=1, protocol="text", ha=True)
+
+    bodies = sorted(body.decode() for _, _, body in recorder.requests)
+    assert len(bodies) == 2 * 2
+    assert sum('__replica__="r0"' in b for b in bodies) == 2
+    assert all(b.count('gregoreo_cluster="bench"') == 5 for b in bodies)
+
+
+def test_config_names_say_how_the_stack_was_fed():
+    assert StackConfig("vm", 10, 0).name == "vm-n10-k0"
+    assert StackConfig("vm", 10, 0, protocol="text", ha=True).name == "vm-n10-k0-text-ha"
+    with pytest.raises(ValueError, match="protocol"):
+        StackConfig("vm", 10, 0, protocol="json")

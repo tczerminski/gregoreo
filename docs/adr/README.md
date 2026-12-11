@@ -17,16 +17,16 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0010 | [latest() answers from an inverted label index](0010-inverted-label-index-for-reads.md) | Accepted |
 | 0011 | [Route samples only to the projections that select their series](0011-route-samples-per-series.md) | Accepted |
 | 0012 | [Push vs poll benchmark on a virtual clock, validated in real time](0012-benchmark-methodology.md) | Accepted; cost comparison superseded by 0014 |
-| 0013 | [Group commit as one WAL record per batch](0013-group-commit-one-record-per-batch.md) | Accepted |
+| 0013 | [Group commit as one WAL record per batch](0013-group-commit-one-record-per-batch.md) | Accepted; refined 2026-12-11 |
 | 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted |
-| 0015 | [HTTP ingestion: Prometheus' text format, one request per batch](0015-http-ingestion-prometheus-text.md) | Accepted |
+| 0015 | [HTTP ingestion: Prometheus' text format, one request per batch](0015-http-ingestion-prometheus-text.md) | Accepted; refined by 0033 |
 | 0016 | [Benchmarks run in CI; the README shows the latest master's charts](0016-benchmarks-in-ci-charts-in-the-readme.md) | Accepted |
 | 0017 | [Delivered is a domain event: what, to whom, how, where, when](0017-delivered-is-a-domain-event.md) | Accepted |
 | 0018 | [One file is the source of truth; derived files are allowed](0018-one-source-of-truth-file-derived-files-allowed.md) | Accepted; refined by 0025 (segments, series catalog); second stateful file (the audit log) by 0031 |
 | 0019 | [The WAL is the truth within retention; older history goes out through plugins](0019-retention-wal-truth-within-retention-history-to-plugins.md) | Accepted (direction); the window refined by 0029; decision history kept by the audit log, 0031 |
 | 0020 | [Scale out by sharding, Kubernetes-native, with an operator and CRDs](0020-sharding-kubernetes-native-operator.md) | Accepted (direction) |
 | 0021 | [Charts are drawn twice: light, and a chosen dark theme](0021-charts-in-light-and-dark.md) | Accepted |
-| 0022 | [The Python prototype aims at correct features; performance waits for a Rust rewrite](0022-python-prototype-correctness-first-rust-later.md) | Accepted |
+| 0022 | [The Python prototype aims at correct features; performance waits for a Rust rewrite](0022-python-prototype-correctness-first-rust-later.md) | Accepted; refined by 0036 |
 | 0023 | [Core first, over a storage medium port](0023-core-first-over-a-storage-medium.md) | Accepted; crash model refined by 0024 |
 | 0024 | [Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders](0024-tested-like-sqlite.md) | Accepted |
 | 0025 | [The log is split into segments; series live on in a catalog](0025-segments-and-series-catalog.md) | Accepted; segment frame and rolling refined by 0027, drops in the catalog by 0030 |
@@ -37,3 +37,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0030 | [Dropping series: a record in the log, and the alerts it closes say so](0030-dropping-series.md) | Accepted |
 | 0031 | [The audit log: every domain fact but raw data, kept past retention](0031-audit-log.md) | Accepted |
 | 0032 | [Writes and alerting, and queries, are separate processes with separate SLAs](0032-serve-and-query-are-separate-processes.md) | Accepted (direction) |
+| 0033 | [Remote write ingestion: Prometheus remote write 1.0, decoded by hand](0033-remote-write-ingestion.md) | Accepted |
+| 0034 | [HA pairs: a leader per cluster, recorded in the log; label names](0034-ha-pairs-a-leader-per-cluster.md) | Accepted |
+| 0035 | [Label names: `gregoreo_` for ours that stay in the data, `__x__` for ones never stored](0035-label-names-gregoreo-prefix-and-dunder.md) | Accepted |
+| 0036 | [The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle](0036-target-language-rust.md) | Accepted |

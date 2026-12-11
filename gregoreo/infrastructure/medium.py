@@ -121,7 +121,7 @@ class MemoryRecordFile:
     crash loses nothing that `append` returned for.
     """
 
-    def __init__(self, medium: "MemoryMedium", file: _File) -> None:
+    def __init__(self, medium: MemoryMedium, file: _File) -> None:
         self._medium = medium
         self._file = file
         self._end: int | None = None
@@ -254,7 +254,7 @@ class MemoryMedium:
         self._check_alive()
         return self._files[name].size()
 
-    def crash(self) -> "MemoryMedium":
+    def crash(self) -> MemoryMedium:
         """What a restart sees: every file as durable, torn tails still torn.
 
         The old medium and its open files stop working, like the handles of a

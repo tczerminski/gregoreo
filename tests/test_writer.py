@@ -1,0 +1,845 @@
+"""One writer thread that merges requests (docs/adr/0033, "Writer thread").
+
+What is pinned here:
+- grouping changes nothing: a state machine sends the same requests to a
+  store one by one and, through the writer, merged in any consecutive groups;
+- with real threads, every request is answered once, and never before its
+  samples are durable;
+- the 503s: a full queue, a failed log (fail-stop), a stopping writer;
+- the store is called from the writer thread only.
+
+No test waits by sleeping: a gate in the store holds the writer where a test
+needs it, and events, semaphores and joins say when the other side got there.
+"""
+
+import contextlib
+import dataclasses
+import logging
+import os
+import socket
+import struct
+import threading
+import urllib.error
+import urllib.request
+from collections import Counter
+
+import pytest
+from hypothesis import settings
+from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+
+import gregoreo.infrastructure.wal as wal_module
+from gregoreo import open_memory_store, open_store
+from gregoreo.application.store import BatchResult
+from gregoreo.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
+from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.ha import HaConfig
+from gregoreo.infrastructure.event_log import WalEventLog
+from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, handler, serve
+from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.wal import WriteAheadLog
+from gregoreo.infrastructure.writer import (
+    MAX_BATCH_SAMPLES,
+    MAX_QUEUE,
+    LogFailed,
+    QueueFull,
+    Stopped,
+    Unavailable,
+    Writer,
+)
+
+CPU = {"__name__": "cpu"}
+WAIT = 10  # seconds: only ever reached when a test is already failing
+
+
+def _checks():
+    return [
+        ThresholdCheck("hot", CPU, 70.0, independent_by=["host"]),
+        NOfMCheck("late", CPU, 50.0, 2, 3),
+    ]
+
+
+class _Recorder:
+    """A notifier that records what it was given; refuses everything while `down`."""
+
+    def __init__(self):
+        self.sent = []
+        self.down = False
+
+    def notify(self, notification):
+        if self.down:
+            raise RuntimeError("notifier is down")
+        self.sent.append(notification)
+        return ()
+
+
+class _Gated:
+    """A store whose first `append_batch` waits for `release`, and calls `then` after it.
+
+    How a test holds the writer thread in the middle of a batch: requests
+    sent meanwhile wait in the queue, so the next batch merges them.
+    """
+
+    def __init__(self, store, then=lambda: None):
+        self.store = store
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self._then = then
+        self._first = True
+
+    def append_batch(self, samples):
+        if not self._first:
+            return self.store.append_batch(samples)
+        self._first = False
+        self.entered.set()
+        assert self.release.wait(WAIT), "the test never released the writer"
+        result = self.store.append_batch(samples)
+        self._then()
+        return result
+
+    def close(self):
+        self.store.close()
+
+
+@pytest.fixture
+def submitted(monkeypatch):
+    """A semaphore released once per request the server has queued for the writer."""
+    queued = threading.Semaphore(0)
+    original = Writer.submit
+
+    def counting(self, samples):
+        future = original(self, samples)
+        queued.release()
+        return future
+
+    monkeypatch.setattr(Writer, "submit", counting)
+    return queued
+
+
+def _wait_for(semaphore, n):
+    for _ in range(n):
+        assert semaphore.acquire(timeout=WAIT), "a request never reached the writer"
+
+
+@contextlib.contextmanager
+def _serving(store, **options):
+    """`serve` on a free port in a thread; shut down and joined on exit.
+
+    `on_fatal` defaults to doing nothing here: a test that fails while it
+    holds the writer must fail, not exit the test run (the default)."""
+    options.setdefault("on_fatal", lambda: None)
+    started = threading.Event()
+    box = {}
+
+    def ready(server):
+        box["server"] = server
+        started.set()
+
+    thread = threading.Thread(
+        target=serve, args=(store,), kwargs={"port": 0, "ready": ready, **options}, daemon=True
+    )
+    thread.start()
+    assert started.wait(WAIT), "server did not start"
+    server = box["server"]
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", server, thread
+    finally:
+        server.shutdown()
+        thread.join(WAIT)
+        assert not thread.is_alive(), "serve did not return"
+
+
+def _post(url, body):
+    req = urllib.request.Request(url + PATH, data=body.encode(), method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=WAIT) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+
+def _in_thread(target, *args):
+    """Run `target(*args)` in a thread; returns (thread, a box its result lands in)."""
+    box = []
+    thread = threading.Thread(target=lambda: box.append(target(*args)), daemon=True)
+    thread.start()
+    return thread, box
+
+
+def _join(thread):
+    thread.join(WAIT)
+    assert not thread.is_alive(), "a request was never answered"
+
+
+# --- grouping changes nothing (the central property) -------------------------------
+
+
+def _outcome(result: BatchResult) -> tuple:
+    """A request's answer without LSNs (ruling R2): those depend on grouping by design.
+
+    Which samples were written, which were duplicates, which a non-leader's
+    (docs/adr/0034), and why each rejected one was: everything the HTTP
+    answer is made of.
+    """
+    return (
+        tuple(lsn is not None for lsn in result.lsns),
+        tuple((i, type(e).__name__, str(e)) for i, e in result.rejected),
+        result.duplicates,
+        result.not_leader,
+    )
+
+
+_DATA = SeriesDefined | SampleAppended | HaLeaderChanged | HaConfigApplied
+
+
+def _data(store) -> list:
+    """The data events in order, the HA leader changes and configuration included
+    (an HA configuration without its wall-clock time: when each store opened)."""
+    return [
+        dataclasses.replace(r.event, at=0) if isinstance(r.event, HaConfigApplied) else r.event
+        for r in store._log.read()
+        if isinstance(r.event, _DATA)
+    ]
+
+
+def _decided(store, recorder) -> list:
+    """Every transition decided so far (sent, then owed), each with the sample that caused it."""
+    caused_by = {r.lsn: r.event for r in store._log.read()}
+    return [
+        (dataclasses.replace(n, lsn=0), caused_by[n.lsn]) for n in (*recorder.sent, *store.pending)
+    ]
+
+
+# Hosts h0-h2, a time a little before or after the machine's clock, a value
+# on either side of both checks' thresholds: requests that define series,
+# repeat samples (duplicates), go back in time and conflict (rejections).
+# And who sent it (docs/adr/0034): no HA pair, replica a or b of cluster
+# prod, or a sender with the cluster label alone (rejected); a replica
+# silent for two sends is taken over from, so leaders change often.
+_SENDERS = ["", "a", "b", "lone"]
+_SAMPLE = st.tuples(
+    st.integers(0, 2),
+    st.integers(-2, 1),
+    st.sampled_from([10.0, 60.0, 99.0]),
+    st.sampled_from(_SENDERS),
+)
+_REQUEST = st.lists(_SAMPLE, max_size=4)
+_HA = HaConfig(failover_timeout_ms=3)
+
+
+def _labels(host: int, sender: str) -> dict[str, str]:
+    labels = {**CPU, "host": f"h{host}"}
+    if sender:
+        labels["gregoreo_cluster"] = "prod"
+    if sender in ("a", "b"):
+        labels["__replica__"] = sender
+    return labels
+
+
+class MergedEqualsSequential(RuleBasedStateMachine):
+    """Store A gets each request alone; store B gets the same requests through the
+    writer, each group Hypothesis picks merged into one `append_batch` (or a few,
+    when a group is over the writer's cap of 5 samples). Same checks, same input.
+
+    Equal: the data events in order (HA leader changes and configuration
+    included), every decided transition with the sample that caused it, each
+    request's answer, and what was delivered by the end.
+
+    Not compared, because grouping legitimately changes them: `Delivered`
+    records (one per delivery round, and B has fewer rounds), record
+    boundaries (a merged batch is cut into 64 KiB records at other places),
+    LSNs (they follow from the boundaries), rolls and where snapshots fall
+    (they happen between batches). None of these is something a check
+    decides from or a sender is told.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.recorders = [_Recorder(), _Recorder()]
+        self.a, self.b = (
+            open_memory_store(MemoryMedium(), _checks(), r, ha=_HA) for r in self.recorders
+        )
+        self.writer = Writer(self.b, max_batch_samples=5)
+        self.t = 0
+
+    @rule(group=st.lists(_REQUEST, min_size=1, max_size=4))
+    def send(self, group):
+        self.t += 2
+        requests = [
+            [(_labels(h, sender), self.t + dt, value) for h, dt, value, sender in request]
+            for request in group
+        ]
+        alone = [_outcome(self.a.append_batch(request)) for request in requests]
+        futures = [self.writer.submit(request) for request in requests]
+        while not all(f.done() for f in futures):
+            assert self.writer.pump_once(), "requests queued, yet nothing to pump"
+        assert [_outcome(f.result()) for f in futures] == alone
+
+    @rule()
+    def notifier_goes_down_or_up(self):
+        for recorder in self.recorders:
+            recorder.down = not recorder.down
+
+    @invariant()
+    def the_same_data_and_decisions(self):
+        assert _data(self.b) == _data(self.a)
+        assert _decided(self.b, self.recorders[1]) == _decided(self.a, self.recorders[0])
+
+    def teardown(self):
+        for recorder, store in zip(self.recorders, (self.a, self.b), strict=True):
+            recorder.down = False
+            store.deliver()
+        a, b = ([dataclasses.replace(n, lsn=0) for n in r.sent] for r in self.recorders)
+        assert set(b) == set(a)
+        self.a.close()
+        self.writer.stop()
+
+
+test_merged_requests_equal_sequential_requests = MergedEqualsSequential.TestCase
+test_merged_requests_equal_sequential_requests.settings = settings(
+    max_examples=60, stateful_step_count=15, deadline=None
+)
+
+
+def test_a_request_is_answered_with_its_own_part_of_the_batch():
+    store = open_memory_store(MemoryMedium())
+    writer = Writer(store)
+    first = writer.submit([(CPU, 5, 1.0), (CPU, 4, 1.0)])  # the second is out of order
+    second = writer.submit([(CPU, 5, 1.0), (CPU, 6, 1.0), (CPU, 3, 1.0)])
+    assert writer.pump_once()
+    one, two = first.result(), second.result()
+    assert one.lsns[0] is not None and one.lsns[1] is None
+    assert [i for i, _ in one.rejected] == [1]
+    assert two.duplicates == (0,) and two.lsns[1] is not None
+    assert [i for i, _ in two.rejected] == [2]  # its own index, not the batch's
+    writer.stop()
+
+
+def test_a_request_hears_of_its_own_non_leader_samples():
+    store = open_memory_store(MemoryMedium(), ha=_HA)
+    writer = Writer(store)
+    first = writer.submit([(_labels(0, "a"), 1, 1.0), (_labels(0, "b"), 2, 1.0)])
+    second = writer.submit([(_labels(1, "b"), 2, 1.0), (_labels(1, "a"), 2, 1.0)])
+    assert writer.pump_once()
+    assert first.result().not_leader == (1,)
+    assert second.result().not_leader == (0,)  # its own index, not the batch's
+    writer.stop()
+
+
+def test_a_batch_takes_what_waits_up_to_the_cap():
+    calls = []
+    store = open_memory_store(MemoryMedium())
+
+    class Counting:
+        def append_batch(self, samples):
+            calls.append(len(samples))
+            return store.append_batch(samples)
+
+        def close(self):
+            store.close()
+
+    writer = Writer(Counting(), max_batch_samples=3)
+    for t in range(4):
+        writer.submit([(CPU, 2 * t, 1.0), (CPU, 2 * t + 1, 1.0)])
+    while writer.pump_once():
+        pass
+    # 2 + 2 reaches the cap of 3: the third request waits for the next batch.
+    # One request is never cut, so a batch is over the cap by less than one.
+    assert calls == [4, 4]
+    writer.stop()
+
+
+def test_the_defaults():
+    writer = Writer(open_memory_store(MemoryMedium()))
+    assert (writer.max_queue, writer.max_batch_samples) == (MAX_QUEUE, MAX_BATCH_SAMPLES)
+    assert (MAX_QUEUE, MAX_BATCH_SAMPLES) == (64, 50_000)  # the brief's values
+    writer.stop()
+
+
+def test_pumping_an_empty_queue_does_nothing():
+    writer = Writer(open_memory_store(MemoryMedium()))
+    assert not writer.pump_once()
+    writer.stop()
+
+
+# --- real threads -------------------------------------------------------------------
+
+
+def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
+    """16 clients x 50 requests. Each gets one answer, and when it does, its sample
+    is in a record that was synced already.
+
+    How "durable" is seen: the WAL's sync is wrapped to note the file's size
+    after each sync (an LSN is a byte offset, so everything before that size is
+    on disk). A client, once answered, reads the newest such point; the record
+    holding its sample must start before it.
+    """
+    synced: list[int] = []
+    sync = wal_module.sync
+
+    def noting(fd):
+        sync(fd)
+        synced.append(os.fstat(fd).st_size)
+
+    monkeypatch.setattr(wal_module, "sync", noting)
+    path = tmp_path / "wal.bin"
+    clients, requests = 16, 50
+    answers: list[tuple[int, int, int, int]] = []  # client, request, status, synced then
+    start = threading.Barrier(clients)
+
+    def client(url, c):
+        start.wait(WAIT)
+        for r in range(requests):
+            status, _ = _post(url, f'load{{client="{c}"}} {r} {r + 1}\n')
+            answers.append((c, r, status, synced[-1]))
+
+    with _serving(open_store(path)) as (url, _, _):
+        threads = [threading.Thread(target=client, args=(url, c)) for c in range(clients)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            _join(t)
+
+    assert sorted((c, r) for c, r, _, _ in answers) == [
+        (c, r) for c in range(clients) for r in range(requests)
+    ]
+    assert {status for _, _, status, _ in answers} == {204}
+    log = WalEventLog(WriteAheadLog(path))
+    try:
+        recorded = list(log.recover()[1])
+    finally:
+        log.close()
+    client_of = {
+        r.event.series_id: int(dict(r.event.labels.pairs)["client"])
+        for r in recorded
+        if isinstance(r.event, SeriesDefined)
+    }
+    written: dict[tuple[int, int], int] = {}  # (client, request) -> the LSN of its sample
+    for r in recorded:
+        if isinstance(r.event, SampleAppended):
+            key = client_of[r.event.series_id], int(r.event.sample.value)
+            assert key not in written, f"{key} written twice"
+            written[key] = r.lsn
+    assert len(written) == clients * requests
+    for c, r, _, durable in answers:
+        assert written[c, r] < durable, f"client {c} request {r} answered before its sync"
+
+
+def test_full_queue_is_503(submitted):
+    store = open_memory_store(MemoryMedium())
+    gated = _Gated(store)
+    with _serving(gated, max_queue=1) as (url, _, _):
+        held, held_answer = _in_thread(_post, url, "m 1 1")
+        assert gated.entered.wait(WAIT)  # the writer holds the first request
+        queued, queued_answer = _in_thread(_post, url, "m 2 2")
+        _wait_for(submitted, 2)  # the second fills the queue of one
+        status, body = _post(url, "m 3 3")
+        assert status == 503 and "queue" in body
+        gated.release.set()
+        _join(held)
+        _join(queued)
+    assert held_answer[0][0] == queued_answer[0][0] == 204
+
+
+def test_a_full_queue_refuses_at_once():
+    writer = Writer(open_memory_store(MemoryMedium()), max_queue=1)
+    writer.submit([(CPU, 1, 1.0)])
+    with pytest.raises(QueueFull):
+        writer.submit([(CPU, 2, 1.0)])
+    writer.stop()
+
+
+def test_before_submit_refuses_a_request_without_queueing_it():
+    # The test hook the container tests use to make gregoreo answer 503 for a
+    # while (tests/containers): what it raises is the request's answer, and
+    # nothing of the request reaches the queue.
+    refusing = True
+
+    def before_submit():
+        if refusing:
+            raise Unavailable("held by a test")
+
+    store = open_memory_store(MemoryMedium())
+    writer = Writer(store, before_submit=before_submit)
+    with pytest.raises(Unavailable, match="held by a test"):
+        writer.submit([(CPU, 1, 1.0)])
+    assert writer.pump_once() is False  # nothing was queued
+    refusing = False
+    future = writer.submit([(CPU, 1, 1.0)])
+    assert writer.pump_once() is True
+    assert future.result().lsns[0] is not None
+    writer.stop()
+
+
+def test_serve_answers_503_while_before_submit_refuses():
+    refusing = threading.Event()
+    refusing.set()
+
+    def before_submit():
+        if refusing.is_set():
+            raise Unavailable("held by a test")
+
+    with _serving(open_memory_store(MemoryMedium()), before_submit=before_submit) as (url, _, _):
+        status, body = _post(url, "m 1 1")
+        assert (status, body) == (503, "held by a test\n")
+        refusing.clear()
+        assert _post(url, "m 1 1") == (204, "")
+
+
+def test_serve_answers_503_after_the_write_while_after_write_refuses(tmp_path):
+    # The other test hook: the batch is durable, then the answer is a 503, so
+    # the sender resends what is written already, which is a duplicate.
+    refusing = threading.Event()
+    refusing.set()
+    results = []
+
+    def after_write(result):
+        results.append(result)
+        if refusing.is_set():
+            raise Unavailable("answer dropped by a test")
+
+    path = tmp_path / "wal.bin"
+    with _serving(open_store(path), after_write=after_write) as (url, _, _):
+        assert _post(url, "m 1 1") == (503, "answer dropped by a test\n")
+        refusing.clear()
+        assert _post(url, "m 1 1") == (204, "")  # the resend
+    [written, resent] = results
+    assert written.lsns[0] is not None and written.duplicates == ()
+    assert resent.lsns == (None,) and resent.duplicates == (0,)
+    log = WalEventLog(WriteAheadLog(path))
+    _, entries = log.recover()
+    assert [e.event.sample.value for e in entries if isinstance(e.event, SampleAppended)] == [1.0]
+    log.close()
+
+
+def _load(request: int, samples: int) -> str:
+    return "".join(f'load{{req="{request}"}} {t} {t}\n' for t in range(1, samples + 1))
+
+
+def test_log_failure_answers_503_to_all_waiting_and_exits(submitted):
+    """Fail-stop. A merged batch of four requests, 4,000 samples, needs a few
+    64 KiB records. The second write fails: some of the batch is durable, and
+    the store's memory is half applied. Every waiting request gets 503, the
+    process "exits" (`on_fatal`), and a restart plus a resend of everything
+    leaves each sample in the WAL once."""
+    medium = MemoryMedium()
+    store = open_memory_store(medium, _checks(), _Recorder())
+    gated = _Gated(store, then=lambda: medium.fail_after(2))
+    exited = threading.Event()
+    bodies = [_load(r, 1000) for r in range(5)]
+    with _serving(gated, on_fatal=exited.set) as (url, _, serving):
+        first, first_answer = _in_thread(_post, url, bodies[0])
+        assert gated.entered.wait(WAIT)
+        waiting = [_in_thread(_post, url, body) for body in bodies[1:]]
+        _wait_for(submitted, 5)
+        gated.release.set()
+        _join(first)
+        for thread, _ in waiting:
+            _join(thread)
+        assert exited.wait(WAIT)
+        serving.join(WAIT)  # fail-stop: serve returned by itself
+        assert not serving.is_alive()
+    assert first_answer[0][0] == 204
+    assert [answer[0][0] for _, answer in waiting] == [503] * 4
+    assert all("log failed" in answer[0][1] for _, answer in waiting)
+
+    after = medium.crash()
+    restarted = open_memory_store(after, _checks(), _Recorder())
+    durable = sum(isinstance(e, SampleAppended) for e in _data(restarted))
+    assert 1000 < durable < 5000, "the failure should fall inside the merged batch"
+    writer = Writer(restarted)
+    futures = [writer.submit(TextParser().parse(body, 0)[0]) for body in bodies]
+    while writer.pump_once():
+        pass
+    assert all(not f.result().rejected for f in futures)
+    samples = Counter(
+        (e.series_id, e.sample.timestamp) for e in _data(restarted) if isinstance(e, SampleAppended)
+    )
+    assert len(samples) == 5000 and set(samples.values()) == {1}
+    writer.stop()
+
+
+def test_after_a_log_failure_nothing_more_is_taken():
+    medium = MemoryMedium()
+    fatal = []
+    # A cap of one sample: the second request waits behind the first.
+    writer = Writer(
+        open_memory_store(medium), max_batch_samples=1, on_fatal=lambda: fatal.append(True)
+    )
+    medium.fail_after(1)
+    failed = writer.submit([(CPU, 1, 1.0)])
+    queued = writer.submit([(CPU, 2, 1.0)])
+    assert writer.pump_once()
+    assert fatal == [True]
+    for future in (failed, queued):
+        with pytest.raises(LogFailed) as error:
+            future.result()
+        assert error.value.__cause__ is not None  # what failed, for the log line
+    with pytest.raises(LogFailed):
+        writer.submit([(CPU, 3, 1.0)])
+    writer.stop()
+
+
+def test_a_vanished_client_does_not_stop_the_writer(submitted):
+    """Review Focus 3: a client that disconnects while its request waits for the
+    writer. The batch is still written, and failing to send that reply neither
+    stops the writer nor fails anyone else's request."""
+    store = open_memory_store(MemoryMedium())
+    gated = _Gated(store)
+    with _serving(gated) as (url, server, _):
+        held, held_answer = _in_thread(_post, url, "m 1 1")
+        assert gated.entered.wait(WAIT)
+        body = b"gone 1 1\n"
+        client = socket.create_connection(server.server_address[:2], timeout=WAIT)
+        client.sendall(
+            b"POST " + PATH.encode() + b" HTTP/1.0\r\n"
+            b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+        )
+        _wait_for(submitted, 2)
+        # Gone without reading the answer: a reset (linger 0), not a polite close.
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        client.close()
+        gated.release.set()
+        _join(held)
+        assert _post(url, "after 1 1") == (204, "")
+        assert store.latest({"__name__": "gone"})  # the vanished client's sample is written
+        assert store.latest({"__name__": "after"})
+    assert held_answer[0][0] == 204
+
+
+def test_stop_drains_with_503():
+    """What waits when the writer stops gets 503; the batch being written finishes."""
+    store = open_memory_store(MemoryMedium())
+    gated = _Gated(store)
+    writer = Writer(gated)
+    writer.start()
+    writing = writer.submit([(CPU, 1, 1.0)])
+    assert gated.entered.wait(WAIT)
+    waiting = [writer.submit([(CPU, 2, 1.0)]), writer.submit([(CPU, 3, 1.0)])]
+    stopping, _ = _in_thread(writer.stop)
+    for future in waiting:
+        with pytest.raises(Stopped):
+            future.result(WAIT)
+    with pytest.raises(Stopped):
+        writer.submit([(CPU, 4, 1.0)])
+    gated.release.set()
+    _join(stopping)
+    assert writing.result(WAIT).lsns[0] is not None
+    assert [s.timestamp for _, _, s in store.latest(CPU)] == [1]
+
+
+def _stalled(server, declared=100, sent=10):
+    """A connection that sends its headers and part of its body, then nothing more."""
+    client = socket.create_connection(server.server_address[:2], timeout=WAIT)
+    client.sendall(
+        b"POST " + PATH.encode() + b" HTTP/1.0\r\n"
+        b"Content-Length: " + str(declared).encode() + b"\r\n\r\n" + b"m" * sent
+    )
+    return client
+
+
+def test_a_stalled_connection_does_not_hold_off_fail_stop():
+    """A client that stops partway through its body (a slowloris, or a network
+    partition) must not keep the process from exiting after a log failure:
+    its handler gives up after the request timeout, and on_fatal follows."""
+    medium = MemoryMedium()
+    store = open_memory_store(medium)
+    medium.fail_after(1)
+    exited = threading.Event()
+    with _serving(store, timeout=0.2, on_fatal=exited.set) as (url, server, serving):
+        # Accepted first, so its handler runs before the failing request reaches the writer.
+        stalled = _stalled(server)
+        try:
+            assert _post(url, "m 1 1")[0] == 503
+            assert exited.wait(WAIT), "on_fatal never came: a stalled handler held the exit"
+            serving.join(WAIT)
+            assert not serving.is_alive()
+        finally:
+            stalled.close()
+
+
+def test_closing_the_server_waits_for_handlers_only_until_the_deadline():
+    """Even a handler stuck where no socket timeout reaches (here: waiting for a
+    writer that never answers) cannot hold the close past its deadline."""
+    store = open_memory_store(MemoryMedium())
+    gated = _Gated(store)
+    writer = Writer(gated)
+    writer.start()
+    server = _Server(("127.0.0.1", 0), handler(writer, WAIT), close_timeout=0.2)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    serving.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    held, answer = _in_thread(_post, url, "m 1 1")
+    assert gated.entered.wait(WAIT)
+    server.shutdown()
+    closing, _ = _in_thread(server.server_close)
+    closing.join(WAIT)
+    assert not closing.is_alive(), "server_close waited past its deadline"
+    assert held.is_alive()  # still waiting: the close did not wait for it
+    gated.release.set()
+    _join(held)
+    assert answer[0][0] == 204
+    writer.stop()
+    serving.join(WAIT)
+
+
+def test_a_client_gone_is_one_log_line_other_errors_keep_the_traceback(caplog, capsys):
+    server = _Server(("127.0.0.1", 0), handler(Writer(open_memory_store(MemoryMedium())), 1), 1)
+    try:
+        for gone in (ConnectionResetError("reset"), BrokenPipeError("pipe"), TimeoutError("slow")):
+            with caplog.at_level(logging.INFO, logger="gregoreo.infrastructure.http_ingest"):
+                try:
+                    raise gone
+                except OSError:
+                    server.handle_error(None, ("10.0.0.1", 1234))
+        assert capsys.readouterr().err == ""
+        assert len(caplog.records) == 3
+        assert all("10.0.0.1" in r.getMessage() and not r.exc_info for r in caplog.records)
+        try:
+            raise ValueError("a bug")
+        except ValueError:
+            server.handle_error(None, ("10.0.0.1", 1234))
+        assert "Traceback" in capsys.readouterr().err
+    finally:
+        server.server_close()
+
+
+def test_an_error_outside_the_store_call_is_fail_stop_too():
+    """Splitting the result, answering a request: anything the writer raises is
+    fail-stop, never a writer thread that dies and leaves every later request
+    waiting for ever."""
+    store = open_memory_store(MemoryMedium())
+
+    class Broken:
+        """A result whose rejections can be read once: the second request's split raises."""
+
+        def __init__(self, result):
+            self.lsns, self.duplicates, self._rejected = result.lsns, result.duplicates, result
+            self.not_leader = result.not_leader
+            self.reads = 0
+
+        @property
+        def rejected(self):
+            self.reads += 1
+            if self.reads > 1:
+                raise RuntimeError("a bug in the split")
+            return self._rejected.rejected
+
+    class Store:
+        def append_batch(self, samples):
+            return Broken(store.append_batch(samples))
+
+        def close(self):
+            store.close()
+
+    exited = threading.Event()
+    writer = Writer(Store(), on_fatal=exited.set)
+    first = writer.submit([(CPU, 1, 1.0)])
+    second = writer.submit([(CPU, 2, 1.0)])
+    writer.start()
+    assert exited.wait(WAIT)
+    assert first.result(WAIT).lsns[0] is not None  # answered before the bug: stays answered
+    with pytest.raises(LogFailed) as error:
+        second.result(WAIT)
+    assert isinstance(error.value.__cause__, RuntimeError)
+    with pytest.raises(LogFailed):
+        writer.submit([(CPU, 3, 1.0)])
+    writer.stop()
+
+
+@pytest.mark.parametrize("max_queue", [0, -1])
+def test_a_queue_must_hold_at_least_one_request(max_queue):
+    # queue.Queue(0) is unbounded: the bound on memory would silently be gone.
+    with pytest.raises(ValueError, match="max_queue"):
+        Writer(open_memory_store(MemoryMedium()), max_queue=max_queue)
+
+
+def test_stop_twice_is_once():
+    closed = []
+    store = open_memory_store(MemoryMedium())
+
+    class Closing:
+        def close(self):
+            closed.append(True)
+            store.close()
+
+    writer = Writer(Closing())
+    writer.stop()
+    writer.stop()
+    assert closed == [True]
+
+
+def test_no_store_call_off_the_writer_thread():
+    store = open_memory_store(MemoryMedium(), _checks(), _Recorder())
+    calls: list[tuple[str, threading.Thread]] = []
+
+    class Spy:
+        def __getattr__(self, name):
+            method = getattr(store, name)
+
+            def called(*args, **kwargs):
+                calls.append((name, threading.current_thread()))
+                return method(*args, **kwargs)
+
+            return called
+
+    with _serving(Spy()) as (url, _, _):
+        answers = [_in_thread(_post, url, f'cpu{{host="h{i}"}} 99 {i + 1}') for i in range(8)]
+        for thread, _ in answers:
+            _join(thread)
+    assert [answer[0][0] for _, answer in answers] == [204] * 8
+    assert {name for name, _ in calls} == {"append_batch", "close"}
+    assert {thread.name for _, thread in calls} == {"gregoreo-writer"}
+    assert all(thread is not threading.main_thread() for _, thread in calls)
+
+
+@pytest.mark.parametrize(
+    ("ha", "line"),
+    [
+        (None, 'm{a="1"}'),
+        # HA on, and a replica's sample: the one path that removes a label
+        # (the replica label, ADR 0034) on its way into the store.
+        (HaConfig(), 'm{a="1",gregoreo_cluster="c",__replica__="r1"}'),
+    ],
+)
+def test_cached_label_sets_are_not_changed_by_writing(ha, line):
+    """The text parser's cache is shared by every HTTP thread, and its label dicts
+    go to the store as they are: nothing on the way may change them, or the
+    next request with that label set would get other labels."""
+    parser = TextParser()
+    store = open_memory_store(MemoryMedium(), ha=ha)
+    writer = Writer(store)
+    samples, _ = parser.parse(f"{line} 1 1\n", now_ms=0)
+    [(labels, _, _)] = samples
+    sent = dict(labels)
+    writer.submit(samples)
+    assert writer.pump_once()
+    again, _ = parser.parse(f"{line} 2 2\n", now_ms=0)
+    assert again[0][0] is labels and labels == sent
+    # The sample was written (HA on: the replica label stripped), so the
+    # path that could change the dict was taken.
+    stored = [dict(found.pairs) for _, found, _ in store.latest({"__name__": "m"})]
+    assert stored == [{k: v for k, v in sent.items() if k != "__replica__"}]
+    writer.stop()
+
+
+def test_concurrent_parses_share_the_cache_safely():
+    """Threads parsing different label sets with one parser each get their own."""
+    parser = TextParser(max_cached=4)
+    threads = 8
+    start = threading.Barrier(threads)
+    results: dict[int, list] = {}
+
+    def parse(i):
+        start.wait(WAIT)
+        results[i] = [parser.parse(f'm{{t="{i}",n="{n}"}} {n} 1', 0)[0] for n in range(50)]
+
+    workers = [threading.Thread(target=parse, args=(i,)) for i in range(threads)]
+    for w in workers:
+        w.start()
+    for w in workers:
+        _join(w)
+    for i, parsed in results.items():
+        assert [s[0][0] for s in parsed] == [
+            {"__name__": "m", "t": str(i), "n": str(n)} for n in range(50)
+        ]

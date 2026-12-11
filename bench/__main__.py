@@ -20,6 +20,15 @@ def main() -> None:
         "stack", help="alerting cost: gregoreo vs VictoriaMetrics + vmalert, real processes"
     )
     stack_p.add_argument("--preset", choices=("quick", "full"), default="quick")
+    stack_p.add_argument(
+        "--protocol",
+        choices=("remote_write", "text"),
+        default="remote_write",
+        help="how both stacks are fed: remote write (default) or the text format",
+    )
+    stack_p.add_argument(
+        "--ha", action="store_true", help="send every scrape from an HA pair of two replicas"
+    )
     stack_report_p = sub.add_parser("stack-report", help="charts and STACK.md for a stack run")
     stack_report_p.add_argument("results", type=Path)
     publish_p = sub.add_parser(
@@ -44,7 +53,7 @@ def main() -> None:
         from bench.stack import STACK_PRESETS, run_stack
         from bench.stack_report import render as render_stack
 
-        out = run_stack(STACK_PRESETS[args.preset])
+        out = run_stack(STACK_PRESETS[args.preset], args.protocol, args.ha)
         render_stack(out)
     elif args.command == "stack-report":
         from bench.stack_report import render as render_stack

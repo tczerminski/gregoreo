@@ -26,6 +26,7 @@ from gregoreo.domain import (
     SeriesRegistry,
 )
 from gregoreo.domain.checks import Cause, CheckState, ThresholdCheck
+from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.infrastructure.tenant_log import (
@@ -69,10 +70,13 @@ def _store(
     segment_size: int = 1 << 20,
     retention: Retention | None = None,
     log=TenantLog,
+    ha: HaConfig | None = None,
 ) -> TimeSeriesStore:
     tenant = log(m, segment_size, new_log_id=lambda: LOG)
     try:
-        return TimeSeriesStore(tenant, list(checks), notifier, clock=clock, retention=retention)
+        return TimeSeriesStore(
+            tenant, list(checks), notifier, clock=clock, retention=retention, ha=ha
+        )
     except BaseException:
         tenant.close()
         raise

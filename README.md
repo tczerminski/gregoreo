@@ -4,26 +4,53 @@
 [![Benchmark](https://github.com/tczerminski/gregoreo/actions/workflows/bench.yml/badge.svg?branch=master)](https://github.com/tczerminski/gregoreo/actions/workflows/bench.yml)
 [![branch coverage: 100%, enforced](https://img.shields.io/badge/branch%20coverage-100%25%2C%20enforced-brightgreen)](docs/adr/0024-tested-like-sqlite.md)
 [![tested like SQLite](https://img.shields.io/badge/tested%20like-SQLite-0f80cc)](#testing)
-[![Python 3.13](https://img.shields.io/badge/python-3.13-3776ab)](pyproject.toml)
+[![Python 3.14](https://img.shields.io/badge/python-3.14-3776ab)](pyproject.toml)
 [![runtime dependencies: 0](https://img.shields.io/badge/runtime%20dependencies-0-brightgreen)](pyproject.toml)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 
-A time series database in Python where alerting checks are part of the write
-path instead of a separate system polling it.
+Alerting you can replay and explain — to people and to agents.
 
-A typical monitoring stack is a time series database, a separate rule engine
-that queries it every N seconds, Alertmanager, and configuration management
-to ship rule files around. gregoreo explores a different shape: every check
-is a materialized view over the stream of incoming samples, updated the
-moment the data arrives — no timer, no polling.
+gregoreo is a time series database in Python that runs alerting checks
+inside the write path, rather than in a separate system that polls the
+database.
+
+A typical monitoring stack has four parts:
+
+- a time series database;
+- a rule engine that queries it every N seconds;
+- Alertmanager;
+- configuration management to ship the rule files around.
+
+In that stack an alert is the result of a stateless query. Nothing records
+*why* it fired. A week later the data and the rules have both changed, and
+no one can say why it did or didn't fire.
+
+gregoreo is built differently. Every check is a materialized view over the
+stream of incoming samples, updated the moment the data arrives. There is
+no timer and no polling. Every decision is a fact in the log:
+
+- the sample that caused it;
+- the version of the check;
+- the point in the log where it happened;
+- when it was delivered, and to whom.
+
+Replaying the log rebuilds every decision exactly.
 
 > An alert is a materialized view over metrics, so let the database compute it.
+
+That history is what makes an alert explainable. A person on call, or an AI
+agent working for them, can ask "why did this fire?" or "why did nobody get
+paged?" and get back facts to cite, not a guess. Agents are the most
+demanding readers of such answers: an agent with no evidence makes one up.
+So the history is meant to be read by agents as well as by people. Agents
+will first get access through a planned MCP server that can explain alerts.
+Operating the system comes later.
 
 The name comes from the Greek γρηγορέω, "to keep watch".
 
 This is an experiment and a showcase, not a product. The goal is to measure
-the idea honestly — time to detection, CPU cost, behaviour under a traffic
-spike — and to name the places where it breaks.
+the idea honestly (time to detection, CPU cost, behaviour under a traffic
+spike) and to name the places where it breaks.
 
 ## The big picture
 
@@ -83,11 +110,23 @@ Early. What exists today:
   entry inside the record. Bad samples (out of order, labels the log can't
   encode) are rejected one by one and reported in the result; the rest are
   written. Checks see a batch's samples once it is durable.
-- **HTTP ingestion** — `POST /api/v1/import/prometheus` takes Prometheus'
-  text format (`name{label="v"} value [timestamp_ms]`), the path and format
-  VictoriaMetrics accepts; one request is one `append_batch`, answered after
-  the checks have run (204, or 400 listing rejected lines and samples). See
-  `gregoreo.infrastructure.http_ingest.serve`; standard library only.
+- **HTTP ingestion** — `POST /api/v1/write` takes Prometheus remote write
+  1.0 (protobuf in snappy), what Prometheus and vmagent send; both formats
+  are decoded by hand, so still standard library only (ADR 0033).
+  `POST /api/v1/import/prometheus` takes Prometheus' text format
+  (`name{label="v"} value [timestamp_ms]`), the path and format
+  VictoriaMetrics accepts. Requests are served in parallel and merged by one
+  writer thread into `append_batch` calls, each answered after the checks
+  have run: 204, 400 listing what was rejected (the rest is written), or
+  503 to resend later (the queue is full, or the log failed, after which
+  the process exits). A resent request is accepted as already written, so a sender's
+  retry is idempotent. vmagent's own protocol (the same request in zstd) is
+  read too. Remote write 2.0 gets 415; Prometheus 3.17 does not fall back
+  on it but drops the batches, so a Prometheus set to 2.0 must be set back
+  to 1.0 (ADR 0033, "What the real senders do"). Native histograms are
+  rejected. Both endpoints need a `Content-Length` and refuse a body over
+  32 MiB (413). See
+  `gregoreo.infrastructure.http_ingest.serve`.
 - **Series definitions** — samples refer to a numeric series ID introduced
   once by a definition entry; label sets are canonical, samples are
   strictly ordered in time per series.
@@ -228,7 +267,75 @@ with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
 a check), a gap rule for `NOfMCheck`, segments on disk (they run over a
 memory medium), archive plugins, cold storage for closed segments and the
-audit log, compression, remote write, sharding.
+audit log, compression, sharding.
+
+### Pointing Prometheus and vmagent at gregoreo
+
+`serve(store)` listens on port 8428, VictoriaMetrics' port. In Prometheus:
+
+```yaml
+remote_write:
+  - url: http://gregoreo:8428/api/v1/write
+```
+
+In vmagent:
+
+```sh
+vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write -remoteWrite.queues=1
+```
+
+vmagent sends its own protocol, the same request compressed with zstd instead
+of snappy (up to about 4x fewer bytes), and gregoreo reads it with Python's
+standard library. `-remoteWrite.forcePromProto` makes it send snappy instead.
+
+`-remoteWrite.queues=1` keeps each series in time order. With several queues
+(the default is two per CPU), blocks held back by a 503 or a slow write are
+retried by several workers at once, so a newer block of a series can arrive
+before an older one. gregoreo keeps a series in time order and refuses the
+older one (400); vmagent then drops that block, and the samples are lost
+(ADR 0033, "What the real senders do"). That is a decided, known limitation
+for now: series stay in strict order; storing late samples without
+evaluating them is the candidate for later. Prometheus needs nothing: it
+sends each series through one shard, in order.
+
+### HA pairs of scrapers
+
+Two Prometheus or vmagent instances scraping the same targets send every
+sample twice. Checks decide on every sample, so gregoreo keeps one stream per
+pair: per cluster, only the leader replica's samples are accepted, and when
+the leader is silent for longer than `failover_timeout` another replica takes
+over (ADR 0034). Time is the samples' timestamps, so a restart leads exactly
+as the live store did. Turn it on in `tenant.json`:
+
+```json
+"ha": {"cluster_label": "gregoreo_cluster", "replica_label": "__replica__", "failover_timeout": "30s"}
+```
+
+`{}` means on with these defaults; no `ha` key means off. Each member of a
+pair sends the same cluster value and its own replica value. In Prometheus,
+as external labels:
+
+```yaml
+global:
+  external_labels:
+    gregoreo_cluster: prod-eu   # the same on both members
+    __replica__: prometheus-0   # prometheus-1 on the other
+```
+
+In vmagent, as labels it adds to everything it sends:
+
+```sh
+vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write \
+  -remoteWrite.label=gregoreo_cluster=prod-eu \
+  -remoteWrite.label=__replica__=vmagent-0   # vmagent-1 on the other
+```
+
+The replica label is removed before the series is stored, so both members'
+copies are one series; the cluster label stays on it. A non-leader's samples
+are dropped and answered 204, so it doesn't resend them. A sample with only
+one of the two labels is a 400: a misconfigured member is loud, not silently
+merged. Every leader change and every HA configuration is a fact in the WAL
+and in the audit log.
 
 ## Layout
 
@@ -236,7 +343,7 @@ audit log, compression, remote write, sharding.
 gregoreo/
 ├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
 │   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, AlertTransition
-├── infrastructure/    # WriteAheadLog, WalEventLog (events <-> records), HTTP ingestion
+├── infrastructure/    # WriteAheadLog, WalEventLog (events <-> records), HTTP ingestion, snappy + remote write decoders
 └── application/       # TimeSeriesStore (the write path), Notifier
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI
@@ -249,7 +356,9 @@ Charts from the latest master, regenerated by CI on every change
 shared GitHub runner, so the absolute numbers are noisy; each footer names
 the commit and machine. Full reports:
 [push vs poll](docs/bench/push-poll/SUMMARY.md),
-[gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/STACK.md).
+[gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/STACK.md). The
+published stack report and its charts are still a run fed the text format,
+until CI on master regenerates them over remote write (ADR 0014).
 
 ![Detection latency, gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/charts/stack-latency.svg)
 ![CPU of the whole stack, gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/charts/stack-cpu.svg)
@@ -287,16 +396,25 @@ Poll there runs in gregoreo's own process, so it models *when* a poller
 looks (latency, misses), not what polling costs. For cost, `stack` runs the
 real competitor: VictoriaMetrics and vmalert as native processes (pinned,
 checksum-verified binaries, downloaded to `bench/.tools/` on first use),
-against gregoreo as its own process, both fed the same scrapes over HTTP:
+against gregoreo as its own process. Both are fed the same scrapes the way
+production feeds them: Prometheus remote write (snappy, at most 2,000 samples
+per request, one request at a time) to `/api/v1/write`:
 
 ```sh
-uv run python -m bench stack --preset quick   # about 13 minutes
+uv run python -m bench stack --preset quick   # about 15.5 minutes
 uv run python -m bench stack --preset full    # about 1 h 40 min
+uv run python -m bench stack --preset quick --ha             # fed by an HA pair
+uv run python -m bench stack --preset quick --protocol text  # the text format, as before
 uv run python -m bench stack-report bench/results/stack-<run>
 ```
 
-It reports the whole stack (CPU, RSS, disk, detection latency) first, and
-storage alone and alerting alone as a breakdown, in `STACK.md` (ADR 0014).
+`--ha` sends every scrape twice, from replicas `__replica__="r0"` and `"r1"`
+of one `gregoreo_cluster`. gregoreo runs with HA pairs on and keeps the
+leader's samples; VictoriaMetrics runs its own HA setup, the replica label
+dropped on ingestion and `-dedup.minScrapeInterval` set to the scrape
+interval. It reports the whole stack (CPU, RSS, disk, detection latency)
+first, and storage alone and alerting alone as a breakdown, in `STACK.md`
+(ADR 0014).
 
 ## Testing
 
@@ -321,8 +439,8 @@ Correctness first, speed later ([ADR 0022](docs/adr/0022-python-prototype-correc
   log always opens again. SQLite's anomaly loop, for every scenario
   that writes durably: appends, deliveries, rolls, retention, drops,
   catalog compaction, the audit log.
-- **Every decoder fuzzed.** Each decoder of bytes from disk has a
-  Hypothesis test: any bytes, damaged or random, give either exactly what
+- **Every decoder fuzzed.** Each decoder of bytes from disk or from the
+  network (snappy, protobuf, zstd) has a Hypothesis test: any bytes, damaged or random, give either exactly what
   was written (it re-encodes to the same bytes) or `WalCorrupted`, never
   another exception. The first run found two real bugs.
 - **Recovery refuses, and refusing changes nothing.** Each check recovery
@@ -336,6 +454,11 @@ Correctness first, speed later ([ADR 0022](docs/adr/0022-python-prototype-correc
   recovered from a snapshot is indistinguishable from one replayed from
   the whole log: the same state, the same alerts, the same audit, the same
   bytes on disk.
+- **Checked against references and real senders.** The hand-written
+  remote write decoders are compared with `protobuf` and `cramjam` on the
+  same inputs. In a separate CI job, real Prometheus and vmagent containers
+  write to gregoreo, and the WAL read back must equal what the sender
+  scraped, with every acknowledged sample in it.
 - **The same randomness in CI.** CI loads a derandomized Hypothesis
   profile, so a run is reproducible and coverage doesn't depend on luck;
   locally the tests keep exploring new inputs.
@@ -352,7 +475,7 @@ Why gregoreo is shaped this way, including the options it didn't take, is in
 
 ## Development
 
-Requires Python 3.13 and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
 uv run pytest
@@ -363,3 +486,29 @@ uv run ruff format
 CI runs the tests, the linter and a formatting check on every push to `master` and on pull requests; the tests run
 on Linux and macOS, which make writes durable differently (`fdatasync` and
 `F_FULLFSYNC`).
+
+### Testing
+
+`uv run pytest` runs the unit tests with the 100% branch coverage gate
+(ADR 0024). Tests against real Prometheus and vmagent containers
+(`tests/containers`, ADR 0024 "Real senders") are left out of it: they need
+a container runtime and take about seven minutes. Run them with:
+
+```sh
+uv run pytest -m containers --no-cov
+```
+
+They skip, with the reason, when no runtime answers. With Docker nothing is
+to set. With Podman, point testcontainers at its socket and turn off Ryuk,
+testcontainers' reaper container, which often fails on Podman:
+
+```sh
+export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
+export TESTCONTAINERS_RYUK_DISABLED=true
+```
+
+The containers reach gregoreo on the host as `host.containers.internal`
+under Podman and `host.docker.internal` under Docker; `GREGOREO_IT_HOST`
+overrides the name. CI runs them in their own job, on Linux with Docker,
+with `GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a
+skip into a failure.

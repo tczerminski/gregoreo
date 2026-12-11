@@ -18,8 +18,8 @@ orders payloads by LSN too, but the codec checks on its own.
 Whatever stores the payloads (one record each, with its own CRC) owns
 detecting damage inside one; this owns the whole.
 
-Body: LSN|DELIVERED, CONFIG, CHECKS, LAST_TIMESTAMPS, OPEN_ALERTS, PENDING.
-Every collection is a u32 count and its items, written sorted (pending: in
+Body: LSN|DELIVERED, CONFIG, CHECKS, LAST_TIMESTAMPS, OPEN_ALERTS, PENDING,
+HA_CONFIG, HA_LEADERS. Every collection is a u32 count and its items, written sorted (pending: in
 decision order), and the decoder refuses anything unsorted or duplicated, so
 decoding is exact: what decodes encodes back to the same payloads.
 """
@@ -42,10 +42,21 @@ from gregoreo.domain.checks.base import (
 )
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
-from gregoreo.infrastructure.event_log import _decode_str, _encode_str, decode_labels, encode_labels
+from gregoreo.infrastructure.event_log import (
+    _decode_str,
+    _encode_str,
+    decode_ha_config,
+    decode_labels,
+    encode_ha_config,
+    encode_labels,
+)
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
-_VERSION = 1
+# 2 since the HA section (docs/adr/0034). Bumped, not appended to version 1:
+# a version-1 snapshot is refused by its number, plainly, rather than as a
+# body that stops short of a section. No reader of version 1 is kept (no
+# legacy formats, the user's rule); no log with one is meant to exist.
+_VERSION = 2
 _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32
 _POSITIONS = struct.Struct("<qq")  # LSN|DELIVERED
 _COUNT = struct.Struct("<I")
@@ -54,6 +65,10 @@ _AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
 _I64 = struct.Struct("<q")
 _PAIR = struct.Struct("<QQ")  # SERIES_ID|TIMESTAMP
+# HA_CONFIG: event_log.encode_ha_config's bytes, as in an HA_CONFIG_APPLIED
+# record (one format). HA_LEADERS: COUNT, then per cluster, ascending by
+# name: CLUSTER, LEADER (strings) and LAST_SEEN, a sample timestamp (u64).
+_LAST_SEEN = struct.Struct("<Q")
 _DECIDED = struct.Struct("<qB")  # LSN|STATE (after the identity and the group)
 # KIND, CHECK, VERSION, then for an alert's decision: GROUP (labels), then
 # FROM|TO|CAUSE|LSN|TIMESTAMP|SERIES_ID|HAS_VALUE|VALUE, then the series'
@@ -123,6 +138,9 @@ def _encode_body(s: Snapshot) -> bytes:
         parts += [_encode_str(identity), _I64.pack(lsn)]
     parts.append(_COUNT.pack(len(s.pending)))
     parts += (_encode_notification(n) for n in s.pending)
+    parts += [encode_ha_config(s.ha_config), _COUNT.pack(len(s.ha_leaders))]
+    for cluster, (leader, last_seen) in sorted(s.ha_leaders.items()):
+        parts += [_encode_str(cluster), _encode_str(leader), _LAST_SEEN.pack(last_seen)]
     return b"".join(parts)
 
 
@@ -253,6 +271,10 @@ def _decode_body(r: _Reader) -> Snapshot:
     _strictly_ascending([identity for identity, _ in closed], "closings")
 
     pending = r.items(lambda: _decode_notification(r))
+
+    ha_config, r.pos = decode_ha_config(r.data, r.pos)
+    leaders = r.items(lambda: (r.string(), (r.string(), r.unpack(_LAST_SEEN)[0])))
+    _strictly_ascending([cluster for cluster, _ in leaders], "HA leaders")
     return Snapshot(
         lsn,
         dict(checks),
@@ -261,6 +283,8 @@ def _decode_body(r: _Reader) -> Snapshot:
         OpenAlertsState(tuple(decided_entries), tuple(closed)),
         {SeriesId(series_id): timestamp for series_id, timestamp in timestamps},
         config,
+        ha_config,
+        dict(leaders),
     )
 
 

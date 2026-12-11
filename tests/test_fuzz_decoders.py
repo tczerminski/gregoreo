@@ -5,10 +5,13 @@ returns records that are really there. Any other exception would stop a
 restart with a confusing error; a wrong record would be worse.
 """
 
+import contextlib
 import hashlib
 import struct
 import zlib
+from email.message import Message
 
+import zstandard
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
 
@@ -17,6 +20,8 @@ from gregoreo.domain import (
     Delivered,
     Delivery,
     DropReason,
+    HaConfigApplied,
+    HaLeaderChanged,
     Labels,
     RetentionForced,
     SampleAppended,
@@ -30,6 +35,8 @@ from gregoreo.domain.audit import (
     DecidingSample,
     DeliveredEntry,
     DropCause,
+    HaConfigEntry,
+    HaLeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
     TransitionEntry,
@@ -44,6 +51,7 @@ from gregoreo.domain.checks import (
     NOfMCheck,
     ThresholdCheck,
 )
+from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
@@ -68,9 +76,15 @@ from gregoreo.infrastructure.event_log import (
     _encode_str,
     decode_record,
     encode_config,
+    encode_ha_config_applied,
     encode_retention_forced,
     encode_series_dropped,
 )
+from gregoreo.infrastructure.http_ingest import Refused
+from gregoreo.infrastructure.http_ingest import decode_write_request as decode_request
+from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
+from gregoreo.infrastructure.remote_write import decode as decode_write_request
+from gregoreo.infrastructure.snappy import SnappyError, decompress
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
     CatalogHeader,
@@ -93,6 +107,7 @@ from gregoreo.infrastructure.wal import (
     WalCorrupted,
     WriteAheadLog,
 )
+from tests.rw_reference import encode_write_request
 
 _LSN = 4096
 _RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
@@ -112,7 +127,9 @@ def _encode(events) -> bytes:
     if len(events) == 1 and isinstance(events[0], SeriesDropped):
         [payload] = encode_series_dropped(events[0])  # decoded from one payload: one back
         return payload
-    assert all(isinstance(e, SampleAppended | SeriesDefined) for e in events)
+    if len(events) == 1 and isinstance(events[0], HaConfigApplied):
+        return encode_ha_config_applied(events[0])
+    assert all(isinstance(e, SampleAppended | SeriesDefined | HaLeaderChanged) for e in events)
     return WalEventLog.encode(events).data
 
 
@@ -140,9 +157,17 @@ def _structured_payload(draw):
     """Bytes shaped like an EVENTS payload, so fuzzing goes past the first byte."""
     parts = []
     for _ in range(draw(st.integers(1, 4))):
-        if draw(st.booleans()):
+        kind = draw(st.integers(0, 2))
+        if kind == 0:
             series_id, timestamp, value = draw(_U64), draw(_U64), draw(st.floats())
             parts.append(b"\x00" + struct.pack("<QQd", series_id, timestamp, value))
+        elif kind == 2:
+            # A leader change: AT|HAS_PREVIOUS, then CLUSTER, LEADER and
+            # maybe PREVIOUS. A flag past 1, strings as raw bytes (not always
+            # UTF-8), and a previous leader that may equal the new one.
+            names = [draw(st.binary(max_size=3) | st.just(b"a")) for _ in range(3)]
+            head = struct.pack("<QB", draw(_U64), draw(st.integers(0, 2)))
+            parts.append(b"\x02" + head + b"".join(struct.pack("<H", len(n)) + n for n in names))
         else:
             # Labels drawn as raw bytes: not always UTF-8, sorted or unique,
             # and the count may not match the pairs that follow.
@@ -311,6 +336,58 @@ def _retention_payload(draw):
 @given(_retention_payload())
 def test_retention_shaped_payload_decodes_exactly_or_is_corruption(payload):
     _decodes_exactly_or_refuses(payload, RecordType.RETENTION_FORCED)
+
+
+# --- HA (docs/adr/0034) ---
+
+_HA_NAMES = st.text(min_size=1, max_size=6) | st.just("__name__")
+_HA_CONFIGS = (
+    st.tuples(_HA_NAMES, _HA_NAMES, st.integers(1, 2**64 - 1))
+    .filter(lambda t: t[0] != t[1] and "__name__" not in t[:2])
+    .map(lambda t: HaConfig(*t))
+)
+_HA_CHANGES = (
+    st.tuples(st.text(max_size=6), st.none() | st.text(max_size=3), st.text(max_size=3), _U64)
+    .filter(lambda t: t[1] != t[2])
+    .map(lambda t: HaLeaderChanged(*t))
+)
+
+
+@given(st.lists(_HA_CHANGES, min_size=1, max_size=4))
+def test_a_valid_leader_change_round_trips(changes):
+    payload = WalEventLog.encode(changes).data
+    assert [r.event for r in decode_record(_LSN, RecordType.EVENTS, payload)] == changes
+
+
+@given(st.none() | _HA_CONFIGS, st.integers(-(2**63), 2**63 - 1))
+def test_a_valid_ha_config_record_round_trips(config, at):
+    event = HaConfigApplied(config, at)
+    payload = encode_ha_config_applied(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.HA_CONFIG_APPLIED, payload)] == [event]
+
+
+@st.composite
+def _ha_config_payload(draw):
+    """Bytes shaped like an HA_CONFIG_APPLIED payload: AT|ON, then the labels and timeout.
+
+    A flag past 1, names as raw bytes (not always UTF-8, sometimes equal,
+    empty or __name__), a timeout of 0, cut short or with bytes after it.
+    """
+    flag = draw(st.integers(0, 2))
+    data = struct.pack("<qB", draw(st.integers(-(2**63), 2**63 - 1)), flag)
+    if flag:
+        for _ in range(2):
+            name = draw(st.binary(max_size=3) | st.sampled_from([b"a", b"b", b"__name__"]))
+            data += struct.pack("<H", len(name)) + name
+        data += struct.pack("<Q", draw(st.integers(0, 2) | _U64))
+    data += draw(st.sampled_from([b"", b"\x00"]))
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_ha_config_payload())
+def test_ha_config_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.HA_CONFIG_APPLIED)
 
 
 @given(_U64, st.integers(1, 2**32), st.integers(-(2**63), 2**63 - 1), st.text(max_size=20))
@@ -566,6 +643,8 @@ def _snapshots(draw):
         OpenAlertsState(decided, tuple(sorted(closed))),
         {SeriesId(s): draw(_U64) for s in draw(st.sets(_U64, max_size=4))},
         config,
+        draw(st.none() | _HA_CONFIGS),
+        draw(st.dictionaries(_TEXT, st.tuples(_TEXT, _U64), max_size=3)),
     )
 
 
@@ -767,6 +846,8 @@ _AUDIT_ENTRIES = st.one_of(
         ),
     ),
     st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
+    st.builds(HaLeaderEntry, _U64, _HA_CHANGES),
+    st.builds(HaConfigEntry, _U64, st.builds(HaConfigApplied, st.none() | _HA_CONFIGS, _I64)),
 )
 
 
@@ -842,3 +923,83 @@ def test_any_audit_header_decodes_exactly_or_is_corruption(payload, rtype):
     except WalCorrupted:
         return
     assert (rtype, encode_audit_header(log_id)) == (RecordType.AUDIT_HEADER, payload)
+
+
+@given(st.binary(max_size=64), st.integers(0, 4096))
+def test_any_snappy_block_decodes_or_is_refused(block, limit):
+    # Nothing but bytes within the limit or a SnappyError: the body is the network's.
+    try:
+        out = decompress(block, limit)
+    except SnappyError:
+        return
+    assert len(out) <= limit
+
+
+_WRITE_SERIES = st.builds(
+    TimeSeries,
+    labels=st.lists(st.tuples(st.text(max_size=8), st.text(max_size=8)), max_size=3).map(tuple),
+    samples=st.lists(st.tuples(st.integers(-(2**63), 2**63 - 1), st.floats()), max_size=3).map(
+        tuple
+    ),
+    histograms=st.integers(0, 2),
+)
+
+
+@given(st.binary(max_size=256))
+def test_any_write_request_decodes_or_is_refused(data):
+    # A list of series or a ProtobufError: the body is the network's.
+    try:
+        series = decode_write_request(data)
+    except ProtobufError:
+        return
+    assert isinstance(series, list)
+
+
+@given(st.lists(_WRITE_SERIES, max_size=3), st.data())
+def test_a_damaged_write_request_decodes_or_is_refused(series, data):
+    # Random bytes rarely get past the first tag; damage to a valid body reaches the nested parsers.
+    body = bytearray(encode_write_request(series, snappy=False))
+    if body:
+        for _ in range(data.draw(st.integers(1, 3))):
+            body[data.draw(st.integers(0, len(body) - 1))] = data.draw(st.integers(0, 255))
+        del body[data.draw(st.integers(0, len(body))) :]
+    with contextlib.suppress(ProtobufError):
+        decode_write_request(bytes(body))
+
+
+def _decodes_or_is_refused_as_encoded(body: bytes, encoding: str) -> None:
+    """The handler's contract for one body: samples, or Refused with 400/413; never anything else."""
+    headers = Message()
+    headers["Content-Type"] = "application/x-protobuf"
+    headers["Content-Encoding"] = encoding
+    try:
+        samples, errors = decode_request(headers, body)
+    except Refused as refused:
+        # 4xx only: a 5xx would be retried by the sender for ever (ADR 0033).
+        assert refused.status in (400, 413)
+        return
+    assert isinstance(samples, list) and isinstance(errors, list)
+
+
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+@given(st.binary(max_size=256), st.booleans())
+def test_any_bytes_as_zstd_decode_or_are_refused(data, with_magic):
+    # Random bytes are nearly always refused at the header; the magic gets some past it.
+    _decodes_or_is_refused_as_encoded((_ZSTD_MAGIC if with_magic else b"") + data, "zstd")
+
+
+@given(st.lists(_WRITE_SERIES, max_size=3), st.booleans(), st.data())
+def test_a_damaged_zstd_frame_decodes_or_is_refused(series, checksum, data):
+    # Damage to a valid frame reaches the block decoder and the protobuf parsers under it.
+    frame = bytearray(
+        zstandard.ZstdCompressor(write_checksum=checksum).compress(
+            encode_write_request(series, snappy=False)
+        )
+    )
+    for _ in range(data.draw(st.integers(1, 3))):
+        frame[data.draw(st.integers(0, len(frame) - 1))] = data.draw(st.integers(0, 255))
+    del frame[data.draw(st.integers(0, len(frame))) :]
+    frame += data.draw(st.binary(max_size=8))
+    _decodes_or_is_refused_as_encoded(bytes(frame), "zstd")

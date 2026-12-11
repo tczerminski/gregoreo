@@ -42,9 +42,11 @@ process.
 - The first version compared only the alerting part (with minus without)
   and was corrected. Subtracting the TSDB hides what gregoreo is meant to
   save. The alerting part stays, but only as a breakdown in the table.
-- **Same input path.** Both stacks receive identical POSTs of every scrape
-  in the Prometheus text format (ADR 0015). Parsing is paid on both sides,
-  and the generator lives in the harness, outside both.
+- **Same input path.** Both stacks receive identical POSTs of every scrape.
+  Decoding is paid on both sides, and the generator lives in the harness,
+  outside both. Until 2026-12-11 that was the Prometheus text format
+  (ADR 0015); since then it is remote write, see "Remote write and HA
+  pairs" below.
 - Storage alone (K=0) is measured too, so a total can be read as storing
   plus alerting. That part is mostly Python against Go, and is labelled so.
 - CPU (user + system) comes from the OS. RSS is sampled every second; the
@@ -67,8 +69,9 @@ process.
   VictoriaMetrics keeps compressed data on disk. The totals show the cost
   of that, and it grows with time.
 - A full run takes about 1 h 40 min.
-- Measured (run stack-20261209T141008Z, commit 34534bf, M3 Pro; whole
-  stack: CPU in millicores / median RSS in MiB / median detection latency):
+- Measured, fed the text format (run stack-20261209T141008Z, commit
+  34534bf, M3 Pro; whole stack: CPU in millicores / median RSS in MiB /
+  median detection latency):
 
   | | gregoreo | VM + vmalert every 15 s | VM + vmalert every 60 s |
   |---|---|---|---|
@@ -89,3 +92,74 @@ process.
   - no compression.
   What alerting itself adds at N=100,000 favours gregoreo: 31 millicores,
   against 96 for vmalert every 15 s and 20 for vmalert every 60 s.
+
+## Remote write and HA pairs (2026-12-11)
+
+The text format was the only path into gregoreo when this was decided.
+No scraper in front of a real VictoriaMetrics sends it, so it was the same
+path into both stacks, but not the production one. With remote write in
+(ADR 0033), the benchmark moves to it:
+
+- **Remote write by default.** The harness is the sender: protobuf in one
+  snappy block, Prometheus' headers, to `/api/v1/write` of both stacks
+  (bench/remote_write_client.py; bench/ has its own copy of the tests'
+  reference encoder, pinned to it byte for byte). Snappy, not zstd: what
+  Prometheus sends and every receiver reads; vmagent v1.116+ would send
+  zstd, which both stacks also read.
+- **At most 2,000 samples per request**, Prometheus' default
+  `max_samples_per_send`. Options were one request per scrape (what the
+  text path did; the fewest requests flatter whichever stack pays more per
+  request, and 100,000 series make a body no real sender sends) or
+  vmagent's 10,000 rows per block. Each scrape's requests are encoded
+  before the scrape is due, so encoding is in neither stack's latency.
+- **One request at a time per sender**, as vmagent with
+  `-remoteWrite.queues=1` and Prometheus with one shard send. vmagent's
+  default of several queues can reorder a series after 503s and lose
+  samples (ADR 0033, "What the real senders do"); the benchmark does not
+  depend on that. Any answer but 2xx fails the run: no retries, so a run
+  that lost samples is never reported as a slower one.
+- **`--protocol text`** keeps the old path, to compare with earlier runs.
+  Each row and `meta.json` say which path fed the run.
+- **`--ha`: an HA pair.** Two replicas, `__replica__` r0 and r1 with the
+  same `gregoreo_cluster`, each on its own thread, send every scrape with
+  the same values and timestamps. gregoreo runs with HA pairs on (ADR
+  0034) and drops the follower's samples before the WAL. VictoriaMetrics
+  has no leader: its documented HA setup is used, the replica label
+  dropped on ingestion (`-relabelConfig`) and one sample kept per series
+  per scrape interval (`-dedup.minScrapeInterval=10s`). Options were
+  sending VictoriaMetrics one copy (cheaper, but then it is not fed an HA
+  pair) or this. Identical timestamps, not replicas scraping at an offset:
+  with an offset, which copy VictoriaMetrics keeps, and so its alerts'
+  start times, would depend on the offset; the cost measured, a second
+  copy received and thrown away, is the same.
+
+Measured on 2026-12-11 (commit 7697174 plus this change, M3 Pro), single
+quick-preset runs at N=1,000, K=10, vmalert every 15 s; one run each, so
+read the differences as large or small, not to the decimal. Whole stack,
+CPU in millicores / median detection latency:
+
+| input | gregoreo K=0 | gregoreo K=10 | VM alone | VM + vmalert |
+|---|---|---|---|---|
+| remote write | 5.1 | 5.35 / 64 ms | 5.45 | 7.99 / 44.9 s |
+| text | 2.35 | 2.69 / 39 ms | 5.06 | 7.04 / 42.9 s |
+| remote write, `--ha` | 8.9 | 9.1 / 102 ms | 5.5 | 7.7 / 46.0 s |
+
+- **Remote write costs gregoreo about twice the CPU of the text format**;
+  VictoriaMetrics' barely moves. Decoding snappy and protobuf by hand in
+  Python costs more than the text parser, which caches parsed label sets.
+  gregoreo's whole stack is still below VictoriaMetrics + vmalert at this
+  N, by less than over text.
+- **With `--ha` gregoreo is above VictoriaMetrics + vmalert** (9.1 against
+  7.7). The follower's requests are decoded in full before the HA filter
+  drops their samples. The WAL is the same size as without HA (0.6 MiB),
+  so the follower's samples are not written: a cost, not a correctness
+  problem.
+- Per ADR 0022 these numbers are recorded, not chased: the Python
+  prototype is not optimized. Where the cost would go: a decoder in Rust,
+  or a pre-parse that reads only the labels and drops a follower's
+  request before decoding its samples.
+- **Open: N=100,000.** A scrape is then 50 sequential, synced requests per
+  sender, 100 with `--ha`. Whether that fits in the 10 s scrape interval
+  is unmeasured; `generator_late_p99_s` in each row will show it on the
+  next full run.
+

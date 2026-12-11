@@ -55,7 +55,7 @@ class Workload:
     @classmethod
     def generate(
         cls, scenario: str, n: int, duration: int, seed: int, fraction: float = 0.1
-    ) -> "Workload":
+    ) -> Workload:
         if scenario not in SCENARIOS:
             raise ValueError(f"unknown scenario {scenario!r}")
         rng = random.Random(f"{seed}:anomalies:{scenario}:{n}:{duration}")

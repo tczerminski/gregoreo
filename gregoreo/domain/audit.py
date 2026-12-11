@@ -23,6 +23,8 @@ from gregoreo.domain.events import (
     ConfigApplied,
     DomainEvent,
     DropReason,
+    HaConfigApplied,
+    HaLeaderChanged,
     RetentionForced,
     SampleAppended,
     SeriesDefined,
@@ -190,6 +192,24 @@ class DeliveredEntry:
     delivered: Delivered
 
 
+@dataclass(frozen=True, slots=True)
+class HaLeaderEntry:
+    """An HA cluster's leader changed (docs/adr/0034): which cluster, from whom
+    to whom, at which sample time. Reads on its own: "replica a went silent,
+    b took over at 03:12" is the answer to why an alert resolved then."""
+
+    lsn: int
+    change: HaLeaderChanged
+
+
+@dataclass(frozen=True, slots=True)
+class HaConfigEntry:
+    """The HA policy changed, or HA was turned on or off (docs/adr/0034)."""
+
+    lsn: int
+    applied: HaConfigApplied
+
+
 type AuditEntry = (
     TransitionEntry
     | CheckRemovedEntry
@@ -198,4 +218,6 @@ type AuditEntry = (
     | TtlDropEntry
     | RetentionEntry
     | DeliveredEntry
+    | HaLeaderEntry
+    | HaConfigEntry
 )

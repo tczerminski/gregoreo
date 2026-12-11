@@ -44,6 +44,8 @@ from gregoreo.domain import (
     ConfigApplied,
     Delivered,
     DropReason,
+    HaConfigApplied,
+    HaLeaderChanged,
     RetentionForced,
     SeriesDropped,
     SeriesId,
@@ -57,6 +59,8 @@ from gregoreo.domain.audit import (
     DecidingSample,
     DeliveredEntry,
     DropCause,
+    HaConfigEntry,
+    HaLeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
     TransitionEntry,
@@ -79,10 +83,14 @@ from gregoreo.infrastructure.event_log import (
     _encode_str,
     decode_config,
     decode_delivered,
+    decode_ha_config_applied,
+    decode_ha_leader_changed,
     decode_labels,
     decode_retention_forced,
     encode_config,
     encode_delivered,
+    encode_ha_config_applied,
+    encode_ha_leader_changed,
     encode_labels,
     encode_retention_forced,
 )
@@ -104,6 +112,8 @@ class AuditKind(IntEnum):
     SERIES_DROPPED_TTL = 4
     RETENTION_FORCED = 5
     DELIVERED = 6
+    HA_LEADER_CHANGED = 7
+    HA_CONFIG_APPLIED = 8
 
 
 _FLAG = struct.Struct("<B")  # 0: the write ends in this record; 1: it goes on
@@ -184,6 +194,16 @@ def _delivered(audited: Audited) -> DeliveredEntry:
     return DeliveredEntry(audited.lsn, audited.event)
 
 
+def _ha_leader(audited: Audited) -> HaLeaderEntry:
+    assert isinstance(audited.event, HaLeaderChanged)
+    return HaLeaderEntry(audited.lsn, audited.event)
+
+
+def _ha_config(audited: Audited) -> HaConfigEntry:
+    assert isinstance(audited.event, HaConfigApplied)
+    return HaConfigEntry(audited.lsn, audited.event)
+
+
 # Every type the audit keeps, to what makes its entry. With DATA_EVENTS it
 # covers every DomainEvent, plus the store's decisions (a test checks it):
 # a type added later without an encoder here fails that test, and the write
@@ -195,6 +215,8 @@ AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
     SeriesDropped: _dropped,
     RetentionForced: _retention,
     Delivered: _delivered,
+    HaLeaderChanged: _ha_leader,
+    HaConfigApplied: _ha_config,
 }
 
 __all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditKind", "AuditLog"]
@@ -219,6 +241,8 @@ _KINDS: dict[type, AuditKind] = {
     TtlDropEntry: AuditKind.SERIES_DROPPED_TTL,
     RetentionEntry: AuditKind.RETENTION_FORCED,
     DeliveredEntry: AuditKind.DELIVERED,
+    HaLeaderEntry: AuditKind.HA_LEADER_CHANGED,
+    HaConfigEntry: AuditKind.HA_CONFIG_APPLIED,
 }
 
 
@@ -229,8 +253,9 @@ def kind_of(entry: AuditEntry) -> AuditKind:
 def encode_body(entry: AuditEntry) -> bytes:
     """An entry's body, the bytes after SOURCE_LSN|KIND; never empty.
 
-    Config, forced retention and delivery rounds as the WAL's own payloads
-    (event_log.py): already self-contained, so one format, not two.
+    Config, forced retention, delivery rounds and both HA facts as the WAL's
+    own payloads and entries (event_log.py): already self-contained (a leader
+    change names its cluster and replicas, not IDs), so one format, not two.
     ValueError for a number or a string the layout can't hold.
     """
     try:
@@ -279,8 +304,12 @@ def _encode_body(entry: AuditEntry) -> bytes:
             return _TTL.pack(entry.at, entry.count, entry.lowest, entry.highest)
         case RetentionEntry():
             return encode_retention_forced(entry.forced)
-        case DeliveredEntry():  # pragma: no branch (the seven kinds are every entry)
+        case DeliveredEntry():
             return encode_delivered(entry.delivered)
+        case HaLeaderEntry():
+            return encode_ha_leader_changed(entry.change)
+        case HaConfigEntry():  # pragma: no branch (the nine kinds are every entry)
+            return encode_ha_config_applied(entry.applied)
 
 
 def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
@@ -308,6 +337,12 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 entry = RetentionEntry(lsn, decode_retention_forced(body))
             case AuditKind.DELIVERED:
                 entry = DeliveredEntry(lsn, decode_delivered(body))
+            case AuditKind.HA_LEADER_CHANGED:
+                change, pos = decode_ha_leader_changed(body, 0)
+                _end(body, pos)
+                entry = HaLeaderEntry(lsn, change)
+            case AuditKind.HA_CONFIG_APPLIED:
+                entry = HaConfigEntry(lsn, decode_ha_config_applied(body))
             case _:
                 raise WalCorrupted(f"unknown audit kind {kind}")
     except ValueError as error:
