@@ -431,3 +431,54 @@ def test_a_lone_label_is_always_rejected(timeout, stream, cluster, replica, t, k
     with pytest.raises(error):
         batch.decide(labels, t)
     assert leaders.table() == before
+
+
+_MANY_CLUSTERS = st.sampled_from(["eu", "us", "ap"])
+_MIXED = st.lists(st.tuples(_MANY_CLUSTERS, _REPLICAS, st.integers(0, 200)), max_size=60)
+
+
+@given(_TIMEOUTS, _MIXED, st.integers(1, 8))
+def test_each_cluster_decides_as_if_it_were_alone(timeout, stream, batch_size):
+    # Mixed in one stream, merged into batches of any size, each cluster's
+    # decisions are exactly those of its own substream decided alone.
+    mixed, _ = _run(timeout, stream, batch_size)
+    for cluster in {c for c, _, _ in stream}:
+        indexes = [i for i, (c, _, _) in enumerate(stream) if c == cluster]
+        alone, _ = _run(timeout, [stream[i] for i in indexes], 1)
+        assert [mixed[i] for i in indexes] == alone
+
+
+@given(
+    _TIMEOUTS,
+    st.lists(st.tuples(_CLUSTERS, _REPLICAS, st.integers(0, 200), st.booleans()), max_size=60),
+    st.integers(1, 8),
+)
+def test_decide_then_undo_is_never_deciding(timeout, stream, batch_size):
+    # The path of a sample the registry refuses, or finds a duplicate (it
+    # writes nothing, so replay never sees it): decide, then undo, and drop
+    # the change it returned. That must equal never having decided it, for
+    # every later decision and for the leaders after the batch is applied.
+    def run(undo: bool):
+        # The same batches either way: a refused sample is decided and
+        # undone, or skipped as if it had never been there.
+        leaders = HaLeaders(HaConfig(failover_timeout_ms=timeout))
+        decisions = []
+        for start in range(0, len(stream), batch_size):
+            batch, kept = leaders.batch(), []
+            for c, r, t, refused in stream[start : start + batch_size]:
+                if refused:
+                    if undo:
+                        batch.decide(_sample(r, cluster=c), t)
+                        batch.undo()
+                    continue
+                kept.append((batch.decide(_sample(r, cluster=c), t), t))
+            for (stripped, change), t in kept:
+                if change is not None:
+                    leaders.apply(change)
+                if stripped is not None:
+                    leaders.observe(Labels.of(stripped), t)
+            decisions += [d for d, _ in kept]
+        return decisions, leaders.table()
+
+    with_undo, never = run(undo=True), run(undo=False)
+    assert with_undo == never

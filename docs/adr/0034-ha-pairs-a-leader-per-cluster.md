@@ -121,7 +121,15 @@ never stored is `__x__`.
   event per cluster for nothing) or keeping it (chosen). A leader that no
   longer sends is replaced by the timeout rule anyway, within
   `failover_timeout` of the next sample. HA turned off and on again starts
-  from leaders whose `last_seen` stopped while it was off.
+  from leaders whose `last_seen` stopped while it was off. Two costs,
+  accepted:
+  - If the replica label is renamed and its values change with it, a quick
+    restart finds no current leader among the senders: every sample is
+    dropped until `t > last_seen + failover_timeout`, a gap of up to
+    `failover_timeout`.
+  - Rows for cluster values that are no longer sent are never pruned,
+    including those kept while HA is off, so they stay in every snapshot.
+    No pruning is planned: a row is two short strings and a number.
 - **What an HA configuration may be** (`HaConfig`, checked by the loader and
   by every decoder): both names non-empty, different from each other, and
   neither `__name__`; `failover_timeout` positive and below 2^64 ms.

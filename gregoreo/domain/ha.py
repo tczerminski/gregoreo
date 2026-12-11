@@ -117,6 +117,15 @@ class HaLeaders:
         no longer sending is replaced by the timeout rule anyway, within
         `failover_timeout` of the next sample, and HA turned off and on again
         starts from leaders whose `last_seen` stopped moving while it was off.
+
+        Two costs, accepted:
+        - the replica label renamed, its values changing with it, and the
+          store restarted quickly: no replica is the leader any more, so the
+          cluster's samples are dropped until `t > last_seen + timeout`, a
+          gap of up to `failover_timeout`;
+        - a row for a cluster value no longer sent is never pruned (also
+          those kept while HA is off), so it stays in every snapshot. A row
+          is two short strings and a number per cluster ever seen.
         """
         match event:
             case HaLeaderChanged(cluster, _, leader, at):
@@ -224,6 +233,10 @@ class HaBatch:
     def undo(self) -> None:
         """Take back the last `decide`: the registry refused its sample, and a
         refused sample elects no leader and moves no `last_seen` (ADR 0034).
+
+        The caller must also discard the HaLeaderChanged that the undone
+        `decide` returned: it is not written, not applied, and decided
+        nothing. Undoing a sample that passed or was dropped changes nothing.
 
         RuntimeError with no decision to take back, as RecordBatch.undo.
         """
