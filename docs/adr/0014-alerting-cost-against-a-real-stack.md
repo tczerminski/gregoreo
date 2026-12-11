@@ -69,8 +69,9 @@ process.
   VictoriaMetrics keeps compressed data on disk. The totals show the cost
   of that, and it grows with time.
 - A full run takes about 1 h 40 min.
-- Measured, fed the text format (run stack-20261209T141008Z, commit 34534bf, M3 Pro; whole
-  stack: CPU in millicores / median RSS in MiB / median detection latency):
+- Measured, fed the text format (run stack-20261209T141008Z, commit
+  34534bf, M3 Pro; whole stack: CPU in millicores / median RSS in MiB /
+  median detection latency):
 
   | | gregoreo | VM + vmalert every 15 s | VM + vmalert every 60 s |
   |---|---|---|---|

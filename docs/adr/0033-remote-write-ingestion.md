@@ -32,6 +32,15 @@ What changed is that we found both formats small enough to read by hand.
   is the same `WriteRequest` protobuf compressed with zstd instead of snappy,
   which VictoriaMetrics says cuts the traffic by up to about 4x.
 
+**Prior art.** The author's own earlier remote write relay for vmagent,
+in Go (<https://czerminski.me/posts/protobuf/>), took the same approach:
+a hand-written `WriteRequest` decoder instead of the generated one. It
+also confirmed that vmagent's zstd body is a plain zstd frame of the same
+`WriteRequest`, nothing more, which is what gregoreo decodes. And it
+answered 502 to a body it could not decode, which makes a sender retry
+that body for ever, since it fails the same way every time. That is why
+gregoreo answers 400 to an undecodable body (below).
+
 ## Options
 
 **The decoders.**
@@ -78,8 +87,15 @@ and `gregoreo/infrastructure/remote_write.py`. The endpoint is in
   `application/x-protobuf` with no `proto=`, i.e. 1.0, as Prometheus' own
   receiver does. A 2.0 sender always names its message in `proto=`, so an
   absent header can only mean 1.0.
-- **Content-Encoding:** `snappy`.
-- The query string is ignored.
+- **Content-Encoding:** `snappy`, or `zstd` (vmagent's own protocol,
+  below).
+- **Content-Length:** required, on both endpoints. Without it the end of
+  the body is unknown (a chunked body, or one that runs to the close), and
+  reading none would answer 204 for samples never read.
+- **The query string** is read for one thing: `get_vm_proto_version` on a
+  request with an empty body is vmagent's probe (below). A request with a
+  body is a write whatever its query says: it is decoded, and written or
+  refused.
 
 A request is first decoded into samples, then appended as one `append_batch`
 (group commit, ADR 0013). It is answered once its samples are durable and the
@@ -88,14 +104,35 @@ checks have run, as for the text endpoint (ADR 0015).
 | Case | Status | Body |
 |---|---|---|
 | Every sample written, or a duplicate of one already written (with or without a Content-Type: none is 1.0) | 204 | — |
-| Some series or samples refused: out of order, a conflicting value at the same time, a native histogram, a label name sent twice, no `__name__`, a label the log can't encode. Every valid sample is written first. | 400 | one line per reason, as on the text endpoint |
-| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is not a size | 400 | the reason |
-| Remote write 2.0 (another `proto=`), a `Content-Type` other than `application/x-protobuf` (an absent one is not refused), a `Content-Encoding` other than snappy and zstd | 415 | the reason |
+| A body that is only a zstd skippable frame: it holds no content, so it is an empty `WriteRequest`, as an empty snappy block is | 204 | —; nothing written |
+| Some series or samples refused: out of order, a conflicting value at the same time, a native histogram, a label name sent twice, no `__name__`, a label the log can't encode. Every valid sample is written first. | 400 | one line per reason, as on the text endpoint (indices below) |
+| The body can't be decoded (bad snappy, bad protobuf, a damaged or cut-short zstd frame, one that needs a dictionary or a window over `MAX_DECOMPRESSED`, or bytes or a second frame after it), no `Content-Encoding`, or a `Content-Length` that is missing or not a size | 400 | the reason |
+| Remote write 2.0 (another `proto=`), a `Content-Type` other than `application/x-protobuf` (an absent or empty one is not refused: both are read as 1.0), a `Content-Encoding` other than snappy and zstd | 415 | the reason, naming the header as sent |
 | `Content-Length` over `MAX_BODY` (32 MiB) | 413 | the reason; the body is not read |
 | The snappy preamble or the zstd frame header declares more than `MAX_DECOMPRESSED` (64 MiB) | 413 | the reason; nothing is allocated |
 | A zstd frame that declares no size decodes to more than `MAX_DECOMPRESSED` | 413 | the reason; decoding stopped at the limit + 1 |
-| `POST /api/v1/write?get_vm_proto_version=1` (vmagent's probe) | 200 | `1` |
-| The writer's queue is full, or the log failed | 503 | (Task 5, below) |
+| `POST /api/v1/write?get_vm_proto_version=1` with an empty body (vmagent's probe) | 200 | `1`; nothing written |
+| The writer's queue is full, the log failed, the server is stopping, or a test hook holds the request (`before_submit`, `after_write`) | 503 | the reason ("When 503 is answered", below) |
+
+The text endpoint (`/api/v1/import/prometheus`, ADR 0015) reads its body
+the same way: `Content-Length` missing or not a size is a 400, over
+`MAX_BODY` a 413 with the body unread. Without that bound the writer's
+queue (`MAX_QUEUE` requests) would bound nothing.
+
+**What the indices in a 400 count.**
+
+- `series {i}`: the i-th series of the `WriteRequest` as sent, from 0 (a
+  refusal before the store: a label name twice, no `__name__`, native
+  histograms).
+- `sample {i}`: a sample the store refused. It is the i-th, from 0, of the
+  samples the request was decoded into, in order: every float sample of
+  every series not refused already, series by series. It is not a series'
+  index. On the text endpoint it counts one sample per line that parsed,
+  and `line {n}` (from 1) names a line that did not.
+- Why not translate `sample {i}` back to a series: the store sees one flat
+  batch, and a map back per sample is code and memory for a message no
+  sender acts on (a 400 is never resent). It only helps a reader of the
+  log, and the line says which index it is.
 
 **Why 400 and not 503.**
 
@@ -105,7 +142,8 @@ checks have run, as for the text endpoint (ADR 0015).
   safe only because a resend is idempotent (below).
 - 415 rather than 400 when the form is wrong but another form may work. The
   remote write 2.0 spec defines 415 for an unsupported message or encoding,
-  so a sender can fall back, and vmagent falls back on it.
+  so a sender can fall back: vmagent does, Prometheus 3.17 does not ("What
+  the real senders do", below).
 - A missing `Content-Encoding` is a 400, not a 415. The body isn't in some
   other encoding the sender could switch to, so the request is malformed.
 - A log failure (the store raising: an I/O error) answers 503 to every
@@ -132,9 +170,11 @@ checks have run, as for the text endpoint (ADR 0015).
   the output is allocated. So a 5-byte body can't make gregoreo allocate
   gigabytes.
 - Neither is a total. A body that declares exactly `MAX_DECOMPRESSED` is
-  allocated in full, so decoding memory is bounded by `MAX_DECOMPRESSED`
-  times the number of requests decoded at once. That is one today, and the
-  number of HTTP threads once requests are threaded (Task 5).
+  allocated in full, so decoding memory is bounded by a small multiple of
+  `MAX_DECOMPRESSED` (zstd, below) times the number of requests being
+  decoded at once: requests are threaded, one HTTP thread each. On top of
+  that, each request waiting for the writer holds its decoded samples, up
+  to `MAX_QUEUE` (64) requests ("Writer thread", below).
 
 **Idempotent retries** (refining ADR 0013).
 
@@ -160,8 +200,11 @@ checks have run, as for the text endpoint (ADR 0015).
   `lib/protoparser/common/vmproto_handshake.go`): before the first write,
   vmagent POSTs an empty body to `<url>?get_vm_proto_version=1`. It uses its
   own protocol only on a 200 whose body is an integer of 1 or more.
-  gregoreo answers `200` with `1`, so vmagent switches to zstd. The probe is
-  answered before the body is decoded, and writes nothing.
+  gregoreo answers `200` with `1`, so vmagent switches to zstd. Only a
+  request with an empty body is the probe: it is answered without decoding,
+  and writes nothing. A request that carries the parameter and a body is a
+  write like any other, decoded and written or refused; a 200 for it would
+  be a 2xx for samples never written.
 - **From v1.116.0** (read at v1.116.0 and v1.158.0, the newest on
   2026-12-11): there is no probe. vmagent sends its first block with
   `Content-Encoding: zstd`, and keeps sending it as long as the answer is
@@ -178,11 +221,31 @@ checks have run, as for the text endpoint (ADR 0015).
 - The limit holds while decoding, not after. A frame header that declares
   more than `MAX_DECOMPRESSED` is refused with 413 before any decoding. A
   frame that declares nothing (a streamed one), or lies, is decoded with
-  `max_length = limit + 1`, so memory is bounded by the limit however well
-  the body compresses; over it is 413.
+  `max_length = limit + 1`, so decoding stops one byte past the limit
+  however well the body compresses; over it is 413.
+- What one request holds at its peak is not the limit but a few times it:
+  the output about twice (the standard library collects it in blocks and
+  joins them into one `bytes`), plus libzstd's window. The window is capped
+  at the limit (`window_log_max` = 26 for 64 MiB; libzstd's default cap is
+  2^27, 128 MiB): a window never needs to be larger than the content, and
+  content over the limit is refused anyway. A frame that asks for a larger
+  window is refused with 400 before a block is decoded. Real frames are far
+  below the cap: zstd's levels up to 19 use a window of at most 2^23, and a
+  one-shot frame, as vmagent sends, one no larger than its content. Options
+  were libzstd's default (up to 128 MiB more per request, for nothing) or a
+  smaller cap (it would refuse a valid one-shot frame between the cap and
+  the limit, whose window is its size).
 - Every failure is a 400, never a 5xx, which vmagent would retry for ever:
   a header that isn't one, a damaged block, a frame cut short, a frame
-  that needs a dictionary (gregoreo has none), and anything after the frame.
+  that needs a dictionary (gregoreo has none) or a window over the cap,
+  and anything after the frame. The answer carries libzstd's own reason
+  for a frame it can't decode, so a log line tells damage from a window
+  too large.
+- A body that is only a skippable frame (a frame of metadata that holds no
+  content) decodes to no bytes: an empty `WriteRequest`, answered 204 with
+  nothing written, as an empty snappy block is. Refusing it was the other
+  option; but it is a valid zstd stream with nothing in it, and nothing is
+  lost by accepting it.
   One frame per request: trailing bytes and a second frame are refused alike,
   although the standard library's one-shot call would accept concatenated
   frames. No sender produces them, and bytes after the frame are more likely
@@ -388,11 +451,28 @@ said so; where it differs, what changed.
   runs with it: then nothing is lost and vmagent stays on zstd. The loss
   with the default queues is kept as a non-strict expected failure
   (`test_vmagent_with_its_default_queues_loses_nothing_after_503s`), so a
-  change that fixes it shows. Options
-  were this, accepting samples out of order within a window (a change to
-  the series model and to how checks see time, a decision of its own),
-  or answering an out-of-order sample 204 (no 400, so no fall back to
-  snappy, but the sample is lost all the same, and silently). The cost
-  of one queue: one request in flight per vmagent, which gregoreo's
-  writer would merge with the others anyway. Left open: whether gregoreo
-  should take a series' samples out of order at all.
+  change that fixes it shows. Answering an out-of-order sample 204 was
+  rejected outright: no 400, so no fall back to snappy, but the sample
+  is lost all the same, and silently. The cost of one queue: one request
+  in flight per vmagent, which gregoreo's writer would merge with the
+  others anyway.
+
+  **Decided on 2026-12-11 (the user): option (a), strict order, for
+  now.** Each series stays in strict time order, and vmagent must run
+  with `-remoteWrite.queues=1`. With its default queues, retries after a spell
+  of 503s reorder a series; gregoreo answers the older samples 400;
+  vmagent drops the block (the samples are lost) and downgrades to snappy
+  for good. The loss stays a decided, known limitation, documented in the
+  README and kept as the non-strict expected failure above, so a later
+  fix shows as XPASS.
+
+  - **(b), the candidate for later:** late samples within a window are
+    stored but not evaluated by the checks, and each is recorded as a
+    fact, so an alert never decides on time that has already passed, and
+    the audit shows what came late. It changes the series model and needs
+    a decision of its own.
+  - **(c), rejected:** full out-of-order ingestion, with the checks
+    evaluating again over the reordered samples. A decision already
+    delivered could change after the fact: a notification sent for a
+    state the data no longer shows, and a decision whose causing sample
+    is no longer the one that decides it.

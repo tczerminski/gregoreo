@@ -113,8 +113,11 @@ Early. What exists today:
   503 to resend later (the queue is full, or the log failed, after which
   the process exits). A resent request is accepted as already written, so a sender's
   retry is idempotent. vmagent's own protocol (the same request in zstd) is
-  read too. Remote write 2.0 gets 415, on which senders fall back; native
-  histograms are rejected. See
+  read too. Remote write 2.0 gets 415; Prometheus 3.17 does not fall back
+  on it but drops the batches, so a Prometheus set to 2.0 must be set back
+  to 1.0 (ADR 0033, "What the real senders do"). Native histograms are
+  rejected. Both endpoints need a `Content-Length` and refuse a body over
+  32 MiB (413). See
   `gregoreo.infrastructure.http_ingest.serve`.
 - **Series definitions** — samples refer to a numeric series ID introduced
   once by a definition entry; label sets are canonical, samples are
@@ -282,8 +285,10 @@ standard library. `-remoteWrite.forcePromProto` makes it send snappy instead.
 retried by several workers at once, so a newer block of a series can arrive
 before an older one. gregoreo keeps a series in time order and refuses the
 older one (400); vmagent then drops that block, and the samples are lost
-(ADR 0033, "What the real senders do"). Prometheus needs nothing: it sends
-each series through one shard, in order.
+(ADR 0033, "What the real senders do"). That is a decided, known limitation
+for now: series stay in strict order; storing late samples without
+evaluating them is the candidate for later. Prometheus needs nothing: it
+sends each series through one shard, in order.
 
 ### HA pairs of scrapers
 

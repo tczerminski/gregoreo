@@ -1,6 +1,6 @@
 # 34. HA pairs: a leader per cluster, recorded in the log; label names
 
-- Status: Accepted (design; the implementation follows the remote write plan)
+- Status: Accepted
 - Date: 2026-12-11
 - Design: [remote write](../superpowers/specs/2026-12-11-remote-write-design.md)
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
@@ -157,7 +157,12 @@ never stored is `__x__`.
   leader the cluster already has is reported as that, before the more
   general "previous is not the leader". Every later segment's snapshot is
   now decoded at every start, to compare its HA section with the replay;
-  before, only the newest one was.
+  before, only the newest one was. Not to find damaged bytes: the hash
+  chain and the record CRCs find those already. It finds a writer bug: a
+  well-formed snapshot whose leaders disagree with its own log. Once
+  retention deletes the segments before it, that snapshot is the first,
+  the seed of the leaders, and nothing is left to contradict it, so it is
+  caught while its log still exists.
 - **Non-leader samples are a field of their own in the batch result**
   (`BatchResult.not_leader`): accepted in the answer (204), with no LSN,
   neither rejected nor duplicates.

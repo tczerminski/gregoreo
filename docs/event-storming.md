@@ -15,7 +15,8 @@ commands from `TimeSeriesStore`.
 | 🟩 green | read model: what you can ask | `latest`, `pending`, `audit` |
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
-A dashed border means planned, not built yet: escalations, downsampling and the whole query side (ADR 0032).
+A dashed border means planned, not built yet: escalations, downsampling
+and the whole query side (ADR 0032).
 
 The big picture, both processes on one page, is in the README.
 
@@ -33,9 +34,23 @@ flowchart LR
 
 ## 1. Ingest and decide
 
-A batch is one WAL record and one sync (ADR 0013). Checks judge every
-sample in the write path, so a decision has the LSN of the sample that
-caused it.
+A batch is one WAL record and one sync when it fits in 64 KiB. A larger
+one, as a batch merged from several requests often is, is cut between
+samples into records of at most 64 KiB, each synced before the next (ADR
+0013, ADR 0033). Checks judge every sample in the write path, so a
+decision has the LSN of the sample that caused it.
+
+The writer thread (ADR 0033, "Writer thread") is the only caller of
+`append_batch`: requests decoded on their own HTTP threads wait in its
+queue, and whatever waits is merged into one call. When the log fails,
+it fails stop: every waiting request is answered 503, and the process
+exits with status 70, so recovery from the WAL rebuilds memory that may
+be half applied.
+
+A resent sample (ADR 0033, "Idempotent retries"): the same series, time
+and value, bit for bit, as a retained sample is accepted as a duplicate.
+It writes nothing and makes no event, and no check sees it. Another
+value at that time is refused as `SampleConflict`, naming both.
 
 HA pairs (ADR 0034): before the registry sees a sample, `HaLeaders`
 decides whether it is its cluster's leader's. A non-leader's is dropped and
@@ -50,8 +65,9 @@ decides with the one in force then.
 ```mermaid
 flowchart LR
   scraper([Prometheus / vmagent, alone or an HA pair]):::actor --> rw[remote_write]:::command
-  rw --> append[append_batch]:::command
-  client([HTTP client, text format]):::actor --> append
+  rw --> writer{{"writer thread: merge the requests that wait into one append_batch; the log fails → 503 to all, exit 70"}}:::policy
+  client([HTTP client, text format]):::actor --> writer
+  writer --> append[append_batch]:::command
   append --> ha{{"HA pair: the leader's sample → accept, replica label removed; no leader, or the leader silent past failover_timeout → elect the sender; another replica's → drop, answer 204"}}:::policy
   ha --> leaders[HaLeaders]:::aggregate
   leaders --> changed[HaLeaderChanged]:::event
@@ -59,6 +75,7 @@ flowchart LR
   open --> haconfig[HaConfigApplied]:::event
   haconfig --> leaders
   ha --> registry[SeriesRegistry]:::aggregate
+  registry --> resend{{"same series, time and value, bit for bit, as a retained sample → duplicate: accepted, nothing written, no event; another value → SampleConflict"}}:::policy
   registry --> defined[SeriesDefined]:::event
   registry --> appended[SampleAppended]:::event
   appended --> route{{"route the sample to the checks that observe its series"}}:::policy

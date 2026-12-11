@@ -162,7 +162,11 @@ has nothing on disk) or this.
   gate holds without the containers.
 - No runtime is a skip locally and a failure in CI
   (`GREGOREO_IT_REQUIRE_RUNTIME=1`), so a missing Docker can't pass the job.
-- A loss seen and not yet decided is kept as a non-strict `xfail` whose
-  reason names the open decision, so a fix shows as XPASS.
+- A loss seen in a real sender is kept as a non-strict `xfail`, so a fix
+  shows as XPASS: while it is undecided, the reason names the open
+  decision; once it is decided to stay as a known limitation, the reason
+  says so and names the ADR that records it (the vmagent default queues,
+  ADR 0033). Non-strict, so the suite neither fails while the loss is
+  there nor hides the day it goes.
 - What they found about the real senders goes into the ADR of the feature
   (ADR 0033, "What the real senders do").

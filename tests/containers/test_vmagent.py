@@ -147,9 +147,9 @@ def test_vmagent_retries_are_idempotent(gregoreo_server, metrics_target, vmagent
 @pytest.mark.xfail(
     strict=False,
     reason=(
-        "ADR 0033, 'What the real senders do': open decision whether gregoreo "
-        "takes a series' samples out of order; until then vmagent needs "
-        "-remoteWrite.queues=1"
+        "decided known limitation (ADR 0033, 'What the real senders do'): "
+        "each series stays in strict time order, so vmagent needs "
+        "-remoteWrite.queues=1; a fix shows as XPASS"
     ),
 )
 def test_vmagent_with_its_default_queues_loses_nothing_after_503s(
