@@ -9,13 +9,13 @@
 - **Writing.** HTTP threads hand requests to one writer thread, which merges whatever is waiting into one `append_batch`.
 - **Inside the store.** In the decide step, an HA policy in the domain picks one leader per cluster and removes the replica label. The registry accepts exact duplicates idempotently. Leader changes and the HA configuration are WAL facts, held in snapshots and in the audit.
 
-**Tech Stack:** Python 3.13, standard library only at runtime. Dev only: `hypothesis`, `pytest`, `pytest-cov`, `ruff`, plus new `cramjam` and `protobuf`. Bench only: the same two.
+**Tech Stack:** Python 3.14 (from Task 5; it was 3.13), standard library only at runtime. Dev only: `hypothesis`, `pytest`, `pytest-cov`, `ruff`, plus new `cramjam` and `protobuf`. Bench only: the same two.
 
 **Spec:** `docs/superpowers/specs/2026-12-11-remote-write-design.md`. Read it, and ADRs 0034 and 0035, which are already written.
 
 ## Global Constraints
 
-- Runtime dependencies stay `[]` (`pyproject.toml`). `cramjam` and `protobuf` go only in the `dev` and `bench` groups.
+- Python 3.14 from Task 5 on: the latest stable release (the user's choice), with zstd in the standard library. Runtime dependencies stay `[]` (`pyproject.toml`). `cramjam` and `protobuf` go only in the `dev` and `bench` groups.
 - Tested like SQLite (ADR 0024, "an absolute necessity", the user):
   - 100% branch coverage, with and without `tests/test_fuzz_decoders.py`;
   - `for_each_failure` sweeps for every durable scenario;
@@ -42,7 +42,7 @@
   - A sample with only one of the two labels is rejected: "replica label without a cluster label", "cluster label without a replica label".
   - Only samples the registry accepts count.
 - Order in every write: decide, make durable, apply, audit, then answer. The store is called from one thread only.
-- Real senders: testcontainers tests against pinned Prometheus and vmagent images (Task 8). They are marked `containers`, run in their own CI job, and stay outside the 100% coverage gate, like the fuzz file.
+- Real senders: testcontainers tests against pinned Prometheus and vmagent images (Task 9). They are marked `containers`, run in their own CI job, and stay outside the 100% coverage gate, like the fuzz file.
 - No legacy-format compatibility. Commit trailer: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Docs and Miro are updated with every model or architecture change, unasked (`docs/event-storming.md` + the board).
 
@@ -50,8 +50,8 @@
 
 1. **A label with an empty value**, e.g. `__replica__=""`. In Prometheus that is the same as the label being absent. The endpoint drops empty-valued labels before HA and before the registry (Task 4 test `test_empty_label_values_are_absent`).
 2. **A series that repeats a label name, or has none called `__name__`.** That series alone is rejected in the 400 body; the rest are written (Task 4 test `test_duplicate_label_name_rejects_only_that_series`).
-3. **A client that disconnects while waiting for the writer.** The batch is still written. Failing to send the reply neither kills the writer nor fails other requests (Task 5 test `test_a_vanished_client_does_not_stop_the_writer`).
-4. **One merged batch with two clusters, where one cluster fails over halfway.** The other cluster is unaffected, and the samples after the takeover come from the new leader (Task 7 test `test_failover_in_one_cluster_leaves_the_other_alone`).
+3. **A client that disconnects while waiting for the writer.** The batch is still written. Failing to send the reply neither kills the writer nor fails other requests (Task 6 test `test_a_vanished_client_does_not_stop_the_writer`).
+4. **One merged batch with two clusters, where one cluster fails over halfway.** The other cluster is unaffected, and the samples after the takeover come from the new leader (Task 8 test `test_failover_in_one_cluster_leaves_the_other_alone`).
 5. **An empty `WriteRequest`, or a series with no samples.** The answer is 204, and no record is written (Task 4 test `test_empty_request_writes_nothing`).
 
 ---
@@ -90,7 +90,7 @@
 **Files:**
 - Create: `gregoreo/infrastructure/remote_write.py`
 - Test: `tests/test_remote_write.py`, plus a fuzz case in `tests/test_fuzz_decoders.py`
-- Create: `tests/rw_reference.py`, a test-only reference encoder that Tasks 4, 5, 7 and 8 reuse
+- Create: `tests/rw_reference.py`, a test-only reference encoder that Tasks 4, 6, 8 and 9 reuse
 - Modify: `pyproject.toml` (dev: `protobuf`); `uv.lock`
 
 **Interfaces:**
@@ -197,7 +197,58 @@
 - [ ] **Step 4: Run** the tests, both suites and ruff.
 - [ ] **Step 5: Commit.** "Accepts Prometheus remote write at /api/v1/write (ADR 0033)".
 
-### Task 5: One writer thread that merges requests
+### Task 5: Python 3.14 and vmagent's zstd protocol
+
+**Files:**
+- Modify:
+  - `pyproject.toml`: `requires-python = ">=3.14"`;
+  - `.python-version`: `3.14`;
+  - `uv.lock` (`uv lock`);
+  - `README.md`: "Requires Python 3.14";
+  - `gregoreo/infrastructure/http_ingest.py`: `Content-Encoding: zstd`, and the probe's answer;
+  - `docs/adr/0033-remote-write-ingestion.md`: vmagent's protocol moves from Non-goals to the Decision;
+  - `docs/adr/0022-python-prototype-correctness-first-rust-later.md`: a note on the version bump and why.
+- Test: `tests/test_http_ingest.py`, `tests/test_fuzz_decoders.py`.
+- Dev group: `zstandard`, as the second implementation for the differential tests.
+
+**Why.** The user asked for it on 2026-12-11. vmagent's own protocol is the same `WriteRequest` protobuf, compressed with zstd instead of snappy; per VictoriaMetrics this cuts the traffic by up to about 4×. Python 3.14 has zstd in the standard library (`compression.zstd`, PEP 784), so runtime dependencies stay `[]`. The user chose to move the project to the latest stable Python, which is 3.14 (3.15 is still in beta). A hand-written zstd decoder was rejected: it is an order of magnitude more code than snappy, and it would be slow in pure Python.
+
+**Interfaces:**
+- Consumes: `decode_write_request` and `to_samples` (Task 4); `remote_write.decode` (Task 2).
+- Produces: in `decode_write_request`, `Content-Encoding: zstd` is decoded with `compression.zstd`, under the same `MAX_DECOMPRESSED` limit. The probe `?get_vm_proto_version=1` is answered `200` with body `1`, so a vmagent from v1.115 or earlier switches to zstd. A v1.116+ vmagent simply keeps zstd.
+
+**Rules:**
+- **The limit is enforced while decoding, never after it.**
+  - If the frame header declares a content size above the limit, the request is refused before decoding, with 413.
+  - A frame without a declared size goes through a streaming `ZstdDecompressor` with `max_length = limit + 1` per call, and anything over the limit is 413. This is the zstd counterpart of the snappy bomb rule.
+- **Errors:**
+  - A damaged frame is **400**, never a 5xx: vmagent drops the block on a 400, and would retry a 5xx forever.
+  - A dictionary-ID frame (no dictionaries here) is also 400.
+  - So are trailing garbage and a second frame. Decide which of the two the code does, and pin that with a test.
+
+- [ ] **Step 1: Write the failing tests.**
+  - **`test_zstd_body_is_written_and_answered_204`.** Build the body with `zstandard` (dev), so the encoding comes from an implementation other than the decoder's.
+  - **`test_zstd_matches_snappy_for_the_same_request`.** Send the same `WriteRequest` once with snappy and once with zstd. Both writes must leave identical WAL contents.
+  - **`test_vm_proto_probe_answers_1`.** The probe gets `200` with body `1`.
+  - **`test_zstd_bomb_with_declared_size_is_413_before_decoding`** (checked with `tracemalloc`).
+  - **`test_zstd_bomb_without_declared_size_is_413`** (a streamed frame).
+  - Refusal tests, all **400**, each with its own message text:
+    - `test_damaged_zstd_frame_is_400`;
+    - `test_zstd_with_a_dictionary_is_400`;
+    - `test_zstd_trailing_bytes_is_400`.
+  - **The fuzz case.** Any bytes sent as zstd give a 204, a 400 or a 413, never a 5xx and never an exception escaping the handler. Write it at the decode-function level.
+  - **The existing vmagent tests from Task 4** change to match:
+    - **v1.116+:** a zstd body is now accepted, where it used to get 415.
+    - **v1.115 and earlier:** the probe now gets 200 with `1`.
+
+    Keep the version notes in the comments, citing `client.go` and the releases.
+- [ ] **Step 2: Bump the Python version.** Bump `requires-python` and `.python-version`, run `uv lock`, then check that the whole suite passes on 3.14 *before* any zstd code. Commit that separately: "Moves to Python 3.14, the latest stable (ADR 0022)".
+- [ ] **Step 3: Run the tests from Step 1 and watch them fail.**
+- [ ] **Step 4: Implement.**
+- [ ] **Step 5: Run everything.** Run the tests, both suites and ruff. Also check that CI's `setup-uv` picks 3.14 from `.python-version`/`requires-python`, and fix `ci.yml` and `bench.yml` if they pin a version.
+- [ ] **Step 6: Commit.** "Accepts vmagent's zstd protocol through the standard library (ADR 0033)".
+
+### Task 6: One writer thread that merges requests
 
 **Files:**
 - Modify: `gregoreo/infrastructure/http_ingest.py` (or create `gregoreo/infrastructure/writer.py` if the file passes about 400 lines)
@@ -234,7 +285,7 @@
 - [ ] **Step 4: Run** the tests, both suites and ruff.
 - [ ] **Step 5: Commit.** "Merges concurrent writes into one batch on one writer thread (ADR 0033)".
 
-### Task 6: HA in the domain: policy, events, configuration, encoding
+### Task 7: HA in the domain: policy, events, configuration, encoding
 
 **Files:**
 - Create: `gregoreo/domain/ha.py`
@@ -288,7 +339,7 @@
 - [ ] **Step 4: Run** the tests, both suites and ruff.
 - [ ] **Step 5: Commit.** "Decides a leader per HA cluster, recorded as events (ADR 0034)".
 
-### Task 7: HA in the store: decide, replay, recover, audit
+### Task 8: HA in the store: decide, replay, recover, audit
 
 **Files:**
 - Modify:
@@ -303,10 +354,10 @@
   - `README.md` (HA setup: `external_labels` for both replicas);
   - `docs/event-storming.md` (an Ingest process with an HA policy, and `HaLeaderChanged` and `HaConfigApplied` in the Audit process);
   - the Miro board, regenerated with `~/.claude/projects/-Users-tomasz-czerminski-PycharmProjects-gregoreo/miro-from-mermaid.py`, keeping the existing miro-ids.
-- Test: `tests/test_ha_store.py`, `tests/test_snapshots.py` (machines), `tests/test_retention.py`, `tests/test_audit_log.py`, `tests/test_writer.py` (extend the Task 5 machine with HA labels)
+- Test: `tests/test_ha_store.py`, `tests/test_snapshots.py` (machines), `tests/test_retention.py`, `tests/test_audit_log.py`, `tests/test_writer.py` (extend the Task 6 machine with HA labels)
 
 **Interfaces:**
-- Consumes everything from Task 6, plus `BatchResult.duplicates` (Task 3).
+- Consumes everything from Task 7, plus `BatchResult.duplicates` (Task 3).
 - Produces:
   - `BatchResult` gains `not_leader: tuple[int, ...]`, which are dropped samples answered as accepted;
   - `TimeSeriesStore(..., ha: HaConfig | None = None)`. It records `HaConfigApplied` on open when the configuration differs from the log's last one, and audits it.
@@ -326,7 +377,7 @@
     - `snapshot_leaders_disagree_with_replay`;
     - `snapshot_ha_config_disagrees_with_replay`.
   - `test_leader_change_reads_on_its_own_in_the_audit`.
-  - The merged-equals-sequential machine from Task 5, now with HA-labeled requests. Leader changes must be equal too.
+  - The merged-equals-sequential machine from Task 6, now with HA-labeled requests. Leader changes must be equal too.
 - [ ] **Step 2: Run them and watch them fail.**
 - [ ] **Step 3: Implement.**
   - In `append_batch`, per sample: first `HaBatch.decide`, then `RecordBatch.record`. If the registry rejects the sample, call `HaBatch.undo()`.
@@ -337,7 +388,7 @@
 - [ ] **Step 4: Run** the tests, both suites and ruff. Validate the changed Mermaid with the Mermaid Chart validator.
 - [ ] **Step 5: Commit.** "Keeps one stream per HA cluster through writes, restarts and retention (ADR 0034)".
 
-### Task 8: Real senders in containers (testcontainers)
+### Task 9: Real senders in containers (testcontainers)
 
 **Files:**
 - Create: `tests/containers/` with `conftest.py`, `test_prometheus.py`, `test_vmagent.py`, `test_ha_pair.py` and `targets.py`. `targets.py` is a tiny `/metrics` server in the test process whose values the test controls.
@@ -349,10 +400,10 @@
 
 **Interfaces:**
 - Consumes:
-  - `serve` and `Writer` (Tasks 4 and 5);
+  - `serve` and `Writer` (Tasks 4 and 6);
   - `store.audit()`;
-  - `BatchResult.duplicates` and `not_leader` (Tasks 3 and 7);
-  - `HaConfig` (Task 6).
+  - `BatchResult.duplicates` and `not_leader` (Tasks 3 and 8);
+  - `HaConfig` (Task 7).
 - Produces fixtures in `tests/containers/conftest.py`:
   - `gregoreo_server`: a real store on a temp directory, served on `0.0.0.0` on a free port, in a thread;
   - `metrics_target`: the controllable `/metrics` server;
@@ -405,6 +456,7 @@ Rules for these tests:
     3. Assert and *document* what this Prometheus version then does (falls back or drops), and pin it in ADR 0033.
   - `test_vmagent_falls_back_to_remote_write`: vmagent with `-remoteWrite.url=http://host.docker.internal:<port>/api/v1/write`. Its samples land, and its probe got the answer pinned in Task 4. This is the real check of that pin.
   - `test_vmagent_retries_are_idempotent`: the same as the Prometheus case.
+  - `test_vmagent_stays_on_zstd` (Task 5). A current vmagent sends zstd and gets 204, and keeps sending zstd: assert the `Content-Encoding` header of the requests gregoreo receives, through a request-log hook in the test server. Its WAL must pass the counter oracle with no gap and no repeat. If the pinned vmagent image is v1.115 or earlier, the probe must switch it to zstd as well.
   - `test_ha_pair_of_prometheus_gives_one_stream`:
     1. Two Prometheus containers, with `external_labels` `gregoreo_cluster: it` and `__replica__: p0` / `p1`.
     2. There is one series, without `__replica__`.
@@ -417,7 +469,7 @@ Rules for these tests:
     4. The series continues, with a gap no longer than the timeout plus one scrape.
   - `test_ha_misconfigured_replica_without_cluster_is_rejected_loudly`: one Prometheus with only `__replica__`. Its failed-samples counter grows, and gregoreo stores nothing from it.
 - [ ] **Step 2: Run them and watch them fail.** Run `uv run pytest -m containers --no-cov -v` with Docker running.
-- [ ] **Step 3: Implement** the fixtures and the 503 test hook. A test hook in production code needs a why-comment: it is an injected callable, and it defaults to no-op. If a test shows that a sender behaves differently from what Task 4 or Task 5 assumed, fix the code in this task, add a unit test that pins the real behaviour, and note it in ADR 0033.
+- [ ] **Step 3: Implement** the fixtures and the 503 test hook. A test hook in production code needs a why-comment: it is an injected callable, and it defaults to no-op. If a test shows that a sender behaves differently from what Task 4 or Task 6 assumed, fix the code in this task, add a unit test that pins the real behaviour, and note it in ADR 0033.
 - [ ] **Step 4: Run them.**
   - The container tests (green).
   - Both default suites, so that coverage is still 100% without containers and without fuzz.
@@ -425,7 +477,7 @@ Rules for these tests:
   - Push the branch to check the new CI job, but only once the user has agreed to pushes for this branch.
 - [ ] **Step 5: Commit.** "Tests against real Prometheus and vmagent in containers (ADR 0024, 0033)".
 
-### Task 9: Benchmark through remote write, with an HA run
+### Task 10: Benchmark through remote write, with an HA run
 
 **Files:**
 - Modify:

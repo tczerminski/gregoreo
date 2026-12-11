@@ -106,6 +106,22 @@ What these words do **not** mean here:
 7. **Tested like SQLite (ADR 0024).** The user calls this an absolute
    necessity. See Testing below.
 
+## Goal added on 2026-12-11: vmagent's zstd protocol
+
+vmagent's own protocol is the same `WriteRequest` protobuf, compressed with
+zstd instead of snappy. Per VictoriaMetrics it carries up to ~4× less
+traffic. gregoreo accepts it, with the same limits and the same answers.
+
+- The project moves to **Python 3.14**, the latest stable release, so that
+  `compression.zstd` comes from the standard library (PEP 784) and runtime
+  dependencies stay at zero. The user chose this.
+- Hand-written zstd was rejected: an order of magnitude more code than
+  snappy, and slow in pure Python. A `zstandard` dependency was rejected
+  because it breaks the zero-dependency rule.
+- The probe `?get_vm_proto_version=1` is answered `200` with `1`.
+- A damaged zstd frame is answered 400, never a 5xx.
+- The size limit is enforced while decoding.
+
 ## Non-goals
 
 - **Remote write 2.0** (`io.prometheus.write.v2.Request`). It is refused with
@@ -117,9 +133,8 @@ What these words do **not** mean here:
   - Exemplars and metadata are skipped.
   - Classic histograms (`_bucket` series) are plain floats and work as they
     are.
-- **vmagent's own protocol** (zstd, VictoriaMetrics proto). vmagent first
-  probes the remote for it, and must find out that gregoreo doesn't speak it,
-  then send plain remote write.
+- ~~vmagent's own protocol~~. Moved into Goals on 2026-12-11, at the
+  user's request; see "vmagent's zstd protocol" below.
 - **Auth, TLS, and tenants in the URL** (`/insert/<tenant>/…`). One process
   serves one store, as today.
 - **HA for anything but remote write.** The text import endpoint goes through
