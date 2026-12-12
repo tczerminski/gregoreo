@@ -389,6 +389,7 @@ class Gregoreo:
     def start(self) -> None:
         """Serve; on the port of the last run, if there was one (the senders' config names it)."""
         assert self._thread is None, "already serving"
+        self._server = None
         # Held until stop(): serve closes the store, the opener the medium.
         self.medium = DiskMedium(self.data, base_of)
         try:
@@ -418,21 +419,34 @@ class Gregoreo:
             daemon=True,
         )
         self._thread.start()
-        assert started.wait(10), "gregoreo did not start"
+        if not started.wait(10):
+            # The lock goes with the failed start, so the test's teardown
+            # (or a retry) doesn't meet a directory still held.
+            self._thread = None
+            self._release()
+            raise AssertionError("gregoreo did not start")
         self.port = self._server.server_address[1]
 
     def stop(self) -> None:
         """Shut down as on SIGTERM: what waits is answered, the store is closed."""
         if self._thread is None:
+            self._release()
             return
-        self._server.shutdown()
-        self._thread.join(40)
-        assert not self._thread.is_alive(), "serve did not return"
-        self._thread = None
-        assert self.medium is not None
-        self.medium.close()
-        self.medium = None
+        try:
+            if self._server is not None:  # None: serve never got to listen
+                self._server.shutdown()
+            self._thread.join(40)
+            assert not self._thread.is_alive(), "serve did not return"
+        finally:
+            self._thread = None
+            self._release()
         assert not self.fatal.is_set(), "gregoreo failed (fail-stop)"
+
+    def _release(self) -> None:
+        """Close the medium, if held: whatever happened, the directory's lock goes."""
+        if self.medium is not None:
+            self.medium.close()
+            self.medium = None
 
     def acked_all(self) -> list[tuple[dict[str, str], int, float]]:
         """Every sample in the requests gregoreo answered 204."""

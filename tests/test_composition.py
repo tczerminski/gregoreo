@@ -176,3 +176,13 @@ def test_a_changed_config_on_an_existing_directory_recovers_like_memory(tmp_path
     assert [(r.lsn, r.event) for r in got] == [(r.lsn, r.event) for r in expected]
     applied = [r.event for r in got if isinstance(r.event, ConfigApplied)]
     assert [len(a.identities) for a in applied] == [1, 2]
+
+
+def test_a_notifier_of_none_is_refused_and_the_directory_is_left_as_found(tmp_path):
+    # None would reach the store's default, Silent: every decision written
+    # as delivered to nobody, permanently. The root refuses it before
+    # building anything.
+    with DiskMedium(tmp_path, base_of) as medium:
+        with pytest.raises(TypeError, match="needs a notifier"):
+            open_tenant_store(medium, _config(), None)  # type: ignore[arg-type]
+        assert medium.names() == []

@@ -462,9 +462,10 @@ def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
 
     How "durable" is seen: the WAL's sync is wrapped to note the segment's
     size after each of its syncs (one segment from 0, and an LSN is a byte
-    offset, so everything before that size is on disk; the catalog's and the
-    audit's syncs are of other files). A client, once answered, reads the newest such point; the record
-    holding its sample must start before it.
+    offset, so everything before that size is on disk; the catalog's and
+    the audit's syncs are of other files). A client, once answered, reads
+    the newest such point; the record holding its sample must start before
+    it.
     """
     synced: list[int] = []
     sync = wal_module.sync

@@ -32,10 +32,16 @@ def open_tenant_store(
     `segment_size` takes effect at the next roll (a segment is closed by
     the size the running log has, never resized).
 
-    `notifier` has no default. Options were `Silent` as the default (what
-    `TimeSeriesStore` does for tests) or none (this): `Silent` marks every
-    decision delivered to nobody, which is permanent, so the root makes the
-    caller say what delivers (`serve` passes `Refusing`, application/delivery.py).
+    `notifier` has no default, and None is refused (TypeError). Options were
+    `Silent` as the default (what `TimeSeriesStore` does for tests), None
+    passed through to it, or neither (this): `Silent` marks every decision
+    delivered to nobody, which is permanent, so the root makes the caller
+    say what delivers (`serve` passes `Refusing`, application/delivery.py).
+
+    A `Config`'s checks are stateful (each check keeps its series' states,
+    `SeriesCheck._states`, and its alerts): a store replays the log into
+    them. Each store needs a fresh `Config` from `load_config`; one shared
+    by two stores, or reused across a restart, mixes their states.
 
     The store does not own `medium`: closing the store closes the log's
     files, and whoever opened the medium closes it (a `DiskMedium` releases
@@ -45,6 +51,8 @@ def open_tenant_store(
     `MemoryMedium` doesn't have, and every caller must know which way the
     flag points), or this: one rule, the opener closes, as for any file.
     """
+    if notifier is None:
+        raise TypeError("open_tenant_store needs a notifier; serve uses Refusing")
     return _open(
         medium,
         [*config.checks, *projections],
@@ -72,7 +80,9 @@ def open_memory_store(
     `open_tenant_store`, so the two can't drift apart, but no `Config`,
     because the tests that use it need what a config can't say: no
     retention at all (`retention` None keeps everything and refuses no
-    sample for its age) and no notifier (`Silent`). Closing the store writes
+    sample for its age) and no notifier (`Silent`). `projections` are
+    stateful as a `Config`'s checks are (see `open_tenant_store`): give
+    each store its own. Closing the store writes
     nothing, so leaving a `with` block after a simulated crash only closes
     handles. `ha`: the tenant's HA pairs policy (docs/adr/0034); None, the
     default, is HA off.

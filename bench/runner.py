@@ -187,8 +187,14 @@ def _store(mode: str, checks, notifier) -> Iterator[TimeSeriesStore]:
         # wall clock would refuse every sample as older than the TTL. At 0
         # nothing is too old and nothing is deleted, as before with no
         # retention; options were retention off (not what serve runs) or
-        # this. A notifier is required by the root; poll runs have none and
-        # no checks, so Silent delivers nothing there.
+        # this. It also leans on the future margin: at 0, a timestamp must
+        # stay below 600_000 (the default 10 min), so a workload's duration
+        # must too. A notifier is required by the root; poll runs have none
+        # and no checks, so Silent delivers nothing there.
+        #
+        # Comparing with 2026-12-11 (single file): _timed_sync now also
+        # counts the catalog's and the audit's syncs, which that log did not
+        # have, so sync_ns and write_ns include them.
         config = Config(Retention(DEFAULT_TTL_MS), DEFAULT_SEGMENT_SIZE, tuple(checks))
         with (
             tempfile.TemporaryDirectory(prefix="gregoreo-bench-") as d,
