@@ -38,7 +38,7 @@ from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, event, given, settings
 
 from gregoreo.config import Retention
 from gregoreo.infrastructure import compacted
@@ -272,7 +272,7 @@ def test_build_from_path_of_a_missing_file_raises(tmp_path):
 
 
 def test_idle_tenant_finishes_compaction(tmp_path):
-    # Review Focus 5: a tenant that stops writing still gets its backlog
+    # A tenant that stops writing still gets its backlog
     # compacted. Every build is held until after the last batch was
     # answered, so whatever is compacted is compacted by posted items alone.
     gate = threading.Event()
@@ -1209,6 +1209,9 @@ class _WriterLapse(TimeLapse):
     for segment."""
 
     compactions = 0
+    # Whether retention ever deleted a segment: the oldest retained one no
+    # longer the first (at LSN 0), seen after every roll's retention.
+    retained_deleted = False
 
     def _open(self) -> None:
         super()._open()
@@ -1223,11 +1226,10 @@ class _WriterLapse(TimeLapse):
         while (start := twin.compactable()) is not None:
             assert compact_inline(twin, start) == start
             self.compactions += 1
+        self.retained_deleted |= twin._log.segments()[0].start > 0
 
 
-@given(hours=hours_drawn(), limit=LIMITS)
-@settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_time_lapse_through_the_writer(hours, limit):
+def test_time_lapse_through_the_writer():
     # test_compaction_store.py's drawn time-lapse (eight hours, a TTL of two,
     # 16 KiB segments, drops, restarts, a check added, a disk limit when
     # drawn), every checkpoint and final assertion, with the subject's
@@ -1239,7 +1241,28 @@ def test_time_lapse_through_the_writer(hours, limit):
     # run below, under -m timelapse. Inline builds, so the run is
     # deterministic (a thread pool would make when a build's answer reaches
     # the queue a matter of scheduling); the threaded path is the tests above.
-    _drawn(hours, limit, _WriterLapse)
+    #
+    # And it must reach what it is for: a run that never compacted through
+    # the writer, or never deleted a segment, would pass while testing
+    # neither. Asserted over the run, not per example: a drawn script may
+    # scrape nothing, or so little that retention deletes each segment
+    # before a newer one makes it compactable (6 of 40 drawn in a probe
+    # never compacted, 3 never deleted). Options were a floor on what each
+    # hour scrapes (every example then reaches both, but the drawing no
+    # longer reaches the idle and near-idle tenants) or this.
+    reached: list[tuple[int, bool]] = []
+
+    @given(hours=hours_drawn(), limit=LIMITS)
+    @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+    def run(hours, limit):
+        lapse = _drawn(hours, limit, _WriterLapse)
+        reached.append((lapse.compactions, lapse.retained_deleted))
+        event("compacted" if lapse.compactions else "compacted nothing")
+        event("retention deleted" if lapse.retained_deleted else "retention deleted nothing")
+
+    run()
+    assert any(compactions for compactions, _ in reached), "no example compacted"
+    assert any(deleted for _, deleted in reached), "no example's retention deleted a segment"
 
 
 @pytest.mark.timelapse
