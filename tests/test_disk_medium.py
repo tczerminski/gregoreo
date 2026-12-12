@@ -379,3 +379,32 @@ def test_a_segment_file_holds_exactly_its_records(tmp_path):
         f.append(1, b"abc")
         f.close()
     assert (tmp_path / segment_name(500)).stat().st_size == HEADER_SIZE + 3
+
+
+def test_a_stale_catalog_generation_is_read_for_its_header_only_and_not_synced(tmp_path):
+    # A stale older generation (a compaction whose old file's delete never
+    # happened) is only checked for its log id, then deleted: reading it to
+    # its end would sync it (recover() syncs a non-strict file it read
+    # whole), an F_FULLFSYNC on macOS for a file about to go. A partial
+    # newer generation (a crash while one was written) must still be found
+    # partial, which takes reading it to its end.
+    clock = Clock(1)
+    with DiskMedium(tmp_path, base_of) as m, _store(m, clock, segment_size=64) as s:
+        for t in range(1, 4):
+            s.append({**CPU, "host": "b"}, t, float(t))
+        latest = s.latest(CPU)
+    first = (tmp_path / catalog_name(0)).read_bytes()
+    # Generation 0 again, whole, as generation 5; generation 9 begun with
+    # its header only. 0 is now stale, 5 current, 9 partial.
+    (tmp_path / catalog_name(5)).write_bytes(first)
+    header_size = HEADER_SIZE + int.from_bytes(first[4:8], "little")
+    (tmp_path / catalog_name(9)).write_bytes(first[:header_size])
+    ops = Recording()
+    with DiskMedium(tmp_path, base_of, ops=ops) as m, _store(m, clock, segment_size=64) as s:
+        assert s.latest(CPU) == latest
+        assert m.names().count(catalog_name(5)) == 1
+        assert [n for n in m.names() if n.startswith("series.")] == [catalog_name(5)]
+    stale = str(tmp_path / catalog_name(0))
+    assert ("fsync", stale) not in ops.calls
+    assert ("unlink", stale) in ops.calls
+    assert ("unlink", str(tmp_path / catalog_name(9))) in ops.calls

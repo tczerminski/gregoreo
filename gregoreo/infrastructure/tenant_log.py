@@ -2,6 +2,7 @@
 each segment beginning with a header and a snapshot (docs/adr/0027)."""
 
 import hashlib
+import itertools
 import os
 import struct
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
@@ -898,11 +899,21 @@ class TenantLog:
         header, catalog = _read_generation(lsn, records)
         self._log_id = header.log_id
         # The stale older ones too, read only for their header: those are
-        # deleted at the end of _replay as well.
+        # deleted at the end of _replay as well. Only the header, not to the
+        # end: a non-strict recover() read whole syncs the file (a drive
+        # flush on macOS), for a file about to be deleted. Options were
+        # strict=True (no sync, but it still reads the whole file, and
+        # refuses the start over damage in a file of which only the header
+        # matters), or stopping after the first record (this). A
+        # partial newer one, above, is still read to its end: only its end
+        # says it has no CATALOG_END, and that sync happens once, on the
+        # start after a crash in a compaction.
         stale = []
         for older in (g for g in generations if g < lsn):
             held = self._medium.open(catalog_name(older))
-            stale.append((older, list(held.recover(cut=False))[:1]))
+            records = held.recover(cut=False)
+            stale.append((older, list(itertools.islice(records, 1))))
+            records.close()
             held.close()
         for other, begun in (*partial, *stale):
             # As for a partial newest segment: one of another log is never

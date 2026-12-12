@@ -147,6 +147,15 @@ this file".
   rolling past it. On macOS `F_FULLFSYNC` flushes the drive's cache even
   when nothing is dirty, so syncing every closed segment at each start
   would cost real time for nothing.
+- **A stale catalog generation is read for its header only.** An older
+  generation left by a crash before its delete is checked for its log id
+  and then deleted; reading it to its end would sync it, a drive flush on
+  macOS for a file about to go. `strict=True` was the other option: no
+  sync, but it reads the whole file and refuses the start over damage in
+  a file of which only the header matters. A partial newer generation is
+  still read to its end, since only its end shows it has no
+  `CATALOG_END`; that one sync happens on the start after a crash in a
+  compaction, not on every start.
 - Rejected: syncing only before a roll. It covers the case that was found
   and leaves the others (a read-back that acts on the record without a
   roll) open.
