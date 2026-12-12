@@ -23,9 +23,12 @@ import bench.corpus_compare as corpus_compare
 from bench.corpus import Corpus, CorpusSeries, bits_of, corpus_digest, write_corpus
 from bench.corpus_collect import _WRITE_REQUEST
 from bench.corpus_compare import (
+    CompareError,
     GregoreoRow,
     VmRow,
+    _wall_clock_hour_ms,
     compare,
+    load,
     measure_gregoreo,
     measure_vm,
     parse_vm_activity,
@@ -34,6 +37,7 @@ from bench.corpus_compare import (
     requests,
     segment_size_for,
     shift,
+    write_report,
 )
 from bench.images import VICTORIA_METRICS_IMAGE
 from gregoreo.infrastructure import wal as wal_module
@@ -632,7 +636,9 @@ def result_for_render(**corpus_changes):
     }
     return {
         "now_ms": 1_700_000_000_000,
-        "now": "2023-11-14T22:00:00+00:00",
+        "now": "2023-11-14T22:13:20+00:00",
+        "shifted_end_ms": 1_699_999_940_000,
+        "shifted_end": "2023-11-14T22:12:20+00:00",
         "corpus": corpus,
         "gregoreo": rows,
         "victoria_metrics": vm,
@@ -666,7 +672,7 @@ def test_render_states_the_corpus_nan_and_stale_marker_counts():
     assert "4080000 samples" in text and "1000 series" in text
     assert "12 NaN" in text and "345 stale" in text
     assert "ab" * 32 in text
-    assert "2023-11-14T22:00:00+00:00" in text
+    assert "2023-11-14T22:13:20+00:00" in text
 
 
 def test_render_says_the_whole_col_figure_carries_per_segment_overhead():
@@ -713,3 +719,153 @@ def test_the_cli_sweeps_the_default_targets_when_none_is_given(tmp_path, stubbed
     )
     cli.main()
     assert [t for t, _, _ in stubbed["gregoreo"]] == [26, 64, 512, 4096]
+
+
+def at(monkeypatch, iso):
+    moment = datetime.fromisoformat(iso).timestamp()
+    monkeypatch.setattr(time, "time", lambda: moment)
+
+
+@pytest.mark.parametrize(
+    ("iso", "floor"),
+    [
+        ("2026-12-12T21:00:00+00:00", "2026-12-12T21:00:00+00:00"),  # exactly on the hour
+        ("2026-12-12T21:00:00.001+00:00", "2026-12-12T21:00:00+00:00"),
+        ("2026-12-12T21:59:59.999+00:00", "2026-12-12T21:00:00+00:00"),  # last ms of the hour
+        ("2026-12-12T22:00:00+00:00", "2026-12-12T22:00:00+00:00"),  # next hour begins
+        ("2026-12-31T23:59:59.999+00:00", "2026-12-31T23:00:00+00:00"),
+    ],
+)
+def test_the_hour_floor_at_its_boundaries(monkeypatch, iso, floor):
+    at(monkeypatch, iso)
+    assert _wall_clock_hour_ms() == int(datetime.fromisoformat(floor).timestamp() * 1000)
+
+
+def test_compare_records_where_the_window_really_ends_near_a_month_start(
+    tmp_path, stubbed, monkeypatch
+):
+    at(monkeypatch, "2026-12-01T05:30:00+00:00")  # floor 05:00; a 16 h corpus would cross
+    result = compare(written(tmp_path, synthetic(3, 4000)), (26,), work=tmp_path / "w")
+    assert result["now"] == "2026-12-01T05:00:00+00:00"
+    assert result["shifted_end"] == "2026-11-30T23:59:00+00:00"
+    assert "lands at 2026-11-30T23:59:00+00:00" in render(result)
+
+
+def test_compare_ends_a_minute_before_now_away_from_a_month_start(tmp_path, stubbed, monkeypatch):
+    at(monkeypatch, "2026-12-12T21:30:00+00:00")
+    result = compare(written(tmp_path, synthetic(3, 10)), (26,), work=tmp_path / "w")
+    assert result["shifted_end"] == "2026-12-12T20:59:00+00:00"
+
+
+def test_render_says_unknown_for_a_missing_scrape_interval():
+    text = render(result_for_render(interval_s=None))
+    assert "scrape interval unknown," in text and "None" not in text
+
+
+GOLDEN = """\
+# `.col` against VictoriaMetrics: node-15s.jsonl.zst
+
+Corpus: 1000 series, 4080000 samples, scrape interval 15 s, 12 NaN and 345 stale markers (stale markers are samples too and are in every count). Digest `ABABAB`.
+
+Both sides were fed the same samples, shifted by one constant so the newest lands at 2023-11-14T22:12:20+00:00 (1699999940000 ms). That is a minute before `now` = 2023-11-14T22:13:20+00:00 (1700000000000 ms), or, when the window would cross the start of a UTC month, a minute before that month's start.
+
+| target | measured samples/series | segments | blocks B/sample | .col B/sample | VM storage B/sample | VM with indexdb B/sample | VM rows vs sent |
+|---|---|---|---|---|---|---|---|
+| 26 | 23.4 | 5 | 1.103 | 1.503 | | | |
+| 4096 | 3686.4 | 5 | 1.510 | 1.910 | | | |
+| VictoriaMetrics | | | | | 0.750 | 0.800 | 4079000 of 4080000 |
+
+## What this measures
+
+- The headline is storage bytes divided by the samples sent, on both sides. It is not divided by the rows VictoriaMetrics reports storing: a row it dropped or merged would otherwise make it look cheaper.
+- VictoriaMetrics' indexdb (the series index) is reported separately in the `with indexdb` column; the headline column leaves it out.
+- gregoreo's two figures: `blocks` is the codec's output alone (the COL_BLOCK records' payloads); `.col` is the whole file, which adds the head, the streams, the index and every record's header, so it carries per-segment overhead. That overhead is why the target matters: a small target means many small segments and the overhead is paid for each. The `.col` total may also drift by a few bytes with `now`, because absolute timestamps sit in headers and varints.
+
+## What this does not measure
+
+- CPU, memory, latency or query speed, on either side. The replay times are not a benchmark of either system.
+- VictoriaMetrics' deduplication or retention: retention is set to 100 years so it cannot drop samples; the `VM rows vs sent` column shows any difference.
+- Anything but this one corpus: another workload may compress differently.
+""".replace("ABABAB", "ab" * 32)
+
+
+def test_render_matches_the_golden_report():
+    assert render(result_for_render()) == GOLDEN
+
+
+def test_write_report_gives_a_second_run_in_the_same_second_its_own_directory(
+    tmp_path, monkeypatch
+):
+    at(monkeypatch, "2026-12-12T21:30:00+00:00")
+    first = write_report(result_for_render(), tmp_path)
+    second = write_report(result_for_render(), tmp_path)
+    third = write_report(result_for_render(), tmp_path)
+    assert [d.name for d in (first, second, third)] == [
+        "20261212T213000Z",
+        "20261212T213000Z-2",
+        "20261212T213000Z-3",
+    ]
+    assert all(
+        (d / "CORPUS.md").exists() and (d / "corpus.json").exists() for d in (first, second, third)
+    )
+
+
+def test_load_refuses_bad_inputs_with_the_exception_types_the_cli_catches(tmp_path):
+    from bench.corpus import CorpusError
+
+    good = written(tmp_path, synthetic(3, 10))
+    with pytest.raises(CompareError, match="at least 1"):
+        load(good, (0,))
+    with pytest.raises(OSError):
+        load(tmp_path / "nope.jsonl.zst", (26,))
+    garbage = tmp_path / "garbage.jsonl.zst"
+    garbage.write_bytes(b"this is not zstd")
+    with pytest.raises(CorpusError, match="not a zstd frame"):
+        load(garbage, (26,))
+    long = Corpus({}, (CorpusSeries(labels("m"), (0, 40 * 86_400_000), (0, 0)),))
+    with pytest.raises(CompareError, match="one month"):
+        load(written(tmp_path, long), (26,))
+
+
+def run_cli(monkeypatch, capsys, *argv):
+    import bench.__main__ as cli
+
+    monkeypatch.setattr(sys, "argv", ["bench", "corpus", "compare", *map(str, argv)])
+    with pytest.raises(SystemExit) as exit_:
+        cli.main()
+    return exit_.value.code, capsys.readouterr().err
+
+
+def test_the_cli_refuses_a_target_below_one_in_one_line(tmp_path, stubbed, monkeypatch, capsys):
+    path = written(tmp_path, synthetic(3, 10))
+    code, err = run_cli(monkeypatch, capsys, path, "--target", 0)
+    assert code == 2 and "at least 1" in err and "Traceback" not in err
+    assert stubbed == {"gregoreo": [], "vm": []}
+
+
+def test_the_cli_refuses_a_missing_file_in_one_line(tmp_path, stubbed, monkeypatch, capsys):
+    code, err = run_cli(monkeypatch, capsys, tmp_path / "nope.jsonl.zst")
+    assert code == 2 and "nope.jsonl.zst" in err and "No such file" in err
+    assert "Traceback" not in err
+
+
+def test_the_cli_refuses_a_garbage_file_in_one_line(tmp_path, stubbed, monkeypatch, capsys):
+    garbage = tmp_path / "garbage.jsonl.zst"
+    garbage.write_bytes(b"this is not zstd")
+    code, err = run_cli(monkeypatch, capsys, garbage)
+    assert code == 2 and "not a zstd frame" in err and "Traceback" not in err
+
+
+def test_the_cli_does_not_report_a_value_error_from_a_replay_as_a_usage_error(
+    tmp_path, monkeypatch
+):
+    import bench.__main__ as cli
+
+    def broken(*args, **kwargs):
+        raise ValueError("deep inside the replay")
+
+    monkeypatch.setattr(corpus_compare, "measure_gregoreo", broken)
+    path = written(tmp_path, synthetic(3, 10))
+    monkeypatch.setattr(sys, "argv", ["bench", "corpus", "compare", str(path)])
+    with pytest.raises(ValueError, match="deep inside"):
+        cli.main()

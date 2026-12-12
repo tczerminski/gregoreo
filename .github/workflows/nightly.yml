@@ -53,15 +53,15 @@ jobs:
     # the pinned image runs as it does under Podman locally. Outside the
     # coverage gate (--no-cov): it exercises bench/, which is not measured.
     runs-on: ubuntu-latest
-    # 90 minutes: the replays dominate. Measured on a Mac with the normal
-    # syncs on (F_FULLFSYNC), one replay of a 4.08 M-sample, 1000-series
-    # corpus (the size of 17 h at 15 s) took 146 s at 26 samples per series
-    # (157 segments) and 140 s at 4096; the syncs are about 10% of it. Two
-    # corpora of that size times four targets is about 20 minutes, plus
-    # VictoriaMetrics' merge wait and the image pull; a CI runner may be
-    # twice as slow. 90 is a wide margin over about 40, and still stops a hang
-    # well before GitHub's 6 hours. If a night nears it, cut the sweep of
-    # the second corpus (the test's targets), not the timeout.
+    # 90 minutes. The estimate: on a Mac with the normal syncs on, one
+    # replay of a synthetic 4.08 M-sample, 1000-series corpus (17 h at 15 s)
+    # took 146 s at 26 samples per series and 140 s at 4096. Two corpora of
+    # that size times four targets is about 20 minutes of replay, plus
+    # VictoriaMetrics' merge wait and the image pull, say 30 in all; a CI
+    # runner may be twice as slow, so about 60. 90 leaves a margin over that
+    # and still stops a hang well before GitHub's 6 hours. If a night nears
+    # it, cut the sweep of the second corpus (the test's targets), not the
+    # timeout.
     timeout-minutes: 90
     env:
       GREGOREO_IT_REQUIRE_RUNTIME: "1"
@@ -72,3 +72,13 @@ jobs:
           version-file: .tool-versions
       - name: Codec corpus against VictoriaMetrics
         run: uv run --locked pytest -m containers --no-cov tests/containers/test_codec_corpus.py -s
+      # The test writes CORPUS.md and corpus.json under bench/results/; the
+      # numbers must outlive the log. `if: always()`: a failed night's
+      # partial reports are the evidence.
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codec-corpus-reports
+          path: bench/results/
+          if-no-files-found: ignore

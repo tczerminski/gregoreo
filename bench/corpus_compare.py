@@ -636,7 +636,7 @@ DEFAULT_TARGETS = (26, 64, 512, 4096)
 _STALE_BITS = 0x7FF0000000000002
 
 
-def _corpus_facts(path: Path, corpus: Corpus) -> dict:
+def _corpus_facts(name: str, corpus: Corpus) -> dict:
     stale = nans = 0
     for series in corpus.series:
         for bits in series.bits:
@@ -645,7 +645,7 @@ def _corpus_facts(path: Path, corpus: Corpus) -> dict:
             elif math.isnan(value_of(bits)):
                 nans += 1
     return {
-        "file": path.name,
+        "file": name,
         "digest": corpus_digest(corpus),
         "series": len(corpus.series),
         "samples": corpus.samples(),
@@ -655,8 +655,42 @@ def _corpus_facts(path: Path, corpus: Corpus) -> dict:
     }
 
 
+class CompareError(ValueError):
+    """The comparison cannot start: a bad target, or a corpus that cannot be shifted."""
+
+
+def load(corpus_path: Path, targets: tuple[int, ...]) -> Corpus:
+    """Read the corpus and refuse what would fail `compare`, before any replay.
+
+    Raises OSError (unreadable file), CorpusError (not a valid corpus) or
+    CompareError (a target below 1; a corpus `shift` refuses). These three are
+    the ways the *inputs* can be wrong; the CLI reports exactly them as
+    usage errors, and a ValueError from deep inside a replay stays a
+    traceback. Split from `compare_corpus` so the CLI can guard this part only.
+    """
+    for target in targets:
+        if target < 1:
+            raise CompareError(f"samples_per_series must be at least 1, not {target}")
+    corpus = read_corpus(corpus_path)
+    try:
+        shift(corpus, _wall_clock_hour_ms())
+    except ValueError as error:
+        raise CompareError(str(error)) from error
+    return corpus
+
+
 def compare(
     corpus_path: Path,
+    targets: tuple[int, ...] = DEFAULT_TARGETS,
+    work: Path | None = None,
+) -> dict:
+    """`load` then `compare_corpus`."""
+    return compare_corpus(load(corpus_path, targets), corpus_path.name, targets, work)
+
+
+def compare_corpus(
+    corpus: Corpus,
+    name: str,
     targets: tuple[int, ...] = DEFAULT_TARGETS,
     work: Path | None = None,
 ) -> dict:
@@ -671,18 +705,18 @@ def compare(
     which hour. The `.col` total can still drift by a few bytes between
     hours, since the codec writes absolute timestamps in headers and varints.
 
+    `shifted_end_ms` is where the newest sample really lands. It is not
+    always `now_ms` minus a minute: near the start of a UTC month `shift`
+    moves the window back before that month. Recording it lets a reader
+    reproduce the run's timestamps from the report alone.
+
     VictoriaMetrics runs once, not per target: its size does not depend on
     gregoreo's segment size, and a container start plus a merge wait per
     target would only repeat the same number. `work` (default: a temporary
     directory, removed afterwards) keeps one data directory per target.
     """
-    # Refused before the corpus is read or a container starts, not after the
-    # first target's minutes of replay.
-    for target in targets:
-        if target < 1:
-            raise ValueError(f"samples_per_series must be at least 1, not {target}")
-    corpus = read_corpus(corpus_path)
     now_ms = _wall_clock_hour_ms()
+    shifted_end = max(s.timestamps[-1] for s in shift(corpus, now_ms).series)
     temporary = work is None
     root = Path(tempfile.mkdtemp(prefix="corpus-compare-")) if work is None else work
     try:
@@ -703,7 +737,9 @@ def compare(
     return {
         "now_ms": now_ms,
         "now": datetime.fromtimestamp(now_ms / 1000, UTC).isoformat(),
-        "corpus": _corpus_facts(corpus_path, corpus),
+        "shifted_end_ms": shifted_end,
+        "shifted_end": datetime.fromtimestamp(shifted_end / 1000, UTC).isoformat(),
+        "corpus": _corpus_facts(name, corpus),
         "gregoreo": rows,
         "victoria_metrics": asdict(vm)
         | {
@@ -716,16 +752,19 @@ def compare(
 def render(result: dict) -> str:
     """The Markdown report: what was measured, the table, and what it does not say."""
     c, vm = result["corpus"], result["victoria_metrics"]
+    interval = f"{c['interval_s']} s" if c["interval_s"] is not None else "unknown"
     lines = [
         f"# `.col` against VictoriaMetrics: {c['file']}",
         "",
         f"Corpus: {c['series']} series, {c['samples']} samples, scrape interval "
-        f"{c['interval_s']} s, {c['nans']} NaN and {c['stale_markers']} stale markers "
+        f"{interval}, {c['nans']} NaN and {c['stale_markers']} stale markers "
         f"(stale markers are samples too and are in every count). "
         f"Digest `{c['digest']}`.",
         "",
-        f"Both sides were fed the same samples, shifted to end a minute before `now` = "
-        f"{result['now']} ({result['now_ms']} ms).",
+        f"Both sides were fed the same samples, shifted by one constant so the newest "
+        f"lands at {result['shifted_end']} ({result['shifted_end_ms']} ms). That is a "
+        f"minute before `now` = {result['now']} ({result['now_ms']} ms), or, when the "
+        f"window would cross the start of a UTC month, a minute before that month's start.",
         "",
         "| target | measured samples/series | segments | blocks B/sample | .col B/sample "
         "| VM storage B/sample | VM with indexdb B/sample | VM rows vs sent |",
@@ -774,9 +813,27 @@ def render(result: dict) -> str:
 
 
 def write_report(result: dict, results: Path | None = None) -> Path:
-    """Write CORPUS.md and corpus.json under `results/<UTC timestamp>/`; return that directory."""
-    out = (RESULTS if results is None else results) / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    out.mkdir(parents=True)
+    """Write CORPUS.md and corpus.json under `results/<UTC timestamp>/`; return that directory.
+
+    Two runs can finish in the same second (the nightly test writes one
+    report per corpus). Options were failing with FileExistsError (loses a
+    finished run's numbers), waiting for the next second (slow, and still a
+    race between processes) or a numeric suffix (this): `mkdir` without
+    `exist_ok` is atomic, so the loser of a race moves to `-2`, `-3`, ...
+    and nobody overwrites anybody.
+    """
+    base = (RESULTS if results is None else results) / datetime.fromtimestamp(
+        time.time(), UTC
+    ).strftime("%Y%m%dT%H%M%SZ")
+    base.parent.mkdir(parents=True, exist_ok=True)
+    out, n = base, 1
+    while True:
+        try:
+            out.mkdir()
+            break
+        except FileExistsError:
+            n += 1
+            out = base.with_name(f"{base.name}-{n}")
     (out / "corpus.json").write_text(json.dumps(result, indent=2) + "\n")
     (out / "CORPUS.md").write_text(render(result))
     return out

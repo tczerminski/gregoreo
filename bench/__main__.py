@@ -117,13 +117,17 @@ def main() -> None:
         run_compaction(args.data, tuple(args.target or DEFAULT_TARGETS))
     elif args.command == "corpus" and args.action == "compare":
         from bench import corpus_compare
+        from bench.corpus import CorpusError
 
+        targets = tuple(args.target or corpus_compare.DEFAULT_TARGETS)
+        # Only the ways the inputs can be wrong are caught, and only around
+        # `load`: a ValueError from deep inside a replay is a bug and keeps
+        # its traceback. CorpusError is a ValueError, listed for the reader.
         try:
-            result = corpus_compare.compare(
-                args.corpus, tuple(args.target or corpus_compare.DEFAULT_TARGETS)
-            )
-        except ValueError as error:
-            parser.error(str(error))
+            corpus = corpus_compare.load(args.corpus, targets)
+        except (OSError, CorpusError, corpus_compare.CompareError) as error:
+            parser.error(f"{args.corpus}: {error}")
+        result = corpus_compare.compare_corpus(corpus, args.corpus.name, targets)
         print(corpus_compare.write_report(result) / "CORPUS.md")
     elif args.command == "corpus":
         from bench.corpus_collect import collect, parse_duration
