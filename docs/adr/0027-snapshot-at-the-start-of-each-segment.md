@@ -1,6 +1,7 @@
 # 27. Every segment begins with a header and a snapshot; recovery starts from the newest
 
-- Status: Accepted; refined by [0038](0038-problems-are-facts.md)
+- Status: Accepted; refined by [0038](0038-problems-are-facts.md) and
+  [0040](0040-compacted-segments.md) (head and chain kept through compaction)
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)
@@ -175,3 +176,15 @@ finds belong together.
   the codec stays exact: it refuses a flag other than 0 or 1, a value
   where the flag says none, and any NaN value (a NaN sample decides
   nothing).
+
+## Refinement (2026-12-12): the head and the chain survive compaction
+
+ADR [0040](0040-compacted-segments.md). A compacted segment (`.col`) holds
+its segment's head (`SEGMENT_HEADER`, the `SNAPSHOT` records,
+`SNAPSHOT_END`) verbatim, right after its own `COL_HEADER`, so whatever
+reads a segment's snapshot reads a `.col`'s the same way, without expanding
+the rest. Its chain hash is the `.seg`'s, carried in `COL_HEADER`, so the
+next segment's `PREV_HASH` still chains to it, and the chain check at
+recovery runs over the expanded records as before. Recovery still starts
+from the newest snapshot, which is always in a `.seg` (the hot tail is
+never compacted).

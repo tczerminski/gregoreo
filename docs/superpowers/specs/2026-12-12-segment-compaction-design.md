@@ -1,5 +1,9 @@
 # Compacted segments: closed history in a columnar form for dashboards
 
+Built on 2026-12-12; the decisions, as built and measured, are recorded in
+[ADR 0040](../../adr/0040-compacted-segments.md), which is the reference from
+here on.
+
 Status: draft, revisited 2026-12-12 against the disk medium (ADR 0039,
 merged in PR #9). Segments live in `wal/` on a `DiskMedium`, `serve` is
 `python -m gregoreo serve`. The revisit changed one thing, decided with
@@ -144,7 +148,7 @@ the target.
     per segment (some 50 for a 3 MiB `.col`), spread over the slices
     between batches. Not "one more fsync per roll", as this said first:
     with one record per block that would have been one fsync per series
-    (ruling R15). Blocks are therefore packed several to a record up to
+    (ADR 0040, "Packed records, because every append is synced"). Blocks are therefore packed several to a record up to
     `COL_RECORD_TARGET` (64 KiB), and the streams fill their records the
     same way; record framing is about 13 bytes per record, not per block.
   - Rejected: **a blob plus a temporary file and a rename** (what this
@@ -187,8 +191,8 @@ in this order:
 
    Each block is compressed with zstd on its own, so a reader decodes only
    the series it asks for. Blocks are packed several to a `COL_BLOCK`
-   record, greedily in order, up to `COL_RECORD_TARGET` (64 KiB; ruling
-   R15): the record is the unit of integrity (its CRC) and of sync, the
+   record, greedily in order, up to `COL_RECORD_TARGET` (64 KiB; ADR
+   0040): the record is the unit of integrity (its CRC) and of sync, the
    block the unit of encoding. The index locates a block by its record's
    offset and its place within the record, so a selective read reads one
    record and decodes one block, without its neighbours.
@@ -308,6 +312,23 @@ over the retained segments, whatever form each is in. It uses the index
 to skip blocks and segments outside the range, and reads `.seg` segments
 by scanning. Tests use it now, and the query process will use it later.
 *(The exact signature is left to the builder.)*
+
+As built (ADR 0040, "The read API"):
+
+- `TenantLog.read_series(series_ids: Collection[int], start_ts: int,
+  end_ts: int) -> Iterator[tuple[int, int, float]]`: `(series_id,
+  timestamp, value)` with `start_ts <= timestamp < end_ts`; segments
+  oldest first, within a segment by series id, each series in time order.
+  Lazy, so not to be held across a write. No clock: what is stored.
+- `TimeSeriesStore.read_series(matcher: Mapping[str, str], start_ts: int,
+  end_ts: int) -> list[tuple[SeriesId, Labels, Sample]]`: live series
+  matching the labels, dropped ones left out, the TTL applied at read
+  time ("live equals restart", ADR 0029's amendment). A list, whole when
+  it returns.
+- A `.col` is read from its end (`COL_END`, then its index); the index
+  order is checked. `.seg` segments are scanned: the hot tail, plus any
+  backlog the builder hasn't reached, which can be more than two segments
+  under head-of-line blocking or with no compactor.
 
 ## Testing (ADR 0024)
 

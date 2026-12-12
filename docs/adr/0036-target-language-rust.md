@@ -1,6 +1,6 @@
 # 36. The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-12 (each version's role; data-oriented design in Rust)
 - Date: 2026-12-11
 - Refines: 0022 (which named Rust without weighing the alternatives)
 
@@ -104,3 +104,33 @@ the language and the rules. It does not set the date.
   `protobuf`, `zstandard`, Hypothesis) are reference implementations. In
   Rust their roles go to independent crates, or to the Python
   implementation itself.
+
+## Amendment (2026-12-12): what each version is for
+
+Decided by the user on 2026-12-12, during segment compaction (ADR
+[0040](0040-compacted-segments.md)).
+
+- **The Python version is written for human readers.** Above all it is
+  very well tested (ADR 0024) and very well commented: a why-comment at
+  every decision, with the options and what each would cost. Clarity,
+  comments and tests are never traded for speed or brevity there. It is
+  the reference: the specification that runs.
+- **The Rust version is the fast one.** It is built for mechanical
+  sympathy: data laid out for the cache and the CPU, not for the reader's
+  first glance. **Data-oriented design** is the approach, with an
+  entity-component-system (ECS) layout as the candidate for the parts
+  with many similar things: the series registry and check state become
+  struct-of-arrays (one array per field, indexed by series or check), not
+  a map of objects per series. ADR 0040 notes where its layouts will
+  differ.
+- **Rust is tested against Python as its oracle**, as the Decision above
+  says: the same inputs and files, the same events, decisions, refusals
+  and audit. That is what makes it safe for the two to look nothing alike
+  inside.
+
+Why the split: one codebase can't be both the clearest statement of the
+design and the fastest implementation of it, and trying makes it neither.
+Options were optimizing Python where it hurts (ADR 0022 rules that out) or
+one Rust codebase serving both (its readers would pay for its speed, and
+there would be no independent oracle).
+

@@ -1,6 +1,8 @@
 # 22. The Python prototype aims at correct features; performance waits for a Rust rewrite
 
-- Status: Accepted; refined by 0036 (the language and its rules)
+- Status: Accepted; refined by 0036 (the language and its rules; amended
+  2026-12-12: Python is written for human readers, Rust for speed, tested
+  against Python)
 - Date: 2026-12-10
 
 ## Context

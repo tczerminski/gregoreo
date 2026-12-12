@@ -1,7 +1,8 @@
 # 29. Retention: a TTL per tenant, segments deleted at the roll
 
 - Status: Accepted; refined by [0031](0031-audit-log.md) (the disk limit
-  leaves out the audit log, which retention never deletes)
+  leaves out the audit log, which retention never deletes) and
+  [0040](0040-compacted-segments.md) (checks warm up from the hot tail)
 - Date: 2026-12-10
 - Refines: [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
   (the window it speaks of, made concrete; plugins are still to come)
@@ -129,7 +130,7 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   downsampler (ADR 0019; dashboard downsampling stays inside gregoreo,
   later), the system alert for a disk over its limit, and the disk medium.
 
-## Amendment (2026-12-12, Task 7b): the live store answers what a restart would
+## Amendment (2026-12-12): the live store answers what a restart would
 
 The WAL is the only source of truth, so whatever the live store answers is
 what a store restarted at that moment would answer. A restart rebuilds the
@@ -170,3 +171,16 @@ found by the compaction time-lapse:
 
 What stays: segment files are still deleted only at a roll, so an idle
 tenant's old segments stay on disk until its next write (docs/gotchas.md).
+
+## Refinement (2026-12-12): checks warm up from the hot tail, not from all that is retained
+
+ADR [0040](0040-compacted-segments.md), "The hot tail". The consequence
+above, "a check that starts warms up from what is retained", is narrowed:
+a check warming up (a new identity, a subscribe, a check without a
+snapshot section at recovery) replays samples from the start of the newest
+closed segment on, whatever form the older segments are in. Definitions,
+drops, HA changes and quarantine facts still come from the whole log.
+"Never the newest closed segment" above is what keeps that warm-up window
+at least a segment long, so it is unchanged. Retention deletes a `.col`
+exactly as it deletes a `.seg`, by its newest sample time (from its
+index), and a deletion cancels a compaction open on that segment.

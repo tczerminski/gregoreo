@@ -1,6 +1,7 @@
 # 31. The audit log: every domain fact but raw data, kept past retention
 
-- Status: Accepted
+- Status: Accepted; one more audited fact, `SegmentCompacted` (kind 12),
+  by [0040](0040-compacted-segments.md)
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),

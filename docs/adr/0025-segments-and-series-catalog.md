@@ -1,7 +1,8 @@
 # 25. The log is split into segments; series live on in a catalog
 
 - Status: Accepted; refined by [0030](0030-dropping-series.md) (the
-  catalog holds drops too, and shrinks through generations)
+  catalog holds drops too, and shrinks through generations) and
+  [0040](0040-compacted-segments.md) (a closed segment has a second form)
 - Date: 2026-12-10
 - Refines: [0009](0009-delivered-records-in-the-wal.md) and
   [0018](0018-one-source-of-truth-file-derived-files-allowed.md) (the
@@ -84,3 +85,16 @@ the definitions kept somewhere that outlives those pieces.
   see an error for a durable batch: at least once, as elsewhere.
 - The catalog grows with every series ever defined, as does the memory it
   costs (one LSN per series in the log's index of what is cataloged).
+
+## Refinement (2026-12-12): a closed segment has two forms
+
+ADR [0040](0040-compacted-segments.md). A closed segment other than the
+newest is kept as `wal/<start:020d>.col`, a columnar record file that
+expands back to exactly the segment's records, at the same LSNs. It
+replaces the `.seg` once a durable `SegmentCompacted` fact names it. What
+this ADR says of segments holds for both forms: they are named by their
+start, deleted whole and oldest first, and chained by hash. One thing
+differs: a `.col`'s offsets are its own, from 0 (`base_of` gives it 0, as
+it gives a catalog generation), and the segment's LSNs are stored inside
+it. So "an LSN is a byte offset" is true of the `.seg` the `.col`
+replaced, and of every `.seg`, not of the `.col` file itself.

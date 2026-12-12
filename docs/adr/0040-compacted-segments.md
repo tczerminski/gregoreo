@@ -1,0 +1,539 @@
+# 40. Compacted segments: closed history as columns, built in a child, committed by a fact
+
+- Status: Accepted
+- Date: 2026-12-12
+- Design: [segment compaction](../superpowers/specs/2026-12-12-segment-compaction-design.md)
+- Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
+  forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
+  and the hash chain, kept through compaction),
+  [0029](0029-retention-ttl-per-tenant.md) (checks warm up from the hot
+  tail, not from everything retained),
+  [0032](0032-serve-and-query-are-separate-processes.md) (the format and
+  the read API the query process will use),
+  [0031](0031-audit-log.md) (one more audited fact)
+
+## Context
+
+A closed segment holds its samples as WAL records: about 25 bytes per
+sample, every series interleaved in arrival order. That layout is right for
+writing (one record per batch, ADR 0013) and for replay (in log order), and
+wrong for the two readers to come:
+
+- **Dashboards** (the query process, ADR 0032) ask for a few series over a
+  time range. In a `.seg` they must decode every record to find them.
+- **Cold storage** (the next project) moves closed segments to object
+  storage and keeps them for years. Whatever format a closed segment has is
+  the format paid for, per byte, for that long.
+
+Prometheus and VictoriaMetrics store about 1 to 2 bytes per sample by
+keeping each series' samples together (columnar) and encoding times and
+values for what they are. The goal here was the same, with gregoreo's
+rules kept: the WAL stays the only source of truth, compaction is lossless
+down to every bit and every LSN, alert latency doesn't move, and every
+crash leaves exactly one valid form of each segment.
+
+## Decision
+
+### What is compacted, and when: every closed segment but the newest, oldest first
+
+The newest closed segment and the active one are the **hot tail**: they
+stay plain `.seg` files. Every older segment becomes a **`.col`**
+(`wal/<start:020d>.col`), one at a time, oldest first. After every roll,
+and after every compaction ends, the next older `.seg` is compacted, so a
+backlog (a store opened with many `.seg` files, or a builder slower than
+the rolls) drains in order.
+
+- **Why the hot tail stays WAL.** Checks work on fresh data (the user's
+  framing): they warm up from the hot tail only (below), so alerting never
+  decodes a `.col`. And the newest closed segment was already kept for
+  warm-up by ADR 0029, so nothing it was promised moves.
+- **Why oldest first.** Retention deletes oldest first, so it meets
+  compacted segments first, and "every closed segment but the newest is a
+  `.col`" stays a plain rule with no holes in it.
+- **A segment longer than `MAX_COL_SPAN` (2 GiB) stays a `.seg`.** It is
+  skipped, not refused, so the ones after it still compact. 32 times the
+  64 MiB default: no real configuration meets it (see "Format bounds").
+
+### The `.col` is a record file, appended by the writer
+
+The medium, in memory and on disk, knows only record files: `open`,
+`append`, `read` from an offset, `delete` (ADR 0023, 0039). It has no
+rename and no blob. So a `.col` is a sequence of ordinary WAL records, each
+under its CRC and the 64 KiB payload cap, at offsets of its own from 0
+(`base_of` gives a `.col` 0, as it gives a catalog generation; the
+segment's LSNs are stored inside it):
+
+```
+COL_HEADER     VERSION | LOG_ID | START | END | PREV_HASH | CHAIN_HASH
+SEGMENT_HEADER, SNAPSHOT*, SNAPSHOT_END      the segment's head, verbatim
+COL_BLOCK*     blocks of one series' samples, packed up to COL_RECORD_TARGET
+COL_RECORDS*   every record that isn't a sample (definitions, facts, ...)
+COL_FRAME*     how the segment's records were grouped (group commit)
+COL_INDEX*     per block: series, record offset, place in the record,
+               count, time range, value range
+COL_END        INDEX_OFFSET | INDEX_COUNT | PHYSICAL_HASH
+```
+
+The three streams (`COL_RECORDS`, `COL_FRAME`, `COL_INDEX`) are each one
+zstd frame, cut into full 64 KiB records (the last shorter). `COL_END` is
+last and of a fixed size, so a reader finds it at the file's end without
+reading anything else, and follows it to the index. The exact byte layout
+is in the docstring of `gregoreo/infrastructure/compacted.py`.
+
+**A `.col` is complete once `COL_END` is durable**: the same rule as a
+catalog generation's `CATALOG_END` (ADR 0030). Without it, it is
+unfinished work, which recovery deletes.
+
+- **Why a record file.** No new medium capability and no new system call,
+  so the system-call sweep, `MemoryMedium` and `for_each_failure` cover the
+  whole write side unchanged. Each block gets a CRC for free, and a
+  selective read reads one record by its offset. Object storage, where
+  cold storage puts these files, has no atomic rename either; "complete
+  once its end is durable" doesn't need one.
+- **Options rejected.**
+  - *A blob written to a temporary file and renamed* (the first draft): a
+    rename in both media, in `FileOps` and in the sweep's model, and a
+    different commit again for cold storage.
+  - *The child writing the file itself*: a second writer in the data
+    directory, which the `flock` exists to prevent, and a write that can't
+    run against `MemoryMedium`.
+  - *Raising the 64 KiB record cap for `.col` files*: a second record
+    format, in the format kept for years. Instead, bounded blocks: a busy
+    series has as many blocks as it needs, each with its own index entry,
+    so a short query over it decodes only the blocks in range (Prometheus'
+    chunks and VictoriaMetrics' blocks are bounded for the same reason).
+
+#### Packed records, because every append is synced
+
+Every append on a medium is synced (ADR 0003, 0039), so a `.col` costs the
+writer thread **one fsync per record**. The first layout had one record
+per block, which made fsyncs scale with the number of series: 100,000
+series, 100,000 `F_FULLFSYNC`s per roll. So blocks are packed, greedily and
+in order, into `COL_BLOCK` records of up to `COL_RECORD_TARGET` (64 KiB),
+and the index locates a block by its record's offset and its place inside
+the record. Fsyncs now scale with the `.col`'s size, about one per 64 KiB.
+
+Three units, three sizes: the block is the unit of encoding (at most
+`MAX_BLOCK_SAMPLES` = 4096 samples), the record the unit of integrity (its
+CRC) and of sync, the file the unit of the physical hash.
+
+- **Why 64 KiB.** It is the WAL's own cap, so no second cap exists, and a
+  selective read reads at most 64 KiB around the block it wants. 1 MiB
+  would mean about 16 times fewer fsyncs, but up to 1 MiB read per block
+  and a cap per kind of file. An unsynced-append capability (two fsyncs a
+  file) is the other way out; it is a new medium capability, which the
+  record-file form exists to avoid, so it is deferred to the Rust port and
+  its benchmarks. The measured cost is below ("Measurements").
+- **If `COL_RECORD_TARGET` is ever lowered below 64 KiB**, `expand` must
+  also refuse a block larger than it: today a block is bounded by the
+  record cap, which equals the target.
+
+### The codec: VictoriaMetrics' style, chosen with the user
+
+Inside a block (`gregoreo/infrastructure/column_codec.py`):
+
+- **Timestamps: delta-of-delta, zigzag, varints.** A regular scrape
+  interval makes every delta-of-delta 0, one byte each before zstd and next
+  to nothing after.
+- **Values: decimals at one exponent per block, delta-of-delta, zigzag,
+  varints.** Each float becomes the shortest decimal that reads back as the
+  same double (Python's `repr`, Rust's `ryu`): 0.1 is mantissa 1, exponent
+  -1. The block takes the smallest exponent its values need, so every
+  mantissa is an integer at it and deltas between them mean something
+  (12.3 then 13.0 are 123 and 130 at exponent -1). Mantissas take
+  delta-of-delta too: no worse than plain deltas for gauges, and a counter
+  growing at a steady rate becomes zeros.
+- **A raw fallback, flagged per value in a bitmap**: NaN (any payload:
+  Prometheus' staleness marker is one), ±Inf, -0.0, and a value whose
+  mantissa at the block's exponent doesn't fit an int64 (1.5 next to
+  1e-300). It costs 8 bytes and stays exact. A bitmap of zeros (no raw
+  value, the usual case) shrinks to nothing under zstd.
+- **Then zstd**, from the standard library (`compression.zstd`, Python
+  3.14), at its default level, per block, so a reader decodes one series
+  without its neighbours.
+
+Rejected, with the user: **Gorilla** (bit-level packing is slow and
+error-prone in Python, and zstd over it adds little), **OpenZL** (a young C
+library with no stdlib binding: a native dependency, and an external
+contract for data kept for years; it can be measured later against these
+streams).
+
+**Canonical, checked by re-encoding.** Every input has exactly one
+encoding, and a decoder accepts only that one: what it decodes must
+re-encode to the same bytes, or it raises `WalCorrupted`. The rest of the
+form (the smallest exponent, no raw value that has a decimal, padding bits
+zero) is checked by re-encoding rather than by restating each rule: the
+encoder is the rule. The Rust port will check the rules explicitly, which
+is faster; this Python version is the readable reference (ADR 0022, 0036).
+
+**Its known weak spot.** A full-precision random float (no short decimal)
+costs about 9.25 bytes, more than its 8 raw bytes: a 17-digit mantissa's
+varint plus deltas that don't shrink. The fix, if real data shows it
+matters, is a per-block all-raw mode. The node_exporter run below has real
+gauges of this kind; it shows that it doesn't (0.7% of the block bytes).
+
+### Lossless, proven by the builder; integrity, not authentication
+
+The builder rebuilds every logical record of the segment from the `.col`
+(`compacted.expand`) and compares them with the `.seg`'s records, byte for
+byte, LSN for LSN, before it hands anything over. A `.col` that fails is
+never written. `expand` puts back each record's exact bytes: the record
+frame says which entries each EVENTS record held, in which order, so the
+CRCs and the hash chain come out identical.
+
+Two hashes, with different jobs:
+
+- **The chain hash** (sha256 over the logical records, ADR 0027) is in
+  `COL_HEADER` and is the same as the `.seg`'s: the next segment's
+  `PREV_HASH` still chains to it. It is what stays reproducible: any
+  implementation that writes the same records gets it.
+- **The physical hash** (sha256 over every `.col` record before `COL_END`,
+  as written) is integrity of this file: cold storage will check uploads
+  and downloads with it, and `SegmentCompacted` names the file by it. It is
+  not reproducible from the records, and need not be: zstd's output varies
+  with level and library version, and a Rust crate won't reproduce
+  Python's frames. **The canonical bytes are the uncompressed streams**,
+  which is what the fuzz tests hold to ("re-encodes to the same bytes"). A
+  `.col` written by Rust carries its own hash in its own fact.
+
+Both are **integrity, not authentication**: an unkeyed sha256 catches torn
+or flipped bytes, and anyone who can write to `wal/` can also recompute
+it. Protecting the data directory is the filesystem's job.
+
+### Format bounds: constants of the format, checked before anything is inflated
+
+A few bytes of zstd can ask for gigabytes, and a forged `COL_END` can be
+resealed (the hash is unkeyed). So every allocation a `.col` can ask for is
+bounded by a constant of the format, checked before decompression:
+
+- **`MAX_COL_SPAN` = 2^31**: `END - START`, the segment's length, which
+  bounds the `COL_RECORDS` and `COL_FRAME` streams (neither is larger than
+  the segment's records). `expand` and `read_header` refuse more
+  (`WalCorrupted`), `build` refuses it (`CompactionFailed`), and
+  `compactable()` skips such a segment. Options were the file's size times
+  zstd's best ratio (no bound: run-length blocks reach ratios in the tens
+  of thousands) or the store's configured `segment_size` (it can change
+  between runs, so a valid `.col` would be refused after a restart with a
+  smaller one).
+- **`MAX_BLOCK_SAMPLES` = 4096**: samples per block. A block that would
+  still be over the record target (incompressible values) is halved until
+  it fits.
+- **`MAX_BLOCK_STREAMS` = 16 MiB**: a block's uncompressed streams, the
+  zstd-bomb guard of the codec. Far above any real block.
+
+### Who builds, who writes, who commits
+
+The protocol (`gregoreo/infrastructure/compactor.py`):
+
+1. **Build, in a child process.** `serve` keeps a one-worker spawn pool.
+   The child reads the closed `.seg` by path (it is immutable once
+   closed), builds the `.col` records, proves them lossless, and sends them
+   back. The child only reads.
+2. **Write, on the writer thread, in slices between batches.** The answer
+   reaches the writer as an item on its queue (`Writer.post`); that item
+   opens the job (`compaction_begin`), and each later item appends one
+   slice of at most 256 KiB (`compaction_write`) and posts the next. A
+   batch that arrives meanwhile is written between two slices.
+3. **Commit, on the writer thread.** `compaction_commit`:
+   - **seals** the `.col`: a check only, no sync (each record was synced as
+     it was appended). It checks the last record is `COL_END` and that the
+     hash it carries equals the hash the log computed over what it wrote,
+     and that both equal the builder's. A mismatch aborts the job: the
+     `.col` is deleted, the `.seg` stays.
+   - **appends the fact** `SegmentCompacted(start, end, physical_hash)`,
+     synced, dispatched to projections and audited (audit kind 12; its body
+     is the fact's WAL payload, `START u64 | END u64 | PHYSICAL_HASH 32s`,
+     as a `RetentionForced`'s body is its payload);
+   - **retires** the `.seg`: the log switches the segment to its `.col`,
+     then deletes the `.seg`.
+
+   The order is the invariant: the `.col` complete and durable, then the
+   fact, then the delete. Every crash point leaves one form recovery
+   accepts.
+
+Why each part:
+
+- **A child process builds.** Its own interpreter, so it doesn't compete
+  for the GIL and the writer is never slowed (goal: alert latency
+  unaffected). Nothing new to deploy, and a crashed or hung child doesn't
+  take `serve` down. Rejected: building on the writer thread at the roll
+  (seconds of stalled ingestion and checks), a thread in `serve` (GIL
+  contention, ADR 0032's reason), a separate process that commits on its
+  own (a second writer on the medium). Spawn, not fork: a fork copies
+  `serve` mid-flight. In Rust the child becomes a thread, and the protocol
+  stays.
+- **The child reads by path; the builder is a pure function.** The writer
+  sending the segment's records over the pipe would push tens of MiB
+  through the writer thread. So `build` is `records -> .col records`, with
+  no medium in it: property tests cover it in-process, and the sweeps
+  cover the writer's half (everything that changes the medium).
+- **Work reaches the writer as posted items, never a timer.** The writer's
+  invariant is "no store work of its own between batches". Waiting for
+  traffic alone would leave an idle tenant's compaction unfinished; a
+  timer would be work no event caused. A posted item is ordered with the
+  batches, and the steps are store methods, so tests and sweeps drive them
+  deterministically with no writer and no child.
+- **The append checks what recovery checks.** `TenantLog.append` refuses a
+  `SegmentCompacted` that doesn't commit the open, sealed job with that
+  `.col`'s hash and the segment's end, before writing it. Recovery refuses
+  a log whose fact names a missing, unfinished or other `.col`, so writing
+  such a fact would turn a caller's bug into a log that never starts again.
+- **An abort is refused once the fact is durable** (`ValueError`, deleting
+  nothing). After the fact, the `.col` holds the segment; deleting it would
+  leave a fact without its file. What remains is to retire.
+- **Retention cancels an open job.** A disk limit exists for when the disk
+  fills; a slow builder must not hold it back. A segment deleted while
+  being compacted takes its partial `.col` with it; the job's next step
+  answers False and the Compactor drops it.
+- **A failure is never a fail-stop.** A build that raises, a child that
+  dies, a build past the 10-minute timeout, a pool that can't start, or a
+  cancelled job: a WARNING, and the `.seg` stays, valid. A failure of the
+  writer's own appends or sync to the `.col` is different: that is the
+  log's disk, and it is fail-stop (exit 70) like any other write.
+- **The retry delay (60 s) applies per segment.** It holds back a retry of
+  the same segment, so one that fails every time doesn't spawn in a hot
+  loop. If retention deleted that segment meanwhile, the next one starts
+  at once: a global pause stalled every later segment for nothing (the
+  LazyFS run, with a 2 s TTL, showed it).
+- **Head-of-line blocking is accepted, and made visible.** Oldest first
+  means a segment that fails every time holds back every newer one, until
+  retention deletes it (with no TTL and no disk limit, never). Skipping it
+  would leave a `.seg` among `.col`s and break the rule above; a segment
+  that never builds is a builder bug or damage, which should be seen, not
+  stepped around. So each WARNING names the stuck segment and the backlog
+  behind it (`N segments (B bytes) not compacted`). Next: a
+  `compaction_stuck` problem fact at `/status` (ADR 0038), not built yet.
+
+### Recovery: the fact decides, after the whole log is read
+
+A segment may be found as a `.seg`, a `.col`, or both (a crash inside the
+commit). Recovery reads a segment from its `.seg` while there is one (both
+forms hold the same records), and through `expand` otherwise: strict and
+whole, with the physical hash and the chain hash checked.
+
+Which form holds is decided **after** the whole log is read, because the
+`SegmentCompacted` that settles a segment lives in a newer segment:
+
+- a durable fact: the `.col` holds, and must be there, complete and of the
+  fact's hash, or recovery refuses (`WalCorrupted`, exit 65); a `.seg`
+  beside it goes;
+- no fact: the `.seg` holds, and a `.col` beside it (complete or not) goes;
+  a `.col` with no `.seg` and no fact is what no crash of ours leaves, and
+  is refused.
+
+Deletions happen in `finish_recovery`, after the last possible refusal, so
+a refused start leaves the medium exactly as found (ADR 0024, 0038). A
+`.col` whose header names another log is **refused, never deleted**:
+gregoreo doesn't delete data it can't account for (ADR 0039's stray-file
+rule, made strict for a file that looks like ours).
+
+A start is slower: recovery decodes every `.col` (the chain check, the
+catalog, the quarantine pre-pass all read every retained segment). The
+user accepted a slow start; trusting the header's chain hash without
+decoding every block is a later optimization.
+
+### The hot tail: checks warm up from the newest closed segment on (narrows ADR 0029)
+
+ADR 0029 said a check that starts warms up "from what is retained". Now a
+check warming up (a subscribe, a new identity, and at recovery a check
+with no snapshot section) replays samples **from the start of the newest
+closed segment on**, the hot tail, whatever form the older segments are
+in.
+
+- **By position, not by form, and the same on subscribe and on restart.**
+  Skipping `.col` files would make decisions depend on how far the child
+  had got, and a compacted store would decide unlike an uncompacted one.
+  By position, decisions are the same with and without compaction. It
+  changes decisions for any store with more than two segments, compacted
+  or not: that is what the user decided ("checks work on fresh data").
+- **Only samples are held back.** Series definitions, drops, HA leader
+  changes and quarantine facts still come from the whole log: a literal
+  read from the hot tail would lose series defined earlier.
+- **A check removed from config and added back is a new check.** If a
+  config removes a check and a later config brings it back with no roll in
+  between, the newest snapshot still holds the old object's section. It is
+  ignored: `CheckRemoved` closed that identity, and the memory would
+  reach back across a time the check didn't exist. The returning check
+  warms up from the hot tail, as any first-time add does.
+- **Subscribing the same identity again with no roll since restores the
+  older section at the next restart.** `subscribe` is a tool for tests and
+  embedding, not a config path, and at-least-once delivery makes a
+  repeated notification harmless. Documented, not guarded.
+- **Hot tails agree across stores only where their segment boundaries
+  do.** A store that compacts writes `SegmentCompacted` facts, which take
+  space, so its rolls land at other samples. The equivalence tests compare
+  a compacting store with a reference that commits the same facts but
+  keeps the `.seg` files (`KeepingLog`, `tests/stores.py`).
+- **A check type with no snapshot codec would keep a stale FIRING after a
+  restart**: the samples that opened its alert may lie before the hot tail.
+  No production type lacks a codec (`ThresholdCheck` and `NOfMCheck` both
+  have one). Documented here, not guarded: a guard would refuse a check
+  type for a defect none has.
+
+### The read API
+
+The spec's "series and time range in, samples out", in two layers:
+
+- **`TenantLog.read_series(series_ids, start_ts, end_ts) ->
+  Iterator[tuple[int, int, float]]`**: `(series_id, timestamp, value)` of
+  every retained sample of those series with `start_ts <= timestamp <
+  end_ts`. Segments oldest first; within a segment by series id, each
+  series in time order: the `.col`'s own order, so a `.col` is read in one
+  pass over its index, and a `.seg` is sorted into it. Lazy, segment by
+  segment, so **not to be held across a write**: a roll's retention may
+  delete a segment it has yet to reach. A plain read of what is stored,
+  with no clock.
+- **`TimeSeriesStore.read_series(matcher, start_ts, end_ts) ->
+  list[tuple[SeriesId, Labels, Sample]]`**: the shape `latest` answers in,
+  for live series matching the labels; dropped series left out. A list,
+  so it is whole when it returns. It applies the TTL at read time, by the
+  predicate a start's eviction uses ("live equals restart", below).
+
+How each form is read:
+
+- **A `.col` is read from its end**: `COL_END` at the file's end minus its
+  fixed size, then the index records it points at, then the header. Only
+  the blocks of the asked series whose time range overlaps the read's are
+  read and decoded. The index order is checked (series, then time, no
+  block named twice, a series' blocks apart in time), and a decoded block
+  must match its entry. What a range read can't see is an omission (an
+  entry left out, or a time range that makes it skip its block): that is
+  caught by `expand` at build and at every recovery, which check the index
+  against the blocks.
+- **A `.seg` is scanned**: every record decoded. These are the hot tail,
+  plus any backlog the builder hasn't reached, which can be more than two
+  segments under head-of-line blocking or with no compactor at all.
+- A segment whose newest sample is older than the range is skipped
+  unread, whatever its form.
+
+### Live equals restart
+
+Compaction's time-lapse tests compare the live store with a store
+restarted at the same moment, at every checkpoint. They found three places
+where the live store answered what a restart wouldn't (an idle tenant's
+samples past the TTL, a disk-limit deletion's samples left in memory, and
+`durable_lsn` after a roll). All three were fixed; the rule and the fixes
+are ADR 0029's amendment.
+
+### Rust: what keeps and what changes
+
+The `.col` bytes are a contract between the two implementations (ADR
+0036): the Rust port reads Python's `.col` files and writes ones Python
+reads, with its own physical hash in its own fact. What changes is inside
+the process (ADR 0036's amendment: data-oriented design):
+
+- the series registry and check state become struct-of-arrays (ECS-style)
+  rather than a dict of objects per series;
+- the canonical checks are explicit rules instead of a re-encode;
+- `expand` streams instead of holding the segment whole;
+- the child process becomes a thread, the protocol unchanged.
+
+## Measurements
+
+### Bytes per sample: node_exporter through Prometheus (container test)
+
+`tests/containers/test_compacted_size.py`: a real Prometheus (v3.17.0)
+scrapes a real node_exporter (v1.13.1, 641 series of the Podman VM's
+Linux host, counters and gauges as a machine has them) every second and
+remote writes to gregoreo, which compacts in the background as `serve`
+does. For each `.col`, the test prints the `.seg` it replaced and itself:
+the same segment in both forms. The `.seg`'s bytes are `end - start`; the
+`.col`'s are its file size; both whole files, head and snapshot included.
+Podman 5.5.2 on an Apple M3 Pro, macOS 26.6.2, 2026-12-12.
+
+| segment_size | samples per series per segment | `.seg` B/sample | `.col` B/sample | ratio |
+|---|---|---|---|---|
+| 1 MiB (2 segments, 82,048 samples) | 62 to 66 | 26.00 | 2.428 | 10.7 |
+| 8 MiB (3 segments, 1,003,165 samples) | 519 to 523 | 25.11 | **1.135** | **22.1** |
+
+Where a `.col`'s bytes go (`python -m bench compaction`, the same
+segments rebuilt): at 8 MiB, the blocks take 1.05 to 1.12 bytes per
+sample (352 to 374 KB of a 371 to 392 KB file); the streams (definitions,
+the record frame, the index) 8 to 18 KB, the first segment's largest
+because it holds all 641 definitions; the head with its snapshot 10.7 KB.
+At 1 MiB the blocks alone are 1.94 to 2.04 bytes a sample: a block of 64
+samples pays zstd's frame and the first, undeltaed timestamp and value
+over few samples, and the head and streams are about a fifth of the file.
+
+- **Bytes per sample fall as samples per series per block grow.** At the
+  default 64 MiB a series has about 4,000 samples per segment, one block
+  (`MAX_BLOCK_SAMPLES` = 4096) each, so the default should land at or
+  below the 8 MiB figure. Not measured at 64 MiB: a segment takes about
+  70 minutes to fill at this rate, and the first `.col` needs three.
+- **In the range of Prometheus' and VictoriaMetrics' 1 to 2 bytes per
+  sample**, the target the spec named, losslessly, NaN payloads included.
+- **The all-raw value mode isn't needed here.** For every block of the
+  8 MiB run, an all-raw encoding (8 bytes a value, the same timestamps,
+  zstd) would be smaller for 317 of 1,923 blocks and save 0.7% of the
+  block bytes in all (1.557 against 1.055 bytes a sample overall). No
+  value needed the raw fallback, the median mantissa has one digit, and
+  1.6% of values have 15 digits or more. The 1 MiB run says the same
+  (0.6%).
+- **One run of each size, one host.** The ratio depends on the data:
+  full-precision gauges compress less than counters (see the codec's weak
+  spot above).
+
+### The writer's fsyncs per roll
+
+`python -m bench compaction DATA --target 65536 --target 16384 --target 4096`
+over the 8 MiB run's four closed segments: each `.col` built with that
+`COL_RECORD_TARGET`, then its records appended to a new file on a
+`DiskMedium` on the same disk, each append written, checked and synced,
+as `TenantLog.write_compaction` does on the writer thread. Same machine
+(APFS on the internal SSD, `F_FULLFSYNC`). The commit's fact, its audit
+record and the `.seg`'s unlink add a fixed few syncs, not measured here.
+
+| `COL_RECORD_TARGET` | fsyncs per roll (= `.col` records) | sync time per roll | per fsync | COL_BLOCK record, mean (what a block read reads) |
+|---|---|---|---|---|
+| 64 KiB | 13 to 14 | 33 to 41 ms | 2.4 to 3.0 ms | 59 to 62 KB |
+| 16 KiB | 29 to 32 | 76 to 86 ms | 2.6 to 2.7 ms | 15 to 16 KB |
+| 4 KiB | 106 to 113 | 290 to 324 ms | 2.7 to 2.9 ms | 3.6 KB |
+
+- **An fsync costs about the same whatever its size** (2.4 to 3.0 ms,
+  `F_FULLFSYNC` flushing the drive's cache), so the writer's time per
+  roll is the number of records, and that is the `.col`'s size divided by
+  the target. A smaller target buys a smaller read per block at a linear
+  cost in fsyncs; the file barely changes (0.1% larger at 16 KiB, 0.5% at
+  4 KiB).
+- **Spread over slices.** A slice is 256 KiB, four 64 KiB records, so a
+  batch waits behind at most about 12 ms of fsyncs, and only while a
+  compaction is being written.
+- **At the 64 MiB default, extrapolated, not measured:** about 3.0 MB of
+  `.col` per segment at this data's ~1.1 bytes a sample, so about 46
+  records and some 120 ms of fsyncs per roll on this machine, in about 12
+  slices. A roll at 64 MiB comes every 70 minutes at node_exporter's rate
+  here.
+- **Decision: 64 KiB stays.** It is the WAL's own cap, the read it costs
+  (one record, at most 64 KiB) is what a dashboard query pays per block
+  anyway, and the writer's cost is tens of milliseconds per roll, spread
+  out. The unsynced-append capability stays deferred: at this cost it
+  would save little, and it would be a new medium capability.
+
+## Consequences
+
+- **Disk.** Every closed segment but the newest takes about a
+  twenty-second of its WAL size with 8 MiB segments of real node_exporter
+  data (1.135 against 25.1 bytes a sample), a tenth with 1 MiB ones, and
+  the format is the one cold storage will upload.
+- **The data directory gains `wal/<start:020d>.col`**, a format of its own
+  (version 1), changed only with a migration or a version both
+  implementations read.
+- **The writer pays one fsync per `.col` record**, spread over slices
+  between batches: 13 to 14 fsyncs, 33 to 41 ms, per 8 MiB segment
+  (above).
+- **`expand` holds a whole segment in memory**: a few hundred MB at peak
+  for a 64 MiB segment, at recovery and in the builder. Accepted (ADR
+  0022); streaming is a later optimization.
+- **The first build of each pool spawns its child from the writer
+  thread**: a fork and exec of `serve`, about 1.5 ms measured, once per
+  pool (the first job, and after a timeout or a broken pool).
+- **A start decodes every `.col`.** Slower starts, accepted.
+- **`serve` runs a second Python process** from its first compaction on;
+  it exits with `serve`, a `kill -9` included (it waits on its parent).
+- **Checks warm up from the hot tail only**, for every store with more
+  than two segments (above, and docs/gotchas.md).
+- **A stuck segment holds back the whole backlog**, visible only in the
+  log's WARNINGs until a `compaction_stuck` problem fact exists.
+- **Not yet:** cold storage and the hash-chain anchor against retention
+  (the next project), the query process, a faster start that trusts the
+  header, and a per-block all-raw value mode if real data needs it.
