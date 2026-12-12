@@ -942,3 +942,235 @@ def test_concurrent_parses_share_the_cache_safely():
         assert [s[0][0] for s in parsed] == [
             {"__name__": "m", "t": str(i), "n": str(n)} for n in range(50)
         ]
+
+
+# --- posted work (segment compaction) ------------------------------------------------
+#
+# `Writer.post` queues an item the writer thread runs in order with batches:
+# what the Compactor uses to write a `.col` between batches with no timer
+# (docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "Compaction
+# work reaches the writer as items on its queue").
+
+
+class _Calls:
+    """A store that records each append_batch's size in `calls`, beside what the
+    test's posted items record there."""
+
+    def __init__(self, store):
+        self.store = store
+        self.calls: list = []
+
+    def append_batch(self, samples):
+        self.calls.append(len(samples))
+        return self.store.append_batch(samples)
+
+    def status_view(self):
+        return self.store.status_view()
+
+    def on_durable(self, callback):
+        self.store.on_durable(callback)
+
+    def close(self):
+        self.store.close()
+
+
+def test_a_posted_item_runs_in_order_with_batches():
+    # A cap high enough to merge both requests: the item between them splits
+    # the batch, so what was posted runs after the first and before the second.
+    store = _Calls(open_memory_store(MemoryMedium()))
+    writer = Writer(store)
+    first = writer.submit([(CPU, 1, 1.0)])
+    writer.post(lambda: store.calls.append("work"))
+    second = writer.submit([(CPU, 2, 1.0)])
+    assert writer.pump_once()  # the first batch, then the item it met
+    assert first.done() and not second.done()
+    assert store.calls == [1, "work"]
+    assert writer.pump_once()
+    assert second.result().lsns[0] is not None
+    assert store.calls == [1, "work", 1]
+    assert not writer.pump_once()
+    writer.stop()
+
+
+def test_a_posted_item_alone_is_one_pump():
+    store = _Calls(open_memory_store(MemoryMedium()))
+    writer = Writer(store)
+    ran = []
+    writer.post(lambda: ran.append(threading.current_thread()))
+    assert writer.pump_once()
+    assert ran == [threading.current_thread()] and store.calls == []
+    assert not writer.pump_once()
+    writer.stop()
+
+
+def test_posted_items_run_one_after_another():
+    writer = Writer(open_memory_store(MemoryMedium()))
+    ran = []
+    for i in range(3):
+        writer.post(lambda i=i: ran.append(i))
+    while writer.pump_once():
+        pass
+    assert ran == [0, 1, 2]
+    writer.stop()
+
+
+def test_an_item_may_post_the_next_which_runs_after_what_waits():
+    # How a compaction writes slice after slice: each item posts the next, so
+    # a request that came meanwhile is written between them.
+    store = _Calls(open_memory_store(MemoryMedium()))
+    writer = Writer(store)
+
+    def first():
+        store.calls.append("slice 1")
+        writer.submit([(CPU, 1, 1.0)])  # a request arrives while the slice is written
+        writer.post(lambda: store.calls.append("slice 2"))
+
+    writer.post(first)
+    while writer.pump_once():
+        pass
+    assert store.calls == ["slice 1", 1, "slice 2"]
+    writer.stop()
+
+
+def test_posted_items_do_not_count_against_the_queue():
+    # The bound is on requests (the memory their samples hold). An item is
+    # one closure, and a compaction has one waiting at a time; refusing it
+    # would drop a job's slice, and blocking would deadlock the writer
+    # thread, which posts the next slice itself.
+    writer = Writer(open_memory_store(MemoryMedium()), max_queue=1)
+    writer.submit([(CPU, 1, 1.0)])
+    for _ in range(3):
+        writer.post(lambda: None)
+    with pytest.raises(QueueFull):
+        writer.submit([(CPU, 2, 1.0)])
+    while writer.pump_once():
+        pass
+    writer.submit([(CPU, 2, 1.0)])  # taken off the queue: a slot again
+    writer.stop()
+
+
+def test_a_posted_item_that_raises_is_fail_stop():
+    fatal = []
+    store = open_memory_store(MemoryMedium())
+    writer = Writer(store, on_fatal=lambda: fatal.append(True))
+
+    def broken():
+        raise OSError("the .col's append failed")
+
+    writer.post(broken)
+    queued = writer.submit([(CPU, 1, 1.0)])
+    assert writer.pump_once()
+    assert fatal == [True]
+    with pytest.raises(LogFailed) as error:
+        queued.result()
+    assert isinstance(error.value.__cause__, OSError)
+    with pytest.raises(LogFailed):
+        writer.submit([(CPU, 2, 1.0)])
+    assert store.latest(CPU) == []
+    writer.stop()
+
+
+def test_an_item_after_a_batch_that_raises_is_fail_stop_with_the_batch_answered():
+    fatal = []
+    writer = Writer(open_memory_store(MemoryMedium()), on_fatal=lambda: fatal.append(True))
+    answered = writer.submit([(CPU, 1, 1.0)])
+
+    def broken():
+        raise RuntimeError("a bug in a compaction step")
+
+    writer.post(broken)
+    waiting = writer.submit([(CPU, 2, 1.0)])
+    assert writer.pump_once()
+    assert fatal == [True]
+    assert answered.result().lsns[0] is not None  # answered before the item ran
+    with pytest.raises(LogFailed):
+        waiting.result()
+    writer.stop()
+
+
+def test_a_posted_item_publishes_a_view():
+    # A compaction's commit writes a fact: /status's view moves with it, so
+    # `as_of_lsn` and `durable_lsn` stay equal while the writer is idle.
+    store = open_memory_store(MemoryMedium())
+    writer = Writer(store)
+    writer.submit([(CPU, 1, 1.0)])
+    assert writer.pump_once()
+    before = writer.status
+    writer.post(lambda: store.append_batch([(CPU, 2, 1.0)]))
+    assert writer.pump_once()
+    assert writer.status.as_of_lsn > before.as_of_lsn
+    assert writer.durable_lsn == writer.status.as_of_lsn
+    writer.stop()
+
+
+def test_an_item_posted_after_stop_is_dropped():
+    store = _Calls(open_memory_store(MemoryMedium()))
+    writer = Writer(store)
+    writer.stop()
+    writer.post(lambda: store.calls.append("work"))  # no exception: nobody to tell
+    while writer.pump_once():  # only stop()'s empty wake-up request is left
+        pass
+    assert "work" not in store.calls
+
+
+def test_stop_drops_a_waiting_item():
+    store = _Calls(open_memory_store(MemoryMedium()))
+    writer = Writer(store)
+    writer.post(lambda: store.calls.append("work"))
+    writer.stop()
+    assert store.calls == []
+
+
+def test_a_posted_item_runs_on_the_writer_thread_and_wakes_it():
+    writer = Writer(open_memory_store(MemoryMedium()))
+    writer.start()
+    ran = threading.Event()
+    names = []
+
+    def work():
+        names.append(threading.current_thread().name)
+        ran.set()
+
+    try:
+        writer.post(work)
+        assert ran.wait(WAIT)
+        assert names == ["gregoreo-writer"]
+    finally:
+        writer.stop()
+
+
+def test_after_batch_runs_on_the_writer_after_every_batch_once_answered():
+    store = open_memory_store(MemoryMedium())
+    seen = []
+    futures = []
+
+    def after_batch():
+        seen.append([f.done() for f in futures])
+
+    writer = Writer(store, after_batch=after_batch)
+    futures.append(writer.submit([(CPU, 1, 1.0)]))
+    assert writer.pump_once()
+    writer.post(lambda: None)  # not a batch: no after_batch
+    assert writer.pump_once()
+    futures.append(writer.submit([(CPU, 2, 1.0)]))
+    assert writer.pump_once()
+    assert seen == [[True], [True, True]]
+    writer.stop()
+
+
+def test_after_batch_that_raises_is_fail_stop():
+    fatal = []
+
+    def after_batch():
+        raise RuntimeError("a bug in the compactor's trigger")
+
+    writer = Writer(
+        open_memory_store(MemoryMedium()),
+        on_fatal=lambda: fatal.append(True),
+        after_batch=after_batch,
+    )
+    answered = writer.submit([(CPU, 1, 1.0)])
+    assert writer.pump_once()
+    assert fatal == [True]
+    assert answered.result().lsns[0] is not None
+    writer.stop()
