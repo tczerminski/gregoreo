@@ -86,7 +86,7 @@ def _unzigzag(u: int) -> int:
     return (u >> 1) ^ -(u & 1)
 
 
-def _varint(u: int) -> bytes:
+def varint(u: int) -> bytes:
     out = bytearray()
     while u > 0x7F:
         out.append(u & 0x7F | 0x80)
@@ -95,7 +95,7 @@ def _varint(u: int) -> bytes:
     return bytes(out)
 
 
-def _read_varint(data: bytes, at: int) -> tuple[int, int]:
+def read_varint(data: bytes, at: int) -> tuple[int, int]:
     """(value, position after it). Refuses all but the one encoding of a uint64.
 
     Overlong forms (a last byte of 0 after others, as `80 00` for 0) and
@@ -135,7 +135,7 @@ def _encode_ints(ints: Sequence[int]) -> bytes:
     previous = previous_delta = 0
     for index, x in enumerate(ints):
         delta = _wrap(x - previous)
-        out += _varint(_zigzag(_wrap(delta - previous_delta)))
+        out += varint(_zigzag(_wrap(delta - previous_delta)))
         # The first word is the value itself (a delta from 0), the second its
         # delta: only from the third on is there a delta to take a delta from.
         previous, previous_delta = x, (delta if index else 0)
@@ -146,7 +146,7 @@ def _decode_ints(data: bytes, at: int, count: int) -> tuple[list[int], int]:
     ints = []
     previous = previous_delta = 0
     for index in range(count):
-        word, at = _read_varint(data, at)
+        word, at = read_varint(data, at)
         delta = _wrap(previous_delta + _unzigzag(word))
         previous = _wrap(previous + delta)
         previous_delta = delta if index else 0
@@ -242,7 +242,7 @@ def encode_values(values: Sequence[float]) -> bytes:
                 continue
         bitmap[index >> 3] |= 1 << (index & 7)
         raws.append(_DOUBLE.pack(value))
-    return _varint(_zigzag(exponent)) + bytes(bitmap) + _encode_ints(mantissas) + b"".join(raws)
+    return varint(_zigzag(exponent)) + bytes(bitmap) + _encode_ints(mantissas) + b"".join(raws)
 
 
 def decode_values(data: bytes, count: int) -> list[float]:
@@ -252,7 +252,7 @@ def decode_values(data: bytes, count: int) -> list[float]:
         if data:
             raise WalCorrupted(f"{len(data)} bytes in a stream of no values")
         return []
-    word, at = _read_varint(data, 0)
+    word, at = read_varint(data, 0)
     exponent = _unzigzag(word)
     bitmap = data[at : at + (count + 7) // 8]
     if len(bitmap) * 8 < count:
@@ -287,29 +287,29 @@ def encode_block(timestamps: Sequence[int], values: Sequence[float]) -> bytes:
     """
     if len(timestamps) != len(values):
         raise ValueError(f"{len(timestamps)} timestamps, {len(values)} values")
-    streams = _varint(len(timestamps)) + encode_timestamps(timestamps) + encode_values(values)
+    streams = varint(len(timestamps)) + encode_timestamps(timestamps) + encode_values(values)
     if len(streams) > MAX_BLOCK_STREAMS:
         raise ValueError(f"block streams are {len(streams)} bytes, over {MAX_BLOCK_STREAMS}")
     return zstd.compress(streams)
 
 
-def _unzstd(payload: bytes) -> bytes:
-    """One zstd frame -> its content, at most MAX_BLOCK_STREAMS bytes of it.
+def unzstd(payload: bytes, limit: int = MAX_BLOCK_STREAMS) -> bytes:
+    """One zstd frame -> its content, at most `limit` bytes of it; WalCorrupted otherwise.
 
     The same guards as remote write's zstd (`http_ingest._unzstd`, which
     explains each): a window capped at the limit's log, output bounded while
-    it is decoded, exactly one frame and nothing after it.
+    it is decoded, exactly one frame and nothing after it. Public for the
+    `.col` format (compacted.py), whose other streams are zstd chunks too:
+    one guarded decoder rather than a second copy of the guards.
     """
     window_log_max = zstd.DecompressionParameter.window_log_max
-    decompressor = zstd.ZstdDecompressor(
-        options={window_log_max: (MAX_BLOCK_STREAMS - 1).bit_length()}
-    )
+    decompressor = zstd.ZstdDecompressor(options={window_log_max: (limit - 1).bit_length()})
     try:
-        streams = decompressor.decompress(payload, max_length=MAX_BLOCK_STREAMS + 1)
+        streams = decompressor.decompress(payload, max_length=limit + 1)
     except zstd.ZstdError as e:
         raise WalCorrupted(f"column block can't be decoded: {e}") from e
-    if len(streams) > MAX_BLOCK_STREAMS:
-        raise WalCorrupted(f"column block decodes to more than {MAX_BLOCK_STREAMS} bytes")
+    if len(streams) > limit:
+        raise WalCorrupted(f"column block decodes to more than {limit} bytes")
     if not decompressor.eof:
         raise WalCorrupted("column block's zstd frame is cut short")
     if decompressor.unused_data:
@@ -318,8 +318,8 @@ def _unzstd(payload: bytes) -> bytes:
 
 
 def decode_block(payload: bytes) -> tuple[list[int], list[float]]:
-    streams = _unzstd(payload)
-    count, at = _read_varint(streams, 0)
+    streams = unzstd(payload)
+    count, at = read_varint(streams, 0)
     # A count the streams can't hold fails in the timestamps, one varint
     # per count, before anything is sized by it.
     timestamps, at = _decode_ints(streams, at, count)

@@ -32,14 +32,19 @@ from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.infrastructure.event_log import (
+    LOG_ID_SIZE,
     Encoded,
     EntryType,
     RecordType,
+    SegmentHeader,
     decode_definition,
     decode_record,
+    decode_segment_header,
     encode_definition,
     encode_events,
+    encode_segment_header,
     event_lsns,
+    hash_record,
     pack_events,
     pack_fact,
 )
@@ -64,24 +69,22 @@ _LSN = struct.Struct("<Q")
 _DROPS = struct.Struct("<QI")
 _SERIES_ID = struct.Struct("<Q")
 
-# Which log a file belongs to: random, made with the log's first segment,
-# in every segment header and the catalog header (docs/adr/0027). Random
-# rather than the tenant's name: a tenant re-created under the same name,
-# or a copy restored next to the original, shares the name but not the
-# history, and mixing their files must be refused.
-LOG_ID_SIZE = 16
-# SEGMENT_HEADER payload: LOG_ID|START_LSN|PREV_HASH. PREV_HASH is the
-# SHA-256 of the previous segment's records (32 zero bytes for the log's
-# first segment), each hashed as LSN u64|TYPE u8|LENGTH u32|payload, in
-# order. Over the records, not the file's bytes: the chain then means the
-# same on any medium (a memory one has no bytes), and a record's own CRC
-# already covers its bytes on disk.
-_SEGMENT_HEADER = struct.Struct("<16sQ32s")
-_HASHED = struct.Struct("<QBI")
+# Which log a file belongs to (LOG_ID_SIZE, event_log): random, made with
+# the log's first segment, in every segment header and the catalog header
+# (docs/adr/0027). Random rather than the tenant's name: a tenant re-created
+# under the same name, or a copy restored next to the original, shares the
+# name but not the history, and mixing their files must be refused.
+#
+# SEGMENT_HEADER payload (codec in event_log): LOG_ID|START_LSN|PREV_HASH.
+# PREV_HASH is the SHA-256 of the previous segment's records (32 zero bytes
+# for the log's first segment), each hashed as LSN u64|TYPE u8|LENGTH
+# u32|payload, in order (event_log.hash_record). Over the records, not the
+# file's bytes: the chain then means the same on any medium (a memory one
+# has no bytes), and a record's own CRC already covers its bytes on disk.
 _NO_HASH = bytes(32)
 # CATALOG_HEADER payload: LOG_ID|NEXT_SERIES_ID u64. CATALOG_END payload:
 # COUNT u32|SHA-256 of the records between the header and the end, each
-# hashed as a segment's are (LSN|TYPE|LENGTH|payload, see _HASHED).
+# hashed as a segment's are (LSN|TYPE|LENGTH|payload, see hash_record).
 _CATALOG_HEADER = struct.Struct("<16sQ")
 _CATALOG_END = struct.Struct("<I32s")
 # Records that frame a segment; anywhere else, they are corruption.
@@ -142,27 +145,6 @@ class CatalogDrop:
 
 
 @dataclass(frozen=True)
-class SegmentHeader:
-    log_id: bytes
-    start: int
-    prev_hash: bytes
-
-
-def encode_segment_header(header: SegmentHeader) -> bytes:
-    if len(header.log_id) != LOG_ID_SIZE or len(header.prev_hash) != len(_NO_HASH):
-        raise ValueError("log id or hash of the wrong size")
-    return _SEGMENT_HEADER.pack(header.log_id, header.start, header.prev_hash)
-
-
-def decode_segment_header(rtype: int, payload: bytes) -> SegmentHeader:
-    if rtype != RecordType.SEGMENT_HEADER:
-        raise WalCorrupted("segment does not begin with a header")
-    if len(payload) != _SEGMENT_HEADER.size:
-        raise WalCorrupted("bad segment header")
-    return SegmentHeader(*_SEGMENT_HEADER.unpack(payload))
-
-
-@dataclass(frozen=True)
 class CatalogHeader:
     """A catalog generation's first record (docs/adr/0030).
 
@@ -206,11 +188,6 @@ def decode_catalog_end(rtype: int, payload: bytes) -> tuple[int, bytes]:
     return count, digest
 
 
-def _hash_record(hasher: hashlib._Hash, lsn: int, rtype: int, payload: bytes) -> None:
-    hasher.update(_HASHED.pack(lsn, rtype, len(payload)))
-    hasher.update(payload)
-
-
 class SegmentReader:
     """One segment's records in the order a segment must have them, hashed as read.
 
@@ -232,7 +209,7 @@ class SegmentReader:
     def _next(self) -> tuple[int, int, bytes] | None:
         record = next(self._records, None)
         if record is not None:
-            _hash_record(self.hash, *record)
+            hash_record(self.hash, *record)
             self.end = record[0] + HEADER_SIZE + len(record[2])
         return record
 
@@ -419,7 +396,7 @@ class TenantLog:
     def _write(self, rtype: int, payload: bytes) -> int:
         self._ready()
         lsn = self._active.append(rtype, payload)
-        _hash_record(self._hash, lsn, rtype, payload)
+        hash_record(self._hash, lsn, rtype, payload)
         return lsn
 
     def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
@@ -554,7 +531,7 @@ class TenantLog:
             (RecordType.SNAPSHOT_END, b""),
         ]
         for rtype, payload in records:
-            _hash_record(hasher, file.append(rtype, payload), rtype, payload)
+            hash_record(hasher, file.append(rtype, payload), rtype, payload)
         self._files[start] = file
         self._newest[start] = None
         self._hash = hasher
@@ -708,7 +685,7 @@ class TenantLog:
         file.append(RecordType.CATALOG_HEADER, encode_catalog_header(header))
         hasher, count = hashlib.sha256(), 0
         for rtype, payload in _catalog_records(entries):
-            _hash_record(hasher, file.append(rtype, payload), rtype, payload)
+            hash_record(hasher, file.append(rtype, payload), rtype, payload)
             count += 1
         file.append(RecordType.CATALOG_END, encode_catalog_end(count, hasher.digest()))
         return file
@@ -1357,7 +1334,7 @@ def _read_generation(
         )
     hasher = hashlib.sha256()
     for record in base:
-        _hash_record(hasher, *record)
+        hash_record(hasher, *record)
     if hasher.digest() != digest:
         raise WalCorrupted(f"catalog generation {lsn} does not hash to its end")
     catalog: dict[int, SeriesDefined | CatalogDrop] = {}

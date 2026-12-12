@@ -1,3 +1,4 @@
+import hashlib
 import struct
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -98,6 +99,35 @@ class RecordType(IntEnum):
     CHECK_QUARANTINED = 18
     DELIVERY_FAILING = 19
     DELIVERY_RESTORED = 20
+    # A closed segment now lives as a compacted `.col` file (segment
+    # compaction, docs/superpowers/specs/2026-12-12-segment-compaction-design.md):
+    # a fact in a later segment, like RETENTION_FORCED, so the switch of form
+    # is in the log. Its codec comes with the commit protocol.
+    SEGMENT_COMPACTED = 21
+    # The records of a `.col` file (infrastructure/compacted.py), only there,
+    # in this order. Record types of their own, not a second record format:
+    # a `.col` is a record file like a segment, every record under the same
+    # 64 KiB cap and CRC, so the media and their sweeps need nothing new.
+    #
+    # The file's first record: format version, log id, the segment's start
+    # and end LSNs, its PREV_HASH and its own chain hash.
+    COL_HEADER = 22
+    # One block of one series' samples: SERIES_ID, then a column codec block
+    # (infrastructure/column_codec.py). Many per series when a series is busy.
+    COL_BLOCK = 23
+    # The segment's entries and records that are not samples, verbatim: a
+    # stream cut into zstd chunks, one per record.
+    COL_RECORDS = 24
+    # How to put the logical records back together from blocks and
+    # COL_RECORDS: which entry comes next in each. A chunked stream too.
+    COL_FRAME = 25
+    # Per block: series, offset, count, time and value range. A chunked
+    # stream, read without the blocks for selective reads.
+    COL_INDEX = 26
+    # The file's last record: where the index starts, how many records it
+    # has, and the physical hash of every record before it. A `.col` without
+    # it is unfinished (as a catalog generation without CATALOG_END).
+    COL_END = 27
 
 
 class EntryType(IntEnum):
@@ -216,6 +246,53 @@ _CODE_REASON = {code: reason for reason, code in _REASON_CODE.items()}
 # what old records mean.
 _STATE_CODE = STATE_CODE
 _CODE_STATE = CODE_STATE
+
+
+# How a record goes into a SHA-256 over records: LSN u64|TYPE u8|LENGTH u32,
+# then the payload. A segment's chain hash (PREV_HASH, docs/adr/0027), a
+# catalog generation's CATALOG_END and a `.col` file's physical hash all hash
+# records this way. Here, with the record codec, not in tenant_log where it
+# was first: compacted.py hashes records too and tenant_log imports
+# compacted, so the helper lives in the module both already import. Options
+# were a copy in compacted.py (two definitions of the chain that must agree,
+# nothing making them) or an import of tenant_log from compacted (a cycle).
+_HASHED = struct.Struct("<QBI")
+
+
+def hash_record(hasher: hashlib._Hash, lsn: int, rtype: int, payload: bytes) -> None:
+    hasher.update(_HASHED.pack(lsn, rtype, len(payload)))
+    hasher.update(payload)
+
+
+# Which log a file belongs to (docs/adr/0027): see tenant_log, which makes it.
+LOG_ID_SIZE = 16
+HASH_SIZE = hashlib.sha256().digest_size
+# SEGMENT_HEADER payload: LOG_ID|START_LSN|PREV_HASH (docs/adr/0027; tenant_log
+# explains the chain). With the record codec for the reason hash_record is:
+# a `.col` file carries its segment's header verbatim, and compacted.py reads
+# PREV_HASH from it without importing tenant_log.
+_SEGMENT_HEADER = struct.Struct("<16sQ32s")
+
+
+@dataclass(frozen=True)
+class SegmentHeader:
+    log_id: bytes
+    start: int
+    prev_hash: bytes
+
+
+def encode_segment_header(header: SegmentHeader) -> bytes:
+    if len(header.log_id) != LOG_ID_SIZE or len(header.prev_hash) != HASH_SIZE:
+        raise ValueError("log id or hash of the wrong size")
+    return _SEGMENT_HEADER.pack(header.log_id, header.start, header.prev_hash)
+
+
+def decode_segment_header(rtype: int, payload: bytes) -> SegmentHeader:
+    if rtype != RecordType.SEGMENT_HEADER:
+        raise WalCorrupted("segment does not begin with a header")
+    if len(payload) != _SEGMENT_HEADER.size:
+        raise WalCorrupted("bad segment header")
+    return SegmentHeader(*_SEGMENT_HEADER.unpack(payload))
 
 
 @dataclass(frozen=True, slots=True)

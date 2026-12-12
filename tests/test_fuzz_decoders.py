@@ -6,6 +6,7 @@ restart with a confusing error; a wrong record would be worse.
 """
 
 import contextlib
+import functools
 import hashlib
 import struct
 import zlib
@@ -87,6 +88,16 @@ from gregoreo.infrastructure.column_codec import (
     encode_timestamps,
     encode_values,
 )
+from gregoreo.infrastructure.compacted import (
+    _encode_index,
+    _index_records,
+    _to_int64,
+    build,
+    expand,
+    is_complete,
+    read_block,
+    read_index,
+)
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
     RecordType,
@@ -130,6 +141,7 @@ from gregoreo.infrastructure.wal import (
     WriteAheadLog,
 )
 from tests.rw_reference import encode_write_request
+from tests.test_compacted import _closed_segment, _defined, _on_medium, _reseal, _sample, _seal
 
 _LSN = 4096
 _RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
@@ -1443,3 +1455,115 @@ def test_a_damaged_column_block_decodes_exactly_or_is_corruption(pairs, data):
         _block_exact_or_refused(zstd.compress(_damaged(streams, data.draw)))
     else:
         _block_exact_or_refused(_damaged(zstd.compress(streams), data.draw))
+
+
+# The `.col` format (segment compaction): real files, damaged one record at
+# a time and mostly resealed (COL_END's physical hash made right again), so
+# the damage gets past the file's integrity to the decoders behind it.
+# Whatever expand accepts is a segment that builds back to the same `.col`
+# streams and expands to the same records again: one encoding per segment,
+# up to where blocks are cut (a measure of zstd's output, not a rule over
+# the samples). read_index and read_block re-encode what they return.
+_COL_TYPES = st.sampled_from(
+    [
+        RecordType.COL_HEADER,
+        RecordType.COL_BLOCK,
+        RecordType.COL_RECORDS,
+        RecordType.COL_FRAME,
+        RecordType.COL_INDEX,
+        RecordType.COL_END,
+        RecordType.SEGMENT_HEADER,
+        RecordType.SNAPSHOT,
+        RecordType.SNAPSHOT_END,
+    ]
+)
+_COL_STREAMS = (RecordType.COL_RECORDS, RecordType.COL_FRAME, RecordType.COL_INDEX)
+
+
+@functools.cache
+def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
+    segments = [
+        [[_defined(0), _defined(1), _sample(0, 2, float("nan"))], ConfigApplied("", ("a@1",), 1)],
+        [[_sample(0, t, t / 10) for t in range(1, 12)]],
+        [[[HaLeaderChanged("c", None, "r1", 3), *_sample(5, 3, -0.0)]]],
+        [RetentionForced(0, 9, "x", 4)],
+    ]
+    out = []
+    for steps in segments:
+        records = _closed_segment(steps)
+        out.append(tuple(_on_medium(build(bytes(range(16)), 0, records).records)))
+    return tuple(out)
+
+
+def _stream_of(col, rtype) -> bytes:
+    return b"".join(zstd.decompress(p) for _, t, p in col if t == rtype)
+
+
+def _col_exact_or_refused(col) -> None:
+    try:
+        out = list(expand(col))
+    except WalCorrupted:
+        pass
+    else:
+        header = decode_segment_header(out[0][1], out[0][2])
+        again = _on_medium(build(header.log_id, header.start, out).records)
+        assert list(expand(again)) == out
+        for rtype in _COL_STREAMS:
+            assert _stream_of(again, rtype) == _stream_of(col, rtype)
+    try:
+        index = read_index(col)
+    except WalCorrupted:
+        pass
+    else:
+        stored = b"".join(zstd.decompress(p) for _, _, p in _index_records(col))
+        assert _encode_index(index.blocks) == stored
+    for _, rtype, payload in col:
+        if rtype == RecordType.COL_BLOCK:
+            try:
+                series_id, ts, values = read_block(payload)
+            except WalCorrupted:
+                continue
+            assert struct.pack("<Q", series_id) == payload[:8]
+            again = encode_block([_to_int64(t) for t in ts], values)
+            assert zstd.decompress(again) == zstd.decompress(payload[8:])
+
+
+@settings(deadline=None)
+@given(st.data())
+def test_a_damaged_col_expands_exactly_or_is_corruption(data):
+    col = list(data.draw(st.sampled_from(_real_cols())))
+    at = data.draw(st.integers(0, len(col) - 1))
+    offset, rtype, payload = col[at]
+    match data.draw(st.sampled_from(["bytes", "under zstd", "type", "drop", "copy"])):
+        case "bytes":
+            col[at] = (offset, rtype, _damaged(payload, data.draw))
+        case "under zstd" if rtype in (RecordType.COL_BLOCK, *_COL_STREAMS):
+            # Damage the streams inside a valid frame: the stream decoders see it.
+            head = 8 if rtype == RecordType.COL_BLOCK else 0
+            streams = _damaged(zstd.decompress(payload[head:]), data.draw)
+            col[at] = (offset, rtype, payload[:head] + zstd.compress(streams))
+        case "type":
+            col[at] = (offset, data.draw(_COL_TYPES | _RECORD_TYPES), payload)
+        case "drop":
+            del col[at]
+        case "copy":
+            col.insert(at, col[at])
+        case _:
+            col[at] = (offset, rtype, payload + b"\x00")
+    # Mostly sealed again: half with COL_END's index pointers made right too
+    # (else any resized record before the index is refused there, first).
+    match data.draw(st.sampled_from(["as is", "hash", "hash and index", "hash and index"])):
+        case "hash" if is_complete(col) and len(col[-1][2]) >= 32:
+            col = _reseal(col)
+        case "hash and index":
+            col = _seal([(t, p) for _, t, p in col if t != RecordType.COL_END])
+    _col_exact_or_refused(col)
+
+
+@settings(deadline=None)
+@given(st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8), st.booleans())
+def test_any_col_records_expand_exactly_or_are_corruption(records, sealed):
+    col = _on_medium(records)
+    if sealed and is_complete(col) and len(col[-1][2]) >= 32:
+        col = _reseal(col)
+    _col_exact_or_refused(col)
