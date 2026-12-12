@@ -1,22 +1,30 @@
-"""A crash at every step of compacting a segment (segment compaction spec, "The protocol").
+"""A crash at every step of compacting a segment (segment compaction spec, "The protocol"),
+and where compaction meets retention and an abort.
 
 TenantLog's own tests (tests/test_tenant_log.py) put the log in each state
 a crash can leave by hand: a `.col` begun, sealed without its fact, both
 forms with the fact. Here the sweeps find those states themselves, by
 failing every write (MemoryMedium), every system call (CachingOps), and
-every system call of the restart after a cut (the two-phase sweep), over
-one scenario: three rolls, then begin, write in three slices, seal, append
-SegmentCompacted, retire. After each crash the rule is the spec's:
+every system call of the restart after a cut (the two-phase sweep).
+
+Each scenario is three rolls, then steps over segment 0: the protocol
+(begin, write in three slices, seal, append SegmentCompacted, retire), or
+a part of it followed by retention's delete or an abort. An unfaulted run
+first notes what the log reads after the rolls and after every step: its
+checkpoints. After each crash the rule is the spec's:
 
 - recovery succeeds;
-- the log reads the events it read before compaction began, record for
-  record (the SegmentCompacted fact aside, which is the only event
-  compaction adds);
-- after finish_recovery exactly one form of the segment remains, its
-  `.seg` or its `.col`;
-- a second recovery is clean: it reads the same and changes no file.
+- the log reads a checkpoint, record for record: the one before the step
+  the crash cut, or the one after it (either side of the cut); during the
+  rolls, a prefix of the first;
+- after finish_recovery no form of segment 0 remains if that checkpoint
+  is past its delete, and exactly one otherwise: the `.col` if the log
+  holds its fact, the `.seg` if not;
+- a second recovery is clean: it reads the same and leaves every byte as
+  the first left it.
 """
 
+import functools
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -43,83 +51,200 @@ from tests.test_disk_crashes import (
     _second_write_after_create,
     _sync_after_unlink,
     _Traced,
+    _tree,
     _Unsynced,
 )
+from tests.test_snapshots import _files
 from tests.test_tenant_log import _fact, _records
 
 # One batch of three series per segment: segment 0, the one compacted,
 # holds three series, so its COL_BLOCK record packs three blocks, and its
 # `.col` has nine records (header, the segment's header, snapshot and its
 # end, one COL_BLOCK, the three streams, COL_END), three per slice. Small
-# on purpose: the syscall sweep runs the scenario twice per call, a few
+# on purpose: the syscall sweep runs a scenario twice per call, a few
 # hundred calls. A bigger segment (several COL_BLOCK records) would add
 # calls of the same kind, a write and an fsync each, nothing new to cut.
 _SEGMENT_SIZE = 64
 _SERIES = ("a", "b", "c")
 _COMPACTED = 0  # the oldest segment: the compactable one after three rolls
 _SLICES = 3
+_COL_RECORDS = 9
+_SEG_RECORDS = 4  # segment 0's `.seg`: header, snapshot, its end, one batch
+# One log id for every run: the `.col`'s header, and so the fact's physical
+# hash, carry it, and the checkpoints are compared record for record with
+# what each faulted run recovers. Options were comparing without the fact
+# (blind to a fact with another hash) or this.
+_LOG_ID = bytes(range(16))
 
 
 def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
     return [({"__name__": "cpu", "host": h}, t, t / 3 + i) for i, h in enumerate(_SERIES)]
 
 
+def _log(m) -> TenantLog:
+    return TenantLog(m, segment_size=_SEGMENT_SIZE, new_log_id=lambda: _LOG_ID)
+
+
+# --- the steps ----------------------------------------------------------------------
+
+
+class Run:
+    """One run's own state between steps: the records the builder made, the seal's hash."""
+
+    records: list[tuple[int, bytes]]
+    digest: bytes
+
+
+def _begin(log: TenantLog, m, run: Run) -> None:
+    # The records are read from the `.seg` by name, as the builder's child
+    # process does, and built in this process: the protocol, not the
+    # builder, is under test.
+    run.records = compacted.build(log.log_id, _COMPACTED, _records(m, _COMPACTED)).records
+    assert len(run.records) == _COL_RECORDS
+    log.begin_compaction(_COMPACTED)
+
+
+def _slice(i: int) -> Callable[[TenantLog, object, Run], None]:
+    def write(log: TenantLog, m, run: Run) -> None:
+        n = len(run.records)
+        log.write_compaction(run.records[n * i // _SLICES : n * (i + 1) // _SLICES])
+
+    write.__name__ = f"slice{i}"
+    return write
+
+
+def _seal(log: TenantLog, m, run: Run) -> None:
+    run.digest = log.seal_compaction()
+
+
+def _commit(log: TenantLog, m, run: Run) -> None:
+    _fact(log, _COMPACTED, run.digest)
+
+
+def _retire(log: TenantLog, m, run: Run) -> None:
+    log.retire_segment(_COMPACTED)
+
+
+def _delete(log: TenantLog, m, run: Run) -> None:
+    log.delete_segment(_COMPACTED)
+
+
+def _abort(log: TenantLog, m, run: Run) -> None:
+    log.abort_compaction()
+
+
+Step = Callable[[TenantLog, object, Run], None]
+_WRITE = (_begin, _slice(0), _slice(1), _slice(2))
+_COMPACT = (*_WRITE, _seal, _commit, _retire)
+SCENARIOS: dict[str, tuple[Step, ...]] = {
+    # The protocol, whole.
+    "compact": _COMPACT,
+    # Retention meets an open compaction: the delete aborts it, `.col`
+    # first, then the `.seg` (the brief's (a)).
+    "delete-open": (_begin, _slice(0), _delete),
+    # Retention meets a committed compaction not yet retired: the delete
+    # retires it, `.seg` first, then deletes the `.col` (b).
+    "delete-committed": (*_WRITE, _seal, _commit, _delete),
+    # Retention deletes a retired `.col` whose fact lives in a later
+    # segment, where it stays as history (c).
+    "delete-retired": (*_COMPACT, _delete),
+    # A compaction aborted before any fact (d).
+    "abort": (*_WRITE, _abort),
+}
+
+
+# --- the scenario, its checkpoints, and the rule ----------------------------------
+
+
+@dataclass
+class Checkpoint:
+    events: list[Recorded]
+    gone: bool  # no form of segment 0 is left
+
+
+@dataclass
+class Plan:
+    """A scenario's steps and checkpoints: [0] after the rolls, [i] after step i."""
+
+    steps: tuple[Step, ...]
+    checkpoints: list[Checkpoint] = field(default_factory=list)
+
+
 @dataclass
 class State:
-    """What a run of the scenario got to: the events before compaction, once it began."""
+    """How far a run got: None during the rolls; then the steps done, and the one
+    in flight (equal once it returned). `fixed`: the checkpoints a run may
+    leave whatever it got to (the two-phase sweep's restart)."""
 
-    before: list[Recorded] | None = None
-    # The events of an unfaulted run, to which a crash during the rolls
-    # (before compaction began) must recover a prefix.
-    full: list[Recorded] = field(default_factory=list)
+    plan: Plan
+    done: int | None = None
+    at: int | None = None
+    fixed: list[Checkpoint] | None = None
 
     def reset(self) -> None:
-        self.before = None
+        self.done = self.at = None
+
+    def allowed(self) -> list[Checkpoint] | None:
+        if self.fixed is not None:
+            return self.fixed
+        if self.done is None:
+            return None
+        assert self.at is not None
+        return self.plan.checkpoints[self.done : self.at + 1]
 
 
-def _compact(log: TenantLog, m, start: int) -> None:
-    """begin, write in three slices, seal, the fact, retire: the spec's protocol.
-
-    The records are read from the `.seg` by name, as the builder's child
-    process does, and built in this process: the protocol, not the
-    builder, is under test."""
-    built = compacted.build(log.log_id, start, _records(m, start))
-    records = built.records
-    assert len(records) >= _SLICES, "a slice per record at least"
-    cut = [len(records) * i // _SLICES for i in range(_SLICES + 1)]
-    log.begin_compaction(start)
-    for i in range(_SLICES):
-        log.write_compaction(records[cut[i] : cut[i + 1]])
-    _fact(log, start, log.seal_compaction())
-    log.retire_segment(start)
-
-
-def _run(m, state: State) -> None:
-    """Three rolls, then compact segment 0: the scenario, on either medium."""
+def _run(m, state: State, observe: Callable[[TenantLog, object], None] | None = None) -> None:
+    """Three rolls, then the plan's steps: a scenario, on either medium."""
     state.reset()
-    log = TenantLog(m, segment_size=_SEGMENT_SIZE)
+    log = _log(m)
     store = TimeSeriesStore(log)
     t = 0
     while len(log.segments()) < 4:  # 0, two closed after it, the active one
         t += 1
         store.append_batch(_batch(t))
     assert log.compactable() == _COMPACTED
-    # Captured before compaction touches anything: what every crash from
-    # here on must read back.
-    state.before = list(log.read())
-    _compact(log, m, _COMPACTED)
+    # No audit call is needed before the deletes: the store audited every
+    # batch, and the fact (the only write outside it) is in a later segment.
+    state.done = state.at = 0
+    if observe:
+        observe(log, m)
+    run = Run()
+    for i, step in enumerate(state.plan.steps, 1):
+        state.at = i
+        step(log, m, run)
+        state.done = i
+        if observe:
+            observe(log, m)
     store.close()
 
 
+@functools.cache
+def _plan(name: str) -> Plan:
+    """The scenario's checkpoints, from an unfaulted run on MemoryMedium.
+
+    Read in the probe only: a faulted run that read its log between steps
+    would add calls (and so cuts) the scenario doesn't make."""
+    plan = Plan(SCENARIOS[name])
+
+    def observe(log: TenantLog, m) -> None:
+        forms = {segment_name(_COMPACTED), compacted_name(_COMPACTED)} & set(m.names())
+        plan.checkpoints.append(Checkpoint(list(log.read()), not forms))
+
+    _run(MemoryMedium(), State(plan), observe)
+    assert len(plan.checkpoints) == len(plan.steps) + 1
+    return plan
+
+
 def _recover(m) -> TenantLog:
-    log = TenantLog(m, segment_size=_SEGMENT_SIZE)
+    log = _log(m)
     list(log.recover()[1])
     log.finish_recovery()
     return log
 
 
-def _verify(open_medium: Callable[[], object], state: State) -> None:
-    """The rule (module docstring) on the medium `open_medium` gives, opened twice."""
+def _verify(open_medium: Callable[[], object], files: Callable[[], object], state: State) -> None:
+    """The rule (module docstring) on the medium `open_medium` gives, opened twice;
+    `files()` is every byte the medium holds."""
     # A recovery that raises is a failed check too, not an error of the
     # test: a fact without its `.col`, say, is WalCorrupted.
     try:
@@ -127,34 +252,42 @@ def _verify(open_medium: Callable[[], object], state: State) -> None:
             log = _recover(m)
             events = list(log.read())
             names = m.names()
-            sizes = {n: m.size(n) for n in names}
             log.close()
+        found = files()
         with _opened(open_medium()) as m:
             again = _recover(m)
             assert list(again.read()) == events, "a second recovery reads otherwise"
-            assert m.names() == names, "a second recovery changed the files"
-            assert {n: m.size(n) for n in names} == sizes, "a second recovery changed a file"
             again.close()
+        assert files() == found, "a second recovery changed the files"
     except AssertionError:
         raise
     except Exception as error:
         raise AssertionError(f"recovery failed: {error!r}") from error
-    logged = [r for r in events if not isinstance(r.event, SegmentCompacted)]
-    if state.before is not None:
-        assert logged == state.before, "the log reads otherwise than before compaction"
-    else:
+    allowed = state.allowed()
+    if allowed is None:
         # Cut during the rolls: what was written so far, the batch in flight
         # in it whole or not at all. The rolls' own sweeps are elsewhere
         # (test_tenant_log, test_disk_crashes); this is the scenario's.
-        assert logged == state.full[: len(logged)], "the log is no prefix of what was written"
-    facts = [r.event for r in events if isinstance(r.event, SegmentCompacted)]
-    assert [f.start for f in facts] in ([], [_COMPACTED]), facts
+        first = state.plan.checkpoints[0].events
+        assert events == first[: len(events)], "the log is no prefix of what was written"
+        gone = False
+    else:
+        matched = [c.gone for c in allowed if c.events == events]
+        assert matched, f"the log reads no checkpoint around the cut: {events}"
+        # Never both: a delete changes what the log reads (its samples go).
+        (gone,) = set(matched)
     seg, col = segment_name(_COMPACTED), compacted_name(_COMPACTED)
+    forms = {seg, col} & set(names)
+    if gone:
+        assert not forms, f"segment {_COMPACTED} deleted, yet {forms} remain"
+        return
     # Exactly one form, and the one the fact says: the `.col` once it is
     # committed, the `.seg` otherwise. Recovery would refuse the others,
     # so this checks the repairs finish_recovery made, as much as the log.
-    assert (seg in names) != (col in names), f"forms of segment {_COMPACTED}: {names}"
-    assert (col in names) == bool(facts), f"{names} with facts {facts}"
+    committed = any(
+        isinstance(r.event, SegmentCompacted) and r.event.start == _COMPACTED for r in events
+    )
+    assert forms == {col if committed else seg}, f"{forms}, the fact {committed}"
 
 
 class _opened:
@@ -171,28 +304,94 @@ class _opened:
             self.m.close()
 
 
-def _full() -> list[Recorded]:
-    """The scenario's events, unfaulted (they hold no log id, so every run has them)."""
-    state = State()
-    m = MemoryMedium()
-    _run(m, state)
-    assert state.before is not None
-    return state.before
+# --- exact sizes: the steps' writes and calls, part by part ------------------------
+#
+# What each step adds to the rolls' own, named, so a change that adds or
+# drops a durability step changes a count and says which. The rolls'
+# writes are named too; their system calls are measured (a scenario of no
+# steps), a hundred calls of opening, rolling and closing whose parts are
+# test_disk_crashes' business, not compaction's.
+
+# MemoryMedium: a write is a record appended or (deletes=True) a file deleted.
+_ROLLS_WRITES = (
+    6  # a new log: catalog header and end, audit header, segment header, snapshot, end
+    + 3  # three batches, one EVENTS record each
+    + 1  # the first batch's three definitions, one catalog record
+    + 3 * 3  # three rolls: a segment header, snapshot and end each
+)
+_STEP_WRITES = {
+    "_begin": 0,  # the `.col` created, nothing appended
+    "slice0": 3,  # three records each
+    "slice1": 3,
+    "slice2": 3,
+    "_seal": 0,  # a check (records are synced as appended)
+    "_commit": 1,  # the fact
+    "_retire": 1,  # the `.seg`'s delete
+    "_abort": 1,  # the `.col`'s delete
+}
+_DELETE_WRITES = {
+    "delete-open": 2,  # the abort's `.col`, then the `.seg`
+    "delete-committed": 2,  # the retire's `.seg`, then the `.col`
+    "delete-retired": 1,  # the `.col`
+}
+
+# CachingOps: every system call. A file's close is counted where the file
+# was opened: the store closes every file it still holds when it closes,
+# so a step that closes one itself moves that close, it doesn't add one.
+_APPEND = 3  # fstat_size, write, fsync
+_FORGET = 2  # a delete: unlink, its directory's sync (the close counted at the open)
+_STEP_CALLS = {
+    # Read the `.seg` by name (the O_EXCL create refused, open, fstat_size,
+    # two preads a record); create the `.col` and sync its directory;
+    # recover the new file (fstat_size, fsync); its close.
+    "_begin": 3 + 2 * _SEG_RECORDS + 2 + 2 + 1,
+    "slice0": 3 * _APPEND,
+    "slice1": 3 * _APPEND,
+    "slice2": 3 * _APPEND,
+    "_seal": 0,
+    "_commit": _APPEND,
+    "_retire": _FORGET,
+    "_abort": _FORGET,
+}
+# delete_segment reads the form it holds the segment by (its uncataloged
+# check, two preads a record; the `.seg` while both exist), then forgets
+# each form.
+_DELETE_CALLS = {
+    "delete-open": 2 * _SEG_RECORDS + _FORGET + _FORGET,  # the abort's `.col`, the `.seg`
+    "delete-committed": 2 * _SEG_RECORDS + _FORGET + _FORGET,  # the retire's `.seg`, the `.col`
+    "delete-retired": 2 * _COL_RECORDS + _FORGET,  # the `.col`
+}
+
+
+def _expected(name: str, step_counts: dict[str, int], delete_counts: dict[str, int]) -> int:
+    return sum(
+        delete_counts[name] if s is _delete else step_counts[s.__name__] for s in SCENARIOS[name]
+    )
+
+
+def _rolls_calls(tmp_path) -> int:
+    """The rolls' calls, the store's close included: a scenario of no steps."""
+    probe = CachingOps(tmp_path / "rolls")
+    with DiskMedium(probe.root, base_of, ops=probe) as m:
+        _run(m, State(Plan(())))
+    return len(probe.calls)
 
 
 # --- MemoryMedium: a failure at every write and delete ---------------------------
 
 
-def test_compaction_sweep_memory():
-    state = State(full=_full())
-
+def _memory_check(state: State):
     def check(m: MemoryMedium) -> None:
-        _verify(lambda: m, state)
+        _verify(lambda: m, lambda: _files(m), state)
 
-    writes = for_each_failure(lambda m: _run(m, state), check, deletes=True)
-    # The rolls (log, catalog, audit, three segments), then the `.col`'s
-    # nine records, the fact and the retire's delete.
-    assert writes > 9 + 2
+    return check
+
+
+@pytest.mark.parametrize("name", list(SCENARIOS))
+def test_compaction_sweep_memory(name):
+    state = State(_plan(name))
+    writes = for_each_failure(lambda m: _run(m, state), _memory_check(state), deletes=True)
+    assert writes == _ROLLS_WRITES + _expected(name, _STEP_WRITES, _DELETE_WRITES)
 
 
 # --- CachingOps: a power cut at every system call ---------------------------------
@@ -201,7 +400,7 @@ def test_compaction_sweep_memory():
 def _on_disk(state: State):
     def scenario(ops: CachingOps) -> None:
         # Before the medium's own calls: a cut at its first one must not
-        # find the previous run's `before`.
+        # find the previous run's progress.
         state.reset()
         with DiskMedium(ops.root, base_of, ops=ops) as m:
             _run(m, state)
@@ -215,14 +414,14 @@ def _disk_check(state: State):
         # restart's own durability is the two-phase sweep's (below), and
         # each F_FULLFSYNC costs milliseconds on macOS (see _recovered in
         # test_disk_crashes).
-        _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), state)
+        _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), lambda: _tree(root), state)
 
     return check
 
 
-# What the scenario's calls must include, so a change that stops making one
-# (and so stops having it cut) is noticed: the `.col`'s create and its
-# directory sync, every record's fsync, the retire's unlink and its sync.
+# The kinds of call every scenario makes, so a change that stops making one
+# kind (and so stops having it cut) is noticed. Which call does what in the
+# protocol is pinned by the probe test below.
 _CALLS = {"open", "create", "write", "pread", "fsync", "sync_directory"} | {
     "unlink",
     "listdir",
@@ -233,10 +432,36 @@ _CALLS = {"open", "create", "write", "pread", "fsync", "sync_directory"} | {
 }
 
 
-def test_compaction_sweep_syscalls():
-    state = State(full=_full())
+@pytest.mark.parametrize("name", list(SCENARIOS))
+def test_compaction_sweep_syscalls(tmp_path, name):
+    state = State(_plan(name))
     calls = for_each_syscall_failure(_on_disk(state), _disk_check(state), calls=_CALLS)
-    assert calls > 100
+    assert calls == _rolls_calls(tmp_path) + _expected(name, _STEP_CALLS, _DELETE_CALLS)
+
+
+def _is_col(path: str) -> bool:
+    return path.endswith(".col")
+
+
+def test_the_protocol_makes_its_durability_calls_in_order(tmp_path):
+    # What the sweep cuts between, call by call: the `.col` created and its
+    # entry synced at once; each of its records written and synced before
+    # the next; the fact's write and sync after the last; then the `.seg`'s
+    # unlink and its sync. A change that drops or reorders one of these
+    # still passes the count above if it adds another call; not this.
+    probe = _Traced(tmp_path / "probe")
+    _on_disk(State(_plan("compact")))(probe)
+    calls, on = probe.calls, probe.on
+    (created,) = [n for n, c in enumerate(calls, 1) if c == "create" and _is_col(on.get(n, ""))]
+    assert calls[created] == "sync_directory" and on[created + 1] == "wal"
+    col_writes = [n for n, c in enumerate(calls, 1) if c == "write" and _is_col(on.get(n, ""))]
+    assert len(col_writes) == _COL_RECORDS
+    assert all(calls[n] == "fsync" for n in col_writes)
+    fact = next(n for n in range(col_writes[-1] + 1, len(calls)) if calls[n - 1] == "write")
+    assert _is_segment(on[fact]) and calls[fact] == "fsync"
+    (unlinked,) = [n for n, c in enumerate(calls, 1) if c == "unlink"]
+    assert unlinked > fact and on[unlinked] == segment_name(_COMPACTED)
+    assert calls[unlinked] == "sync_directory"
 
 
 # --- the mutants: the sweep must fail on the bugs it exists for --------------------
@@ -252,10 +477,6 @@ def test_compaction_sweep_syscalls():
 # crash) or a retire whose unlink is never synced (not a bug: the `.seg`
 # comes back beside its committed `.col`, which recovery settles by the
 # fact), or these.
-
-
-def _is_col(path: str) -> bool:
-    return path.endswith(".col")
 
 
 class ForgetsColFsync(CachingOps):
@@ -303,14 +524,35 @@ class ForgetsColCreateSync(CachingOps):
 def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant):
     # A fact durable before its `.col` is: a cut between them leaves a fact
     # whose `.col` is empty, torn or gone, a log recovery refuses.
-    state = State(full=_full())
+    state = State(_plan("compact"))
     with pytest.raises(AssertionError, match="recovery failed"):
         for_each_syscall_failure(_on_disk(state), _disk_check(state), ops=mutant)
 
 
+def test_the_delete_sweep_catches_a_committed_col_deleted_first(monkeypatch):
+    # The two-delete order has teeth too: with the fact durable and the
+    # `.seg` not yet retired, deleting the `.col` first leaves, after a cut
+    # between the two deletes, a fact whose `.col` is gone.
+    delete = TenantLog.delete_segment
+
+    def col_first(log: TenantLog, start: int) -> None:
+        c = log._compaction
+        if c is not None and c.start == start and start in log._facts:
+            log._compaction = None
+            c.file.close()
+            log._medium.delete(compacted_name(start))
+        delete(log, start)
+
+    # The checkpoints first, from the real delete (the plan is cached).
+    state = State(_plan("delete-committed"))
+    monkeypatch.setattr(TenantLog, "delete_segment", col_first)
+    with pytest.raises(AssertionError, match="recovery failed"):
+        for_each_failure(lambda m: _run(m, state), _memory_check(state), deletes=True)
+
+
 # --- a power cut inside the restart: the two-phase sweep ---------------------------
 #
-# As in test_disk_crashes: phase 1 cuts the scenario once at a chosen point,
+# As in test_disk_crashes: phase 1 cuts the protocol once at a chosen point,
 # phase 2 sweeps the restart on what that cut left, call by call. The points
 # are the three states compaction can leave a recovery to repair, and the
 # restart repairs it, then compacts again if the `.seg` stayed, so phase 2
@@ -337,36 +579,46 @@ _POINTS = {
 
 
 def _first_cut(tmp_path, n: int, torn: bool) -> tuple[State, object]:
-    """Phase 1: the scenario cut at call n; what it got to, and the directory."""
-    state = State(full=_full())
+    """Phase 1: the protocol cut at call n; the restart's state, and the directory.
+
+    The restart may leave the log before compaction or after it, whatever
+    the cut left: its own steps are the protocol again."""
+    plan = _plan("compact")
+    state = State(plan)
     ops = CachingOps(tmp_path / "first")
     ops.fail_after(n, torn=torn)
     with pytest.raises(Exception):  # noqa: B017 (the cut, whichever call met it)
         _on_disk(state)(ops)
     assert not ops.failure_pending
-    assert state.before is not None, "every point is in the compaction"
+    assert state.done is not None, "every point is in the compaction"
     root = ops.crash(writeback=torn)
     _disk_check(state)(_copy(root, tmp_path / "checked"))
-    return state, root
+    return State(plan, fixed=plan.checkpoints), root
 
 
 def _restart(ops: CachingOps) -> None:
     """Phase 2: a new process recovers, and compacts the segment if it is still a `.seg`."""
     with DiskMedium(ops.root, base_of, ops=ops) as m:
-        log = TenantLog(m, segment_size=_SEGMENT_SIZE)
+        log = _log(m)
         store = TimeSeriesStore(log)
         if log.compactable() == _COMPACTED:
-            _compact(log, m, _COMPACTED)
+            run = Run()
+            for step in _COMPACT:
+                step(log, m, run)
         store.close()
+
+
+def _protocol_probe(tmp_path) -> _Traced:
+    probe = _Traced(tmp_path / "probe")
+    _on_disk(State(_plan("compact")))(probe)
+    return probe
 
 
 @pytest.mark.parametrize("point", list(_POINTS))
 @pytest.mark.parametrize("torn", [False, True], ids=["clean", "torn"])
 def test_compaction_sweep_two_phase(tmp_path, point, torn):
-    probe = _Traced(tmp_path / "probe")
-    _on_disk(State(full=_full()))(probe)
     where, repairs = _POINTS[point]
-    state, root = _first_cut(tmp_path, where(probe), torn)
+    state, root = _first_cut(tmp_path, where(_protocol_probe(tmp_path)), torn)
     # The restart, unfaulted, makes the repair this point needs; and where
     # the `.seg` stayed, a second compaction (a `.col` created).
     sample = _Traced(tmp_path / "sample", seed=root)
@@ -389,9 +641,8 @@ def test_compaction_sweep_two_phase(tmp_path, point, torn):
 def test_the_two_phase_sweep_catches_a_restart_whose_col_is_not_durable(tmp_path):
     # Phase 2's rule has teeth too: the restart's second compaction, its
     # `.col` not durable before its fact, is refused after a later cut.
-    probe = _Traced(tmp_path / "probe")
-    _on_disk(State(full=_full()))(probe)
-    state, root = _first_cut(tmp_path, _POINTS["mid-col"][0](probe), torn=False)
+    point = _POINTS["mid-col"][0](_protocol_probe(tmp_path))
+    state, root = _first_cut(tmp_path, point, torn=False)
     with pytest.raises(AssertionError, match="recovery failed"):
         for_each_syscall_failure(
             _restart, _disk_check(state), ops=lambda r: ForgetsColFsync(r, seed=root)
