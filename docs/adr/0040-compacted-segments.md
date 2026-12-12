@@ -124,6 +124,15 @@ CRC) and of sync, the file the unit of the physical hash.
   file) is the other way out; it is a new medium capability, which the
   record-file form exists to avoid, so it is deferred to the Rust port and
   its benchmarks. The measured cost is below ("Measurements").
+- **`COL_RECORD_TARGET` is part of the on-disk format, not a tuning
+  knob.** A stream is cut every `COL_RECORD_TARGET` bytes and blocks are
+  packed greedily under it, and `expand` holds a file to exactly that cut
+  (every stream record but the last that long) and that packing. A `.col`
+  written under one value is refused under another (`WalCorrupted`, a
+  start exits 65) as soon as one of its streams spans two records, in
+  either direction (`test_col_record_target_is_part_of_the_format`).
+  Changing it needs a `FORMAT_VERSION` bump, with a reader for each
+  version, or a migration of every `.col`.
 - **If `COL_RECORD_TARGET` is ever lowered below 64 KiB**, `expand` must
   also refuse a block larger than it: today a block is bounded by the
   record cap, which equals the target.
@@ -220,6 +229,9 @@ bounded by a constant of the format, checked before decompression:
   it fits.
 - **`MAX_BLOCK_STREAMS` = 16 MiB**: a block's uncompressed streams, the
   zstd-bomb guard of the codec. Far above any real block.
+- **`COL_RECORD_TARGET` = 64 KiB** is a constant of the format too, though
+  not a bound against inflation: it fixes where streams are cut and how
+  blocks are packed, and `expand` checks both ("Packed records" above).
 
 ### Who builds, who writes, who commits
 
@@ -322,7 +334,10 @@ Which form holds is decided **after** the whole log is read, because the
   is refused.
 
 Deletions happen in `finish_recovery`, after the last possible refusal, so
-a refused start leaves the medium exactly as found (ADR 0024, 0038). A
+a refused start leaves the medium exactly as found (ADR 0024, 0038).
+Rejected: deciding each segment's form while it is read. The fact that
+settles a segment is in a newer one, so a form chosen then would be a
+guess, and a deletion made then could not be undone by a later refusal. A
 `.col` whose header names another log is **refused, never deleted**:
 gregoreo doesn't delete data it can't account for (ADR 0039's stray-file
 rule, made strict for a file that looks like ours).
@@ -388,6 +403,16 @@ The spec's "series and time range in, samples out", in two layers:
   for live series matching the labels; dropped series left out. A list,
   so it is whole when it returns. It applies the TTL at read time, by the
   predicate a start's eviction uses ("live equals restart", below).
+
+Options rejected:
+
+- **An iterator at the store layer too**: lazier, but held by an HTTP
+  handler across writes it would meet the retention hazard above, and the
+  TTL filter would apply at a later clock than the call's.
+- **Time order across series** (merge by timestamp): what a range query
+  shows, but a `.col` would then be read as a k-way merge of every
+  asked series' blocks rather than one pass over its index; a caller that
+  wants time order sorts the samples it asked for.
 
 How each form is read:
 
@@ -465,7 +490,8 @@ over few samples, and the head and streams are about a fifth of the file.
 - **The all-raw value mode isn't needed here.** For every block of the
   8 MiB run, an all-raw encoding (8 bytes a value, the same timestamps,
   zstd) would be smaller for 317 of 1,923 blocks and save 0.7% of the
-  block bytes in all (1.557 against 1.055 bytes a sample overall). No
+  block bytes in all (1.557 bytes a sample overall with all-raw for every
+  block, against 1.055 as actually encoded). No
   value needed the raw fallback, the median mantissa has one digit, and
   1.6% of values have 15 digits or more. The 1 MiB run says the same
   (0.6%).
@@ -503,10 +529,12 @@ record and the `.seg`'s unlink add a fixed few syncs, not measured here.
   records and some 120 ms of fsyncs per roll on this machine, in about 12
   slices. A roll at 64 MiB comes every 70 minutes at node_exporter's rate
   here.
-- **Decision: 64 KiB stays.** It is the WAL's own cap, the read it costs
+- **Why 64 KiB was chosen for the format.** It is the WAL's own cap, the read it costs
   (one record, at most 64 KiB) is what a dashboard query pays per block
   anyway, and the writer's cost is tens of milliseconds per roll, spread
-  out. The unsynced-append capability stays deferred: at this cost it
+  out. Fixed in format version 1: another value is a new format version
+  or a migration ("Packed records"). The unsynced-append capability stays
+  deferred: at this cost it
   would save little, and it would be a new medium capability.
 
 ## Consequences
@@ -517,7 +545,8 @@ record and the `.seg`'s unlink add a fixed few syncs, not measured here.
   the format is the one cold storage will upload.
 - **The data directory gains `wal/<start:020d>.col`**, a format of its own
   (version 1), changed only with a migration or a version both
-  implementations read.
+  implementations read. `COL_RECORD_TARGET` is part of it: changing the
+  64 KiB is a format change, not a setting.
 - **The writer pays one fsync per `.col` record**, spread over slices
   between batches: 13 to 14 fsyncs, 33 to 41 ms, per 8 MiB segment
   (above).
@@ -525,7 +554,7 @@ record and the `.seg`'s unlink add a fixed few syncs, not measured here.
   for a 64 MiB segment, at recovery and in the builder. Accepted (ADR
   0022); streaming is a later optimization.
 - **The first build of each pool spawns its child from the writer
-  thread**: a fork and exec of `serve`, about 1.5 ms measured, once per
+  thread**: a spawn of a fresh Python interpreter, about 1.5 ms measured, once per
   pool (the first job, and after a timeout or a broken pool).
 - **A start decodes every `.col`.** Slower starts, accepted.
 - **`serve` runs a second Python process** from its first compaction on;

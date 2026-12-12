@@ -765,3 +765,28 @@ def test_ratio():
     print(f"\nWAL {wal:.2f} B/sample, .col {compact:.3f} B/sample, {blocks} COL_BLOCK records")
     assert wal > 25
     assert compact < 3
+
+
+@pytest.mark.parametrize(
+    ("built_at", "read_at", "series"), [(16 << 10, None, 5_000), (None, 16 << 10, 20_000)]
+)
+def test_col_record_target_is_part_of_the_format(monkeypatch, built_at, read_at, series):
+    # COL_RECORD_TARGET is not a tuning knob: a stream is one zstd frame cut
+    # every COL_RECORD_TARGET bytes, and `expand` holds a file to that one cut
+    # (every stream record but the last exactly that long), and to the
+    # greedy packing of blocks under it. So a `.col` written under one value
+    # is refused (WalCorrupted, a start that exits 65) under another, in
+    # either direction, as soon as one of its streams spans two records.
+    # Changing the value is a change of the on-disk format: a FORMAT_VERSION
+    # bump, with readers for both, or a migration (docs/adr/0040, "Packed
+    # records"). None: the format's value.
+    records = _closed_segment(
+        [[_defined(i) for i in range(series)]]
+        + [[_sample(i, t, t * 0.25 + i) for i in range(series)] for t in range(2, 4)]
+    )
+    if built_at is not None:
+        monkeypatch.setattr(compacted, "COL_RECORD_TARGET", built_at)
+    col = _compacted(records)
+    monkeypatch.setattr(compacted, "COL_RECORD_TARGET", read_at or COL_RECORD_TARGET)
+    with pytest.raises(WalCorrupted, match="stream record of the wrong size"):
+        list(expand(col))

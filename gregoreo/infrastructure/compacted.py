@@ -112,14 +112,21 @@ MAX_BLOCK_SAMPLES = 4096
 #   cap (LEN is a u32; the cap bounds what recovery allocates for one record);
 # - a medium capability for unsynced appends (2 fsyncs a file): a new medium
 #   capability, which the spec rules out; deferred.
-# Measured on real data (docs/adr/0040, "Measurements"): an 8 MiB segment of
-# node_exporter samples makes a `.col` of 13 to 14 records, 33 to 41 ms of
-# fsyncs per roll on an M3 Pro (F_FULLFSYNC, about 2.7 ms each whatever the
-# size); 16 KiB doubles that, 4 KiB makes it eight times, for a smaller read
-# per block. So 64 KiB stays.
-# Above MAX_PAYLOAD_SIZE it can't go: no record can. Below it, `expand` must
-# also refuse a block larger than the target (today the record cap bounds a
-# block, and it equals the target).
+# Why 64 KiB was chosen, measured on real data (docs/adr/0040,
+# "Measurements"): an 8 MiB segment of node_exporter samples makes a `.col`
+# of 13 to 14 records, 33 to 41 ms of fsyncs per roll on an M3 Pro
+# (F_FULLFSYNC, about 2.7 ms each whatever the size); 16 KiB would double
+# that, 4 KiB make it eight times, for a smaller read per block.
+#
+# Part of the on-disk format, not a tuning knob: streams are cut every
+# COL_RECORD_TARGET bytes and blocks packed greedily under it, and `expand`
+# holds a file to exactly that cut and that packing. A `.col` written under
+# one value is refused under another (WalCorrupted: a start exits 65) as
+# soon as a stream spans two records (test_col_record_target_is_part_of_
+# the_format). So changing it needs a FORMAT_VERSION bump, with a reader for
+# each version, or a migration of every `.col`. Above MAX_PAYLOAD_SIZE it
+# can't go: no record can. A lower value must also make `expand` refuse a
+# block larger than it (today the record cap bounds a block, and equals it).
 COL_RECORD_TARGET = MAX_PAYLOAD_SIZE
 # The longest segment a `.col` holds: END - START at most 2 GiB (docs/adr/0040,
 # "Format bounds"). A format bound, checked before anything is decompressed,

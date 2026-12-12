@@ -51,6 +51,11 @@ for a moment after a roll; growing means a build keeps failing (see
 *head-of-line blocking*). `TimeSeriesStore.compaction_backlog`.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Block (`COL_BLOCK`).** One series' samples, at most `MAX_BLOCK_SAMPLES`, as
+two columns (timestamps, values) encoded by the column codec. Blocks are
+packed into `COL_BLOCK` records, so a record holds many blocks; a block
+read decodes only its own bytes. Not a record. → [ADR 0040](adr/0040-compacted-segments.md)
+
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
 proving them lossless by expanding them back and comparing byte for byte.
 Done by a child process of `serve` (`compacted.build_from_path`), never by
@@ -64,6 +69,13 @@ outlives the segment it was defined in. Written in generations; a new one
 leaves out series whose drop's segment is gone. Not a cache: recovery
 checks it against the segments. → [ADR 0025](adr/0025-segments-and-series-catalog.md),
 [ADR 0030](adr/0030-dropping-series.md)
+
+**Chain hash (`PREV_HASH`).** The SHA-256 of a segment's records, which the
+next segment's header carries as `PREV_HASH`; recovery recomputes it, so a
+segment changed, lost or reordered breaks the chain. A `.col` carries its
+`.seg`'s chain hash in `COL_HEADER`, and `expand` must rebuild records that
+hash to it. Integrity, not authentication (unkeyed). Not the physical hash.
+→ [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), [ADR 0040](adr/0040-compacted-segments.md)
 
 **Check.** A projection that decides: it follows the series its matcher
 selects, keeps a state per series (OK, PENDING, FIRING) and emits alert
@@ -104,11 +116,37 @@ is one fsync on the writer thread, so this sets how many fsyncs a
 compaction costs. Not the block size (`MAX_BLOCK_SAMPLES`).
 → [ADR 0040](adr/0040-compacted-segments.md), "Packed records"
 
+**Column codec (`column_codec`).** The encoding of one block: timestamps
+and values as delta-of-delta, one decimal exponent per block (a raw float
+fallback when a value has none), zigzag varints, then zstd. Lossless,
+NaN payloads included, and canonical (checked by re-encoding). Pure
+encoding: no records, no medium. → [ADR 0040](adr/0040-compacted-segments.md), "The codec"
+
+**Commit (`compaction_commit`).** The step that makes a `.col` the segment:
+seal, then the `SegmentCompacted` fact (synced, audited), then retire the
+`.seg`. If the seal or the builder's hash disagrees, the job is aborted
+instead and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**`compactable`.** The oldest segment that may be compacted now: closed,
+older than the newest closed one (the hot tail), not compacted yet, within
+`MAX_COL_SPAN`; `None` while a job is open (one at a time). → [ADR 0040](adr/0040-compacted-segments.md)
+
 **Compaction (segment compaction).** Rewriting every closed segment but the
 newest as a `.col`, oldest first, one at a time: build in a child, write in
 slices, seal, commit with `SegmentCompacted`, retire the `.seg`. Lossless.
 Not the catalog's compaction (new catalog generations, ADR 0030), and not
 downsampling. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**`CompactionFailed`.** The builder's own check failed: the `.col` does not
+expand to the segment, or does not seal. A bug in the builder or the
+slices, never damage on disk (that is `WalCorrupted`). The job is cancelled
+and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**`Compactor`.** What drives compaction in `serve`: after each batch it asks
+the store for a `compactable` segment, sends the build to its spawn pool,
+and posts the slices and the commit to the writer thread. Enforces
+`TIMEOUT_S` and `RETRY_AFTER_S`. Not the builder; it writes nothing itself.
+→ [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/infrastructure/compactor.py)
 
 **`ConfigApplied`.** The fact that says which check identities the store
 runs from its LSN on (and the config repo's commit). Written when the set
@@ -142,6 +180,11 @@ went out. A restart resumes delivery after it.
 in rounds (after each batch, and at start). A failing notifier stops the
 round and never fails ingestion. → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
+**Delivery problem (`DeliveryFailing`, `DeliveryRestored`).** Facts written
+when delivery starts failing (the first failed round after a good one) and
+when it works again; only the transitions, not every failed round. Shown
+at `/status`. → [ADR 0038](adr/0038-problems-are-facts.md)
+
 **Disk limit (`max_disk_bytes`).** An optional cap on a tenant's bytes on
 disk. Over it, the oldest closed segment is deleted even within its TTL,
 recorded first as a `RetentionForced`. A target, not a quota: the active
@@ -161,6 +204,12 @@ writer is stuck (a notifier blocking a delivery round).
 → [ADR 0038](adr/0038-problems-are-facts.md),
 [`problems.py`](../gregoreo/domain/problems.py)
 
+**`expand`.** Rebuilds a segment's records from its `.col`, byte for byte,
+checking everything on the way: CRCs, physical hash, chain hash, format
+bounds, the index against the blocks, the canonical packing. Used by the
+builder to prove its output and by every recovery. Strict: any deviation is
+`WalCorrupted`. → [ADR 0040](adr/0040-compacted-segments.md), "Lossless, proven by the builder"
+
 **Fact (domain fact).** A domain event written to the WAL: something that
 happened and stays true, which replay must find, such as `ConfigApplied`,
 `RetentionForced`, `SegmentCompacted`, `CheckQuarantined`. Not an alert
@@ -174,6 +223,17 @@ write or sync): it stops accepting, answers what waits with 503, and exits
 in place: a failed fsync can't be trusted (fsyncgate). Not used for a
 failed compaction build, which loses nothing.
 → [ADR 0039](adr/0039-the-disk-medium.md)
+
+**`finish_recovery`.** The step after every recovered event was read: the
+repairs (torn tails cut, superseded catalog generations and a settled
+compaction's other form deleted) happen here, so a refused start leaves
+the medium exactly as found. The log takes writes only after it.
+→ [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0040](adr/0040-compacted-segments.md), "Recovery"
+
+**`FORMAT_VERSION`.** The `.col` format's version (1), the first byte of
+`COL_HEADER`. A reader refuses any other. Changing the format (a
+constant like `COL_RECORD_TARGET` included) means a new version or a
+migration. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Group commit.** Writing a whole batch (a scrape, a remote-write request)
 as one WAL record with one sync; a batch over 64 KiB is cut into several
@@ -195,6 +255,11 @@ stuck segment and the backlog. → [ADR 0040](adr/0040-compacted-segments.md)
 position (which segments), not by time.
 → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail"
 
+**Index (`COL_INDEX`).** The `.col`'s table of blocks: per block its series,
+record offset, place within the record, count, time and value ranges. A
+range read finds its blocks here, from `COL_END`, without reading the
+others. `expand` checks it against the blocks. → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
+
 **Label normalization (`normalize_labels`).** The one rule every ingest
 path applies to turn labels into a series: an empty value is no label; a
 name sent twice, or no `__name__`, is refused.
@@ -205,6 +270,13 @@ kept canonical (sorted). Ours that stay in the data are `gregoreo_*`;
 ones never stored are `__x__` (such as `__replica__`).
 → [ADR 0004](adr/0004-series-definitions-and-ids.md),
 [ADR 0035](adr/0035-label-names-gregoreo-prefix-and-dunder.md)
+
+**`latest`.** The newest sample of every live series matching some labels,
+read from memory, with the TTL applied as a restart would. Read-only and
+off the write path: checks don't use it (they run on write); the polling
+baseline does. Not a range read (`read_series`).
+→ [ADR 0010](adr/0010-inverted-label-index-for-reads.md),
+[ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
 **Leader (HA).** The one replica of a cluster whose samples are kept now.
 State, not a label; every change is a `HaLeaderChanged` fact, decided from
@@ -222,10 +294,25 @@ record has its own LSN, its entry's offset. In a `.col` the LSNs are
 stored inside; its own offsets are not LSNs.
 → [ADR 0002](adr/0002-wal-record-format.md)
 
+**`MAX_BLOCK_SAMPLES`.** At most 4096 samples per block; a block that would
+still be over `COL_RECORD_TARGET` is halved until it fits. A format bound.
+→ [ADR 0040](adr/0040-compacted-segments.md), "Format bounds"
+
+**`MAX_BLOCK_STREAMS`.** At most 16 MiB of a block's uncompressed streams,
+checked before zstd inflates them: the codec's guard against a few bytes
+asking for gigabytes. → [ADR 0040](adr/0040-compacted-segments.md), "Format bounds"
+
 **`MAX_COL_SPAN`.** The longest segment a `.col` may hold, 2 GiB: a constant
 of the format that bounds what a `.col` can make recovery decompress. A
 longer segment stays a `.seg`. → [ADR 0040](adr/0040-compacted-segments.md),
 "Format bounds"
+
+**Medium (`Medium`, `MemoryMedium`, `DiskMedium`).** Where a log's files
+live: a protocol of named record files. `MemoryMedium` is for tests (it
+can simulate crashes and torn writes); `DiskMedium` is files under the data
+directory, every append synced. The core sees only the protocol.
+→ [ADR 0023](adr/0023-core-first-over-a-storage-medium.md),
+[ADR 0039](adr/0039-the-disk-medium.md)
 
 **Notification (`Notification`).** What the store hands the notifier: an
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
@@ -248,10 +335,20 @@ not authentication, and not reproducible by another writer. Not the chain
 hash, which is over the logical records and stays the same through
 compaction. → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Posted item (`Writer.post`).** Work queued to the writer thread from any
+thread, run in order between batches. How compaction's slices and commit
+reach the log without a lock. Never refused for a full queue; dropped once
+the writer stopped. → [ADR 0040](adr/0040-compacted-segments.md), [`writer.py`](../gregoreo/infrastructure/writer.py)
+
 **Problem (`/status`).** Something that keeps gregoreo from doing its job,
 recorded as a fact: a quarantined check (`check_quarantined`) or a
 delivery that keeps failing (`delivery_failing`). `/status` answers 503
 while one is open. Not a log line. → [ADR 0038](adr/0038-problems-are-facts.md)
+
+**Projection (`Projection`).** A view derived from the log, such as a check's
+state: feeding it the log from the start always rebuilds the same state,
+so its `apply` is deterministic and has no side effects. Not stored as
+truth; snapshots only save replay. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md)
 
 **Quarantine (`CheckQuarantined`).** A check whose `apply` raised is taken
 out of dispatch at that LSN, by a fact, so a restart quarantines it at the
@@ -261,6 +358,12 @@ carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-a
 **Query process.** The planned second process (`gregoreo query`): dashboards
 and the Prometheus query API, read-only over the segments, with a looser
 SLA than `serve`. Not built yet. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md)
+
+**`read_series`.** The range read: samples of some series within a time
+range. `TenantLog.read_series` takes series ids and is lazy (not held
+across a write); `TimeSeriesStore.read_series` takes labels, returns a
+list and applies the TTL. Reads `.col` blocks through the index, `.seg`
+by scanning. Not `latest`. → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
 
 **Record.** The WAL's unit: a header (`CHECKSUM | LEN | LSN | TYPE`, the CRC
 seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a tenant (`.seg`,
@@ -283,6 +386,11 @@ deletes a segment within its TTL, so the log says why the data is gone.
 **Retire (`retire_segment`).** The last step of a compaction: once its
 `SegmentCompacted` is durable, reads switch to the `.col` and the `.seg` is
 deleted. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**`RETRY_AFTER_S`.** How long (60 s) after a failed build the same segment
+may be tried again, checked at the next trigger. Compaction goes oldest
+first, so newer segments wait behind it (head-of-line blocking).
+→ [ADR 0040](adr/0040-compacted-segments.md)
 
 **Roll.** Closing the active segment when it is full and starting a new
 one, whose first records are a header and a snapshot. Retention and
@@ -310,6 +418,10 @@ decides which form holds. → [ADR 0040](adr/0040-compacted-segments.md)
 (`SeriesDefined`); samples carry it instead of their labels. Never reused,
 not even after a drop. → [ADR 0004](adr/0004-series-definitions-and-ids.md)
 
+**`SeriesRegistry`.** The aggregate of all series and their in-memory
+samples: `record` decides which events a command produces, `apply` is the
+only place state changes, live and at recovery alike. → [ADR 0004](adr/0004-series-definitions-and-ids.md)
+
 **Serve (`python -m gregoreo serve`).** The process that ingests, writes,
 runs checks, delivers and compacts, for one tenant. The *write* side of
 ADR 0032; the query process is the other.
@@ -331,10 +443,24 @@ it; one without warms up from the hot tail.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
 [`snapshot.py`](../gregoreo/domain/snapshot.py)
 
+**Spawn pool (`spawn_pool`).** The compactor's default executor: one worker
+process, started by spawn (a fresh Python interpreter, not a fork of
+`serve`), so the build's CPU work doesn't hold the GIL against the writer.
+It exits with `serve`. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Stream (`COL_RECORDS`, `COL_FRAME`).** The `.col`'s non-sample parts, each
+one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
+every record that isn't samples, FRAME says how to interleave them with
+samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
+
 **Tenant.** One log, one config, one TTL: a data directory and the config
 repo that goes with it. One `serve` per tenant. Two retention policies mean
 two tenants. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+
+**`TIMEOUT_S`.** How long (600 s) a build may run before its process is
+killed and the job given up; the segment stays a `.seg` and is retried
+after `RETRY_AFTER_S`. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Torn tail vs corruption.** A torn tail is a last record cut short by a
 crash mid-write: recovery cuts it off, since it was never acknowledged.
