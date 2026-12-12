@@ -1,0 +1,249 @@
+"""The corpus recorder: what it keeps of a Prometheus' remote write, and what it refuses.
+
+No container here: the recorder is driven with bodies built by the benchmark's
+encoder, the same bytes a Prometheus sends. The real thing (Prometheus and
+node_exporter in containers) is the by-hand smoke collection.
+"""
+
+import ast
+import json
+import struct
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import cramjam
+import pytest
+
+from bench.corpus import Corpus, CorpusError, CorpusSeries, bits_of, read_corpus, write_corpus
+from bench.corpus_collect import Recording, parse_duration, series_key, serve_recorder
+from bench.images import NODE_EXPORTER_IMAGE, PROMETHEUS_IMAGE, VICTORIA_METRICS_IMAGE
+from bench.remote_write_client import HEADERS, encode_write_request
+from gregoreo.infrastructure.remote_write import TimeSeries
+
+UP = (("__name__", "up"), ("job", "t"))
+LOAD = (("__name__", "load"), ("job", "t"))
+
+
+def body(*series: tuple[tuple[tuple[str, str], ...], list[tuple[int, float]]]) -> bytes:
+    return encode_write_request(
+        [TimeSeries(labels, tuple(samples), 0) for labels, samples in series]
+    )
+
+
+def series(labels, samples) -> CorpusSeries:
+    return CorpusSeries(labels, tuple(t for t, _ in samples), tuple(bits_of(v) for _, v in samples))
+
+
+def test_recording_keeps_every_sample_in_order():
+    recording = Recording(interval_s=1)
+    # load is absent from the second request, so it steps 2.5 s (a gap at a 1 s
+    # interval); the third request sends its labels in another order, and -0.0
+    # must stay -0.0.
+    recording.add(body((UP, [(1000, 1.0)]), (LOAD, [(1000, 0.5)])), HEADERS)
+    recording.add(body((UP, [(2000, 1.0)])), HEADERS)
+    recording.add(body((tuple(reversed(LOAD)), [(3500, -0.0)]), (UP, [(3000, 0.0)])), HEADERS)
+    assert recording.corpus({"x": 1}).series == (
+        series(LOAD, [(1000, 0.5), (3500, -0.0)]),
+        series(UP, [(1000, 1.0), (2000, 1.0), (3000, 0.0)]),
+    )
+    assert recording.duplicates == 0
+    assert recording.gaps == [(series_key(LOAD), 1000, 3500)]
+
+
+def test_samples_that_arrive_late_are_sorted_into_place():
+    recording = Recording(interval_s=1)
+    recording.add(body((UP, [(2000, 1.0)])), HEADERS)
+    recording.add(body((UP, [(1000, 2.0), (3000, 3.0)])), HEADERS)
+    assert recording.corpus({}).series == (series(UP, [(1000, 2.0), (2000, 1.0), (3000, 3.0)]),)
+    assert recording.gaps == []
+
+
+def test_an_exact_resend_is_dropped_and_counted():
+    recording = Recording(interval_s=1)
+    request = body((UP, [(1000, 1.0), (2000, 1.0)]), (LOAD, [(1000, 0.5)]))
+    recording.add(request, HEADERS)
+    before = recording.corpus({})
+    recording.add(request, HEADERS)
+    assert recording.duplicates == 3
+    assert recording.corpus({}) == before
+
+
+def test_a_resend_inside_one_request_is_counted_too():
+    recording = Recording(interval_s=1)
+    recording.add(body((UP, [(1000, 1.0), (1000, 1.0)])), HEADERS)
+    assert recording.duplicates == 1
+    assert recording.corpus({}).series == (series(UP, [(1000, 1.0)]),)
+
+
+def test_a_conflicting_resend_is_refused():
+    recording = Recording(interval_s=1)
+    recording.add(body((UP, [(1000, 1.0)])), HEADERS)
+    with pytest.raises(CorpusError, match="conflict"):
+        recording.add(body((UP, [(1000, 2.0)])), HEADERS)
+
+
+def test_a_conflict_inside_one_request_is_refused():
+    recording = Recording(interval_s=1)
+    with pytest.raises(CorpusError, match="conflict"):
+        recording.add(body((UP, [(1000, 1.0), (1000, 2.0)])), HEADERS)
+
+
+def test_a_refused_request_leaves_nothing_behind():
+    recording = Recording(interval_s=1)
+    recording.add(body((UP, [(1000, 1.0)])), HEADERS)
+    with pytest.raises(CorpusError, match="conflict"):
+        # LOAD is fine, UP conflicts: the whole request is refused, LOAD too.
+        recording.add(body((LOAD, [(1000, 0.5)]), (UP, [(1000, 9.0)])), HEADERS)
+    assert recording.corpus({}).series == (series(UP, [(1000, 1.0)]),)
+
+
+def test_the_nan_payload_of_a_stale_marker_survives():
+    stale = 0x7FF0000000000002
+    value = struct.unpack("<d", struct.pack("<Q", stale))[0]
+    recording = Recording(interval_s=1)
+    recording.add(body((UP, [(1000, value)])), HEADERS)
+    assert recording.corpus({}).series[0].bits == (stale,)
+
+
+def test_a_step_over_twice_the_interval_is_recorded_as_a_gap():
+    recording = Recording(interval_s=15)
+    recording.add(body((UP, [(0, 1.0), (15_000, 1.0), (45_000, 1.0), (75_001, 1.0)])), HEADERS)
+    # 30 s is exactly twice the interval: not a gap; 30.001 s is.
+    assert recording.gaps == [(series_key(UP), 45_000, 75_001)]
+
+
+def test_a_series_without_samples_is_not_kept():
+    recording = Recording(interval_s=1)
+    recording.add(body((UP, [])), HEADERS)
+    assert recording.corpus({}).series == ()
+
+
+def test_a_series_with_a_repeated_label_name_is_refused():
+    recording = Recording(interval_s=1)
+    with pytest.raises(CorpusError, match="label"):
+        recording.add(body(((("a", "1"), ("a", "2")), [(1000, 1.0)])), HEADERS)
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {**HEADERS, "Content-Encoding": "zstd"},
+        {**HEADERS, "Content-Type": "application/x-protobuf;proto=io.prometheus.write.v2.Request"},
+        {k: v for k, v in HEADERS.items() if k != "Content-Encoding"},
+    ],
+)
+def test_what_is_not_remote_write_1_snappy_is_refused(headers):
+    with pytest.raises(CorpusError, match="remote write 1.0"):
+        Recording(interval_s=1).add(body((UP, [(1000, 1.0)])), headers)
+
+
+def test_a_body_that_is_not_snappy_or_not_protobuf_is_refused():
+    recording = Recording(interval_s=1)
+    with pytest.raises(CorpusError, match="snappy"):
+        recording.add(b"\xff\xff\xff not snappy", HEADERS)
+    with pytest.raises(CorpusError, match="WriteRequest"):
+        recording.add(bytes(cramjam.snappy.compress_raw(b"\x0a\x05abc")), HEADERS)
+
+
+def test_header_names_are_case_insensitive():
+    recording = Recording(interval_s=1)
+    recording.add(body((UP, [(1000, 1.0)])), {"content-encoding": "Snappy"})
+    assert recording.corpus({}).samples() == 1
+
+
+def test_the_corpus_is_one_the_writer_accepts(tmp_path: Path):
+    recording = Recording(interval_s=1)
+    recording.add(body((UP, [(1000, 1.0)]), (LOAD, [(1000, 0.5)])), HEADERS)
+    corpus = recording.corpus({"interval_s": 1, "gaps": [[series_key(UP), 1, 2]], "n": None})
+    write_corpus(tmp_path / "c.jsonl.zst", corpus)
+    assert read_corpus(tmp_path / "c.jsonl.zst") == corpus
+    assert isinstance(corpus, Corpus)
+
+
+def test_series_key_reads_like_a_selector():
+    assert series_key(UP) == '{__name__="up",job="t"}'
+    assert series_key(()) == "{}"
+    # JSON-safe for meta, whatever the label text holds
+    assert json.loads(json.dumps(series_key((("a", '"\\\n'),)))) == series_key((("a", '"\\\n'),))
+
+
+def post(url: str, data: bytes, headers: dict[str, str]) -> int:
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def test_the_recorder_answers_204_and_records():
+    recording = Recording(interval_s=1)
+    server, port = serve_recorder(recording)
+    try:
+        status = post(
+            f"http://127.0.0.1:{port}/api/v1/write", body((UP, [(1000, 1.0)])), dict(HEADERS)
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert status == 204
+    assert recording.corpus({}).series == (series(UP, [(1000, 1.0)]),)
+    assert recording.refused == []
+
+
+def test_the_recorder_answers_400_and_remembers_what_it_refused():
+    recording = Recording(interval_s=1)
+    server, port = serve_recorder(recording)
+    try:
+        url = f"http://127.0.0.1:{port}/api/v1/write"
+        assert post(url, body((UP, [(1000, 1.0)])), dict(HEADERS)) == 204
+        assert post(url, body((UP, [(1000, 2.0)])), dict(HEADERS)) == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(recording.refused) == 1 and "conflict" in recording.refused[0]
+    # what was accepted before is still there
+    assert recording.corpus({}).series == (series(UP, [(1000, 1.0)]),)
+
+
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [("90s", 90.0), ("3m", 180.0), ("17h", 61200.0), ("1.5h", 5400.0), ("0.5s", 0.5)],
+)
+def test_durations_take_s_m_and_h(text, seconds):
+    assert parse_duration(text) == seconds
+
+
+@pytest.mark.parametrize("text", ["", "17", "h", "5d", "-3m", "0s", "1e3s", "nan s", "infh"])
+def test_durations_without_a_known_suffix_or_not_positive_are_refused(text):
+    with pytest.raises(ValueError, match="duration"):
+        parse_duration(text)
+
+
+def pins(path: Path) -> dict[str, str]:
+    """The string constants of a module, read as text so no container package is imported."""
+    return {
+        target.id: node.value.value
+        for node in ast.parse(path.read_text()).body
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+        for target in node.targets
+        if isinstance(target, ast.Name) and isinstance(node.value.value, str)
+    }
+
+
+def test_bench_image_pins_match_the_containers_tests():
+    # Read as text: importing tests/containers/conftest.py needs the container
+    # packages, which the default suite must not need, and bench/ never imports tests/.
+    theirs = pins(Path(__file__).parent / "containers" / "conftest.py")
+    assert theirs["PROMETHEUS_IMAGE"] == PROMETHEUS_IMAGE
+    assert theirs["NODE_EXPORTER_IMAGE"] == NODE_EXPORTER_IMAGE
+    # the pin-drift test reads the containers' pins, so the pin reader must see them
+    assert "@sha256:" in PROMETHEUS_IMAGE
+
+
+def test_every_image_is_pinned_by_version_and_digest():
+    for image in (PROMETHEUS_IMAGE, NODE_EXPORTER_IMAGE, VICTORIA_METRICS_IMAGE):
+        name, _, digest = image.partition("@sha256:")
+        assert ":v" in name and len(digest) == 64 and set(digest) <= set("0123456789abcdef")
+    assert VICTORIA_METRICS_IMAGE.startswith("docker.io/victoriametrics/victoria-metrics:v1.158.0@")

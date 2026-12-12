@@ -1,0 +1,375 @@
+"""Records a real Prometheus' remote write into a corpus (bench/corpus.py).
+
+`python -m bench corpus collect --interval 15 --duration 17h --out FILE` starts
+node_exporter and Prometheus in containers, lets Prometheus scrape the first
+and remote-write to a recorder in this process, and keeps what arrived as a
+corpus: the real samples, bit for bit, that the codec comparison replays into
+gregoreo and into VictoriaMetrics
+(docs/superpowers/specs/2026-12-12-codec-corpus-design.md).
+
+Why record the remote write and not read Prometheus' TSDB or query it back:
+the remote write is what both systems under test receive in production, so
+the corpus is the input as it arrives, including the stale markers and the
+scrape timestamps (Prometheus stamps a sample with the scrape's start, not
+with the arrival). Querying back would round values through JSON and lose
+NaN payloads; reading the TSDB needs Prometheus' block format.
+
+Why the corpus keeps no request boundaries: the comparison measures codec
+size on the series, and a replay re-batches as it likes. What the recorder
+must get right is the set of samples: each (series, timestamp) once, with the
+bits it arrived with.
+
+Remote write 1.0 and snappy only. Prometheus can send 2.0 (another message)
+or zstd on request; neither is configured here, and a body that is not what
+the decoder expects is refused rather than guessed at, because a half-decoded
+corpus would make the comparison quietly wrong.
+"""
+
+import threading
+import time
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
+from pathlib import Path
+
+import cramjam
+from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+from google.protobuf.message import DecodeError
+
+from bench.corpus import Corpus, CorpusError, CorpusSeries, bits_of, write_corpus
+from bench.images import NODE_EXPORTER_IMAGE, PROMETHEUS_IMAGE, VICTORIA_METRICS_IMAGE
+
+_F = descriptor_pb2.FieldDescriptorProto
+
+
+def _build_request_class():
+    """The official protobuf class of a WriteRequest, to decode with.
+
+    Built the way bench/remote_write_client.py builds its encoder, in a pool
+    of its own, but not shared with it: the decoder must not be the
+    encoder's mirror image, or a field number wrong in both would go
+    unnoticed. Only what the recorder reads is declared: protobuf keeps the
+    rest (exemplars, histograms, metadata) as unknown fields and skips it.
+    """
+    proto = descriptor_pb2.FileDescriptorProto(
+        name="corpus_collect.proto", package="corpuscollect", syntax="proto3"
+    )
+
+    def message(name: str, *fields: tuple[str, int, int, str | None, bool]) -> None:
+        msg = proto.message_type.add(name=name)
+        for field_name, number, type_, type_name, repeated in fields:
+            field = msg.field.add(
+                name=field_name,
+                number=number,
+                type=type_,
+                label=_F.LABEL_REPEATED if repeated else _F.LABEL_OPTIONAL,
+            )
+            if type_name:
+                field.type_name = type_name
+
+    message(
+        "Label", ("name", 1, _F.TYPE_STRING, None, False), ("value", 2, _F.TYPE_STRING, None, False)
+    )
+    message(
+        "Sample",
+        ("value", 1, _F.TYPE_DOUBLE, None, False),
+        ("timestamp", 2, _F.TYPE_INT64, None, False),
+    )
+    message(
+        "TimeSeries",
+        ("labels", 1, _F.TYPE_MESSAGE, ".corpuscollect.Label", True),
+        ("samples", 2, _F.TYPE_MESSAGE, ".corpuscollect.Sample", True),
+    )
+    message("WriteRequest", ("timeseries", 1, _F.TYPE_MESSAGE, ".corpuscollect.TimeSeries", True))
+    pool = descriptor_pool.DescriptorPool()
+    pool.Add(proto)
+    return message_factory.GetMessageClass(pool.FindMessageTypeByName("corpuscollect.WriteRequest"))
+
+
+_WRITE_REQUEST = _build_request_class()
+
+Labels = tuple[tuple[str, str], ...]
+
+
+def series_key(labels: Labels) -> str:
+    """A series as a selector, `{__name__="up",job="t"}`: what `meta` names a gap by.
+
+    No escaping: it is a name for a human to read in a report, and it is a
+    JSON string whatever the label text holds (the writer escapes it).
+    """
+    return "{" + ",".join(f'{name}="{value}"' for name, value in labels) + "}"
+
+
+class Recording:
+    """The samples of a stream of remote write requests, each (series, timestamp) once.
+
+    Why a dict per series and not an append-only list: Prometheus' queue
+    shards a series to one shard, so one series arrives in order, but a retry
+    after a timeout resends an old batch after newer ones. A resend of what
+    is already here is a duplicate (counted, dropped); the same timestamp
+    with different bits is a conflict, which no replay could be right about,
+    so it is refused (CorpusError) and the request is not applied at all.
+    Options for the conflict: keep the first, keep the last, or refuse. Refusing:
+    the corpus is evidence, and a silent choice would be an unreviewed edit of it.
+    """
+
+    def __init__(self, interval_s: int) -> None:
+        self.interval_s = interval_s
+        self.duplicates = 0
+        # What the recorder answered 400 to, for `collect` to fail on: Prometheus
+        # does not retry a 4xx, so the samples of a refused request are lost for good.
+        self.refused: list[str] = []
+        self._samples: dict[Labels, dict[int, int]] = {}
+        self._lock = threading.Lock()
+
+    def add(self, body: bytes, headers: Mapping[str, str]) -> None:
+        """Decode one snappy remote write 1.0 body and keep its samples."""
+        lowered = {name.lower(): value for name, value in headers.items()}
+        if lowered.get("content-encoding", "").lower() != "snappy" or "write.v2" in lowered.get(
+            "content-type", ""
+        ):
+            raise CorpusError("only remote write 1.0 with snappy is recorded")
+        try:
+            raw = bytes(cramjam.snappy.decompress_raw(body))
+        except cramjam.DecompressionError as error:
+            raise CorpusError(f"the body is not snappy: {error}") from error
+        request = _WRITE_REQUEST()
+        try:
+            request.ParseFromString(raw)
+        except DecodeError as error:
+            raise CorpusError(f"the body is not a WriteRequest: {error}") from error
+
+        # Stage the whole request first so that a conflict leaves nothing applied.
+        staged: dict[Labels, dict[int, int]] = {}
+        duplicates = 0
+        for item in request.timeseries:
+            labels = tuple(sorted((label.name, label.value) for label in item.labels))
+            names = [name for name, _ in labels]
+            if len(set(names)) != len(names):
+                raise CorpusError(f"a label name repeats in {series_key(labels)}")
+            if not item.samples:
+                continue  # a native-histogram-only series: nothing this corpus keeps
+            mine = staged.setdefault(labels, {})
+            for sample in item.samples:
+                bits = bits_of(sample.value)
+                if sample.timestamp not in mine:
+                    mine[sample.timestamp] = bits
+                elif mine[sample.timestamp] == bits:
+                    duplicates += 1
+                else:
+                    raise CorpusError(f"conflict at {sample.timestamp} in {series_key(labels)}")
+        with self._lock:
+            for labels, samples in staged.items():
+                kept = self._samples.get(labels, {})
+                for timestamp, bits in samples.items():
+                    if timestamp in kept and kept[timestamp] != bits:
+                        raise CorpusError(f"conflict at {timestamp} in {series_key(labels)}")
+            for labels, samples in staged.items():
+                kept = self._samples.setdefault(labels, {})
+                for timestamp, bits in samples.items():
+                    if timestamp in kept:
+                        duplicates += 1
+                    kept[timestamp] = bits
+            self.duplicates += duplicates
+
+    @property
+    def gaps(self) -> list[tuple[str, int, int]]:
+        """(series key, from ms, to ms) where a step is over 2 x the interval."""
+        limit = 2 * self.interval_s * 1000
+        found = []
+        with self._lock:
+            for labels in sorted(self._samples):
+                times = sorted(self._samples[labels])
+                found.extend(
+                    (series_key(labels), a, b) for a, b in pairwise(times) if b - a > limit
+                )
+        return found
+
+    def corpus(self, meta: dict[str, object]) -> Corpus:
+        with self._lock:
+            ordered = []
+            for labels in sorted(self._samples):
+                samples = sorted(self._samples[labels].items())
+                ordered.append(
+                    CorpusSeries(labels, tuple(t for t, _ in samples), tuple(b for _, b in samples))
+                )
+        return Corpus(dict(meta), tuple(ordered))
+
+
+def serve_recorder(recording: Recording, port: int = 0) -> tuple[ThreadingHTTPServer, int]:
+    """Serve `recording` on 0.0.0.0 (a container reaches the host, not 127.0.0.1); (server, port).
+
+    Answers 204 when a request is recorded and 400 when it is refused (the
+    refusal is kept in `recording.refused`). The caller shuts the server down.
+    """
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"  # Prometheus keeps its connection
+
+        def do_POST(self) -> None:
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            try:
+                recording.add(body, dict(self.headers.items()))
+                status = 204
+            except CorpusError as error:
+                recording.refused.append(str(error))
+                status = 400
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass  # a 17 hour run would log a line every second
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]
+
+
+def parse_duration(text: str) -> float:
+    """Seconds from `90s`, `3m`, `17h` (a number, fractions allowed, and one suffix)."""
+    units = {"s": 1, "m": 60, "h": 3600}
+    number, unit = text[:-1], text[-1:]
+    try:
+        seconds = float(number) * units[unit]
+        if not number.replace(".", "", 1).isdigit() or not 0 < seconds < float("inf"):
+            raise ValueError
+    except KeyError, ValueError:
+        raise ValueError(
+            f"duration {text!r}: want a positive number and s, m or h (90s, 3m, 17h)"
+        ) from None
+    return seconds
+
+
+# --- the containers (only `collect` gets here; the rest above needs none) ---------------
+
+
+def _host_address() -> tuple[str, dict[str, str]]:
+    """(the name containers reach this host by, the extra_hosts that makes it resolve).
+
+    Copied from tests/containers/conftest.py (bench/ never imports tests/).
+    Options: `host.docker.internal` with `host-gateway` (Docker; Podman 5 on a
+    Mac refuses it), `host.containers.internal` (Podman's own name, in every
+    container with no flag), or the bridge gateway's IP (Linux only). The
+    runtime decides, as it reports itself. `GREGOREO_IT_HOST` overrides the
+    name, as in the tests.
+    """
+    import os
+
+    import docker
+
+    override = os.environ.get("GREGOREO_IT_HOST")
+    if override:
+        return override, {}
+    client = docker.from_env()
+    try:
+        components = client.version().get("Components", [])
+    finally:
+        client.close()
+    if "podman" in " ".join(str(c.get("Name", "")) for c in components).lower():
+        return "host.containers.internal", {}
+    return "host.docker.internal", {"host.docker.internal": "host-gateway"}
+
+
+def _wait(url: str, what: str, deadline_s: float = 60.0) -> None:
+    import urllib.request
+
+    end = time.monotonic() + deadline_s
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=3):
+                return
+        except OSError:
+            if time.monotonic() > end:
+                raise TimeoutError(f"{what} not ready after {deadline_s}s") from None
+            time.sleep(0.5)
+
+
+def _prometheus_config(interval_s: int, scrape_target: str, write_url: str) -> str:
+    import json
+
+    # A scrape timeout can't exceed the interval; 10 s is Prometheus' own default.
+    timeout = min(interval_s, 10)
+    return json.dumps(
+        {
+            "global": {"scrape_interval": f"{interval_s}s", "scrape_timeout": f"{timeout}s"},
+            "scrape_configs": [
+                {"job_name": "node", "static_configs": [{"targets": [scrape_target]}]}
+            ],
+            # Defaults of the queue except the deadline: a batch is sent within a
+            # second, so a stopped Prometheus has little left to flush.
+            "remote_write": [{"url": write_url, "queue_config": {"batch_send_deadline": "1s"}}],
+        }
+    )
+
+
+def collect(out: Path, interval_s: int, duration_s: float) -> Corpus:
+    """Record `duration_s` seconds of node_exporter, scraped every `interval_s`, into `out`.
+
+    Prometheus is stopped first (SIGTERM, up to a minute): on shutdown its
+    remote write queue flushes what it still holds, and the recorder must
+    still be listening then. testcontainers' own `stop()` kills at once, so
+    the wrapped container is stopped by hand.
+    """
+    from testcontainers.core.container import DockerContainer
+
+    collected_at = datetime.now(UTC).isoformat(timespec="seconds")
+    host, extra_hosts = _host_address()
+    recording = Recording(interval_s)
+    server, port = serve_recorder(recording)
+
+    def start(image: str, exposed: int, files: dict[str, bytes]) -> DockerContainer:
+        container = DockerContainer(image).with_exposed_ports(exposed)
+        if extra_hosts:
+            container = container.with_kwargs(extra_hosts=extra_hosts)
+        for path, content in files.items():
+            container = container.with_copy_into_container(content, path)
+        container.start()
+        return container
+
+    exporter = prometheus = None
+    try:
+        exporter = start(NODE_EXPORTER_IMAGE, 9100, {})
+        exporter_port = int(exporter.get_exposed_port(9100))
+        _wait(f"http://{exporter.get_container_host_ip()}:{exporter_port}/metrics", "node_exporter")
+        config = _prometheus_config(interval_s, f"{host}:{exporter_port}", f"http://{host}:{port}/")
+        prometheus = start(
+            PROMETHEUS_IMAGE, 9090, {"/etc/prometheus/prometheus.yml": config.encode()}
+        )
+        _wait(
+            f"http://{prometheus.get_container_host_ip()}:{prometheus.get_exposed_port(9090)}"
+            "/-/ready",
+            "Prometheus",
+        )
+        end = time.monotonic() + duration_s
+        while (left := end - time.monotonic()) > 0:
+            time.sleep(min(left, 30.0))
+            wrapped = prometheus.get_wrapped_container()
+            wrapped.reload()
+            if wrapped.status != "running":
+                raise RuntimeError(f"Prometheus stopped on its own ({wrapped.status})")
+        prometheus.get_wrapped_container().stop(timeout=60)
+    finally:
+        for container in (prometheus, exporter):
+            if container is not None:
+                container.stop()
+        server.shutdown()
+        server.server_close()
+    if recording.refused:
+        raise CorpusError(
+            f"{len(recording.refused)} requests were refused: {recording.refused[:3]}"
+        )
+    corpus = recording.corpus(
+        {
+            "interval_s": interval_s,
+            "collected_at": collected_at,
+            "prometheus_image": PROMETHEUS_IMAGE,
+            "node_exporter_image": NODE_EXPORTER_IMAGE,
+            "victoria_metrics_image": VICTORIA_METRICS_IMAGE,
+            "duplicates": recording.duplicates,
+            "gaps": [list(gap) for gap in recording.gaps],
+        }
+    )
+    write_corpus(out, corpus)
+    return corpus
