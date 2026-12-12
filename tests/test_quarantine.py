@@ -1104,8 +1104,10 @@ def test_a_fact_not_after_its_failed_lsn_is_refused_and_changes_nothing(past):
     assert _files(medium) == before
 
 
-def test_a_snapshot_of_version_2_is_refused_and_changes_nothing():
-    # No legacy formats: a snapshot written before problems were in it.
+@pytest.mark.parametrize("old", [2, 3])
+def test_a_snapshot_of_an_older_version_is_refused_and_changes_nothing(old):
+    # No legacy formats: a snapshot written before problems were in it (2),
+    # or before each series' newest sample and the manifest (3).
     medium = MemoryMedium()
     store = _open("tenant", medium, [ThresholdCheck("cpu_high", CPU, 0.9)])
     for t in range(1, 6):
@@ -1116,10 +1118,10 @@ def test_a_snapshot_of_version_2_is_refused_and_changes_nothing():
     entries = medium._files[newest].entries
     index = next(i for i, (_, rtype, _) in enumerate(entries) if rtype == RecordType.SNAPSHOT)
     lsn, rtype, payload = entries[index]
-    assert payload[0] == 3
-    entries[index] = (lsn, rtype, bytes([2]) + payload[1:])
+    assert payload[0] == 4
+    entries[index] = (lsn, rtype, bytes([old]) + payload[1:])
     before = _files(medium)
-    with pytest.raises(WalCorrupted, match="unknown snapshot version 2"):
+    with pytest.raises(WalCorrupted, match=f"unknown snapshot version {old}"):
         _open("tenant", medium, [ThresholdCheck("cpu_high", CPU, 0.9)])
     assert _files(medium) == before
 

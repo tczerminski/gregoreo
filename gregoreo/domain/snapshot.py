@@ -6,7 +6,52 @@ from gregoreo.domain.checks.base import Notification
 from gregoreo.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailing, Recorded
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.series import SeriesId
+from gregoreo.domain.series import Sample, SeriesId
+
+
+@dataclass(frozen=True)
+class ManifestEntry:
+    """A closed segment as the snapshot names it, so a start can check its
+    file without reading it (local recovery, "Settled after the builder
+    check" 2).
+
+    `start`/`end`: its LSNs, END exclusive. `chain_hash`: the segment's own
+    chain hash (docs/adr/0027), the same in either form. `compacted`: in
+    which form it lives, a `.seg` (False) or the `.col` it became
+    (docs/adr/0040). `physical_hash`: the `.col` file's physical hash, as
+    SegmentCompacted records it; a `.seg` has none, its chain hash covers
+    its bytes. `newest_timestamp`: its newest sample's time, which TTL
+    retention deletes it by (None: no sample in it). `size`: the file's
+    bytes on its medium, so a start sees a file cut or replaced without
+    reading it.
+
+    Validated here, not only in the codec: an entry that names no segment
+    (an empty range, a hash of the wrong length, a form and a physical hash
+    that disagree) must never reach the manifest a roll writes, whoever
+    built it. What depends on the medium (a `.seg`'s size is END - START,
+    tenant_log.base_of) is the codec's check, because the domain does not
+    know how a medium stores a segment.
+    """
+
+    start: int
+    end: int
+    chain_hash: bytes
+    compacted: bool
+    physical_hash: bytes | None
+    newest_timestamp: int | None
+    size: int
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.start < self.end:
+            raise ValueError(f"segment start {self.start} not in [0, end {self.end})")
+        if len(self.chain_hash) != 32:
+            raise ValueError(f"chain hash of {len(self.chain_hash)} bytes, not 32")
+        if self.compacted != (self.physical_hash is not None) or (
+            self.physical_hash is not None and len(self.physical_hash) != 32
+        ):
+            raise ValueError("a .col has a 32-byte physical hash and a .seg has none")
+        if self.size <= 0:
+            raise ValueError(f"segment size {self.size}, not positive")
 
 
 @dataclass(frozen=True)
@@ -50,3 +95,5 @@ class Snapshot:
     ha_config: HaConfig | None = None
     ha_leaders: dict[str, tuple[str, int]] = field(default_factory=dict)
     problems: tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailing], ...] = ()
+    newest_samples: dict[SeriesId, tuple[Sample, int]] = field(default_factory=dict)
+    manifest: tuple[ManifestEntry, ...] = ()

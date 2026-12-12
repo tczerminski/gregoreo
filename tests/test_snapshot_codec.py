@@ -35,7 +35,7 @@ from gregoreo.domain.checks import (
 from gregoreo.domain.checks.base import MalformedState
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlerts
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.event_log import (
     RecordType,
@@ -442,7 +442,7 @@ _LABELS_NONE = _ZERO
 _NO_HA = b"\x00"
 
 
-def _stream(body: bytes, version: int = 3) -> list[bytes]:
+def _stream(body: bytes, version: int = 4) -> list[bytes]:
     return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
@@ -457,8 +457,21 @@ def _body(
     leaders=_ZERO,
     problems=_ZERO,
     pos=_POS,
+    manifest=_ZERO,
 ):
-    return pos + config + checks + stamps + decided + closed + pending + ha + leaders + problems
+    return (
+        pos
+        + config
+        + checks
+        + stamps
+        + decided
+        + closed
+        + pending
+        + ha
+        + leaders
+        + problems
+        + manifest
+    )
 
 
 def _ha(cluster=b"c", replica=b"r", timeout=5) -> bytes:
@@ -483,13 +496,13 @@ def test_a_snapshot_of_the_format_before_ha_is_refused():
     # No legacy formats (the user's rule): version 1 had no HA section, and
     # is refused by its number, not misread as a body cut short.
     with pytest.raises(WalCorrupted, match="unknown snapshot version 1"):
-        snapshot_codec.decode(_stream(_body()[: -len(_NO_HA + _ZERO + _ZERO)], version=1))
+        snapshot_codec.decode(_stream(_body()[: -len(_NO_HA + _ZERO * 3)], version=1))
 
 
 def test_a_snapshot_of_the_format_before_problems_is_refused():
     # Version 2 had no problems section: refused by its number, as version 1.
     with pytest.raises(WalCorrupted, match="unknown snapshot version 2"):
-        snapshot_codec.decode(_stream(_body()[: -len(_ZERO)], version=2))
+        snapshot_codec.decode(_stream(_body()[: -len(_ZERO * 2)], version=2))
 
 
 def test_the_crafted_empty_body_is_a_valid_snapshot():
@@ -523,7 +536,7 @@ def test_a_crafted_pending_alert_is_valid():
         _stream(_POS),  # a body that stops before its first section
         _stream(_body(checks=_n(1, _str("a"), struct.pack("<I", 100)))),  # state cut short
         _stream(_body(checks=_n(2, _str("b"), _ZERO, _str("a"), _ZERO))),  # unsorted
-        _stream(_body(stamps=_n(2, struct.pack("<QQ", 2, 0), struct.pack("<QQ", 1, 0)))),
+        _stream(_body(stamps=_n(2, struct.pack("<QQB", 2, 0, 0), struct.pack("<QQB", 1, 0, 0)))),
         _stream(_body(decided=_n(1, _str("a"), _LABELS_NONE, struct.pack("<qB", 0, 9)))),
         _stream(_body(decided=_n(1, _str("a"), _LABELS_NONE, struct.pack("<qB", 0, 1)))),  # pending
         _stream(
@@ -577,11 +590,14 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads):
     ("body", "match"),
     [
         (
-            _body(ha=b"", leaders=b"", problems=b""),
+            _body(ha=b"", leaders=b"", problems=b"", manifest=b""),
             "truncated HA config",
         ),  # the body ends before it
         (_body(ha=b"\x02"), "bad HA config flag 2"),
-        (_body(ha=_ha()[:-1], leaders=b"", problems=b""), "truncated HA config"),  # timeout cut
+        (
+            _body(ha=_ha()[:-1], leaders=b"", problems=b"", manifest=b""),
+            "truncated HA config",
+        ),  # timeout cut
         (_body(ha=_ha(replica=b"c")), "HA config not as we write them: .*must differ"),
         (_body(ha=_ha(timeout=0)), "HA config not as we write them: .*failover_timeout"),
         (_body(ha=_ha(cluster=b"\xff")), "bad string"),
@@ -589,7 +605,7 @@ def test_bytes_the_encoder_never_writes_are_corruption(payloads):
         (_body(leaders=_n(2, _leader("y"), _leader("x"))), "HA leaders not sorted or not unique"),
         (_body(leaders=_n(2, _leader("x"), _leader("x", "b"))), "HA leaders not sorted"),
         (_body(leaders=_n(1, _leader("x")[:-1])), "truncated snapshot"),
-        (_body(leaders=_n(1, _str("x")), problems=b""), "truncated string"),
+        (_body(leaders=_n(1, _str("x")), problems=b"", manifest=b""), "truncated string"),
     ],
 )
 def test_a_damaged_ha_section_is_corruption(body, match):
@@ -713,7 +729,9 @@ def test_a_quarantine_s_second_fact_failing_earlier_is_valid():
     [
         (_n(1), "truncated snapshot"),
         (_n(1, _problem(20, _q())[:-1]), "truncated snapshot"),
-        (_n(1, _problem(20, _q())) + b"x", "trailing bytes in snapshot"),
+        # A byte past the problem: the next section, the manifest, reads it as
+        # the start of its count (bytes after the last section: a case above).
+        (_n(1, _problem(20, _q())) + b"x", "truncated snapshot"),
         # The fact's own decoder refuses its bytes (a bad cause flag).
         (_n(1, _problem(20, _q(), payload=b"\x00" * 16 + b"\x02")), "quarantine cause flag"),
         # A closing fact never opens a problem; nor does any other record.
@@ -752,3 +770,231 @@ def test_an_unencodable_problem_is_a_value_error():
         snapshot_codec.encode(_snapshot(problems=(Recorded(-1, _FAILING),)))
     with pytest.raises(ValueError):
         snapshot_codec.encode(_snapshot(problems=(Recorded(1, "not a fact"),)))
+
+
+# --- each series' newest sample and the manifest (local recovery) ------------------
+
+_HASH = bytes(range(32))
+_OTHER_HASH = bytes(range(32, 64))
+# A closed `.seg` and the `.col` after it, as a snapshot at 4096 holds them:
+# contiguous, oldest first, the last ending at or below the snapshot's LSN.
+_SEG = ManifestEntry(0, 1000, _HASH, False, None, None, 1000)
+_COL = ManifestEntry(1000, 4096, _OTHER_HASH, True, _HASH, 1_700_000_000_000, 77)
+
+
+def _nan(bits: int) -> float:
+    return struct.unpack("<d", bits.to_bytes(8, "little"))[0]
+
+
+def _bits(snapshot: Snapshot) -> dict:
+    """The newest samples with each value as its 8 bytes: NaN != NaN, its bits are equal."""
+    return {
+        series_id: (sample.timestamp, struct.pack("<d", sample.value), lsn)
+        for series_id, (sample, lsn) in snapshot.newest_samples.items()
+    }
+
+
+def _same(decoded: Snapshot, snapshot: Snapshot) -> bool:
+    """Equal snapshots, comparing the newest samples' values by their bits."""
+    return _bits(decoded) == _bits(snapshot) and dataclasses.replace(
+        decoded, newest_samples={}
+    ) == dataclasses.replace(snapshot, newest_samples={})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float("nan"), _nan(0x7FF0000000000002), -0.0, 0.0, float("inf"), float("-inf"), 1.5],
+)
+def test_newest_samples_round_trip(value):
+    # A value is kept as its bits, whatever they are: a NaN (a staleness
+    # marker's payload too), -0.0 and the infinities each come back as written.
+    snapshot = _snapshot(
+        last_timestamps={SeriesId(3): 100, SeriesId(9): 2**64 - 1},
+        newest_samples={SeriesId(3): (Sample(100, value), 40)},
+    )
+    payloads = snapshot_codec.encode(snapshot)
+    decoded = snapshot_codec.decode(payloads)
+    assert _same(decoded, snapshot)
+    assert snapshot_codec.encode(decoded) == payloads
+
+
+def test_a_series_without_a_held_sample_has_no_newest():
+    # A series whose samples all left with their segments keeps its newest
+    # time (the out-of-order guard) and has no newest sample.
+    snapshot = _snapshot(
+        last_timestamps={SeriesId(3): 100, SeriesId(4): 200},
+        newest_samples={SeriesId(4): (Sample(200, 2.0), 4095)},
+    )
+    decoded = snapshot_codec.decode(snapshot_codec.encode(snapshot))
+    assert decoded == snapshot
+    assert SeriesId(3) not in decoded.newest_samples
+
+
+def test_a_snapshot_has_no_newest_samples_or_manifest_unless_given_them():
+    assert (_empty().newest_samples, _empty().manifest) == ({}, ())
+
+
+def test_manifest_round_trips():
+    snapshot = _snapshot(manifest=(_SEG, _COL))
+    decoded = snapshot_codec.decode(snapshot_codec.encode(snapshot))
+    assert decoded == snapshot
+    assert decoded.manifest == (_SEG, _COL)
+
+
+def test_a_manifest_ending_at_its_snapshot_round_trips():
+    # What a roll writes: the segment just closed ends where its snapshot is.
+    snapshot = _snapshot(lsn=4096, manifest=(_COL,))
+    assert snapshot_codec.decode(snapshot_codec.encode(snapshot)) == snapshot
+
+
+@pytest.mark.parametrize(
+    ("entries", "match"),
+    [
+        ((), None),
+        ((_SEG,), None),
+        ((_SEG, _COL), None),
+        # A `.seg` holds exactly its records' bytes, so its size is END - START.
+        ((dataclasses.replace(_SEG, size=999),), "size"),
+        ((_COL, _SEG), "contiguous"),
+        ((_SEG, dataclasses.replace(_COL, start=1001)), "contiguous"),
+        ((_SEG, _SEG), "contiguous"),
+        ((dataclasses.replace(_SEG, end=2**64, size=2**64),), "can't be encoded"),
+        ((dataclasses.replace(_COL, newest_timestamp=-1),), "can't be encoded"),
+    ],
+)
+def test_encode_manifest_writes_only_what_decode_manifest_reads(entries, match):
+    if match is None:
+        assert snapshot_codec.decode_manifest(snapshot_codec.encode_manifest(entries)) == entries
+    else:
+        with pytest.raises(ValueError, match=match):
+            snapshot_codec.encode_manifest(entries)
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (dict(start=-1), "start"),
+        (dict(start=1000), "start"),
+        (dict(end=0), "start"),
+        (dict(chain_hash=bytes(31)), "chain hash"),
+        (dict(physical_hash=_HASH), "physical hash"),  # a `.seg` has none
+        (dict(compacted=True), "physical hash"),  # a `.col` has one
+        (dict(compacted=True, physical_hash=bytes(33)), "physical hash"),
+        (dict(size=0), "size"),
+    ],
+)
+def test_a_manifest_entry_that_names_no_segment_is_refused(change, match):
+    with pytest.raises(ValueError, match=match):
+        dataclasses.replace(_SEG, **change)
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        (dict(newest_samples={SeriesId(3): (Sample(100, 1.0), 40)}), "not in"),
+        (dict(newest_samples={SeriesId(1): (Sample(11, 1.0), 40)}), "time"),
+        (dict(newest_samples={SeriesId(1): (Sample(10, 1.0), 4096)}), "not below"),
+        (dict(newest_samples={SeriesId(1): (Sample(10, 1.0), -1)}), "can't be encoded"),
+        (dict(manifest=(dataclasses.replace(_COL, end=4097),)), "after its snapshot"),
+    ],
+)
+def test_encode_refuses_a_newest_sample_off_its_series_time(change, match):
+    # And every other newest sample or manifest the decoder would refuse:
+    # the encoder never writes what does not decode back to itself.
+    with pytest.raises(ValueError, match=match):
+        snapshot_codec.encode(_snapshot(**change))
+
+
+def test_decode_refuses_version_3():
+    # Version 3 had no newest samples and no manifest: refused by its number.
+    with pytest.raises(WalCorrupted, match="unknown snapshot version 3"):
+        snapshot_codec.decode(_stream(_body()[: -len(_ZERO)], version=3))
+
+
+def _entry(start, end, form=0, physical=bytes(32), has=0, newest=0, size=None, chain=_HASH):
+    """One manifest entry's bytes; a `.seg` of END - START bytes unless told otherwise."""
+    size = end - start if size is None else size
+    return struct.pack("<QQ32sB32sBQQ", start, end, chain, form, physical, has, newest, size)
+
+
+# A snapshot at LSN 4096, so a manifest ending at or below it can be crafted.
+_AT_4096 = struct.pack("<qq", 4096, -1)
+_VALID_MANIFEST = _n(
+    2, _entry(0, 1000), _entry(1000, 4096, form=1, physical=_HASH, has=1, newest=5, size=77)
+)
+
+
+def test_a_crafted_manifest_is_valid():
+    # The control for the manifest cases below.
+    assert snapshot_codec.decode_manifest(_VALID_MANIFEST) == (
+        _SEG,
+        ManifestEntry(1000, 4096, _HASH, True, _HASH, 5, 77),
+    )
+    snapshot = snapshot_codec.decode(_stream(_body(pos=_AT_4096, manifest=_VALID_MANIFEST)))
+    assert snapshot.manifest == snapshot_codec.decode_manifest(_VALID_MANIFEST)
+
+
+@pytest.mark.parametrize(
+    ("data", "match"),
+    [
+        (b"", "truncated"),
+        (_n(1), "truncated"),
+        (_n(1, _entry(0, 1000)[:-1]), "truncated"),
+        (_n(2, _entry(0, 1000), _entry(1001, 2000)), "contiguous"),  # a gap
+        (_n(2, _entry(0, 1000), _entry(999, 2000)), "contiguous"),  # overlapping
+        (_n(2, _entry(1000, 2000), _entry(0, 1000)), "contiguous"),  # newest first
+        (_n(1, _entry(0, 1000, form=2)), "unknown segment form 2"),
+        (_n(1, _entry(0, 1000, physical=_HASH)), "physical hash on a .seg"),
+        (_n(1, _entry(0, 1000, size=999)), "size 999"),
+        (_n(1, _entry(0, 1000, size=1001)), "size 1001"),
+        (_n(1, _entry(0, 1000, has=2)), "newest flag 2"),
+        (_n(1, _entry(0, 1000, newest=7)), "newest time where there is none"),
+        (_n(1, _entry(1000, 1000)), "not as we write them: .*start"),  # empty
+        (_n(1, _entry(1000, 0, form=1, physical=_HASH, size=1)), "not as we write them"),
+        (_n(1, _entry(0, 1000, form=1, physical=_HASH, size=0)), "not as we write them: .*size"),
+        (_n(1, _entry(0, 1000)) + b"x", "trailing bytes in manifest"),
+    ],
+)
+def test_decode_manifest_refuses(data, match):
+    with pytest.raises(WalCorrupted, match=match):
+        snapshot_codec.decode_manifest(data)
+    # The same bytes as a snapshot's last section are refused the same way
+    # (the snapshot's own trailing check names the snapshot).
+    with pytest.raises(WalCorrupted):
+        snapshot_codec.decode(_stream(_body(pos=_AT_4096, manifest=data)))
+
+
+def test_decode_refuses_a_manifest_ending_after_its_snapshot():
+    # Only `decode` knows the snapshot's LSN; the section alone is valid.
+    data = _n(1, _entry(0, 4097))
+    assert snapshot_codec.decode_manifest(data)
+    with pytest.raises(WalCorrupted, match="manifest ends after its snapshot"):
+        snapshot_codec.decode(_stream(_body(pos=_AT_4096, manifest=data)))
+
+
+_HELD = struct.pack("<dQ", 1.5, 40)  # VALUE_BITS|LSN
+
+
+def _stamp(series_id=3, timestamp=100, has=1, held=_HELD) -> bytes:
+    return struct.pack("<QQB", series_id, timestamp, has) + (held if has else b"")
+
+
+def test_a_crafted_newest_sample_is_valid():
+    # The control for the newest-sample cases below.
+    snapshot = snapshot_codec.decode(_stream(_body(pos=_AT_1000, stamps=_n(1, _stamp()))))
+    assert snapshot.last_timestamps == {SeriesId(3): 100}
+    assert snapshot.newest_samples == {SeriesId(3): (Sample(100, 1.5), 40)}
+
+
+@pytest.mark.parametrize(
+    ("stamps", "match"),
+    [
+        (_n(1, _stamp(has=2)), "newest-sample flag 2"),
+        (_n(1, _stamp(held=struct.pack("<dQ", 1.5, 1000))), "newest sample written after"),
+        (_n(1, _stamp(held=struct.pack("<dQ", 1.5, 2**64 - 1))), "newest sample written after"),
+        (_n(1, _stamp()[:-1]), "truncated"),
+    ],
+)
+def test_a_damaged_newest_sample_is_corruption(stamps, match):
+    with pytest.raises(WalCorrupted, match=match):
+        snapshot_codec.decode(_stream(_body(pos=_AT_1000, stamps=stamps)))

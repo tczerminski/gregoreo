@@ -6,6 +6,7 @@ restart with a confusing error; a wrong record would be worse.
 """
 
 import contextlib
+import dataclasses
 import functools
 import hashlib
 import itertools
@@ -34,6 +35,7 @@ from gregoreo.domain import (
     QuarantineCause,
     Recorded,
     RetentionForced,
+    Sample,
     SampleAppended,
     SegmentCompacted,
     SeriesDefined,
@@ -69,7 +71,7 @@ from gregoreo.domain.checks import (
 from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.audit_log import (
     AuditKind,
@@ -1117,6 +1119,56 @@ def _problems(draw, below: int):
     return tuple(sorted(problems, key=lambda entry: entry.lsn))
 
 
+_HASHES = st.binary(min_size=32, max_size=32)
+
+
+@st.composite
+def _manifests(draw, below: int):
+    """A manifest as a snapshot at LSN `below` holds it: closed segments,
+    contiguous and oldest first, the last ending at or below `below`; each
+    a `.seg` (no physical hash, its size END - START) or a `.col` (a
+    physical hash, any size), with or without a newest sample time."""
+    if below < 1:
+        return ()
+    bounds = draw(st.lists(st.integers(0, below), min_size=2, max_size=5, unique=True).map(sorted))
+
+    def entry(start: int, end: int) -> ManifestEntry:
+        newest = draw(st.none() | _U64)
+        if draw(st.booleans()):
+            event("manifest .col")
+            size = draw(st.integers(1, 2**64 - 1))
+            return ManifestEntry(start, end, draw(_HASHES), True, draw(_HASHES), newest, size)
+        event("manifest .seg")
+        return ManifestEntry(start, end, draw(_HASHES), False, None, newest, end - start)
+
+    return tuple(entry(a, b) for a, b in itertools.pairwise(bounds))
+
+
+@st.composite
+def _newest_samples(draw, last_timestamps: dict, below: int):
+    """Newest samples as a snapshot at LSN `below` holds them: some of its
+    series, each at that series' newest time, any value bits (NaN payloads,
+    -0.0, the infinities), written below the snapshot."""
+    if below < 1:
+        return {}
+    series = (
+        draw(st.lists(st.sampled_from(sorted(last_timestamps)), unique=True))
+        if (last_timestamps)
+        else []
+    )
+    return {
+        series_id: (
+            Sample(last_timestamps[series_id], _float_of(draw(_U64))),
+            draw(st.integers(0, below - 1)),
+        )
+        for series_id in series
+    }
+
+
+def _float_of(bits: int) -> float:
+    return struct.unpack("<d", struct.pack("<Q", bits))[0]
+
+
 @st.composite
 def _snapshots(draw):
     identities = draw(_IDENTITIES)
@@ -1129,17 +1181,31 @@ def _snapshots(draw):
     closed = tuple(draw(st.dictionaries(_TEXT, _I64, max_size=3)).items())
     config = draw(st.none() | st.builds(ConfigApplied, _TEXT, _IDENTITIES.map(tuple), _I64))
     lsn = draw(_I64)
+    last_timestamps = {SeriesId(s): draw(_U64) for s in draw(st.sets(_U64, max_size=4))}
     return Snapshot(
         lsn,
         {i: draw(st.binary(max_size=12)) for i in identities},
         tuple(draw(st.lists(_ALERTS | _REMOVALS, max_size=3))),
         draw(_I64),
         OpenAlertsState(decided, tuple(sorted(closed))),
-        {SeriesId(s): draw(_U64) for s in draw(st.sets(_U64, max_size=4))},
+        last_timestamps,
         config,
         draw(st.none() | _HA_CONFIGS),
         draw(st.dictionaries(_TEXT, st.tuples(_TEXT, _U64), max_size=3)),
         draw(_problems(lsn)),
+        draw(_newest_samples(last_timestamps, lsn)),
+        draw(_manifests(lsn)),
+    )
+
+
+def _value_bits(snapshot: Snapshot) -> Snapshot:
+    """The snapshot with each newest sample's value as its bits: NaN != NaN."""
+    return dataclasses.replace(
+        snapshot,
+        newest_samples={
+            series_id: (sample.timestamp, struct.pack("<d", sample.value), lsn)
+            for series_id, (sample, lsn) in snapshot.newest_samples.items()
+        },
     )
 
 
@@ -1147,7 +1213,7 @@ def _snapshots(draw):
 def test_a_valid_snapshot_round_trips(snapshot):
     payloads = snapshot_codec.encode(snapshot)
     assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
-    assert snapshot_codec.decode(payloads) == snapshot
+    assert _value_bits(snapshot_codec.decode(payloads)) == _value_bits(snapshot)
 
 
 def _decodes_exactly_or_is_corruption(payloads) -> None:
@@ -1161,6 +1227,64 @@ def _decodes_exactly_or_is_corruption(payloads) -> None:
 @given(st.lists(st.binary(max_size=64), max_size=3))
 def test_any_snapshot_payloads_decode_exactly_or_are_corruption(payloads):
     _decodes_exactly_or_is_corruption(payloads)
+
+
+@st.composite
+def _manifest_shaped(draw):
+    """Bytes in a manifest's shape: a COUNT, then entries whose fields are
+    drawn near what the encoder writes (forms and flags 0..2, a size of
+    END - START or near it, zero or other hashes), so the decoder's checks
+    are reached, not only its first length check."""
+    count = draw(st.integers(0, 3))
+    entries = []
+    for _ in range(draw(st.integers(0, 3))):
+        start = draw(st.integers(0, 50))
+        end = draw(st.integers(0, 60))
+        size = draw(st.sampled_from([end - start, end - start + 1, 0, 1]))
+        entries.append(
+            struct.pack(
+                "<QQ32sB32sBQQ",
+                start,
+                end,
+                draw(_HASHES),
+                draw(st.integers(0, 2)),
+                draw(st.just(bytes(32)) | _HASHES),
+                draw(st.integers(0, 2)),
+                draw(st.sampled_from([0, 1, 2**64 - 1])),
+                max(size, 0),
+            )
+        )
+    extra = draw(st.sampled_from([b"", b"x"]))
+    return struct.pack("<I", count) + b"".join(entries) + extra
+
+
+def _manifest_decodes_exactly_or_is_corruption(data: bytes) -> None:
+    try:
+        entries = snapshot_codec.decode_manifest(data)
+    except WalCorrupted:
+        return
+    assert snapshot_codec.encode_manifest(entries) == data
+
+
+@given(st.binary(max_size=220) | _manifest_shaped())
+def test_any_bytes_as_a_manifest_decode_exactly_or_are_corruption(data):
+    _manifest_decodes_exactly_or_is_corruption(data)
+
+
+@given(_manifests(2**63 - 1), st.data())
+def test_a_damaged_manifest_decodes_exactly_or_is_corruption(entries, data):
+    raw = bytearray(snapshot_codec.encode_manifest(entries))
+    assert snapshot_codec.decode_manifest(bytes(raw)) == entries
+    how = data.draw(st.sampled_from(["flip", "cut", "append"]), label="how")
+    if how == "flip":
+        raw[data.draw(st.integers(0, len(raw) - 1), label="at")] ^= data.draw(
+            st.integers(1, 255), label="xor"
+        )
+    elif how == "cut":
+        del raw[data.draw(st.integers(0, len(raw) - 1), label="cut at") :]
+    else:
+        raw += data.draw(st.binary(min_size=1, max_size=4), label="extra")
+    _manifest_decodes_exactly_or_is_corruption(bytes(raw))
 
 
 _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32, see snapshot_codec

@@ -550,9 +550,9 @@ def test_the_keeping_log_refuses_as_tenant_log_does():
     # A `.col` the reference never writes is TenantLog's to judge: one no
     # fact names, beside its `.seg`, is leftover work, deleted at recovery.
     m = m.crash()
-    m.open(compacted_name(348))  # beside segment 348's `.seg`, empty
+    m.open(compacted_name(end))  # beside the next segment's `.seg`, empty
     store = _store(m, log=KeepingLog)
-    assert compacted_name(348) not in m.names()
+    assert compacted_name(end) not in m.names()
     store.close()
 
 
