@@ -112,25 +112,14 @@ def test_power_cut_at_random_points_recovers(client, image):
     assert "PASSED" in output, output
 
 
-def test_lazyfs_catches_a_medium_that_skips_fsync(client, image):
-    """The cut drops what was acknowledged and never synced: recovery fails or loses a batch.
+def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(client, image):
+    """The cut drops batches acknowledged and never synced: the acknowledgement rule fails.
 
-    Proves the clear reaches the store: a run that passes with this mutant
-    would pass with any medium.
+    Proves the clear reaches the store and that the rule judges it: a run
+    that passes with this mutant would pass with any medium. What LazyFS
+    can't see (a missing directory sync) is in README.md here: no run, since
+    one would only test LazyFS, for 20 s.
     """
-    code, output = _driver(client, image, "skip-fsync")
+    code, output = _driver(client, image, "skip-segment-fsync")
     assert code != 0, output
-    assert "WalCorrupted" in output or "acknowledged batch" in output, output
-
-
-@pytest.mark.xfail(
-    raises=AssertionError,
-    strict=True,
-    reason="LazyFS passes create, unlink and mkdir through to its root directory "
-    "and has no fsyncdir: a directory entry is durable at once, so a missing "
-    "directory sync can't show (driver.py's docstring). Strict: if a LazyFS "
-    "release models directory entries, this passes and the xfail must go.",
-)
-def test_lazyfs_catches_a_medium_that_skips_the_directory_sync_on_create(client, image):
-    code, output = _driver(client, image, "skip-dir-sync-on-create")
-    assert code != 0, output
+    assert "acknowledged batch" in output, output

@@ -49,6 +49,7 @@ bench = [
 ]
 dev = [
     "cramjam>=2.15.0",
+    "docker>=7.2.0",
     "hypothesis>=6.170.40",
     "protobuf>=7.37.0",
     "pytest>=9.2.0",

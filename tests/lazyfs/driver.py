@@ -1,7 +1,7 @@
 """Power cuts over LazyFS: runs inside the container (tests/lazyfs/Containerfile).
 
     python tests/lazyfs/driver.py run [--seed N] [--cuts N]
-    GREGOREO_LAZYFS_MUTANT=skip-fsync python tests/lazyfs/driver.py run
+    GREGOREO_LAZYFS_MUTANT=skip-segment-fsync python tests/lazyfs/driver.py run
 
 spec 2026-12-12-disk-medium-design.md, Testing, "LazyFS in a container".
 tests/test_kill9.py kills a real `serve`, but a kill leaves the page cache,
@@ -37,18 +37,25 @@ run in this file's `serve` command over a `FileOps` subclass that skips one
 durability step, to show whether LazyFS catches the bug. No production code
 is patched; the variable is not read by gregoreo.
 
-- `skip-fsync`: appends are never synced. Caught: an acknowledged batch is
-  gone after a cut.
-- `skip-dir-sync-on-create`: the directory sync after a new file is created
-  is skipped. Not caught: LazyFS passes create, unlink and mkdir straight
-  through to its root directory (lfs_create, lfs_unlink), and has no
-  fsyncdir (the kernel answers fsync on a directory with success once
-  LazyFS says ENOSYS). Directory entries are durable at once on LazyFS, so
-  no missing directory sync can show. tests/test_disk_crashes.py's
-  simulated page cache is what catches this one.
+- `skip-segment-fsync`: a segment (wal/) is synced only when the next
+  one is created; the catalog and the audit log still on every append.
+  The log recovers, and the acknowledgement rule is what fails: an
+  acknowledged batch is gone after a cut. Options were skipping every
+  fsync (the first version: the catalog is lost too, and recovery fails
+  with WalCorrupted before the rule is ever asked, so it proved the
+  clear, not the rule), never syncing a segment (closed segments lose
+  their snapshots: WalCorrupted again) or this.
+
+No mutant for a missing directory sync: LazyFS can't see one (README.md
+here). It passes create, unlink and mkdir straight through to its root
+directory (lfs_create, lfs_unlink, lfs_mkdir) and has no fsyncdir (the
+kernel answers fsync on a directory with success once LazyFS says ENOSYS),
+so a directory entry is durable at once. tests/test_disk_crashes.py's
+simulated page cache is what catches that one.
 """
 
 import argparse
+import errno
 import json
 import os
 import random
@@ -72,13 +79,8 @@ from gregoreo.config import load_config  # noqa: E402
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.infrastructure.http_ingest import serve  # noqa: E402
 from gregoreo.infrastructure.tenant_log import base_of  # noqa: E402
+from tests.kill_rule import TTL_MS, check, recovered, sent_batches  # noqa: E402
 from tests.serve_process import ServeProcess  # noqa: E402
-
-# The kill test's sender and acknowledgement check, imported rather than
-# copied: the rule must be the same one, and a copy would drift. Options
-# were moving them to a shared helper module (a change to test_kill9 for no
-# behaviour of its own) or importing them from there (this).
-from tests.test_kill9 import TTL_MS, _check, _recovered, _sent_batches  # noqa: E402
 
 LAZYFS = "/opt/lazyfs/lazyfs"
 MUTANT = "GREGOREO_LAZYFS_MUTANT"
@@ -94,34 +96,47 @@ DEADLINE_S = 10.0
 # --- the mutants -----------------------------------------------------------------
 
 
-class SkipFsync(FileOps):
-    """Never syncs a file: an append is acknowledged with its data in the cache."""
+class SkipSegmentFsync(FileOps):
+    """Syncs a segment only when the next one is created: batches are acknowledged unsynced.
 
-    def fsync(self, fd: int) -> None:
-        pass
+    The bug of a log that syncs on rotation instead of on every append.
+    Options were never syncing a segment (the first try: a cut then loses
+    a closed segment's snapshot, and recovery refuses the whole log with
+    WalCorrupted before the acknowledgement rule is asked) or this: every
+    closed segment is complete, so recovery succeeds (a newest segment
+    whose snapshot didn't survive is deleted, as after a cut mid-roll) and
+    the rule finds the acknowledged batches of the active one gone.
 
+    By fd: `fsync` gets no path, so the fds `open` returned for files under
+    wal/ are remembered (and forgotten on `close`, as the number is reused).
+    """
 
-class SkipDirSyncOnCreate(FileOps):
-    """Skips the directory sync that follows creating a file (wal.py's, on O_CREAT)."""
-
-    _created = False
+    def __init__(self) -> None:
+        self._segments: set[int] = set()
 
     def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
+        if os.path.basename(os.path.dirname(os.fspath(path))) != "wal":
+            return super().open(path, flags, mode)
+        # The rotation: the segments before are synced now, and before the
+        # new file exists. After, a cut between the create and the sync
+        # would leave an empty newest segment behind an incomplete one:
+        # WalCorrupted, not the rule.
+        for older in self._segments:
+            super().fsync(older)
         fd = super().open(path, flags, mode)
-        self._created = bool(flags & os.O_CREAT)
+        self._segments.add(fd)
         return fd
 
-    def sync_directory(self, path: str | os.PathLike) -> None:
-        if self._created:
-            self._created = False
-            return
-        super().sync_directory(path)
+    def close(self, fd: int) -> None:
+        self._segments.discard(fd)
+        super().close(fd)
+
+    def fsync(self, fd: int) -> None:
+        if fd not in self._segments:
+            super().fsync(fd)
 
 
-MUTANTS: dict[str, type[FileOps]] = {
-    "skip-fsync": SkipFsync,
-    "skip-dir-sync-on-create": SkipDirSyncOnCreate,
-}
+MUTANTS: dict[str, type[FileOps]] = {"skip-segment-fsync": SkipSegmentFsync}
 
 
 def serve_mutant(argv: list[str]) -> None:
@@ -191,7 +206,22 @@ class LazyFS:
 
     def clear_cache(self) -> None:
         """Drop every byte not synced, and return once LazyFS says it has."""
-        fd = os.open(self._faults, os.O_WRONLY)
+        # Non-blocking, with a deadline: a blocking open of a FIFO waits for
+        # a reader, forever if LazyFS is gone. LazyFS holds it open (O_RDWR)
+        # while it runs, so ENXIO (no reader) only means it isn't up.
+        fd = -1
+
+        def opened() -> bool:
+            nonlocal fd
+            try:
+                fd = os.open(self._faults, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as error:
+                if error.errno != errno.ENXIO:
+                    raise
+                return False
+            return True
+
+        _until(opened, "LazyFS's faults FIFO")
         try:
             os.write(fd, b"lazyfs::clear-cache\n")
         finally:
@@ -218,13 +248,22 @@ def _until(condition, what: str) -> None:
 
 
 def _stopped(pid: int) -> bool:
-    """Whether every thread of `pid` is stopped (state T in /proc)."""
+    """Whether every thread of `pid` is stopped (state T in /proc), or gone.
+
+    A thread that exits between the listing and the read is gone (no
+    stat), and a zombie (Z) or dead (X) one runs nothing either: both count
+    as stopped.
+    """
     for task in os.listdir(f"/proc/{pid}/task"):
-        with open(f"/proc/{pid}/task/{task}/stat") as stat:
-            # The state follows the command, which is in parentheses and
-            # may hold spaces.
-            if stat.read().rpartition(")")[2].split()[0] not in "Tt":
-                return False
+        try:
+            with open(f"/proc/{pid}/task/{task}/stat") as stat:
+                # The state follows the command, which is in parentheses
+                # and may hold spaces.
+                state = stat.read().rpartition(")")[2].split()[0]
+        except FileNotFoundError:
+            continue
+        if state not in "TtZX":
+            return False
     return True
 
 
@@ -254,6 +293,8 @@ def run(seed: int, cuts: int) -> int:
     rng = random.Random(seed)
     out: dict = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
     deleted_any = False
+    startup = 0.3  # seconds from Popen to bound, measured at every start that waits
+    unbound_cuts = 0
     began = time.monotonic()
 
     for cut in range(cuts + 1):
@@ -264,8 +305,8 @@ def run(seed: int, cuts: int) -> int:
                 data.mkdir()
             else:
                 now = int(time.time() * 1000)
-                found = _recovered(data)
-                _check(cut - 1, found, out, now)
+                found = recovered(data)
+                check(cut - 1, found, out, now)
                 deleted_any = deleted_any or bool(out["acked"] - found.keys())
                 print(
                     f"cut {cut - 1}: {len(out['acked'])} acknowledged, "
@@ -277,14 +318,24 @@ def run(seed: int, cuts: int) -> int:
                 assert final.status()[0] == 200
                 assert final.terminate() == 0, "".join(final.lines)
             elif cut in STARTUP_CUTS:
+                # Mid-import, mid-recovery or just bound. The first within
+                # 20 ms of Popen, before the interpreter can reach the bind,
+                # so `unbound_cuts` below can't flake; the others within
+                # the time the last start took (as tests/test_kill9.py).
                 process = ServeProcess(config, data, wait=False, command=command)
-                time.sleep(rng.uniform(0.0, 0.3))
+                first = cut == min(STARTUP_CUTS)
+                time.sleep(rng.uniform(0.0, 0.02 if first else startup))
                 power_cut(process, lazyfs)
+                # After the kill, the drain thread has read every line: no
+                # listening line means it was cut before it bound.
+                unbound_cuts += process.url is None
             else:
+                started = time.monotonic()
                 process = ServeProcess(config, data, command=command)
+                startup = time.monotonic() - started
                 stop = threading.Event()
                 sender = threading.Thread(
-                    target=_sent_batches,
+                    target=sent_batches,
                     args=(process, cut, len(out["sent"]), stop, out),
                     daemon=True,
                 )
@@ -298,9 +349,11 @@ def run(seed: int, cuts: int) -> int:
         finally:
             lazyfs.close()
 
-    # The run proved something only if it cut mid-batch, deleted by
-    # retention, and acknowledged more than one batch per cut.
+    # The run proved something only if it cut mid-batch, cut a start
+    # before it bound, deleted by retention, and acknowledged more than one
+    # batch per cut.
     assert out["lost"], "no cut caught a batch in flight"
+    assert unbound_cuts, "no startup cut landed before the bind"
     assert deleted_any, "retention deleted nothing"
     assert len(out["acked"]) > cuts, f"only {len(out['acked'])} batches acknowledged"
     print(

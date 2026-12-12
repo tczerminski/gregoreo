@@ -22,12 +22,23 @@ The driver by hand, for one seed or one mutant:
 
 ```sh
 podman build -t gregoreo-lazyfs -f tests/lazyfs/Containerfile <dir with Containerfile, pyproject.toml, uv.lock>
-podman run --rm --device /dev/fuse --cap-add SYS_ADMIN -v "$PWD:/src:ro" \
-  [-e GREGOREO_LAZYFS_MUTANT=skip-fsync] gregoreo-lazyfs \
+podman run --rm --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor:unconfined \
+  -v "$PWD:/src:ro" [-e GREGOREO_LAZYFS_MUTANT=skip-segment-fsync] gregoreo-lazyfs \
   python tests/lazyfs/driver.py run --seed 7 --cuts 15
 ```
 
-What it can't catch: a missing directory sync. LazyFS passes create, unlink
-and mkdir straight through to its root directory, so a directory entry is
-durable at once (`driver.py`'s docstring; the xfail in `test_lazyfs.py`).
-`tests/test_disk_crashes.py`'s simulated page cache covers that.
+## What it can't catch: a missing directory sync
+
+LazyFS models file data only. Its `lfs_create`, `lfs_unlink` and `lfs_mkdir`
+call `open`, `unlink` and `mkdir` on its root directory at once, and it has
+no `fsyncdir` (Fusepp leaves it null; the kernel's FUSE answers fsync on a
+directory with success once LazyFS says ENOSYS). So a directory entry is
+durable the moment it is made, and a medium that skips the directory sync
+after a create passes every cut. Checked at the pinned commit and at 0.3.1,
+and by a run (Task 5's report: 15 cuts, 7814 batches acknowledged, passed).
+
+There is no test for it here: it would test LazyFS, not gregoreo, for 20 s
+a run. The directory sync is covered by `tests/test_disk_crashes.py`, whose
+simulated page cache drops directory entries not synced. If a LazyFS release
+models directory entries, add a mutant that skips the directory sync on
+create (`FileOps.sync_directory` after an `O_CREAT` open) to `driver.py`.
