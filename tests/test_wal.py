@@ -279,3 +279,37 @@ def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path, wal, wrong):
 
     assert list(wal.recover()) == [(first, 0, b"first")]
     assert os.path.getsize(path) == end
+
+
+def test_recovery_makes_what_it_read_durable(tmp_path):
+    # A record can be in the page cache and not on disk when a new process
+    # opens the file: its writer was killed between write and fsync (kill
+    # -9, no power cut), or its fsync failed and the store fail-stopped
+    # (this test; both leave the same cache). Recovery reads the cache, so
+    # it takes the record as one of the log's; if what is built on it next
+    # is in another file (a roll: the next segment starts at this one's
+    # end), nothing syncs this file again, and a power cut leaves a gap
+    # between the two: the log can't open. Found by the disk crash tests
+    # (test_disk_crashes, fsync-eio). So recovery syncs the file once it
+    # has read it. Options were syncing only before a roll (every later
+    # path that relies on a file's end would have to remember) or this,
+    # one fsync per file per start. (A failed fsync whose pages the kernel
+    # marked clean is beyond it: the later fsync has nothing to write.)
+    from tests.disk_faults import CachingOps
+
+    ops = CachingOps(tmp_path / "d")
+    path = ops.root / "wal.bin"
+    log = WriteAheadLog(path, ops=ops)
+    list(log.recover())
+    first = log.append(0, b"first")
+    ops.fail_after(3, dies=False)  # the next append: fstat, write, then its fsync fails
+    with pytest.raises(OSError, match="injected at fsync"):
+        log.append(0, b"unsynced")
+    log.close()
+    fresh = WriteAheadLog(path, ops=ops)
+    read = [lsn for lsn, _, _ in fresh.recover()]
+    assert read[0] == first and len(read) == 2
+    fresh.close()
+    survivor = WriteAheadLog(ops.crash() / "wal.bin")
+    assert [lsn for lsn, _, _ in survivor.recover()] == read
+    survivor.close()

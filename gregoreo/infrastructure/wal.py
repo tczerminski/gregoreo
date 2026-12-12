@@ -244,8 +244,19 @@ class WriteAheadLog:
             # so cutting it off loses nothing anyone was promised. The other
             # option, refusing to start, would turn every power cut during a
             # write into manual work.
-            self._truncate(invalid.lsn)
+            self._truncate(invalid.lsn)  # and syncs
             end = invalid.lsn
+        else:
+            # What was just read came from the page cache, which may hold
+            # records the disk doesn't: a writer killed between write and
+            # fsync, or whose fsync failed. Taken as the log's, they must be
+            # durable before anything is built on them, and the next thing
+            # may be in another file (a roll starts the next segment at this
+            # one's end) that never syncs this one: a power cut would then
+            # leave a gap. Options were syncing before a roll only (every
+            # later path relying on a file's end would have to remember) or
+            # here, once per file per start, cheap when nothing is dirty.
+            self._sync()
         self._lsn = end
 
     def cut_tail(self, at: int | None = None) -> None:

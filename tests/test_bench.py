@@ -108,9 +108,10 @@ def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(monkeypatch)
     assert sorted(poll.transitions) == sorted(memory.transitions)
     # One sync per scrape in each of the two write passes, plus one per
     # Delivered record after a scrape that produced a transition, plus the
-    # ConfigApplied push's store writes when it starts with its checks.
+    # ConfigApplied push's store writes when it starts with its checks,
+    # plus each pass's recovery, which syncs the file it read (wal.recover).
     delivering = len({t for _, t, *_ in batched.transitions})
-    assert len(syncs) == 2 * workload.duration + delivering + 1
+    assert len(syncs) == 2 * workload.duration + delivering + 1 + 2
     latencies = [d.latency_ns for d in batched.detections() if d.fired]
     assert latencies and all(lat >= 0 for lat in latencies)
 
