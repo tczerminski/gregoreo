@@ -235,7 +235,12 @@ codec holds times as int64, where a time of 2^63 or more is negative, so a
 series crossing 2^63 would read as going back. This is part of format
 version 1: `build` refuses a segment whose series' samples don't strictly
 increase (`CompactionFailed`, the `.seg` stays), which only a store that
-bypassed its registry could write.
+bypassed its registry could write. A `.col` already on disk that breaks
+the rule is a damaged log like any other: a live read raises `WalCorrupted`
+and serve stops, and recovery refuses to start (exit 65). Options were to
+skip the bad block (a silent hole in the data) or to accept it (duplicate
+or reordered samples in answers); refusing is the WAL's rule for every
+other damage, and no `.col` that `build` wrote can break it.
 
 ### Format bounds: constants of the format, checked before anything is inflated
 
