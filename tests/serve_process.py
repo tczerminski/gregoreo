@@ -31,19 +31,29 @@ class ServeProcess:
     url: str | None = None  # set by the drain thread from the listening line
 
     def __init__(
-        self, config: Path, data: Path, *, timeout: float = 20.0, wait: bool = True
+        self,
+        config: Path,
+        data: Path,
+        *,
+        timeout: float = 20.0,
+        wait: bool = True,
+        command: list[str] | None = None,
     ) -> None:
         """Start it; with `wait`, until it is bound (an AssertionError if it never is).
 
         `wait=False` returns at once, for a kill that should land in startup
-        or recovery.
+        or recovery. `command` replaces `python -m gregoreo serve` (the
+        arguments `--config`, `--data` and `--port 0` are appended either
+        way): tests/lazyfs/driver.py starts a serve over a deliberately
+        broken medium with it, which must print the same listening line.
         """
+        if command is None:
+            command = [sys.executable, "-m", "gregoreo", "serve"]
         # stdout to DEVNULL: serve writes nothing there, and an unread pipe
         # could fill and block the child. stderr is drained by a thread for
         # the same reason: besides the listening line, the store logs there.
         self.proc = subprocess.Popen(
-            [sys.executable, "-m", "gregoreo", "serve", "--config", str(config)]
-            + ["--data", str(data), "--port", "0"],
+            [*command, "--config", str(config), "--data", str(data), "--port", "0"],
             cwd=ROOT,
             env={**os.environ, "PYTHONPATH": str(ROOT)},
             stdout=subprocess.DEVNULL,

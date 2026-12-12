@@ -16,10 +16,13 @@ testpaths = ["tests"]
 # start and kill a real `python -m gregoreo serve` (`-m process`): tens of
 # seconds of child processes, whose coverage this process can't see; the
 # in-process tests of `main` (tests/test_main.py) keep __main__.py at 100%.
-addopts = '--cov --cov-report=term-missing -m "not containers and not process"'
+# And the LazyFS power cuts (`-m lazyfs`, tests/lazyfs): a Linux container
+# with FUSE, built by the test; their code runs in it, outside this process.
+addopts = '--cov --cov-report=term-missing -m "not containers and not process and not lazyfs"'
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",
     "process: starts and kills a real `python -m gregoreo serve` (tests/test_main.py, test_kill9.py)",
+    "lazyfs: power cuts over LazyFS in a Linux container (tests/lazyfs)",
 ]
 
 [tool.coverage.run]
