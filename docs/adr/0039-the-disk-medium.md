@@ -308,7 +308,10 @@ server and the writer). One tenant per process.
 3. **`kill -9` of real `serve` processes** (`tests/test_kill9.py`, marker
    `process`, Linux and macOS in CI). 20 seeded kills, some during startup
    and recovery, with small segments and a 2 s TTL so retention deletes
-   all the time. The **acknowledgement rule**: every acknowledged batch is
+   all the time, and one threshold check that fires on every host, so the
+   kills also land among alert transitions, their audit, `DeliveryFailing`
+   and check-state snapshots (the final `serve` reports 503,
+   `delivery_failing`). The LazyFS run below uses the same config. The **acknowledgement rule**: every acknowledged batch is
    present, or missing only as a prefix that retention deleted (stamped
    before `now - TTL`, and older than every acknowledged batch still
    found); nothing present was never sent; the in-flight batch may go

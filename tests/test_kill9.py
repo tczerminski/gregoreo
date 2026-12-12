@@ -28,14 +28,13 @@ which isn't portable, and the flock is held until `os._exit` anyway
 (test_main.py's lock tests cover the refusal).
 """
 
-import json
 import random
 import threading
 import time
 
 import pytest
 
-from tests.kill_rule import TTL_MS, check, recovered, sent_batches
+from tests.kill_rule import check, recovered, sent_batches, write_config
 from tests.serve_process import ServeProcess
 
 KILLS = 20
@@ -46,10 +45,7 @@ SEED = 20261212
 @pytest.mark.process
 def test_kill9_at_random_points_recovers(tmp_path):
     config = tmp_path / "config"
-    config.mkdir()
-    (config / "tenant.json").write_text(
-        json.dumps({"segment_size": 1024, "retention": f"{TTL_MS}ms"})
-    )
+    write_config(config)
     data = tmp_path / "data"
     data.mkdir()
     rng = random.Random(SEED)
@@ -95,7 +91,14 @@ def test_kill9_at_random_points_recovers(tmp_path):
 
     final = ServeProcess(config, data)
     try:
-        assert final.status()[0] == 200
+        # 503: the check fired and its alerts are pending, Refusing can't
+        # send them. Asked of /status, not of the log: the DeliveryFailing
+        # fact is written once, when the outage starts, and the TTL deletes
+        # its segment long before the last kill; the state carries on in
+        # every snapshot since.
+        code, body = final.status()
+        assert code == 503
+        assert [p["kind"] for p in body["problems"]] == ["delivery_failing"]
     finally:
         exit_code = final.terminate()
     assert exit_code == 0

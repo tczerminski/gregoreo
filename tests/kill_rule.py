@@ -12,9 +12,11 @@ is the third. The rule:
 - the one batch in flight at the kill, whose answer was lost, may be
   present or absent.
 
-The store runs with a retention TTL of TTL_MS (the callers' tenant.json).
+The store runs with a retention TTL of TTL_MS and one threshold check that
+fires on every host (write_config).
 """
 
+import json
 import threading
 import time
 from pathlib import Path
@@ -25,6 +27,24 @@ from tests.stores import disk_events
 
 TTL_MS = 2000
 HOSTS = 4
+# Fires on every host from batch 1 on (batch n's value is n), and each
+# phase brings new hosts, so every run between kills writes new alert
+# transitions. With serve's Refusing notifier they stay pending: the kills
+# land among transition audits, DeliveryFailing facts and check-state
+# snapshots at rolls, not only among samples. Options were no check (what
+# the runs had: none of those records was ever cut) or one that also
+# resolves (the values only grow, so a threshold can't, and a second check
+# kind adds nothing the cut can see).
+CHECK = {"type": "threshold", "name": "loaded", "matcher": {"__name__": "load"}, "threshold": 0.5}
+
+
+def write_config(directory: Path) -> None:
+    """The tenant's config: small segments, TTL_MS retention, and CHECK."""
+    (directory / "checks").mkdir(parents=True)
+    (directory / "tenant.json").write_text(
+        json.dumps({"segment_size": 1024, "retention": f"{TTL_MS}ms"})
+    )
+    (directory / "checks" / "loaded.json").write_text(json.dumps(CHECK))
 
 
 def hosts(phase: int) -> set[str]:

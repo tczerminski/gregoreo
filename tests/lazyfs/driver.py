@@ -56,7 +56,6 @@ simulated page cache is what catches that one.
 
 import argparse
 import errno
-import json
 import os
 import random
 import resource
@@ -79,7 +78,7 @@ from gregoreo.config import load_config  # noqa: E402
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.infrastructure.http_ingest import serve  # noqa: E402
 from gregoreo.infrastructure.tenant_log import base_of  # noqa: E402
-from tests.kill_rule import TTL_MS, check, recovered, sent_batches  # noqa: E402
+from tests.kill_rule import check, recovered, sent_batches, write_config  # noqa: E402
 from tests.serve_process import ServeProcess  # noqa: E402
 
 LAZYFS = "/opt/lazyfs/lazyfs"
@@ -286,10 +285,7 @@ def run(seed: int, cuts: int) -> int:
     print(f"seed {seed}, {cuts} cuts, medium: {mutant or 'DiskMedium'}", flush=True)
     work = Path(tempfile.mkdtemp(prefix="lazyfs-"))
     config = work / "config"
-    config.mkdir()
-    (config / "tenant.json").write_text(
-        json.dumps({"segment_size": 1024, "retention": f"{TTL_MS}ms"})
-    )
+    write_config(config)
     rng = random.Random(seed)
     out: dict = {"sent": {}, "acked": set(), "lost": set(), "last_timestamp": 0}
     deleted_any = False
@@ -315,7 +311,12 @@ def run(seed: int, cuts: int) -> int:
                 )
             if cut == cuts:
                 final = ServeProcess(config, data, command=command)
-                assert final.status()[0] == 200
+                # 503: the check fired and its alerts are pending (Refusing);
+                # from /status, as tests/test_kill9.py, since the TTL deletes
+                # the segment of the one DeliveryFailing fact.
+                code, body = final.status()
+                assert code == 503, body
+                assert [p["kind"] for p in body["problems"]] == ["delivery_failing"], body
                 assert final.terminate() == 0, "".join(final.lines)
             elif cut in STARTUP_CUTS:
                 # Mid-import, mid-recovery or just bound. The first within
