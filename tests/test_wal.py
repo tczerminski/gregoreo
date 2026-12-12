@@ -313,3 +313,21 @@ def test_recovery_makes_what_it_read_durable(tmp_path):
     survivor = WriteAheadLog(ops.crash() / "wal.bin")
     assert [lsn for lsn, _, _ in survivor.recover()] == read
     survivor.close()
+
+
+def test_a_sync_that_fails_in_recovery_poisons_the_handle(path):
+    # recover() syncs what it read (above); if that sync fails, the handle
+    # is as poisoned as after a failed append's: nothing more through it.
+    ops = _Ops(fsync=_fail)
+    log = WriteAheadLog(path, ops=ops)
+    with pytest.raises(OSError, match="fsync failed"):
+        list(log.recover())
+    ops._fsync = None
+    for call in (
+        lambda: list(log.recover()),
+        lambda: log.append(0, b"after"),
+        lambda: list(log.read()),
+    ):
+        with pytest.raises(OSError, match="a sync failed"):
+            call()
+    log.close()

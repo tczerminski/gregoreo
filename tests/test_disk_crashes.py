@@ -181,6 +181,13 @@ def _check(journal: Journal):
         ), f"the log's samples are no suffix of what was written: {logged}"
         possible = [*journal.acked, *([journal.inflight] if journal.inflight else [])]
         batches = [t for kind, t in possible if kind == "batch"]
+        # A suffix may also be too short: every acknowledged sample retention
+        # could not have deleted (its segment's newest sample is at least
+        # this one's, within the TTL) must be among them.
+        now = max((t for t in batches if t <= _LAST), default=0)  # the scenario's clock
+        kept = set(logged)
+        for sample in _samples(journal.acked):
+            assert sample[1] < now - _TTL or sample in kept, f"lost from the log: {sample}"
         acked = [t for kind, t in journal.acked if kind == "batch"]
         written = {(Labels.of(lbl), t, v) for b in batches for lbl, t, v in _batch(b)}
         # Nothing invented: each series shows a sample some batch wrote.
@@ -192,7 +199,6 @@ def _check(journal: Journal):
         assert seen.get(Labels.of(B), (0,))[0] >= max(acked), f"batch {max(acked)} missing"
         # Every acknowledged batch's own series, unless the TTL may have
         # dropped it: silent since t, it goes at a roll with now - TTL > t.
-        now = max((t for t in batches if t <= _LAST), default=0)  # the scenario's clock
         for t in acked:
             if t > 1 and t >= now - _TTL:
                 assert Labels.of({**CPU, "batch": str(t)}) in seen, f"batch {t} missing"
@@ -436,13 +442,20 @@ def test_a_log_failure_fail_stops_the_writer_and_recovers(tmp_path, call, partly
 
 def test_a_writer_refuses_every_batch_after_a_log_failure(tmp_path):
     # The direct case: the store raises ENOSPC at the batch's own write,
-    # and nothing more is taken (the store alone would take it, see above).
+    # and the Writer takes nothing more. The store alone would: the probe
+    # fails the same write on a bare store, whose next batch goes through.
     probe = CachingOps(tmp_path / "probe")
     with DiskMedium(probe.root, base_of, ops=probe) as m, _store(m, Clock(1)) as s:
         opened = len(probe.calls)
         s.append_batch(_batch(1))
-        s.append_batch(_batch(2))  # the store alone takes the next batch
     write = probe.calls.index("write", opened) + 1 - opened
+    bare = CachingOps(tmp_path / "bare")
+    with DiskMedium(bare.root, base_of, ops=bare) as m, _store(m, Clock(1)) as s:
+        bare.fail_after(write, dies=False)
+        with pytest.raises(OSError) as refused:
+            s.append_batch(_batch(1))
+        assert refused.value.errno == errno.ENOSPC
+        assert s.append_batch(_batch(2)).lsns[0] is not None
     ops = CachingOps(tmp_path / "data")
     fatal: list[bool] = []
     with DiskMedium(ops.root, base_of, ops=ops) as m:

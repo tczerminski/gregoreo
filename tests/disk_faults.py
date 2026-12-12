@@ -291,7 +291,7 @@ class CachingOps(FileOps):
             file.data += bytes(size - len(file.data))
 
     def unlink(self, path: str | os.PathLike) -> None:
-        with self._effect("unlink"):
+        with self._effect("unlink") as failing:
             parent, name = self._parent(path)
             node = parent.entries.get(name)
             if node is None:
@@ -299,7 +299,8 @@ class CachingOps(FileOps):
             if isinstance(node, _Dir):
                 raise IsADirectoryError(errno.EISDIR, "Is a directory", os.fspath(path))
             del parent.entries[name]
-            self._owe(path, "an unlink")
+            if not failing:  # torn: the process never learns, and owes nothing
+                self._owe(path, "an unlink")
 
     def sync_directory(self, path: str | os.PathLike) -> None:
         if self._owed is not None:

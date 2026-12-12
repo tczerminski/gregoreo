@@ -255,8 +255,17 @@ class WriteAheadLog:
             # one's end) that never syncs this one: a power cut would then
             # leave a gap. Options were syncing before a roll only (every
             # later path relying on a file's end would have to remember) or
-            # here, once per file per start, cheap when nothing is dirty.
-            self._sync()
+            # here, once per writable file per start. Not free: on macOS
+            # F_FULLFSYNC flushes the drive's cache even when nothing of
+            # this file is dirty.
+            #
+            # Not when `strict`: a closed segment can't hold unsynced bytes.
+            # Every append was synced, and the restart that last found it
+            # active synced it here before anything rolled past it; so a
+            # sync per closed segment would buy nothing, at a drive flush
+            # each, on every start.
+            if not strict:
+                self._sync()
         self._lsn = end
 
     def cut_tail(self, at: int | None = None) -> None:
