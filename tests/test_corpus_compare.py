@@ -7,7 +7,9 @@ replay's encoding is checked by other hands than the ones that read it in
 production.
 """
 
+import threading
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
 
 import cramjam
@@ -18,11 +20,15 @@ from bench.corpus import Corpus, CorpusSeries, bits_of
 from bench.corpus_collect import _WRITE_REQUEST
 from bench.corpus_compare import (
     GregoreoRow,
+    VmRow,
     measure_gregoreo,
+    measure_vm,
+    parse_vm_metrics,
     requests,
     segment_size_for,
     shift,
 )
+from bench.images import VICTORIA_METRICS_IMAGE
 from gregoreo.infrastructure import wal as wal_module
 
 STALE = 0x7FF0000000000002
@@ -184,3 +190,201 @@ def test_measure_gregoreo_fails_when_a_sample_is_missing(tmp_path, no_fsync, mon
     corpus = synthetic(4, 40)
     with pytest.raises(AssertionError, match=f"{corpus.samples() - 4} .*{corpus.samples()}"):
         measure_gregoreo(corpus, 64, tmp_path)
+
+
+# --- VictoriaMetrics' side: no container, a stub that speaks the few endpoints used ---
+
+METRICS = """\
+# HELP vm_data_size_bytes The size of the data
+# TYPE vm_data_size_bytes gauge
+vm_data_size_bytes{type="storage/big"} 1000
+vm_data_size_bytes{type="storage/small"} 234
+vm_data_size_bytes{type="indexdb/file"} 50
+vm_data_size_bytes{type="indexdb/inmemory"} 7
+vm_rows{type="storage/big"} 90
+vm_rows{type="storage/small"} 10
+vm_rows{type="indexdb/file"} 3
+vm_rows{type="indexdb/inmemory"} 4
+vm_http_requests_total{path="/metrics"} 99
+vm_data_size_bytes_other 5
+"""
+
+
+def test_parse_vm_metrics_sums_storage_types_and_keeps_indexdb_apart():
+    # (rows of storage, storage bytes, indexdb bytes): the index rows are
+    # not samples (the sizing guide's `type!~"indexdb.*"`), and the index's
+    # bytes are reported beside the storage's, not inside them.
+    assert parse_vm_metrics(METRICS) == (100, 1234, 57)
+
+
+def test_parse_vm_metrics_of_an_empty_scrape_is_zero():
+    assert parse_vm_metrics("") == (0, 0, 0)
+
+
+def test_vm_row_divides_by_the_samples_sent_not_by_the_rows_stored():
+    row = VmRow(samples_sent=200, rows=190, storage_bytes=400, indexdb_bytes=100)
+    assert row.b_per_sample == 2.0
+    assert row.b_per_sample_with_index == 2.5
+
+
+class StubVictoriaMetrics:
+    """The endpoints `measure_vm` uses, over a real socket, with the numbers a test sets.
+
+    `/metrics` shows `rows` stored so far (every sample POSTed, unless
+    `drop` of them are not kept) once `/internal/force_flush` was called
+    (VictoriaMetrics buffers rows in memory first), and the sizes from
+    `sizes` (a list: one entry per scrape, the last repeated), so a test can
+    make the size keep changing. `calls` is the order things were called in.
+    """
+
+    def __init__(self, drop: int = 0, sizes: list[int] | None = None):
+        self.calls: list[str] = []
+        self.received = 0
+        self.flushed = False
+        self.drop = drop
+        self.sizes = sizes or [500]
+        self.scrapes = 0
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if self.path == "/api/v1/write":
+                    stub.received += len(decode(body))
+                    stub.calls.append("write")
+                    stub.headers = dict(self.headers)
+                else:
+                    stub.calls.append(self.path)
+                    stub.flushed = stub.flushed or self.path == "/internal/force_flush"
+                self.send_response(204)
+                self.end_headers()
+
+            def do_GET(self):
+                stub.calls.append(self.path)
+                size = stub.sizes[min(stub.scrapes, len(stub.sizes) - 1)]
+                stub.scrapes += 1
+                rows = max(stub.received - stub.drop, 0) if stub.flushed else 0
+                text = (
+                    f'vm_rows{{type="storage/small"}} {rows}\n'
+                    f'vm_data_size_bytes{{type="storage/small"}} {size}\n'
+                    'vm_data_size_bytes{type="indexdb/file"} 40\n'
+                )
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(text.encode())
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class StubRuntime:
+    """The container runtime seam, started with a stub in place of VictoriaMetrics."""
+
+    def __init__(self, stub: StubVictoriaMetrics):
+        self.stub = stub
+        self.started: list[tuple[str, int, str | None]] = []
+        self.removed = False
+
+    def host(self) -> str:
+        return "localhost"
+
+    def start(self, image, exposed, files, command=None):
+        self.started.append((image, exposed, command))
+        return self
+
+    def url(self, exposed):
+        return f"http://127.0.0.1:{self.stub.server.server_address[1]}"
+
+    def wait_ready(self, exposed, path, what):
+        self.started.append((path, exposed, what))
+
+    def remove(self):
+        self.removed = True
+
+
+class FakeTime:
+    """A clock that sleep advances, so a 5 s quiet period costs no real time."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.fixture
+def stub():
+    made = []
+
+    def make(**kwargs):
+        made.append(StubVictoriaMetrics(**kwargs))
+        return made[-1]
+
+    yield make
+    for s in made:
+        s.close()
+
+
+def run_vm(corpus, stub, **kwargs):
+    runtime = StubRuntime(stub)
+    time_ = FakeTime()
+    row = measure_vm(corpus, runtime=runtime, clock=time_.clock, sleep=time_.sleep, **kwargs)
+    return row, runtime
+
+
+def test_measure_vm_sends_everything_flushes_then_merges_then_reads(stub):
+    s = stub(sizes=[100, 300, 300])
+    corpus = synthetic(3, 20)
+    row, runtime = run_vm(corpus, s)
+    assert row == VmRow(samples_sent=60, rows=60, storage_bytes=300, indexdb_bytes=40)
+    assert runtime.removed
+    image, exposed, command = runtime.started[0]
+    assert image == VICTORIA_METRICS_IMAGE and exposed == 8428
+    assert "-retentionPeriod=100y" in command
+    assert s.headers["X-Prometheus-Remote-Write-Version"] == "0.1.0"
+    # Every write, then the flush, then the merge, with scrapes between.
+    names = [c for c in s.calls if c != "/metrics"]
+    assert names == ["write"] * len(list(requests(corpus))) + [
+        "/internal/force_flush",
+        "/internal/force_merge",
+    ]
+    assert s.calls.index("/internal/force_flush") < s.calls.index("/internal/force_merge")
+
+
+def test_measure_vm_reports_fewer_rows_than_sent_and_does_not_fail(stub):
+    row, _ = run_vm(synthetic(3, 20), stub(drop=3))
+    assert (row.samples_sent, row.rows) == (60, 57)
+    assert row.b_per_sample == row.storage_bytes / 60
+
+
+def test_measure_vm_waits_until_the_size_stops_changing(stub):
+    s = stub(sizes=[100, 200, 300, 400, 500])
+    row, _ = run_vm(synthetic(2, 5), s)
+    assert row.storage_bytes == 500
+
+
+def test_measure_vm_times_out_with_the_last_metrics_attached(stub):
+    # A size that never settles (it grows on every scrape).
+    s = stub(sizes=list(range(1, 1000)))
+    with pytest.raises(TimeoutError, match=r"vm_data_size_bytes\{type=\"storage/small\"\} \d+"):
+        run_vm(synthetic(2, 5), s)
+
+
+def test_measure_vm_removes_its_container_when_a_write_is_refused(stub):
+    s = stub()
+    runtime = StubRuntime(s)
+    time_ = FakeTime()
+    s.close()  # nothing listens: the first POST is refused
+    with pytest.raises(OSError):
+        measure_vm(synthetic(2, 5), runtime=runtime, clock=time_.clock, sleep=time_.sleep)
+    assert runtime.removed

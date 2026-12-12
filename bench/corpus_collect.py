@@ -350,10 +350,17 @@ class PodmanOrDockerRuntime:
         name, self._extra_hosts = _host_address()
         return name
 
-    def start(self, image: str, exposed: int, files: dict[str, bytes]) -> _Container:
+    def start(
+        self, image: str, exposed: int, files: dict[str, bytes], command: str | None = None
+    ) -> _Container:
+        """Start `image`; `command` (the flags, as one string) is for a caller that needs any.
+
+        `collect` passes none (its fakes do not take one); the codec
+        comparison starts VictoriaMetrics with its retention flag.
+        """
         from testcontainers.core.container import DockerContainer
 
-        container = DockerContainer(image).with_exposed_ports(exposed)
+        container = DockerContainer(image, command=command).with_exposed_ports(exposed)
         if self._extra_hosts:
             container = container.with_kwargs(extra_hosts=self._extra_hosts)
         for path, content in files.items():
@@ -370,6 +377,10 @@ class _Container:
 
     def mapped_port(self, exposed: int) -> int:
         return int(self._container.get_exposed_port(exposed))
+
+    def url(self, exposed: int) -> str:
+        """The base URL this machine reaches the container's `exposed` port by."""
+        return f"http://{self._container.get_container_host_ip()}:{self.mapped_port(exposed)}"
 
     def wait_ready(self, exposed: int, path: str, what: str) -> None:
         ip = self._container.get_container_host_ip()

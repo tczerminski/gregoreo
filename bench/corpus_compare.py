@@ -41,10 +41,11 @@ does). The serving pattern here is therefore a copy of
 tests/containers/conftest.py's `Gregoreo`, cut down to what a replay needs.
 """
 
+import re
 import threading
 import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from heapq import merge
@@ -52,6 +53,8 @@ from itertools import repeat
 from pathlib import Path
 
 from bench.corpus import Corpus, value_of
+from bench.corpus_collect import PodmanOrDockerRuntime
+from bench.images import VICTORIA_METRICS_IMAGE
 from bench.remote_write_client import HEADERS, encode_write_request
 from gregoreo import open_tenant_store
 from gregoreo.application.delivery import Refusing
@@ -335,3 +338,206 @@ def measure_gregoreo(corpus: Corpus, samples_per_series: int, work: Path) -> Gre
             f"gregoreo's .col files hold {row.samples} samples, the corpus {corpus.samples()}"
         )
     return row
+
+
+# --- VictoriaMetrics' half --------------------------------------------------------------
+#
+# The same shifted corpus, the same bodies, POSTed to a pinned single node in a
+# container; then its own storage size is read from its /metrics. The two
+# questions this half must answer honestly are "have all the samples been
+# written to disk and merged as far as VictoriaMetrics merges them" (the waits
+# below) and "which bytes count" (`parse_vm_metrics`).
+
+_VM_PORT = 8428
+
+# Why 100 years: the default retention is 1 month, and the shift puts the
+# corpus an hour or less before now, so the default would do today; but a
+# larger corpus window that the month rule moved back (up to a month before
+# now) would be at the edge of it, and a sample dropped by retention would be
+# a silent change of the denominator. Retention is not what is measured.
+_VM_FLAGS = "-retentionPeriod=100y"
+
+# Prometheus text exposition: `name{labels} value`. Only the two families
+# below are read, and `type` is the only label used. A value may be an
+# integer or a float in exponent form, and `re` reads both.
+_VM_LINE = re.compile(r'^(vm_rows|vm_data_size_bytes)\{[^}]*type="([^"]*)"[^}]*\}\s+(\S+)\s*$')
+
+
+def parse_vm_metrics(text: str) -> tuple[int, int, int]:
+    """(rows, storage bytes, indexdb bytes) from VictoriaMetrics' `/metrics` text.
+
+    - rows: `vm_rows` of every type but `indexdb/*`, the sizing guide's
+      `sum(vm_rows{type!~"indexdb.*"})`: index rows are series records, not
+      samples.
+    - storage bytes: `vm_data_size_bytes{type="storage/..."}` (small and big
+      parts: the samples).
+    - indexdb bytes: `vm_data_size_bytes{type="indexdb/..."}`, apart: the
+      index (series names and labels) is a cost gregoreo pays inside its
+      `.col` files and WAL definitions, so the report shows both and the
+      reader chooses (`VmRow.b_per_sample` / `b_per_sample_with_index`).
+      The sizing guide sums everything; that figure is the sum of the two.
+
+    A float's text ("1.5e+06") is read as a float and rounded: the metric is
+    an integer count of bytes or rows that the exposition may print in
+    exponent form once it is large.
+    """
+    rows = storage = index = 0
+    for line in text.splitlines():
+        match = _VM_LINE.match(line)
+        if match is None:
+            continue
+        family, kind, value = match.groups()
+        number = round(float(value))
+        if family == "vm_rows":
+            if not kind.startswith("indexdb"):
+                rows += number
+        elif kind.startswith("indexdb"):
+            index += number
+        elif kind.startswith("storage"):
+            storage += number
+    return rows, storage, index
+
+
+@dataclass
+class VmRow:
+    """VictoriaMetrics' result on one corpus.
+
+    `samples_sent`: the corpus' samples, what both sides divide by. `rows`:
+    what VictoriaMetrics reports storing (`vm_rows`); fewer than sent means
+    it dropped or merged some (duplicates, stale markers, ...), and the
+    report shows both and hides neither. `storage_bytes`: the sample parts'
+    bytes after the merge; `indexdb_bytes`: the series index's.
+    """
+
+    samples_sent: int
+    rows: int
+    storage_bytes: int
+    indexdb_bytes: int
+
+    @property
+    def b_per_sample(self) -> float:
+        """The headline: storage bytes per sample sent, not per row stored."""
+        return self.storage_bytes / self.samples_sent
+
+    @property
+    def b_per_sample_with_index(self) -> float:
+        return (self.storage_bytes + self.indexdb_bytes) / self.samples_sent
+
+
+def _wait_stable(
+    read: Callable[[], tuple[float, str]],
+    what: str,
+    quiet_s: float,
+    timeout_s: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> str:
+    """Poll `read` (a value and the /metrics text it came from) until it is quiet for `quiet_s`.
+
+    Why a quiet period and not a fixed sleep: VictoriaMetrics has no "done"
+    signal for a flush or a merge, only numbers that move and then stop. A
+    fixed sleep is either too short (a number read mid-merge, a byte count
+    that is too high and varies run to run) or a waste. Why a timeout: a
+    merge that never settles must fail the run with what it looked like, not
+    hang a nightly. The last text is attached to the error: "it did not
+    settle" is not diagnosable without the numbers it was moving through.
+
+    Returns the text of the last poll, the settled state.
+    """
+    start = changed_at = clock()
+    last = None
+    while True:
+        value, text = read()
+        now = clock()
+        if value != last:
+            last, changed_at = value, now
+        if now - changed_at >= quiet_s:
+            return text
+        if now - start >= timeout_s:
+            raise TimeoutError(f"{what} did not settle in {timeout_s} s; last /metrics:\n{text}")
+        sleep(0.5)
+
+
+def _vm_post(base: str, path: str) -> None:
+    request = urllib.request.Request(base + path, data=b"", method="POST")
+    with urllib.request.urlopen(request, timeout=60) as answer:
+        answer.read()
+
+
+def _vm_metrics(base: str) -> str:
+    with urllib.request.urlopen(base + "/metrics", timeout=60) as answer:
+        return answer.read().decode()
+
+
+def _wall_clock_hour_ms() -> int:
+    """The wall clock floored to the hour: `now` for the shift (the report records it).
+
+    Floored, not exact: two runs inside one hour shift by the same constant,
+    so the bytes a codec makes of absolute timestamps repeat. Not the
+    corpus' own end: gregoreo's TTL is wall-clock, and a window pinned to a
+    past end is refused as expired.
+    """
+    return int(time.time() // 3600) * 3_600_000
+
+
+def measure_vm(
+    corpus: Corpus,
+    runtime: PodmanOrDockerRuntime | None = None,
+    now_ms: int | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> VmRow:
+    """Replay `corpus` (shifted to now) into a pinned VictoriaMetrics and read its storage size.
+
+    Steps, each with the reason it is there:
+    1. POST every body to `/api/v1/write` with the headers Prometheus sends;
+       a refusal raises (a sample not taken is a finding).
+    2. `/internal/force_flush`: VictoriaMetrics buffers rows in memory
+       (and in its in-memory parts) before writing them out; without the
+       flush the sample parts would be missing from `vm_data_size_bytes`.
+    3. Wait for `vm_rows` of the storage to stop growing for 3 s: the flush
+       returns before the rows are all searchable and counted.
+    4. `/internal/force_merge`: a freshly written node holds many small
+       parts, and a fleet that has been running for days holds merged big
+       ones. The merge is what makes the size comparable to a steady state,
+       and the spec asks for it.
+    5. Wait for `vm_data_size_bytes` to be unchanged for 5 s: the merge is
+       asynchronous, and the old parts are deleted only after the new one
+       is written, so the size is high mid-merge.
+    6. Read `/metrics` once more through the same wait's last poll.
+
+    `runtime` is the container seam of bench/corpus_collect.py (a test gives
+    it a stub); `clock` and `sleep` let a test run the waits instantly.
+    """
+    runtime = runtime or PodmanOrDockerRuntime()
+    now_ms = _wall_clock_hour_ms() if now_ms is None else now_ms
+    shifted = shift(corpus, now_ms)
+    container = runtime.start(VICTORIA_METRICS_IMAGE, _VM_PORT, {}, _VM_FLAGS)
+    try:
+        container.wait_ready(_VM_PORT, "/health", "VictoriaMetrics")
+        base = container.url(_VM_PORT)
+        for body in requests(shifted):
+            request = urllib.request.Request(
+                f"{base}/api/v1/write", data=body, headers=HEADERS, method="POST"
+            )
+            with urllib.request.urlopen(request, timeout=60) as answer:
+                answer.read()
+        _vm_post(base, "/internal/force_flush")
+
+        def stored_rows() -> tuple[float, str]:
+            text = _vm_metrics(base)
+            return parse_vm_metrics(text)[0], text
+
+        _wait_stable(stored_rows, "vm_rows", 3, 120, clock, sleep)
+        _vm_post(base, "/internal/force_merge")
+
+        def total_size() -> tuple[float, str]:
+            text = _vm_metrics(base)
+            _, storage, index = parse_vm_metrics(text)
+            return storage + index, text
+
+        text = _wait_stable(total_size, "vm_data_size_bytes", 5, 300, clock, sleep)
+        rows, storage, index = parse_vm_metrics(text)
+        return VmRow(corpus.samples(), rows, storage, index)
+    finally:
+        container.remove()
