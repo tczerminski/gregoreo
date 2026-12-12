@@ -232,3 +232,10 @@ samples-per-series targets, and the report's chart.
    512 and 4096.
 3. **The final whole-branch review before the PR runs on the strongest
    available model.**
+4. **The Rust version will use these corpora**, both as input to its codec
+   and as the shared input for Rust-vs-Python differential tests. The format
+   must therefore be readable from Rust. JSON lines with zstd is (serde_json
+   and the zstd crate). The reader also offers `corpus_digest`, a sha256 over
+   a canonical byte layout documented in the module, and
+   `bench/corpus/README.md` records each corpus' digest. Two readers in two
+   languages agree when their digests agree.
