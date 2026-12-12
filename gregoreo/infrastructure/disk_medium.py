@@ -50,6 +50,7 @@ class FileOps:
         os.unlink(path)
 
     def sync_directory(self, path: str | os.PathLike) -> None:
+        # F_FULLFSYNC on macOS, fsync elsewhere, on an O_DIRECTORY fd.
         wal.sync_directory(path)
 
     def listdir(self, path: str | os.PathLike) -> list[str]:

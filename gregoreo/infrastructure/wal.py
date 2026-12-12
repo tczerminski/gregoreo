@@ -53,6 +53,14 @@ if hasattr(fcntl, "F_FULLFSYNC"):
         # Much slower than fsync (it is most of an append's cost, see the
         # benchmark), but fsync alone would make "durable" a lie on macOS.
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+
+    # A directory's entries need the drive flushed as much as a file's data:
+    # a retention unlink or a stale catalog generation's delete that sits in
+    # the drive's cache comes back after a power cut, beside the generation
+    # that replaced it, and the store can't start. F_FULLFSYNC works on a
+    # directory's fd. Options were a plain fsync (what this did: the entry
+    # reaches the drive, not its platter) or this.
+    _flush_directory = sync  # pragma: no cover (macOS only, see above)
 else:  # pragma: no cover (Linux only, see above)
     SYNC_METHOD = "fdatasync"
 
@@ -62,12 +70,22 @@ else:  # pragma: no cover (Linux only, see above)
         # to read appended records back) but skips timestamps nobody reads.
         os.fdatasync(fd)
 
+    # fsync, not fdatasync: a directory's entries are what must be durable,
+    # and fsync on the directory's fd is the call POSIX and the kernel
+    # document for it; fdatasync on a directory is left to each filesystem.
+    def _flush_directory(fd: int) -> None:
+        os.fsync(fd)
+
 
 def sync_directory(path: str | os.PathLike) -> None:
-    """Make changes to a directory's entries (e.g. a rename) durable."""
-    fd = os.open(path, os.O_RDONLY)
+    """Make changes to a directory's entries (a create, an unlink) durable."""
+    # O_DIRECTORY: a file at the path is NotADirectoryError here, not a file
+    # synced in the directory's place (a stray file named `wal`, say), which
+    # would make a later create in "it" look durable. O_CLOEXEC as for every
+    # fd we open: a child process must not inherit it.
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        os.fsync(fd)
+        _flush_directory(fd)
     finally:
         os.close(fd)
 
@@ -155,12 +173,18 @@ class WriteAheadLog:
         # clean without ever writing them. This handle's view (the page
         # cache) then holds bytes the disk may not: a recover() here would
         # read them back and treat them as durable, and append after them.
-        # So a failed sync poisons the handle for good; only a fresh open in
-        # a new process, after the store's fail-stop, reads what the disk
-        # really has. PostgreSQL panics on a failed fsync for the same
-        # reason. Options were retrying the sync (it reports success on the
-        # pages it dropped) or recovering in place (above); both trust data
-        # the kernel already lost.
+        # So a failed sync poisons the handle for good, and the process
+        # fail-stops (the Writer, exit 70): nothing more is built on what
+        # this handle has seen. A new process is no oracle either: it reads
+        # the same page cache, so if the kernel kept the pages and marked
+        # them clean, its recover() reads them, syncs (nothing to write) and
+        # trusts them. Only reads that bypass the cache (O_DIRECT) or a
+        # reboot would show what the disk has (docs/adr/0039, its limit).
+        # What the poison buys is that this process never adds to the
+        # damage. PostgreSQL panics on a failed fsync for the same reason.
+        # Options were retrying the sync (it reports success on the pages
+        # it dropped) or recovering in place (above); both build on data
+        # the kernel may already have lost.
         if self._sync_failed:
             raise OSError("WAL - a sync failed; only a new process may reopen this file")
 

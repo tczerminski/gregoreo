@@ -107,6 +107,57 @@ def test_sync_directory_accepts_a_directory(tmp_path):
     sync_directory(tmp_path)  # must not raise
 
 
+def test_a_directory_is_flushed_to_the_drive_as_a_file_is(tmp_path, monkeypatch):
+    # Retention's unlinks and a catalog generation's delete are durable only
+    # through the directory's sync; on macOS a plain fsync leaves them in the
+    # drive's cache, so a power cut could bring a deleted segment back beside
+    # a newer catalog generation. The directory gets the platform's full
+    # flush, through an fd opened as a directory and closed on exec.
+    import fcntl
+
+    from gregoreo.infrastructure.wal import sync_directory
+
+    calls = []
+    real_open, real_fcntl, real_fsync = os.open, fcntl.fcntl, os.fsync
+
+    def opening(path, flags, *rest):
+        calls.append(("open", flags))
+        return real_open(path, flags, *rest)
+
+    def controlling(fd, command, *rest):
+        calls.append(("fcntl", command))
+        return real_fcntl(fd, command, *rest)
+
+    def syncing(fd):
+        calls.append(("fsync", None))
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(fcntl, "fcntl", controlling)
+    monkeypatch.setattr(os, "fsync", syncing)
+    sync_directory(tmp_path)
+    monkeypatch.undo()
+    flags = calls[0][1]
+    assert calls[0][0] == "open"
+    assert flags & os.O_DIRECTORY and flags & os.O_CLOEXEC
+    assert flags & os.O_ACCMODE == os.O_RDONLY
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        assert calls[1:] == [("fcntl", fcntl.F_FULLFSYNC)]
+    else:
+        assert calls[1:] == [("fsync", None)]
+
+
+def test_a_file_is_not_synced_as_a_directory(tmp_path):
+    from gregoreo.infrastructure.wal import sync_directory
+
+    (tmp_path / "f").write_bytes(b"x")
+    before = _open_fds()
+    with pytest.raises(NotADirectoryError):
+        sync_directory(tmp_path / "f")
+    assert _open_fds() == before
+    assert (tmp_path / "f").read_bytes() == b"x"
+
+
 class _Ops(FileOps):
     """The real calls, with directory syncs noted and chosen calls failing."""
 

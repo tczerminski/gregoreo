@@ -431,6 +431,13 @@ def test_a_log_failure_fail_stops_the_writer_and_recovers(tmp_path, call, partly
             assert "short write" in str(cause)
         else:
             assert cause.errno == errno.ENOSPC
+        # "fsync-eio" passes partly because CachingOps is optimistic about a
+        # failed fsync: the bytes stay in its cache, still dirty, and the
+        # restart's recover() syncs them for real. Linux may instead mark
+        # them clean without writing them (fsyncgate), which no restart in
+        # the same boot can see; ADR 0039 names that limit. What this shows
+        # is the fail-stop and a recovery that holds every acknowledged
+        # batch, not that a lost write is found.
         with DiskMedium(ops.root, base_of, ops=ops) as m, _store(m, Clock(_LAST)) as s:
             s.append_batch(_batch(_LAST + 1))
         journal.acked.append(("batch", _LAST + 1))

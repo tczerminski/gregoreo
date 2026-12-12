@@ -73,8 +73,17 @@ append, cut a torn tail, refuse anything else (ADR 0003).
     existing one is fine), then syncs `wal/` and the root, since `wal/`
     may be a new entry in it. `wal/` itself is synced there once per
     medium, and after that by each create or unlink inside it.
-  - Files are synced with `F_FULLFSYNC` on macOS, `fsync` elsewhere
+  - Files are synced with `F_FULLFSYNC` on macOS, `fdatasync` on Linux
     (`wal.sync`), as before.
+  - Directories are synced with `F_FULLFSYNC` on macOS too, `fsync` on
+    Linux (`wal.sync_directory`), on an fd opened `O_RDONLY | O_DIRECTORY
+    | O_CLOEXEC`. A plain `fsync` on macOS hands the entry to the drive but
+    leaves it in the drive's cache. That was fine while a directory sync
+    only made a create durable, but retention's unlinks and a catalog
+    generation's delete now rely on it too: a deleted segment that comes
+    back after a power cut beside a newer catalog generation is a store
+    that can't start. `O_DIRECTORY` makes a file where a directory should be
+    (a stray `wal`) an error instead of a file synced in its place.
 - **One writer: an `flock` on the data directory.** `DiskMedium` opens the
   directory `O_RDONLY | O_DIRECTORY` and takes `flock(LOCK_EX | LOCK_NB)`
   on that fd for as long as it is open. A second open raises
