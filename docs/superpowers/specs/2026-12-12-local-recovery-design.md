@@ -1,6 +1,6 @@
 # Local recovery: a start that reads only local state, and memory bounded by the hot tail
 
-Status: draft (2026-12-12), waiting for the user's approval. This is stage 1 of cold storage; stage 2 (backends as output adapters) gets its own spec.
+Status: approved by the user (2026-12-12). This is stage 1 of cold storage; stage 2 (backends as output adapters) gets its own spec.
 
 ## Intent
 
