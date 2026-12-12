@@ -1,0 +1,274 @@
+# Gotchas
+
+Behaviour of gregoreo that is correct, deliberate, and still likely to surprise
+you. Each entry says what you might expect, what happens instead, why, and
+where the decision is recorded. The ADRs explain the reasoning in full; this
+page exists so you meet these on purpose, not in an incident.
+
+New entries are added whenever a change creates behaviour like this. A
+reviewer who finds a surprising behaviour missing here treats it as a finding.
+
+## Ingestion
+
+### An older sample of a series is refused, and vmagent then drops it
+
+- **You might expect:** samples that arrive late are stored in their place.
+- **What happens:** each series is kept in time order. A sample older than the
+  series' last one is refused (400 on remote write). vmagent does not retry a
+  400, so those samples are lost.
+- **What to do:** run vmagent with `-remoteWrite.queues=1`. With several queues,
+  blocks held back by a 503 or a slow write are retried by several workers at
+  once, and a newer block can overtake an older one.
+- **Why:** checks replay deterministically only over ordered input. Storing a
+  late sample but keeping it out of checks (watermark semantics) is a
+  candidate for later, not scheduled.
+- **Where:** README ("remote write"), ADR [0033](adr/0033-remote-write-ingestion.md).
+
+### One bad sample does not fail its batch
+
+- **You might expect:** a batch (a scrape, a remote-write request) is accepted or
+  refused as a whole.
+- **What happens:** bad samples (out of order, an empty label value, labels the
+  log can't encode) are rejected one by one and reported in the result. The
+  rest of the batch is written.
+- **Where:** README ("Group commit"), ADR [0013](adr/0013-group-commit-one-record-per-batch.md),
+  [0037](adr/0037-labels-normalized-at-ingest.md).
+
+## Checks
+
+### A check measures time from sample timestamps, never the wall clock
+
+- **You might expect:** `for_duration: 5m` means five minutes on the clock.
+- **What happens:** it means five minutes between sample timestamps. A series
+  that stops reporting never fires or resolves a check on its own: absence of
+  data is not a check, and belongs to a wall-clock system alert. A NaN sample
+  counts as no sample (Prometheus uses NaN as a staleness marker).
+- **Why:** so replaying the log reproduces every decision exactly.
+- **Where:** ADR [0005](adr/0005-data-time-in-checks.md).
+
+### A check warms up from the hot tail only, not from all retained data
+
+- **You might expect:** a check added at runtime, or one restarted without
+  saved memory, replays everything the log still holds.
+- **What happens:** it replays only the samples from the start of the newest
+  closed segment onward (the "hot tail"), on subscribe and on restart alike.
+  Older samples are still stored and readable; they just don't reach checks.
+  Series definitions, dropped series and HA leader changes still come from
+  the whole log. A check restored from a snapshot keeps its saved memory.
+- **Consequence:** a check with a long window (say `for_duration` longer than a
+  segment's span) may start without the history that would let it fire at
+  once. It fires once enough new samples arrive.
+- **Why:** checks work on fresh data, and compacted history (`.col`) never has
+  to be decoded for alerting.
+- **Where:** spec `docs/superpowers/specs/2026-12-12-segment-compaction-design.md`
+  ("Settled after the revisit's builder check"); narrows ADR
+  [0029](adr/0029-retention-ttl-per-tenant.md).
+
+### A check removed from config and added back is a new check
+
+- **You might expect:** re-adding a check with the same identity resumes where
+  it left off.
+- **What happens:** removing it closes the identity (`CheckRemoved`). Added back,
+  it starts fresh and warms up from the hot tail, even if the newest snapshot
+  still holds the memory of the old one.
+- **Why:** that memory would reach back across a period when the check didn't
+  exist.
+- **Where:** ADR [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
+  segment compaction spec (see the entry above).
+
+### Subscribing the same identity twice may restore the older memory
+
+- **What happens:** `store.subscribe` (a tool for tests and embedding, not a
+  config path) can subscribe a check whose identity is already in the newest
+  snapshot. If no segment rolled since, the next restart restores the memory
+  saved for the older object, which may differ from what the newer one held
+  just before the restart.
+- **Why it's accepted:** it can't happen through config, and at-least-once
+  delivery makes the possible repeated notification harmless.
+- **Where:** segment compaction spec; `subscribe` in `gregoreo/application/store.py`.
+
+### Where the hot tail starts depends on where segments rolled
+
+- **You might expect:** two stores fed the same samples warm a check up from the
+  same samples.
+- **What happens:** the hot tail is defined by position (the newest closed
+  segment), not by time. Facts take space in the log too: a store that
+  compacted wrote `SegmentCompacted` facts, so its segments can roll at other
+  samples, and its checks warm up from a slightly different first sample.
+- **Why:** a position rule needs no clock and is the same on subscribe and on
+  restart. A time rule would need a definition of "now".
+- **Where:** segment compaction spec.
+
+### A quarantine older than the hot tail still holds
+
+- **You might expect:** after a restart, a quarantined check is re-judged on
+  the samples it replays.
+- **What happens:** the `CheckQuarantined` fact decides, by its LSN, whatever the
+  check replays. A check quarantined by a sample before the hot tail stays out
+  from that sample on. No new fact is written, and `/status` shows the same
+  problem.
+- **Where:** ADR [0007](adr/0007-quarantine.md), [0038](adr/0038-problems-are-facts.md).
+
+## Delivery
+
+### A notification can arrive twice
+
+- **What happens:** delivery is at least once. After a crash, transitions whose
+  delivery wasn't recorded yet are sent again. A failing notifier stops the
+  round at the first failure and is retried later; it never fails ingestion.
+- **What to do:** deduplicate on `(check, series_id, lsn)`.
+- **Where:** ADR [0006](adr/0006-at-least-once-delivery.md),
+  [0009](adr/0009-delivered-records-in-the-wal.md).
+
+### Decisions made during warm-up are not sent
+
+- **What happens:** a check added at runtime replays the hot tail to rebuild its
+  state, but the alerts that replay decides are discarded, not delivered. Only
+  decisions on new samples go out.
+- **Where:** ADR [0006](adr/0006-at-least-once-delivery.md).
+
+## Storage
+
+### A fact can be gone from the log while its state lives on
+
+- **You might expect:** if `/status` reports a problem, the fact that started it is
+  in the log.
+- **What happens:** a fact such as `DeliveryFailing` is written once, when the
+  problem starts. Retention may delete its segment later; the state carries on
+  in every snapshot since. Ask `/status`, not the log, for the current state.
+- **Where:** ADR [0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
+  [0038](adr/0038-problems-are-facts.md).
+
+### Every append is synced, and a compacted segment costs one fsync per record
+
+- **What happens:** every write to the log (a batch, a fact, a piece of a `.col`)
+  is fsynced before it counts. Compaction writes a `.col` in 64 KiB records,
+  so its fsyncs scale with the segment's size, not with its number of series.
+- **Why:** the WAL is the only source of truth; nothing is acknowledged that a
+  power cut could take back.
+- **Where:** ADR [0003](adr/0003-sync-every-record-and-torn-tail-recovery.md),
+  [0039](adr/0039-the-disk-medium.md), segment compaction spec.
+
+### The newest closed segment is never compacted
+
+- **What happens:** every closed segment except the newest becomes `.col`. The
+  newest stays a plain `.seg`, because it is the hot tail checks read.
+- **Where:** segment compaction spec.
+
+### A segment spanning more than 2 GiB is not compacted
+
+- **What happens:** a segment longer than `MAX_COL_SPAN` (2**31 bytes) stays a
+  `.seg`; compaction skips it, and building one is refused.
+- **Why:** the bound is a format constant, checked before anything is
+  decompressed, so a forged `.col` can't make recovery inflate an unbounded
+  amount. A bound taken from the file itself would protect nothing.
+- **Where:** `gregoreo/infrastructure/compacted.py`, segment compaction spec.
+
+### How small a `.col` gets depends on your values
+
+- **What happens:** timestamps at a steady interval and values with few decimal
+  digits compress to about a byte per sample. Noisy floats (full-precision
+  measurements) don't fit the decimal form; they are stored as raw 8 bytes
+  and compress far less.
+- **Why:** compaction is lossless, bit for bit, NaN payloads included, so values
+  are never rounded to fit.
+- **Where:** `gregoreo/infrastructure/column_codec.py`, segment compaction spec.
+
+### The `.col` hash detects damage, it doesn't prove origin
+
+- **What happens:** the sha256 in `COL_END` catches torn or flipped bytes. Anyone
+  who can write to `wal/` can also recompute it.
+- **Why:** integrity, not authentication; protecting the data directory is the
+  filesystem's job.
+- **Where:** segment compaction spec.
+
+### A `.col` that belongs to another log is refused, not deleted
+
+- **What happens:** if `wal/` holds a `.col` whose log id isn't this log's (for
+  example, copied from another tenant), `serve` refuses to start and leaves the
+  file alone. It never deletes data it can't account for.
+- **Where:** segment compaction spec.
+
+## Operations
+
+### A corrupted log exits 65, and `serve` won't repair it
+
+- **What happens:** `serve` exits with 65 (`EX_DATAERR`) and one line on stderr.
+  A torn tail (an interrupted last write) is repaired silently; corruption
+  anywhere else is refused, so nothing is lost by guessing.
+- **Exit codes:**
+
+  | code | meaning |
+  |---|---|
+  | 0 | stopped by SIGTERM |
+  | 2 | bad usage, or the data directory is locked by another `serve` |
+  | 65 | corrupted log |
+  | 70 | log or I/O failure while running |
+  | 1 | anything else |
+
+- **Where:** ADR [0003](adr/0003-sync-every-record-and-torn-tail-recovery.md),
+  [0039](adr/0039-the-disk-medium.md).
+
+## Testing gregoreo
+
+Surprises met while testing gregoreo itself. They matter to anyone writing a
+test here, and to the Rust port, which is tested against this version.
+
+### A sleep is a lower bound, never a margin
+
+- **What happened:** a kill meant to land before `serve` bound slept up to
+  20 ms after start, on the reasoning that a start takes longer. A loaded
+  macOS CI runner overslept it past the bind, and the test failed.
+- **Rule:** a test must not depend on the scheduler being fast. Make the
+  condition hold by construction (here: kill at once, with no sleep) instead
+  of guessing a margin. Narrowing a margin only makes the flake rarer.
+- **Where:** `tests/test_kill9.py`.
+
+### `kill -9` does not lose unsynced data
+
+- **What happens:** killing a process leaves the page cache alone, so data
+  written but never fsynced survives. A missing fsync passes every kill test.
+- **Rule:** power cuts are tested by the system-call sweep
+  (`tests/test_disk_crashes.py`), which drops what wasn't synced, and by
+  LazyFS. Kill tests cover the real process: its threads, signals and
+  recovery.
+- **Where:** `tests/test_kill9.py`, ADR [0039](adr/0039-the-disk-medium.md).
+
+### A fuzz test that fails in its own setup tests nothing
+
+- **What happened:** a decoder fuzz test decompressed one record of a zstd
+  stream that spans several records. The setup raised before any decoder ran.
+  The test still looked like it was being exercised; Hypothesis stored the
+  failing example in its database and replayed it, which is how it surfaced.
+- **Rule:** build damaged inputs with the builder's own code (here
+  `compacted._stream_records`), not with a second copy of its layout, and
+  check that the damage actually reaches the decoder.
+- **Where:** `tests/test_fuzz_decoders.py`.
+
+### A `.col` record is not a unit you can decode alone
+
+- **What happens:** each column stream (`COL_RECORDS`, `COL_FRAME`, `COL_INDEX`)
+  is one zstd frame cut into 64 KiB records. Only the joined records
+  decompress. A test or tool that reads one record of a stream fails as soon
+  as a stream grows past one record, and small test data hides it.
+- **Where:** `gregoreo/infrastructure/compacted.py`, segment compaction spec.
+
+### A crash sweep must pin which states are allowed, not only that recovery works
+
+- **What happened:** a two-phase crash sweep accepted any checkpoint of the
+  protocol after the second crash. A restart that lost a durable
+  `SegmentCompacted` fact passed all 194 cuts. Now each phase may only reach
+  checkpoints at or after what the previous phase proved durable.
+- **Rule:** after a crash, the log must read as just before or just after the
+  step that was cut, and never as earlier than what was already durable.
+- **Where:** `tests/test_compaction_crashes.py`.
+
+### A reference model can be wrong too
+
+- **What happened:** the equivalence machine's model of check memory assumed a
+  check with no section in the newest snapshot starts over. It doesn't when
+  the check is quarantined, or when its identity was subscribed again with
+  no roll since. Random seeds found it; the store was right.
+- **Rule:** when a model and the store disagree, find out which one is wrong
+  before changing either, and write the answer into the model's docstring.
+- **Where:** `tests/test_snapshots.py`.

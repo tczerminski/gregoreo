@@ -560,6 +560,11 @@ doesn't promise to survive it).
 Why gregoreo is shaped this way, including the options it didn't take, is in
 [docs/adr](docs/adr/README.md), one record per decision.
 
+Behaviour that is deliberate but likely to surprise you (late samples refused,
+checks warming up from the hot tail only, notifications that can arrive twice,
+exit codes) is collected in [docs/gotchas.md](docs/gotchas.md), each entry
+with what to expect, why, and the ADR behind it.
+
 ## Development
 
 Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
