@@ -83,6 +83,31 @@ class Snapshot:
     must not quarantine again what it no longer knows was quarantined, nor
     write a second DeliveryFailing (problems as facts, "Where the open
     problems live"). Its default, none, is what a store without problems holds.
+
+    `newest_samples`: per series, its newest sample still held and the LSN
+    it was written at (local recovery, "Settled after the builder check"
+    1). Why: a start that replays only the hot tail must still answer
+    `latest` for a series whose newest sample lies in an older segment, as
+    live does, without reading that segment. Invariants (the codec refuses
+    anything else): each series is in `last_timestamps`, its sample is at
+    that series' time there (the registry's newest held sample always is),
+    and its LSN is below `lsn`. A series whose samples all left with their
+    segments has no entry here but keeps its time in `last_timestamps`, for
+    the out-of-order guard. Values are kept as written, NaN payloads
+    included, so compare them by their bits: NaN != NaN.
+
+    `manifest`: the closed segments retained at `lsn`, oldest first, each
+    as a ManifestEntry (range, chain hash, form, physical hash of a `.col`,
+    newest sample time, size on its medium); "Settled after the builder
+    check" 2 and 3. Why: a start checks every segment older than the hot
+    tail for presence, form and size against it instead of reading it, and
+    TTL retention picks what to delete by its newest sample times.
+    Invariants: contiguous (one entry's `end` is the next's `start`, as
+    retention only ever deletes the oldest), and the last ends at or below
+    `lsn` (a roll's snapshot names the segment just closed, ending at `lsn`).
+
+    Both default to empty, what a store with no held sample and no closed
+    segment holds; the store fills them at each roll.
     """
 
     lsn: int

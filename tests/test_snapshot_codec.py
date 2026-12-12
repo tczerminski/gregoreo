@@ -891,16 +891,37 @@ def test_a_manifest_entry_that_names_no_segment_is_refused(change, match):
 @pytest.mark.parametrize(
     ("change", "match"),
     [
-        (dict(newest_samples={SeriesId(3): (Sample(100, 1.0), 40)}), "not in"),
-        (dict(newest_samples={SeriesId(1): (Sample(11, 1.0), 40)}), "time"),
-        (dict(newest_samples={SeriesId(1): (Sample(10, 1.0), 4096)}), "not below"),
-        (dict(newest_samples={SeriesId(1): (Sample(10, 1.0), -1)}), "can't be encoded"),
-        (dict(manifest=(dataclasses.replace(_COL, end=4097),)), "after its snapshot"),
+        pytest.param(
+            dict(newest_samples={SeriesId(3): (Sample(100, 1.0), 40)}),
+            "not in",
+            id="newest-sample-of-a-series-not-in-last_timestamps",
+        ),
+        pytest.param(
+            dict(newest_samples={SeriesId(1): (Sample(11, 1.0), 40)}),
+            "time",
+            id="newest-sample-off-its-series-time",
+        ),
+        pytest.param(
+            dict(newest_samples={SeriesId(1): (Sample(10, 1.0), 4096)}),
+            "not below",
+            id="newest-sample-at-the-snapshot-lsn",
+        ),
+        pytest.param(
+            dict(newest_samples={SeriesId(1): (Sample(10, 1.0), -1)}),
+            "can't be encoded",
+            id="newest-sample-at-a-negative-lsn",
+        ),
+        pytest.param(
+            dict(manifest=(dataclasses.replace(_COL, end=4097),)),
+            "after its snapshot",
+            id="manifest-ending-after-the-snapshot",
+        ),
     ],
 )
-def test_encode_refuses_a_newest_sample_off_its_series_time(change, match):
-    # And every other newest sample or manifest the decoder would refuse:
-    # the encoder never writes what does not decode back to itself.
+def test_encode_refuses_what_decode_would(change, match):
+    # The encoder never writes what does not decode back to itself: a
+    # snapshot the decoder refuses would turn the next start into exit 65,
+    # so the roll that tries to write it fails instead, where the bug is.
     with pytest.raises(ValueError, match=match):
         snapshot_codec.encode(_snapshot(**change))
 

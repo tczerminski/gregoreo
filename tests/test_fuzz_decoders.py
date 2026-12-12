@@ -17,7 +17,7 @@ from compression import zstd
 from email.message import Message
 
 import zstandard
-from hypothesis import assume, event, given, settings
+from hypothesis import assume, event, example, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.domain import (
@@ -1149,13 +1149,9 @@ def _newest_samples(draw, last_timestamps: dict, below: int):
     """Newest samples as a snapshot at LSN `below` holds them: some of its
     series, each at that series' newest time, any value bits (NaN payloads,
     -0.0, the infinities), written below the snapshot."""
-    if below < 1:
+    if below < 1 or not last_timestamps:
         return {}
-    series = (
-        draw(st.lists(st.sampled_from(sorted(last_timestamps)), unique=True))
-        if (last_timestamps)
-        else []
-    )
+    series = draw(st.lists(st.sampled_from(sorted(last_timestamps)), unique=True))
     return {
         series_id: (
             Sample(last_timestamps[series_id], _float_of(draw(_U64))),
@@ -1209,7 +1205,30 @@ def _value_bits(snapshot: Snapshot) -> Snapshot:
     )
 
 
+# Always run, whatever the profile draws: a `.col` beside a `.seg` in the
+# manifest (about 8% of drawn examples hold a `.col`), and a newest sample
+# whose value is a NaN with a payload (its bits must survive, NaN != NaN).
+_HELD_NAN = Sample(100, _float_of(0x7FF0000000000002))
+_BOTH_FORMS = (
+    ManifestEntry(0, 1000, bytes(range(32)), False, None, None, 1000),
+    ManifestEntry(1000, 4096, bytes(32), True, bytes(range(32)), 2**64 - 1, 77),
+)
+
+
 @given(_snapshots())
+@example(
+    Snapshot(
+        4096,
+        {},
+        (),
+        -1,
+        OpenAlertsState((), ()),
+        {SeriesId(3): 100},
+        None,
+        newest_samples={SeriesId(3): (_HELD_NAN, 40)},
+        manifest=_BOTH_FORMS,
+    )
+)
 def test_a_valid_snapshot_round_trips(snapshot):
     payloads = snapshot_codec.encode(snapshot)
     assert all(0 < len(p) <= MAX_PAYLOAD_SIZE for p in payloads)
