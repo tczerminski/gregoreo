@@ -23,6 +23,7 @@ from bench.corpus_compare import (
     VmRow,
     measure_gregoreo,
     measure_vm,
+    parse_vm_activity,
     parse_vm_metrics,
     requests,
     segment_size_for,
@@ -217,6 +218,33 @@ def test_parse_vm_metrics_sums_storage_types_and_keeps_indexdb_apart():
     assert parse_vm_metrics(METRICS) == (100, 1234, 57)
 
 
+def test_parse_vm_metrics_counts_the_inmemory_storage_type_as_storage():
+    # `storage/inmemory` is a real type in v1.158.0: samples not yet in a
+    # file part. The prefix rule is `storage/*` for bytes and `not indexdb/*`
+    # for rows, so a type that is added later is not silently dropped.
+    text = (
+        'vm_data_size_bytes{type="storage/inmemory"} 5\n'
+        'vm_data_size_bytes{type="storage/metaindex"} 2\n'
+        'vm_data_size_bytes{type="indexdb/metaindex"} 3\n'
+        'vm_rows{type="storage/inmemory"} 11\n'
+        'vm_rows{type="indexdb/inmemory"} 99\n'
+    )
+    assert parse_vm_metrics(text) == (11, 7, 3)
+
+
+def test_parse_vm_activity_sums_merges_and_pending_rows_over_every_type():
+    text = (
+        'vm_active_merges{type="storage/small"} 1\n'
+        'vm_active_merges{type="indexdb/file"} 2\n'
+        'vm_merges_total{type="storage/big"} 10\n'
+        'vm_merges_total{type="indexdb/inmemory"} 5\n'
+        'vm_pending_rows{type="storage"} 4\n'
+        'vm_pending_rows{type="indexdb"} 6\n'
+        'vm_merges_total_other{type="x"} 99\n'
+    )
+    assert parse_vm_activity(text) == (3, 15, 10)
+
+
 def test_parse_vm_metrics_of_an_empty_scrape_is_zero():
     assert parse_vm_metrics("") == (0, 0, 0)
 
@@ -230,20 +258,38 @@ def test_vm_row_divides_by_the_samples_sent_not_by_the_rows_stored():
 class StubVictoriaMetrics:
     """The endpoints `measure_vm` uses, over a real socket, with the numbers a test sets.
 
-    `/metrics` shows `rows` stored so far (every sample POSTed, unless
-    `drop` of them are not kept) once `/internal/force_flush` was called
-    (VictoriaMetrics buffers rows in memory first), and the sizes from
-    `sizes` (a list: one entry per scrape, the last repeated), so a test can
-    make the size keep changing. `calls` is the order things were called in.
+    `/metrics` shows `rows` stored so far (every sample POSTed, less `drop`)
+    once `/internal/force_flush` was called. `sizes` and `actives` are the
+    storage size and the merges running, one entry per scrape since
+    `/internal/force_merge` was called (the last repeated), so a test can
+    make a size stay flat during a merge and drop at its end. `merges` is
+    whether the merge counter rises when force_merge is called (a node with
+    nothing to merge leaves it alone). `fail_write` makes a write answer
+    500; `fail_scrape_after` makes every scrape from that number on answer
+    500. `calls` is the order things were called in.
     """
 
-    def __init__(self, drop: int = 0, sizes: list[int] | None = None):
+    def __init__(
+        self,
+        drop: int = 0,
+        sizes: list[int] | None = None,
+        actives: list[int] | None = None,
+        merges: bool = True,
+        fail_write: bool = False,
+        fail_scrape_after: int | None = None,
+    ):
         self.calls: list[str] = []
         self.received = 0
         self.flushed = False
+        self.merge_called = False
         self.drop = drop
         self.sizes = sizes or [500]
+        self.actives = actives or [0]
+        self.merges = merges
+        self.fail_write = fail_write
+        self.fail_scrape_after = fail_scrape_after
         self.scrapes = 0
+        self.since_merge = 0
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -253,21 +299,39 @@ class StubVictoriaMetrics:
                     stub.received += len(decode(body))
                     stub.calls.append("write")
                     stub.headers = dict(self.headers)
+                    if stub.fail_write:
+                        self.send_response(500)
+                        self.end_headers()
+                        return
                 else:
                     stub.calls.append(self.path)
                     stub.flushed = stub.flushed or self.path == "/internal/force_flush"
+                    if self.path == "/internal/force_merge":
+                        stub.merge_called = True
                 self.send_response(204)
                 self.end_headers()
 
             def do_GET(self):
                 stub.calls.append(self.path)
-                size = stub.sizes[min(stub.scrapes, len(stub.sizes) - 1)]
                 stub.scrapes += 1
+                if stub.fail_scrape_after is not None and stub.scrapes > stub.fail_scrape_after:
+                    self.send_response(500)
+                    self.end_headers()
+                    return
+                n = stub.since_merge if stub.merge_called else 0
+                size = stub.sizes[min(n, len(stub.sizes) - 1)]
+                active = stub.actives[min(n, len(stub.actives) - 1)] if stub.merge_called else 0
+                total = 1 if stub.merge_called and stub.merges else 0
+                if stub.merge_called:
+                    stub.since_merge += 1
                 rows = max(stub.received - stub.drop, 0) if stub.flushed else 0
                 text = (
                     f'vm_rows{{type="storage/small"}} {rows}\n'
                     f'vm_data_size_bytes{{type="storage/small"}} {size}\n'
                     'vm_data_size_bytes{type="indexdb/file"} 40\n'
+                    f'vm_active_merges{{type="storage/big"}} {active}\n'
+                    f'vm_merges_total{{type="storage/big"}} {total}\n'
+                    'vm_pending_rows{type="storage"} 0\n'
                 )
                 self.send_response(200)
                 self.end_headers()
@@ -373,11 +437,59 @@ def test_measure_vm_waits_until_the_size_stops_changing(stub):
     assert row.storage_bytes == 500
 
 
+def test_measure_vm_takes_the_size_after_a_merge_that_kept_it_flat(stub):
+    # force_merge returns at once and the merge writes to a temporary part:
+    # the size stays at 300 for 15 s (30 polls) while a merge is active, then
+    # drops to 100 when it ends. A wait on a flat size alone returns 300.
+    s = stub(sizes=[300] * 30 + [100], actives=[1] * 30 + [0])
+    row, _ = run_vm(synthetic(2, 5), s)
+    assert row.storage_bytes == 100
+
+
+def test_measure_vm_with_nothing_to_merge_takes_the_size_after_the_grace(stub):
+    # No merge ever shows (the counter does not rise, none runs): after the
+    # grace the size is taken as final.
+    s = stub(sizes=[300], merges=False)
+    row, _ = run_vm(synthetic(2, 5), s)
+    assert row.storage_bytes == 300
+
+
 def test_measure_vm_times_out_with_the_last_metrics_attached(stub):
     # A size that never settles (it grows on every scrape).
     s = stub(sizes=list(range(1, 1000)))
     with pytest.raises(TimeoutError, match=r"vm_data_size_bytes\{type=\"storage/small\"\} \d+"):
         run_vm(synthetic(2, 5), s)
+
+
+def test_measure_vm_times_out_when_a_merge_never_ends(stub):
+    s = stub(sizes=[300], actives=[1])
+    with pytest.raises(TimeoutError, match=r"(?s)the merge did not settle.*vm_active_merges"):
+        run_vm(synthetic(2, 5), s)
+
+
+def test_measure_vm_refuses_an_empty_corpus_before_starting_a_container(stub):
+    s = stub()
+    runtime = StubRuntime(s)
+    with pytest.raises(ValueError, match="no samples"):
+        measure_vm(Corpus({}, ()), runtime=runtime)
+    assert runtime.started == []
+
+
+def test_measure_vm_carries_the_last_metrics_when_a_scrape_fails_in_a_wait(stub):
+    # The first scrapes work (the flush wait), later ones answer 500.
+    s = stub(fail_scrape_after=2)
+    with pytest.raises(OSError, match=r"500.*last /metrics:\nvm_rows") as error:
+        run_vm(synthetic(2, 5), s)
+    assert not isinstance(error.value, TimeoutError)
+
+
+def test_measure_vm_says_so_when_a_write_fails_before_any_metrics_were_read(stub):
+    s = stub(fail_write=True)
+    runtime = StubRuntime(s)
+    time_ = FakeTime()
+    with pytest.raises(OSError, match=r"500.*last /metrics:\n\(none read yet\)"):
+        measure_vm(synthetic(2, 5), runtime=runtime, clock=time_.clock, sleep=time_.sleep)
+    assert runtime.removed
 
 
 def test_measure_vm_removes_its_container_when_a_write_is_refused(stub):
