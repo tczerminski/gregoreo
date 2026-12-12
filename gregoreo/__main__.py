@@ -19,8 +19,11 @@ Exit codes:
   recovery replays the log. The same for any other system call that fails
   while the medium or the store opens (ENOSPC, EIO), with one line on
   stderr.
-- 1, with Python's traceback, for anything else, a corrupted log
-  (WalCorrupted) included.
+- 65 (EX_DATAERR) when the log is corrupted (WalCorrupted while the store
+  opens): one line on stderr naming the data directory and the damage.
+  Restarting can't repair it, so a supervisor must stop and page a human,
+  not loop; a code of its own lets it tell this from 70 (ADR 0039).
+- 1, with Python's traceback, for anything else.
 
 Its only output is one line on stderr once bound, `gregoreo listening on
 HOST:PORT`, which says the port when `--port 0` asked for any.
@@ -42,9 +45,11 @@ from gregoreo.config import Config, load_config
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.infrastructure.http_ingest import serve
 from gregoreo.infrastructure.tenant_log import base_of
+from gregoreo.infrastructure.wal import WalCorrupted
 
 EXIT_USAGE = 2
 EXIT_LOG_FAILURE = 70  # writer.exit_process's code
+EXIT_CORRUPTED = 65  # sysexits.h EX_DATAERR: the input data was incorrect
 
 
 class _Refused(Exception):
@@ -118,10 +123,18 @@ def _serve(
             # between the check and the use, or this: the operation itself
             # is the test. Nothing was created, since the create is what
             # failed; recovery creates no file before its first one.
-            # WalCorrupted is not an OSError: it keeps 1 and its traceback
-            # until the user decides whether corruption gets a code of its
-            # own.
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+        except WalCorrupted as error:
+            # Recovery found a log it can't trust (a bad CRC, a gap between
+            # segments). Options were 1 with the traceback (what this was:
+            # a supervisor that restarts on any failure restarts into the
+            # same corruption forever), 70 (the same loop, by design: 70
+            # means "restart me"), or a code of its own, 65 (EX_DATAERR),
+            # which a supervisor can list as "don't restart". The one line
+            # carries what the traceback said that matters: which file and
+            # where.
+            line = f"data directory {data}: corrupted log: {error}"
+            raise _Refused(line, EXIT_CORRUPTED) from None
         # serve owns the store from here and closes it when it returns; the
         # medium (this `with`) closes after it, releasing the directory.
         bound = False

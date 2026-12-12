@@ -262,8 +262,8 @@ Added 2026-12-12, after Tasks 1 to 5. The text above is kept as approved;
   (fsyncgate).
 - **Exit codes are more than "70 on a log failure":** 2 for usage, bad
   directories, a directory in use or a port in use; 70 also for an
-  `OSError` while the store opens; 1 for `WalCorrupted`, whose dedicated
-  code (such as 65) is an open user decision.
+  `OSError` while the store opens; 65 (`EX_DATAERR`) for `WalCorrupted`
+  while the store opens (the user's decision, 2026-12-12); 1 otherwise.
 - **The crash test's rule** is "every acknowledged batch present, or
   missing only as a prefix that retention deleted", not "every
   acknowledged batch present": the kill test runs retention, which

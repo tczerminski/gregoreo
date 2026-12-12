@@ -278,12 +278,17 @@ server and the writer). One tenant per process.
     mount or a stray `wal` file gave 70: a supervisor restarting into the
     same refusal forever. The option was keeping the split by call and
     adding exceptions to it.
-  - **1**, with Python's traceback, for anything else, `WalCorrupted`
-    included.
-  - **Open, the user's decision:** whether `WalCorrupted` gets a code of
-    its own, such as 65 (`EX_DATAERR`). A supervisor that restarts on any
-    nonzero exit loops forever on a corrupted log; a dedicated code lets it
-    stop and page a human instead. Until decided, it stays 1.
+  - **65** (`EX_DATAERR`) when recovery finds the log corrupted
+    (`WalCorrupted` while the store opens: a bad CRC, a gap between
+    segments, segments without a catalog), with one line on stderr naming
+    the data directory and the damage. Decided by the user on 2026-12-12.
+    A restart can't repair a corrupted log, so the supervisor must stop
+    and page a human. Options were 1 with the traceback (what it was: a
+    supervisor that restarts on any nonzero exit loops forever) or 70
+    (the same loop, by design, since 70 means "restart me"). A code of its
+    own lets a supervisor list it as "don't restart", e.g. systemd's
+    `RestartPreventExitStatus=65`.
+  - **1**, with Python's traceback, for anything else.
 
 ### Four test levels, and what each can and cannot see
 
@@ -375,6 +380,7 @@ that fills up on command, which isn't portable.
 - The data directory's layout is now a format: `wal/<start:020d>.seg`,
   `series.<lsn:020d>.catalog`, `audit.log`. Changing it later needs a
   migration.
-- `WalCorrupted`'s exit code is open (above).
+- A supervisor that restarts on failure should be told not to restart on
+  65 (above); one that doesn't still loops, as it would have on 1.
 - The shared-`Config` hazard stays latent until a reload or in-process
   reopen exists; the guard is named above.

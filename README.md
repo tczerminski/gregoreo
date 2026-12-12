@@ -304,9 +304,10 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
   `--data`, a data directory in use, a port in use; one line on stderr,
   nothing created. 70 after a log failure (fail-stop; a supervisor restarts
   it and recovery replays the log), also when the log can't be opened for
-  a disk error such as ENOSPC. 1, with a traceback, for anything else,
-  including a corrupted log (`WalCorrupted`; whether it gets its own code
-  is open, ADR 0039).
+  a disk error such as ENOSPC. 65 (`EX_DATAERR`) when the log is
+  corrupted: a restart can't fix it, so tell the supervisor not to restart
+  on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data
+  directory (ADR 0039). 1, with a traceback, for anything else.
 - **No notifier yet, on purpose.** `serve` runs with a notifier that
   refuses every delivery. Alerts are decided, written to the log and the
   audit, and stay pending; `/status` answers 503 with `delivery_failing`.

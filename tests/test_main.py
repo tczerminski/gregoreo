@@ -271,11 +271,22 @@ def test_data_in_the_config_directory_exits_2_and_creates_nothing(capsys, tmp_pa
     assert tree(tmp_path) == before
 
 
-def test_a_corrupted_log_keeps_its_traceback_and_exit_1(monkeypatch, config, data):
-    # Whether corruption gets an exit code of its own is the user's call.
+def test_a_corrupted_log_exits_65_with_one_line(monkeypatch, capsys, config, data):
+    # EX_DATAERR, not 70: a restart can't repair it, so a supervisor must
+    # be able to tell it from a disk failure and stop (ADR 0039).
     monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(WalCorrupted("bad CRC")))
-    with pytest.raises(WalCorrupted):
-        main(serve_argv(config, data))
+    err = refused(capsys, serve_argv(config, data), code=65)
+    assert err == f"data directory {data}: corrupted log: bad CRC\n"
+    with DiskMedium(data, base_of):  # the medium was closed: the lock is free
+        pass
+
+
+def test_a_real_corrupted_data_directory_exits_65(capsys, config, data):
+    # No mock: recovery itself meets a segment it can't trust.
+    (data / "wal").mkdir()
+    (data / "wal" / f"{0:020d}.seg").write_bytes(b"not a log" * 8)
+    err = refused(capsys, serve_argv(config, data), code=65)
+    assert err.startswith(f"data directory {data}: corrupted log: ")
 
 
 def test_a_port_in_use_exits_2(capsys, config, data):
