@@ -9,6 +9,7 @@ import contextlib
 import hashlib
 import struct
 import zlib
+from compression import zstd
 from email.message import Message
 
 import zstandard
@@ -77,6 +78,14 @@ from gregoreo.infrastructure.audit_log import (
     encode_write,
     kind_of,
     write_records,
+)
+from gregoreo.infrastructure.column_codec import (
+    decode_block,
+    decode_timestamps,
+    decode_values,
+    encode_block,
+    encode_timestamps,
+    encode_values,
 )
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
@@ -1353,3 +1362,84 @@ def test_the_text_parser_gives_the_same_with_a_warm_cache(body, now_ms):
     assert _same(parser.parse(body, now_ms)) == _same(first)  # the second parse hits the cache
     # A cache too small to hold anything (the other branch) agrees as well.
     assert _same(TextParser(max_cached=0).parse(body, now_ms)) == _same(first)
+
+
+# The column codec (segment compaction): arbitrary bytes, and damaged real
+# streams so fuzzing goes past the first varint. A decoder that accepts bytes
+# re-encodes what it returned to exactly those bytes: the streams have one
+# encoding per input, so a damaged stream is refused, never read as other data.
+_COLUMN_FLOATS = st.floats() | st.integers(0, 2**64 - 1).map(
+    lambda bits: struct.unpack("<d", struct.pack("<Q", bits))[0]
+)
+
+
+def _damaged(data: bytes, draw) -> bytes:
+    raw = bytearray(data)
+    for _ in range(draw(st.integers(0, 3))):
+        if raw:
+            raw[draw(st.integers(0, len(raw) - 1))] = draw(st.integers(0, 255))
+    del raw[draw(st.integers(0, len(raw))) :]
+    return bytes(raw) + draw(st.binary(max_size=4))
+
+
+def _timestamps_exact_or_refused(data: bytes, count: int) -> None:
+    try:
+        timestamps = decode_timestamps(data, count)
+    except WalCorrupted:
+        return
+    assert encode_timestamps(timestamps) == data
+
+
+def _values_exact_or_refused(data: bytes, count: int) -> None:
+    try:
+        values = decode_values(data, count)
+    except WalCorrupted:
+        return
+    assert encode_values(values) == data
+
+
+def _block_exact_or_refused(payload: bytes) -> None:
+    try:
+        timestamps, values = decode_block(payload)
+    except WalCorrupted:
+        return
+    # zstd frames are not canonical (levels, checksums), the streams are.
+    assert zstd.decompress(encode_block(timestamps, values)) == zstd.decompress(payload)
+
+
+@given(st.binary(max_size=64), st.integers(-1, 12))
+def test_any_bytes_as_timestamps_decode_exactly_or_are_corruption(data, count):
+    _timestamps_exact_or_refused(data, count)
+
+
+@given(st.binary(max_size=64), st.integers(-1, 12))
+def test_any_bytes_as_values_decode_exactly_or_are_corruption(data, count):
+    _values_exact_or_refused(data, count)
+
+
+@given(st.lists(_INT64, max_size=8), st.data())
+def test_damaged_timestamps_decode_exactly_or_are_corruption(timestamps, data):
+    damaged = _damaged(encode_timestamps(timestamps), data.draw)
+    _timestamps_exact_or_refused(damaged, len(timestamps) + data.draw(st.integers(-1, 1)))
+
+
+@given(st.lists(_COLUMN_FLOATS | st.sampled_from([0.5, 1.0, 12.3, 100.0]), max_size=8), st.data())
+def test_damaged_values_decode_exactly_or_are_corruption(values, data):
+    damaged = _damaged(encode_values(values), data.draw)
+    _values_exact_or_refused(damaged, len(values) + data.draw(st.integers(-1, 1)))
+
+
+@given(st.binary(max_size=64), st.booleans())
+def test_any_bytes_as_a_column_block_decode_exactly_or_are_corruption(data, with_magic):
+    _block_exact_or_refused((_ZSTD_MAGIC if with_magic else b"") + data)
+
+
+@given(st.lists(st.tuples(_INT64, _COLUMN_FLOATS), max_size=6), st.data())
+def test_a_damaged_column_block_decodes_exactly_or_is_corruption(pairs, data):
+    # Damage under the frame (a valid frame of damaged streams) reaches the
+    # stream decoders; damage to the frame itself reaches zstd's.
+    streams = zstd.decompress(encode_block([t for t, _ in pairs], [v for _, v in pairs]))
+    if data.draw(st.booleans()):
+        _block_exact_or_refused(zstd.compress(_damaged(streams, data.draw)))
+    else:
+        _block_exact_or_refused(_damaged(zstd.compress(streams), data.draw))
