@@ -110,31 +110,41 @@ def encode_record(lsn: int, rtype: int, payload: bytes) -> bytes:
     return _HEADER.pack(_checksum(payload, rtype, lsn), len(payload), lsn, rtype) + payload
 
 
-def _record_at(read: Callable[[int, int], bytes], offset: int, lsn: int) -> tuple[int, bytes]:
+def _valid_at(read: Callable[[int, int], bytes], offset: int, lsn: int) -> tuple[int, bytes] | None:
     """The (rtype, payload) of the record at `offset`, whose LSN must be `lsn`;
-    _InvalidRecord if the bytes there are not one.
+    None if the bytes there are not one.
 
     `read(size, offset)` returns at most `size` bytes from `offset`, fewer
     at the end. The one definition of a valid record, shared by recovery's
-    `_scan` (reading the file) and `parse_records` (reading bytes): two
-    parsers of one format that must agree, pinned to each other by a
-    differential test (tests/test_fuzz_decoders.py). Options were a copy of
-    the check in each (what this was: they could drift apart unseen) or this.
+    `_scan` (reading the file), `parse_records` (reading bytes) through
+    `_record_at`, and the torn-tail search (`_valid_record_after`): parsers
+    of one format that must agree, pinned to each other by differential
+    tests (tests/test_fuzz_decoders.py). Options were a copy of the check in
+    each (what this was: three, which could drift apart unseen) or this.
+    None rather than a raise: the torn-tail search asks it at every byte
+    of a file, and almost every byte is no record.
     """
     header = read(_HEADER.size, offset)
     if len(header) < _HEADER.size:
-        raise _InvalidRecord(lsn)
+        return None
     checksum, length, stored, rtype = _HEADER.unpack(header)
-    # Read no more than the cap: the length is not trusted yet.
-    payload = read(min(length, MAX_PAYLOAD_SIZE), offset + _HEADER.size)
-    valid = (
-        stored == lsn
-        and MAX_PAYLOAD_SIZE >= length == len(payload)
-        and checksum == _checksum(payload, rtype, lsn)
-    )
-    if not valid:
-        raise _InvalidRecord(lsn)
+    # Checked before the payload is read: the length is not trusted yet, and
+    # the LSN check alone rules out nearly every position the search tries.
+    if stored != lsn or length > MAX_PAYLOAD_SIZE:
+        return None
+    payload = read(length, offset + _HEADER.size)
+    if length != len(payload) or checksum != _checksum(payload, rtype, lsn):
+        return None
     return rtype, payload
+
+
+def _record_at(read: Callable[[int, int], bytes], offset: int, lsn: int) -> tuple[int, bytes]:
+    """`_valid_at`, for a reader that expects a record there: _InvalidRecord if
+    the bytes at `offset` are not one."""
+    record = _valid_at(read, offset, lsn)
+    if record is None:
+        raise _InvalidRecord(lsn)
+    return record
 
 
 def parse_records(data: bytes, base: int) -> list[tuple[int, int, bytes]]:
@@ -435,16 +445,15 @@ class WriteAheadLog:
         # once, and only when recovery found an invalid record.
         offset = lsn - self._base
         data = self._ops.pread(self._fd, end - lsn, offset)
-        for pos in range(1, len(data) - _HEADER.size + 1):
-            checksum, length, record_lsn, rtype = _HEADER.unpack_from(data, pos)
-            if record_lsn != lsn + pos or length > MAX_PAYLOAD_SIZE:
-                continue
-            start = pos + _HEADER.size
-            if start + length > len(data):
-                continue
-            if checksum == _checksum(data[start : start + length], rtype, record_lsn):
-                return True
-        return False
+
+        def read(size: int, at: int) -> bytes:
+            return data[at : at + size]
+
+        # The record check every reader uses (_valid_at), at every position.
+        return any(
+            _valid_at(read, pos, lsn + pos) is not None
+            for pos in range(1, len(data) - _HEADER.size + 1)
+        )
 
     def _scan(self, start: int, stop: int) -> Iterator[tuple[int, int, bytes]]:
         """Records with LSNs in [start, stop); the file's offset is LSN - base."""

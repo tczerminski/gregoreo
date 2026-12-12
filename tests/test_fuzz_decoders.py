@@ -395,6 +395,43 @@ def test_parse_records_accepts_exactly_what_recovery_accepts_whole(
 
 
 @settings(deadline=None)
+@given(_RECORDS, st.integers(0, 2**40), st.data())
+def test_the_torn_tail_search_finds_a_record_exactly_where_parse_records_does(
+    tmp_path_factory, records, base, data
+):
+    # Recovery tells a torn tail from corruption by searching every byte
+    # after an invalid record for a valid one (_valid_record_after). A
+    # differential test against the strict parser, which shares its record
+    # check (wal._valid_at) but not its search: a record starts at a
+    # position exactly when parse_records reads some span from there as
+    # one record. Images with a record damaged, cut or followed by noise, so
+    # both answers are drawn.
+    image, _ = _image(base, records)
+    raw = bytearray(image + data.draw(st.binary(max_size=24), label="noise"))
+    if raw:
+        at = data.draw(st.integers(0, len(raw) - 1), label="flip at")
+        raw[at] ^= data.draw(st.integers(1, 255), label="xor")
+    path = tmp_path_factory.mktemp("wal") / "log"
+    path.write_bytes(bytes(raw))
+    wal = WriteAheadLog(path, base)
+    try:
+        found = wal._valid_record_after(base, base + len(raw))
+    finally:
+        wal.close()
+
+    def one_record_at(pos: int) -> bool:
+        for stop in range(pos + 1, len(raw) + 1):
+            try:
+                if len(parse_records(bytes(raw[pos:stop]), base + pos)) == 1:
+                    return True
+            except WalCorrupted:
+                continue
+        return False
+
+    assert found == any(one_record_at(pos) for pos in range(1, len(raw)))
+
+
+@settings(deadline=None)
 @given(st.data())
 def test_a_damaged_closed_segment_builds_or_is_corruption(tmp_path_factory, data):
     # The child's whole read: bytes on disk to a `.col`. A damaged segment
