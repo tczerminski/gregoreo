@@ -3,8 +3,10 @@
 The process's composition (spec 2026-12-12-disk-medium-design.md, "The
 entry point"): the tenant's config from `--config` (`load_config`), its log
 on a `DiskMedium` in `--data`, the store over both (`open_tenant_store`)
-with the `Refusing` notifier, and the HTTP server (`serve`). One tenant per
-process.
+with the `Refusing` notifier, the HTTP server (`serve`), and the segment
+compaction in the background (`disk_compactor`: a spawned child builds,
+the writer writes; spec 2026-12-12-segment-compaction-design.md). One
+tenant per process.
 
 Exit codes:
 - 0 after SIGTERM or SIGINT: the server stops, the store and then the
@@ -42,6 +44,7 @@ from typing import Any
 from gregoreo import open_tenant_store
 from gregoreo.application.delivery import Refusing
 from gregoreo.config import Config, load_config
+from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.infrastructure.http_ingest import serve
 from gregoreo.infrastructure.tenant_log import base_of
@@ -144,8 +147,11 @@ def _serve(
             bound = True
             _ready(server, on_signal)
 
+        # Segment compaction in the background (compactor.py): a spawned
+        # child builds each closed segment's `.col` from its file in
+        # `data`, the writer appends it between batches.
         try:
-            serve(store, host, port, ready=ready)
+            serve(store, host, port, ready=ready, compactor=disk_compactor(store, data_root))
         except OSError as error:
             if bound:
                 raise

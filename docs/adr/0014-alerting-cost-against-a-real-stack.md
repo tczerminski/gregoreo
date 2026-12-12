@@ -261,3 +261,42 @@ and 130 MiB alone), so RSS differences of about 10 MiB mean nothing here.
 - **Not run:** N=10,000 and 100,000 (the full preset, 1 h 40 min), `--ha`
   and `--protocol text` on the disk medium. Nothing here suggests that their
   order changes; the next full CI run on master will show it.
+
+## Compacted segments (2026-12-12)
+
+ADR 0040 compacts every closed segment but the newest into a columnar
+`.col`. Disk is one of the four columns above, and the one compaction
+exists for, so its effect is recorded here; the full method and the
+per-segment rows are in ADR 0040, "Measurements".
+
+- **Bytes per sample, real data.** Prometheus v3.17.0 scraping a real
+  node_exporter (641 series) every second, remote writing to gregoreo
+  with compaction on (`tests/containers/test_compacted_size.py`, Podman,
+  M3 Pro). Each `.col` against the `.seg` it replaced, whole files:
+
+  | segment_size | samples per series per segment | `.seg` | `.col` | ratio |
+  |---|---|---|---|---|
+  | 1 MiB | 62 to 66 | 26.00 B/sample | 2.43 B/sample | 10.7 |
+  | 8 MiB | 519 to 523 | 25.11 B/sample | 1.135 B/sample | 22.1 |
+
+  The ratio grows with samples per series per block; the 64 MiB default
+  (about 4,000) was not measured (about 70 minutes a segment at this rate).
+- **The writer's cost per roll**, `python -m bench compaction` over the
+  8 MiB segments: 13 to 14 synced `.col` records, 33 to 41 ms of
+  `F_FULLFSYNC` per segment at the 64 KiB record target, spread over
+  slices of at most four records between batches. 16 KiB doubles it, 4 KiB
+  makes it about eight times, so 64 KiB stays.
+- **The stack node now compacts, as `serve` does; not rerun yet.**
+  `bench/stack_node.py` passes `disk_compactor` to `serve`, as `python -m
+  gregoreo serve` does, so the benchmarked gregoreo is the one shipped:
+  its spawned builder, the writer's `.col` syncs, and the disk they save.
+  And the meter (`bench/stack.py`, `_Meter`) now counts each measured
+  process's whole tree, CPU and RSS, so the builder child (and
+  multiprocessing's resource tracker) is in gregoreo's columns, not
+  missing from them. Live children by their own times; reaped ones by the
+  parent's children times, which psutil reports as 0 on macOS, so there a
+  child that exits inside the window undercounts. The quick preset writes
+  only about 0.65 MB, which never rolls at the default 64 MiB, so its
+  disk column stays all `.seg` until a run long enough to fill three
+  default segments; the next CI run on master measures the rest. Not
+  rerun locally.

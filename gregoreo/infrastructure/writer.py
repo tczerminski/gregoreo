@@ -21,15 +21,36 @@ this one, spec "Requests in parallel"):
 
 Every store call is made on the writer thread, including `deliver()`,
 retention and the roll, which run inside `append_batch`, the view `/status`
-reads (`status`), and the final `close()`.
+reads (`status`), the steps of a segment compaction (posted items, below),
+and the final `close()`.
+
+Posted items (`post`; segment compaction spec, "Compaction work reaches the
+writer as items on its queue, not as a timer"): a callable the writer thread
+runs in order with batches, from the same queue. The Compactor posts each
+step of a job (begin, one slice of the `.col`, commit), and each step that
+leaves more to do posts the next, so a request that arrives meanwhile is
+written between two steps. Options were waiting for traffic (an idle tenant
+would never finish a compaction), a timer (work no event caused, and a
+second clock beside the batches) or this: the writer still does only what an
+item on its queue asks. An item that raises is a log failure, as a batch is
+(fail-stop): a step changes the medium, and a failed append or sync there is
+the same disk failing. Items don't count against `max_queue`: that bounds the
+memory waiting requests hold, an item is one closure, and refusing one would
+drop a job's step while blocking would deadlock the writer thread, which posts
+the next step itself. `after_batch` is the other half: called after every
+batch, once its requests are answered, so the Compactor can start a job when a
+roll made a segment compactable.
 
 `/status` (docs/superpowers/specs/2026-12-11-problems-as-facts-design.md):
 the writer publishes an immutable StatusView in `status` once at start and
 after every batch, by swapping one reference; the HTTP handler reads that
 attribute and never the store. Every delivery round runs inside a batch
 (append_batch ends with deliver()), and the writer runs no store work of its
-own between batches (no timer, no idle round), so "after every batch" is
-after every round as well. Options were:
+own between batches (no timer, no idle round: a posted item is a step of a
+compaction, which runs no delivery round), so "after every batch" is after
+every round as well. A posted item publishes a view too: a compaction's
+commit writes a fact, and the view keeps `as_of_lsn` equal to `durable_lsn`
+while the writer is idle (below). Options were:
 - asking through the writer's queue: the answer would be 503 exactly when
   the queue is full, the moment one wants it most, and it would wait behind
   a slow notify();
@@ -43,7 +64,9 @@ after every round as well. Options were:
 
 How stale, against what: `durable_lsn` is not the view's but `Writer.durable_lsn`,
 an int the store sets through `on_durable` as soon as a batch's records are
-synced and applied, before its delivery round. So while notify() hangs,
+synced and applied, before its delivery round, and again when a roll's
+snapshot record is synced (in the store's deliver, which batches and drops
+end in: a restart counts that record too). So while notify() hangs,
 `durable_lsn` has moved past the stuck batch and `as_of_lsn` has not: the gap
 is the staleness. Options were:
 - keeping the two equal (both from the view): honest but useless, the
@@ -110,6 +133,10 @@ MAX_QUEUE = 64
 MAX_BATCH_SAMPLES = 50_000
 
 type Samples = Sequence[tuple[Any, int, float]]
+# What `post` takes: one step of work, run on the writer thread.
+type Work = Callable[[], None]
+# `Writer.post` as a value: what the Compactor is given to reach the writer.
+type Post = Callable[[Work], None]
 
 
 class Unavailable(Exception):
@@ -132,7 +159,11 @@ def admit_every_request() -> None:
     """`before_submit`'s default: refuse nothing."""
 
 
-def exit_process() -> None:  # pragma: no cover (it would end the test run, ruling R3)
+def nothing_after_a_batch() -> None:
+    """`after_batch`'s default: a writer with no compactor."""
+
+
+def exit_process() -> None:  # pragma: no cover (it would end the test run)
     """Fail-stop's default: exit at once with EX_SOFTWARE (70), so the supervisor restarts us.
 
     `os._exit`, not `sys.exit`: it is called on the writer thread, where
@@ -147,6 +178,13 @@ class _Request:
     future: Future[BatchResult]
 
 
+@dataclass(slots=True)
+class _Posted:
+    """A posted item on the queue: told from a request by its type."""
+
+    work: Work
+
+
 class Writer:
     """The one thread that calls the store. See the module docstring."""
 
@@ -157,9 +195,15 @@ class Writer:
         max_batch_samples: int = MAX_BATCH_SAMPLES,
         on_fatal: Callable[[], None] = exit_process,
         before_submit: Callable[[], None] = admit_every_request,
+        after_batch: Callable[[], None] = nothing_after_a_batch,
     ) -> None:
         """`on_fatal` is called on the writer thread after a log failure, once every
         waiting request has its LogFailed; tests inject one that doesn't exit.
+
+        `after_batch` is called on the writer thread after every batch, once
+        its requests are answered (so it delays no answer); what it raises is
+        a failure like the batch's own (fail-stop). `serve` passes the
+        Compactor's `maybe_start` (see the module docstring).
 
         `before_submit` is a test hook, called at the start of every `submit`:
         what it raises (an `Unavailable`) is the request's answer, a 503, and
@@ -173,19 +217,31 @@ class Writer:
         doing nothing. The cost on the hot path is one call of an empty
         function per request, not per sample."""
         if max_queue < 1:
-            # queue.Queue(0) means no bound at all: the bound on memory would
-            # silently be gone, so a queue that holds nothing is refused.
+            # A queue that holds no request would refuse every one: a
+            # misconfiguration, not a bound. (It also once meant no bound at
+            # all, when this was queue.Queue(max_queue) and 0 is unbounded.)
             raise ValueError(f"max_queue must be at least 1, not {max_queue}")
         self.max_queue = max_queue
         self.max_batch_samples = max_batch_samples
         self._store = store
         self._on_fatal = on_fatal
         self._before_submit = before_submit
-        # Bounded, so a stalled log turns into 503s instead of unbounded memory.
-        self._queue: queue.Queue[Any] = queue.Queue(max_queue)
+        self._after_batch = after_batch
+        # Unbounded itself; the bound is on the requests in it (`_waiting`),
+        # so a stalled log still turns into 503s instead of unbounded memory,
+        # while a posted item always gets in (see the module docstring).
+        # Options were a bounded queue.Queue (what this was: an item would be
+        # refused or block when requests fill it) or a second queue for
+        # items (the writer then waits on two queues, and "in order with
+        # batches" needs a sequence number across them).
+        self._queue: queue.Queue[_Request | _Posted] = queue.Queue()
+        # Requests on the queue: counted when submitted, uncounted when the
+        # writer (or a drain) takes one off. Under `_lock`.
+        self._waiting = 0
         # Why a lock: a submit must not slip into the queue after stop() or a
         # failure drained it, or it would wait for an answer nobody gives.
-        # Taken only to check the refusal and enqueue, never around a write.
+        # Taken only to check the refusal and the bound and to enqueue, and
+        # once per request taken off, never around a write.
         self._lock = threading.Lock()
         self._refusal: type[Unavailable] | None = None  # set: every new request gets one
         self._reason = ""
@@ -221,13 +277,26 @@ class Writer:
         with self._lock:
             if self._refusal is not None:
                 raise self._refusal(self._reason)
-            try:
-                self._queue.put_nowait(_Request(samples, future))
-            except queue.Full:
-                raise QueueFull(
-                    f"the writer's queue is full ({self.max_queue} requests wait)"
-                ) from None
+            if self._waiting >= self.max_queue:
+                raise QueueFull(f"the writer's queue is full ({self.max_queue} requests wait)")
+            self._waiting += 1
+            self._queue.put_nowait(_Request(samples, future))
         return future
+
+    def post(self, work: Work) -> None:
+        """Queue `work` to run on the writer thread, in order with batches.
+
+        From any thread, the writer's own included (an item may post the
+        next). Never refused for a full queue (see the module docstring).
+        What `work` raises is a log failure: fail-stop, as for a batch. Once
+        the writer stopped or failed, `work` is dropped without a word: no
+        thread will run it, and its poster (a compactor's callback, on a
+        thread of its own) has nobody to tell; the store is closed or about
+        to be, and an unfinished compaction is recovery's to clean up.
+        """
+        with self._lock:
+            if self._refusal is None:
+                self._queue.put_nowait(_Posted(work))
 
     def start(self) -> None:
         """Start the writer thread; returns once it has published the first view
@@ -259,7 +328,10 @@ class Writer:
         # hears 503 now, not after it. The writer may take some of them first,
         # and then writes and answers them: either answer is a true one.
         self._drain()
-        self._queue.put_nowait(self._wake)  # never full: just drained, and nobody may add
+        # Counted as the request it is, so taking it off uncounts it like any.
+        with self._lock:
+            self._waiting += 1
+            self._queue.put_nowait(self._wake)
         if self._thread is None:
             self._store.close()
         else:
@@ -271,11 +343,11 @@ class Writer:
         For tests, which drive the writer step by step instead of starting
         its thread. The same code as the thread's loop, minus the wait."""
         try:
-            first = self._queue.get_nowait()
+            first = self._take(block=False)
         except queue.Empty:
             return False
         self._watch()
-        self._write(first)
+        self._handle(first)
         return True
 
     def _watch(self) -> None:
@@ -315,30 +387,51 @@ class Writer:
             # Checked before each wait, so a stop() or a failure during a batch
             # ends the loop after it; a stop() while waiting wakes it up.
             while self._refusal is None:
-                item = self._queue.get()
+                item = self._take(block=True)
                 if item is self._wake:
                     break
                 # A request taken while stop() drains: written and answered as usual.
-                self._write(item)
+                self._handle(item)
         finally:
             self._store.close()
 
-    def _gather(self, batch: list[_Request]) -> None:
-        """Add to `batch` whatever else waits, until it reaches the cap.
+    def _take(self, *, block: bool) -> _Request | _Posted:
+        """The next item off the queue (queue.Empty if none and not `block`); a
+        request taken is no longer counted against `max_queue`."""
+        item = self._queue.get(block=block)
+        if isinstance(item, _Request):
+            with self._lock:
+                self._waiting -= 1
+        return item
+
+    def _handle(self, item: _Request | _Posted) -> None:
+        if isinstance(item, _Posted):
+            self._run_posted(item)
+        else:
+            self._write(item)
+
+    def _gather(self, batch: list[_Request]) -> _Posted | None:
+        """Add to `batch` whatever else waits, until it reaches the cap or meets a
+        posted item, which it returns: that item runs after this batch and
+        before anything queued behind it (in order with batches).
 
         In place, so that if this raises, every request already taken off the
         queue is still in `batch` and gets its 503."""
         count = sum(len(r.samples) for r in batch)
         while count < self.max_batch_samples:
             try:
-                item = self._queue.get_nowait()
+                item = self._take(block=False)
             except queue.Empty:
                 break
+            if isinstance(item, _Posted):
+                return item
             batch.append(item)
             count += len(item.samples)
+        return None
 
     def _write(self, first: _Request) -> None:
-        """`first` and whatever else waits, as one batch; every request answered."""
+        """`first` and whatever else waits, as one batch; every request answered.
+        Then `after_batch`, then the posted item the batch stopped at, if any."""
         batch = [first]
         # Everything in here, not only append_batch: an error in gathering,
         # splitting or answering (a bug) would otherwise end the writer thread
@@ -347,7 +440,7 @@ class Writer:
         # of the batch, the same half-applied memory as a failed write) or
         # to treat it as one (this): fail-stop, and recovery from the WAL.
         try:
-            self._gather(batch)
+            posted = self._gather(batch)
             result = self._store.append_batch([s for r in batch for s in r.samples])
             # Published before any request hears back: a sender that got its
             # answer and then reads /status sees its batch in the view.
@@ -357,11 +450,27 @@ class Writer:
                 end = start + len(request.samples)
                 request.future.set_result(_part(result, start, end))
                 start = end
+            # After the answers: a compaction it starts holds up none of them.
+            self._after_batch()
         except Exception as error:
             self._fail(batch, error)
+            return
+        if posted is not None:
+            self._run_posted(posted)
+
+    def _run_posted(self, posted: _Posted) -> None:
+        # The same rule as a batch's: what an item raises is a log failure
+        # (it may have changed the medium halfway), never a writer thread
+        # that dies quietly. Then a view, as after a batch: an item may
+        # write (a compaction's fact), and /status must not fall behind.
+        try:
+            posted.work()
+            self._publish()
+        except Exception as error:
+            self._fail([], error)
 
     def _fail(self, batch: list[_Request], error: Exception) -> None:
-        logger.critical("the writer failed under a batch; exiting", exc_info=error)
+        logger.critical("the writer failed under a batch or a posted item; exiting", exc_info=error)
         self._refuse(LogFailed, f"the log failed ({error!r}); gregoreo exits, resend later")
         for request in batch:
             if not request.future.done():  # those answered before the error keep their answer
@@ -383,12 +492,15 @@ class Writer:
         return error
 
     def _drain(self, cause: Exception | None = None) -> None:
+        """Answer every waiting request with the refusal in force; posted items are
+        dropped (nobody waits for one, see `post`)."""
         while True:
             try:
-                item = self._queue.get_nowait()
+                item = self._take(block=False)
             except queue.Empty:
                 return
-            item.future.set_exception(self._unavailable(cause))
+            if isinstance(item, _Request):
+                item.future.set_exception(self._unavailable(cause))
 
 
 def _part(result: BatchResult, start: int, end: int) -> BatchResult:

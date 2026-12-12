@@ -15,11 +15,12 @@ import struct
 import pytest
 from hypothesis import settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
+    ConfigApplied,
     Delivered,
     Delivery,
     HaLeaderChanged,
@@ -27,6 +28,7 @@ from gregoreo.domain import (
     OutOfOrderSample,
     Receipt,
     Sample,
+    SampleAppended,
     SeriesDefined,
     SeriesId,
     SeriesRegistry,
@@ -42,7 +44,7 @@ from gregoreo.domain.checks import (
 )
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.snapshot import Snapshot
-from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import _TORN, MemoryMedium, SimulatedCrash
 from gregoreo.infrastructure.tenant_log import (
@@ -57,9 +59,12 @@ from gregoreo.infrastructure.tenant_log import (
     empty_snapshot,
     encode_catalog,
     encode_segment_header,
+    segment_name,
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.faults import for_each_failure
+from tests.stores import KeepingLog, read_segment
+from tests.test_quarantine import _copy
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
 # only retention compacts the catalog and these tests run none.
@@ -103,11 +108,35 @@ def _down() -> Notifier:
 
 
 class FullReplay(TenantLog):
-    """A TenantLog whose recovery ignores the snapshot: the store replays everything."""
+    """A TenantLog whose recovery ignores the snapshot: the store replays everything,
+    into every check too.
+
+    Since checks warm up from the hot tail (segment compaction spec, "Settled
+    after the revisit's builder check", first bullet), a store that replays
+    everything would still hold back from its checks every sample before the
+    newest closed segment, and no longer be the reference a restart from a
+    snapshot is held to: the snapshot's check states carry the whole log's
+    memory. So this log says its hot tail is the whole log. Options were
+    that, or each equivalence test comparing only checks whose memory fits
+    in the hot tail (weaker: a snapshot section that dropped old memory
+    would pass). The rule itself is tested against the real log
+    (tests/test_store_checks.py) and in the subject of every equivalence.
+    """
 
     def recover(self):
         _, events = super().recover()
         return None, events
+
+    def hot_tail_start(self) -> int:
+        return 0
+
+
+class Reference(KeepingLog, FullReplay):
+    """The equivalence machines' reference log: it replays everything (FullReplay)
+    and takes the subject's compactions without compacting (KeepingLog), so
+    it gets the same SegmentCompacted facts at the same LSNs and keeps every
+    segment as WAL (segment compaction spec, "Equivalence with an
+    uncompacted store")."""
 
 
 def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=TenantLog, ha=None):
@@ -124,6 +153,36 @@ def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=T
 def _files(m: MemoryMedium) -> dict:
     """Everything the medium holds, to show a refusal changed nothing."""
     return {name: (f.base, list(f.entries)) for name, f in m._files.items()}
+
+
+def _logical(m: MemoryMedium, open_job: int | None = None) -> dict:
+    """`_files`, with each `.col` as the `.seg` it holds: its records, expanded,
+    under the `.seg`'s name and base. What compaction must leave unchanged:
+    a store that compacted and one that kept WAL compare equal through it,
+    byte for byte, every other file as it is.
+
+    Exactly one form per segment, checked here: a `.col` left beside its
+    `.seg` (a commit that never retired) would otherwise fold into the same
+    name and compare equal. One exception, `open_job`: the segment whose
+    compaction is open (begun, not committed or cancelled), whose partial
+    `.col` beside the `.seg` is left out. Only that one: a job the store
+    forgot while its log kept it open leaves an orphan `.col`, which fails
+    here. Options were no exception (then the machine could only compact
+    whole between steps, and no batch, roll, retention or crash would ever
+    meet an open job) or this."""
+    found = _files(m)
+    files = {}
+    for name, (base, entries) in found.items():
+        if name.startswith("wal/") and name.endswith(".col"):
+            start = int(name[4:-4])
+            if start == open_job:
+                assert segment_name(start) in found, f"open job of segment {start} without its .seg"
+                continue
+            assert segment_name(start) not in found, f"both forms of segment {start}"
+            files[segment_name(start)] = (start, list(compacted.expand(entries)))
+        else:
+            files[name] = (base, entries)
+    return files
 
 
 def _fork(m: MemoryMedium) -> tuple[MemoryMedium, MemoryMedium]:
@@ -469,14 +528,22 @@ def test_a_check_without_a_codec_warms_up():
         def alerts(self):
             return []
 
+    # It replays everything but the samples before the hot tail: a check
+    # warms up from the last two segments (segment compaction spec,
+    # "Settled after the revisit's builder check", first bullet). Before,
+    # it saw every event the live check had seen.
     m = MemoryMedium()
     with _open(m, [Plain()]) as s:
         s.append(CPU, 1, 1.0)
         s.append(CPU, 2, 1.0)
         seen = list(s._checks[0].seen)
+        samples = {r.lsn for r in s._log.read() if isinstance(r.event, SampleAppended)}
     plain = Plain()
-    with _open(m.crash(), [plain]):
-        assert plain.seen[: len(seen)] == seen
+    with _open(m.crash(), [plain]) as s:
+        hot = s._log.hot_tail_start()
+        expected = [lsn for lsn in seen if lsn >= hot or lsn not in samples]
+        assert expected != seen  # a sample before the hot tail was held back
+        assert plain.seen[: len(expected)] == expected
 
 
 def test_out_of_order_guard_survives_deleted_samples():
@@ -1154,6 +1221,33 @@ HA_CONFIGS = [
 ]
 
 
+def _warming_from(check, since: int):
+    """The reference's `check`: it ignores every sample before LSN `since`.
+
+    Checks warm up from the hot tail (segment compaction spec, "Settled after
+    the revisit's builder check", first bullet): a check that starts, by a
+    config or a subscribe, sees the samples from the hot tail of that moment
+    on, and a restart from a snapshot carries what it saw since. So the
+    reference, which replays the whole log into every check (FullReplay),
+    must hold back from each check the samples before its own start's hot
+    tail: the simple model of the rule, per check. Options were one LSN for
+    every check (the subject's checks started at different moments, so their
+    memories begin at different LSNs) or comparing only checks whose memory
+    is short (weaker: a section that lost old memory would pass). Wrapped on
+    the instance, so the check keeps its type, its codec and its identity:
+    the two stores' snapshots stay the same bytes.
+    """
+    apply = check.apply
+
+    def apply_from(entry) -> None:
+        if isinstance(entry.event, SampleAppended) and entry.lsn < since:
+            return
+        apply(entry)
+
+    check.apply = apply_from
+    return check
+
+
 class SnapshotEquivalence(RuleBasedStateMachine):
     """Two stores in lockstep: one restarts from snapshots, the other replays the
     whole log. Same input, same checks: same notifications, the same check
@@ -1161,12 +1255,26 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     them back; a check subscribed at runtime is closed or announced at the
     next start.
 
+    Checks warm up from the hot tail: the reference's checks are each held to
+    the hot tail of the moment they started (_warming_from, `since`), which
+    the subject's checks reach by their own path (a warm-up from the hot
+    tail, or a snapshot section that carries one).
+
     HA pairs too (docs/adr/0034): two clusters of replicas a and b send
     samples now and then, a little late or on time, so leaders are elected,
     silent ones taken over from, late samples refused (electing nothing),
     and restarts change the HA configuration. Both stores lead every
     cluster alike, and their snapshots, which carry the leaders, are the
     same bytes.
+
+    Segment compaction too (the `compaction_*` rules: begin, slices, then
+    commit or abort, with batches, rolls, restarts and crashes between
+    them): the subject compacts its oldest compactable segment, the
+    reference takes the same calls on a KeepingLog, which writes the same
+    SegmentCompacted fact and keeps the `.seg`. "The same bytes" then means
+    the same records: each `.col` expands to the reference's `.seg`
+    (_logical), but for the open job's partial one. A store that compacted
+    restarts, warms up, decides and audits as one that never did.
     """
 
     # The pair's series: cpu, so the checks see the leader's stream.
@@ -1180,19 +1288,101 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.ha = 0
         self.t = 0
         self.stores: list[TimeSeriesStore] = []
+        # Identity -> the hot tail's start when its check last started: the
+        # first sample the reference's check of it is to see.
+        self.since: dict[str, int] = {}
+        # The identities running in the stores: configured at the last
+        # start, or subscribed since.
+        self.running: set[str] = set()
+        # Identity -> each check object of it the stores began, at a start
+        # or a subscribe: (the log's end then, where its memory begins). A
+        # snapshot section was written by the last one begun before it.
+        self.incarnations: dict[str, list[tuple[int, int]]] = {}
+        # The compaction open on both stores, begun and not yet committed,
+        # aborted or cancelled: None between jobs, and after every start
+        # (a closed store's job is gone; recovery resolves its `.col`).
+        self.job: _Job | None = None
         self._start()
 
+    def _checks(self) -> tuple[list, list]:
+        """This start's checks: the subject's, and the reference's held to the hot
+        tail its state began at.
+
+        As the subject's recovery decides, read from a copy of its log (the
+        medium is left alone), before this start writes anything:
+        - a check the newest snapshot has a section for, whose identity no
+          ConfigApplied after the snapshot left out, is restored from it: its
+          memory is that of the check object that wrote the section (the
+          last one begun before the snapshot). That is not always the
+          newest: a check subscribed, gone at a restart that wrote no
+          ConfigApplied, and subscribed again, with no roll since, comes
+          back to its first run's section. Subscribe writes nothing to the
+          log that could tell the two apart; it is a test tool, and
+          at-least-once delivery covers what the older memory may decide
+          again. A check a config removed and a later one brought back,
+          with no roll in between, is not restored (docs/adr/0040, "The hot
+          tail"; _hold): the ConfigApplied that removed it follows the
+          snapshot;
+        - else one running before this start (configured at the last one,
+          or subscribed since) goes on: it is quarantined, whose decisions
+          before its L the subject keeps from the snapshot, or started with
+          no roll since, so it warms up from the same hot tail again;
+        - else it starts now, from the hot tail as it is.
+        Options were keying on the sections alone (wrong for a quarantined
+        check) or on running alone (wrong for one that comes back to a
+        section); the incarnations are what both need.
+        """
+        log = TenantLog(_copy(self.media[0]), _SIZE)
+        try:
+            snapshot, events = log.recover()
+            removed: set[str] = set()
+            for entry in events:
+                if isinstance(entry.event, ConfigApplied) and entry.lsn > snapshot.lsn:
+                    removed |= snapshot.checks.keys() - set(entry.event.identities)
+            log.finish_recovery()  # the active segment's end is known only then
+            hot, end = log.hot_tail_start(), log.segments()[-1].end
+        finally:
+            log.close()
+        subject, reference = CONFIGS[self.config](), CONFIGS[self.config]()
+        froms = {}
+        for check in subject:
+            lives = self.incarnations.setdefault(check.identity, [])
+            if check.identity in snapshot.checks and check.identity not in removed:
+                # Strictly before. Equality happens in one case only: a
+                # start that rolls before writing anything (its last batch
+                # filled the segment, then a crash before the roll), so the
+                # snapshot sits at that start's own beginning. Such a start
+                # takes over every check unchanged (no config change: no
+                # ConfigApplied to write), so the object before it has the
+                # same memory, and `<` picks that one. After an ordinary roll
+                # the log end already counts the header and snapshot
+                # records, so it is past the snapshot's LSN.
+                froms[check.identity] = [h for at, h in lives if at < snapshot.lsn][-1]
+            elif check.identity in self.running:
+                froms[check.identity] = lives[-1][1]
+            else:
+                froms[check.identity] = hot
+            # This start's check object, whatever its memory: the sections
+            # it writes at later rolls carry that memory.
+            lives.append((end, froms[check.identity]))
+        self.since = froms
+        self.running = {c.identity for c in subject}
+        return subject, [_warming_from(c, froms[c.identity]) for c in reference]
+
     def _start(self) -> None:
+        checks = self._checks()
         self.stores = [
             _open(
                 m,
-                CONFIGS[self.config](),
+                configured,
                 n,
                 segment_size=_SIZE,
                 log=log,
                 ha=HA_CONFIGS[self.ha],
             )
-            for m, n, log in zip(self.media, self.notifiers, (TenantLog, FullReplay), strict=True)
+            for m, n, log, configured in zip(
+                self.media, self.notifiers, (TenantLog, Reference), checks, strict=True
+            )
         ]
 
     def _batch(self, values: list[float]) -> list:
@@ -1252,9 +1442,93 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     def subscribe(self):
         # Added at runtime, in no ConfigApplied: at the next start it is
         # closed if its FIRING went out, or announced if configured then.
+        subject, reference = self.stores
+        if "sub" not in subject._check_names():
+            # It starts now, from the subject's hot tail; the reference's
+            # log says the whole log is its hot tail, so the check itself
+            # holds back what is before (_warming_from).
+            hot = subject._log.hot_tail_start()
+            end = subject._log.segments()[-1].end
+            self.incarnations.setdefault(_sub().identity, []).append((end, hot))
+            self.since[_sub().identity] = hot
+            self.running.add(_sub().identity)
         for store in self.stores:
             if "sub" not in store._check_names():
-                store.subscribe(_sub())
+                since = self.since[_sub().identity]
+                store.subscribe(_sub() if store is subject else _warming_from(_sub(), since))
+
+    # Compaction, a step at a time, as the writer thread will take it between
+    # batches (compactor.py): begin, slices, then commit or abort, each its own
+    # rule, so batches, rolls, retention, restarts and crashes land while a
+    # job is open. The subject builds a `.col`; the reference takes the same
+    # calls (KeepingLog): the same answers, the same fact at the same LSN,
+    # its `.seg` kept. Built in this process, as the Compactor's child will
+    # build it. Options were one rule for a whole job (compact_inline: no
+    # interleaving, so a store that forgot an open job at a retention delete
+    # passed) or these.
+    @precondition(lambda self: self.job is None)
+    @rule()
+    def compaction_begin(self):
+        subject, reference = self.stores
+        start = subject.compactable()
+        assert reference.compactable() == start
+        if start is None:
+            return
+        built = []
+        for store in self.stores:
+            log = store._log
+            built.append(compacted.build(log.log_id, start, read_segment(log._medium, start)))
+            assert store.compaction_begin(start)
+        self.job = _Job(start, built)
+
+    # A slice of one record, or the rest: a job ends whole often enough to
+    # commit, and stays open across other rules often enough to meet them.
+    @precondition(lambda self: self.job is not None and not self.job.whole)
+    @rule(size=st.sampled_from([1, None, None]))
+    def compaction_write(self, size):
+        job = self.job
+        end = len(job.built[0].records) if size is None else job.written + size
+        done = [
+            store.compaction_write(job.start, b.records[job.written : end])
+            for store, b in zip(self.stores, job.built, strict=True)
+        ]
+        assert done[0] == done[1]
+        # False only when retention deleted the segment under the job.
+        assert done[0] == (job.start in _starts_of(self.stores[0]))
+        if done[0]:
+            job.written = min(end, len(job.built[0].records))
+        else:
+            self.job = None
+
+    # Commit: the slices not written yet, in one write, then the commit,
+    # with the builder's hash or a wrong one. It succeeds exactly when the
+    # job is still open and the hash honest. Options were a commit only
+    # after compaction_write had written every slice (a job then takes
+    # three rules in a row among a dozen, and most runs committed none) or
+    # this. (A commit of a `.col` cut short is the unit tests'.)
+    @precondition(lambda self: self.job is not None)
+    @rule(honest=st.sampled_from([True, True, False]))
+    def compaction_commit(self, honest):
+        if not self.job.whole:
+            self.compaction_write(None)
+            if self.job is None:  # cancelled by retention: nothing to commit
+                return
+        job, self.job = self.job, None
+        open_ = job.start in _starts_of(self.stores[0])
+        done = []
+        for store, b in zip(self.stores, job.built, strict=True):
+            hashed = b.physical_hash if honest else bytes(x ^ 0xFF for x in b.physical_hash)
+            done.append(store.compaction_commit(job.start, hashed))
+        assert done[0] == done[1]
+        assert done[0] == (open_ and honest)
+
+    # Abort, at any point of the job: the `.seg` kept, on both alike.
+    @precondition(lambda self: self.job is not None)
+    @rule()
+    def compaction_abort(self):
+        job, self.job = self.job, None
+        for store in self.stores:
+            store.compaction_abort(job.start)
 
     @rule()
     def deliver(self):
@@ -1263,11 +1537,18 @@ class SnapshotEquivalence(RuleBasedStateMachine):
 
     @rule(config=st.integers(0, len(CONFIGS) - 1), ha=st.integers(0, len(HA_CONFIGS) - 1))
     def restart(self, config, ha=0):
+        # The live answer is what a restart at the same moment answers
+        # (live equals restart, ADR 0029): the clock (self.t) doesn't move across it. Exact, on
+        # each store; the retention machine inherits it, where retention
+        # deleted and evicted before the restart.
+        before = [_latest(store) for store in self.stores]
         for store in self.stores:
             store.close()
         self.config = config
         self.ha = ha
+        self.job = None  # closed with the stores; the restart resolves its `.col`
         self._start()
+        assert [_latest(store) for store in self.stores] == before
 
     @rule(
         values=st.lists(st.sampled_from([10.0, 99.0]), min_size=1, max_size=3),
@@ -1282,6 +1563,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 store.append_batch(batch)
             m._appends_until_failure = None  # not reached: disarm
         self.media = [m.crash() for m in self.media]
+        self.job = None  # lost with the process; the restart resolves its `.col`
         self._start()
 
     @invariant()
@@ -1294,14 +1576,56 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         # The audit too (docs/adr/0031): the same entries, and since the two
         # media must hold the same bytes, the same audit file.
         assert list(subject.audit()) == list(reference.audit())
-        assert _files(self.media[0]) == _files(self.media[1])
+        # Compacted or not, the same records: each `.col` expands to the
+        # `.seg` the reference keeps.
+        assert _logical(self.media[0], self._open_job()) == _logical(self.media[1])
         assert _leaders(subject) == _leaders(reference)
         assert subject.problems() == reference.problems()
         assert _quarantined(subject) == _quarantined(reference)
 
+    # A whole job in one step, beside the split rules: what most later steps
+    # should meet is committed `.col` segments, and a job spread over the
+    # rules above is often ended by a restart first (a few commits per 100
+    # runs, against about a hundred with this rule).
+    @precondition(lambda self: self.job is None)
+    @rule()
+    def compact(self) -> None:
+        self.compaction_begin()
+        if self.job is not None:
+            self.compaction_commit(True)
+
+    def _open_job(self) -> int | None:
+        return None if self.job is None else self.job.start
+
     def teardown(self):
         for store in self.stores:
             store.close()
+
+
+@dataclasses.dataclass
+class _Job:
+    """A compaction the machine has open on both stores: what each built of the
+    segment (the same records; built per store, from its own `.seg`), and how
+    many records have been written so far."""
+
+    start: int
+    built: list[compacted.Built]
+    written: int = 0
+
+    @property
+    def whole(self) -> bool:
+        """Every record written: one more write would follow the end (a ValueError)."""
+        return self.written == len(self.built[0].records)
+
+
+def _latest(store: TimeSeriesStore) -> list[tuple]:
+    """`latest({})`, each value by its bits: a NaN (the machine writes them) is
+    never == itself, and two NaN payloads are different samples."""
+    return [(i, k, x.timestamp, struct.pack("<d", x.value)) for i, k, x in store.latest({})]
+
+
+def _starts_of(store: TimeSeriesStore) -> set[int]:
+    return {s.start for s in store._log.segments()}
 
 
 def _quarantined(store: TimeSeriesStore) -> list:
@@ -1329,6 +1653,9 @@ def test_the_state_machine_sees_rolls_snapshots_and_restarts():
     machine._start()  # a restart, from the snapshots
     machine.the_same()
     assert len(_segments(machine.media[0])) > 2
+    # Config 2's "hot" is a new identity: it warmed up from a hot tail past
+    # the log's first samples, on both paths alike.
+    assert machine.since[CONFIGS[2]()[0].identity] > 0
     machine.teardown()
 
 
@@ -1437,4 +1764,28 @@ def test_the_state_machine_quarantines_alike_from_a_snapshot_and_from_the_whole_
         assert [i for i, *_ in _quarantined(store)] == [Fragile().identity]
         assert sorted(p.kind for p in store.problems()) == ["check_quarantined", "delivery_failing"]
     assert len(_segments(machine.media[0])) > 2
+    machine.teardown()
+
+
+def test_the_state_machine_compacts_on_one_path_only():
+    # What the compact rule is there for: the subject's older segments
+    # become `.col`, the reference's stay `.seg` under the same facts, and
+    # both restart into the same state, from a snapshot and from the whole
+    # log, with a check that warms up over compacted history.
+    machine = SnapshotEquivalence()
+    for _ in range(8):
+        machine.append([99.0, 10.0, 60.0])
+    machine.compact()
+    machine.compact()
+    machine.the_same()
+    cols = [n for n in _segments(machine.media[0]) if n.endswith(".col")]
+    assert len(cols) == 2
+    assert not [n for n in _segments(machine.media[1]) if n.endswith(".col")]
+    machine.restart(2)  # a new identity: it warms up from the hot tail
+    machine.the_same()
+    machine.crash_during_a_batch([99.0, 99.0], 3, True)
+    machine.the_same()
+    machine.compact()
+    machine.restart(1)
+    machine.the_same()
     machine.teardown()

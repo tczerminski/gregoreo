@@ -1,6 +1,8 @@
 # 32. Writes and alerting, and queries, are separate processes with separate SLAs
 
-- Status: Accepted (direction; the query process is not built yet)
+- Status: Accepted (direction; the query process is not built yet);
+  refined by [0040](0040-compacted-segments.md) (the format and read API
+  it will read)
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -90,5 +92,20 @@ has to promise:
   in cold storage.
 - Asking why an alert was not sent is nice to have. The architecture does
   not change for it: no near-miss events, nothing extra on the write path.
+
+## Refinement (2026-12-12): what the query process will read
+
+ADR [0040](0040-compacted-segments.md). Closed segments but the newest are
+now `.col` files: columnar per series, with an index of each block's
+series, time range and value range, read from the file's end, so a
+dashboard query reads and decodes only the blocks it needs. The read API
+it will build on exists in-process: `TenantLog.read_series(series_ids,
+start_ts, end_ts)` (lazy, the log's view) and
+`TimeSeriesStore.read_series(matcher, start_ts, end_ts)` (a list, TTL
+applied). A consistent view for a reader in another process, across a
+commit or a retention delete, is still this process's design problem; the
+commit order leaves it open on purpose (the `.seg` is deleted last). The
+compaction itself runs in a child of `serve`, for the GIL reason this ADR
+gives for queries.
 
 [performance = total footprint]: 0014-alerting-cost-against-a-real-stack.md

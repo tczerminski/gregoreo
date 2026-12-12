@@ -57,15 +57,18 @@ from urllib.parse import parse_qs
 from gregoreo.application import TimeSeriesStore
 from gregoreo.application.store import BatchResult
 from gregoreo.infrastructure import remote_write, snappy
+from gregoreo.infrastructure.compactor import Compactor
 from gregoreo.infrastructure.remote_write import TimeSeries
 from gregoreo.infrastructure.status import CONTENT_TYPE as STATUS_CONTENT_TYPE
 from gregoreo.infrastructure.status import render_status
 from gregoreo.infrastructure.writer import (
     MAX_QUEUE,
+    Post,
     Unavailable,
     Writer,
     admit_every_request,
     exit_process,
+    nothing_after_a_batch,
 )
 
 logger = logging.getLogger(__name__)
@@ -694,6 +697,7 @@ def serve(
     on_fatal: Callable[[], None] = exit_process,
     before_submit: Callable[[], None] = admit_every_request,
     after_write: Callable[[BatchResult], None] = answer_every_write,
+    compactor: Callable[[Post], Compactor] | None = None,
 ) -> None:
     """Serve ingestion until shut down. Port 8428 is VictoriaMetrics' default, on purpose.
 
@@ -716,6 +720,13 @@ def serve(
     but also whatever is in flight. It is on the HTTP thread, not the
     writer's, so it holds up no one else's answer, and the request log can
     read the result there. One call of an empty function per request.
+
+    `compactor`: makes the segment compaction's Compactor, given the
+    writer's `post` (compactor.disk_compactor, for a store on a disk; None,
+    the default, compacts nothing, as for a store on a MemoryMedium, whose
+    segments no child process could read by path). Its `maybe_start` runs
+    after every batch and once at start (a backlog the last run left), and
+    it is closed (its child killed) after the writer stopped.
     """
     failed = threading.Event()
     server: _Server | None = None
@@ -723,15 +734,48 @@ def serve(
     def fatal() -> None:
         # On the writer thread: every waiting request has its LogFailed.
         # Stop serving; the exit itself waits until the handlers answered.
+        # The server is bound before the writer starts (below), so whatever
+        # fails on the writer thread, a request or a posted item, finds it.
+        # If serve_forever hasn't started yet, shutdown() waits for it to
+        # start and see the request, which it does at once.
         failed.set()
-        assert server is not None  # a request reached the writer, so it serves
+        assert server is not None  # bound before the writer started
         server.shutdown()
 
-    writer = Writer(store, max_queue=max_queue, on_fatal=fatal, before_submit=before_submit)
-    writer.start()
+    # The Compactor needs the writer's post, and the writer the Compactor's
+    # maybe_start: the Compactor is made first, with a post that looks the
+    # writer up when called. It is only called from a job, which starts
+    # after the writer exists (maybe_start runs on the writer thread).
+    # Options were a setter on one of them (a half-built object in
+    # between) or this.
+    background = None if compactor is None else compactor(lambda work: writer.post(work))
+    writer = Writer(
+        store,
+        max_queue=max_queue,
+        on_fatal=fatal,
+        before_submit=before_submit,
+        after_batch=nothing_after_a_batch if background is None else background.maybe_start,
+    )
     try:
+        # Bound first, then the writer started, then the first item posted.
+        # The writer runs posted items from the moment it starts, not only
+        # once a request reaches it: the backlog's maybe_start, posted here,
+        # may fail (a disk error creating the `.col`) before the server
+        # would have been bound, and a fatal() with no server to shut down
+        # left the process up, failed, answering 503, never exiting 70.
+        # Options were binding first (chosen: one order, and nothing can
+        # reach the writer before there is a server) or a fatal() that
+        # handles a missing server by exiting on its own (a second exit
+        # path, which would skip answering what waits and joining the
+        # handlers). Binding before the writer starts accepts no request
+        # early: connections wait in the listen backlog until serve_forever.
         server = _Server((host, port), handler(writer, timeout, after_write), close_timeout=timeout)
         try:
+            # Inside: a writer that can't start (its first view raised)
+            # leaves a bound server to close, as any other way out does.
+            writer.start()
+            if background is not None:
+                writer.post(background.maybe_start)
             if ready is not None:
                 ready(server)
             server.serve_forever()
@@ -743,5 +787,9 @@ def serve(
             server.server_close()
     finally:
         writer.stop()  # a no-op, unless the server could not even be bound
+        # After the writer: nothing posts to a stopped writer's store, and
+        # a build in flight is killed rather than waited for.
+        if background is not None:
+            background.close()
     if failed.is_set():
         on_fatal()

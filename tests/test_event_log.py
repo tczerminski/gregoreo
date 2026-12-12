@@ -27,6 +27,7 @@ from gregoreo.domain import (
     Recorded,
     Sample,
     SampleAppended,
+    SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -35,6 +36,7 @@ from gregoreo.domain.checks import CheckState
 from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.event_log import (
+    HASH_SIZE,
     EntryType,
     RecordType,
     decode_check_quarantined,
@@ -42,12 +44,14 @@ from gregoreo.infrastructure.event_log import (
     decode_delivery_restored,
     decode_ha_config_applied,
     decode_record,
+    decode_segment_compacted,
     decode_series_dropped,
     encode_check_quarantined,
     encode_delivery_failing,
     encode_delivery_restored,
     encode_events,
     encode_ha_config_applied,
+    encode_segment_compacted,
     encode_series_dropped,
     pack_fact,
 )
@@ -904,3 +908,52 @@ def test_a_damaged_problem_fact_is_corruption(rtype, payload, match):
         list(decode_record(0, rtype, payload))
     with pytest.raises(WalCorrupted):
         _recovered(rtype, payload)
+
+
+# --- the SEGMENT_COMPACTED record ---------------------------------------------------
+
+_DIGEST = bytes(range(32))
+
+
+def test_a_segment_compacted_record_round_trips():
+    event = SegmentCompacted(4096, 8192, _DIGEST)
+    payload = encode_segment_compacted(event)
+    assert decode_segment_compacted(payload) == event
+    assert list(decode_record(64, RecordType.SEGMENT_COMPACTED, payload)) == [Recorded(64, event)]
+
+
+def test_a_segment_compacted_record_is_laid_out_as_documented():
+    payload = encode_segment_compacted(SegmentCompacted(1, 2, _DIGEST))
+    assert payload == struct.pack("<QQ", 1, 2) + _DIGEST
+
+
+def test_a_physical_hash_is_the_size_of_the_logs_chain_hashes():
+    # The domain repeats the number (it can't import the infrastructure's).
+    assert HASH_SIZE == 32
+
+
+def test_a_segment_compacted_range_and_hash_are_never_malformed():
+    with pytest.raises(ValueError):
+        SegmentCompacted(10, 10, _DIGEST)
+    with pytest.raises(ValueError):
+        SegmentCompacted(-1, 10, _DIGEST)
+    with pytest.raises(ValueError):
+        SegmentCompacted(0, 10, _DIGEST[:-1])
+
+
+_COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST))
+
+
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        (b"", "wrong size"),
+        (_COMPACTED[:-1], "wrong size"),
+        (_COMPACTED + b"\x00", "wrong size"),
+        (struct.pack("<QQ", 5, 5) + _DIGEST, "empty range"),
+        (struct.pack("<QQ", 9, 5) + _DIGEST, "empty range"),
+    ],
+)
+def test_a_damaged_segment_compacted_record_is_corruption(payload, match):
+    with pytest.raises(WalCorrupted, match=match):
+        list(decode_record(0, RecordType.SEGMENT_COMPACTED, payload))

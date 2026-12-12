@@ -37,10 +37,11 @@ from gregoreo.domain.series import Series
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import CatalogDrop, TenantLog
+from gregoreo.infrastructure.tenant_log import CatalogDrop, TenantLog, _decode_all
 from gregoreo.infrastructure.wal import WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
+from tests.test_quarantine import _copy
 
 CPU = {"__name__": "cpu"}
 LOG = bytes(16)
@@ -106,7 +107,7 @@ def _size(m: MemoryMedium) -> int:
 
 @pytest.mark.parametrize("seed", range(50))
 def test_retention_does_not_change_any_decision(seed):
-    # Task 6's workload: 100 batches of 20 series around both checks'
+    # The workload: 100 batches of 20 series around both checks'
     # threshold, a notifier failing one call in ten. The clock follows the
     # data, and a TTL of 10 ms keeps about ten batches: most segments are
     # deleted during the run. A has no retention, B has.
@@ -334,6 +335,92 @@ def test_old_samples_leave_ram_but_latest_still_answers():
         s.append({**CPU, "host": "old"}, 1101, 5.0)
         again = s._registry.get(Labels.of({**CPU, "host": "old"}))
         assert again.id not in (new.id, SeriesId(1)) and again.samples == [Sample(1101, 5.0)]
+
+
+def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list:
+    """What a store restarted on `m` at `now` answers to `latest({})`; `m` is left as is."""
+    with _store(_copy(m), Clock(now), retention) as restarted:
+        return restarted.latest({})
+
+
+# The rule (ADR 0029, amendment): the live `latest` answers exactly what a restart at the
+# same moment would. A restart rebuilds the newest samples by replaying the
+# retained segments, then evicts by the clock (a snapshot carries newest
+# times, for the out-of-order guard, but no sample).
+
+
+@pytest.mark.parametrize(("now", "kept"), [(1100, True), (1101, False)])
+def test_an_idle_tenants_latest_is_what_a_restart_answers(now, kept):
+    # No write after the sample, so no roll and no eviction: the TTL passes
+    # in silence. At the cutoff exactly (1100 - 100 = 1000) the sample is
+    # kept, one ms later it is not, live and restarted alike: the restart's
+    # evict_before keeps a sample at the cutoff, and `latest` must too.
+    m, clock = MemoryMedium(), Clock(1000)
+    retention = Retention(ttl_ms=100)
+    with _store(m, clock, retention) as s:
+        s.append(_host("a"), 1000, 1.0)
+        clock.now = now
+        live = s.latest({})
+        assert live == _restarted_latest(m, now, retention)
+        assert [x for _, _, x in live] == ([Sample(1000, 1.0)] if kept else [])
+
+
+def test_latest_forgets_a_series_whose_segment_a_disk_limit_deleted():
+    # Within the TTL, the disk limit deletes the oldest segment, which holds
+    # host a's only sample: a restart replays no sample of a, so the live
+    # `latest` must not answer with it either. Host b keeps its newest.
+    retention = Retention(ttl_ms=10**9)
+    dry = MemoryMedium()
+    with _store(dry, Clock(1), retention) as s:
+        for t in (1, 2, 3):
+            s.append(_host("b" if t > 1 else "a"), t, float(t))
+    m, clock = MemoryMedium(), Clock(1)
+    limited = Retention(ttl_ms=10**9, max_disk_bytes=_size(dry))
+    with _store(m, clock, limited) as s:
+        s.append(_host("a"), 1, 1.0)
+        for t in range(2, 9):
+            clock.now = t
+            s.append(_host("b"), t, float(t))
+        assert _forced(s)  # a disk limit deleted segments within the TTL
+        live = s.latest({})
+        assert live == _restarted_latest(m, clock.now, limited)
+        assert [dict(labels.pairs)["host"] for _, labels, _ in live] == ["b"]
+
+
+def _resent(store: TimeSeriesStore, sample) -> tuple:
+    """What a batch of one resent sample gets: refused (and as what), a
+    duplicate, or written."""
+    result = store.append_batch([sample])
+    return (
+        [type(error).__name__ for _, error in result.rejected],
+        list(result.duplicates),
+        len([lsn for lsn in result.lsns if lsn is not None]),
+    )
+
+
+def test_a_resend_from_a_segment_a_disk_limit_deleted_is_answered_as_after_a_restart():
+    # A disk limit deletes the oldest segments within the TTL; host b
+    # has a sample there and newer ones after. A store restarted now has
+    # only the newer ones, so a resend of the deleted one is out of order
+    # (b's newest time is later); the live store must answer the same, not
+    # find it in memory and take it as a duplicate.
+    retention = Retention(ttl_ms=10**9)
+    dry = MemoryMedium()
+    with _store(dry, Clock(1), retention) as s:
+        for t in (1, 2, 3):
+            s.append(_host("b"), t, float(t))
+    m, clock = MemoryMedium(), Clock(1)
+    limited = Retention(ttl_ms=10**9, max_disk_bytes=_size(dry))
+    with _store(m, clock, limited) as s:
+        for t in range(1, 9):
+            clock.now = t
+            s.append(_host("b"), t, float(t))
+        # The segment of b's sample at t=1 went, within the TTL: forced.
+        assert _starts(s)[0] > 0 and _forced(s)
+        resend = (_host("b"), 1, 1.0)
+        with _store(_copy(m), Clock(clock.now), limited) as restarted:
+            expected = _resent(restarted, resend)
+        assert _resent(s, resend) == expected == (["OutOfOrderSample"], [], 0)
 
 
 def test_a_restart_does_not_bring_evicted_samples_back():
@@ -764,32 +851,82 @@ _MACHINE_TTL = 3
 _QUIET_LIMIT = 60
 
 
-class KeepAll(snap.FullReplay):
-    """The reference's log: replays everything and deletes nothing, though told to."""
+class KeepAll(snap.Reference):
+    """The reference's log: replays everything and deletes nothing, though told to;
+    and compacts nothing, though told to (KeepingLog, through snap.Reference).
 
-    def delete_segment(self, start: int) -> None:
-        pass
+    Which segment is compactable follows from its own store's retention: the
+    oldest not compacted, past every segment the store told it to delete.
+    That store runs the same Retention on the same clock and log, so it
+    tells the deletes the subject makes (and again at each later roll, as
+    the kept segments still look past the TTL); `gone`, which the machine
+    keeps across restarts as it keeps the media, is the start of the first
+    segment after the last one told. Options were reading where the
+    subject's log begins (the reference's answer then came from the
+    subject, so equal answers proved nothing) or recomputing the TTL rule
+    from the clock (it answers for now, while the subject deleted at its
+    last roll: a segment past the TTL since then is still the subject's).
+
+    A delete told of the open job's segment cancels the job, as the
+    subject's delete does: the store forgets it in both.
+    """
+
+    def __init__(self, *args, gone: list[int], **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._gone = gone
+
+    def delete_segment(self, start: int) -> dict[SeriesId, int]:
+        starts = [s.start for s in self.segments()]
+        self._gone[0] = max(self._gone[0], starts[starts.index(start) + 1])
+        if self._compaction is not None and self._compaction.start == start:
+            self.abort_compaction()
+        # What TenantLog's delete hands the store to trim, read from the
+        # segment kept here: the reference's memory then follows the
+        # subject's, as a restart of either would rebuild it.
+        return {
+            r.event.series_id: r.event.sample.timestamp
+            for r in _decode_all(self._logical(start))
+            if isinstance(r.event, SampleAppended)
+        }
+
+    def compactable(self) -> int | None:
+        if self._compaction is not None:
+            return None
+        starts = [s.start for s in self.segments()]
+        return next((s for s in starts[:-2] if s >= self._gone[0] and s not in self._facts), None)
 
 
 class RetentionEquivalence(snap.SnapshotEquivalence):
-    """Task 6's machine with retention: the subject restarts from snapshots and
-    deletes segments past a TTL at every roll; the reference replays the whole
-    log and deletes none (it has the same retention, so it decides the same
-    drops, but its log ignores the deletes). Same input, same checks: the same
-    notifications, check states and bytes, but for the oldest segments the
-    subject deleted.
+    """The snapshot machine (tests/test_snapshots.py) with retention: the
+    subject restarts from snapshots and deletes segments past a TTL at every
+    roll; the reference replays the whole log and deletes none (it has the same
+    retention, so it decides the same drops, but its log ignores the deletes).
+    Same input, same checks: the same notifications, check states and bytes,
+    but for the oldest segments the subject deleted.
 
     Wall time follows the data, one batch per ms and no NaN. Most batches
-    have every host, so every series has a sample per ms within the TTL;
-    that matters for checks that start (a new config, a subscribe), which
-    warm up from the retained log only: their state depends on the last
-    three samples at most, so a TTL of 3 ms lets them reach the reference's.
+    have every host, so every series has a sample per ms within the TTL.
+    That mattered for checks that start (a new config, a subscribe) while
+    they warmed up from the retained log: their state depends on the last
+    three samples at most, so a TTL of 3 ms let them reach the reference's.
+    They now warm up from the hot tail, which retention never deletes, and
+    the reference's checks are held to the same hot tail (snap._warming_from),
+    so the TTL no longer bounds what a warm-up sees; the rules keep every
+    host anyway, which keeps the drops below to the `quiet` rule's. No NaN
+    had the same reason (a NaN run let a starting check's memory reach past
+    the TTL, see the NaN test); that reason is gone too, and NaN stays out
+    only to keep the machine's input what it was.
     A `quiet` batch has h0 alone: the other hosts' series fall silent, and
     past the TTL a roll drops them (docs/adr/0030), on both stores alike.
 
-    HA pairs as in Task 6's machine, with leaders that must outlive the
+    HA pairs as in the snapshot machine, with leaders that must outlive the
     segments their changes were in: only the snapshots carry them past
     retention (docs/adr/0034).
+
+    Compaction as in the snapshot machine (its `compaction_*` rules): retention
+    then deletes `.col` segments as it deletes `.seg` ones, and the segment
+    of an open job, which cancels it; and the subject's kept segments
+    compare with the reference's through what they expand to.
     """
 
     # Not cpu: a pair's series has a sample only when its leader sends, so
@@ -797,21 +934,34 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     # (see quiet). The leaders are what is tested here, not the checks.
     PAIR = {"__name__": "ha"}
 
+    def __init__(self) -> None:
+        # KeepAll's `gone`, kept here as the media are: a restart's new log
+        # must not forget what retention deleted before it. Set before the
+        # base class starts the stores.
+        self.gone = [0]
+        super().__init__()
+
     def _start(self) -> None:
+        checks = self._checks()  # the reference's held to their start's hot tail
         logs = (
             TenantLog(self.media[0], snap._SIZE, new_log_id=lambda: LOG),
-            KeepAll(self.media[1], snap._SIZE, new_log_id=lambda: LOG),
+            KeepAll(
+                self.media[1],
+                snap._SIZE,
+                new_log_id=lambda: LOG,
+                gone=self.gone,
+            ),
         )
         self.stores = [
             TimeSeriesStore(
                 log,
-                snap.CONFIGS[self.config](),
+                configured,
                 n,
                 clock=lambda: self.t,
                 retention=Retention(_MACHINE_TTL),
                 ha=snap.HA_CONFIGS[self.ha],
             )
-            for log, n in zip(logs, self.notifiers, strict=True)
+            for log, n, configured in zip(logs, self.notifiers, checks, strict=True)
         ]
 
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
@@ -837,13 +987,36 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         for store in self.stores:
             store.append_batch(batch)
 
+    # A batch with every host, then many series more within the same ms:
+    # segments fill without time passing, so more of them are within the
+    # TTL than the usual three. That is what lets retention delete an older
+    # `.col` while a newer segment's job is open (the steered test below
+    # makes the case; this rule lets random runs reach it). Not cpu, as the
+    # pairs: the extra series fall silent until the next wide batch, and
+    # checks are not what this is about.
+    @rule(extra=st.integers(4, 12))
+    def wide(self, extra):
+        self.append([99.0, 10.0, 60.0])
+        batch = [({"__name__": "wide", "host": f"w{i}"}, self.t, 10.0) for i in range(extra)]
+        for store in self.stores:
+            store.append_batch(batch)
+
+    # The tenant writes nothing for a few ms: no roll, so no eviction, while
+    # the TTL's cutoff moves past samples still in memory. A restart then
+    # (the inherited rule compares `latest` across it) must answer as the
+    # live store did (live equals restart, ADR 0029).
+    @rule(ms=st.integers(1, 2 * _MACHINE_TTL))
+    def idle(self, ms):
+        self.t += ms
+
     @rule(value=st.sampled_from([10.0, 99.0]))
     def quiet(self, value):
-        # h1 and h2 fall silent, and stay so until a roll drops them: a
-        # silent series that is not dropped yet would be seen by the
+        # h1 and h2 fall silent, and stay so until a roll drops them, on
+        # both stores: that is what makes the TTL drop happen. Formerly a
+        # silent series not dropped yet would have been seen by the
         # reference's warm-up (its whole log) and not by the subject's (what
-        # retention left), which is the limit of warm-up the NaN test shows,
-        # so the rule ends only with the drop, on both stores.
+        # retention left): the limit of warm-up the NaN test shows. Now both
+        # warm up from the same hot tail, which retention never deletes.
         for _ in range(_QUIET_LIMIT):
             super().append([value])
             if len(self.stores[0]._registry.last_timestamps()) == 1:
@@ -856,11 +1029,15 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         torn=st.booleans(),
     )
     def crash_during_a_batch(self, values, n, torn):
+        # With every host, as append. Time stays where the lost batch took
+        # it: a gap of a ms, as `idle` makes longer ones. It used to go back
+        # to the newest durable sample, so the next batch took the lost
+        # one's ms; but the stores had already restarted at the later time,
+        # and a clock that goes back makes a later restart keep samples the
+        # earlier one evicted (found by the `latest` comparison in restart,
+        # ADR 0029). No real clock does that. The gap was avoided because a
+        # warm-up once read the retained log; it reads the hot tail now.
         super().crash_during_a_batch(values, n, torn)
-        # A batch the crash took back leaves no gap in time: the next one
-        # takes its millisecond. If every series was dropped before the
-        # crash there is no newest time to go back to: time stays.
-        self.t = max(self.stores[1]._registry.last_timestamps().values(), default=self.t)
 
     @invariant()
     def the_same(self):
@@ -872,7 +1049,13 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         ]
         assert snap._checked(subject) == snap._checked(reference)
         assert snap._leaders(subject) == snap._leaders(reference)
-        kept, full = snap._files(self.media[0]), snap._files(self.media[1])
+        # The newest samples, exactly: the subject deleted segments and
+        # restarts from snapshots, the reference replays all it keeps
+        # (ADR 0029: both answer what a restart would, so the same).
+        assert snap._latest(subject) == snap._latest(reference)
+        # Each `.col` of the subject as the `.seg` it holds (snap._logical):
+        # the reference keeps every segment as WAL under the same facts.
+        kept, full = snap._logical(self.media[0], self._open_job()), snap._files(self.media[1])
         # The audit outlives what retention deletes (docs/adr/0031): both
         # stores hold the same entries, in byte-identical files.
         assert list(subject.audit()) == list(reference.audit())
@@ -1063,22 +1246,35 @@ def test_churn_no_longer_makes_the_disk_limit_delete_every_segment():
 
 
 def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():
-    # Why the machine has no NaN: a threshold check ignores NaN, so with
-    # NaN in the retained window a new check's warm-up can't see the sample
-    # that decided the reference's state. Not a bug, the limit of warm-up.
+    # A threshold check ignores NaN, so a check that ran throughout keeps
+    # the state the 99 decided, past the TTL and past the hot tail: its
+    # snapshot section carries it. A new check's warm-up can't see that
+    # sample. Not a bug, the limit of warm-up.
+    #
+    # Before, that limit was the TTL: without retention the new check
+    # replayed the 99 and fired. Checks now warm up from the hot tail
+    # (segment compaction spec, "Settled after the revisit's builder
+    # check", first bullet), so the limit is the last two segments, the same
+    # with or without retention: retention never deletes them.
     values = [99.0, math.nan, math.nan, math.nan, math.nan, math.nan]
     states = []
     for retention in (None, Retention(ttl_ms=2)):
         m = MemoryMedium()
         clock = Clock()
-        with _store(m, clock, retention) as s:
+        ran = ThresholdCheck("hot", CPU, 50.0)
+        with _store(m, clock, retention, [ran]) as s:
+            lsns = []
             for t, v in enumerate(values, 1):
                 clock.now = t
-                s.append(CPU, t, v)
-        hot = ThresholdCheck("hot", CPU, 50.0)
-        with _store(m.crash(), clock, retention, [hot], snap._down()):
-            states.append([x.state for x in hot.states().values()])
-    assert states == [[CheckState.FIRING], [CheckState.OK]]
+                lsns.append(s.append(CPU, t, v))
+            assert s._log.hot_tail_start() > lsns[0]  # the 99 is before the hot tail
+        restored, fresh = ThresholdCheck("hot", CPU, 50.0), ThresholdCheck("new", CPU, 50.0)
+        with _store(_copy(m), clock, retention, [restored], snap._down()):
+            pass
+        with _store(m.crash(), clock, retention, [fresh], snap._down()):
+            pass
+        states.append([[x.state for x in c.states().values()] for c in (restored, fresh)])
+    assert states == [[[CheckState.FIRING], [CheckState.OK]]] * 2
 
 
 def test_the_composition_root_passes_retention_on():
@@ -1087,3 +1283,66 @@ def test_the_composition_root_passes_retention_on():
         with pytest.raises(TooOld):
             s.append(CPU, 899, 1.0)
         s.append(CPU, 900, 1.0)
+
+
+def test_the_retention_machine_deletes_an_older_col_under_an_open_job():
+    # The case the random runs reach least: retention deletes compacted
+    # segments older than the one whose job is open, and the job goes on.
+    # It takes more segments than the TTL usually leaves (three), so batches
+    # of extra hosts fill segments within one ms. With a store that forgot
+    # its job at any delete, the next slice would answer False (the
+    # machine asserts True while the segment is there) and the log's job
+    # would stay open: an orphan `.col`, which _logical refuses.
+    machine = RetentionEquivalence()
+
+    def wide():
+        machine.append([99.0, 10.0, 60.0])
+        batch = [({**snap.CPU, "host": f"w{i}"}, machine.t, 10.0) for i in range(12)]
+        for store in machine.stores:
+            store.append_batch(batch)
+
+    def segments():
+        return [(s.start, s.compacted) for s in machine.stores[0]._log.segments()]
+
+    for _ in range(3):
+        wide()
+    machine.compact()
+    machine.compact()
+    older = [start for start, compacted in segments() if compacted]
+    machine.compaction_begin()
+    job = machine.job.start
+    assert len(older) == 2 and job > older[-1]
+    machine.compaction_write(1)
+    machine.append([99.0, 10.0, 60.0])
+    wide()  # a roll at t=5: the TTL's cutoff deletes the two `.col`, not the job's `.seg`
+    assert segments()[0] == (job, False)
+    machine.the_same()
+    machine.compaction_write(None)
+    machine.compaction_commit(True)
+    assert segments()[0] == (job, True)
+    machine.the_same()
+    machine.teardown()
+
+
+def test_the_retention_machine_deletes_compacted_segments():
+    # What the compact rule meets here: retention deleting `.col` segments,
+    # and the reference, which deletes nothing, compacting only what the
+    # subject still has.
+    machine = RetentionEquivalence()
+    for _ in range(4):
+        machine.append([99.0, 10.0, 60.0])
+        machine.compact()
+        machine.the_same()
+    assert [n for n in snap._segments(machine.media[0]) if n.endswith(".col")]
+    for _ in range(8):
+        machine.append([99.0, 10.0, 60.0])
+        machine.the_same()
+    # Retention deleted the compacted ones; the next compaction takes the
+    # subject's oldest, which the reference has under an older one it kept.
+    assert not [n for n in snap._segments(machine.media[0]) if n.endswith(".col")]
+    machine.compact()
+    machine.the_same()
+    machine.restart(2)
+    machine.compact()
+    machine.the_same()
+    machine.teardown()

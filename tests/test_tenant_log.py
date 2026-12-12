@@ -1,6 +1,8 @@
 """A tenant's log: WAL segments and the series catalog over a medium (docs/adr/0025)."""
 
 import hashlib
+import struct
+from dataclasses import replace
 
 import pytest
 
@@ -12,19 +14,29 @@ from gregoreo.domain import (
     Labels,
     Recorded,
     SampleAppended,
+    SegmentCompacted,
     SeriesDefined,
     SeriesId,
 )
 from gregoreo.domain.checks import CheckState, ThresholdCheck
 from gregoreo.domain.delivery import Receipt
+from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import AUDIT
-from gregoreo.infrastructure.event_log import RecordType, decode_record
-from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.compacted import CompactionFailed
+from gregoreo.infrastructure.event_log import (
+    RecordType,
+    decode_record,
+    decode_segment_header,
+    encode_segment_compacted,
+    hash_record,
+)
+from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
     CatalogHeader,
     TenantLog,
     catalog_name,
+    compacted_name,
     decode_catalog,
     decode_catalog_end,
     decode_catalog_header,
@@ -33,7 +45,9 @@ from gregoreo.infrastructure.tenant_log import (
     encode_catalog_header,
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from tests import test_snapshots as snap
 from tests.faults import for_each_failure
+from tests.test_quarantine import _copy
 
 CPU = {"__name__": "cpu"}
 # The first catalog generation (docs/adr/0030); nothing here compacts it.
@@ -547,3 +561,824 @@ def test_compaction_writes_nothing_when_no_definition_can_leave():
     before = {name: list(f.entries) for name, f in m._files.items()}
     assert log.compact_catalog(2) is False
     assert {name: list(f.entries) for name, f in m._files.items()} == before
+
+
+# --- compacted segments (.col) ----------------------------------------------
+#
+# docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
+# protocol: build, verify, commit" and "Recovery". The log's half: it writes
+# a `.col` beside the `.seg` (begin, write, seal), the store appends the
+# SegmentCompacted fact (here the tests do, through `append`, as the store
+# appends RetentionForced), and the log retires the `.seg`. Recovery accepts
+# either form, and settles a segment with both by the fact.
+
+MEM = {"__name__": "mem"}
+
+
+def _rolled(m: MemoryMedium) -> None:
+    """Segments 0, 231 and 478 closed (0 and 231 compactable), 760 active."""
+    with open_memory_store(m, segment_size=64) as s:
+        for t in range(1, 6):
+            s.append(CPU if t % 2 else MEM, t, float(t) / 3)
+
+
+def _records(m: MemoryMedium, start: int) -> list[tuple[int, int, bytes]]:
+    """A closed `.seg`'s records, as the child reads them: by name, not through the log."""
+    return list(m.open(_segment(start), start).recover(strict=True))
+
+
+def _seal(log: TenantLog, m: MemoryMedium, start: int) -> bytes:
+    """begin, write in two slices, seal: the `.col` complete beside the `.seg`."""
+    built = compacted.build(log.log_id, start, _records(m, start))
+    log.begin_compaction(start)
+    log.write_compaction(built.records[:2])
+    log.write_compaction(built.records[2:])
+    assert log.seal_compaction() == built.physical_hash
+    return built.physical_hash
+
+
+def _end(log: TenantLog, start: int) -> int:
+    return next(s.end for s in log.segments() if s.start == start)
+
+
+def _fact(log: TenantLog, start: int, digest: bytes) -> SegmentCompacted:
+    fact = SegmentCompacted(start, _end(log, start), digest)
+    log.append(fact)
+    return fact
+
+
+def _compact(log: TenantLog, m: MemoryMedium, start: int) -> None:
+    _fact(log, start, _seal(log, m, start))
+    log.retire_segment(start)
+
+
+def _events(m: MemoryMedium) -> list[Recorded]:
+    log = _recovered(m)
+    try:
+        return list(log.read())
+    finally:
+        log.close()
+
+
+def _refused_as_found(m: MemoryMedium, match: str) -> None:
+    before = snap._files(m)
+    with pytest.raises(WalCorrupted, match=match):
+        _recovered(m)
+    assert snap._files(m) == before
+
+
+def _patch(m: MemoryMedium, name: str, rtype: int, change) -> None:
+    """Rewrite the first record of `rtype` in a file: damage the model has no CRC to catch."""
+    entries = m._files[name].entries
+    i = next(i for i, e in enumerate(entries) if e[1] == rtype)
+    lsn, _, payload = entries[i]
+    entries[i] = (lsn, rtype, change(payload))
+
+
+def _other_log(payload: bytes) -> bytes:
+    return payload[:1] + bytes(16) + payload[17:]  # COL_HEADER: VERSION|LOG_ID|...
+
+
+def test_compact_then_read_is_unchanged():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    before = list(log.read())
+    assert log.compactable() == 0
+    _compact(log, m, 0)
+    assert log.compactable() == 231
+    _compact(log, m, 231)
+    # Never the newest closed segment (the hot tail) nor the active one.
+    assert log.compactable() is None
+    facts = [r for r in log.read() if isinstance(r.event, SegmentCompacted)]
+    assert [r for r in log.read() if r not in facts] == before
+    # From a position, as from 0: a record's LSN in a compacted segment.
+    assert [r for r in log.read(231) if r not in facts] == [r for r in before if r.lsn >= 231]
+    segments = log.segments()
+    assert [s.name for s in segments][:2] == [compacted_name(0), compacted_name(231)]
+    assert [s.compacted for s in segments] == [True, True, False, False]
+    assert [n for n in m.names() if n.startswith("wal/")] == [s.name for s in segments]
+    log.close()
+    # Recovery reads both `.col` and checks the chain through them: segment
+    # 478's PREV_HASH is the second `.col`'s chain hash.
+    assert _events(m) == [*before, *facts]
+
+
+def test_read_inside_a_compacted_record_is_corruption():
+    # As for a `.seg` (RecordFile.read): a start inside a record is no record.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    with pytest.raises(WalCorrupted, match="LSN 1"):
+        list(log.read(1))
+
+
+def test_recovery_reads_a_col_segment():
+    m = MemoryMedium()
+    _rolled(m)
+    before = _events(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    segments = log.segments()
+    log.close()
+    m = m.crash()
+    log = _recovered(m)
+    assert [r for r in log.read() if not isinstance(r.event, SegmentCompacted)] == before
+    assert log.segments() == segments
+    # Retention's time is the index's, as a `.seg`'s is its newest sample's.
+    index = compacted.read_index(m.open(compacted_name(0)).recover(strict=True))
+    assert segments[0].newest_timestamp == index.max_ts == 1
+    assert log.first_snapshot().lsn == 0  # the oldest snapshot, read from the `.col`
+    assert log.compactable() == 231  # a fact names 0: never compacted again
+    log.close()
+    with open_memory_store(m, segment_size=64) as s:
+        assert [x.timestamp for _, _, x in s.latest(CPU)] == [5]
+
+
+def test_recovery_with_both_forms_by_fact_keeps_the_col():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    before, oldest = list(log.read()), log.segments()[0]
+    fact = _fact(log, 0, _seal(log, m, 0))
+    m = m.crash()  # after the fact, before the `.seg` was deleted
+    log = TenantLog(m, segment_size=64)
+    found = snap._files(m)
+    assert [r.event for r in log.recover()[1]] == [*(r.event for r in before), fact]
+    # Read from the `.seg` (docs/adr/0040, "Recovery"); the `.seg` goes only in
+    # finish_recovery.
+    assert snap._files(m) == found
+    log.finish_recovery()
+    assert _segment(0) not in m.names()
+    assert log.segments()[0] == replace(oldest, name=compacted_name(0), compacted=True)
+    assert [r for r in log.read() if r.event != fact] == before
+    assert log.compactable() == 231
+    log.close()
+
+
+def test_recovery_with_both_forms_without_a_fact_keeps_the_seg():
+    m = MemoryMedium()
+    _rolled(m)
+    before = _events(m)
+    log = _recovered(m)
+    _seal(log, m, 0)
+    m = m.crash()  # sealed, but the fact never became durable
+    log = TenantLog(m, segment_size=64)
+    found = snap._files(m)
+    assert list(log.recover()[1]) == before
+    assert snap._files(m) == found
+    log.finish_recovery()
+    assert compacted_name(0) not in m.names()
+    assert _segment(0) in m.names()
+    assert log.compactable() == 0  # to be compacted again
+    log.close()
+    assert _events(m) == before
+
+
+@pytest.mark.parametrize("written", [0, 1, 4])
+def test_an_unfinished_col_without_a_fact_is_deleted(written):
+    # A crash while it was written: none of it durable, or only a part, and
+    # the next record torn on its way. Ours to delete once its header (if
+    # any) says so, as a catalog generation's would.
+    m = MemoryMedium()
+    _rolled(m)
+    before = _events(m)
+    log = _recovered(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records[:written])
+    m.tear(compacted_name(0))
+    m = m.crash()
+    log = _recovered(m)
+    assert compacted_name(0) not in m.names()
+    assert list(log.read()) == before
+
+
+def test_a_fact_without_its_col_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _fact(log, 0, _seal(log, m, 0))
+    m = m.crash()
+    m.delete(compacted_name(0))
+    _refused_as_found(m, "missing")
+
+
+def test_a_fact_with_an_unfinished_col_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _fact(log, 0, _seal(log, m, 0))
+    m = m.crash()
+    m._files[compacted_name(0)].entries.pop()  # COL_END
+    _refused_as_found(m, "unfinished")
+
+
+def test_a_fact_with_a_torn_col_is_refused():
+    # Nothing is ever written after COL_END: a torn record there is damage.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _fact(log, 0, _seal(log, m, 0))
+    m = m.crash()
+    m.tear(compacted_name(0))
+    _refused_as_found(m, "corrupted")
+
+
+def test_a_fact_with_a_col_that_does_not_verify_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _fact(log, 0, _seal(log, m, 0))
+    m = m.crash()
+    _patch(m, compacted_name(0), RecordType.COL_BLOCK, lambda p: p[:-1] + bytes([p[-1] ^ 1]))
+    _refused_as_found(m, "physical hash")
+
+
+def test_a_fact_with_another_hash_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _seal(log, m, 0)
+    # Not the `.col`'s: `append` refuses that, a damaged log may still hold it.
+    log._write(
+        RecordType.SEGMENT_COMPACTED,
+        encode_segment_compacted(SegmentCompacted(0, 231, bytes(32))),
+    )
+    m = m.crash()
+    _refused_as_found(m, "not the one")
+
+
+def test_a_col_only_segment_whose_fact_has_another_hash_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    active = log.segments()[-1].name  # the fact is there: no chain covers it yet
+    log.close()
+    _patch(m, active, RecordType.SEGMENT_COMPACTED, lambda p: p[:-32] + bytes(32))
+    _refused_as_found(m, "not the one")
+
+
+def test_a_fact_whose_end_is_not_its_segments_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    active = log.segments()[-1].name
+    log.close()
+    _patch(
+        m,
+        active,
+        RecordType.SEGMENT_COMPACTED,
+        lambda p: p[:8] + (230).to_bytes(8, "little") + p[16:],
+    )
+    _refused_as_found(m, "ends at 231")
+
+
+def test_a_segment_compacted_twice_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    # `append` refuses a second fact for a segment; a damaged log may hold one.
+    log._write(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(log._facts[0]))
+    log.close()
+    _refused_as_found(m, "twice")
+
+
+def test_a_col_without_seg_or_fact_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _seal(log, m, 0)
+    m = m.crash()
+    m.delete(_segment(0))  # what no order of ours leaves: the `.seg` gone before the fact
+    _refused_as_found(m, "no fact")
+
+
+def test_a_fact_naming_a_segment_with_no_form_is_refused():
+    # Not a retained segment's start, yet above the oldest: no form of it is
+    # anywhere (a fact naming one below the oldest is history, see below).
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    log._write(
+        RecordType.SEGMENT_COMPACTED, encode_segment_compacted(SegmentCompacted(5, 231, bytes(32)))
+    )
+    log.close()
+    _refused_as_found(m, "missing")
+
+
+def test_a_col_that_is_not_its_segment_is_refused():
+    # Whole and hashing to its fact, yet another segment than the `.seg`
+    # beside it: its chain hash is not the `.seg`'s.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0)[:-1])
+    log.begin_compaction(0)
+    log.write_compaction(built.records)
+    _fact(log, 0, log.seal_compaction())
+    m = m.crash()
+    _refused_as_found(m, "is not the segment")
+
+
+def test_a_fact_of_a_deleted_segment_is_history():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    log.audit([])
+    log.delete_segment(0)
+    log.close()
+    log = _recovered(m)
+    assert log.segments()[0].start == 231
+    assert log.compactable() == 231
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_another_logs_col_refused(complete):
+    # A `.col` of another log beside our `.seg` is never deleted as ours,
+    # whole or partial, as a catalog generation isn't: what isn't ours is
+    # refused and left alone (docs/adr/0039, 0040).
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records if complete else built.records[:3])
+    m = m.crash()
+    _patch(m, compacted_name(0), RecordType.COL_HEADER, _other_log)
+    _refused_as_found(m, "another log")
+
+
+def test_another_logs_col_with_a_fact_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _fact(log, 0, _seal(log, m, 0))
+    m = m.crash()
+    _patch(m, compacted_name(0), RecordType.COL_HEADER, _other_log)
+    _refused_as_found(m, "another log")
+
+
+def test_a_col_only_segment_of_another_log_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    _compact(log, m, 231)
+    log.close()
+    # The second one: the oldest's head is read before the replay, this one's only by it.
+    _patch(m, compacted_name(231), RecordType.COL_HEADER, _other_log)
+    _refused_as_found(m, "another log")
+
+
+def test_a_col_saying_another_start_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    log.close()
+    _patch(
+        m,
+        compacted_name(0),
+        RecordType.COL_HEADER,
+        lambda p: p[:17] + (5).to_bytes(8, "little") + p[25:],
+    )
+    _refused_as_found(m, "says it starts at 5")
+
+
+def test_an_empty_col_only_segment_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    log.begin_compaction(0)
+    m = m.crash()
+    m.delete(_segment(0))
+    _refused_as_found(m, "empty")
+
+
+def test_a_compacted_newest_segment_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    m._files[compacted_name(760)] = m._files.pop(_segment(760))
+    _refused_as_found(m, "newest")
+
+
+def test_a_col_beside_a_seg_not_beginning_with_its_header_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    log.begin_compaction(0)
+    log.write_compaction([(RecordType.COL_BLOCK, b"not a header")])
+    m = m.crash()
+    _refused_as_found(m, "header")
+
+
+def test_retention_deletes_a_col():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    log.audit([])
+    log.delete_segment(0)
+    assert compacted_name(0) not in m.names()
+    assert log.segments()[0].start == 231
+    log.close()
+
+
+def test_retention_refuses_a_col_with_uncataloged_definitions():
+    # The same guard as for a `.seg`, over the `.col`'s logical records.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    log.audit([])
+    log._cataloged.clear()
+    with pytest.raises(RuntimeError, match="catalog lacks"):
+        log.delete_segment(0)
+    assert compacted_name(0) in m.names()
+
+
+def _segment_twins() -> tuple[MemoryMedium, MemoryMedium]:
+    """Two copies of a log whose oldest segment holds six series, each defined
+    there and then sampled many times: one to keep as `.seg`, one to compact."""
+    m = MemoryMedium()
+    with open_memory_store(m, segment_size=4096) as s:
+        for t in range(1, 120):
+            s.append_batch(
+                [({"__name__": "m", "i": str(i)}, t * 10 + i, t + i / 4) for i in range(6)]
+            )
+    return m, _copy(m)
+
+
+def test_delete_returns_the_same_newest_times_from_either_form(monkeypatch):
+    # The `.seg`'s map comes from decoding every sample; the `.col`'s from
+    # its index (compacted.skim), no block decoded. Several blocks a series
+    # (MAX_BLOCK_SAMPLES of 3), so the newest is the last block's MAX_TS.
+    monkeypatch.setattr(compacted, "MAX_BLOCK_SAMPLES", 3)
+    seg_m, col_m = _segment_twins()
+    seg_log, col_log = _recovered(seg_m), _recovered(col_m)
+    assert col_log.compactable() == 0
+    _compact(col_log, col_m, 0)
+    index = compacted.read_index(col_m.open(compacted_name(0)).recover(strict=True))
+    assert len(index.blocks) > 2 * len({b.series_id for b in index.blocks})
+    for log in (seg_log, col_log):
+        log.audit([])
+    from_seg = seg_log.delete_segment(0)
+    assert col_log.delete_segment(0) == from_seg
+    assert len(from_seg) == 6
+
+
+def test_delete_of_a_col_decodes_no_block(monkeypatch):
+    # Retention runs on the writer thread: deleting a `.col` reads its
+    # index, RECORDS and FRAME (compacted.skim), never a block.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    log.audit([])
+
+    def refuse(*_):
+        raise AssertionError("a block was decoded")
+
+    monkeypatch.setattr(compacted, "read_block", refuse)
+    monkeypatch.setattr(compacted, "decode_block", refuse)
+    assert log.delete_segment(0) == {SeriesId(1): 1}
+    assert compacted_name(0) not in m.names()
+
+
+def test_delete_of_a_col_with_a_damaged_index_deletes_nothing():
+    # The cheap checks hold: an index out of order (resealed, so the
+    # physical hash agrees) raises before anything is deleted.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    log.audit([])
+    col = list(m.open(compacted_name(0)).recover(strict=True))
+    entries = list(compacted.read_index(col).blocks)
+    forged = [*entries, entries[-1]]  # a block named twice
+    body = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_INDEX]
+    body += compacted._stream_records(RecordType.COL_INDEX, compacted._encode_index(forged))
+    index_offset = sum(HEADER_SIZE + len(p) for t, p in body if t != RecordType.COL_INDEX)
+    hasher = hashlib.sha256()
+    for record in compacted._with_offsets(body):
+        hash_record(hasher, *record)
+    count = sum(1 for t, _ in body if t == RecordType.COL_INDEX)
+    end = (RecordType.COL_END, struct.pack("<QI32s", index_offset, count, hasher.digest()))
+    m._files[compacted_name(0)].entries[:] = compacted._with_offsets([*body, end])
+    with pytest.raises(WalCorrupted, match="out of order"):
+        log.delete_segment(0)
+    assert compacted_name(0) in m.names()
+
+
+def test_begin_refuses_a_col_that_is_already_there():
+    # Holds by construction: recovery deletes every `.col` no fact names,
+    # and one job is open at a time. A `.col` found anyway would have the
+    # builder's records appended after whatever it holds, a file whose
+    # physical hash could still come out right for the records this log
+    # wrote. Refused, before anything is written, and the file left as found.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    stray = m.open(compacted_name(0))
+    list(stray.recover())
+    stray.append(RecordType.COL_HEADER, b"left over")
+    before = snap._files(m)
+    with pytest.raises(RuntimeError, match="already holds"):
+        log.begin_compaction(0)
+    assert snap._files(m) == before
+    assert log.compactable() == 0  # no job opened
+
+
+def test_size_counts_a_partial_col():
+    # A disk limit counts what the disk holds, so a `.col` being written
+    # counts from its first record, beside the `.seg` it will replace: for
+    # the length of a job, a segment takes up to its `.seg` plus its `.col`.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    before = log.size()
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records[:3])
+    assert log.size() == before + m.size(compacted_name(0)) > before
+    assert log.size() == sum(m.size(n) for n in m.names() if n != AUDIT)
+
+
+def test_delete_aborts_open_compaction():
+    # Retention wins: the segment under compaction goes, its partial `.col` with it.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records[:3])
+    log.audit([])
+    log.delete_segment(0)
+    assert [n for n in m.names() if n.startswith("wal/")] == [_segment(s) for s in (231, 478, 760)]
+    assert log.compactable() == 231
+    log.close()
+    assert _recovered(m).segments()[0].start == 231
+
+
+def test_delete_leaves_a_compaction_of_another_segment_open():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    log.begin_compaction(231)
+    log.audit([])
+    log.delete_segment(0)
+    assert compacted_name(231) in m.names()
+    assert log.compactable() is None  # still open
+
+
+def test_abort_deletes_the_col_and_is_a_no_op_without_one():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    log.abort_compaction()
+    found = snap._files(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records)
+    log.abort_compaction()
+    assert snap._files(m) == found
+    assert log.compactable() == 0
+
+
+def test_a_segment_longer_than_a_col_may_hold_stays_a_seg(monkeypatch):
+    m = MemoryMedium()
+    _rolled(m)  # closed segments of 231 and 247 bytes, then the hot tail
+    log = _recovered(m)
+    monkeypatch.setattr(compacted, "MAX_COL_SPAN", 230)
+    assert log.compactable() is None  # both too long: skipped, not refused
+    monkeypatch.setattr(compacted, "MAX_COL_SPAN", 240)
+    assert log.compactable() == 0
+    _compact(log, m, 0)
+    assert log.compactable() is None  # 231's 247 bytes stay a .seg
+
+
+def test_begin_compaction_takes_only_the_compactable_segment():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    for start in (231, 478, 760, 5):
+        with pytest.raises(ValueError, match="compactable"):
+            log.begin_compaction(start)
+    log.begin_compaction(0)
+    assert log.compactable() is None  # one at a time
+    with pytest.raises(ValueError, match="compactable"):
+        log.begin_compaction(0)
+
+
+def test_begin_compaction_before_recovery_is_refused():
+    with pytest.raises(RuntimeError, match="recovered"):
+        TenantLog(MemoryMedium()).begin_compaction(0)
+
+
+def test_write_seal_and_retire_need_an_open_compaction():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    found = snap._files(m)
+    with pytest.raises(ValueError, match="no compaction"):
+        log.write_compaction([(RecordType.COL_HEADER, b"")])
+    with pytest.raises(ValueError, match="no compaction"):
+        log.seal_compaction()
+    with pytest.raises(ValueError, match="no sealed compaction"):
+        log.retire_segment(0)
+    assert snap._files(m) == found
+
+
+def test_nothing_is_written_after_the_end():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records[:-1])
+    found = snap._files(m)
+    with pytest.raises(ValueError, match="after"):
+        log.write_compaction([built.records[-1], built.records[-1]])
+    assert snap._files(m) == found
+    log.write_compaction(built.records[-1:])
+    with pytest.raises(ValueError, match="after"):
+        log.write_compaction([(RecordType.COL_INDEX, b"")])
+    assert log.seal_compaction() == built.physical_hash
+
+
+def test_seal_refuses_a_col_without_its_end():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    with pytest.raises(CompactionFailed, match="no end"):
+        log.seal_compaction()
+    log.write_compaction(built.records[:-1])
+    with pytest.raises(CompactionFailed, match="no end"):
+        log.seal_compaction()
+
+
+@pytest.mark.parametrize(
+    "end",
+    [lambda p: p[:-1] + bytes([p[-1] ^ 1]), lambda p: p + b"x"],
+    ids=["another hash", "malformed"],
+)
+def test_seal_refuses_an_end_that_is_not_the_records_written(end):
+    # The physical hash is of the file as written: a COL_END that doesn't
+    # hash what this log appended is not the builder's file.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    rtype, payload = built.records[-1]
+    log.write_compaction([*built.records[:-1], (rtype, end(payload))])
+    with pytest.raises(CompactionFailed, match="end"):
+        log.seal_compaction()
+
+
+def test_retire_needs_the_durable_fact_of_this_col():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    digest = _seal(log, m, 0)
+    with pytest.raises(ValueError, match="no sealed compaction"):
+        log.retire_segment(231)
+    with pytest.raises(ValueError, match="SegmentCompacted"):
+        log.retire_segment(0)  # the fact first: without it, recovery keeps the `.seg`
+    assert _segment(0) in m.names()
+    _fact(log, 0, digest)
+    log.retire_segment(0)
+    assert _segment(0) not in m.names()
+
+
+def test_retire_before_seal_is_refused():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    log.begin_compaction(0)
+    with pytest.raises(ValueError, match="no sealed compaction"):
+        log.retire_segment(0)
+
+
+def test_append_refuses_a_compacted_fact_recovery_would_refuse():
+    # A fact is written only for the sealed `.col` it commits: recovery
+    # refuses one whose `.col` is missing, unfinished or of another hash, so
+    # writing it would turn a caller's bug into a log that never starts.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    found = snap._files(m)
+
+    def refused(fact: SegmentCompacted, match: str) -> None:
+        before = snap._files(m)
+        with pytest.raises(ValueError, match=match):
+            log.append(fact)
+        assert snap._files(m) == before
+
+    refused(SegmentCompacted(0, 231, bytes(32)), "no sealed compaction")  # none open
+    assert snap._files(m) == found
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records[:-1])
+    refused(SegmentCompacted(0, 231, built.physical_hash), "no sealed compaction")  # unsealed
+    log.write_compaction(built.records[-1:])
+    digest = log.seal_compaction()
+    refused(SegmentCompacted(231, 478, digest), "no sealed compaction")  # another segment
+    refused(SegmentCompacted(0, 230, digest), "end")  # not its end
+    refused(SegmentCompacted(0, 231, bytes(32)), "hash")  # not the `.col`'s
+    log.append(SegmentCompacted(0, 231, digest))
+    refused(SegmentCompacted(0, 231, digest), "already")
+
+
+def test_abort_after_a_durable_fact_is_refused():
+    # Committed: the `.col` holds the segment now (recovery keeps it by the
+    # fact), so deleting it would leave a fact without its `.col`.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _fact(log, 0, _seal(log, m, 0))
+    found = snap._files(m)
+    with pytest.raises(ValueError, match="committed"):
+        log.abort_compaction()
+    assert snap._files(m) == found
+    log.retire_segment(0)  # still open: the commit finishes
+    assert log.segments()[0].compacted
+
+
+def test_a_col_only_segment_that_breaks_the_chain_is_refused():
+    # A `.col` whole and consistent in itself, committed and retired, but of
+    # other records than the segment the next one follows: its chain hash is
+    # not segment 231's PREV_HASH.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    records = _records(m, 0)
+    i = max(i for i, r in enumerate(records) if r[1] == RecordType.EVENTS)
+    lsn, rtype, payload = records[i]
+    records[i] = (lsn, rtype, payload[:-1] + bytes([payload[-1] ^ 1]))  # a sample's value
+    built = compacted.build(log.log_id, 0, records)
+    log.begin_compaction(0)
+    log.write_compaction(built.records)
+    _fact(log, 0, log.seal_compaction())
+    log.retire_segment(0)
+    log.close()
+    _refused_as_found(m, "does not follow")
+
+
+def test_hot_tail_start_is_the_newest_closed_segment():
+    m = MemoryMedium()
+    log = _recovered(m)
+    assert log.hot_tail_start() == 0  # none closed: the active one
+    log.close()
+    _rolled(m)
+    log = _recovered(m)
+    assert log.hot_tail_start() == 478
+
+
+def test_log_id_is_the_segments():
+    m = MemoryMedium()
+    log = _recovered(m)
+    assert log.log_id == decode_segment_header(*_records(m, 0)[0][1:]).log_id
+    assert len(log.log_id) == 16
+
+
+def test_close_closes_an_open_compaction():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    log.begin_compaction(0)
+    log.close()
+    assert compacted_name(0) in m.names()  # left for recovery to delete
+    _recovered(m)
+    assert compacted_name(0) not in m.names()
+
+
+@pytest.mark.parametrize("crash", [None, "clean", "torn"])
+def test_delete_of_a_committed_compaction_survives_a_crash_between_its_deletes(crash):
+    # Its fact durable, its `.seg` not yet retired: the `.col` holds, so the
+    # `.seg` must go first. The `.col` first would leave, after a crash, a
+    # fact whose `.col` is missing, a log recovery refuses.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _fact(log, 0, _seal(log, m, 0))
+    log.audit([])
+    if crash is None:
+        log.delete_segment(0)
+        assert not {_segment(0), compacted_name(0)} & set(m.names())
+        return
+    m.fail_after(1, torn=crash == "torn", deletes=True)
+    with pytest.raises(SimulatedCrash):
+        log.delete_segment(0)
+    log = _recovered(m.crash())
+    assert log.segments()[0].start == 0
+    assert log.segments()[0].compacted

@@ -18,7 +18,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0011 | [Route samples only to the projections that select their series](0011-route-samples-per-series.md) | Accepted |
 | 0012 | [Push vs poll benchmark on a virtual clock, validated in real time](0012-benchmark-methodology.md) | Accepted; cost comparison superseded by 0014 |
 | 0013 | [Group commit as one WAL record per batch](0013-group-commit-one-record-per-batch.md) | Accepted; refined 2026-12-11 |
-| 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted; rerun on the disk medium 2026-12-12 (0039) |
+| 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted; rerun on the disk medium 2026-12-12 (0039); compacted bytes per sample, 0040 |
 | 0015 | [HTTP ingestion: Prometheus' text format, one request per batch](0015-http-ingestion-prometheus-text.md) | Accepted; refined by 0033 |
 | 0016 | [Benchmarks run in CI; the README shows the latest master's charts](0016-benchmarks-in-ci-charts-in-the-readme.md) | Accepted |
 | 0017 | [Delivered is a domain event: what, to whom, how, where, when](0017-delivered-is-a-domain-event.md) | Accepted |
@@ -26,21 +26,22 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0019 | [The WAL is the truth within retention; older history goes out through plugins](0019-retention-wal-truth-within-retention-history-to-plugins.md) | Accepted (direction); the window refined by 0029; decision history kept by the audit log, 0031 |
 | 0020 | [Scale out by sharding, Kubernetes-native, with an operator and CRDs](0020-sharding-kubernetes-native-operator.md) | Accepted (direction) |
 | 0021 | [Charts are drawn twice: light, and a chosen dark theme](0021-charts-in-light-and-dark.md) | Accepted |
-| 0022 | [The Python prototype aims at correct features; performance waits for a Rust rewrite](0022-python-prototype-correctness-first-rust-later.md) | Accepted; refined by 0036 |
+| 0022 | [The Python prototype aims at correct features; performance waits for a Rust rewrite](0022-python-prototype-correctness-first-rust-later.md) | Accepted; refined by 0036 (amended 2026-12-12: Python for readers, Rust for speed) |
 | 0023 | [Core first, over a storage medium port](0023-core-first-over-a-storage-medium.md) | Accepted; crash model refined by 0024; the disk medium refined by 0039 |
 | 0024 | [Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders](0024-tested-like-sqlite.md) | Accepted; two test levels below the model and one log for the container tests, 0039 |
-| 0025 | [The log is split into segments; series live on in a catalog](0025-segments-and-series-catalog.md) | Accepted; segment frame and rolling refined by 0027, drops in the catalog by 0030 |
+| 0025 | [The log is split into segments; series live on in a catalog](0025-segments-and-series-catalog.md) | Accepted; segment frame and rolling refined by 0027, drops in the catalog by 0030, a second form of a closed segment by 0040 |
 | 0026 | [Config comes from the repo; identity is name and content hash; ConfigApplied is in the log](0026-config-from-the-repo-identity-and-config-applied.md) | Accepted; closing of runtime-subscribed checks and alert level by 0028 |
-| 0027 | [Every segment begins with a header and a snapshot; recovery starts from the newest](0027-snapshot-at-the-start-of-each-segment.md) | Accepted; pending order and an announcement's missing value refined by 0028; repairs deferred to `finish_recovery` by 0038 |
+| 0027 | [Every segment begins with a header and a snapshot; recovery starts from the newest](0027-snapshot-at-the-start-of-each-segment.md) | Accepted; pending order and an announcement's missing value refined by 0028; repairs deferred to `finish_recovery` by 0038; head and chain kept through compaction, 0040 |
 | 0028 | [A check is one alert; `independent_by` splits it](0028-a-check-is-one-alert.md) | Accepted; closing by a dropped series refined by 0030 |
-| 0029 | [Retention: a TTL per tenant, segments deleted at the roll](0029-retention-ttl-per-tenant.md) | Accepted; refined: the disk limit leaves out the audit log, 0031 |
+| 0029 | [Retention: a TTL per tenant, segments deleted at the roll](0029-retention-ttl-per-tenant.md) | Accepted; refined: the disk limit leaves out the audit log, 0031; checks warm up from the hot tail, 0040; amended 2026-12-12: the live store answers what a restart would |
 | 0030 | [Dropping series: a record in the log, and the alerts it closes say so](0030-dropping-series.md) | Accepted |
-| 0031 | [The audit log: every domain fact but raw data, kept past retention](0031-audit-log.md) | Accepted |
-| 0032 | [Writes and alerting, and queries, are separate processes with separate SLAs](0032-serve-and-query-are-separate-processes.md) | Accepted (direction) |
+| 0031 | [The audit log: every domain fact but raw data, kept past retention](0031-audit-log.md) | Accepted; `SegmentCompacted` audited, 0040 |
+| 0032 | [Writes and alerting, and queries, are separate processes with separate SLAs](0032-serve-and-query-are-separate-processes.md) | Accepted (direction); the format and read API it will read, 0040 |
 | 0033 | [Remote write ingestion: Prometheus remote write 1.0, decoded by hand](0033-remote-write-ingestion.md) | Accepted; refined: label rules shared, 0037 |
 | 0034 | [HA pairs: a leader per cluster, recorded in the log; label names](0034-ha-pairs-a-leader-per-cluster.md) | Accepted |
 | 0035 | [Label names: `gregoreo_` for ours that stay in the data, `__x__` for ones never stored](0035-label-names-gregoreo-prefix-and-dunder.md) | Accepted |
-| 0036 | [The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle](0036-target-language-rust.md) | Accepted |
+| 0036 | [The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle](0036-target-language-rust.md) | Accepted; amended 2026-12-12: Python for readers, Rust data-oriented and fast |
 | 0037 | [Labels are normalized by one rule on every ingest path, and the store refuses an empty value](0037-labels-normalized-at-ingest.md) | Accepted |
 | 0038 | [Problems are facts: in the log, in the audit, and at `/status`](0038-problems-are-facts.md) | Accepted |
 | 0039 | [The disk medium: a directory of WAL files, one composition root, `python -m gregoreo serve`](0039-the-disk-medium.md) | Accepted; supersedes the single-file mode; `WalCorrupted`'s exit code open |
+| 0040 | [Compacted segments: closed history as columns, built in a child, committed by a fact](0040-compacted-segments.md) | Accepted |

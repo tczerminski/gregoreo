@@ -28,6 +28,7 @@ from gregoreo import open_tenant_store
 from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
 from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
+from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.http_ingest import serve
 from gregoreo.infrastructure.tenant_log import base_of
@@ -90,7 +91,13 @@ def main() -> None:
         # --wal, with the default segment size and TTL unless --segment-size
         # or --ttl-ms say otherwise (timestamps are wall time here, as sent).
         # The bench's own notifier, not Refusing: it records FIRING times,
-        # which is what the stack run measures.
+        # which is what the stack run measures. With the compactor, as
+        # `python -m gregoreo serve` passes it (ADR 0040): the stack compares
+        # the whole process with VictoriaMetrics + vmalert, so its spawned
+        # builder's CPU and memory, the writer's `.col` syncs and the disk
+        # compaction saves are all part of what is measured (ADR 0014,
+        # "Compacted segments"). A run too short to close two segments
+        # compacts nothing, as production wouldn't either.
         config = Config(
             Retention(args.ttl_ms),
             args.segment_size,
@@ -99,7 +106,8 @@ def main() -> None:
         )
         with DiskMedium(args.wal, base_of) as medium:
             store = open_tenant_store(medium, config, notifier)
-            serve(store, port=args.port)  # closes the store when it returns
+            # serve closes the store when it returns, and the compactor's child.
+            serve(store, port=args.port, compactor=disk_compactor(store, args.wal))
     finally:
         with open(args.out, "w") as f:
             json.dump(notifier.fired, f)

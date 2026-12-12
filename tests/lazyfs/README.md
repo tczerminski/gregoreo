@@ -35,7 +35,8 @@ no `fsyncdir` (Fusepp leaves it null; the kernel's FUSE answers fsync on a
 directory with success once LazyFS says ENOSYS). So a directory entry is
 durable the moment it is made, and a medium that skips the directory sync
 after a create passes every cut. Checked at the pinned commit and at 0.3.1,
-and by a run (Task 5's report: 15 cuts, 7814 batches acknowledged, passed).
+and by a run (15 cuts, 7814 batches acknowledged, passed; ADR 0039, "A
+correction to the spec").
 
 There is no test for it here: it would test LazyFS, not gregoreo, for 20 s
 a run. The directory sync is covered by `tests/test_disk_crashes.py`, whose

@@ -2,7 +2,7 @@ import fcntl
 import os
 import struct
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)
@@ -101,6 +101,79 @@ class _InvalidRecord(Exception):
 
 def _checksum(payload: bytes, rtype: int, lsn: int) -> int:
     return zlib.crc32(payload, zlib.crc32(_SEED.pack(lsn, rtype)))
+
+
+def encode_record(lsn: int, rtype: int, payload: bytes) -> bytes:
+    """One record as it lies in a file: header (CRC, length, LSN, type), then payload.
+
+    What `WriteAheadLog.append` writes, and what `parse_records` reads back."""
+    return _HEADER.pack(_checksum(payload, rtype, lsn), len(payload), lsn, rtype) + payload
+
+
+def _valid_at(read: Callable[[int, int], bytes], offset: int, lsn: int) -> tuple[int, bytes] | None:
+    """The (rtype, payload) of the record at `offset`, whose LSN must be `lsn`;
+    None if the bytes there are not one.
+
+    `read(size, offset)` returns at most `size` bytes from `offset`, fewer
+    at the end. The one definition of a valid record, shared by recovery's
+    `_scan` (reading the file), `parse_records` (reading bytes) through
+    `_record_at`, and the torn-tail search (`_valid_record_after`): parsers
+    of one format that must agree, pinned to each other by differential
+    tests (tests/test_fuzz_decoders.py). Options were a copy of the check in
+    each (what this was: three, which could drift apart unseen) or this.
+    None rather than a raise: the torn-tail search asks it at every byte
+    of a file, and almost every byte is no record.
+    """
+    header = read(_HEADER.size, offset)
+    if len(header) < _HEADER.size:
+        return None
+    checksum, length, stored, rtype = _HEADER.unpack(header)
+    # Checked before the payload is read: the length is not trusted yet, and
+    # the LSN check alone rules out nearly every position the search tries.
+    if stored != lsn or length > MAX_PAYLOAD_SIZE:
+        return None
+    payload = read(length, offset + _HEADER.size)
+    if length != len(payload) or checksum != _checksum(payload, rtype, lsn):
+        return None
+    return rtype, payload
+
+
+def _record_at(read: Callable[[int, int], bytes], offset: int, lsn: int) -> tuple[int, bytes]:
+    """`_valid_at`, for a reader that expects a record there: _InvalidRecord if
+    the bytes at `offset` are not one."""
+    record = _valid_at(read, offset, lsn)
+    if record is None:
+        raise _InvalidRecord(lsn)
+    return record
+
+
+def parse_records(data: bytes, base: int) -> list[tuple[int, int, bytes]]:
+    """The (lsn, rtype, payload) of a whole record file's bytes, the first at `base`.
+
+    Strict: every byte must belong to a valid record, so anything else (a
+    torn tail included) is WalCorrupted. For a file closed for writing, read
+    by a process that must not change it: the segment compaction child
+    reads a closed segment by path with this (compacted.build_from_path).
+    Options were `WriteAheadLog(path).recover(strict=True)` (it opens the
+    file read-write, and creates it if it is missing), a read-only mode in
+    WriteAheadLog (a flag every write path would have to check), or this:
+    a pure function over bytes, the same record check as `_scan`
+    (`_record_at`), which also makes it a decoder like any other, fuzzed
+    against `encode_record` (tests/test_fuzz_decoders.py).
+    """
+
+    def read(size: int, at: int) -> bytes:
+        return data[at : at + size]
+
+    records, offset = [], 0
+    try:
+        while offset < len(data):
+            rtype, payload = _record_at(read, offset, base + offset)
+            records.append((base + offset, rtype, payload))
+            offset += _HEADER.size + len(payload)
+    except _InvalidRecord as invalid:
+        raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
+    return records
 
 
 class WriteAheadLog:
@@ -231,10 +304,9 @@ class WriteAheadLog:
         # fstat per append, nothing beside the sync.
         if self._ops.fstat_size(self._fd) != lsn - self._base:
             raise OSError("WAL - the file does not end at the log's end; recover it")
-        header = _HEADER.pack(_checksum(payload, rtype, lsn), len(payload), lsn, rtype)
         # One write, so the record is one system call: a crash sweep then
         # sees a record as written or not, plus a torn part of it.
-        record = header + payload
+        record = encode_record(lsn, rtype, payload)
         wrote = self._ops.write(self._fd, record)
         if wrote < len(record):
             raise OSError("WAL - short write")
@@ -373,38 +445,27 @@ class WriteAheadLog:
         # once, and only when recovery found an invalid record.
         offset = lsn - self._base
         data = self._ops.pread(self._fd, end - lsn, offset)
-        for pos in range(1, len(data) - _HEADER.size + 1):
-            checksum, length, record_lsn, rtype = _HEADER.unpack_from(data, pos)
-            if record_lsn != lsn + pos or length > MAX_PAYLOAD_SIZE:
-                continue
-            start = pos + _HEADER.size
-            if start + length > len(data):
-                continue
-            if checksum == _checksum(data[start : start + length], rtype, record_lsn):
-                return True
-        return False
+
+        def read(size: int, at: int) -> bytes:
+            return data[at : at + size]
+
+        # The record check every reader uses (_valid_at), at every position.
+        return any(
+            _valid_at(read, pos, lsn + pos) is not None
+            for pos in range(1, len(data) - _HEADER.size + 1)
+        )
 
     def _scan(self, start: int, stop: int) -> Iterator[tuple[int, int, bytes]]:
         """Records with LSNs in [start, stop); the file's offset is LSN - base."""
+
+        def read(size: int, offset: int) -> bytes:
+            return self._ops.pread(self._fd, size, offset)
+
         lsn = start
         while lsn < stop:
-            offset = lsn - self._base
-            header = self._ops.pread(self._fd, _HEADER.size, offset)
-            if len(header) < _HEADER.size:
-                raise _InvalidRecord(lsn)
-            checksum, length, stored, rtype = _HEADER.unpack(header)
-            payload = self._ops.pread(
-                self._fd, min(length, MAX_PAYLOAD_SIZE), offset + _HEADER.size
-            )
-            valid = (
-                stored == lsn
-                and MAX_PAYLOAD_SIZE >= length == len(payload)
-                and checksum == _checksum(payload, rtype, lsn)
-            )
-            if not valid:
-                raise _InvalidRecord(lsn)
+            rtype, payload = _record_at(read, lsn - self._base, lsn)
             yield lsn, rtype, payload
-            lsn += _HEADER.size + length
+            lsn += _HEADER.size + len(payload)
 
     def _truncate(self, lsn: int) -> None:
         self._ops.truncate(self._fd, lsn - self._base)

@@ -50,6 +50,7 @@ check is MetricsQL's `count_gt_over_time(bench_value{matcher}[m x scrape], t)
 match gregoreo's only roughly, and latency is read from c000 only.
 """
 
+import contextlib
 import csv
 import json
 import os
@@ -308,8 +309,43 @@ def _wait_healthy(url: str, timeout: float = 30) -> None:
     raise RuntimeError(f"{url} did not become healthy")
 
 
+def _tree_cpu(process) -> float:
+    """CPU seconds, user and system, of a process and its descendants.
+
+    The whole tree, not the process alone: gregoreo's compaction builds in
+    a spawned child (ADR 0040), multiprocessing's resource tracker is one
+    more, and the benchmark compares the whole footprint with
+    VictoriaMetrics + vmalert ("performance = total footprint"). Live
+    descendants by their own times; those already reaped by the parent's
+    children_* times. Options were the process alone (what this was: a
+    builder's CPU then went unmeasured) or this. psutil reports children_*
+    as 0 on macOS, so there a child that exits inside the window loses its
+    CPU: an undercount, never an overcount. One that goes between listing
+    and reading is skipped the same way.
+    """
+    times = process.cpu_times()
+    total = times.user + times.system + times.children_user + times.children_system
+    for child in process.children(recursive=True):
+        with contextlib.suppress(psutil.NoSuchProcess):
+            child_times = child.cpu_times()
+            total += child_times.user + child_times.system
+    return total
+
+
+def _tree_rss(process) -> int:
+    """RSS of a process and its live descendants, summed (see _tree_cpu for why
+    the tree). Pages they share (a spawned child shares few: spawn starts a
+    fresh interpreter) count once per process: an overcount, kept for being
+    what `ps` shows."""
+    total = process.memory_info().rss
+    for child in process.children(recursive=True):
+        with contextlib.suppress(psutil.NoSuchProcess):
+            total += child.memory_info().rss
+    return total
+
+
 class _Meter:
-    """CPU over [start(), stop()] and RSS sampled every second, per process."""
+    """CPU over [start(), stop()] and RSS sampled every second, per process tree."""
 
     def __init__(self, procs: dict[str, int]) -> None:
         self.procs = {name: psutil.Process(pid) for name, pid in procs.items()}
@@ -318,12 +354,12 @@ class _Meter:
         self._thread = threading.Thread(target=self._sample, daemon=True)
 
     def _cpu(self) -> dict[str, float]:
-        return {n: sum(p.cpu_times()[:2]) for n, p in self.procs.items()}
+        return {n: _tree_cpu(p) for n, p in self.procs.items()}
 
     def _sample(self) -> None:
         while not self._stop.wait(1.0):
             for n, p in self.procs.items():
-                self.rss[n].append(p.memory_info().rss)
+                self.rss[n].append(_tree_rss(p))
 
     def start(self) -> None:
         self.t0, self.cpu0 = time.time(), self._cpu()

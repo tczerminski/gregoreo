@@ -1,7 +1,8 @@
 # 29. Retention: a TTL per tenant, segments deleted at the roll
 
 - Status: Accepted; refined by [0031](0031-audit-log.md) (the disk limit
-  leaves out the audit log, which retention never deletes)
+  leaves out the audit log, which retention never deletes) and
+  [0040](0040-compacted-segments.md) (checks warm up from the hot tail)
 - Date: 2026-12-10
 - Refines: [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
   (the window it speaks of, made concrete; plugins are still to come)
@@ -85,7 +86,8 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
 - **Retention never changes a decision** of a check that runs throughout:
   tested over 50 seeded workloads (the same notifications, LSNs included,
   and the same state after a restart, as a store without retention), and
-  by Task 6's state machine with retention (tests/test_retention.py).
+  by the snapshot-equivalence state machine run with retention
+  (`RetentionEquivalence`, tests/test_retention.py).
 - **A check that starts warms up from what is retained.** A new identity,
   or one without a snapshot section, sees only retained samples; its
   state matches a store that kept everything only if it depends on no
@@ -128,3 +130,64 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
 - **Not there yet:** retention blocked by archive plugins and the
   downsampler (ADR 0019; dashboard downsampling stays inside gregoreo,
   later), the system alert for a disk over its limit, and the disk medium.
+
+## Amendment (2026-12-12): the live store answers what a restart would
+
+The WAL is the only source of truth, so whatever the live store answers is
+what a store restarted at that moment would answer. A restart rebuilds the
+samples in memory by replaying the retained segments, then evicts by the
+clock (`evict_before(clock - ttl)`); a snapshot carries newest times, for
+the out-of-order guard, but no sample (ADR 0027). Three cases differed,
+found by the compaction time-lapse:
+
+- **An idle tenant** doesn't roll, so eviction didn't run and `latest`
+  answered with samples past the TTL. Now `latest` skips a sample older
+  than `clock - ttl` at read time, by the predicate eviction uses (a sample
+  at the cutoff is kept by both). Options were a periodic tick (the store
+  has no thread; an idle delivery tick is a later project of its own) or
+  the read-time bound (this): eviction stays a way to free memory.
+- **A disk limit** deletes a segment within the TTL, and its samples stayed
+  in memory until they passed the TTL: `latest` answered with them, and a
+  resend of one was a duplicate live and out of order after a restart. Now
+  the log's delete, which already read the deleted segment (either form)
+  for its catalog check, returns each series' newest sample time in it,
+  and the store trims, per series, the samples up to that time: a prefix
+  of the series' samples, since deletion goes oldest first and a series'
+  samples grow in LSN and time together. For a TTL deletion the trim
+  changes nothing (every sample in it is past the cutoff, which eviction
+  applies). The cost is no extra read: the deleted segment is read once,
+  as before, and no other segment is read (a first version read it through
+  the log's cross-segment reader, which expanded the next segment's `.col`
+  too and failed the delete on damage there). That read is not free in
+  time: a `.col` was expanded, every block decoded, 1.66 s for an 8 MiB
+  segment on the writer thread; it is now skimmed, its index and
+  non-sample streams read and no block decoded, 0.12 s (ADR 0040,
+  "Retention deletes a `.col` without decoding a block"). A damaged
+  deleted segment (as its read finds it: for a `.col`, by its physical
+  hash, layout and index order) stops the store before anything is
+  deleted, with its RetentionForced already written; a restart refuses
+  the same segment. Options were the
+  LSN of each series' newest sample (one int per series: exact for
+  `latest`, not for the duplicate check), the LSN of each sample (eight
+  bytes per sample, to save the read), or this.
+- **`durable_lsn`** (`/status`): a restart counts the newest segment's
+  snapshot record as durable, and the live roll that wrote it did not, so
+  after a roll with no write since, the two differed. Now the roll advances
+  `durable_lsn` to the snapshot's LSN (it is synced) and tells the writer at
+  once (`on_durable`), whose next view would otherwise be the first to show it.
+
+What stays: segment files are still deleted only at a roll, so an idle
+tenant's old segments stay on disk until its next write (docs/gotchas.md).
+
+## Refinement (2026-12-12): checks warm up from the hot tail, not from all that is retained
+
+ADR [0040](0040-compacted-segments.md), "The hot tail". The consequence
+above, "a check that starts warms up from what is retained", is narrowed:
+a check warming up (a new identity, a subscribe, a check without a
+snapshot section at recovery) replays samples from the start of the newest
+closed segment on, whatever form the older segments are in. Definitions,
+drops, HA changes and quarantine facts still come from the whole log.
+"Never the newest closed segment" above is what keeps that warm-up window
+at least a segment long, so it is unchanged. Retention deletes a `.col`
+exactly as it deletes a `.seg`, by its newest sample time (from its
+index), and a deletion cancels a compaction open on that segment.

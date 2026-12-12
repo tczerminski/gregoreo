@@ -43,6 +43,16 @@ def main() -> None:
         "publish", help="copy a run's SVG charts and report to docs/bench/ for the README"
     )
     publish_p.add_argument("results", type=Path)
+    compaction_p = sub.add_parser(
+        "compaction", help="the writer's fsyncs per roll for each segment of a data directory"
+    )
+    compaction_p.add_argument("data", type=Path, help="a data directory with segments in wal/")
+    compaction_p.add_argument(
+        "--target",
+        type=int,
+        action="append",
+        help="COL_RECORD_TARGET in bytes, repeatable (default: the format's, 64 KiB)",
+    )
     args = parser.parse_args()
 
     if args.command == "run":
@@ -76,6 +86,11 @@ def main() -> None:
         kind = "stack" if args.results.name.startswith("stack-") else "push-poll"
         for path in publish(args.results, DOCS / kind):
             print(path)
+    elif args.command == "compaction":
+        from bench.compaction import DEFAULT_TARGETS
+        from bench.compaction import run as run_compaction
+
+        run_compaction(args.data, tuple(args.target or DEFAULT_TARGETS))
     elif args.command == "validate":
         from bench.validate import validate
 

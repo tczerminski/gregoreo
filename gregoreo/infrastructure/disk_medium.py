@@ -75,10 +75,10 @@ class DirectoryLocked(Exception):
 
 
 _WAL_DIR = "wal"
-# The names TenantLog writes (tenant_log.segment_name, catalog_name, AUDIT),
-# exactly: 20 digits, as they are padded. tests/test_medium_contract.py checks
-# that every name they make is listed.
-_NAME = re.compile(r"wal/[0-9]{20}\.seg|series\.[0-9]{20}\.catalog|audit\.log")
+# The names TenantLog writes (tenant_log.segment_name, compacted_name,
+# catalog_name, AUDIT), exactly: 20 digits, as they are padded.
+# tests/test_medium_contract.py checks that every name they make is listed.
+_NAME = re.compile(r"wal/[0-9]{20}\.(?:seg|col)|series\.[0-9]{20}\.catalog|audit\.log")
 
 
 class DiskMedium:
@@ -178,11 +178,11 @@ class DiskMedium:
     def names(self) -> list[str]:
         """The record files TenantLog could have written, sorted; nothing else.
 
-        Anything else is ignored, and never deleted (Review Focus 4): an
-        editor's swap file, a .DS_Store, a leftover from another tool. The
-        other option was refusing to start over them, which would turn a
-        Finder window opened on the data directory into an outage, for a
-        file that can't hold any of the log's records. Listed, TenantLog
+        Anything else is ignored, and never deleted: an editor's swap file,
+        a .DS_Store, a leftover from another tool. The other option was
+        refusing to start over them, which would turn a Finder window opened
+        on the data directory into an outage, for a file that can't hold any
+        of the log's records. Listed, TenantLog
         would refuse it as a file of its own it can't read. Not a wildcard
         (`*.seg`) either: TenantLog parses the names it is given, so
         "wal/5.seg" would be read as a segment starting at 5.

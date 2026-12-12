@@ -80,6 +80,7 @@ flowchart LR
     checks --> decisions[AlertTransition]:::event
     decisions --> deliver[deliver]:::command
     wal --> retention{{"retention: TTL, disk limit, series drops"}}:::policy
+    wal --> compaction{{"compact closed segments to .col, in a child process"}}:::policy
     decisions --> auditlog[audit.log]:::aggregate
   end
   deliver --> receiver([pager, chat, webhook]):::actor
@@ -257,6 +258,27 @@ Early. What exists today:
   gone the next generation is written without its series. Series IDs are
   never reused (ADR 0030).
 
+- **Segment compaction** — every closed segment but the newest is
+  rewritten as a compacted segment, `wal/<start>.col`: each series'
+  samples together in blocks (timestamps as delta-of-delta, values as
+  decimals at one exponent per block, then zstd), an index of each block's
+  series and time range, and every other record kept as it was. It is
+  lossless: it expands back to the segment's records byte for byte, at
+  the same LSNs, so the hash chain and recovery are unchanged. Real
+  node_exporter data went from about 25 bytes per sample in the WAL to
+  1.1 bytes in a `.col`, with 8 MiB segments (ADR 0040, "Measurements"). `serve` builds each
+  `.col` in a child process, so the writer thread never does the CPU
+  work; the writer appends it in slices between batches, then commits it
+  with a `SegmentCompacted` fact (synced and audited) and deletes the
+  `.seg`. A crash at any point leaves one form recovery accepts. The
+  newest closed segment and the active one, the hot tail, stay plain WAL:
+  checks warm up from the hot tail only. A failed build is a WARNING and a
+  retry, never an outage. Reads over a time range, whatever form each
+  segment is in: `store.read_series(matcher, start_ts, end_ts)` returns
+  `(series_id, labels, sample)` for live series, the TTL applied; a `.col`
+  is read through its index, decoding only the blocks in range
+  (ADR 0040).
+
 - **Audit log** — `audit.log`, next to the segments, keeps every domain
   fact but raw data past retention, and gregoreo never deletes it: every
   FIRING and OK with what decided it (the sample's labels and value, or
@@ -298,13 +320,17 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
 - **Two directories.** `--config` is the tenant's config repo
   (`tenant.json`, one check per file in `checks/`; ADR 0026): reviewed, in
   git. `--data` is where the log lives: `wal/<start>.seg` segments,
-  `series.<lsn>.catalog` and `audit.log`. Both must exist; nothing is
+  `wal/<start>.col` compacted segments, `series.<lsn>.catalog` and
+  `audit.log`. Both must exist; nothing is
   created for a typo. Other files in `--data` are ignored and never
   deleted. One `serve` per data directory: a second one is refused (an
   `flock` on the directory, no lock file).
 - **Output.** One line on stderr once bound, `gregoreo listening on
   HOST:PORT` (`--port 0` picks a free port and names it), plus a WARNING
-  when delivery starts failing.
+  when delivery starts failing, and one when a compaction fails (it names
+  the segment and the backlog behind it). From its first compaction on,
+  `serve` has a child process that builds compacted segments; it exits
+  with `serve`.
 - **Exit codes.** 0 after SIGTERM or SIGINT (the writer drains, the log
   closes). 2 when it can't start with what it was given: a usage error, a
   missing or invalid `--config`, a missing, unreadable or unwritable
@@ -350,7 +376,8 @@ with (
 
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
 a check), a gap rule for `NOfMCheck`, a real notifier, archive plugins,
-cold storage for closed segments and the audit log, compression, sharding.
+cold storage for compacted segments and the audit log, the query process,
+sharding.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
@@ -426,7 +453,7 @@ and in the audit log.
 gregoreo/
 ├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
 │   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, AlertTransition
-├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), HTTP ingestion, decoders
+├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), compaction (.col), HTTP ingestion, decoders
 ├── application/       # TimeSeriesStore (the write path), Notifier, Refusing
 └── __main__.py        # python -m gregoreo serve
 bench/                 # benchmarks, not part of the package
@@ -552,7 +579,10 @@ Correctness first, speed later ([ADR 0022](docs/adr/0022-python-prototype-correc
   remote write decoders are compared with `protobuf` and `cramjam` on the
   same inputs. In a separate CI job, real Prometheus and vmagent containers
   write to gregoreo, and the WAL read back must equal what the sender
-  scraped, with every acknowledged sample in it.
+  scraped, with every acknowledged sample in it. One of them has
+  Prometheus send a real node_exporter's metrics while gregoreo compacts,
+  and prints the bytes per sample of each segment as WAL and as `.col`
+  (`tests/containers/test_compacted_size.py`; no number asserted).
 - **The same randomness in CI.** CI loads a derandomized Hypothesis
   profile, so a run is reproducible and coverage doesn't depend on luck;
   locally the tests keep exploring new inputs.
@@ -566,6 +596,13 @@ doesn't promise to survive it).
 
 Why gregoreo is shaped this way, including the options it didn't take, is in
 [docs/adr](docs/adr/README.md), one record per decision.
+
+Behaviour that is deliberate but likely to surprise you (late samples refused,
+checks warming up from the hot tail only, notifications that can arrive twice,
+exit codes) is collected in [docs/gotchas.md](docs/gotchas.md), each entry
+with what to expect, why, and the ADR behind it. gregoreo's own terms
+(segment, hot tail, fact, check identity, ...) are defined, each with a
+link to where it is decided, in [docs/glossary.md](docs/glossary.md).
 
 ## Development
 
@@ -607,7 +644,7 @@ overrides the name. CI runs them in their own job, on Linux with Docker,
 with `GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a
 skip into a failure.
 
-Two more markers are left out of the plain run too:
+Three more markers are left out of the plain run too:
 
 - `process` starts and `kill -9`s real `python -m gregoreo serve`
   processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it
@@ -617,3 +654,8 @@ Two more markers are left out of the plain run too:
   `uv run pytest -m lazyfs --no-cov`, with `DOCKER_HOST` set as above
   for Podman; see [tests/lazyfs/README.md](tests/lazyfs/README.md). CI runs it
   on Linux.
+- `timelapse` runs the long compaction and retention time-lapses: a
+  simulated week over 36 series, and 200 drawn scripts (about 12 min):
+  `uv run pytest -m timelapse --no-cov`. The plain run keeps the short ones.
+  CI runs it nightly and on demand, in
+  [.github/workflows/nightly.yml](.github/workflows/nightly.yml).

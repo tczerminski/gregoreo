@@ -1,6 +1,6 @@
 import logging
 import time
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Protocol
@@ -9,6 +9,7 @@ from gregoreo.application.delivery import Notifier, Silent
 from gregoreo.config import Retention
 from gregoreo.domain import (
     CheckQuarantined,
+    CompactionFailed,
     ConfigApplied,
     Delivered,
     Delivery,
@@ -27,6 +28,7 @@ from gregoreo.domain import (
     RetentionForced,
     Sample,
     SampleAppended,
+    SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -83,7 +85,9 @@ class EventLog(Protocol):
     note too big to leave room for a single series in any record is
     ValueError before anything is written; a HaConfigApplied as one; a
     CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
-    ValueError before anything is written if it doesn't fit one record.
+    ValueError before anything is written if it doesn't fit one record; a
+    SegmentCompacted as one, or ValueError before anything is written if it
+    names no closed segment of the log, or one named already.
     """
 
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
@@ -98,6 +102,7 @@ class EventLog(Protocol):
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,
+            SegmentCompacted,
         )
     ](self, event: E) -> list[Recorded[E]]: ...
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
@@ -139,6 +144,14 @@ class EventLog(Protocol):
     # early, before it appends (a quarantine's fact).
     def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]: ...
 
+    def read_series(
+        self, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        """(series_id, timestamp, value) of the retained samples of `series_ids` with
+        `start_ts <= timestamp < end_ts`: segments oldest first, within one by
+        series id, then log order. A plain read, no clock (the store bounds it)."""
+        ...
+
     def next_series_id(self) -> int:
         """Once every recovered event is read: no new series may get an ID below
         this. A log that replays every definition it ever wrote may say 0;
@@ -169,12 +182,62 @@ class EventLog(Protocol):
     # with segments: the retained ones, oldest first, the last active; the
     # oldest closed one deleted; the bytes the log takes on its medium.
     def segments(self) -> Sequence[Segment]: ...
-    def delete_segment(self, start: int) -> None: ...
+    def delete_segment(self, start: int) -> Mapping[SeriesId, int]:
+        """Delete the oldest closed segment; each series' newest sample time in it."""
+        ...
+
     def size(self) -> int: ...
     def compact_catalog(self, next_series_id: int) -> bool:
         """Let the series whose drop's segment is gone leave the log's catalog,
         noting that no new series gets an ID below `next_series_id`; True if
         anything left (docs/adr/0030)."""
+        ...
+
+    # Segment compaction (docs/superpowers/specs/2026-12-12-segment-
+    # compaction-design.md), asked only of a log with segments, from the
+    # writer thread: a closed segment rewritten as a `.col` beside its
+    # `.seg` (begin, write in slices, seal), committed by the store's
+    # SegmentCompacted fact, then its `.seg` retired.
+    @property
+    def log_id(self) -> bytes:
+        """Which log this is: what a `.col` is built with (and checked against)."""
+        ...
+
+    def hot_tail_start(self) -> int:
+        """The newest closed segment's start (the active one's if none is closed).
+
+        Asked of every log, not only one with segments: a check warming up
+        gets no sample below it (subscribe, and recovery once `recover` was
+        called). A log without segments is all hot tail: 0."""
+        ...
+
+    def compactable(self) -> int | None:
+        """The oldest closed segment but the newest not compacted yet; None if
+        none, or while a compaction is open."""
+        ...
+
+    def begin_compaction(self, start: int) -> None:
+        """Create the segment's empty `.col`; ValueError unless it is `compactable()`."""
+        ...
+
+    def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
+        """Append (type, payload) records to the open `.col`, each synced."""
+        ...
+
+    def seal_compaction(self) -> bytes:
+        """The `.col`'s physical hash once it ends in COL_END over what was written;
+        CompactionFailed otherwise."""
+        ...
+
+    def retire_segment(self, start: int) -> None:
+        """Once the SegmentCompacted with the sealed hash is durable: delete the
+        `.seg`; the segment is read through its `.col` from then on."""
+        ...
+
+    def abort_compaction(self) -> None:
+        """Close and delete the open `.col`, if any; the `.seg` stays. ValueError,
+        deleting nothing, once its SegmentCompacted is durable: committed, the
+        `.col` holds the segment, and what remains is to retire the `.seg`."""
         ...
 
 
@@ -337,6 +400,15 @@ class TimeSeriesStore:
         # caller of _dispatch would have to pass right) or this: one flag
         # that _quarantine reads, false exactly while the loop runs.
         self._live = False
+        # While the replay loop runs: the LSN below which no sample reaches a
+        # check (the hot tail's start, set before the loop); 0 otherwise.
+        # Options for where the rule lives were a second read for checks
+        # (`read(hot_tail_start())` fed to them alone: but definitions before
+        # the hot tail would then never reach them, and a check would track
+        # none of the series defined earlier, which is nearly all of them),
+        # filtering in the replay loop (but samples reach checks through the
+        # routes, in _dispatch) or here, one comparison in _dispatch.
+        self._hot_tail = 0
         # The open problems (docs/superpowers/specs/2026-12-11-problems-as-
         # facts-design.md). Built in and always present, fed by _dispatch as
         # the registry is. Options were a projection the caller passes in
@@ -355,9 +427,18 @@ class TimeSeriesStore:
         # snapshot's) or this: what the store itself has seen, for free.
         self._durable_lsn = -1
         # Told _durable_lsn once a batch's records are synced, before its
-        # delivery round (on_durable): how /status's durable_lsn runs ahead
-        # of a view a stuck notify() keeps from being published.
+        # delivery round, and at every roll, whose snapshot record is synced
+        # (deliver, which batches, drops and starts end in): how /status's
+        # durable_lsn runs ahead of a view a stuck notify() keeps from being
+        # published (on_durable).
         self._durable: Callable[[int], None] = _ignore
+        # The segment whose compaction is open (compaction_begin to its commit
+        # or abort), None if none: the store's own note of the job, so a
+        # call for a job retention cancelled answers False. Options were
+        # asking the log which compaction it has open (one more method on
+        # every EventLog, for a fact the store already knows: it began the
+        # job and it makes every delete) or this; _delete_segment clears it.
+        self._compacting: int | None = None
         # Facts the store wrote on its own in the middle of a write (a
         # quarantine during a batch, delivery's fact in a round), waiting for
         # that write's audit: they are audited with it, sorted by LSN with
@@ -443,7 +524,16 @@ class TimeSeriesStore:
         # check the log's read makes, to keep in step) or (c) deferring the
         # repairs (this): the log's reads stop at a torn tail until it is cut,
         # and it takes no write before.
-        self._facts, orphaned = self._prepass(snapshot, recovered)
+        self._facts, orphaned, removed = self._prepass(snapshot, recovered)
+        # Checks warm up from the hot tail (segment compaction spec, "Settled
+        # after the revisit's builder check": "'Hot tail' is by position, and
+        # a restart follows the same rule"). A check warming up here, one the
+        # snapshot has no section for, gets no sample older than the newest
+        # closed segment; _dispatch holds them back while replay is before
+        # this LSN. Asked now, after `recover`: the segments are known, a
+        # newest one without a snapshot already set aside, and nothing this
+        # start writes moves it before the replay is over.
+        self._hot_tail = self._log.hot_tail_start()
         entries = self._log.read()
         # docs/adr/0034. Each HA cluster's leader, from the oldest snapshot
         # on, replaying every leader change, HA config and sample after it
@@ -468,7 +558,7 @@ class TimeSeriesStore:
         # the snapshot's, so warm-up decisions there are dropped and a
         # ConfigApplied there closes and announces nothing: the snapshot
         # already holds what it decided.
-        held = self._hold(snapshot)
+        held = self._hold(snapshot, removed)
         forced = -1  # the end of the last range a RetentionForced names
         # docs/adr/0031. The audit lags the log by at most the last write
         # (WAL first, then audit). Its facts from there on are taken as
@@ -530,6 +620,11 @@ class TimeSeriesStore:
                 pending = None
         if held is not None:
             delivered, decided = self._restore(held)
+        # The replay is over: every entry from here on is new, so past the
+        # hot tail's start anyway. Back to 0 all the same, so the live path
+        # plainly holds nothing back, whatever a roll later makes the hot
+        # tail.
+        self._hot_tail = 0
         # Facts no retained entry reached: a snapshot's quarantine whose L
         # and fact are older than every retained record, and nothing at or
         # after L left to replay. Retention always keeps the newest closed
@@ -756,8 +851,8 @@ class TimeSeriesStore:
         # decides which samples exist and strips the replica label, so the
         # registry sees one series per pair. Only a sample the registry then
         # takes elects or moves anything: when it refuses one, or finds it a
-        # duplicate (ruling R15: replay never sees a duplicate, so live must
-        # not count one either), the HA decision is undone and its change
+        # duplicate (replay never sees a duplicate, so live must not count
+        # one either: docs/adr/0034), the HA decision is undone and its change
         # discarded, as a definition is undone for a sample the log can't
         # encode. A change goes before its sample, in the same entry list, so
         # both are in one record: durable together or not at all.
@@ -868,11 +963,21 @@ class TimeSeriesStore:
         # a roll is the only moment a segment can become deletable (only
         # closed ones are). Options were a timer (a thread, which the store
         # has none of, and a pass while a batch is half applied) or this.
-        if (
-            self._log.roll(self._snapshot)
-            and self._retention is not None
-            and self._retain(self._retention)
-        ):
+        rolled = self._log.roll(self._snapshot)
+        if rolled:
+            # Live equals restart (ADR 0029, amendment): the new segment's
+            # snapshot record is synced at its start, so
+            # it is the newest durable thing, live as after a restart, which
+            # counts it (_restore). Told to the writer too, at once: its
+            # on_durable call in append_batch came before this round, and
+            # /status would otherwise publish the snapshot only at the next
+            # view (Writer._publish takes the view's max). Options were
+            # leaving the live store behind a restart (what /status showed
+            # differed by whether the process had restarted since the roll)
+            # or this.
+            self._durable_lsn = max(self._durable_lsn, self._log.segments()[-1].start)
+            self._durable(self._durable_lsn)
+        if rolled and self._retention is not None and self._retain(self._retention):
             # A TTL drop's closings are queued; a tenant that stopped writing
             # would keep a dead alert FIRING until its next write, and that
             # is exactly when TTL drops happen. So one more round, here.
@@ -1036,13 +1141,15 @@ class TimeSeriesStore:
         # segment's snapshot, so a check that starts (a new config, a
         # subscribe) always has a segment's worth of recent data to warm up
         # from, however short the TTL, and a reader the latest whole segment.
+        # With the active one it is the hot tail, all a check warms up from
+        # (see subscribe): so a TTL never shortens a warm-up below it.
         # A segment without samples (deliveries, configs) holds no data a
         # TTL protects, so it goes with its neighbours.
         for segment in self._log.segments()[:-2]:
             newest = segment.newest_timestamp
             if newest is not None and newest >= cutoff:
                 break
-            self._log.delete_segment(segment.start)
+            self._delete_segment(segment.start)
         # The disk limit, off unless configured: over it, the oldest closed
         # segment goes even within its TTL, the active one never (so the
         # limit is a target, not a quota). Like Prometheus' retention.size,
@@ -1059,7 +1166,7 @@ class TimeSeriesStore:
             for entry in recorded:
                 self._dispatch(entry)
             self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
-            self._log.delete_segment(oldest.start)
+            self._delete_segment(oldest.start)
         # docs/adr/0030. Series nobody has written to within the TTL are
         # dropped, in one record. The comparison is ADR 0029's: the series'
         # newest sample time against the wall clock minus the TTL, as for
@@ -1106,7 +1213,164 @@ class TimeSeriesStore:
         for segment in self._log.segments()[:-1]:
             if segment.end > end:
                 break
-            self._log.delete_segment(segment.start)
+            self._delete_segment(segment.start)
+
+    def _delete_segment(self, start: int) -> None:
+        """Delete the oldest closed segment and its samples in memory; a compaction
+        of it is cancelled with it."""
+        # Retention wins over compaction (segment compaction spec, "Every
+        # closed segment but the newest is compacted"): the log deletes the
+        # segment's `.col` being written along with its `.seg`
+        # (TenantLog.delete_segment), and the store forgets the job, so the
+        # caller's next compaction_* call for it answers False and the
+        # caller drops it. Options were refusing to delete a segment under
+        # compaction (a slow or hung builder would then hold back a disk
+        # limit, which exists for when the disk is filling up) or this.
+        # Live equals restart (ADR 0029, amendment): a restart replays only
+        # the segments kept, so the samples of this one leave memory with it.
+        # The log's delete reads the segment once, for its own catalog check
+        # (a `.col` skimmed: its index and its non-sample streams, no block
+        # decoded), and hands back each series' newest time in it from that
+        # same read; nothing after it is read. Deletion goes oldest first,
+        # and a series' samples grow in LSN and time together, so what the
+        # segment held of a series is a prefix of its samples in memory, up
+        # to that time; the newest times the series keep (the out-of-order
+        # guard's) are untouched. For a TTL deletion the trim changes
+        # nothing (every sample in it is past the cutoff, which _retain
+        # evicts by); for a forced one (a disk limit, within the TTL) it is
+        # the only eviction. The cost: no read of its own, and one dict
+        # entry per series in the segment. Options were evicting by time
+        # alone (`latest` and the duplicate check then answered with a
+        # forced segment's samples, which a restart did not have), the LSN
+        # of each sample (eight bytes per sample in memory, for an answer
+        # the delete's read gives anyway), or this.
+        held = self._log.delete_segment(start)
+        if start == self._compacting:
+            self._compacting = None
+        self._registry.evict_through(held)
+
+    # --- Segment compaction --------------------------------------------------
+    #
+    # docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
+    # protocol: build, verify, commit". A builder outside the writer thread
+    # (the Compactor's child process, compactor.py; tests build in-process)
+    # turns a closed `.seg` into `.col` records; the writer thread, between
+    # batches, calls these to begin the job, write the records in slices, and
+    # commit. Each is a step of its own, not one call: so no batch waits behind
+    # a whole segment's writes (the spec's "bounded slices"), and so the medium
+    # tests and the sweeps drive every step deterministically.
+    #
+    # Writer thread only, like every write. A job is cancelled (False, and
+    # the caller drops it) when its segment is gone (retention deleted it,
+    # which deletes its partial `.col` too) or when another job is open.
+    # Options for the cancelled answer were raising (the caller would tell
+    # a cancellation from a bug by the exception's type, and a cancellation
+    # is ordinary: retention may run between any two steps) or a bool (this).
+
+    @property
+    def log_id(self) -> bytes:
+        """Which log this store writes: what its builder builds a `.col` with.
+
+        Fixed once the log is recovered (the store's constructor does that),
+        so any thread may read it: `serve` hands it to the Compactor before
+        the writer thread owns the store."""
+        return self._log.log_id
+
+    def compaction_backlog(self) -> tuple[int, int]:
+        """How many closed segments wait to be compacted, and their bytes: every one
+        but the newest closed that is still a `.seg`. Read-only.
+
+        What the Compactor names in a WARNING when it gives up a job: oldest
+        first, a segment that fails holds back every one behind it
+        (docs/adr/0040, head-of-line blocking), and this is the cost. Bytes as
+        `end - start`, a `.seg`'s size, from what the log keeps in memory:
+        nothing is read."""
+        waiting = [s for s in self._log.segments()[:-2] if not s.compacted]
+        return len(waiting), sum(s.end - s.start for s in waiting)
+
+    def compactable(self) -> int | None:
+        """The start of the segment to compact next (the oldest closed one but the
+        newest, not compacted yet); None if none, or while a job is open."""
+        return self._log.compactable()
+
+    def compaction_begin(self, start: int) -> bool:
+        """Open the job of segment `start`: its empty `.col` beside its `.seg`.
+        False, writing nothing, unless `start` is the compactable segment."""
+        # Asked of the log, the one that knows which segment is next: a
+        # builder's job names the segment compactable when it was handed
+        # out, and a roll or a delete since may have changed that (only a
+        # delete can: a roll adds a younger segment, never an older one).
+        if start != self._log.compactable():
+            return False
+        self._log.begin_compaction(start)
+        self._compacting = start
+        return True
+
+    def compaction_write(self, start: int, records: Sequence[tuple[int, bytes]]) -> bool:
+        """Append a slice of the builder's (type, payload) records to the open `.col`,
+        each synced. False, writing nothing, if `start`'s job is not open.
+
+        A record after the `.col`'s end is the caller's bug (ValueError, as
+        the log raises it, nothing of the slice written): the records are
+        the builder's, in its order. Under `serve` the slice is a posted
+        item, and what an item raises is a log failure: the writer
+        fail-stops (exit 70) and the restart deletes the partial `.col`.
+        Damage in them that the log can't see here is caught by the seal, at
+        the commit.
+        """
+        if start != self._compacting:
+            return False
+        self._log.write_compaction(records)
+        return True
+
+    def compaction_commit(self, start: int, physical_hash: bytes) -> bool:
+        """Commit `start`'s job: seal the `.col`, check its hash is the builder's,
+        write SegmentCompacted (synced, dispatched and audited, as a
+        RetentionForced is), then retire the `.seg`. True once the `.col`
+        holds the segment.
+
+        False if the job is not open; and False, the job aborted (the `.col`
+        deleted, the `.seg` kept, nothing written to the WAL), if the `.col`
+        does not seal or its hash is not `physical_hash`: what the builder
+        sent is not what was written, so the segment stays as WAL and may be
+        compacted again. A failed write of the fact raises: the log has
+        failed, as for any other write (docs/adr/0039).
+        """
+        if start != self._compacting:
+            return False
+        # The spec's two hashes agree or nothing is committed: the one the
+        # builder computed over the records it made, and the one the log
+        # computed over what it wrote. Options were trusting the log's
+        # alone (a record lost or reordered between the builder and the
+        # writer would be committed as the segment, and only a restart's
+        # expand would find it) or both (this).
+        try:
+            sealed = self._log.seal_compaction()
+        except CompactionFailed:
+            sealed = None
+        if sealed is None or sealed != physical_hash:
+            self.compaction_abort(start)
+            return False
+        end = next(s.end for s in self._log.segments() if s.start == start)
+        # The fact before the delete (the spec's order: the `.col` complete
+        # and durable, then the fact, then the `.seg` goes), and audited
+        # before the delete too, as a forced deletion is: a crash between
+        # leaves both forms, settled by the durable fact at recovery.
+        recorded = self._log.append(SegmentCompacted(start, end, sealed))
+        for entry in recorded:
+            self._dispatch(entry)
+        self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
+        self._log.retire_segment(start)
+        self._compacting = None
+        return True
+
+    def compaction_abort(self, start: int) -> None:
+        """Cancel `start`'s job: its `.col` deleted, its `.seg` kept. A no-op if
+        that job is not open (cancelled already, or never begun)."""
+        if start != self._compacting:
+            return
+        self._log.abort_compaction()
+        self._compacting = None
 
     def drop_series(self, matcher: Mapping[str, str], note: str) -> list[tuple[SeriesId, Labels]]:
         """Drop every series whose labels include `matcher`; returns them, in ID order.
@@ -1263,8 +1527,61 @@ class TimeSeriesStore:
 
         Not part of the write path; it exists so a polling evaluator can be
         compared against checks evaluated on write.
+
+        Exactly what a store restarted now would answer (live equals
+        restart, ADR 0029, amendment): no sample older than the clock minus
+        the TTL, which a restart's eviction drops, however long ago the last
+        roll was (_delete_segment does the same for a segment deleted within
+        the TTL).
         """
-        return self._registry.latest(matcher)
+        # The bound at read time, by the predicate a start's eviction uses
+        # (SeriesRegistry.evict_before keeps a sample at the cutoff, and so
+        # does `latest`'s `oldest`). Options were a tick that evicts while a
+        # tenant is idle (the store has no thread; an idle delivery tick is
+        # a later project of its own) or this: eviction stays what it was,
+        # a way to free memory at a roll, and no read depends on when it ran.
+        oldest = None if self._retention is None else self._clock() - self._retention.ttl_ms
+        return self._registry.latest(matcher, oldest)
+
+    def read_series(
+        self, matcher: Mapping[str, str], start_ts: int, end_ts: int
+    ) -> list[tuple[SeriesId, Labels, Sample]]:
+        """Read-only: (series ID, labels, sample) for each sample of every live series
+        whose labels include `matcher` (every series for an empty one), with
+        `start_ts <= timestamp < end_ts`, the shape `latest` answers in,
+        as the log holds them in either form (segment compaction spec, "The read
+        API"). In the log's order: segments oldest first, within a segment by
+        series id, a series' samples in time order. Empty when start_ts >= end_ts.
+
+        Dropped series are left out: the matcher is resolved through the
+        registry, which a drop removes them from, though their samples stay
+        in the segments until retention deletes those (docs/adr/0030). A
+        series dropped and written again is a new series, read from its new
+        samples only.
+        """
+        # Live equals restart (ADR 0029, amendment), as `latest`: no sample
+        # older than the clock minus the TTL, by the predicate a start's
+        # eviction uses (a sample at the cutoff stays). Why the store and not
+        # the log: the bound is retention's, and the store holds the clock
+        # and the retention; the log is storage and answers what it holds.
+        # Options were the log taking a cutoff argument (every caller of the
+        # log, the tests' differentials and later the query process, would
+        # have to know to pass it), the log reading a clock (a second place
+        # retention's rule lives), or no bound (an idle tenant, whose
+        # segments past the TTL wait for the next roll to be deleted, would
+        # answer with them, and a restart, which evicts on start, without:
+        # the store's answer would depend on when it last rolled).
+        if self._retention is not None:
+            start_ts = max(start_ts, self._clock() - self._retention.ttl_ms)
+        labels = dict(self._registry.select(matcher))
+        # A list, not the log's lazy iterator: a caller holding an iterator
+        # across a batch could see a segment deleted under it by the roll's
+        # retention. The query process (ADR 0032) will need a consistent view
+        # of its own; until then a read is whole when it returns.
+        return [
+            (SeriesId(series_id), labels[series_id], Sample(timestamp, value))
+            for series_id, timestamp, value in self._log.read_series(labels, start_ts, end_ts)
+        ]
 
     @property
     def pending(self) -> tuple[Notification, ...]:
@@ -1281,10 +1598,12 @@ class TimeSeriesStore:
 
     def on_durable(self, callback: Callable[[int], None]) -> None:
         """Call `callback` with the newest durable LSN once each batch's records are
-        synced and applied, before its delivery round; replaces any earlier one.
+        synced and applied, before its delivery round, and again whenever a
+        roll's snapshot record is synced (in deliver, which a batch and a
+        drop_series end in); replaces any earlier one.
 
-        Called on the thread that writes, inside append_batch: it must be
-        quick and must not call back into the store. The writer passes one
+        Called on the thread that writes, inside append_batch or deliver: it
+        must be quick and must not call back into the store. The writer passes one
         that stores the int (Writer.durable_lsn), so /status can say the log
         moved on while the round is stuck in notify()."""
         self._durable = callback
@@ -1324,9 +1643,14 @@ class TimeSeriesStore:
         # Options were writing a ConfigApplied here too (then a runtime add
         # would announce, and the log would list a set nobody configured) or
         # this, today's semantics. The cost: on the next restart the check is
-        # new unless a ConfigApplied listed it, so it warms up again and
-        # announces what is FIRING (or resolves what receivers were told and
-        # is no longer so): at least once, never an alert left open.
+        # new unless a ConfigApplied listed it. Configured then, its state
+        # comes back from a snapshot section if a roll wrote one since it was
+        # subscribed (and no ConfigApplied since left it out, see _hold);
+        # without one it warms up again, from the hot tail of that restart,
+        # which may hold less than the subscribed check had seen. Either
+        # way that start's ConfigApplied announces what is FIRING (or
+        # resolves what receivers were told and is no longer so): at least
+        # once, never an alert left open.
         if isinstance(projection, Check) and projection.name in self._check_names():
             raise ValueError(f"duplicate check name: {projection.name}")
         # Routed during warm-up too, as on replay: the same samples reach the
@@ -1335,12 +1659,35 @@ class TimeSeriesStore:
         # the registry may have forgotten a series warm-up still meets.
         wanted: dict[SeriesId, Labels] = {}
         failed: tuple[Recorded[DomainEvent], Exception] | None = None
+        # Checks warm up from the hot tail (segment compaction spec,
+        # "Settled after the revisit's builder check": "'Hot tail' is by
+        # position, and a restart follows the same rule"): a check gets the
+        # samples of the last two segments, the active one and the newest
+        # closed one, whatever form the older ones are in, as recovery feeds
+        # a check without a snapshot section (see __init__). By position,
+        # not by form: skipping only `.col` segments would make a check's
+        # decisions depend on how far compaction had got. The user's call:
+        # checks work on fresh data, so a store of more than two segments
+        # warms a check up from less than it retains, compacted or not.
+        #
+        # Only samples: definitions and drops still come from the whole
+        # log, or a check would track no series defined before the hot
+        # tail. Options were reading from the hot tail (the spec's words
+        # taken literally, which loses those definitions), the registry's
+        # series instead of the log's definitions (a second source, and a
+        # series dropped in the hot tail would be unknown to the check
+        # before its drop, unlike on a restart) or this, the same filter as
+        # recovery's. A plain projection keeps the whole log: the rule is
+        # about checks ("Checks and warm-up read the hot tail"), and what a
+        # plain projection keeps (a count, a view) is about all retained
+        # data. 0 for it: no sample is below.
+        hot = self._log.hot_tail_start() if isinstance(projection, Check) else 0
         # Closed before a quarantine appends its fact: no read left suspended
         # on the log while it is written to.
         entries = self._log.read()
         for entry in entries:
             match entry.event:
-                case SampleAppended(series_id, _) if series_id not in wanted:
+                case SampleAppended(series_id, _) if series_id not in wanted or entry.lsn < hot:
                     continue
                 case Delivered() | HaLeaderChanged() | HaConfigApplied() if _is_observer(
                     projection
@@ -1392,7 +1739,21 @@ class TimeSeriesStore:
                 # carries the cluster label of the HA config in force: what
                 # makes replay rebuild what decide saw live.
                 self._ha.observe(self._registry.labels_of(series_id), sample.timestamp)
+                # On replay, a sample before the hot tail reaches no check:
+                # checks warm up from the hot tail (see __init__, and
+                # subscribe for the same rule live). Only a check warming up
+                # is in _check_ids before the hot tail: one the snapshot has
+                # a section for sits out (_hold) until the snapshot's LSN,
+                # the active segment's start, which is at or past the hot
+                # tail's. The registry (above), HA (above) and every plain
+                # projection still get it: a plain projection is no check,
+                # and whatever it keeps (a count, a dashboard's history) is
+                # about the whole retained log; the rule is the spec's
+                # "Checks and warm-up read the hot tail", about checks.
+                cold = entry.lsn < self._hot_tail
                 for projection in self._routes[series_id]:
+                    if cold and id(projection) in self._check_ids:
+                        continue
                     try:
                         projection.apply(entry)
                         self._touch(projection)
@@ -1461,19 +1822,21 @@ class TimeSeriesStore:
                 # options were every projection (each fact would touch, so
                 # drain, every check for nothing, and a check that read one
                 # could decide by the store's health, which replay of a log
-                # from a healthy store would not reproduce) or this. Checks
-                # are excluded by id as well, not only as Observers: every
-                # check is one today, but "never to a check" should not rest
-                # on that, and the id set is there anyway (one lookup each).
-                self._apply_to(
-                    entry,
-                    [
-                        p
-                        for p in self._projections
-                        if not _is_observer(p) and id(p) not in self._check_ids
-                    ],
-                )
-            # No case for "none of these": the eleven are every kind of
+                # from a healthy store would not reproduce) or this.
+                self._apply_to(entry, self._bystanders())
+            case SegmentCompacted():
+                # A fact about the log's storage, not about series, alerts or
+                # the store's health. Options were every projection, as
+                # RetentionForced (each roll's compaction would touch, so
+                # drain, every check, and a check that read it could decide
+                # by how far compaction had got, which a store that never
+                # compacts would not reproduce: the equivalence the spec's
+                # "Equivalence" bullet promises), none at all (an audit
+                # projection could not see it), or every projection that is
+                # not a check (this, as the problem facts above): the same
+                # set live and on replay, since both come here.
+                self._apply_to(entry, self._bystanders())
+            # No case for "none of these": the twelve are every kind of
             # DomainEvent, the union every caller is typed against, and
             # every event comes from the log's decoders or the store's own
             # writes, which make nothing else. (The registry, which ran
@@ -1486,6 +1849,16 @@ class TimeSeriesStore:
                 # A config closes the quarantine of an identity it drops.
                 self._problems.apply(entry)
                 self._apply_to(entry, list(self._projections))
+
+    def _bystanders(self) -> list[Projection]:
+        """The projections a fact about the store itself goes to (a problem fact, a
+        SegmentCompacted): every one that is neither an Observer nor a check."""
+        # One list for both cases in _dispatch, so they can't drift apart.
+        # Checks are excluded by id as well, not only as Observers: every
+        # check is one today, but "never to a check" should not rest on that.
+        return [
+            p for p in self._projections if not _is_observer(p) and id(p) not in self._check_ids
+        ]
 
     def _apply_to(self, entry: Recorded[DomainEvent], projections: list[Projection]) -> None:
         for projection in projections:
@@ -1582,16 +1955,19 @@ class TimeSeriesStore:
                     self._open.record(announced)
         return [*kept, *changes]
 
-    def _hold(self, snapshot: Snapshot | None) -> _Held | None:
+    def _hold(self, snapshot: Snapshot | None, removed: set[str]) -> _Held | None:
         """Take the checks the snapshot has a section for out of dispatch until it is
-        restored; None without a snapshot."""
+        restored; None without a snapshot. `removed`: identities a
+        ConfigApplied after the snapshot left out, whose sections are not
+        restored."""
         if snapshot is None:
             return None
         # Only a SeriesCheck has a codec (snapshot/restore). Options for
         # other Check types were a codec method on the Check protocol (every
         # check, test doubles too, would need one) or this: one without a
-        # codec gets no section and warms up from the retained log on every
-        # start, which is correct, only slower.
+        # codec gets no section and warms up from the hot tail on every
+        # start (see subscribe), which is correct, only slower, and forgets
+        # what it saw before the hot tail.
         #
         # Nor a check quarantined before the snapshot. The store never writes a
         # section for one (a quarantined check is out of _checks), so one
@@ -1599,6 +1975,24 @@ class TimeSeriesStore:
         # when replay meets its L, so _obey could not take it out, and the
         # restore would put it back to run. Not held, it warms up until L and
         # is quarantined there like any other.
+        #
+        # Nor a check whose identity a ConfigApplied after the snapshot left
+        # out (docs/adr/0040, "The hot tail"): a config removed it at one start
+        # and brought it back at a later one, with no roll in between, so the
+        # section is of the object that ran before it went. CheckRemoved closed
+        # that identity; the one back is a new check and warms up from the hot
+        # tail, as any first-time add does (checks work on fresh data, the
+        # segment compaction spec's "Settled after the revisit's builder
+        # check"). Options were keeping the section (its memory would reach
+        # back past the hot tail, across a time the check did not exist,
+        # and the same config history would decide differently with a roll
+        # in between or not), ignoring it when the identity was removed
+        # (this), or keying sections by incarnation (a counter per identity
+        # in every snapshot, a format change for the same answer). A check
+        # subscribed again with no ConfigApplied in between still gets its
+        # earlier section: subscribe writes nothing to the log to tell the
+        # two apart, it is a test tool, and at-least-once delivery covers
+        # the decision it may repeat.
         before = {f.identity for f in self._facts if f.failed_lsn < snapshot.lsn}
         held = [
             c
@@ -1606,6 +2000,7 @@ class TimeSeriesStore:
             if isinstance(c, SeriesCheck)
             and c.identity in snapshot.checks
             and c.identity not in before
+            and c.identity not in removed
         ]
         ids = {id(c) for c in held}
         kept = _Held(
@@ -1800,9 +2195,11 @@ class TimeSeriesStore:
 
     def _prepass(
         self, snapshot: Snapshot | None, entries: Iterable[Recorded[DomainEvent]]
-    ) -> tuple[list[CheckQuarantined], set[str]]:
+    ) -> tuple[list[CheckQuarantined], set[str], set[str]]:
         """Before replay: the quarantine facts in force, of configured identities,
-        by failed LSN; and the identities not configured that one names.
+        by failed LSN; the identities not configured that one names; and the
+        identities the snapshot has a section for that a ConfigApplied after
+        it leaves out (see _hold).
 
         In force: in the snapshot's problems or the retained records, and not
         followed by a ConfigApplied that leaves its identity out. That one
@@ -1814,6 +2211,7 @@ class TimeSeriesStore:
         Problems holds in force at the end of it, for the same log.
         """
         in_force: dict[str, Recorded[CheckQuarantined]] = {}
+        removed: set[str] = set()
 
         def meet(fact: Recorded[CheckQuarantined]) -> None:
             known = in_force.get(fact.event.identity)
@@ -1831,6 +2229,8 @@ class TimeSeriesStore:
                 case ConfigApplied(identities=identities):
                     # A snapshot's fact may come after a record before it.
                     kept = set(identities)
+                    if snapshot is not None and entry.lsn > snapshot.lsn:
+                        removed |= snapshot.checks.keys() - kept
                     in_force = {
                         identity: fact
                         for identity, fact in in_force.items()
@@ -1850,7 +2250,7 @@ class TimeSeriesStore:
             for fact in sorted(in_force.values(), key=lambda f: (f.event.failed_lsn, f.lsn))
             if fact.event.identity in self._configured
         ]
-        return facts, set(in_force) - self._configured
+        return facts, set(in_force) - self._configured, removed
 
     def _obey(self, upto: int | None) -> None:
         """On replay: quarantine each check whose fact's failed LSN is at or before

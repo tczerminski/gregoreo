@@ -18,11 +18,15 @@ testpaths = ["tests"]
 # in-process tests of `main` (tests/test_main.py) keep __main__.py at 100%.
 # And the LazyFS power cuts (`-m lazyfs`, tests/lazyfs): a Linux container
 # with FUSE, built by the test; their code runs in it, outside this process.
-addopts = '--cov --cov-report=term-missing -m "not containers and not process and not lazyfs"'
+# And the long time-lapses (`-m timelapse`, tests/test_compaction_store.py):
+# minutes of simulated weeks, run nightly; every line they reach the short
+# ones reach too, so the gate needs none of them.
+addopts = '--cov --cov-report=term-missing -m "not containers and not process and not lazyfs and not timelapse"'
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",
     "process: starts and kills a real `python -m gregoreo serve` (tests/test_main.py, test_kill9.py)",
     "lazyfs: power cuts over LazyFS in a Linux container (tests/lazyfs)",
+    "timelapse: long time-lapses of compaction and retention (tests/test_compaction_store.py), nightly",
 ]
 
 [tool.coverage.run]

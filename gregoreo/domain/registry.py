@@ -109,12 +109,15 @@ class SeriesRegistry:
         smallest, rest = postings[0], postings[1:]
         return [sid for sid in smallest if all(sid in p for p in rest)]
 
-    def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
-        """The newest sample of every series whose labels include `matcher`, in id order."""
+    def latest(
+        self, matcher: Mapping[str, str], oldest: int | None = None
+    ) -> list[tuple[SeriesId, Labels, Sample]]:
+        """The newest sample of every series whose labels include `matcher`, in id order;
+        with `oldest`, none older than it (kept as `evict_before(oldest)` would)."""
         out = []
         for sid in self._matching(matcher):
             series = self._by_id[sid]
-            if series.samples:
+            if series.samples and (oldest is None or series.samples[-1].timestamp >= oldest):
                 out.append((sid, series.labels, series.samples[-1]))
         return out
 
@@ -154,6 +157,16 @@ class SeriesRegistry:
         """
         for series in self._by_id.values():
             series.evict_before(timestamp)
+
+    def evict_through(self, newest: Mapping[SeriesId, int]) -> None:
+        """Drop each series' samples up to and including its time in `newest`, as
+        `evict_before` drops old ones: the series and their newest times stay
+        (the store's forced retention, for the samples of a deleted segment).
+        A series not defined any more (dropped since) is skipped."""
+        for series_id, timestamp in newest.items():
+            series = self._by_id.get(series_id)
+            if series is not None:
+                series.evict_before(timestamp + 1)
 
     def apply(self, event: DomainEvent) -> None:
         match event:

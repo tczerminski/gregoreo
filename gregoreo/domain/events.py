@@ -57,6 +57,55 @@ class ConfigApplied:
 
 
 @dataclass(frozen=True, slots=True)
+class SegmentCompacted:
+    """The closed segment of LSNs [start, end) now lives as a `.col` file.
+
+    Segment compaction (docs/superpowers/specs/2026-12-12-segment-compaction-design.md).
+    `physical_hash` is the `.col`'s physical hash: sha256 over every record
+    before its COL_END (offset, type and payload each, as written), the
+    hash COL_END itself carries. So a later reader can tell the file this
+    fact names from any other file at that path.
+
+    The fact says only which range and which file, not how it was made: the
+    `.col` is self-describing, and a fact that repeated its header would be a
+    second copy that could disagree with it.
+    """
+
+    start: int
+    end: int
+    physical_hash: bytes
+
+    def __post_init__(self) -> None:
+        # Like RetentionForced: the range of a closed segment, never empty. The
+        # hash length is a sha256's (32), repeated here because the domain
+        # can't import the infrastructure's HASH_SIZE; a test pins them equal.
+        if not 0 <= self.start < self.end:
+            raise ValueError(f"empty or negative LSN range [{self.start}, {self.end})")
+        if len(self.physical_hash) != 32:
+            raise ValueError("a physical hash is a sha256: 32 bytes")
+
+
+class CompactionFailed(Exception):
+    """The builder's own check failed: the `.col` does not expand to the segment,
+    or the `.col` as written does not seal (no end, or an end of another hash).
+
+    A bug in the builder or in the caller's slices (records lost, repeated
+    or out of order between the builder and the writer), never damage on
+    the medium (that is WalCorrupted, when the segment is read). The
+    segment stays as it is, and the store cancels the job
+    (TimeSeriesStore.compaction_commit).
+
+    Here, in the domain, though only infrastructure raises it: the store
+    catches it, and the application layer imports nothing from
+    infrastructure (see `_open` in gregoreo/__init__.py, the same reasoning about
+    MalformedState). Options were catching every exception at the commit
+    (it would swallow a failed disk, which must fail stop, docs/adr/0039),
+    making it a ValueError (an `except ValueError` anywhere would then
+    catch a builder's bug by accident), or this.
+    """
+
+
+@dataclass(frozen=True, slots=True)
 class RetentionForced:
     """The segment of LSNs [start, end) was deleted before its TTL had passed.
 
@@ -342,6 +391,8 @@ class DeliveryRestored:
     at: int
 
 
+# SegmentCompacted with segment compaction: which closed segments live as a
+# `.col` is a fact of the log, not a file's presence alone.
 # Delivered joined the domain events with docs/adr/0017: who was told, how,
 # where and when is part of an all-in-one alerting box, not bookkeeping.
 # ConfigApplied with docs/adr/0026: which checks ran when is what an audit
@@ -359,6 +410,7 @@ type DomainEvent = (
     | Delivered
     | ConfigApplied
     | RetentionForced
+    | SegmentCompacted
     | SeriesDropped
     | HaLeaderChanged
     | HaConfigApplied

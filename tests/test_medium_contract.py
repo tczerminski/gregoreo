@@ -3,7 +3,12 @@ import pytest
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import _TORN, MemoryMedium, RecordFile, SimulatedCrash
-from gregoreo.infrastructure.tenant_log import base_of, catalog_name, segment_name
+from gregoreo.infrastructure.tenant_log import (
+    base_of,
+    catalog_name,
+    compacted_name,
+    segment_name,
+)
 from gregoreo.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,
@@ -249,7 +254,14 @@ def test_names_size_and_delete(medium):
 def test_names_are_sorted_across_the_namespace(medium):
     # One sorted list, the wal/ subdirectory included: TenantLog finds its
     # segments, catalogs and audit in it, oldest first.
-    names = [segment_name(64), AUDIT, catalog_name(5), segment_name(0), segment_name(2**64 - 1)]
+    names = [
+        segment_name(64),
+        AUDIT,
+        catalog_name(5),
+        segment_name(0),
+        compacted_name(0),
+        segment_name(2**64 - 1),
+    ]
     for name in names:
         medium.open(name, base_of(name)).close()
     assert medium.names() == sorted(names)

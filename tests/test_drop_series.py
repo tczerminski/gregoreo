@@ -170,8 +170,9 @@ def test_a_series_without_samples_in_ram_is_selected_too():
 
 
 def test_the_same_labels_after_a_drop_are_a_new_series():
-    # Review Focus 1: a new ID, the check starts it from initial(), and its
-    # alert opens again after for_duration, as for any new series.
+    # The same labels after a drop are a new series: a new ID, the check
+    # starts it from initial(), and its alert opens again after
+    # for_duration, as for any new series.
     hot = ThresholdCheck("hot", CPU, 50.0, for_duration=2)
     notifier = snap.Notifier()
     with _store(MemoryMedium(), Clock(), [hot], notifier) as s:
@@ -192,8 +193,8 @@ def test_the_same_labels_after_a_drop_are_a_new_series():
 
 
 def test_an_undelivered_firing_then_a_drop_delivers_both_in_order():
-    # Review Focus 2: the drop doesn't supersede the FIRING it closes, live
-    # or after a restart on either path.
+    # The drop doesn't supersede the FIRING it closes, live or after a
+    # restart on either path.
     def hot():
         return [ThresholdCheck("hot", CPU, 50.0)]
 
@@ -227,9 +228,9 @@ def test_one_drop_closing_two_groups_goes_out_by_group_not_by_id():
 
 
 def test_a_drop_for_a_warming_up_check_sends_nothing():
-    # Review Focus 3: a FIRING and its drop in the history a check warms up
-    # from are decisions about the past, whether the check is subscribed
-    # or new in the config at a restart.
+    # A FIRING and its drop in the history a check warms up from are
+    # decisions about the past, whether the check is subscribed or new in
+    # the config at a restart.
     m = MemoryMedium()
     notifier = snap.Notifier()
     with _store(m, Clock(), [], notifier) as s:
@@ -248,8 +249,8 @@ def test_a_drop_for_a_warming_up_check_sends_nothing():
 
 
 def test_a_drop_split_into_records_survives_a_crash_between_them():
-    # Review Focus 4: whatever records are durable, the recovered store has
-    # dropped exactly their series; a second command drops the rest.
+    # Whatever records of a split drop are durable, the recovered store
+    # has dropped exactly their series; a second command drops the rest.
     def scenario(m: MemoryMedium) -> None:
         with _store(m, Clock(), [], snap.Notifier()) as s:
             for name in ("a", "b", "c"):
