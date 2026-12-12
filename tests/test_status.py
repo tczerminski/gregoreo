@@ -340,6 +340,23 @@ def test_a_restart_from_a_snapshot_with_nothing_after_it_is_at_the_snapshot():
     assert again.status_view().durable_lsn == segment.start
 
 
+def test_a_roll_is_durable_live_as_after_a_restart():
+    # R32: the last write before the read is a roll. Its snapshot record is
+    # synced at the new segment's start, so the live store says durable_lsn
+    # is there, as a store restarted now does (_restore), and tells the
+    # writer (on_durable), so /status publishes the same.
+    medium, told = MemoryMedium(), []
+    store = open_memory_store(medium, [BuggyCheck()], Notifier(), segment_size=1)
+    store.on_durable(told.append)
+    [lsn] = store.append_batch([_sample("a", 1, 0.1)]).lsns  # then rolls
+    [segment] = [s for s in store._log.segments() if s.start > lsn]
+    assert store.status_view().durable_lsn == segment.start
+    assert told[-1] == segment.start
+    store.close()
+    again = open_memory_store(medium.crash(), [BuggyCheck()], Notifier(), segment_size=1)
+    assert again.status_view().durable_lsn == segment.start
+
+
 # ---------------------------------------------------------------- a real server
 
 

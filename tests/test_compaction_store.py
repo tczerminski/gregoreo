@@ -16,7 +16,7 @@ checking at every simulated hour against a plain list of samples.
 """
 
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 from hypothesis import HealthCheck, given, settings
@@ -614,6 +614,13 @@ class TimeLapse:
         self._noted()
         if self.stores[0]._log.segments()[-1].start != before:
             self.cutoff = self.clock() - self.ttl
+        if before not in {s.start for s in self.stores[0]._log.segments()}:
+            # The segment active before the call took the call's samples, then
+            # rolled and went in the same call (a disk limit right at the
+            # roll), so its newest time was never seen: at most now, as no
+            # sample is newer than the clock. _kept_from then promises no
+            # sample the segment held.
+            self.seen[before] = replace(self.seen[before], newest_timestamp=self.clock())
         return results
 
     def _noted(self) -> None:
@@ -739,6 +746,16 @@ class TimeLapse:
             reader.close()
         return sorted(found)
 
+    def _resend(self, now: int) -> list[tuple]:
+        """Each series' oldest sample the model has within the TTL, as it was sent."""
+        oldest = now - self.ttl
+        resend = []
+        for key, samples in self.model.items():
+            kept = [(t, v) for t, v in samples if t >= oldest]
+            if kept and kept[0][0] < samples[-1][0]:
+                resend.append((dict(key), *kept[0]))
+        return resend
+
     def _kept_from(self) -> int:
         """The oldest sample time retention promises to keep: within the TTL, and
         after the newest sample of every segment deleted (a disk limit deletes
@@ -800,19 +817,27 @@ class TimeLapse:
         # `latest`, live, is what a store reopened now answers (Task 7b): the
         # subject's log copied and opened at the same time, so nothing of
         # the run moves. No tolerance: a sample past the TTL, or in a
-        # segment retention deleted, is in neither. Without checks: `latest`
-        # is the registry's, which a restart rebuilds whatever the checks
-        # (they would only add their warm-up). A notifier that is up, so
-        # the copy's start delivers what it owes quietly, to nobody.
+        # segment retention deleted, is in neither. With the same config:
+        # another one writes a ConfigApplied at the start, which may roll,
+        # and a roll runs retention (a disk limit then deletes what the live
+        # store has not). A notifier that is up, so the copy's start
+        # delivers what it owes quietly, to nobody.
         if self.checkpoints % self.reopen_every == 0:
             reopened = open_tenant_store(
-                _copy_medium(self.media[0]),
-                Config(self.retention, self.segment_size, ()),
-                snap.Notifier(),
-                Clock(now),
+                _copy_medium(self.media[0]), self._config(), snap.Notifier(), Clock(now)
             )
             try:
                 assert subject.latest({}) == reopened.latest({})
+                # And a resend (R33): each series' oldest sample within the
+                # TTL, sent again, is answered as the reopened store answers
+                # it, a duplicate or out of order (a disk limit may have
+                # deleted its segment). Never written, as its time is not
+                # after the series' newest: the run goes on unchanged. To
+                # both stores, which answer alike (_do keeps them in step).
+                resend = self._resend(now)
+                expected = _answered(reopened.append_batch(resend))
+                for result in self._do(lambda store: store.append_batch(resend)):
+                    assert _answered(result) == expected
             finally:
                 reopened.close()
             self.latest_compared += 1
@@ -823,6 +848,16 @@ class TimeLapse:
         assert self._read(subject, a, b) == expected
         assert self._read(twin, a, b) == expected
         self.sizes.append((now, subject._log.size()))
+
+
+def _answered(result) -> tuple:
+    """A batch's answer, comparable across stores: what was refused (as what), the
+    duplicates, and how many were written."""
+    return (
+        [(i, type(error).__name__) for i, error in result.rejected],
+        list(result.duplicates),
+        sum(lsn is not None for lsn in result.lsns),
+    )
 
 
 def _wal_bytes(m: MemoryMedium) -> int:
@@ -991,7 +1026,7 @@ def _hours(draw) -> list[Hour]:
     return hours
 
 
-@given(hours=_hours(), limit=st.none() | st.integers(30_000, 120_000))
+@given(hours=_hours(), limit=st.none() | st.integers(16_000, 120_000))
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn(hours, limit):
     # The time-lapse under drawn scripts: a TTL of two hours and 16 KiB
@@ -1004,7 +1039,7 @@ def test_time_lapse_drawn(hours, limit):
 
 
 @_LONG
-@given(hours=_hours(), limit=st.none() | st.integers(30_000, 120_000))
+@given(hours=_hours(), limit=st.none() | st.integers(16_000, 120_000))
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn_long(hours, limit):
     # The same scripts, some 200 of them: two minutes or so, for the nightly run.

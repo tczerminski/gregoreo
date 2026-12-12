@@ -129,14 +129,14 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   downsampler (ADR 0019; dashboard downsampling stays inside gregoreo,
   later), the system alert for a disk over its limit, and the disk medium.
 
-## Amendment (2026-12-12, Task 7b): reads answer what a restart would
+## Amendment (2026-12-12, Task 7b): the live store answers what a restart would
 
-The WAL is the only source of truth, so the live store answers `latest`
-exactly as a store restarted at that moment would. A restart rebuilds the
-newest samples by replaying the retained segments, then evicts by the clock
-(`evict_before(clock - ttl)`); a snapshot carries newest times, for the
-out-of-order guard, but no sample (ADR 0027). Two cases differed, both found
-by the compaction time-lapse:
+The WAL is the only source of truth, so whatever the live store answers is
+what a store restarted at that moment would answer. A restart rebuilds the
+samples in memory by replaying the retained segments, then evicts by the
+clock (`evict_before(clock - ttl)`); a snapshot carries newest times, for
+the out-of-order guard, but no sample (ADR 0027). Three cases differed,
+found by the compaction time-lapse:
 
 - **An idle tenant** doesn't roll, so eviction didn't run and `latest`
   answered with samples past the TTL. Now `latest` skips a sample older
@@ -145,16 +145,22 @@ by the compaction time-lapse:
   has no thread; an idle delivery tick is a later project of its own) or
   the read-time bound (this): eviction stays a way to free memory.
 - **A disk limit** deletes a segment within the TTL, and its samples stayed
-  in memory until they passed the TTL. Now the store keeps the LSN of each
-  series' newest sample (one int per series), and a segment's delete
-  evicts every series whose newest sample is before the segment's end:
-  retention deletes oldest first, so nothing newer of it is left. Options
-  were an LSN per sample (exact for every sample, eight bytes each, for
-  reads only `latest` makes), reading the segment before its delete, or
-  this.
+  in memory until they passed the TTL: `latest` answered with them, and a
+  resend of one was a duplicate live and out of order after a restart. Now
+  a forced deletion reads the segment (either form) just before it goes and
+  trims, per series, the samples it held: a prefix of the series' samples,
+  since deletion goes oldest first and a series' samples grow in LSN and
+  time together. A TTL deletion needs no read: every sample in it is past
+  the cutoff, which eviction applies. The cost is one sequential read of a
+  segment, reads and no writes, when the disk is under pressure. Options
+  were the LSN of each series' newest sample (one int per series: exact
+  for `latest`, not for the duplicate check; the first fix), the LSN of
+  each sample (eight bytes per sample, to save the read), or this.
+- **`durable_lsn`** (`/status`): a restart counts the newest segment's
+  snapshot record as durable, and the live roll that wrote it did not, so
+  after a roll with no write since, the two differed. Now the roll advances
+  `durable_lsn` to the snapshot's LSN (it is synced) and tells the writer at
+  once (`on_durable`), whose next view would otherwise be the first to show it.
 
 What stays: segment files are still deleted only at a roll, so an idle
-tenant's old segments stay on disk until its next write. A series keeps
-older samples of a forcibly deleted segment when its newest is later, so
-a resend of one is a duplicate live and out of order after a restart
-(docs/gotchas.md).
+tenant's old segments stay on disk until its next write (docs/gotchas.md).

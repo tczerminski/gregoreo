@@ -1633,6 +1633,10 @@ def test_a_damaged_col_expands_exactly_or_is_corruption(data):
             col.insert(at, col[at])
         case _:
             col[at] = (offset, rtype, payload + b"\x00")
+    # A record the medium can hold: damage that grows a record already at
+    # the limit (the real `.col` has them) makes one no writer could write,
+    # which the medium refuses (ValueError) before any reader sees it.
+    assume(all(len(p) <= MAX_PAYLOAD_SIZE for _, _, p in col))
     # Mostly sealed again: half with COL_END's index pointers made right too
     # (else any resized record before the index is refused there, first).
     match data.draw(st.sampled_from(["as is", "hash", "hash and index", "hash and index"])):

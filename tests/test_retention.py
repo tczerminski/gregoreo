@@ -387,6 +387,42 @@ def test_latest_forgets_a_series_whose_segment_a_disk_limit_deleted():
         assert [dict(labels.pairs)["host"] for _, labels, _ in live] == ["b"]
 
 
+def _resent(store: TimeSeriesStore, sample) -> tuple:
+    """What a batch of one resent sample gets: refused (and as what), a
+    duplicate, or written."""
+    result = store.append_batch([sample])
+    return (
+        [type(error).__name__ for _, error in result.rejected],
+        list(result.duplicates),
+        len([lsn for lsn in result.lsns if lsn is not None]),
+    )
+
+
+def test_a_resend_from_a_segment_a_disk_limit_deleted_is_answered_as_after_a_restart():
+    # R33. A disk limit deletes the oldest segments within the TTL; host b
+    # has a sample there and newer ones after. A store restarted now has
+    # only the newer ones, so a resend of the deleted one is out of order
+    # (b's newest time is later); the live store must answer the same, not
+    # find it in memory and take it as a duplicate.
+    retention = Retention(ttl_ms=10**9)
+    dry = MemoryMedium()
+    with _store(dry, Clock(1), retention) as s:
+        for t in (1, 2, 3):
+            s.append(_host("b"), t, float(t))
+    m, clock = MemoryMedium(), Clock(1)
+    limited = Retention(ttl_ms=10**9, max_disk_bytes=_size(dry))
+    with _store(m, clock, limited) as s:
+        for t in range(1, 9):
+            clock.now = t
+            s.append(_host("b"), t, float(t))
+        # The segment of b's sample at t=1 went, within the TTL: forced.
+        assert _starts(s)[0] > 0 and _forced(s)
+        resend = (_host("b"), 1, 1.0)
+        with _store(_copy(m), Clock(clock.now), limited) as restarted:
+            expected = _resent(restarted, resend)
+        assert _resent(s, resend) == expected == (["OutOfOrderSample"], [], 0)
+
+
 def test_a_restart_does_not_bring_evicted_samples_back():
     A = {"__name__": "a"}
     # The newest closed segment is kept whatever its age, so it can hold

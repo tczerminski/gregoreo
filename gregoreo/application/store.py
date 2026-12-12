@@ -1,3 +1,4 @@
+import itertools
 import logging
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
@@ -424,16 +425,6 @@ class TimeSeriesStore:
         # every EventLog, for a fact the store already knows: it began the
         # job and it makes every delete) or this; _delete_segment clears it.
         self._compacting: int | None = None
-        # The LSN of each series' newest sample: which series a segment's
-        # delete leaves with no sample a restart would replay (_delete_segment).
-        # One int per series, kept for every series with a sample in memory.
-        # Here, not in the registry: an LSN is a position in the log, which
-        # the domain's registry knows nothing of (it applies events). Options
-        # were an LSN per sample (a restart would then match sample for
-        # sample, not only the newest; eight bytes per sample, for reads only
-        # `latest` makes), reading the deleted segment before its delete
-        # (a whole segment read per roll, to learn what one int says) or this.
-        self._newest_lsn: dict[SeriesId, int] = {}
         # Facts the store wrote on its own in the middle of a write (a
         # quarantine during a batch, delivery's fact in a round), waiting for
         # that write's audit: they are audited with it, sorted by LSN with
@@ -958,11 +949,20 @@ class TimeSeriesStore:
         # a roll is the only moment a segment can become deletable (only
         # closed ones are). Options were a timer (a thread, which the store
         # has none of, and a pass while a batch is half applied) or this.
-        if (
-            self._log.roll(self._snapshot)
-            and self._retention is not None
-            and self._retain(self._retention)
-        ):
+        rolled = self._log.roll(self._snapshot)
+        if rolled:
+            # R32: the new segment's snapshot record is synced at its start, so
+            # it is the newest durable thing, live as after a restart, which
+            # counts it (_restore). Told to the writer too, at once: its
+            # on_durable call in append_batch came before this round, and
+            # /status would otherwise publish the snapshot only at the next
+            # view (Writer._publish takes the view's max). Options were
+            # leaving the live store behind a restart (what /status showed
+            # differed by whether the process had restarted since the roll)
+            # or this.
+            self._durable_lsn = max(self._durable_lsn, self._log.segments()[-1].start)
+            self._durable(self._durable_lsn)
+        if rolled and self._retention is not None and self._retain(self._retention):
             # A TTL drop's closings are queued; a tenant that stopped writing
             # would keep a dead alert FIRING until its next write, and that
             # is exactly when TTL drops happen. So one more round, here.
@@ -1151,7 +1151,7 @@ class TimeSeriesStore:
             for entry in recorded:
                 self._dispatch(entry)
             self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
-            self._delete_segment(oldest.start)
+            self._delete_segment(oldest.start, forced=True)
         # docs/adr/0030. Series nobody has written to within the TTL are
         # dropped, in one record. The comparison is ADR 0029's: the series'
         # newest sample time against the wall clock minus the TTL, as for
@@ -1198,10 +1198,11 @@ class TimeSeriesStore:
         for segment in self._log.segments()[:-1]:
             if segment.end > end:
                 break
-            self._delete_segment(segment.start)
+            self._delete_segment(segment.start, forced=True)
 
-    def _delete_segment(self, start: int) -> None:
-        """Delete the oldest closed segment; a compaction of it is cancelled with it."""
+    def _delete_segment(self, start: int, *, forced: bool = False) -> None:
+        """Delete the oldest closed segment; a compaction of it is cancelled with it.
+        `forced`: within the TTL (a disk limit), so its samples leave memory too."""
         # Retention wins over compaction (segment compaction spec, "Every
         # closed segment but the newest is compacted"): the log deletes the
         # segment's `.col` being written along with its `.seg`
@@ -1210,25 +1211,40 @@ class TimeSeriesStore:
         # caller drops it. Options were refusing to delete a segment under
         # compaction (a slow or hung builder would then hold back a disk
         # limit, which exists for when the disk is filling up) or this.
-        end = next(s.end for s in self._log.segments() if s.start == start)
+        # Task 7b, R33: memory as a restart would rebuild it, which replays
+        # only the segments kept. A deletion by TTL is exact by time already:
+        # every sample of the segment is past the cutoff, and _retain evicts
+        # by it. A forced one (a disk limit, within the TTL) is not, so its
+        # samples are trimmed from memory here, read from the segment just
+        # before it goes: for each series, its newest time in it. Deletion
+        # goes oldest first, and a series' samples grow in LSN and time
+        # together, so what the segment held of a series is a prefix of its
+        # samples in memory, up to that time. The newest times the series
+        # keep (the out-of-order guard's) are untouched. The cost: one
+        # sequential read of the segment, reads and no writes, when the disk
+        # is under pressure. Options were evicting by time alone (`latest`
+        # and the duplicate check then answered with a forced segment's
+        # samples, which a restart did not have), the LSN of each sample
+        # (eight bytes per sample in memory, to save that read), or this.
+        held = self._newest_in(start) if forced else {}
         self._log.delete_segment(start)
         if start == self._compacting:
             self._compacting = None
-        # Task 7b: `latest` answers what a restart would. A restart replays
-        # only the segments kept, so a series whose newest sample was in
-        # this one (or an older one) has no sample after it: evict it now,
-        # not when its samples pass the TTL. Older first, so nothing newer of
-        # such a series is left in the log. By TTL its samples are evicted
-        # by time as well (_retain); a disk limit deletes within the TTL,
-        # which is the case this is for. Its newest time stays (the
-        # out-of-order guard's, as after any eviction), and so does the
-        # series. Options were evicting by time alone (a forced delete's
-        # samples answered `latest` until they passed the TTL, and a
-        # restart did not: docs/gotchas.md had it) or this.
-        gone = [sid for sid, lsn in self._newest_lsn.items() if lsn < end]
-        for series_id in gone:
-            del self._newest_lsn[series_id]
-        self._registry.evict_series(gone)
+        self._registry.evict_through(held)
+
+    def _newest_in(self, start: int) -> dict[SeriesId, int]:
+        """Each series' newest sample time in the closed segment at `start`."""
+        end = next(s.end for s in self._log.segments() if s.start == start)
+        newest: dict[SeriesId, int] = {}
+        reader = self._log.read(start)
+        try:
+            # Up to the segment's end: the reader goes on into later segments.
+            for entry in itertools.takewhile(lambda e: e.lsn < end, reader):
+                if isinstance(entry.event, SampleAppended):
+                    newest[entry.event.series_id] = entry.event.sample.timestamp
+        finally:
+            reader.close()
+        return newest
 
     # --- Segment compaction --------------------------------------------------
     #
@@ -1644,11 +1660,6 @@ class TimeSeriesStore:
         # in LSN order, live as on replay (see _record).
         self._flush(entry.lsn)
         self._registry.apply(entry.event)  # fatal on error: see the class docstring
-        if isinstance(entry.event, SampleAppended):
-            self._newest_lsn[entry.event.series_id] = entry.lsn
-        elif isinstance(entry.event, SeriesDropped):
-            for series_id in entry.event.series_ids:
-                self._newest_lsn.pop(series_id, None)
         # max, not the LSN as is: a monotone value a monitor can watch, whatever
         # order a caller dispatches in (every caller goes by LSN today).
         self._durable_lsn = max(self._durable_lsn, entry.lsn)

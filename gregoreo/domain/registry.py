@@ -1,5 +1,5 @@
 import struct
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 
 from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.domain.labels import Labels
@@ -158,12 +158,15 @@ class SeriesRegistry:
         for series in self._by_id.values():
             series.evict_before(timestamp)
 
-    def evict_series(self, series_ids: Iterable[SeriesId]) -> None:
-        """Drop every sample of these series, as `evict_before` drops old ones: the
-        series and their newest times stay (the store's retention, when a
-        segment that held their newest sample is deleted)."""
-        for series_id in series_ids:
-            self._by_id[series_id].samples.clear()
+    def evict_through(self, newest: Mapping[SeriesId, int]) -> None:
+        """Drop each series' samples up to and including its time in `newest`, as
+        `evict_before` drops old ones: the series and their newest times stay
+        (the store's forced retention, for the samples of a deleted segment).
+        A series not defined any more (dropped since) is skipped."""
+        for series_id, timestamp in newest.items():
+            series = self._by_id.get(series_id)
+            if series is not None:
+                series.evict_before(timestamp + 1)
 
     def apply(self, event: DomainEvent) -> None:
         match event:
