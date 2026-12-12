@@ -1,0 +1,337 @@
+"""Replays a corpus (bench/corpus.py) into gregoreo and measures the `.col` files it makes.
+
+The question (docs/superpowers/specs/2026-12-12-codec-corpus-design.md): how
+many bytes a sample gregoreo's `.col` codec (ADR 0040) needs on real
+samples, compared with VictoriaMetrics on exactly the same samples. This
+module is gregoreo's half: the corpus goes in through the production ingest
+path, and the `.col` files are built by the production builder.
+
+The replay, per swept target of samples per series per segment:
+
+1. `shift` moves the whole corpus by one constant, so it ends a minute
+   before now (gregoreo's TTL and VictoriaMetrics' retention would drop
+   samples as old as the collection).
+2. `requests` turns it into remote write 1.0 bodies, one scrape (one
+   timestamp) per body, in time order.
+3. `measure_gregoreo` serves a fresh gregoreo in this process on a
+   `DiskMedium` in a work directory, with `segment_size_for(target)` and no
+   checks, POSTs every body to `/api/v1/write`, and shuts it down. Then it
+   builds a `.col` with `compacted.build_from_path` for every segment on
+   disk, the last (active) one included, and sums what they hold.
+
+Why in-process and not `python -m gregoreo serve` in a subprocess: the store,
+the writer, the HTTP server and the builder are the same code either way,
+and in-process needs no port wait, no config directory and no process to
+reap. What the process adds (signals, the exit codes, the compactor's child)
+has its own end-to-end test and is not what is measured. The Compactor is
+off (`compactor=None`): the hot-tail rule keeps the newest closed segment a
+`.seg`, and the question here is the codec, so every segment is built here,
+once, after the run, by the same function the Compactor's child calls.
+
+Why gregoreo must hold every corpus sample (the run fails otherwise): the
+spec's denominator is the corpus' sample count on both sides. A sample
+dropped on the way in (by the TTL, the future margin, strict order, a lost
+request) would make the bytes per sample look better than they are, so the
+`.col` indexes' sample count must equal the corpus' or the measurement is
+refused rather than reported.
+
+bench/ never imports tests/ (bench/remote_write_client.py gives the reason:
+a test helper changed for a test would silently change what the benchmark
+does). The serving pattern here is therefore a copy of
+tests/containers/conftest.py's `Gregoreo`, cut down to what a replay needs.
+"""
+
+import threading
+import time
+import urllib.request
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from heapq import merge
+from itertools import repeat
+from pathlib import Path
+
+from bench.corpus import Corpus, value_of
+from bench.remote_write_client import HEADERS, encode_write_request
+from gregoreo import open_tenant_store
+from gregoreo.application.delivery import Refusing
+from gregoreo.config import Config, Retention
+from gregoreo.infrastructure import compacted
+from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.infrastructure.event_log import RecordType, decode_segment_header
+from gregoreo.infrastructure.http_ingest import WRITE_PATH, serve
+from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.infrastructure.tenant_log import base_of
+from gregoreo.infrastructure.wal import HEADER_SIZE, parse_records
+
+_MINUTE_MS = 60_000
+_DAY_MS = 86_400_000
+
+# What one sample costs in a `.seg`: the WAL's sample entry is fixed width,
+# a tag byte and SERIES_ID|TIMESTAMP|VALUE (event_log's `_SAMPLE`, "<QQd"),
+# 25 bytes whatever the labels or the value. See `segment_size_for`.
+_SEG_BYTES_PER_SAMPLE = 25
+
+
+def _month_start(ms: int) -> int:
+    """The first millisecond of the UTC month that `ms` falls in."""
+    day = datetime.fromtimestamp(ms / 1000, UTC)
+    return int(day.replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
+
+
+def shift(corpus: Corpus, now_ms: int) -> Corpus:
+    """The corpus with every timestamp moved by one constant, to end 1 minute before `now_ms`.
+
+    Why a shift at all: replayed as recorded, the samples are as old as the
+    collection, and gregoreo's TTL (`clock() - ttl`) would drop them, as would
+    VictoriaMetrics' retention. Why one constant: every delta, and so every
+    delta-of-delta, stays exactly what Prometheus sent, and the values are
+    not touched (the bits are the same objects). Options were re-stamping
+    each scrape at replay time (the deltas would become the replay's jitter,
+    a different input) or a constant (this).
+
+    Why 1 minute before now and not now: a sample stamped at `now` is fine,
+    but the replay's own clock keeps moving, and a margin keeps the newest
+    sample clear of gregoreo's future margin on any clock.
+
+    The month rule: VictoriaMetrics partitions by UTC month, and a window
+    across a boundary would be stored as two partitions, whose parts merge
+    separately; that is a different number from the one a single partition
+    gives. So a window that would cross a month's start moves back to end 1
+    minute before that month's start instead. A corpus longer than that
+    leaves room for (a month and more) cannot be put in one month, and is
+    refused rather than measured across a boundary.
+    """
+    if not corpus.samples():
+        raise ValueError("a corpus with no samples has nothing to shift")
+    first = min(s.timestamps[0] for s in corpus.series)
+    last = max(s.timestamps[-1] for s in corpus.series)
+    end = now_ms - _MINUTE_MS
+    if _month_start(end - (last - first)) != _month_start(end):
+        end = _month_start(end) - _MINUTE_MS
+        if _month_start(end - (last - first)) != _month_start(end):
+            raise ValueError(f"a corpus {last - first} ms long does not fit in one month")
+    delta = end - last
+    return replace(
+        corpus,
+        series=tuple(
+            replace(s, timestamps=tuple(t + delta for t in s.timestamps)) for s in corpus.series
+        ),
+    )
+
+
+def requests(corpus: Corpus, max_samples: int = 2000) -> Iterator[bytes]:
+    """Snappy remote write 1.0 bodies of every corpus sample, once, in time order.
+
+    One body per timestamp (a scrape), in the corpus' series order, split
+    into bodies of at most `max_samples` if a scrape is larger (2000 is
+    Prometheus' default `max_samples_per_send`). A series absent from a
+    scrape is absent from its body: nothing is invented or filled in.
+
+    Why one scrape per body, not bodies packed to `max_samples` across
+    scrapes as Prometheus' queue does: gregoreo rolls a segment between
+    batches, so a segment overshoots its size by up to one batch. At the
+    smallest swept target (26 samples a series), a packed body of 2000
+    samples is a sizeable part of a segment and would push the measured
+    samples per series away from the target; a scrape is the smallest unit
+    that keeps every series' samples in time order. What a request holds
+    does not change what a `.col` holds: the builder groups samples by
+    series, whatever batches they came in.
+
+    Values go through `value_of` to a float and protobuf's double; the stale
+    marker's NaN payload survives that (tests/test_corpus_compare.py decodes
+    the bodies as raw fixed64 bits and checks).
+    """
+    if max_samples < 1:
+        raise ValueError(f"max_samples must be at least 1, not {max_samples}")
+    # A k-way merge of the series by timestamp: each series is already in
+    # time order, and the series index is the tie-break, so a scrape's
+    # samples come in the corpus' series order. Not strict: `repeat` never
+    # ends; the corpus' reader already holds `t` and `v` to equal lengths.
+    samples = merge(
+        *(zip(s.timestamps, repeat(i), s.bits, strict=False) for i, s in enumerate(corpus.series))
+    )
+    scrape: list[tuple[int, int, int]] = []
+
+    def bodies(scrape: list[tuple[int, int, int]]) -> Iterator[bytes]:
+        for at in range(0, len(scrape), max_samples):
+            yield encode_write_request(
+                [
+                    TimeSeries(corpus.series[i].labels, ((t, value_of(b)),), 0)
+                    for t, i, b in scrape[at : at + max_samples]
+                ]
+            )
+
+    for sample in samples:
+        if scrape and sample[0] != scrape[0][0]:
+            yield from bodies(scrape)
+            scrape = []
+        scrape.append(sample)
+    yield from bodies(scrape)
+
+
+def segment_size_for(corpus: Corpus, samples_per_series: int) -> int:
+    """The segment size that gives each series about `samples_per_series` samples a segment.
+
+    target x the corpus' series x 25 bytes, the fixed size of a sample entry
+    in a `.seg`. **Approximate**, and the report shows the measured average
+    beside the target, never the target as if it were measured:
+    - a segment's size counts its events' bytes, and those include each
+      series' definition the first time it is seen, and each record's
+      header; both make a segment hold slightly fewer samples than the
+      target;
+    - gregoreo rolls between batches, so a segment overshoots by up to one
+      request (one scrape, see `requests`);
+    - series that start late or go stale have fewer samples than the
+      others, and the average is over the series a segment actually holds.
+
+    Options were calibrating from one replay at the default size (measure
+    the `.seg` bytes per sample, then size): one more replay per corpus, to
+    correct an estimate that the report replaces with a measurement anyway.
+    The sample entry is fixed width (no compression in a `.seg`), so the
+    constant is the WAL format's own number, not a guess; it goes stale
+    only if that format changes. A constant (this).
+    """
+    if samples_per_series < 1:
+        raise ValueError(f"samples_per_series must be at least 1, not {samples_per_series}")
+    return samples_per_series * len(corpus.series) * _SEG_BYTES_PER_SAMPLE
+
+
+@dataclass
+class GregoreoRow:
+    """One swept target's result.
+
+    `segments`: `.col` files built (every segment on disk). `samples`: the
+    samples their indexes count, which equal the corpus' (the run fails
+    otherwise). `measured_samples_per_series`: `samples` divided by the
+    (segment, series) pairs that hold any, the average a series actually got
+    a segment. `block_bytes`: the COL_BLOCK records' payloads, the codec's
+    output; `col_bytes`: the `.col` files' sizes, codec plus head, streams,
+    index and every record's header.
+    """
+
+    target: int
+    segment_size: int
+    measured_samples_per_series: float
+    segments: int
+    samples: int
+    block_bytes: int
+    col_bytes: int
+
+    @property
+    def block_b_per_sample(self) -> float:
+        return self.block_bytes / self.samples
+
+    @property
+    def col_b_per_sample(self) -> float:
+        return self.col_bytes / self.samples
+
+
+def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
+    """Serve a fresh gregoreo on `data`, POST every request to it, and shut it down."""
+    # The TTL is the corpus' span twice over plus a day: nothing in the
+    # shifted window may be dropped as expired (a dropped sample fails the
+    # run), and retention must delete no segment while the replay runs.
+    # Options were the default 15 days (a 17 h corpus fits, but a longer one
+    # would silently lose its oldest samples to retention) or a TTL derived
+    # from the corpus (this). No checks: the write path's checks are not
+    # what is measured, and a check's events would add to the segments.
+    first = min(s.timestamps[0] for s in corpus.series)
+    last = max(s.timestamps[-1] for s in corpus.series)
+    config = Config(Retention(ttl_ms=2 * (last - first) + _DAY_MS), segment_size, ())
+    failed = threading.Event()
+    started = threading.Event()
+    servers: list = []
+
+    def ready(server) -> None:
+        servers.append(server)
+        started.set()
+
+    with DiskMedium(data, base_of) as medium:
+        store = open_tenant_store(medium, config, Refusing())
+        # serve owns the store from here and closes it when it returns.
+        thread = threading.Thread(
+            target=serve,
+            args=(store,),
+            kwargs={"port": 0, "ready": ready, "on_fatal": failed.set, "compactor": None},
+            daemon=True,
+        )
+        thread.start()
+        if not started.wait(10):
+            raise AssertionError("gregoreo did not start")
+        server = servers[0]
+        url = f"http://127.0.0.1:{server.server_address[1]}{WRITE_PATH}"
+        try:
+            for body in requests(corpus):
+                request = urllib.request.Request(url, data=body, headers=HEADERS, method="POST")
+                # A refusal (4xx) or an outage (5xx) raises HTTPError: a
+                # sample gregoreo did not take is a finding, not something
+                # to retry around.
+                with urllib.request.urlopen(request, timeout=60) as answer:
+                    if answer.status != 204:
+                        raise AssertionError(f"gregoreo answered {answer.status}")
+        finally:
+            server.shutdown()
+            thread.join(60)
+        if thread.is_alive():
+            raise AssertionError("serve did not return")
+        if failed.is_set():
+            raise AssertionError("gregoreo failed (fail-stop)")
+
+
+def _measure(target: int, segment_size: int, wal: Path) -> GregoreoRow:
+    """Build a `.col` for every segment in `wal/` and sum what they hold."""
+    segments = sorted(wal.glob("*.seg"))
+    samples = blocks = col = pairs = 0
+    for path in segments:
+        start = base_of(f"wal/{path.name}")
+        # The log's id is in the segment's header, its first record; the
+        # first record alone is read the strict way the builder reads.
+        _, rtype, payload = parse_records(path.read_bytes(), start)[0]
+        log_id = decode_segment_header(rtype, payload).log_id
+        built = compacted.build_from_path(str(path), log_id, start)
+        offsets, at = [], 0
+        for _, payload in built.records:
+            offsets.append(at)
+            at += HEADER_SIZE + len(payload)
+        # A `.col` is its records back to back from offset 0 (base_of gives
+        # it 0), so its file size is the records' sizes, headers included.
+        col += at
+        blocks += sum(len(p) for t, p in built.records if t == RecordType.COL_BLOCK)
+        index = compacted.read_index(
+            (o, t, p) for o, (t, p) in zip(offsets, built.records, strict=True)
+        )
+        samples += sum(b.count for b in index.blocks)
+        # A series with more than MAX_BLOCK_SAMPLES in a segment has more
+        # than one block: count series per segment, not blocks.
+        pairs += len({b.series_id for b in index.blocks})
+    return GregoreoRow(
+        target=target,
+        segment_size=segment_size,
+        measured_samples_per_series=samples / pairs if pairs else 0.0,
+        segments=len(segments),
+        samples=samples,
+        block_bytes=blocks,
+        col_bytes=col,
+    )
+
+
+def measure_gregoreo(corpus: Corpus, samples_per_series: int, work: Path) -> GregoreoRow:
+    """Replay `corpus` (shifted to now) into a fresh gregoreo in `work/` and measure its `.col`s.
+
+    `work` must be empty or absent; it keeps the data directory, so a
+    surprising number can be looked at afterwards. AssertionError if the
+    `.col` indexes do not hold exactly the corpus' samples.
+    """
+    segment_size = segment_size_for(corpus, samples_per_series)
+    data = work / "data"
+    data.mkdir(parents=True)
+    _replay(shift(corpus, int(time.time() * 1000)), segment_size, data)
+    row = _measure(samples_per_series, segment_size, data / "wal")
+    if row.samples != corpus.samples():
+        # Not `assert`: python -O would strip it, and a wrong denominator is
+        # the one mistake this measurement must never make silently.
+        raise AssertionError(
+            f"gregoreo's .col files hold {row.samples} samples, the corpus {corpus.samples()}"
+        )
+    return row
