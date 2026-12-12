@@ -75,6 +75,7 @@ from gregoreo.domain.audit import (
 from gregoreo.domain.checks import Cause
 from gregoreo.domain.delivery import Delivered, Receipt
 from gregoreo.domain.events import ConfigApplied, Recorded
+from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.http_ingest import WRITE_PATH, decode_write_request, serve
 from gregoreo.infrastructure.tenant_log import TenantLog, base_of
@@ -98,6 +99,15 @@ VMAGENT_IMAGE = (
 VMAGENT_PROBING_IMAGE = (
     "docker.io/victoriametrics/vmagent:v1.115.0"
     "@sha256:d564816bfef75b275c4032d681e4b5a8b9f8b3c1ca5381c40612a70bdb17afda"
+)
+
+# A real exporter, for what a target that isn't ours sends: about 640 series of
+# a Linux host (here the container's VM), counters and gauges with the
+# values real machines have. Only for sizes (test_compacted_size.py): no
+# test asserts what it serves. The newest release on 2026-12-12.
+NODE_EXPORTER_IMAGE = (
+    "docker.io/prom/node-exporter:v1.13.1"
+    "@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe"
 )
 
 JOB = "t"
@@ -319,6 +329,11 @@ class Gregoreo:
     `answer`: a test's override of gregoreo's answer, `(headers, path) ->
     (status, body) or None`, for a request gregoreo would read; the body is
     read first, as gregoreo does. Used to play a receiver that refuses zstd.
+
+    `segment_size`: 2 KiB by default (above). `compact`: run segment
+    compaction in the background as `serve` does (`disk_compactor`: a
+    spawned child builds each `.col`, the writer appends and commits it);
+    off by default, so the other tests' logs stay plain `.seg` files.
     """
 
     def __init__(
@@ -329,13 +344,16 @@ class Gregoreo:
         checks: tuple[dict, ...] = (),
         ha: dict | None = None,
         answer: Callable[[Message, str], tuple[int, bytes] | None] | None = None,
+        segment_size: int = 2048,
+        compact: bool = False,
     ) -> None:
         self.directory = directory
         self.host_alias = host_alias
-        # 2 KiB segments, so a test's traffic rolls at least one:
+        self.compact = compact
+        # 2 KiB segments by default, so a test's traffic rolls at least one:
         # each segment begins with a snapshot (HA's leaders, the checks'
         # states) that recovery checks against the replay.
-        tenant: dict[str, Any] = {"segment_size": 2048}
+        tenant: dict[str, Any] = {"segment_size": segment_size}
         if ha is not None:
             tenant["ha"] = ha
         (directory / "tenant.json").write_text(json.dumps(tenant))
@@ -415,6 +433,7 @@ class Gregoreo:
                 "on_fatal": self.fatal.set,
                 "before_submit": self._before_submit,
                 "after_write": self._after_write,
+                "compactor": disk_compactor(store, self.data) if self.compact else None,
             },
             daemon=True,
         )
@@ -603,8 +622,25 @@ class Sender:
         return (out + err).decode(errors="replace")
 
 
+@dataclass
+class Exporter:
+    """A scrape target in a container: its container, and its port as the host sees it."""
+
+    sender: Sender
+    port: int
+
+
+@pytest.fixture
+def node_exporter(senders) -> Exporter:
+    """node_exporter, started and answering `/metrics`; scraped through the host's port."""
+    sender = _start(NODE_EXPORTER_IMAGE, 9100, {}, None)
+    senders.append(sender)
+    eventually(lambda: sender.get("/metrics"), what="node_exporter ready")
+    return Exporter(sender, int(sender.container.get_exposed_port(9100)))
+
+
 def prometheus_config(
-    target: MetricsTarget,
+    target: MetricsTarget | Exporter,
     gregoreo: Gregoreo,
     *,
     external_labels: dict[str, str] | None = None,

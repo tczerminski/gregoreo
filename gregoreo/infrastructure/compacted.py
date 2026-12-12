@@ -97,13 +97,14 @@ FORMAT_VERSION = 1
 # halved until it fits.
 MAX_BLOCK_SAMPLES = 4096
 # How big a `.col` record gets: blocks are packed into records, and streams
-# cut into records, up to this many bytes (ruling R15). Three units, three
-# sizes: the codec's block is the unit of encoding (MAX_BLOCK_SAMPLES), the
-# record the unit of integrity (its CRC) and of sync (every append on a medium
-# is synced, so a `.col` costs one fsync per record, on the writer thread),
-# the file the unit of the physical hash. One block per record made fsyncs
-# scale with the number of series (100k series, 100k fsyncs, F_FULLFSYNC on
-# macOS); packed, they scale with the file's size. Options were:
+# cut into records, up to this many bytes (docs/adr/0040, "Packed records").
+# Three units, three sizes: the codec's block is the unit of encoding
+# (MAX_BLOCK_SAMPLES), the record the unit of integrity (its CRC) and of sync
+# (every append on a medium is synced, so a `.col` costs one fsync per
+# record, on the writer thread), the file the unit of the physical hash. One
+# block per record made fsyncs scale with the number of series (100k series,
+# 100k fsyncs, F_FULLFSYNC on macOS); packed, they scale with the file's
+# size. Options were:
 # - 64 KiB, the WAL's cap (chosen): about 50 fsyncs for a 3 MiB `.col`, and a
 #   selective read of one block reads at most 64 KiB around it;
 # - 1 MiB: about 3 fsyncs, but up to 1 MiB read per block, and a cap of its
@@ -111,15 +112,21 @@ MAX_BLOCK_SAMPLES = 4096
 #   cap (LEN is a u32; the cap bounds what recovery allocates for one record);
 # - a medium capability for unsynced appends (2 fsyncs a file): a new medium
 #   capability, which the spec rules out; deferred.
-# Task 10 measures the writer's fsync time per roll and the read sizes, and
-# settles the value. Above MAX_PAYLOAD_SIZE it can't go: no record can.
+# Measured on real data (docs/adr/0040, "Measurements"): an 8 MiB segment of
+# node_exporter samples makes a `.col` of 13 to 14 records, 33 to 41 ms of
+# fsyncs per roll on an M3 Pro (F_FULLFSYNC, about 2.7 ms each whatever the
+# size); 16 KiB doubles that, 4 KiB makes it eight times, for a smaller read
+# per block. So 64 KiB stays.
+# Above MAX_PAYLOAD_SIZE it can't go: no record can. Below it, `expand` must
+# also refuse a block larger than the target (today the record cap bounds a
+# block, and it equals the target).
 COL_RECORD_TARGET = MAX_PAYLOAD_SIZE
-# The longest segment a `.col` holds: END - START at most 2 GiB (ruling R21).
-# A format bound, checked before anything is decompressed, because it is what
-# bounds RECORDS and FRAME (each no bigger than the segment's records): the
-# physical hash is an unkeyed sha256, so a forged header with any END is
-# cheap to reseal, and a stream bound of END - START alone would let a few
-# KiB of zstd ask for gigabytes. Options were:
+# The longest segment a `.col` holds: END - START at most 2 GiB (docs/adr/0040,
+# "Format bounds"). A format bound, checked before anything is decompressed,
+# because it is what bounds RECORDS and FRAME (each no bigger than the
+# segment's records): the physical hash is an unkeyed sha256, so a forged
+# header with any END is cheap to reseal, and a stream bound of END - START
+# alone would let a few KiB of zstd ask for gigabytes. Options were:
 # - the `.col`'s size times zstd's best ratio: no bound at all, zstd's
 #   run-length blocks reach ratios in the tens of thousands;
 # - the store's configured segment_size: compacted.py doesn't know it, and
