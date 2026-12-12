@@ -3,7 +3,6 @@ from collections import Counter
 
 import pytest
 
-from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     Labels,
@@ -13,11 +12,11 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesDefined,
 )
-from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import HEADER_SIZE, WriteAheadLog
+from gregoreo.infrastructure.tenant_log import TenantLog, segment_name
+from gregoreo.infrastructure.wal import HEADER_SIZE
 from tests.faults import for_each_failure
+from tests.stores import disk_events, log_bytes, open_disk_store
 
 
 class SamplesPerSeries:
@@ -36,19 +35,15 @@ class SamplesPerSeries:
 
 @pytest.fixture
 def path(tmp_path):
-    return tmp_path / "wal.bin"
+    return tmp_path / "data"
 
 
 def _entries(path) -> list[Recorded]:
-    log = WalEventLog(WriteAheadLog(path))
-    try:
-        return list(log.recover()[1])
-    finally:
-        log.close()
+    return disk_events(path)
 
 
 def test_append_defines_series_once(path):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         store.append({"__name__": "cpu", "host": "a"}, timestamp=1, value=1.0)
         store.append({"host": "a", "__name__": "cpu"}, timestamp=2, value=2.0)
         store.append({"__name__": "cpu", "host": "b"}, timestamp=1, value=3.0)
@@ -64,13 +59,13 @@ def test_append_defines_series_once(path):
 
 def test_reopening_restores_state_and_continues_at_end(path):
     cpu = {"__name__": "cpu", "host": "zażółć"}
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         for i in range(10):
             store.append(cpu, timestamp=i, value=i * 1.5)
         store.append({"__name__": "mem"}, timestamp=1, value=42.0)
-    end = os.path.getsize(path)
+    end = os.path.getsize(path / segment_name(0))  # one segment, from LSN 0
 
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         series = store._registry.get(Labels.of(cpu))
         assert series.samples == [Sample(i, i * 1.5) for i in range(10)]
         # The next record starts at the old end; the sample is its first entry.
@@ -81,7 +76,7 @@ def test_reopening_restores_state_and_continues_at_end(path):
 
 def test_projection_is_updated_in_the_write_path(path):
     view = SamplesPerSeries()
-    with open_store(path, projections=[view]) as store:
+    with open_disk_store(path, projections=[view]) as store:
         lsn = store.append({"__name__": "cpu"}, timestamp=1, value=1.0)
         assert view.counts == {1: 1}
         assert view.last_lsn == lsn
@@ -89,20 +84,20 @@ def test_projection_is_updated_in_the_write_path(path):
 
 def test_projection_is_rebuilt_on_restart(path):
     live = SamplesPerSeries()
-    with open_store(path, projections=[live]) as store:
+    with open_disk_store(path, projections=[live]) as store:
         for i in range(5):
             store.append({"__name__": "cpu"}, timestamp=i, value=1.0)
         store.append({"__name__": "mem"}, timestamp=1, value=1.0)
 
     rebuilt = SamplesPerSeries()
-    with open_store(path, projections=[rebuilt]):
+    with open_disk_store(path, projections=[rebuilt]):
         pass
     assert rebuilt.counts == live.counts
     assert rebuilt.last_lsn == live.last_lsn
 
 
 def test_new_projection_warms_up_from_history_then_stays_live(path):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         for i in range(3):
             store.append({"__name__": "cpu"}, timestamp=i, value=1.0)
 
@@ -117,27 +112,28 @@ def test_new_projection_warms_up_from_history_then_stays_live(path):
 def test_label_too_long_leaves_log_state_and_projections_untouched(path):
     view = SamplesPerSeries()
     labels = {"__name__": "x" * 256}
-    with open_store(path, projections=[view]) as store:
+    with open_disk_store(path, projections=[view]) as store:
+        size = log_bytes(path)
         with pytest.raises(ValueError):
             store.append(labels, timestamp=1, value=1.0)
         assert store._registry.get(Labels.of(labels)) is None
     assert view.counts == {}
-    assert os.path.getsize(path) == 0
+    assert log_bytes(path) == size
 
 
 def test_out_of_order_sample_is_rejected_before_it_reaches_the_log(path):
     view = SamplesPerSeries()
-    with open_store(path, projections=[view]) as store:
+    with open_disk_store(path, projections=[view]) as store:
         store.append({"__name__": "cpu"}, timestamp=10, value=1.0)
-        size = os.path.getsize(path)
+        size = log_bytes(path)
         with pytest.raises(OutOfOrderSample):
             store.append({"__name__": "cpu"}, timestamp=9, value=2.0)
-    assert os.path.getsize(path) == size
+    assert log_bytes(path) == size
     assert view.counts == {1: 1}
 
 
 def test_latest_returns_the_newest_sample_of_each_matching_series(path):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         store.append({"__name__": "cpu", "host": "a"}, timestamp=1, value=1.0)
         store.append({"__name__": "cpu", "host": "a"}, timestamp=2, value=2.0)
         store.append({"__name__": "cpu", "host": "b"}, timestamp=1, value=3.0)
@@ -154,16 +150,16 @@ def test_latest_returns_the_newest_sample_of_each_matching_series(path):
 
 def test_latest_is_read_only(path):
     view = SamplesPerSeries()
-    with open_store(path, projections=[view]) as store:
+    with open_disk_store(path, projections=[view]) as store:
         store.append({"__name__": "cpu"}, timestamp=1, value=1.0)
-        size = os.path.getsize(path)
+        size = log_bytes(path)
         store.latest({"__name__": "cpu"})
-        assert os.path.getsize(path) == size
+        assert log_bytes(path) == size
         assert view.counts == {1: 1}
 
 
 def test_latest_intersects_every_label_of_the_matcher(path):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         for job in ("api", "db"):
             for metric in ("cpu", "mem"):
                 store.append({"job": job, "metric": metric}, timestamp=1, value=1.0)
@@ -184,10 +180,10 @@ def test_latest_intersects_every_label_of_the_matcher(path):
 
 
 def test_latest_is_rebuilt_on_recovery(path):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         store.append({"job": "api"}, timestamp=1, value=1.0)
         store.append({"job": "db"}, timestamp=1, value=2.0)
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         assert [s.value for _, _, s in store.latest({"job": "db"})] == [2.0]
 
 
@@ -238,7 +234,7 @@ def test_resend_after_crash_writes_each_sample_once():
 
 def test_append_batch_rejects_an_empty_label_value(path):
     view = SamplesPerSeries()
-    with open_store(path, projections=[view]) as store:
+    with open_disk_store(path, projections=[view]) as store:
         result = store.append_batch(
             [
                 ({"__name__": "m", "a": "1"}, 1, 1.0),
@@ -261,7 +257,7 @@ def test_append_batch_rejects_an_empty_label_value(path):
 
 @pytest.mark.parametrize("labels", [{"__name__": ""}, {"__name__": "m", "b": ""}])
 def test_append_rejects_an_empty_label_value_and_writes_nothing(path, labels):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         empty = next(name for name, value in labels.items() if not value)
         with pytest.raises(ValueError, match=f"^label '{empty}' has an empty value$"):
             store.append(labels, timestamp=1, value=1.0)

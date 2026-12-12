@@ -374,7 +374,7 @@ class TenantLog:
         # reached, is this log's delete. Options were an audit port next to
         # the log, wired by the composition root (two objects every test and
         # root must pair, and the delete would need the other's position) or
-        # this; logs that never delete (WalEventLog, the bench's) keep none.
+        # this; a log that never deletes (the bench's) can keep none.
         self._audit: AuditLog | None = None
         # The WAL position the audit has accounted for: every auditable fact
         # and decision below it is in the audit. Moved by `audit`, which the

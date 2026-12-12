@@ -2,11 +2,9 @@ import math
 
 import pytest
 
-from gregoreo import open_store
 from gregoreo.domain import Labels, SeriesId
 from gregoreo.domain.checks import AlertTransition, CheckState, NOfMCheck, ThresholdCheck
-from gregoreo.infrastructure.event_log import WalEventLog
-from gregoreo.infrastructure.wal import WriteAheadLog
+from tests.stores import disk_events, open_disk_store
 
 OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
 CPU = {"__name__": "cpu"}
@@ -38,13 +36,13 @@ def write_history(store) -> None:
 
 @pytest.fixture
 def path(tmp_path):
-    return tmp_path / "wal.bin"
+    return tmp_path / "data"
 
 
 def test_live_append_notifies_with_the_lsn_of_the_sample(path):
     notifier = RecordingNotifier()
     check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
-    with open_store(path, projections=[check], notifier=notifier) as store:
+    with open_disk_store(path, projections=[check], notifier=notifier) as store:
         store.append(CPU, timestamp=1, value=0.5)
         assert notifier.sent == []
         lsn = store.append(CPU, timestamp=2, value=1.0)
@@ -55,12 +53,12 @@ def test_live_append_notifies_with_the_lsn_of_the_sample(path):
 
 def test_restart_reproduces_check_state_and_sends_nothing(path):
     live_checks, live_notifier = make_checks(), RecordingNotifier()
-    with open_store(path, projections=live_checks, notifier=live_notifier) as store:
+    with open_disk_store(path, projections=live_checks, notifier=live_notifier) as store:
         write_history(store)
     assert live_notifier.sent  # the history did produce decisions
 
     rebuilt_checks, restart_notifier = make_checks(), RecordingNotifier()
-    with open_store(path, projections=rebuilt_checks, notifier=restart_notifier) as store:
+    with open_disk_store(path, projections=rebuilt_checks, notifier=restart_notifier) as store:
         for live, rebuilt in zip(live_checks, rebuilt_checks, strict=True):
             assert rebuilt.states() == live.states()
         # A live sample that changes nothing must not flush decisions from recovery.
@@ -71,28 +69,24 @@ def test_restart_reproduces_check_state_and_sends_nothing(path):
 
 def test_every_transition_can_be_replayed_from_its_lsn(path):
     notifier = RecordingNotifier()
-    with open_store(path, projections=make_checks(), notifier=notifier) as store:
+    with open_disk_store(path, projections=make_checks(), notifier=notifier) as store:
         write_history(store)
     assert len(notifier.sent) >= 2  # cpu_flapping, once per host
 
-    log = WalEventLog(WriteAheadLog(path))
-    try:
-        list(log.recover()[1])
-        for transition in notifier.sent:
-            fresh = {c.name: c for c in make_checks()}[transition.check]
-            for entry in log.read():
-                if entry.lsn > transition.lsn:
-                    break
-                fresh.apply(entry)
-            # The last decision made from the log up to that LSN is this one.
-            assert fresh.drain()[-1] == transition
-    finally:
-        log.close()
+    entries = disk_events(path)
+    for transition in notifier.sent:
+        fresh = {c.name: c for c in make_checks()}[transition.check]
+        for entry in entries:
+            if entry.lsn > transition.lsn:
+                break
+            fresh.apply(entry)
+        # The last decision made from the log up to that LSN is this one.
+        assert fresh.drain()[-1] == transition
 
 
 def test_subscribe_warms_up_from_history_without_notifying(path):
     notifier = RecordingNotifier()
-    with open_store(path, notifier=notifier) as store:
+    with open_disk_store(path, notifier=notifier) as store:
         write_history(store)  # no checks yet
         late = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
         store.subscribe(late)
@@ -113,7 +107,7 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
 
 def test_store_without_notifier_still_drains_checks(path):
     check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
-    with open_store(path, projections=[check]) as store:
+    with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=1.0)
     assert check.drain() == []
 
@@ -146,7 +140,7 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
         (300, 1.0),
     ]
     live, notifier = checks(), RecordingNotifier()
-    with open_store(path, projections=live, notifier=notifier) as store:
+    with open_disk_store(path, projections=live, notifier=notifier) as store:
         for host in ("a", "b"):
             for ts, value in history:
                 store.append({"__name__": "cpu", "host": host}, timestamp=ts, value=value)
@@ -159,7 +153,7 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
     assert live[0].state(SeriesId(1)).state is PENDING  # at 300, kept across the restart
 
     rebuilt, restart_notifier = checks(), RecordingNotifier()
-    with open_store(path, projections=rebuilt, notifier=restart_notifier):
+    with open_disk_store(path, projections=rebuilt, notifier=restart_notifier):
         pass
     assert rebuilt[0].states() == live[0].states()
     assert restart_notifier.sent == []
@@ -174,7 +168,7 @@ def test_subscribed_check_and_plain_projection_both_work(path):
             self.samples += type(entry.event).__name__ == "SampleAppended"
 
     notifier = RecordingNotifier()
-    with open_store(path, notifier=notifier) as store:
+    with open_disk_store(path, notifier=notifier) as store:
         store.append(CPU, timestamp=1, value=0.5)
         counter, check = Counter(), ThresholdCheck("cpu_high", CPU, threshold=0.9)
         store.subscribe(counter)
@@ -187,7 +181,7 @@ def test_subscribed_check_and_plain_projection_both_work(path):
 
 def test_registry_still_stores_nan_samples(path):
     check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
-    with open_store(path, projections=[check]) as store:
+    with open_disk_store(path, projections=[check]) as store:
         store.append(CPU, timestamp=1, value=math.nan)
         [sample] = store._registry.get(Labels.of(CPU)).samples
         assert math.isnan(sample.value)
@@ -199,10 +193,10 @@ def test_duplicate_check_names_are_rejected(path):
         return ThresholdCheck("cpu_high", CPU, threshold=0.9)
 
     with pytest.raises(ValueError, match="cpu_high"):
-        open_store(path, projections=[check(), check()])
+        open_disk_store(path, projections=[check(), check()])
 
     with (
-        open_store(path, projections=[check()]) as store,
+        open_disk_store(path, projections=[check()]) as store,
         pytest.raises(ValueError, match="cpu_high"),
     ):
         store.subscribe(check())

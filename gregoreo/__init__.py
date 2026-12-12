@@ -1,37 +1,59 @@
-import os
 from collections.abc import Callable, Iterable
 
 from gregoreo.application import Notifier, TimeSeriesStore
-from gregoreo.config import Retention
+from gregoreo.config import Config, Retention
 from gregoreo.domain import Projection
 from gregoreo.domain.checks import MalformedState
 from gregoreo.domain.ha import HaConfig
-from gregoreo.infrastructure.event_log import WalEventLog
-from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.medium import Medium, MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import WalCorrupted, WriteAheadLog
+from gregoreo.infrastructure.wal import WalCorrupted
 
 
-def open_store(
-    path: str | os.PathLike,
-    projections: Iterable[Projection] = (),
-    notifier: Notifier | None = None,
+def open_tenant_store(
+    medium: Medium,
+    config: Config,
+    notifier: Notifier,
     clock: Callable[[], int] | None = None,
     *,
-    ha: HaConfig | None = None,
+    projections: Iterable[Projection] = (),
 ) -> TimeSeriesStore:
-    """Composition root: a store backed by a WAL file, recovered on construction.
+    """The composition root: a tenant's store over a medium, recovered on construction.
 
-    `ha`: the tenant's HA pairs policy (`Config.ha`, docs/adr/0034); None, the
-    default, is HA off."""
-    log = WalEventLog(WriteAheadLog(path))
-    try:
-        if clock is None:
-            return TimeSeriesStore(log, projections, notifier, ha=ha)
-        return TimeSeriesStore(log, projections, notifier, clock, ha=ha)
-    except BaseException:
-        log.close()
-        raise
+    `TenantLog` over `medium` (a `DiskMedium` in production, docs/superpowers/
+    specs/2026-12-12-disk-medium-design.md): segments of `config.segment_size`,
+    the series catalog, a snapshot at each segment's start and the audit log
+    (docs/adr/0025, 0027, 0031). `config.retention` is the TTL and disk limit
+    (docs/adr/0029), `config.ha` the HA pairs policy (docs/adr/0034), and
+    `config.checks` the projections the store runs, before `projections`.
+
+    A config other than the one the log last applied recovers as on the
+    model: the store writes a ConfigApplied for changed checks, and a new
+    `segment_size` takes effect at the next roll (a segment is closed by
+    the size the running log has, never resized).
+
+    `notifier` has no default. Options were `Silent` as the default (what
+    `TimeSeriesStore` does for tests) or none (this): `Silent` marks every
+    decision delivered to nobody, which is permanent, so the root makes the
+    caller say what delivers (`serve` passes `Refusing`, application/delivery.py).
+
+    The store does not own `medium`: closing the store closes the log's
+    files, and whoever opened the medium closes it (a `DiskMedium` releases
+    its directory lock then), typically `with DiskMedium(...) as medium,
+    open_tenant_store(medium, ...) as store:`. Options were the store taking
+    ownership, with a flag (then the `Medium` port needs a `close` that
+    `MemoryMedium` doesn't have, and every caller must know which way the
+    flag points), or this: one rule, the opener closes, as for any file.
+    """
+    return _open(
+        medium,
+        [*config.checks, *projections],
+        notifier,
+        clock,
+        segment_size=config.segment_size,
+        retention=config.retention,
+        ha=config.ha,
+    )
 
 
 def open_memory_store(
@@ -44,15 +66,42 @@ def open_memory_store(
     retention: Retention | None = None,
     ha: HaConfig | None = None,
 ) -> TimeSeriesStore:
-    """A store over a memory medium: segments, the series catalog, and a snapshot
-    at the start of each segment (docs/adr/0025, docs/adr/0027).
+    """`open_tenant_store` over a memory medium, with each setting its own argument.
 
-    The retention core runs in memory first (docs/adr/0023); a disk medium
-    will get its own composition root. Closing the store writes nothing, so
-    leaving a `with` block after a simulated crash only closes handles.
-    `retention`: the tenant's TTL and disk limit (docs/adr/0029); None, the
-    default, keeps everything. `ha`: the tenant's HA pairs policy
-    (docs/adr/0034); None, the default, is HA off.
+    For tests and the model (docs/adr/0023): the same builder as
+    `open_tenant_store`, so the two can't drift apart, but no `Config`,
+    because the tests that use it need what a config can't say: no
+    retention at all (`retention` None keeps everything and refuses no
+    sample for its age) and no notifier (`Silent`). Closing the store writes
+    nothing, so leaving a `with` block after a simulated crash only closes
+    handles. `ha`: the tenant's HA pairs policy (docs/adr/0034); None, the
+    default, is HA off.
+    """
+    return _open(
+        medium,
+        projections,
+        notifier,
+        clock,
+        segment_size=segment_size,
+        retention=retention,
+        ha=ha,
+    )
+
+
+def _open(
+    medium: Medium,
+    projections: Iterable[Projection],
+    notifier: Notifier | None,
+    clock: Callable[[], int] | None,
+    *,
+    segment_size: int,
+    retention: Retention | None,
+    ha: HaConfig | None,
+) -> TimeSeriesStore:
+    """The one builder behind both roots: a TenantLog and a store over it.
+
+    Tests on real files call it directly (tests/stores.py), for the same
+    reason `open_memory_store` takes its settings one by one.
     """
     log = TenantLog(medium, segment_size)
     try:
@@ -75,4 +124,4 @@ def open_memory_store(
         raise
 
 
-__all__ = ["Notifier", "TimeSeriesStore", "open_memory_store", "open_store"]
+__all__ = ["Notifier", "TimeSeriesStore", "open_memory_store", "open_tenant_store"]

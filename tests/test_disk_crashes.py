@@ -15,11 +15,12 @@ import os
 
 import pytest
 
+from gregoreo import _open
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.domain import Labels, SampleAppended, SeriesDefined
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of, catalog_name
+from gregoreo.infrastructure.tenant_log import base_of, catalog_name
 from gregoreo.infrastructure.writer import LogFailed, Writer
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
 from tests.test_retention import Clock
@@ -45,14 +46,10 @@ def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
 
 
 def _store(m: DiskMedium, clock: Clock, retention: Retention | None = None) -> TimeSeriesStore:
-    # The building blocks of open_memory_store, on a DiskMedium; Task 3
-    # replaces that root with one that takes any medium.
-    log = TenantLog(m, _SEGMENT_SIZE)
-    try:
-        return TimeSeriesStore(log, [], clock=clock, retention=retention)
-    except BaseException:
-        log.close()
-        raise
+    # The roots' one builder (gregoreo._open, behind open_tenant_store), with
+    # the settings one by one: some runs need no retention, which a Config
+    # can't say.
+    return _open(m, [], None, clock, segment_size=_SEGMENT_SIZE, retention=retention, ha=None)
 
 
 Op = tuple[str, int]

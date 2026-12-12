@@ -29,15 +29,13 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 import gregoreo.infrastructure.wal as wal_module
-from gregoreo import open_memory_store, open_store
+from gregoreo import open_memory_store
 from gregoreo.application.store import BatchResult
 from gregoreo.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
 from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
-from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, handler, serve
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.wal import WriteAheadLog
 from gregoreo.infrastructure.writer import (
     MAX_BATCH_SAMPLES,
     MAX_QUEUE,
@@ -47,6 +45,7 @@ from gregoreo.infrastructure.writer import (
     Unavailable,
     Writer,
 )
+from tests.stores import disk_events, fd_path, open_disk_store
 
 CPU = {"__name__": "cpu"}
 WAIT = 10  # seconds: only ever reached when a test is already failing
@@ -461,9 +460,10 @@ def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
     """16 clients x 50 requests. Each gets one answer, and when it does, its sample
     is in a record that was synced already.
 
-    How "durable" is seen: the WAL's sync is wrapped to note the file's size
-    after each sync (an LSN is a byte offset, so everything before that size is
-    on disk). A client, once answered, reads the newest such point; the record
+    How "durable" is seen: the WAL's sync is wrapped to note the segment's
+    size after each of its syncs (one segment from 0, and an LSN is a byte
+    offset, so everything before that size is on disk; the catalog's and the
+    audit's syncs are of other files). A client, once answered, reads the newest such point; the record
     holding its sample must start before it.
     """
     synced: list[int] = []
@@ -471,10 +471,11 @@ def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
 
     def noting(fd):
         sync(fd)
-        synced.append(os.fstat(fd).st_size)
+        if fd_path(fd).endswith(".seg"):
+            synced.append(os.fstat(fd).st_size)
 
     monkeypatch.setattr(wal_module, "sync", noting)
-    path = tmp_path / "wal.bin"
+    path = tmp_path / "data"
     clients, requests = 16, 50
     answers: list[tuple[int, int, int, int]] = []  # client, request, status, synced then
     start = threading.Barrier(clients)
@@ -485,7 +486,7 @@ def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
             status, _ = _post(url, f'load{{client="{c}"}} {r} {r + 1}\n')
             answers.append((c, r, status, synced[-1]))
 
-    with _serving(open_store(path)) as (url, _, _):
+    with _serving(open_disk_store(path)) as (url, _, _):
         threads = [threading.Thread(target=client, args=(url, c)) for c in range(clients)]
         for t in threads:
             t.start()
@@ -496,11 +497,7 @@ def test_many_concurrent_clients_each_answered_once(tmp_path, monkeypatch):
         (c, r) for c in range(clients) for r in range(requests)
     ]
     assert {status for _, _, status, _ in answers} == {204}
-    log = WalEventLog(WriteAheadLog(path))
-    try:
-        recorded = list(log.recover()[1])
-    finally:
-        log.close()
+    recorded = disk_events(path)
     client_of = {
         r.event.series_id: int(dict(r.event.labels.pairs)["client"])
         for r in recorded
@@ -590,18 +587,16 @@ def test_serve_answers_503_after_the_write_while_after_write_refuses(tmp_path):
         if refusing.is_set():
             raise Unavailable("answer dropped by a test")
 
-    path = tmp_path / "wal.bin"
-    with _serving(open_store(path), after_write=after_write) as (url, _, _):
+    path = tmp_path / "data"
+    with _serving(open_disk_store(path), after_write=after_write) as (url, _, _):
         assert _post(url, "m 1 1") == (503, "answer dropped by a test\n")
         refusing.clear()
         assert _post(url, "m 1 1") == (204, "")  # the resend
     [written, resent] = results
     assert written.lsns[0] is not None and written.duplicates == ()
     assert resent.lsns == (None,) and resent.duplicates == (0,)
-    log = WalEventLog(WriteAheadLog(path))
-    _, entries = log.recover()
+    entries = disk_events(path)
     assert [e.event.sample.value for e in entries if isinstance(e.event, SampleAppended)] == [1.0]
-    log.close()
 
 
 def _load(request: int, samples: int) -> str:

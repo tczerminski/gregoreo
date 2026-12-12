@@ -11,7 +11,6 @@ import typing
 
 import pytest
 
-from gregoreo import open_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.domain import (
@@ -1188,14 +1187,6 @@ def test_leader_change_reads_on_its_own_in_the_audit():
         DecidingSample(Labels.of({**CPU, "gregoreo_cluster": "eu"}), 99.0),
     )
     assert change.lsn < entries[3].lsn == lsn
-
-
-def test_a_log_that_deletes_nothing_keeps_no_audit(tmp_path):
-    # docs/adr/0031: the single-file WAL keeps every fact in its own records.
-    with open_store(tmp_path / "wal", [_hot()]) as s:
-        s.append(host("a"), 1, 99.0)
-        assert list(s.audit()) == []
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["wal"]
 
 
 # --- Problems as facts: quarantine, failing and restored delivery ---------------

@@ -19,16 +19,18 @@ bench.rules gives in scrapes, are scaled to milliseconds to match.
 
 import argparse
 import json
-import os
 import signal
 import time
 
 from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
-from gregoreo import open_store
+from gregoreo import open_tenant_store
+from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
 from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
+from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.http_ingest import serve
+from gregoreo.infrastructure.tenant_log import base_of
 
 
 class _Fired:
@@ -82,13 +84,19 @@ def main() -> None:
     notifier = _Fired()
     signal.signal(signal.SIGTERM, _stop)
     try:
-        store = open_store(
-            os.path.join(args.wal, "wal.bin"),
-            [scaled(r, args.scrape * 1000) for r in rules],
-            notifier,
-            ha=HaConfig() if args.ha else None,
+        # The one write path, as `serve` runs it: TenantLog on a DiskMedium in
+        # --wal, with the default segment size and TTL (timestamps are wall
+        # time here, as sent). The bench's own notifier, not Refusing: it
+        # records FIRING times, which is what the stack run measures.
+        config = Config(
+            Retention(DEFAULT_TTL_MS),
+            DEFAULT_SEGMENT_SIZE,
+            tuple(scaled(r, args.scrape * 1000) for r in rules),
+            HaConfig() if args.ha else None,
         )
-        serve(store, port=args.port)  # closes the store when it returns
+        with DiskMedium(args.wal, base_of) as medium:
+            store = open_tenant_store(medium, config, notifier)
+            serve(store, port=args.port)  # closes the store when it returns
     finally:
         with open(args.out, "w") as f:
             json.dump(notifier.fired, f)

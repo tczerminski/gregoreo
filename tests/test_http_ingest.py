@@ -13,11 +13,10 @@ import zstandard
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo import open_memory_store, open_store
-from gregoreo.application import TimeSeriesStore
+from gregoreo import open_memory_store
 from gregoreo.domain import Labels, SeriesDefined
 from gregoreo.domain.checks import CheckState, ThresholdCheck
-from gregoreo.infrastructure.event_log import WalEventLog
+from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.http_ingest import (
     MAX_BODY,
     MAX_DECOMPRESSED,
@@ -33,9 +32,11 @@ from gregoreo.infrastructure.http_ingest import (
 )
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.remote_write import TimeSeries
+from gregoreo.infrastructure.tenant_log import segment_name
 from gregoreo.infrastructure.wal import WriteAheadLog
 from gregoreo.infrastructure.writer import Writer
 from tests.rw_reference import encode_write_request
+from tests.stores import open_disk_store
 
 
 def test_parses_labels_value_and_timestamp():
@@ -88,7 +89,7 @@ class _Recorder:
 def server(tmp_path):
     recorder = _Recorder()
     check = ThresholdCheck("hot", {"job": "api"}, threshold=0.9)
-    store = open_store(tmp_path / "wal.bin", [check], recorder)
+    store = open_disk_store(tmp_path / "data", [check], recorder)
     started = threading.Event()
     box = {}
 
@@ -181,7 +182,7 @@ def test_posting_to_another_path_is_not_found(server):
 def test_serve_without_a_ready_callback_just_serves(monkeypatch):
     served = []
     monkeypatch.setattr(_Server, "serve_forever", lambda self: served.append(self.server_address))
-    serve(TimeSeriesStore(WalEventLog(MemoryMedium().open("log"))), port=0)
+    serve(open_memory_store(MemoryMedium()), port=0)
     [(host, port)] = served
     assert host == "127.0.0.1" and port > 0
 
@@ -639,9 +640,12 @@ def test_another_encoding_is_415(server, tmp_path):
 
 
 def _stored_in(tmp_path, name, encoding, body):
-    """Write one request into a fresh store; return its WAL's bytes."""
-    (tmp_path / name).mkdir()
-    store = open_store(tmp_path / name / "wal.bin", [], _Recorder())
+    """Write one request into a fresh store; return its segment's records, bytes and all.
+
+    All but the segment's header: it holds the log's id, random per log
+    (TenantLog), so two logs never agree on it, whatever they store.
+    """
+    store = open_disk_store(tmp_path / name, [], _Recorder())
     headers = Message()
     headers["Content-Type"] = PROTOBUF
     headers["Content-Encoding"] = encoding
@@ -650,7 +654,11 @@ def _stored_in(tmp_path, name, encoding, body):
         assert answer(store.append_batch(samples), errors) == (204, b"")
     finally:
         store.close()
-    return b"".join(f.read_bytes() for f in sorted((tmp_path / name).rglob("*")) if f.is_file())
+    wal = WriteAheadLog(tmp_path / name / segment_name(0))
+    try:
+        return [r for r in wal.recover() if r[1] != RecordType.SEGMENT_HEADER]
+    finally:
+        wal.close()
 
 
 def test_zstd_matches_snappy_for_the_same_request(tmp_path):
@@ -864,11 +872,7 @@ def test_both_paths_give_one_series_for_an_empty_value(server, tmp_path, text, p
     assert _rw(url, encode_write_request([TimeSeries(pairs, ((2000, 2.0),), 0)])) == (204, "")
     assert _stored(store, {}) == [({"__name__": "m", "a": "1"}, 2000, 2.0)]  # one series
     # And one in the log: the empty label never made a second definition.
-    log = WalEventLog(WriteAheadLog(tmp_path / "wal.bin"))
-    try:
-        events = [e.event for e in log.recover()[1]]
-    finally:
-        log.close()
+    events = [e.event for e in store._log.read()]  # the store has the directory
     defined = [e.labels for e in events if isinstance(e, SeriesDefined)]
     assert defined == [Labels.of({"__name__": "m", "a": "1"})]
 

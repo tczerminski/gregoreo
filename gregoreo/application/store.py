@@ -1659,8 +1659,8 @@ class TimeSeriesStore:
         # a live quarantine does. A snapshot can still hold some: one
         # written while the check ran, before a restart quarantined it
         # earlier than live (an L' below the fact's L, see recover). Options
-        # were trusting the snapshot (a log of segments owing what the same
-        # log in one file doesn't) or this.
+        # were trusting the snapshot (a restart from a snapshot owing what a
+        # replay of the whole log doesn't) or this.
         stopped = {
             q.projection.identity: q.lsn
             for q in self._quarantined
