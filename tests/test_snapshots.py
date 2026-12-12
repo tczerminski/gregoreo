@@ -27,6 +27,7 @@ from gregoreo.domain import (
     OutOfOrderSample,
     Receipt,
     Sample,
+    SampleAppended,
     SeriesDefined,
     SeriesId,
     SeriesRegistry,
@@ -60,6 +61,7 @@ from gregoreo.infrastructure.tenant_log import (
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.faults import for_each_failure
+from tests.test_quarantine import _copy
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
 # only retention compacts the catalog and these tests run none.
@@ -103,11 +105,27 @@ def _down() -> Notifier:
 
 
 class FullReplay(TenantLog):
-    """A TenantLog whose recovery ignores the snapshot: the store replays everything."""
+    """A TenantLog whose recovery ignores the snapshot: the store replays everything,
+    into every check too.
+
+    Since checks warm up from the hot tail (segment compaction spec, "Settled
+    after the revisit's builder check", first bullet), a store that replays
+    everything would still hold back from its checks every sample before the
+    newest closed segment, and no longer be the reference a restart from a
+    snapshot is held to: the snapshot's check states carry the whole log's
+    memory. So this log says its hot tail is the whole log. Options were
+    that, or each equivalence test comparing only checks whose memory fits
+    in the hot tail (weaker: a snapshot section that dropped old memory
+    would pass). The rule itself is tested against the real log
+    (tests/test_store_checks.py) and in the subject of every equivalence.
+    """
 
     def recover(self):
         _, events = super().recover()
         return None, events
+
+    def hot_tail_start(self) -> int:
+        return 0
 
 
 def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=TenantLog, ha=None):
@@ -469,14 +487,22 @@ def test_a_check_without_a_codec_warms_up():
         def alerts(self):
             return []
 
+    # It replays everything but the samples before the hot tail: a check
+    # warms up from the last two segments (segment compaction spec,
+    # "Settled after the revisit's builder check", first bullet). Before,
+    # it saw every event the live check had seen.
     m = MemoryMedium()
     with _open(m, [Plain()]) as s:
         s.append(CPU, 1, 1.0)
         s.append(CPU, 2, 1.0)
         seen = list(s._checks[0].seen)
+        samples = {r.lsn for r in s._log.read() if isinstance(r.event, SampleAppended)}
     plain = Plain()
-    with _open(m.crash(), [plain]):
-        assert plain.seen[: len(seen)] == seen
+    with _open(m.crash(), [plain]) as s:
+        hot = s._log.hot_tail_start()
+        expected = [lsn for lsn in seen if lsn >= hot or lsn not in samples]
+        assert expected != seen  # a sample before the hot tail was held back
+        assert plain.seen[: len(expected)] == expected
 
 
 def test_out_of_order_guard_survives_deleted_samples():
@@ -1154,12 +1180,44 @@ HA_CONFIGS = [
 ]
 
 
+def _warming_from(check, since: int):
+    """The reference's `check`: it ignores every sample before LSN `since`.
+
+    Checks warm up from the hot tail (segment compaction spec, "Settled after
+    the revisit's builder check", first bullet): a check that starts, by a
+    config or a subscribe, sees the samples from the hot tail of that moment
+    on, and a restart from a snapshot carries what it saw since. So the
+    reference, which replays the whole log into every check (FullReplay),
+    must hold back from each check the samples before its own start's hot
+    tail: the simple model of the rule, per check. Options were one LSN for
+    every check (the subject's checks started at different moments, so their
+    memories begin at different LSNs) or comparing only checks whose memory
+    is short (weaker: a section that lost old memory would pass). Wrapped on
+    the instance, so the check keeps its type, its codec and its identity:
+    the two stores' snapshots stay the same bytes.
+    """
+    apply = check.apply
+
+    def apply_from(entry) -> None:
+        if isinstance(entry.event, SampleAppended) and entry.lsn < since:
+            return
+        apply(entry)
+
+    check.apply = apply_from
+    return check
+
+
 class SnapshotEquivalence(RuleBasedStateMachine):
     """Two stores in lockstep: one restarts from snapshots, the other replays the
     whole log. Same input, same checks: same notifications, the same check
     states and the same bytes. Config changes remove identities and bring
     them back; a check subscribed at runtime is closed or announced at the
     next start.
+
+    Checks warm up from the hot tail: the reference's checks are each held to
+    the hot tail of the moment they started (_warming_from, `since`), which
+    the subject's checks reach by their own path (a warm-up from the hot
+    tail, or a snapshot section that carries one).
 
     HA pairs too (docs/adr/0034): two clusters of replicas a and b send
     samples now and then, a little late or on time, so leaders are elected,
@@ -1180,19 +1238,44 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.ha = 0
         self.t = 0
         self.stores: list[TimeSeriesStore] = []
+        # Identity -> the hot tail's start when its check last started: the
+        # first sample the reference's check of it is to see.
+        self.since: dict[str, int] = {}
         self._start()
 
+    def _checks(self) -> tuple[list, list]:
+        """This start's checks: the subject's, and the reference's held to `since`.
+
+        Read from the subject's log as its recovery will read it (a copy, so
+        the medium is left alone): a check the newest snapshot has a section
+        for is restored, so it keeps the `since` of the start that began it;
+        any other starts now, from the hot tail as it is before this start
+        writes anything."""
+        log = TenantLog(_copy(self.media[0]), _SIZE)
+        try:
+            restored, hot = log.recover()[0].checks, log.hot_tail_start()
+        finally:
+            log.close()
+        subject, reference = CONFIGS[self.config](), CONFIGS[self.config]()
+        for check in subject:
+            if check.identity not in restored:
+                self.since[check.identity] = hot
+        return subject, [_warming_from(c, self.since[c.identity]) for c in reference]
+
     def _start(self) -> None:
+        checks = self._checks()
         self.stores = [
             _open(
                 m,
-                CONFIGS[self.config](),
+                configured,
                 n,
                 segment_size=_SIZE,
                 log=log,
                 ha=HA_CONFIGS[self.ha],
             )
-            for m, n, log in zip(self.media, self.notifiers, (TenantLog, FullReplay), strict=True)
+            for m, n, log, configured in zip(
+                self.media, self.notifiers, (TenantLog, FullReplay), checks, strict=True
+            )
         ]
 
     def _batch(self, values: list[float]) -> list:
@@ -1252,9 +1335,16 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     def subscribe(self):
         # Added at runtime, in no ConfigApplied: at the next start it is
         # closed if its FIRING went out, or announced if configured then.
+        subject, reference = self.stores
+        if "sub" not in subject._check_names():
+            # It starts now, from the subject's hot tail; the reference's
+            # log says the whole log is its hot tail, so the check itself
+            # holds back what is before (_warming_from).
+            self.since[_sub().identity] = subject._log.hot_tail_start()
         for store in self.stores:
             if "sub" not in store._check_names():
-                store.subscribe(_sub())
+                since = self.since[_sub().identity]
+                store.subscribe(_sub() if store is subject else _warming_from(_sub(), since))
 
     @rule()
     def deliver(self):
@@ -1329,6 +1419,9 @@ def test_the_state_machine_sees_rolls_snapshots_and_restarts():
     machine._start()  # a restart, from the snapshots
     machine.the_same()
     assert len(_segments(machine.media[0])) > 2
+    # Config 2's "hot" is a new identity: it warmed up from a hot tail past
+    # the log's first samples, on both paths alike.
+    assert machine.since[CONFIGS[2]()[0].identity] > 0
     machine.teardown()
 
 

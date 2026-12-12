@@ -192,7 +192,11 @@ class EventLog(Protocol):
         ...
 
     def hot_tail_start(self) -> int:
-        """The newest closed segment's start (the active one's if none is closed)."""
+        """The newest closed segment's start (the active one's if none is closed).
+
+        Asked of every log, not only one with segments: a check warming up
+        gets no sample below it (subscribe, and recovery once `recover` was
+        called). A log without segments is all hot tail: 0."""
         ...
 
     def compactable(self) -> int | None:
@@ -382,6 +386,15 @@ class TimeSeriesStore:
         # caller of _dispatch would have to pass right) or this: one flag
         # that _quarantine reads, false exactly while the loop runs.
         self._live = False
+        # While the replay loop runs: the LSN below which no sample reaches a
+        # check (the hot tail's start, set before the loop); 0 otherwise.
+        # Options for where the rule lives were a second read for checks
+        # (`read(hot_tail_start())` fed to them alone: but definitions before
+        # the hot tail would then never reach them, and a check would track
+        # none of the series defined earlier, which is nearly all of them),
+        # filtering in the replay loop (but samples reach checks through the
+        # routes, in _dispatch) or here, one comparison in _dispatch.
+        self._hot_tail = 0
         # The open problems (docs/superpowers/specs/2026-12-11-problems-as-
         # facts-design.md). Built in and always present, fed by _dispatch as
         # the registry is. Options were a projection the caller passes in
@@ -489,6 +502,15 @@ class TimeSeriesStore:
         # repairs (this): the log's reads stop at a torn tail until it is cut,
         # and it takes no write before.
         self._facts, orphaned = self._prepass(snapshot, recovered)
+        # Checks warm up from the hot tail (segment compaction spec, "Settled
+        # after the revisit's builder check": "'Hot tail' is by position, and
+        # a restart follows the same rule"). A check warming up here, one the
+        # snapshot has no section for, gets no sample older than the newest
+        # closed segment; _dispatch holds them back while replay is before
+        # this LSN. Asked now, after `recover`: the segments are known, a
+        # newest one without a snapshot already set aside, and nothing this
+        # start writes moves it before the replay is over.
+        self._hot_tail = self._log.hot_tail_start()
         entries = self._log.read()
         # docs/adr/0034. Each HA cluster's leader, from the oldest snapshot
         # on, replaying every leader change, HA config and sample after it
@@ -575,6 +597,11 @@ class TimeSeriesStore:
                 pending = None
         if held is not None:
             delivered, decided = self._restore(held)
+        # The replay is over: every entry from here on is new, so past the
+        # hot tail's start anyway. Back to 0 all the same, so the live path
+        # plainly holds nothing back, whatever a roll later makes the hot
+        # tail.
+        self._hot_tail = 0
         # Facts no retained entry reached: a snapshot's quarantine whose L
         # and fact are older than every retained record, and nothing at or
         # after L left to replay. Retention always keeps the newest closed
@@ -1081,6 +1108,8 @@ class TimeSeriesStore:
         # segment's snapshot, so a check that starts (a new config, a
         # subscribe) always has a segment's worth of recent data to warm up
         # from, however short the TTL, and a reader the latest whole segment.
+        # With the active one it is the hot tail, all a check warms up from
+        # (see subscribe): so a TTL never shortens a warm-up below it.
         # A segment without samples (deliveries, configs) holds no data a
         # TTL protects, so it goes with its neighbours.
         for segment in self._log.segments()[:-2]:
@@ -1380,12 +1409,35 @@ class TimeSeriesStore:
         # the registry may have forgotten a series warm-up still meets.
         wanted: dict[SeriesId, Labels] = {}
         failed: tuple[Recorded[DomainEvent], Exception] | None = None
+        # Checks warm up from the hot tail (segment compaction spec,
+        # "Settled after the revisit's builder check": "'Hot tail' is by
+        # position, and a restart follows the same rule"): a check gets the
+        # samples of the last two segments, the active one and the newest
+        # closed one, whatever form the older ones are in, as recovery feeds
+        # a check without a snapshot section (see __init__). By position,
+        # not by form: skipping only `.col` segments would make a check's
+        # decisions depend on how far compaction had got. The user's call:
+        # checks work on fresh data, so a store of more than two segments
+        # warms a check up from less than it retains, compacted or not.
+        #
+        # Only samples: definitions and drops still come from the whole
+        # log, or a check would track no series defined before the hot
+        # tail. Options were reading from the hot tail (the spec's words
+        # taken literally, which loses those definitions), the registry's
+        # series instead of the log's definitions (a second source, and a
+        # series dropped in the hot tail would be unknown to the check
+        # before its drop, unlike on a restart) or this, the same filter as
+        # recovery's. A plain projection keeps the whole log: the rule is
+        # about checks ("Checks and warm-up read the hot tail"), and what a
+        # plain projection keeps (a count, a view) is about all retained
+        # data. 0 for it: no sample is below.
+        hot = self._log.hot_tail_start() if isinstance(projection, Check) else 0
         # Closed before a quarantine appends its fact: no read left suspended
         # on the log while it is written to.
         entries = self._log.read()
         for entry in entries:
             match entry.event:
-                case SampleAppended(series_id, _) if series_id not in wanted:
+                case SampleAppended(series_id, _) if series_id not in wanted or entry.lsn < hot:
                     continue
                 case Delivered() | HaLeaderChanged() | HaConfigApplied() if _is_observer(
                     projection
@@ -1437,7 +1489,21 @@ class TimeSeriesStore:
                 # carries the cluster label of the HA config in force: what
                 # makes replay rebuild what decide saw live.
                 self._ha.observe(self._registry.labels_of(series_id), sample.timestamp)
+                # On replay, a sample before the hot tail reaches no check:
+                # checks warm up from the hot tail (see __init__, and
+                # subscribe for the same rule live). Only a check warming up
+                # is in _check_ids before the hot tail: one the snapshot has
+                # a section for sits out (_hold) until the snapshot's LSN,
+                # the active segment's start, which is at or past the hot
+                # tail's. The registry (above), HA (above) and every plain
+                # projection still get it: a plain projection is no check,
+                # and whatever it keeps (a count, a dashboard's history) is
+                # about the whole retained log; the rule is the spec's
+                # "Checks and warm-up read the hot tail", about checks.
+                cold = entry.lsn < self._hot_tail
                 for projection in self._routes[series_id]:
+                    if cold and id(projection) in self._check_ids:
+                        continue
                     try:
                         projection.apply(entry)
                         self._touch(projection)
@@ -1635,8 +1701,9 @@ class TimeSeriesStore:
         # Only a SeriesCheck has a codec (snapshot/restore). Options for
         # other Check types were a codec method on the Check protocol (every
         # check, test doubles too, would need one) or this: one without a
-        # codec gets no section and warms up from the retained log on every
-        # start, which is correct, only slower.
+        # codec gets no section and warms up from the hot tail on every
+        # start (see subscribe), which is correct, only slower, and forgets
+        # what it saw before the hot tail.
         #
         # Nor a check quarantined before the snapshot. The store never writes a
         # section for one (a quarantined check is out of _checks), so one

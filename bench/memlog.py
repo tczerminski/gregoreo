@@ -65,6 +65,9 @@ class MemoryEventLog:
             raise NotImplementedError("the memory log keeps no history")
         return iter(())
 
+    def hot_tail_start(self) -> int:
+        return 0  # no segments: all of it is the hot tail (and none is kept)
+
     def finish_recovery(self) -> None:
         pass  # nothing kept, so nothing to repair
 

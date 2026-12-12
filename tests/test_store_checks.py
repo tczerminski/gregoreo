@@ -1,10 +1,16 @@
 import math
+import random
 
 import pytest
 
-from gregoreo.domain import Labels, SeriesId
-from gregoreo.domain.checks import AlertTransition, CheckState, NOfMCheck, ThresholdCheck
+from gregoreo import open_memory_store
+from gregoreo.domain import Labels, SampleAppended, SeriesId
+from gregoreo.domain.checks import AlertTransition, Cause, CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.tenant_log import TenantLog
 from tests.stores import disk_events, open_disk_store
+from tests.test_quarantine import _copy
+from tests.test_tenant_log import _compact
 
 OK, PENDING, FIRING = CheckState.OK, CheckState.PENDING, CheckState.FIRING
 CPU = {"__name__": "cpu"}
@@ -200,3 +206,312 @@ def test_duplicate_check_names_are_rejected(path):
         pytest.raises(ValueError, match="cpu_high"),
     ):
         store.subscribe(check())
+
+
+# Checks warm up from the hot tail (segment compaction spec, "Settled after
+# the revisit's builder check", first bullet: "'Hot tail' is by position,
+# and a restart follows the same rule"). A check warming up, by subscribe
+# or on a restart without a snapshot section, gets the samples of the last
+# two segments only: from `hot_tail_start()`, the newest closed segment's
+# start. Every definition and drop still reaches it, from wherever it is:
+# they say which series exist, not what they did.
+
+HOST_A = {"__name__": "cpu", "host": "a"}
+_SEGMENT = 160  # bytes of events per segment: four samples each
+_NO_ROLL = 64 << 20
+
+
+class SeenCheck(ThresholdCheck):
+    """A threshold check that also notes the LSN of every sample it applies."""
+
+    def __init__(self, name: str = "cpu_long", **kwargs) -> None:
+        # Fires only after 600 s above 0.9: more than the hot tail holds in
+        # the histories below (300 s), less than the whole log does (1100 s).
+        kwargs.setdefault("for_duration", 600)
+        super().__init__(name, CPU, threshold=0.9, **kwargs)
+        self.seen: list[int] = []
+
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, SampleAppended):
+            self.seen.append(entry.lsn)
+        super().apply(entry)
+
+
+def _above(m: MemoryMedium, segments: int = 4) -> list[tuple[int, int]]:
+    """Host a above 0.9 every 100 s until the log has `segments` segments; the
+    (LSN, timestamp) of each sample. Its series is defined in segment 0."""
+    written = []
+    with open_memory_store(m, segment_size=_SEGMENT) as store:
+        while len(store._log.segments()) < segments:
+            t = 100 * (len(written) + 1)
+            written.append((store.append(HOST_A, t, 0.95), t))
+    return written
+
+
+def _hot_tail(m: MemoryMedium) -> int:
+    log = TenantLog(_copy(m), _SEGMENT)
+    try:
+        list(log.recover()[1])
+        return log.hot_tail_start()
+    finally:
+        log.close()
+
+
+def test_subscribe_warms_up_from_hot_tail():
+    m = MemoryMedium()
+    written = _above(m)
+    hot = _hot_tail(m)
+    assert 0 < hot < written[-1][0]  # samples on both sides of it
+    hot_samples = [(lsn, t) for lsn, t in written if lsn >= hot]
+    with open_memory_store(m, segment_size=_SEGMENT) as store:
+        assert store._log.hot_tail_start() == hot
+        late = SeenCheck()
+        store.subscribe(late)
+    assert late.seen == [lsn for lsn, _ in hot_samples]
+    # Tracked although defined in segment 0, long before the hot tail; and
+    # above 0.9 only since the hot tail's first sample, not since t=100.
+    [state] = late.states().values()
+    assert (state.state, state.since) == (PENDING, hot_samples[0][1])
+
+
+def test_recovery_warms_up_new_check_from_hot_tail():
+    m = MemoryMedium()
+    written = _above(m)
+    hot = _hot_tail(m)
+    hot_samples = [(lsn, t) for lsn, t in written if lsn >= hot]
+    notifier = RecordingNotifier()
+    late = SeenCheck()
+    with open_memory_store(m, [late], notifier, segment_size=_SEGMENT):
+        pass
+    assert late.seen == [lsn for lsn, _ in hot_samples]
+    [state] = late.states().values()
+    assert (state.state, state.since) == (PENDING, hot_samples[0][1])
+    assert notifier.sent == []  # PENDING announces nothing (docs/adr/0028)
+
+
+def test_recovery_restores_a_check_with_a_snapshot_section_unchanged():
+    # A check that ran throughout has a section in every snapshot: it is
+    # restored from the newest and replays what follows, so the hot-tail
+    # rule doesn't touch it. Here it holds the whole log's memory: above
+    # 0.9 since t=100, which no sample of the hot tail could tell it.
+    m, notifier = MemoryMedium(), RecordingNotifier()
+    live = SeenCheck()
+    written = []
+    with open_memory_store(m, [live], notifier, segment_size=_SEGMENT) as store:
+        while len(store._log.segments()) < 4:
+            t = 100 * (len(written) + 1)
+            written.append((store.append(HOST_A, t, 0.95), t))
+    assert written[-1][1] - written[0][1] >= 600  # long enough to fire
+    [fired] = notifier.sent
+    assert fired.to_state is FIRING
+    restarted, again = SeenCheck(), RecordingNotifier()
+    with open_memory_store(m, [restarted], again, segment_size=_SEGMENT) as store:
+        snapshot = store._log.segments()[-1].start
+    assert restarted.states() == live.states()
+    [state] = restarted.states().values()
+    assert state.state is FIRING  # what a hot-tail warm-up could not say
+    # It replayed only what follows the newest snapshot: nothing here.
+    assert [lsn for lsn in restarted.seen if lsn < snapshot] == []
+    assert again.sent == []
+
+
+class SeenSamples:
+    """A plain projection (no check, no `observes`): the LSN of every sample."""
+
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, SampleAppended):
+            self.seen.append(entry.lsn)
+
+
+def test_a_plain_projection_still_warms_up_from_the_whole_log():
+    # The rule is about checks ("Checks and warm-up read the hot tail"):
+    # what a plain projection keeps (a count, a view) is about every
+    # retained sample, so it gets them all, subscribed or on a restart.
+    m = MemoryMedium()
+    written = _above(m)
+    assert _hot_tail(m) > written[0][0]  # some samples are before the hot tail
+    subscribed, restarted = SeenSamples(), SeenSamples()
+    with open_memory_store(m, segment_size=_SEGMENT) as store:
+        store.subscribe(subscribed)
+    with open_memory_store(m, [restarted], segment_size=_SEGMENT):
+        pass
+    assert subscribed.seen == restarted.seen == [lsn for lsn, _ in written]
+
+
+def _compact_old(m: MemoryMedium) -> list[int]:
+    """Every compactable segment of the log on `m` compacted, through the log's
+    own steps and its fact (tests/test_tenant_log.py's `_compact`); their starts."""
+    log = TenantLog(m, _SEGMENT)
+    try:
+        list(log.recover()[1])
+        log.finish_recovery()
+        done = []
+        while (start := log.compactable()) is not None:
+            _compact(log, m, start)
+            done.append(start)
+        return done
+    finally:
+        log.close()
+
+
+def test_warm_up_same_with_and_without_compaction():
+    plain, compacted = MemoryMedium(), MemoryMedium()
+    written = _above(plain, 5)
+    assert _above(compacted, 5) == written
+    hot = _hot_tail(plain)
+    assert _compact_old(compacted) == [s.start for s in _segments(plain)[:3]]
+    states, seen = [], []
+    for m in (plain, compacted):
+        # Reopened with segments too large to roll: the compaction facts sit
+        # in the active segment, and at _SEGMENT their bytes alone would
+        # roll it at this start, moving the hot tail of one twin and not the
+        # other's. The rule is by position; this compares two logs whose
+        # segments start at the same LSNs.
+        subscribed = SeenCheck()
+        with open_memory_store(m, segment_size=_NO_ROLL) as store:
+            store.subscribe(subscribed)
+        recovered = SeenCheck()
+        with open_memory_store(_copy(m), [recovered], segment_size=_NO_ROLL):
+            pass
+        states += [subscribed.states(), recovered.states()]
+        seen += [subscribed.seen, recovered.seen]
+    assert all(s == states[0] for s in states)
+    assert all(s == seen[0] for s in seen)
+    assert seen[0] == [lsn for lsn, _ in written if lsn >= hot]
+
+
+def _segments(m: MemoryMedium):
+    log = TenantLog(_copy(m), _SEGMENT)
+    try:
+        list(log.recover()[1])
+        return log.segments()
+    finally:
+        log.close()
+
+
+def _twins(checkpoint: int) -> list:
+    """The checks the time-lapse warms up: a timed threshold and an n-of-m,
+    one alert per host, so each decides from more than its last sample.
+
+    Named by checkpoint: a check subscribed at one checkpoint gets a section
+    in every snapshot after, so the same identity restarted later would be
+    restored from it, not warmed up (see the test above)."""
+    return [
+        ThresholdCheck(
+            f"cpu_held_{checkpoint}",
+            CPU,
+            threshold=0.9,
+            for_duration=300,
+            resolve_for=200,
+            independent_by=["host"],
+        ),
+        NOfMCheck(f"cpu_often_{checkpoint}", CPU, threshold=0.9, n=3, m=5, independent_by=["host"]),
+    ]
+
+
+def _model(log_events, hot: int, checkpoint: int) -> list:
+    """The trivially simple model of a warm-up: fresh checks fed every event in
+    LSN order, skipping only the samples before `hot`."""
+    checks = _twins(checkpoint)
+    for entry in log_events:
+        if isinstance(entry.event, SampleAppended) and entry.lsn < hot:
+            continue
+        for check in checks:
+            check.apply(entry)
+    for check in checks:
+        check.drain()
+    return checks
+
+
+def _sampled(notifier: RecordingNotifier) -> list[tuple]:
+    """What the samples decided, without LSNs: a recovered twin's log holds its
+    own ConfigApplied, so its LSNs run ahead of the subscribing store's."""
+    return [
+        (t.check, t.group, t.from_state, t.to_state, t.timestamp, t.series_id, t.value)
+        for t in notifier.sent
+        if t.cause is Cause.SAMPLE
+    ]
+
+
+@pytest.mark.parametrize("compacting", [False, True], ids=["plain", "compacting"])
+def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
+    # The hot tail by position, through rolls, compaction, a series that
+    # starts mid-run and one dropped. At every checkpoint the same checks
+    # warm up twice: subscribed to the running store, and configured in a
+    # restart of a copy of it. Both must hold what the simple model holds
+    # (every event, but no sample before the hot tail). Then both take the
+    # same next samples and must decide alike. With `compacting`, every
+    # compactable segment is compacted at each checkpoint, so the hot tail
+    # follows `.col` segments: the warm-up must not notice.
+    rng = random.Random(6)
+    m = MemoryMedium()
+    t = 0
+
+    def window(steps: int) -> list[tuple[dict, int, float]]:
+        """The next samples: hosts a and b, c too from t=1500 on (a series
+        defined mid-run), values above and below 0.9 at random."""
+        nonlocal t
+        out = []
+        for _ in range(steps):
+            t += 100
+            for host in ["a", "b"] + (["c"] if t > 1500 else []):
+                value = rng.choice([0.5, 0.95, 0.95, 0.99])
+                out.append(({"__name__": "cpu", "host": host}, t, value))
+        return out
+
+    def write(store, samples) -> None:
+        for labels, timestamp, value in samples:
+            store.append(labels, timestamp, value)
+
+    compacted, bit, decided = [], 0, 0
+    with open_memory_store(m, segment_size=_SEGMENT) as store:
+        write(store, window(6))
+    for checkpoint in range(8):
+        if compacting:
+            compacted += _compact_old(m)
+            # The facts sit in the active segment and may fill it: a start
+            # rolls it then (every start ends with a roll if one is due).
+            # Settled here, so neither twin's start below moves the hot
+            # tail from under the other.
+            with open_memory_store(m, segment_size=_SEGMENT):
+                pass
+        if checkpoint == 4:  # host b goes: a drop within a warm-up's reach
+            with open_memory_store(m, segment_size=_SEGMENT) as dropping:
+                dropping.drop_series({"__name__": "cpu", "host": "b"}, "decommissioned")
+        live, restarted = RecordingNotifier(), RecordingNotifier()
+        subscribed, recovered = _twins(checkpoint), _twins(checkpoint)
+        # The hot tail the restart replays from: the twin's own start writes
+        # a ConfigApplied (its checks are new) and may roll right after, so
+        # its log's hot tail can move past this once it is open.
+        hot = _hot_tail(m)
+        with (
+            open_memory_store(m, notifier=live, segment_size=_SEGMENT) as store,
+            open_memory_store(_copy(m), recovered, restarted, segment_size=_SEGMENT) as twin,
+        ):
+            # No checks configured, so this start wrote nothing and didn't
+            # roll: subscribe warms up from the same hot tail.
+            assert store._log.hot_tail_start() == hot
+            model = _model(store._log.read(), hot, checkpoint)
+            # Whether the rule bit here: a whole-log warm-up would differ.
+            whole = _model(store._log.read(), 0, checkpoint)
+            bit += [c.states() for c in whole] != [c.states() for c in model]
+            for check in subscribed:
+                store.subscribe(check)
+            for s, r, ref in zip(subscribed, recovered, model, strict=True):
+                assert s.states() == r.states() == ref.states(), (checkpoint, s.name)
+            # The next samples, the same to both: decided alike.
+            samples = window(4)
+            write(store, samples)
+            write(twin, samples)
+            for s, r in zip(subscribed, recovered, strict=True):
+                assert s.states() == r.states(), (checkpoint, s.name)
+        assert _sampled(live) == _sampled(restarted), checkpoint
+        decided += len(_sampled(live))
+    # The run did what it claims: many segments, compaction (or none), a
+    # hot tail that changed what a warm-up holds, and decisions to compare.
+    assert len(_segments(m)) > 6
+    assert bool(compacted) is compacting
+    assert bit and decided

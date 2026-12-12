@@ -531,6 +531,10 @@ def _files(medium: MemoryMedium) -> dict:
 
 
 _SEGMENT = 200
+# Wide enough that a test's first three batches roll the log once, after the
+# last of them: their samples stay in the hot tail a restart warms checks up
+# from, and a check quarantined in them has no section in the snapshot.
+_WIDE = 300
 
 
 def _open(kind: str, medium: MemoryMedium, checks, notifier=None, clock=lambda: 1_234, **kw):
@@ -719,14 +723,14 @@ def test_a_restart_past_the_failing_fact_s_segment_keeps_the_problem_open():
     assert _of(medium, DeliveryFailing) == []  # and none written again
 
 
-def _flaky_on(medium, now, check=None):
+def _flaky_on(medium, now, check=None, segment_size=64):
     return _open(
         "tenant",
         medium,
         [check or Flaky()],
         None,
         lambda: now[0],
-        segment_size=64,
+        segment_size=segment_size,
         retention=Retention(ttl_ms=5),
     )
 
@@ -756,15 +760,23 @@ def test_an_earlier_failed_lsn_is_obeyed_past_its_fact_s_segment():
     # As above, for a quarantine with a second fact for an earlier L': the
     # snapshot holds both, or a restart after retention deleted the second
     # would obey the first's L again.
+    #
+    # Segments of _WIDE for the first two runs: a check warms up from the
+    # hot tail only (segment compaction spec, "Settled after the revisit's
+    # builder check", first bullet), so replay meets L' only while L' is in
+    # the last two segments. At 64, L' would be two segments back by the
+    # restart and replay would never raise there. Then 64 again, so
+    # retention deletes the facts' segments.
     medium, now = MemoryMedium(), [1]
-    store = _flaky_on(medium, now)
+    store = _flaky_on(medium, now, segment_size=_WIDE)
     early = store.append(CPU, 1, 0.5)  # L'
     with _bad_environment():
         store.append(CPU, 2, 1.0)  # L
+    assert store._log.hot_tail_start() <= early
     store.close()
     medium = medium.crash()
     with _bad_environment():
-        store = _flaky_on(medium, now)  # raises at L': a fact for it
+        store = _flaky_on(medium, now, segment_size=_WIDE)  # raises at L': a fact for it
     [first, second] = _of(medium, CheckQuarantined)
     assert second.event.failed_lsn == early
     for t in range(3, 40):
@@ -890,12 +902,24 @@ def test_a_check_raising_in_warm_up_on_recovery_gets_its_fact():
 def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(kind):
     # Run 1, live: the check decides at L' and after, then raises at L (fact
     # F1). Delivery is down, so its decisions in [L', L) are owed.
+    #
+    # Segments of _WIDE for "tenant": a check warms up from the hot tail
+    # only (segment compaction spec, "Settled after the revisit's builder
+    # check", first bullet), so replay meets L' only while L' is in the last
+    # two segments. At _SEGMENT the first batch's delivery facts roll the
+    # log at once, and L' is two segments back by the restart.
+    # Still rolled after L, as at _SEGMENT: the check has no section in the
+    # newest snapshot, so it warms up rather than being restored.
     medium = MemoryMedium()
-    store = _open(kind, medium, [Flaky()], Down())
+    wide = {"segment_size": _WIDE} if kind == "tenant" else {}
+    store = _open(kind, medium, [Flaky()], Down(), **wide)
     early = store.append(CPU, 1, 0.95)  # L': fires
     store.append(CPU, 2, 0.5)  # resolves
     with _bad_environment():
         failed = store.append(CPU, 3, 1.0)  # L
+    # "tenant" still restarts from a snapshot: the log rolled.
+    assert len(store._log.segments()) == (2 if kind == "tenant" else 1)
+    assert store._log.hot_tail_start() <= early
     store.close()
     [first] = _of(medium, CheckQuarantined)
     assert first.event.failed_lsn == failed
@@ -907,7 +931,7 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     # obeys L' and not, by chance of the environment, L.
     medium = medium.crash()
     with _bad_environment():
-        store = _open(kind, medium, [Flaky()], Down())
+        store = _open(kind, medium, [Flaky()], Down(), **wide)
     store.close()
     _, second = _of(medium, CheckQuarantined)
     assert second.event.failed_lsn == early and second.event.cause.lsn == early
@@ -925,7 +949,7 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     # so the check applies nothing from L' on, and writes no fact.
     medium = medium.crash()
     check = Flaky()
-    store = _open(kind, medium, [check], Down())
+    store = _open(kind, medium, [check], Down(), **wide)
     store.close()
     assert all(lsn < early for lsn in check.applied)
     assert len(_of(medium, CheckQuarantined)) == 2
@@ -976,6 +1000,9 @@ class _SnapshotOnly:
 
     def first_snapshot(self) -> None:
         return None
+
+    def hot_tail_start(self) -> int:
+        return 0
 
     def finish_recovery(self) -> None:
         pass

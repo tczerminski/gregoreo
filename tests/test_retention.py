@@ -41,6 +41,7 @@ from gregoreo.infrastructure.tenant_log import CatalogDrop, TenantLog
 from gregoreo.infrastructure.wal import WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
+from tests.test_quarantine import _copy
 
 CPU = {"__name__": "cpu"}
 LOG = bytes(16)
@@ -780,10 +781,14 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     subject deleted.
 
     Wall time follows the data, one batch per ms and no NaN. Most batches
-    have every host, so every series has a sample per ms within the TTL;
-    that matters for checks that start (a new config, a subscribe), which
-    warm up from the retained log only: their state depends on the last
-    three samples at most, so a TTL of 3 ms lets them reach the reference's.
+    have every host, so every series has a sample per ms within the TTL.
+    That mattered for checks that start (a new config, a subscribe) while
+    they warmed up from the retained log: their state depends on the last
+    three samples at most, so a TTL of 3 ms let them reach the reference's.
+    They now warm up from the hot tail, which retention never deletes, and
+    the reference's checks are held to the same hot tail (snap._warming_from),
+    so the TTL no longer bounds what a warm-up sees; the rules keep every
+    host anyway, which keeps the drops below to the `quiet` rule's.
     A `quiet` batch has h0 alone: the other hosts' series fall silent, and
     past the TTL a roll drops them (docs/adr/0030), on both stores alike.
 
@@ -798,6 +803,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     PAIR = {"__name__": "ha"}
 
     def _start(self) -> None:
+        checks = self._checks()  # the reference's held to their start's hot tail
         logs = (
             TenantLog(self.media[0], snap._SIZE, new_log_id=lambda: LOG),
             KeepAll(self.media[1], snap._SIZE, new_log_id=lambda: LOG),
@@ -805,13 +811,13 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         self.stores = [
             TimeSeriesStore(
                 log,
-                snap.CONFIGS[self.config](),
+                configured,
                 n,
                 clock=lambda: self.t,
                 retention=Retention(_MACHINE_TTL),
                 ha=snap.HA_CONFIGS[self.ha],
             )
-            for log, n in zip(logs, self.notifiers, strict=True)
+            for log, n, configured in zip(logs, self.notifiers, checks, strict=True)
         ]
 
     @rule(values=st.lists(st.sampled_from([10.0, 60.0, 99.0]), min_size=3, max_size=3))
@@ -839,11 +845,12 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
 
     @rule(value=st.sampled_from([10.0, 99.0]))
     def quiet(self, value):
-        # h1 and h2 fall silent, and stay so until a roll drops them: a
-        # silent series that is not dropped yet would be seen by the
+        # h1 and h2 fall silent, and stay so until a roll drops them. Once
+        # a silent series that is not dropped yet would have been seen by the
         # reference's warm-up (its whole log) and not by the subject's (what
-        # retention left), which is the limit of warm-up the NaN test shows,
-        # so the rule ends only with the drop, on both stores.
+        # retention left), the limit of warm-up the NaN test shows; both now
+        # warm up from the same hot tail. The rule still ends only with the
+        # drop, on both stores: it is what makes the TTL drop happen.
         for _ in range(_QUIET_LIMIT):
             super().append([value])
             if len(self.stores[0]._registry.last_timestamps()) == 1:
@@ -1063,22 +1070,34 @@ def test_churn_no_longer_makes_the_disk_limit_delete_every_segment():
 
 
 def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():
-    # Why the machine has no NaN: a threshold check ignores NaN, so with
-    # NaN in the retained window a new check's warm-up can't see the sample
-    # that decided the reference's state. Not a bug, the limit of warm-up.
+    # A threshold check ignores NaN, so a check that ran throughout keeps
+    # the state the 99 decided, past the TTL and past the hot tail: its
+    # snapshot section carries it. A new check's warm-up can't see that
+    # sample. Not a bug, the limit of warm-up.
+    #
+    # Before, that limit was the TTL: without retention the new check
+    # replayed the 99 and fired. Checks now warm up from the hot tail
+    # (segment compaction spec, "Settled after the revisit's builder
+    # check", first bullet), so the limit is the last two segments, the same
+    # with or without retention: retention never deletes them.
     values = [99.0, math.nan, math.nan, math.nan, math.nan, math.nan]
     states = []
     for retention in (None, Retention(ttl_ms=2)):
         m = MemoryMedium()
         clock = Clock()
-        with _store(m, clock, retention) as s:
+        ran = ThresholdCheck("hot", CPU, 50.0)
+        with _store(m, clock, retention, [ran]) as s:
             for t, v in enumerate(values, 1):
                 clock.now = t
                 s.append(CPU, t, v)
-        hot = ThresholdCheck("hot", CPU, 50.0)
-        with _store(m.crash(), clock, retention, [hot], snap._down()):
-            states.append([x.state for x in hot.states().values()])
-    assert states == [[CheckState.FIRING], [CheckState.OK]]
+            assert s._log.hot_tail_start() > 0  # the 99 is before it
+        restored, fresh = ThresholdCheck("hot", CPU, 50.0), ThresholdCheck("new", CPU, 50.0)
+        with _store(_copy(m), clock, retention, [restored], snap._down()):
+            pass
+        with _store(m.crash(), clock, retention, [fresh], snap._down()):
+            pass
+        states.append([[x.state for x in c.states().values()] for c in (restored, fresh)])
+    assert states == [[[CheckState.FIRING], [CheckState.OK]]] * 2
 
 
 def test_the_composition_root_passes_retention_on():
