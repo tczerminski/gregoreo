@@ -329,6 +329,72 @@ def _wait(url: str, what: str, deadline_s: float = 60.0) -> None:
             time.sleep(0.5)
 
 
+class PodmanOrDockerRuntime:
+    """The seam `collect` starts containers through: the real one, on testcontainers.
+
+    Why a seam and not testcontainers called inline: what `collect` must
+    refuse (an exporter that died, a Prometheus killed on stop, a refusal
+    mid-run) cannot be made to happen in a real container on demand, and a
+    refusal path with no test is a finding. The tests give `collect` a fake
+    runtime with the same four members; only this class needs a container
+    runtime, and the `-m containers` test covers it. Options: patching
+    testcontainers' classes (couples the tests to its internals) or this
+    small seam (a few lines, and the contract is written down).
+    """
+
+    def __init__(self) -> None:
+        self._extra_hosts: dict[str, str] = {}
+
+    def host(self) -> str:
+        """The name containers reach this machine by."""
+        name, self._extra_hosts = _host_address()
+        return name
+
+    def start(self, image: str, exposed: int, files: dict[str, bytes]) -> _Container:
+        from testcontainers.core.container import DockerContainer
+
+        container = DockerContainer(image).with_exposed_ports(exposed)
+        if self._extra_hosts:
+            container = container.with_kwargs(extra_hosts=self._extra_hosts)
+        for path, content in files.items():
+            container = container.with_copy_into_container(content, path)
+        container.start()
+        return _Container(container)
+
+
+class _Container:
+    """One started container; the members `collect` uses (a fake has the same)."""
+
+    def __init__(self, container) -> None:
+        self._container = container
+
+    def mapped_port(self, exposed: int) -> int:
+        return int(self._container.get_exposed_port(exposed))
+
+    def wait_ready(self, exposed: int, path: str, what: str) -> None:
+        ip = self._container.get_container_host_ip()
+        _wait(f"http://{ip}:{self.mapped_port(exposed)}{path}", what)
+
+    def status(self) -> str:
+        wrapped = self._container.get_wrapped_container()
+        wrapped.reload()
+        return wrapped.status
+
+    def stop_gracefully(self, timeout_s: int) -> int:
+        """SIGTERM, then SIGKILL after `timeout_s`; the exit code (137 if it was killed).
+
+        testcontainers' own `stop()` removes with force at once, so no queue
+        would flush; the wrapped container is stopped by hand.
+        """
+        wrapped = self._container.get_wrapped_container()
+        wrapped.stop(timeout=timeout_s)
+        wrapped.reload()
+        return wrapped.attrs["State"]["ExitCode"]
+
+    def remove(self) -> None:
+        self._container.stop()
+
+
 def _prometheus_config(interval_s: int, scrape_target: str, write_url: str) -> str:
     import json
 
@@ -362,47 +428,46 @@ def write_corpus_atomically(out: Path, corpus: Corpus) -> None:
         part.unlink(missing_ok=True)
 
 
-def collect(out: Path, interval_s: int, duration_s: float) -> Corpus:
+def collect(
+    out: Path,
+    interval_s: int,
+    duration_s: float,
+    *,
+    runtime=None,
+    sleep=time.sleep,
+    clock=time.monotonic,
+) -> Corpus:
     """Record `duration_s` seconds of node_exporter, scraped every `interval_s`, into `out`.
 
     Prometheus is stopped first (SIGTERM, up to a minute): on shutdown its
     remote write queue flushes what it still holds, and the recorder must
-    still be listening then. testcontainers' own `stop()` kills at once, so
-    the wrapped container is stopped by hand.
-    """
-    from testcontainers.core.container import DockerContainer
+    still be listening then. Nothing is written to `out` unless the whole
+    run held: an exporter that died, a refused request or a Prometheus that
+    was killed on stop raises, and the corpus is not written.
 
+    `runtime`, `sleep` and `clock` are seams for the tests (see
+    `PodmanOrDockerRuntime`): a fake runtime, and a clock that needs no
+    real 17 hours.
+    """
+    runtime = runtime or PodmanOrDockerRuntime()
     collected_at = datetime.now(UTC).isoformat(timespec="seconds")
-    host, extra_hosts = _host_address()
+    host = runtime.host()
     recording = Recording(interval_s)
     server, port = serve_recorder(recording)
-
-    def start(image: str, exposed: int, files: dict[str, bytes]) -> DockerContainer:
-        container = DockerContainer(image).with_exposed_ports(exposed)
-        if extra_hosts:
-            container = container.with_kwargs(extra_hosts=extra_hosts)
-        for path, content in files.items():
-            container = container.with_copy_into_container(content, path)
-        container.start()
-        return container
-
     exporter = prometheus = None
     try:
-        exporter = start(NODE_EXPORTER_IMAGE, 9100, {})
-        exporter_port = int(exporter.get_exposed_port(9100))
-        _wait(f"http://{exporter.get_container_host_ip()}:{exporter_port}/metrics", "node_exporter")
-        config = _prometheus_config(interval_s, f"{host}:{exporter_port}", f"http://{host}:{port}/")
-        prometheus = start(
+        exporter = runtime.start(NODE_EXPORTER_IMAGE, 9100, {})
+        exporter.wait_ready(9100, "/metrics", "node_exporter")
+        config = _prometheus_config(
+            interval_s, f"{host}:{exporter.mapped_port(9100)}", f"http://{host}:{port}/"
+        )
+        prometheus = runtime.start(
             PROMETHEUS_IMAGE, 9090, {"/etc/prometheus/prometheus.yml": config.encode()}
         )
-        _wait(
-            f"http://{prometheus.get_container_host_ip()}:{prometheus.get_exposed_port(9090)}"
-            "/-/ready",
-            "Prometheus",
-        )
-        end = time.monotonic() + duration_s
-        while (left := end - time.monotonic()) > 0:
-            time.sleep(min(left, 30.0))
+        prometheus.wait_ready(9090, "/-/ready", "Prometheus")
+        end = clock() + duration_s
+        while (left := end - clock()) > 0:
+            sleep(min(left, 30.0))
             # A refusal is a batch Prometheus will never resend: the run is already
             # unsalvageable, so stop now and not after 17 hours.
             if recording.refused:
@@ -410,16 +475,11 @@ def collect(out: Path, interval_s: int, duration_s: float) -> Corpus:
             # The exporter too: when it dies Prometheus records `up` 0 and stale
             # markers and carries on, and nothing in the samples says the run is useless.
             for name, container in (("Prometheus", prometheus), ("node_exporter", exporter)):
-                wrapped = container.get_wrapped_container()
-                wrapped.reload()
-                if wrapped.status != "running":
-                    raise RuntimeError(f"{name} stopped on its own ({wrapped.status})")
-        wrapped = prometheus.get_wrapped_container()
-        wrapped.stop(timeout=60)
-        wrapped.reload()
+                if (status := container.status()) != "running":
+                    raise RuntimeError(f"{name} stopped on its own ({status})")
         # `stop` returns normally after SIGKILL too (the 60 s ran out before the
         # queue flushed): 137 means the tail of every series may be missing.
-        code = wrapped.attrs["State"]["ExitCode"]
+        code = prometheus.stop_gracefully(60)
         if code != 0:
             raise RuntimeError(
                 f"Prometheus exited with {code} on stop: its queue may not be flushed"
@@ -427,7 +487,7 @@ def collect(out: Path, interval_s: int, duration_s: float) -> Corpus:
     finally:
         for container in (prometheus, exporter):
             if container is not None:
-                container.stop()
+                container.remove()
         server.shutdown()
         server.server_close()
     if recording.refused:

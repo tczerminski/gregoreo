@@ -338,3 +338,149 @@ def test_a_failed_write_leaves_the_file_that_was_there(tmp_path: Path):
     newer = Corpus({"n": 2}, good.series)
     write_corpus_atomically(out, newer)
     assert read_corpus(out) == newer
+
+
+class FakeContainer:
+    """A container as `collect` sees it; `statuses` is what it reports on each check."""
+
+    def __init__(self, *, statuses=(), exit_code=0, log=None, name="") -> None:
+        self.statuses = list(statuses)
+        self.exit_code = exit_code
+        self.log = log if log is not None else []
+        self.name = name
+
+    def mapped_port(self, exposed: int) -> int:
+        return exposed
+
+    def wait_ready(self, exposed: int, path: str, what: str) -> None:
+        self.log.append(f"ready {what}")
+
+    def status(self) -> str:
+        return self.statuses.pop(0) if self.statuses else "running"
+
+    def stop_gracefully(self, timeout_s: int) -> int:
+        self.log.append(f"stop {self.name} {timeout_s}")
+        return self.exit_code
+
+    def remove(self) -> None:
+        self.log.append(f"remove {self.name}")
+
+
+class FakeRuntime:
+    def __init__(self, exporter: FakeContainer, prometheus: FakeContainer) -> None:
+        self.started = {"node-exporter": exporter, "prometheus": prometheus}
+        self.log: list[str] = []
+
+    def host(self) -> str:
+        return "host.test"
+
+    def start(self, image, exposed, files):
+        return self.started["node-exporter" if "node-exporter" in image else "prometheus"]
+
+
+class FakeClock:
+    """Time that only `sleep` moves: a 17 hour run takes no time."""
+
+    def __init__(self, on_sleep=None) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.on_sleep = on_sleep
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.on_sleep:
+            self.on_sleep(len(self.sleeps))
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def run_collect(tmp_path, exporter, prometheus, clock, duration_s=100.0):
+    from bench.corpus_collect import collect
+
+    out = tmp_path / "c.jsonl.zst"
+    runtime = FakeRuntime(exporter, prometheus)
+    try:
+        return (
+            out,
+            collect(out, 1, duration_s, runtime=runtime, sleep=clock.sleep, clock=clock),
+            None,
+        )
+    except Exception as error:
+        return out, None, error
+
+
+def nothing_written(tmp_path) -> bool:
+    return list(tmp_path.iterdir()) == []
+
+
+def test_collect_with_everything_healthy_stops_prometheus_first_and_writes(tmp_path):
+    log: list[str] = []
+    exporter = FakeContainer(log=log, name="exporter")
+    prometheus = FakeContainer(log=log, name="prometheus")
+    clock = FakeClock()
+    out, corpus, error = run_collect(tmp_path, exporter, prometheus, clock)
+    assert error is None and corpus is not None
+    assert clock.sleeps == [30.0, 30.0, 30.0, 10.0]
+    # flushed before anything is removed, Prometheus before the exporter
+    assert log.index("stop prometheus 60") < log.index("remove prometheus")
+    assert log.index("remove prometheus") < log.index("remove exporter")
+    assert corpus.meta["duration_s"] == 100.0
+    assert read_corpus(out) == corpus
+    assert [p.name for p in tmp_path.iterdir()] == ["c.jsonl.zst"]
+
+
+def test_collect_fails_naming_node_exporter_when_it_dies_mid_run(tmp_path):
+    log: list[str] = []
+    exporter = FakeContainer(statuses=["running", "exited"], log=log, name="exporter")
+    prometheus = FakeContainer(log=log, name="prometheus")
+    clock = FakeClock()
+    out, corpus, error = run_collect(tmp_path, exporter, prometheus, clock)
+    assert isinstance(error, RuntimeError) and "node_exporter" in str(error)
+    assert "exited" in str(error)
+    assert len(clock.sleeps) == 2  # noticed at the second check, not at the end
+    assert nothing_written(tmp_path)
+    assert "remove prometheus" in log and "remove exporter" in log  # cleaned up anyway
+    assert "stop prometheus 60" not in log
+
+
+def test_collect_fails_naming_prometheus_when_it_dies_mid_run(tmp_path):
+    prometheus = FakeContainer(statuses=["exited"])
+    _, _, error = run_collect(tmp_path, FakeContainer(), prometheus, FakeClock())
+    assert isinstance(error, RuntimeError) and "Prometheus" in str(error)
+    assert nothing_written(tmp_path)
+
+
+@pytest.mark.parametrize("code", [137, 1, 2])
+def test_collect_fails_and_writes_nothing_when_prometheus_does_not_stop_cleanly(tmp_path, code):
+    log: list[str] = []
+    exporter = FakeContainer(log=log, name="exporter")
+    prometheus = FakeContainer(exit_code=code, log=log, name="prometheus")
+    _, _, error = run_collect(tmp_path, exporter, prometheus, FakeClock())
+    assert isinstance(error, RuntimeError) and f"exited with {code}" in str(error)
+    assert nothing_written(tmp_path)  # no corpus, and no .part either
+    assert "remove prometheus" in log and "remove exporter" in log
+
+
+def test_a_refusal_partway_through_aborts_at_the_next_check(tmp_path, monkeypatch):
+    log: list[str] = []
+    prometheus = FakeContainer(log=log, name="prometheus")
+    holder: list[Recording] = []
+
+    def refuse_on_second_sleep(n: int) -> None:
+        if n == 2:
+            holder[0].refused.append("conflict at 1000 in {}")
+
+    clock = FakeClock(on_sleep=refuse_on_second_sleep)
+    original = Recording
+
+    def capture(interval_s):
+        holder.append(original(interval_s))
+        return holder[0]
+
+    monkeypatch.setattr("bench.corpus_collect.Recording", capture)
+    out, corpus, error = run_collect(tmp_path, FakeContainer(), prometheus, clock, 1000.0)
+    assert isinstance(error, CorpusError) and "refused" in str(error) and "conflict" in str(error)
+    assert len(clock.sleeps) == 2  # of 34: the run did not go on to the end
+    assert "stop prometheus 60" not in log and nothing_written(tmp_path)
