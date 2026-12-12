@@ -50,6 +50,7 @@ from gregoreo.domain import (
     HaConfigApplied,
     HaLeaderChanged,
     RetentionForced,
+    SegmentCompacted,
     SeriesDropped,
     SeriesId,
 )
@@ -69,6 +70,7 @@ from gregoreo.domain.audit import (
     HaLeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
+    SegmentCompactedEntry,
     TransitionEntry,
     TtlDropEntry,
 )
@@ -96,6 +98,7 @@ from gregoreo.infrastructure.event_log import (
     decode_ha_leader_changed,
     decode_labels,
     decode_retention_forced,
+    decode_segment_compacted,
     encode_check_quarantined,
     encode_config,
     encode_delivered,
@@ -105,6 +108,7 @@ from gregoreo.infrastructure.event_log import (
     encode_ha_leader_changed,
     encode_labels,
     encode_retention_forced,
+    encode_segment_compacted,
 )
 from gregoreo.infrastructure.medium import RecordFile
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
@@ -129,6 +133,7 @@ class AuditKind(IntEnum):
     CHECK_QUARANTINED = 9
     DELIVERY_FAILING = 10
     DELIVERY_RESTORED = 11
+    SEGMENT_COMPACTED = 12
 
 
 _FLAG = struct.Struct("<B")  # 0: the write ends in this record; 1: it goes on
@@ -247,6 +252,11 @@ def _delivery_restored(audited: Audited) -> DeliveryRestoredEntry:
 
 # Every type the audit keeps, to what makes its entry. With DATA_EVENTS it
 # covers every DomainEvent, plus the store's decisions (a test checks it):
+def _segment_compacted(audited: Audited) -> SegmentCompactedEntry:
+    assert isinstance(audited.event, SegmentCompacted)
+    return SegmentCompactedEntry(audited.lsn, audited.event)
+
+
 # a type added later without an encoder here fails that test, and the write
 # (encode_entry), rather than being left out (docs/adr/0031).
 AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
@@ -255,6 +265,7 @@ AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
     ConfigApplied: _config,
     SeriesDropped: _dropped,
     RetentionForced: _retention,
+    SegmentCompacted: _segment_compacted,
     Delivered: _delivered,
     HaLeaderChanged: _ha_leader,
     HaConfigApplied: _ha_config,
@@ -284,6 +295,7 @@ _KINDS: dict[type, AuditKind] = {
     OperatorDropEntry: AuditKind.SERIES_DROPPED_OPERATOR,
     TtlDropEntry: AuditKind.SERIES_DROPPED_TTL,
     RetentionEntry: AuditKind.RETENTION_FORCED,
+    SegmentCompactedEntry: AuditKind.SEGMENT_COMPACTED,
     DeliveredEntry: AuditKind.DELIVERED,
     HaLeaderEntry: AuditKind.HA_LEADER_CHANGED,
     HaConfigEntry: AuditKind.HA_CONFIG_APPLIED,
@@ -352,6 +364,8 @@ def _encode_body(entry: AuditEntry) -> bytes:
             return _TTL.pack(entry.at, entry.count, entry.lowest, entry.highest)
         case RetentionEntry():
             return encode_retention_forced(entry.forced)
+        case SegmentCompactedEntry():
+            return encode_segment_compacted(entry.compacted)
         case DeliveredEntry():
             return encode_delivered(entry.delivered)
         case HaLeaderEntry():
@@ -366,7 +380,7 @@ def _encode_body(entry: AuditEntry) -> bytes:
             return encode_check_quarantined(entry.fact)
         case DeliveryFailingEntry():
             return encode_delivery_failing(entry.fact)
-        case DeliveryRestoredEntry():  # pragma: no branch (the twelve kinds are every entry)
+        case DeliveryRestoredEntry():  # pragma: no branch (the thirteen kinds are every entry)
             return encode_delivery_restored(entry.fact)
 
 
@@ -393,6 +407,8 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
                 entry = TtlDropEntry(lsn, at, count, SeriesId(lowest), SeriesId(highest))
             case AuditKind.RETENTION_FORCED:
                 entry = RetentionEntry(lsn, decode_retention_forced(body))
+            case AuditKind.SEGMENT_COMPACTED:
+                entry = SegmentCompactedEntry(lsn, decode_segment_compacted(body))
             case AuditKind.DELIVERED:
                 entry = DeliveredEntry(lsn, decode_delivered(body))
             case AuditKind.HA_LEADER_CHANGED:

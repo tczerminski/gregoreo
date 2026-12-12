@@ -13,6 +13,7 @@ from gregoreo.domain.events import (
     Recorded,
     RetentionForced,
     SampleAppended,
+    SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
 )
@@ -52,6 +53,7 @@ __all__ = [
     "Sample",
     "SampleAppended",
     "SampleConflict",
+    "SegmentCompacted",
     "Observer",
     "Series",
     "SeriesDefined",

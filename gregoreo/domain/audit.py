@@ -30,6 +30,7 @@ from gregoreo.domain.events import (
     HaLeaderChanged,
     RetentionForced,
     SampleAppended,
+    SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
 )
@@ -193,6 +194,12 @@ class RetentionEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class SegmentCompactedEntry:
+    lsn: int
+    compacted: SegmentCompacted
+
+
+@dataclass(frozen=True, slots=True)
 class DeliveredEntry:
     lsn: int
     delivered: Delivered
@@ -267,6 +274,7 @@ type AuditEntry = (
     | OperatorDropEntry
     | TtlDropEntry
     | RetentionEntry
+    | SegmentCompactedEntry
     | DeliveredEntry
     | HaLeaderEntry
     | HaConfigEntry

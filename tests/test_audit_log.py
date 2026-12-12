@@ -44,6 +44,7 @@ from gregoreo.domain.audit import (
     HaLeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
+    SegmentCompactedEntry,
     TransitionEntry,
     TtlDropEntry,
 )
@@ -1276,3 +1277,14 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries():
         assert again.audited_to() == recorded[-1].lsn
     finally:
         again.close()
+
+
+def test_a_segment_compacted_is_audited_whole_and_read_back():
+    from gregoreo.domain import SegmentCompacted
+
+    fact = SegmentCompacted(0, 10, bytes(range(32)))
+    entry = encode_entry(Audited(4096, fact))
+    assert entry == SegmentCompactedEntry(4096, fact)
+    # Stored code 12: changing it would change what an existing audit means.
+    assert AuditKind.SEGMENT_COMPACTED == 12
+    assert decode_body(AuditKind.SEGMENT_COMPACTED, encode_body(entry), 4096) == entry

@@ -22,6 +22,7 @@ from gregoreo.domain import (
     RetentionForced,
     Sample,
     SampleAppended,
+    SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -408,6 +409,11 @@ def decode_config(payload: bytes) -> ConfigApplied:
     return _decode_config(payload)
 
 
+def decode_segment_compacted(payload: bytes) -> SegmentCompacted:
+    """The compaction `encode_segment_compacted` wrote; WalCorrupted otherwise."""
+    return _decode_segment_compacted(payload)
+
+
 def decode_retention_forced(payload: bytes) -> RetentionForced:
     """The forced deletion `encode_retention_forced` wrote; WalCorrupted otherwise."""
     return _decode_retention_forced(payload)
@@ -726,6 +732,27 @@ def _decode_retention_forced(payload: bytes) -> RetentionForced:
         raise WalCorrupted(f"retention record of an empty range [{start}, {end})") from None
 
 
+# SEGMENT_COMPACTED payload: START|END, then the 32 bytes of PHYSICAL_HASH.
+_COMPACTED = struct.Struct("<QQ")
+
+
+def encode_segment_compacted(event: SegmentCompacted) -> bytes:
+    """A SEGMENT_COMPACTED payload."""
+    return _COMPACTED.pack(event.start, event.end) + event.physical_hash
+
+
+def _decode_segment_compacted(payload: bytes) -> SegmentCompacted:
+    # Exactly the size, not "at least": a fixed-size payload has no reason to
+    # carry more, so extra bytes are damage, not a later version's field.
+    if len(payload) != _COMPACTED.size + HASH_SIZE:
+        raise WalCorrupted("segment compacted record of the wrong size")
+    start, end = _COMPACTED.unpack_from(payload)
+    try:
+        return SegmentCompacted(start, end, payload[_COMPACTED.size :])
+    except ValueError:
+        raise WalCorrupted(f"segment compacted record of an empty range [{start}, {end})") from None
+
+
 def _drop_overhead(event: SeriesDropped) -> int:
     return _DROP_HEAD.size + _U16.size + len(event.note.encode("utf-8")) + _U32.size
 
@@ -943,6 +970,8 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             yield Recorded(lsn, _decode_config(payload))
         case RecordType.RETENTION_FORCED:
             yield Recorded(lsn, _decode_retention_forced(payload))
+        case RecordType.SEGMENT_COMPACTED:
+            yield Recorded(lsn, _decode_segment_compacted(payload))
         case RecordType.SERIES_DROPPED:
             yield Recorded(lsn, decode_series_dropped(payload))
         case RecordType.HA_CONFIG_APPLIED:

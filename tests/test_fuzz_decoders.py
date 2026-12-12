@@ -33,6 +33,7 @@ from gregoreo.domain import (
     Recorded,
     RetentionForced,
     SampleAppended,
+    SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -50,6 +51,7 @@ from gregoreo.domain.audit import (
     HaLeaderEntry,
     OperatorDropEntry,
     RetentionEntry,
+    SegmentCompactedEntry,
     TransitionEntry,
     TtlDropEntry,
 )
@@ -111,6 +113,7 @@ from gregoreo.infrastructure.event_log import (
     encode_events,
     encode_ha_config_applied,
     encode_retention_forced,
+    encode_segment_compacted,
     encode_series_dropped,
 )
 from gregoreo.infrastructure.http_ingest import Refused, TextParser, normalize_labels
@@ -158,6 +161,8 @@ def _encode(events) -> bytes:
         return encode_config(events[0])
     if len(events) == 1 and isinstance(events[0], RetentionForced):
         return encode_retention_forced(events[0])
+    if len(events) == 1 and isinstance(events[0], SegmentCompacted):
+        return encode_segment_compacted(events[0])
     if len(events) == 1 and isinstance(events[0], SeriesDropped):
         [payload] = encode_series_dropped(events[0])  # decoded from one payload: one back
         return payload
@@ -428,6 +433,34 @@ def _ha_config_payload(draw):
 @given(_ha_config_payload())
 def test_ha_config_shaped_payload_decodes_exactly_or_is_corruption(payload):
     _decodes_exactly_or_refuses(payload, RecordType.HA_CONFIG_APPLIED)
+
+
+@st.composite
+def _segment_compacted_payload(draw):
+    """Bytes shaped like a SEGMENT_COMPACTED payload: START|END, then 32 bytes of hash.
+
+    Ranges not always increasing, the hash sometimes short or long, sometimes
+    cut or followed by a byte: the fixed size is what the decoder must hold to.
+    """
+    start = draw(_U64)
+    end = min(max(start + draw(st.integers(-2, 1 << 20)), 0), 2**64 - 1)
+    data = struct.pack("<QQ", start, end) + draw(st.binary(min_size=30, max_size=34))
+    data += draw(st.sampled_from([b"", b"\x00"]))
+    cut = draw(st.integers(0, len(data)))
+    return data[:cut] if draw(st.booleans()) else data
+
+
+@given(_segment_compacted_payload())
+def test_segment_compacted_shaped_payload_decodes_exactly_or_is_corruption(payload):
+    _decodes_exactly_or_refuses(payload, RecordType.SEGMENT_COMPACTED)
+
+
+@given(_U64, st.integers(1, 2**32), st.binary(min_size=32, max_size=32))
+def test_a_valid_segment_compacted_record_round_trips(start, length, digest):
+    assume(start + length < 2**64)
+    event = SegmentCompacted(start, start + length, digest)
+    payload = encode_segment_compacted(event)
+    assert [r.event for r in decode_record(_LSN, RecordType.SEGMENT_COMPACTED, payload)] == [event]
 
 
 @given(_U64, st.integers(1, 2**32), st.integers(-(2**63), 2**63 - 1), st.text(max_size=20))
@@ -1108,6 +1141,13 @@ _AUDIT_ENTRIES = st.one_of(
         st.tuples(st.integers(0, 2**32), st.integers(1, 2**32), _TEXT, _I64).map(
             lambda t: RetentionForced(t[0], t[0] + t[1], t[2], t[3])
         ),
+    ),
+    st.builds(
+        SegmentCompactedEntry,
+        _U64,
+        st.tuples(
+            st.integers(0, 2**32), st.integers(1, 2**32), st.binary(min_size=32, max_size=32)
+        ).map(lambda t: SegmentCompacted(t[0], t[0] + t[1], t[2])),
     ),
     st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
     st.builds(
