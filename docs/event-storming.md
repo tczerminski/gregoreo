@@ -194,12 +194,48 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-## 6. Audit (ADR 0031)
+## 6. Compact a closed segment (ADR 0040)
+
+After a roll, the oldest closed segment that is still a `.seg` (never the
+newest closed one: with the active segment it is the hot tail, which
+checks warm up from) is rewritten as a `.col`. A child process builds it;
+only the writer thread changes the medium. The work reaches the writer as
+items on its queue, between batches, never on a timer. The order on the
+medium is the invariant: the `.col` complete and synced, then the fact,
+then the `.seg`'s delete.
+
+```mermaid
+flowchart LR
+  roll[roll]:::command --> next{{"after a batch or a job's end: an older .seg than the newest closed one → compact it, oldest first, one at a time"}}:::policy
+  next --> child[child process: read the .seg by path, build the .col, expand it back and compare byte for byte]:::command
+  child -. failed, died, timed out .-> retry{{"WARNING naming the segment and the backlog; same segment again after 60 s; the .seg stays"}}:::policy
+  child --> begin[compaction_begin: an empty .col beside the .seg]:::command
+  begin --> slices[compaction_write: slices of at most 256 KiB between batches, every record synced]:::command
+  slices --> commit[compaction_commit: seal = the .col's hash equals the builder's]:::command
+  commit -. hashes differ .-> abort[compaction_abort: the .col deleted, the .seg kept]:::command
+  commit --> compacted[SegmentCompacted]:::event
+  compacted --> retire{{"fact durable and audited → retire: reads switch to the .col, the .seg is deleted"}}:::policy
+  compacted --> audit[audit kind 12]:::read
+  ttl{{"retention deletes a segment under an open job → the job is cancelled"}}:::policy --> begin
+  log[TenantLog]:::aggregate --> readseries[read_series: a .col through its index, a .seg by scanning]:::read
+  recovery([restart]):::actor --> settle{{"a durable fact → the .col holds; no fact → the .seg holds; the other form goes in finish_recovery"}}:::policy
+  cold[cold storage uploads the .col]:::planned
+  compacted -.-> cold
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 7. Audit (ADR 0031)
 
 Every domain event except raw data outlives retention in `audit.log`:
 decisions with what decided them (the sample's labels and value, or the
 drop's reason and note), config changes, removed checks, drops, forced
-deletions, deliveries, HA leader changes with the sample that caused each
+deletions, compactions (`SegmentCompacted`), deliveries, HA leader changes with the sample that caused each
 (its stored labels and value), HA configurations, problem facts (a quarantine, delivery failing and
 restored), and every
 event added later (`Escalated`, once it
@@ -209,7 +245,7 @@ entries again from the log and appends those the audit lacks.
 
 ```mermaid
 flowchart LR
-  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · Delivered · HaLeaderChanged · HaConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
+  facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · HaLeaderChanged · HaConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
   keep --> auditlog[TenantLog: audit.log]:::aggregate
   crash{{"audit behind the WAL after a crash → derive again, append what it lacks"}}:::policy --> auditlog
@@ -225,7 +261,7 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-## 7. Problems (ADR 0038)
+## 8. Problems (ADR 0038)
 
 When gregoreo cannot do its job, that is a fact in the log, not a log line.
 Only transitions are facts. `Problems` is a projection of them (live and on
@@ -289,7 +325,7 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-## 8. Downsample (planned)
+## 9. Downsample (planned)
 
 Dashboards over a quarter or a year read aggregates, not raw samples
 (spec 2026-12-10, "Later"; ADR 0019, 0029). The downsampler is an internal
@@ -314,7 +350,7 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-## 9. Query (planned, ADR 0032)
+## 10. Query (planned, ADR 0032)
 
 A separate process, `gregoreo query`, with its own SLA: a heavy query can
 be refused or be slow, and alerting doesn't notice. It is one more
@@ -327,7 +363,7 @@ flowchart LR
   grafana([Grafana]):::actor --> api[query / query_range, PromQL]:::planned
   api --> engine[gregoreo query: parser, AST, evaluator, functions]:::planned
   engine --> port{{"series matching a selector, points in the window plus lookback"}}:::planned
-  port --> segments[segments: closed, and the active one read-only]:::read
+  port --> segments[segments: .col through its index, .seg by scanning, the active one read-only]:::read
   port --> cold[cold storage]:::planned
   port --> blocks[downsampled blocks]:::planned
   agent([AI agent]):::actor --> mcp[MCP: why was it sent, why escalated]:::planned

@@ -60,8 +60,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   once. It fires once enough new samples arrive.
 - **Why:** checks work on fresh data, and compacted history (`.col`) never has
   to be decoded for alerting.
-- **Where:** spec `docs/superpowers/specs/2026-12-12-segment-compaction-design.md`
-  ("Settled after the revisit's builder check"); narrows ADR
+- **Where:** ADR [0040](adr/0040-compacted-segments.md) ("The hot tail"), which narrows ADR
   [0029](adr/0029-retention-ttl-per-tenant.md).
 
 ### A check removed from config and added back is a new check
@@ -74,7 +73,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Why:** that memory would reach back across a period when the check didn't
   exist.
 - **Where:** ADR [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
-  segment compaction spec (see the entry above).
+  ADR [0040](adr/0040-compacted-segments.md) ("The hot tail").
 
 ### Subscribing the same identity twice may restore the older memory
 
@@ -85,7 +84,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   just before the restart.
 - **Why it's accepted:** it can't happen through config, and at-least-once
   delivery makes the possible repeated notification harmless.
-- **Where:** segment compaction spec; `subscribe` in `gregoreo/application/store.py`.
+- **Where:** ADR [0040](adr/0040-compacted-segments.md) ("The hot tail"); `subscribe` in `gregoreo/application/store.py`.
 
 ### Where the hot tail starts depends on where segments rolled
 
@@ -97,7 +96,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   samples, and its checks warm up from a slightly different first sample.
 - **Why:** a position rule needs no clock and is the same on subscribe and on
   restart. A time rule would need a definition of "now".
-- **Where:** segment compaction spec.
+- **Where:** ADR [0040](adr/0040-compacted-segments.md) ("The hot tail").
 
 ### A quarantine older than the hot tail still holds
 
@@ -165,7 +164,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** `TimeSeriesStore.latest`, `read_series`, `_retain` and `_delete_segment` in
   `gregoreo/application/store.py`, ADR [0029](adr/0029-retention-ttl-per-tenant.md);
   the cases were found by the compaction time-lapse
-  (`tests/test_compaction_store.py`) and fixed in Task 7b.
+  (`tests/test_compaction_store.py`) and fixed as ADR 0029's amendment
+  records.
 
 ### A damaged oldest segment stops a disk-limit deletion, with its fact written
 
@@ -200,7 +200,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   a cancellation is ordinary, not an error.
 - **Where:** `TimeSeriesStore._delete_segment` and the compaction methods in
   `gregoreo/application/store.py`, `gregoreo/infrastructure/compactor.py`,
-  segment compaction spec.
+  ADR [0040](adr/0040-compacted-segments.md) ("Who builds, who writes, who
+  commits").
 
 ### A failed compaction is retried quietly, and an idle tenant retries only when it writes
 
@@ -223,7 +224,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   the backlog it holds up (`N segments (B bytes) not compacted`): a count
   that keeps growing there means a builder bug or a damaged `.seg` to look
   at. Skipping it was rejected: every closed segment but the newest is a
-  `.col`, and a `.seg` left among them would break that rule (ruling R36).
+  `.col`, and a `.seg` left among them would break that rule (ADR [0040](adr/0040-compacted-segments.md),
+  head-of-line blocking).
 - **Why:** the `.seg` is whole, so a failed compaction loses nothing; a
   fail-stop would turn a disk-saving chore into an outage. The writer does
   only what an item on its queue asks (no timer), and the delay keeps a
@@ -231,7 +233,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   writer's own appends or sync to the `.col` is different: that is the log's
   disk failing, and it is fail-stop (exit 70) like any other.
 - **Where:** `gregoreo/infrastructure/compactor.py` (`TIMEOUT_S`,
-  `RETRY_AFTER_S`, `maybe_start`, `_given_up`), segment compaction spec
+  `RETRY_AFTER_S`, `maybe_start`, `_given_up`), ADR [0040](adr/0040-compacted-segments.md) ("Who builds, who
+  writes, who commits"), segment compaction spec
   ("The protocol", "Compaction work reaches the writer as items on its
   queue"); `test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay`.
 
@@ -243,12 +246,15 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   their `.col`; it never writes. It stays for the next job, and exits with
   `serve`: on SIGTERM, after a fail-stop, and after a `kill -9` too (it waits
   on its parent and exits once it's gone). A build stuck past the timeout is
-  killed, and a new child is spawned for the next job.
+  killed, and a new child is spawned for the next job. The child ignores
+  Ctrl-C (SIGINT reaches the whole foreground process group): `serve` stops
+  on it and kills the child as it closes, so a build in flight never turns
+  into an error on the writer's side.
 - **Why:** building a `.col` is CPU work in Python; on a thread of `serve` it
   would hold the GIL against the writer, which would make alerts late. A
   fork would copy `serve` mid-flight; spawn starts a clean interpreter.
 - **Where:** `gregoreo/infrastructure/compactor.py` (`spawn_pool`), segment
-  compaction spec ("Who builds and who commits").
+  compaction spec ("Who builds and who commits"), ADR [0040](adr/0040-compacted-segments.md).
 
 ### Every append is synced, and a compacted segment costs one fsync per record
 
@@ -258,13 +264,14 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Why:** the WAL is the only source of truth; nothing is acknowledged that a
   power cut could take back.
 - **Where:** ADR [0003](adr/0003-sync-every-record-and-torn-tail-recovery.md),
-  [0039](adr/0039-the-disk-medium.md), segment compaction spec.
+  [0039](adr/0039-the-disk-medium.md), [0040](adr/0040-compacted-segments.md) ("Packed records, because every
+  append is synced").
 
 ### The newest closed segment is never compacted
 
 - **What happens:** every closed segment except the newest becomes `.col`. The
   newest stays a plain `.seg`, because it is the hot tail checks read.
-- **Where:** segment compaction spec.
+- **Where:** ADR [0040](adr/0040-compacted-segments.md) ("What is compacted, and when").
 
 ### A segment spanning more than 2 GiB is not compacted
 
@@ -273,17 +280,20 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Why:** the bound is a format constant, checked before anything is
   decompressed, so a forged `.col` can't make recovery inflate an unbounded
   amount. A bound taken from the file itself would protect nothing.
-- **Where:** `gregoreo/infrastructure/compacted.py`, segment compaction spec.
+- **Where:** `gregoreo/infrastructure/compacted.py`, ADR [0040](adr/0040-compacted-segments.md) ("Format bounds").
 
 ### How small a `.col` gets depends on your values
 
 - **What happens:** timestamps at a steady interval and values with few decimal
-  digits compress to about a byte per sample. Full-precision floats become
+  digits compress to about a byte per sample (1.1 for a real node_exporter,
+  with 8 MiB segments; 2.4 with 1 MiB ones, since a block of few samples
+  costs more per sample). Full-precision floats become
   long decimal mantissas (or raw 8 bytes, when a block's values can't share
   one exponent, and for NaN, infinities and -0.0) and compress far less.
 - **Why:** compaction is lossless, bit for bit, NaN payloads included, so values
   are never rounded to fit.
-- **Where:** `gregoreo/infrastructure/column_codec.py`, segment compaction spec.
+- **Where:** `gregoreo/infrastructure/column_codec.py`, ADR [0040](adr/0040-compacted-segments.md) ("The codec",
+  "Measurements").
 
 ### `read_series` answers segment by segment, by series ID, not in time order
 
@@ -328,14 +338,15 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   who can write to `wal/` can also recompute it.
 - **Why:** integrity, not authentication; protecting the data directory is the
   filesystem's job.
-- **Where:** segment compaction spec.
+- **Where:** ADR [0040](adr/0040-compacted-segments.md) ("Lossless, proven by the builder; integrity, not
+  authentication").
 
 ### A `.col` that belongs to another log is refused, not deleted
 
 - **What happens:** if `wal/` holds a `.col` whose log id isn't this log's (for
   example, copied from another tenant), `serve` refuses to start and leaves the
   file alone. It never deletes data it can't account for.
-- **Where:** segment compaction spec.
+- **Where:** ADR [0040](adr/0040-compacted-segments.md) ("Recovery").
 
 ## Operations
 
@@ -416,7 +427,8 @@ test here, and to the Rust port, which is tested against this version.
   is one zstd frame cut into 64 KiB records. Only the joined records
   decompress. A test or tool that reads one record of a stream fails as soon
   as a stream grows past one record, and small test data hides it.
-- **Where:** `gregoreo/infrastructure/compacted.py`, segment compaction spec.
+- **Where:** `gregoreo/infrastructure/compacted.py`, ADR [0040](adr/0040-compacted-segments.md) ("The `.col` is a
+  record file").
 
 ### A crash sweep must pin which states are allowed, not only that recovery works
 
