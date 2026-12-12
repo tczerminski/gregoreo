@@ -286,11 +286,17 @@ per-segment rows are in ADR 0040, "Measurements".
   `F_FULLFSYNC` per segment at the 64 KiB record target, spread over
   slices of at most four records between batches. 16 KiB doubles it, 4 KiB
   makes it about eight times, so 64 KiB stays.
-- **Not rerun: the stack benchmark, and it doesn't compact yet.**
-  `bench/stack_node.py` calls `serve(store, port=...)` without the
-  `compactor` that `python -m gregoreo serve` passes, so its gregoreo node
-  never compacts, whatever the segment size. Its quick preset also writes
-  only about 0.65 MB, which never rolls at the default 64 MiB. So the
-  whole-stack disk column above is still all `.seg`. Passing
-  `disk_compactor` in the stack node, and a run long enough to fill and
-  compact default segments, is the follow-up that would move it.
+- **The stack node now compacts, as `serve` does; not rerun yet.**
+  `bench/stack_node.py` passes `disk_compactor` to `serve`, as `python -m
+  gregoreo serve` does, so the benchmarked gregoreo is the one shipped:
+  its spawned builder, the writer's `.col` syncs, and the disk they save.
+  And the meter (`bench/stack.py`, `_Meter`) now counts each measured
+  process's whole tree, CPU and RSS, so the builder child (and
+  multiprocessing's resource tracker) is in gregoreo's columns, not
+  missing from them. Live children by their own times; reaped ones by the
+  parent's children times, which psutil reports as 0 on macOS, so there a
+  child that exits inside the window undercounts. The quick preset writes
+  only about 0.65 MB, which never rolls at the default 64 MiB, so its
+  disk column stays all `.seg` until a run long enough to fill three
+  default segments; the next CI run on master measures the rest. Not
+  rerun locally.

@@ -93,6 +93,93 @@ def test_gregoreo_node_scales_every_rule_of_the_mixed_set():
     assert len([scaled(r, 10_000) for r in make_rules(workload, 100)]) == 100
 
 
+def test_gregoreo_node_serves_with_the_compactor_as_production_does(tmp_path, monkeypatch):
+    # "Performance = total footprint": the stack benchmark compares the whole
+    # gregoreo process with VictoriaMetrics + vmalert, so its node must run
+    # what `python -m gregoreo serve` runs, compaction included (ADR 0014,
+    # "Compacted segments"). Without it the node never compacts, and the
+    # disk column measures a store nobody ships.
+    import sys
+
+    from bench import stack_node
+    from gregoreo.infrastructure.compactor import Compactor
+
+    served = {}
+
+    def serve(store, **options):
+        served.update(options)
+        store.close()
+
+    monkeypatch.setattr(stack_node, "serve", serve)
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "stack_node",
+            *("--n", "10", "--k", "0", "--duration", "3", "--scrape", "10"),
+            *("--seed", "1", "--port", "0"),
+            *("--wal", str(tmp_path / "data"), "--out", str(tmp_path / "fired.json")),
+        ],
+    )
+    stack_node.main()
+    made = served["compactor"](lambda work: None)
+    try:
+        assert isinstance(made, Compactor)
+    finally:
+        made.close()
+
+
+class _TreeTimes:
+    def __init__(self, user, system, children_user=0.0, children_system=0.0):
+        self.user, self.system = user, system
+        self.children_user, self.children_system = children_user, children_system
+
+
+class _TreeProc:
+    """A psutil.Process stand-in: its CPU times, RSS and live descendants."""
+
+    def __init__(self, times, rss, children=()):
+        self.times, self.rss, self._children = times, rss, list(children)
+
+    def cpu_times(self):
+        return self.times
+
+    def memory_info(self):
+        return type("Mem", (), {"rss": self.rss})()
+
+    def children(self, recursive=False):
+        assert recursive
+        return self._children
+
+
+def test_the_meter_counts_a_process_and_its_children():
+    # gregoreo's compaction builds in a spawned child (and multiprocessing's
+    # resource tracker is one more): the footprint compared with
+    # VictoriaMetrics + vmalert is the whole process tree's. Live children
+    # by their own times and RSS; reaped ones by the parent's children_*
+    # times (psutil reports those as 0 on macOS: a child that exits during
+    # a window there loses its CPU, a known undercount).
+    from bench import stack
+
+    gone = _TreeProc(_TreeTimes(0, 0), 0)
+
+    class Gone(_TreeProc):
+        def cpu_times(self):
+            raise stack.psutil.NoSuchProcess(1)
+
+        def memory_info(self):
+            raise stack.psutil.NoSuchProcess(1)
+
+    tree = _TreeProc(
+        _TreeTimes(1.0, 0.5, children_user=0.25, children_system=0.25),
+        100,
+        [_TreeProc(_TreeTimes(2.0, 1.0), 40), Gone(gone.times, 0)],
+    )
+    assert stack._tree_cpu(tree) == 1.0 + 0.5 + 0.25 + 0.25 + 2.0 + 1.0
+    assert stack._tree_rss(tree) == 140
+
+
 # --- the input path: remote write into both stacks (ADR 0014, ADR 0033) ------
 #
 # The fakes below stand in for the processes and the clock, not for HTTP:
