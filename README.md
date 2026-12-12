@@ -1,4 +1,11 @@
-# gregoreo
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img alt="gregoreo" src="docs/assets/logo-light.svg" width="360">
+  </picture>
+</p>
+
+<p align="center"><strong>Every write, watched.</strong><br>A time-series database with a built-in check engine that evaluates alerts at write time.</p>
 
 [![CI](https://github.com/tczerminski/gregoreo/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/tczerminski/gregoreo/actions/workflows/ci.yml)
 [![Benchmark](https://github.com/tczerminski/gregoreo/actions/workflows/bench.yml/badge.svg?branch=master)](https://github.com/tczerminski/gregoreo/actions/workflows/bench.yml)
