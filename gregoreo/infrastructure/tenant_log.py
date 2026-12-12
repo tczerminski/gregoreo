@@ -713,7 +713,20 @@ class TenantLog:
         self._ready()
         if start != (compactable := self.compactable()):
             raise ValueError(f"segment {start} is not the compactable one ({compactable})")
-        file = self._medium.open(compacted_name(start))
+        # Holds by construction: recovery deletes every `.col` no fact names,
+        # one job is open at a time, and an abort or a delete removes its
+        # file. Checked anyway, before the file is opened: a `.col` already
+        # there would get the builder's records after whatever it holds, and
+        # its seal checks only the records this log appended. RuntimeError,
+        # not WalCorrupted, as for delete_segment's guards: the file is not
+        # known to be damaged, this code is wrong. Options were opening it
+        # and checking it holds no record (a recover, which on a disk may
+        # cut a torn tail: a change to a file this code can't account for)
+        # or this, a listing.
+        name = compacted_name(start)
+        if name in self._medium.names():
+            raise RuntimeError(f"{name} already holds something; no job may write to it")
+        file = self._medium.open(name)
         list(file.recover())  # a new file: no records; sets its end
         self._compaction = _Compaction(start, file)
 
@@ -734,7 +747,9 @@ class TenantLog:
         the spec's "no new medium capability" keeps it so. Options were an
         unsynced append plus one sync at the seal (a capability both media,
         FileOps and the sweeps would have to model) or this, which costs a
-        sync per `.col` record: a few hundred per segment, between batches.
+        sync per `.col` record: 13 to 14 for an 8 MiB segment of real data
+        (about 46 at the 64 MiB default, extrapolated), between batches
+        (docs/adr/0040, "Measurements").
         """
         c = self._open_compaction()
         if c.end is not None or any(t == RecordType.COL_END for t, _ in records[:-1]):
@@ -847,7 +862,9 @@ class TenantLog:
         and reads this one a second time), a separate `read_segment` (still
         two reads of the deleted segment, the check's and the store's), or
         this. A damaged segment raises WalCorrupted before anything is
-        deleted."""
+        deleted: a `.seg` as its read finds it (every record's CRC and
+        decoding), a `.col` as `compacted.skim` does (its physical hash, its
+        layout and index order, RECORDS and FRAME), no block decoded."""
         if start == next(reversed(self._files)):
             raise ValueError("the active segment can't be deleted")
         # Oldest only: deleting one in the middle would leave a gap, and a gap
@@ -871,16 +888,32 @@ class TenantLog:
         # the files are fine and this code is wrong.
         # A drop too: deleting a segment whose drop the catalog lacks would
         # bring its series back from the catalog's definitions (docs/adr/0030).
-        # A `.col` too, over its logical records: a full expand per deleted
-        # `.col`, as a `.seg` is read whole here today.
-        uncataloged = []
-        newest: dict[SeriesId, int] = {}
-        for r in _decode_all(self._logical(start)):
-            event = r.event
-            if isinstance(event, SampleAppended):
-                newest[event.series_id] = event.sample.timestamp
-            elif isinstance(event, SeriesDefined | SeriesDropped) and r.lsn not in self._cataloged:
-                uncataloged.append(r.lsn)
+        #
+        # A `.col` is skimmed, not expanded (compacted.skim): its newest
+        # times from the index, its definitions and drops from RECORDS and
+        # FRAME, no block decoded. Retention runs on the writer thread, and
+        # deleting an 8 MiB segment's `.col` took 1.66 s there expanded, 0.12 s
+        # skimmed, and 0.31 s as a `.seg` (docs/adr/0040, "Measurements").
+        # Options were expanding it (every block checked, at that stall per
+        # deleted segment: the spec's anti-goal, a late alert) or this: the
+        # physical hash still catches damage anywhere in the file, and a
+        # block that is forged past it is deleted here anyway (see
+        # compacted.skim for what that leaves).
+        if start in self._cols:
+            skimmed = compacted.skim(self._files[start].read())
+            newest, events = skimmed.newest, skimmed.events
+        else:
+            newest, events = {}, []
+            for r in _decode_all(self._files[start].read(start)):
+                if isinstance(r.event, SampleAppended):
+                    newest[r.event.series_id] = r.event.sample.timestamp
+                else:
+                    events.append(r)
+        uncataloged = [
+            r.lsn
+            for r in events
+            if isinstance(r.event, SeriesDefined | SeriesDropped) and r.lsn not in self._cataloged
+        ]
         if uncataloged:
             raise RuntimeError(
                 f"segment {start} has definitions or drops the catalog lacks: {uncataloged}"
@@ -1278,7 +1311,8 @@ class TenantLog:
 
     def _check_col_header(self, record: tuple[int, int, bytes], start: int) -> compacted.ColHeader:
         # As _check_header for a segment's: one of another log is never read
-        # or deleted as ours, whole or partial (Review Focus 4).
+        # or deleted as ours, whole or partial (unknown files are never
+        # deleted, docs/adr/0039).
         header = compacted.read_header(record)
         if header.log_id != self._log_id:
             raise WalCorrupted(f"the .col of segment {start} belongs to another log")

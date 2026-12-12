@@ -299,8 +299,9 @@ def unzstd(payload: bytes, limit: int = MAX_BLOCK_STREAMS) -> bytes:
     The same guards as remote write's zstd (`http_ingest._unzstd`, which
     explains each): a window capped at the limit's log, output bounded while
     it is decoded, exactly one frame and nothing after it. Public for the
-    `.col` format (compacted.py), whose other streams are zstd chunks too:
-    one guarded decoder rather than a second copy of the guards.
+    `.col` format (compacted.py), whose other streams (RECORDS, FRAME,
+    INDEX) are each one zstd frame too, cut into records: one guarded
+    decoder rather than a second copy of the guards.
     """
     window_log_max = zstd.DecompressionParameter.window_log_max
     # The window a frame of at most `limit` bytes needs (a compressor that
@@ -323,9 +324,33 @@ def unzstd(payload: bytes, limit: int = MAX_BLOCK_STREAMS) -> bytes:
     return streams
 
 
-def decode_block(payload: bytes) -> tuple[list[int], list[float]]:
-    streams = unzstd(payload)
+def max_block_streams(count: int) -> int:
+    """The most bytes a BLOCK's streams of `count` samples can take: the count's
+    varint, a varint per timestamp, and VALUES (its exponent's varint, the
+    bitmap, and per value a varint or 8 raw bytes, whichever is larger)."""
+    per_value = max(_MAX_VARINT_BYTES, _DOUBLE.size)
+    return _MAX_VARINT_BYTES * 2 + count * _MAX_VARINT_BYTES + (count + 7) // 8 + count * per_value
+
+
+def decode_block(payload: bytes, max_count: int | None = None) -> tuple[list[int], list[float]]:
+    """A BLOCK's timestamps and values; WalCorrupted for anything `encode_block`
+    doesn't write, or for more than `max_count` samples.
+
+    `max_count`, when the caller bounds a block's samples (the `.col` format's
+    MAX_BLOCK_SAMPLES), bounds the inflation too, and comes first: the frame
+    is inflated to at most `max_block_streams(max_count)` bytes (82 KiB for
+    4096 samples, where MAX_BLOCK_STREAMS allows 16 MiB), and a count over
+    it is refused as soon as it is read. Options were checking the count
+    after decoding (what the `.col` reader did: a forged block of a few KiB
+    of zstd could make it inflate 16 MiB and decode millions of varints
+    before its count was refused) or this. None: MAX_BLOCK_STREAMS only,
+    for a block of the codec alone.
+    """
+    limit = MAX_BLOCK_STREAMS if max_count is None else max_block_streams(max_count)
+    streams = unzstd(payload, min(limit, MAX_BLOCK_STREAMS))
     count, at = read_varint(streams, 0)
+    if max_count is not None and count > max_count:
+        raise WalCorrupted(f"column block of {count} samples, over {max_count}")
     # A count the streams can't hold fails in the timestamps, one varint
     # per count, before anything is sized by it.
     timestamps, at = _decode_ints(streams, at, count)

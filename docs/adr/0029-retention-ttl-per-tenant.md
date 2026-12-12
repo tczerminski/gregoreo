@@ -158,9 +158,15 @@ found by the compaction time-lapse:
   applies). The cost is no extra read: the deleted segment is read once,
   as before, and no other segment is read (a first version read it through
   the log's cross-segment reader, which expanded the next segment's `.col`
-  too and failed the delete on damage there). A damaged deleted segment
-  stops the store before anything is deleted, with its RetentionForced
-  already written; a restart refuses the same segment. Options were the
+  too and failed the delete on damage there). That read is not free in
+  time: a `.col` was expanded, every block decoded, 1.66 s for an 8 MiB
+  segment on the writer thread; it is now skimmed, its index and
+  non-sample streams read and no block decoded, 0.12 s (ADR 0040,
+  "Retention deletes a `.col` without decoding a block"). A damaged
+  deleted segment (as its read finds it: for a `.col`, by its physical
+  hash, layout and index order) stops the store before anything is
+  deleted, with its RetentionForced already written; a restart refuses
+  the same segment. Options were the
   LSN of each series' newest sample (one int per series: exact for
   `latest`, not for the duplicate check), the LSN of each sample (eight
   bytes per sample, to save the read), or this.

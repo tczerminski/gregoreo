@@ -62,7 +62,14 @@ from dataclasses import dataclass
 # here too, where it is raised: the store cancels a compaction on it
 # (TimeSeriesStore.compaction_commit), and the application layer imports
 # nothing from infrastructure. See its docstring for the options.
-from gregoreo.domain import CompactionFailed, Sample, SampleAppended, SeriesId
+from gregoreo.domain import (
+    CompactionFailed,
+    DomainEvent,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesId,
+)
 from gregoreo.infrastructure.column_codec import (
     decode_block,
     encode_block,
@@ -152,6 +159,11 @@ _INDEX_ENTRY = struct.Struct("<QQIIIQQdd")
 _STREAMS = (RecordType.COL_RECORDS, RecordType.COL_FRAME, RecordType.COL_INDEX)
 _U64 = 2**64
 _INT64_MAX = 2**63 - 1
+# A sample's entry in an EVENTS record, its TYPE byte included: the same size
+# for every sample, so `skim` can count a sample's bytes without its values.
+# Taken from the encoder the log writes samples with, never a layout copied
+# here, so the two can't drift apart.
+_SAMPLE_ENTRY_SIZE = len(encode_events([SampleAppended(SeriesId(0), Sample(0, 0.0))]).data)
 
 
 @dataclass(frozen=True)
@@ -780,8 +792,130 @@ def read_block(payload: bytes, within: int, length: int) -> tuple[int, list[int]
     series_id, size = _BLOCK_HEAD.unpack_from(payload, within)
     if _BLOCK_HEAD.size + size != length or within + length > len(payload):
         raise WalCorrupted("not a block of its record")
-    ts, values = decode_block(payload[within + _BLOCK_HEAD.size : within + length])
-    return series_id, [t % _U64 for t in ts], values
+    ts, values = decode_block(
+        payload[within + _BLOCK_HEAD.size : within + length], MAX_BLOCK_SAMPLES
+    )
+    times = [t % _U64 for t in ts]
+    # A series' samples strictly increase in time (the registry refuses one
+    # that isn't newer than its series' newest, OutOfOrderSample), so a block
+    # `build` writes does too, and one whose times repeat or go back is a
+    # forgery: its first and last times and its count can still match its
+    # index entry, which is all `select` holds a block to. Refused here, in
+    # the one reader of a block that `select` and `expand` share, so a range
+    # read never returns a sample twice or out of order, and `expand` says
+    # what is wrong before its chain hash would. Options were:
+    # - in the column codec's decode_block: it holds times as int64, and a
+    #   WAL time of 2**63 or more is a negative int64 there (_to_int64), so
+    #   a series crossing 2**63 would read as going back; the order is a
+    #   property of the WAL's u64 times, which this function gives back;
+    # - in `select` and `expand` each: two copies of one rule;
+    # - not at all (the chain hash catches it in `expand`): a range read,
+    #   which checks no chain, would return the forged samples.
+    # The cost is one pass over a block's times as it is decoded.
+    if any(a >= b for a, b in itertools.pairwise(times)):
+        raise WalCorrupted("a block's times do not increase")
+    return series_id, times, values
+
+
+@dataclass(frozen=True)
+class Skimmed:
+    """What deleting a `.col`'s segment needs of it (TenantLog.delete_segment).
+
+    `newest`: each series' newest sample time in the segment, from the
+    index (the last block's MAX_TS; a series' blocks are in time order);
+    `events`: every event of the segment that is not a sample, at its LSN,
+    in log order: definitions, drops, facts, deliveries.
+    """
+
+    newest: dict[SeriesId, int]
+    events: list[Recorded[DomainEvent]]
+
+
+def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
+    """A whole `.col` checked and read without decoding a block: its newest
+    sample time per series from the index, its other events from RECORDS and
+    FRAME. WalCorrupted for what it checks and finds wrong.
+
+    What retention needs of a segment it deletes: the store trims memory by
+    the newest times, and the log's catalog check looks at the definitions
+    and drops. `expand` gave both before, at the cost of decoding every
+    block on the writer thread: 1.66 s for an 8 MiB segment (640 series,
+    334,720 samples), where deleting the same segment as a `.seg` takes
+    0.31 s and skimming its `.col` 0.12 s (docs/adr/0040, "Measurements").
+    Retention runs between batches, so that was a writer stall per deleted
+    segment, which the spec rules out.
+
+    Checked, as `expand` checks them: the file (complete, each record at its
+    offset, the physical hash, the header against the segment's), its
+    layout, the index's order (read_tail's rule), RECORDS and FRAME put back
+    together at the segment's LSNs, ending at its END. Not checked: the
+    blocks (none is decoded) and so the chain hash, which is over the
+    rebuilt records, samples included. Options were:
+    - `expand`, everything checked: the stall above;
+    - the index only, no RECORDS or FRAME: no catalog check, so a bug that
+      left a definition or a drop out of the catalog would bring a series
+      back (docs/adr/0030) once its segment went;
+    - this: the physical hash still catches every flipped or torn byte, a
+      block's included; what gets past it is a forgery (the hash is
+      unkeyed), and a forged block in a segment being deleted is deleted
+      with it. Its index entry is what the store trims memory by, so a
+      forged entry would trim a series' samples by a wrong time, until the
+      next start, which expands every `.col` and refuses the forgery.
+
+    FRAME is walked code by code, a sample's code counting its entry's
+    fixed size (_SAMPLE_ENTRY_SIZE) toward the record's: that is how a
+    definition's LSN is known without the samples before it.
+    """
+    records = list(col)
+    layout = _layout(records)
+    header = layout.header
+    items, frame = _records_and_frame(layout)
+    # The index's bomb guard, as read_index's: a block takes at least its
+    # head in a COL_BLOCK record, so there are no more entries than that.
+    block_bytes = sum(len(p) for _, _, p in layout.blocks)
+    limit = block_bytes // _BLOCK_HEAD.size * _INDEX_ENTRY.size
+    blocks = _decode_index(_unstreamed([p for _, _, p in layout.streams[2]], limit))
+    _check_index_order(blocks)
+    # The last entry of a series wins: its blocks are in time order.
+    newest = {SeriesId(e.series_id): e.max_ts for e in blocks}
+
+    lsn = header.start + sum(HEADER_SIZE + len(p) for _, _, p in records[1 : layout.head_end])
+    events: list[Recorded[DomainEvent]] = []
+    item_at = frame_at = 0
+    while frame_at < len(frame):
+        rtype = frame[frame_at]
+        frame_at += 1
+        if rtype != RecordType.EVENTS:
+            item, item_at = _next_item(items, item_at)
+            size = len(item)
+            events += decode_record(lsn, rtype, item)
+        else:
+            count, frame_at = read_varint(frame, frame_at)
+            if count == 0:
+                raise WalCorrupted("an events record of no entries in the frame")
+            size = 0
+            for _ in range(count):
+                code, frame_at = read_varint(frame, frame_at)
+                if code == 0:
+                    item, item_at = _next_item(items, item_at)
+                    events += _non_sample(lsn + HEADER_SIZE + size, item)
+                    size += len(item)
+                elif code > len(newest):
+                    raise WalCorrupted(f"the frame points at series {code} of {len(newest)}")
+                else:
+                    size += _SAMPLE_ENTRY_SIZE
+        # As `expand` holds each rebuilt record: within a record's cap, and
+        # within the segment's END, checked before the LSN moves past it.
+        if size > MAX_PAYLOAD_SIZE:
+            raise WalCorrupted(f"a rebuilt record of {size} bytes")
+        if lsn + HEADER_SIZE + size > header.end:
+            raise WalCorrupted(f"the .col's segment runs past its header's end {header.end}")
+        lsn += HEADER_SIZE + size
+    if item_at != len(items):
+        raise WalCorrupted("records in the .col no record holds")
+    if lsn != header.end:
+        raise WalCorrupted(f"the .col's segment ends at {lsn}, its header says {header.end}")
+    return Skimmed(newest, events)
 
 
 def _run(records: Sequence[tuple[int, int, bytes]], at: int, rtype: int) -> int:
@@ -809,7 +943,22 @@ def expand(col: Iterable[tuple[int, int, bytes]]) -> Iterator[tuple[int, int, by
     yield from _expand(list(col))
 
 
-def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes]]:
+@dataclass(frozen=True)
+class _Layout:
+    """A whole `.col` checked as a file, nothing decoded: its header, where its
+    segment head ends, and its runs of COL_BLOCK records and of each stream's."""
+
+    header: ColHeader
+    head_end: int
+    blocks: list[tuple[int, int, bytes]]
+    streams: list[list[tuple[int, int, bytes]]]  # RECORDS, FRAME, INDEX
+
+
+def _layout(records: list[tuple[int, int, bytes]]) -> _Layout:
+    """The checks `expand` and `skim` share, none of which decodes a block or a
+    stream: complete, every record at its offset, the physical hash, the
+    header and the segment header agreeing, the sections in their order,
+    and COL_END pointing at the whole index."""
     if not is_complete(records):
         raise WalCorrupted("a .col without its end: unfinished")
     offset, physical = 0, hashlib.sha256()
@@ -827,6 +976,13 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
 
     # The sections, each a run of one record type, in their order.
     head_end = _head_end(records, 1)
+    segment = decode_segment_header(records[1][1], records[1][2])
+    if (segment.log_id, segment.start, segment.prev_hash) != (
+        header.log_id,
+        header.start,
+        header.prev_hash,
+    ):
+        raise WalCorrupted("the .col's header is not its segment's")
     runs, at = [], head_end
     for rtype in (RecordType.COL_BLOCK, *_STREAMS):
         stop = _run(records, at, rtype)
@@ -838,12 +994,50 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
     # COL_END says where the index is; it must be the whole run, not a part.
     if list(_index_records(records)) != streams[-1]:
         raise WalCorrupted("the .col end points at part of its index")
-    # Bomb guards: RECORDS and FRAME are no bigger than the segment's own
-    # records (an item is a payload or an entry plus a varint shorter than
-    # the record header it stands for; a frame entry is shorter than the
-    # entry), the INDEX is one entry per block, known once blocks are read.
-    span = header.end - header.start  # within MAX_COL_SPAN: read_header checked
-    items, frame = (_unstreamed([p for _, _, p in run], span) for run in streams[:2])
+    return _Layout(header, head_end, blocks, streams)
+
+
+def _records_and_frame(layout: _Layout) -> tuple[bytes, bytes]:
+    """The RECORDS and FRAME streams, each at most the segment's span.
+
+    Bomb guards: RECORDS and FRAME are no bigger than the segment's own
+    records (an item is a payload or an entry plus a varint shorter than
+    the record header it stands for; a frame entry is shorter than the
+    entry). The INDEX has a bound of its own: one entry per block.
+    """
+    span = layout.header.end - layout.header.start  # within MAX_COL_SPAN: read_header checked
+    items, frame = (_unstreamed([p for _, _, p in run], span) for run in layout.streams[:2])
+    return items, frame
+
+
+def _next_item(items: bytes, at: int) -> tuple[bytes, int]:
+    """The RECORDS item at `at`, and where the next one starts."""
+    length, start = read_varint(items, at)
+    if start + length > len(items):
+        raise WalCorrupted("a .col record runs past its stream")
+    return items[start : start + length], start + length
+
+
+def _non_sample(lsn: int, item: bytes) -> list[Recorded[DomainEvent]]:
+    """An EVENTS entry from RECORDS, at `lsn` (the entry's own): one that is not
+    a sample, as `build` stores them. A sample here, or two entries in one
+    item, would rebuild the same bytes from a file `build` never writes, so
+    the format would have two encodings of one segment."""
+    entries = list(decode_record(lsn - HEADER_SIZE, RecordType.EVENTS, item))
+    if len(entries) != 1 or isinstance(entries[0].event, SampleAppended):
+        raise WalCorrupted("an entry in the .col's records is not one non-sample")
+    return entries
+
+
+def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes]]:
+    layout = _layout(records)
+    header, head_end, blocks, streams = (
+        layout.header,
+        layout.head_end,
+        layout.blocks,
+        layout.streams,
+    )
+    items, frame = _records_and_frame(layout)
 
     samples: dict[int, list[tuple[int, float]]] = {}
     derived: list[BlockEntry] = []
@@ -857,15 +1051,21 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
         previous = payload
         for within, length in places:
             series_id, ts, values = read_block(payload, within, length)
-            # What `build` writes and nothing else: no empty block, none past
-            # the bound, series ascending with a series' blocks together.
-            if not 0 < len(ts) <= MAX_BLOCK_SAMPLES:
-                raise WalCorrupted(f"column block of {len(ts)} samples")
+            # What `build` writes and nothing else: no empty block (one past
+            # MAX_BLOCK_SAMPLES, read_block refused), series ascending with a
+            # series' blocks together.
+            if not ts:
+                raise WalCorrupted("column block of 0 samples")
             # Ascending, equal allowed: a series' blocks then can't be apart.
             if derived and series_id < derived[-1].series_id:
                 raise WalCorrupted("column blocks out of series order")
             samples.setdefault(series_id, []).extend(zip(ts, values, strict=True))
             derived.append(_entry(series_id, (block_offset, within, length), ts, values))
+    # A series' blocks apart in time, as each block's own times are
+    # (read_block): the order read_tail holds an index to, held here to the
+    # blocks themselves, so the samples put back in a series' records are in
+    # time order without waiting for the chain hash to say so.
+    _check_index_order(derived)
     # The index is derived from the blocks; a stored one that says other
     # things would send selective reads to the wrong blocks.
     expected = _encode_index(derived)
@@ -876,21 +1076,14 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
     pending = {series_id: iter(s) for series_id, s in samples.items()}
     item_at = 0
 
-    def next_item() -> bytes:
-        nonlocal item_at
-        length, start = read_varint(items, item_at)
-        if start + length > len(items):
-            raise WalCorrupted("a .col record runs past its stream")
-        item_at = start + length
-        return items[start:item_at]
-
     out = [(0, rtype, payload) for _, rtype, payload in records[1:head_end]]
     frame_at = 0
     while frame_at < len(frame):
         rtype = frame[frame_at]
         frame_at += 1
         if rtype != RecordType.EVENTS:
-            out.append((0, rtype, next_item()))
+            item, item_at = _next_item(items, item_at)
+            out.append((0, rtype, item))
             continue
         count, frame_at = read_varint(frame, frame_at)
         if count == 0:
@@ -899,14 +1092,8 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
         for _ in range(count):
             code, frame_at = read_varint(frame, frame_at)
             if code == 0:
-                # One entry that is not a sample, as `build` stores them: a
-                # sample here, or two entries in one item, would rebuild the
-                # same bytes from a file `build` never writes, so the format
-                # would have two encodings of one segment.
-                item = next_item()
-                entries = list(decode_record(0, RecordType.EVENTS, item))
-                if len(entries) != 1 or isinstance(entries[0].event, SampleAppended):
-                    raise WalCorrupted("an entry in the .col's records is not one non-sample")
+                item, item_at = _next_item(items, item_at)
+                _non_sample(HEADER_SIZE, item)  # checked here; decoded again with the rest
                 parts.append(item)
                 continue
             if code > len(series):
@@ -939,13 +1126,6 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
         hash_record(chain, lsn, rtype, payload)
         logical.append((lsn, rtype, payload))
         lsn += HEADER_SIZE + len(payload)
-    segment = decode_segment_header(logical[0][1], logical[0][2])
-    if (segment.log_id, segment.start, segment.prev_hash) != (
-        header.log_id,
-        header.start,
-        header.prev_hash,
-    ):
-        raise WalCorrupted("the .col's header is not its segment's")
     if lsn != header.end:
         raise WalCorrupted(f"the .col's segment ends at {lsn}, its header says {header.end}")
     if chain.digest() != header.chain_hash:

@@ -110,6 +110,29 @@ def test_a_block_over_the_limit_is_refused_both_ways(monkeypatch):
         encode_block([1, 2, 3], [1.0, 2.0, 3.0])
 
 
+def test_a_block_over_its_sample_bound_is_refused_before_it_is_inflated():
+    # A caller that bounds a block's samples (the `.col` format's
+    # MAX_BLOCK_SAMPLES) bounds what its frame may inflate to as well: the
+    # most bytes that many samples can take (a 10-byte varint per timestamp
+    # and per value, 8 for a raw one, the bitmap, the count and exponent),
+    # not the 16 MiB a block of any count may. A count over the bound is
+    # refused as soon as it is read, before a timestamp is decoded.
+    bound = column_codec.max_block_streams(4)
+    assert bound == 10 + 4 * 10 + 10 + 1 + 4 * 10
+    with pytest.raises(WalCorrupted, match=f"more than {bound} bytes"):
+        decode_block(zstd.compress(bytes(bound + 1)), 4)
+    with pytest.raises(WalCorrupted, match="5 samples, over 4"):
+        decode_block(encode_block([1, 2, 3, 4, 5], [1.0] * 5), 4)
+    # At the bound it decodes, the largest block of 4 samples included.
+    widest = [-(2**63), 2**63 - 1, -(2**63), 2**63 - 1]
+    raw = [float("nan"), 1e-300, 1.5, float("inf")]
+    payload = encode_block(widest, raw)
+    timestamps, values = decode_block(payload, 4)
+    assert timestamps == widest
+    assert [struct.pack("<d", v) for v in values] == [struct.pack("<d", v) for v in raw]
+    assert len(zstd.decompress(payload)) <= bound
+
+
 def test_a_timestamp_outside_int64_is_refused_on_encode():
     with pytest.raises(ValueError, match="int64"):
         encode_timestamps([2**63])

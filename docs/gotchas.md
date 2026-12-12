@@ -178,12 +178,25 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   synced; a restart replays that segment too and refuses it the same way.
   Damage in the next segment doesn't matter here: only the deleted one is
   read.
+- **What "damage" means for a `.col`:** its delete decodes no block
+  (`compacted.skim`). It checks the file's records and offsets, the
+  physical hash, the layout, the index order, and the definitions and
+  drops put back at their LSNs; it takes the newest times from the index.
+  So every torn or flipped byte stops it, a block's included (the physical
+  hash covers them), but a block forged past the hash (resealed) is
+  deleted unseen, and a forged index entry trims memory by a wrong time
+  until the next start, which refuses the file.
 - **Why:** deleting a segment it couldn't read would let memory keep samples a
   restart wouldn't have, and skip the catalog check that keeps series from
   coming back. Reading before the fact would read the segment twice for the
-  same outcome (the restart refuses either way).
-- **Where:** `TenantLog.delete_segment`, `TimeSeriesStore._delete_segment`;
-  `test_a_corrupt_deleted_segment_stops_the_store_and_the_restart_refuses`.
+  same outcome (the restart refuses either way). Not decoding the blocks:
+  retention runs on the writer thread, and decoding an 8 MiB segment's
+  blocks took 1.66 s there (0.12 s skimmed), a stall per deleted segment.
+- **Where:** `TenantLog.delete_segment`, `TimeSeriesStore._delete_segment`,
+  `compacted.skim`; ADR [0040](adr/0040-compacted-segments.md) ("Retention
+  deletes a `.col` without decoding a block");
+  `test_a_corrupt_deleted_segment_stops_the_store_and_the_restart_refuses`,
+  `test_skim_does_not_see_a_forged_block_body`.
 
 ### A compaction cancelled by retention answers False, not an error
 
@@ -202,6 +215,22 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `gregoreo/application/store.py`, `gregoreo/infrastructure/compactor.py`,
   ADR [0040](adr/0040-compacted-segments.md) ("Who builds, who writes, who
   commits").
+
+### A `.col` being written counts toward the disk limit
+
+- **You might expect:** a disk limit counts the segments, one file each, so a
+  compaction in progress changes nothing until it commits.
+- **What happens:** `TenantLog.size()` counts every file on the medium but
+  the audit, a partial `.col` included, from its first record. While a job
+  is open, its segment takes its `.seg` plus what of its `.col` is written,
+  so a roll in the middle of a job can find the log over the limit and
+  delete one segment more than it would have a moment later, once the
+  `.seg` is retired.
+- **Why:** the limit is what the disk holds, and the `.col` is on the disk.
+  Leaving it out would let a job push the disk past the limit by up to a
+  `.col` (a twentieth of a segment, for real data) with nothing counting it.
+- **Where:** `TenantLog.size`, ADR [0040](adr/0040-compacted-segments.md)
+  (Consequences); `test_size_counts_a_partial_col`.
 
 ### A failed compaction is retried quietly, and an idle tenant retries only when it writes
 
@@ -290,6 +319,14 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   costs more per sample). Full-precision floats become
   long decimal mantissas (or raw 8 bytes, when a block's values can't share
   one exponent, and for NaN, infinities and -0.0) and compress far less.
+- **A single zero costs a block its exponent:** `0.0` is the decimal (0, 0),
+  so one zero among round values (thousands, say) pulls the block's shared
+  exponent down to 0, and every other mantissa carries its zeros again:
+  4096 round thousands take 6,375 bytes, 10,924 with 2% zeros among them.
+  Deliberate in format version 1; a zero that fits any exponent changes
+  what the encoder writes and the decoder accepts, so it waits for a
+  format version 2, if real data shows the cost (the node_exporter figures
+  include its zeros).
 - **Why:** compaction is lossless, bit for bit, NaN payloads included, so values
   are never rounded to fit.
 - **Where:** `gregoreo/infrastructure/column_codec.py`, ADR [0040](adr/0040-compacted-segments.md) ("The codec",
@@ -317,20 +354,22 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   the blocks its index picks, each record under its CRC. It doesn't check the
   physical hash or the blocks it skips. The index must be in the order its
   builder writes (series, then time, no block named twice, a series' blocks
-  apart in time), and a decoded block must match its entry (series, count,
-  first and last time), or the read raises `WalCorrupted`. So the one lie a
-  range read can't see is an omission: an entry left out of the index, or one
-  whose time range makes the read skip its block, leaves those samples out of
-  the answer.
+  apart in time), a decoded block must match its entry (series, count,
+  first and last time), and its times must strictly increase, or the read
+  raises `WalCorrupted`. So the one lie a range read can't see is an
+  omission: an entry left out of the index, or one whose time range makes
+  the read skip its block, leaves those samples out of the answer. A
+  sample is never returned twice or out of order.
 - **Why:** checking the whole file would decode every block, which the index
   exists to avoid. Every `.col` is checked whole, index against blocks
   included (`compacted.expand`), by its builder before it is committed and by
   every recovery after. While `serve` runs, bit rot in what a read touches is
   caught by each record's CRC; changed bytes under a CRC that still matches
   are a forgery (see below), not rot.
-- **Where:** `compacted.read_tail` and `compacted.select` in
-  `gregoreo/infrastructure/compacted.py`; fuzzed in
-  `tests/test_fuzz_decoders.py`.
+- **Where:** `compacted.read_tail`, `compacted.select` and `compacted.read_block`
+  in `gregoreo/infrastructure/compacted.py`; fuzzed in
+  `tests/test_fuzz_decoders.py`,
+  `test_every_reader_refuses_a_block_whose_times_do_not_strictly_increase`.
 
 ### The `.col` hash detects damage, it doesn't prove origin
 
@@ -439,6 +478,19 @@ test here, and to the Rust port, which is tested against this version.
 - **Rule:** after a crash, the log must read as just before or just after the
   step that was cut, and never as earlier than what was already durable.
 - **Where:** `tests/test_compaction_crashes.py`.
+
+### A segment written straight to TenantLog must keep each series in time order
+
+- **You might expect:** a test can write any samples through `TenantLog`
+  (as `tests/test_compacted.py` does, below the store) and compact them.
+- **What happens:** the log takes them, but `build` refuses the segment
+  (`CompactionFailed`) if a series' samples don't strictly increase in
+  time: every reader of a `.col` block refuses one whose times repeat or
+  go back. A store never writes such a segment (its registry refuses an
+  out-of-order sample), so property tests that draw raw times sort them
+  per series first (`_in_time_order` in `tests/test_compacted.py`).
+- **Where:** `compacted.read_block`, ADR [0040](adr/0040-compacted-segments.md)
+  ("A block's times strictly increase").
 
 ### A reference model can be wrong too
 

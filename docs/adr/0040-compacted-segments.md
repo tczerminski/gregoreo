@@ -160,6 +160,18 @@ Inside a block (`gregoreo/infrastructure/column_codec.py`):
 - **Then zstd**, from the standard library (`compression.zstd`, Python
   3.14), at its default level, per block, so a reader decodes one series
   without its neighbours.
+- **A zero is a decimal, (0, 0), and takes part in choosing the exponent.**
+  So one `0.0` among round values (an idle rate, a gauge at rest, next to
+  thousands) pulls the block's exponent down to 0, and every other
+  mantissa grows by the zeros it no longer shares: 4096 round thousands
+  take 6,375 bytes after zstd, 10,924 with 2% zeros among them (the final
+  review's measurement). Still lossless, and still far below the WAL's 25
+  bytes a sample; the node_exporter figures below include real zeros. This
+  is format version 1, deliberately: a zero that fits any exponent, or a
+  per-block list of exceptions kept out of the exponent, changes what the
+  encoder writes and what the canonical decoder accepts, so it is a
+  `FORMAT_VERSION` 2 candidate, with a reader for both, if real data shows
+  the cost.
 
 Rejected, with the user: **Gorilla** (bit-level packing is slow and
 error-prone in Python, and zstd over it adds little), **OpenZL** (a young C
@@ -209,6 +221,22 @@ Both are **integrity, not authentication**: an unkeyed sha256 catches torn
 or flipped bytes, and anyone who can write to `wal/` can also recompute
 it. Protecting the data directory is the filesystem's job.
 
+**A block's times strictly increase, and every reader of a block checks
+it** (`compacted.read_block`, which `select` and `expand` share). A
+series' samples are in strict time order (the registry refuses one that
+isn't newer, `OutOfOrderSample`), so a block `build` writes is too, and a
+series' blocks follow each other in time (`expand` holds the blocks to the
+index order a range read requires). A block whose count and first and last
+times match its index entry, but whose times in between repeat or go back,
+is a forgery past the physical hash; without the check, a range read
+returned its samples twice or out of order, and only `expand` refused it,
+by the chain hash. Checked on the WAL's u64 times, not in the codec: the
+codec holds times as int64, where a time of 2^63 or more is negative, so a
+series crossing 2^63 would read as going back. This is part of format
+version 1: `build` refuses a segment whose series' samples don't strictly
+increase (`CompactionFailed`, the `.seg` stays), which only a store that
+bypassed its registry could write.
+
 ### Format bounds: constants of the format, checked before anything is inflated
 
 A few bytes of zstd can ask for gigabytes, and a forged `COL_END` can be
@@ -226,9 +254,17 @@ bounded by a constant of the format, checked before decompression:
   smaller one).
 - **`MAX_BLOCK_SAMPLES` = 4096**: samples per block. A block that would
   still be over the record target (incompressible values) is halved until
-  it fits.
+  it fits. It bounds a block's inflation too: a `.col` block is inflated to
+  at most `max_block_streams(4096)` bytes (about 82 KiB: a 10-byte varint
+  per timestamp and per value, the bitmap, the count), and its count is
+  refused as soon as it is read, before a timestamp is decoded
+  (`column_codec.decode_block(payload, max_count)`). Options were checking
+  the count after decoding the whole block (what this did: a few KiB of
+  forged zstd could make each block inflate 16 MiB and decode millions of
+  varints before its count was refused) or this.
 - **`MAX_BLOCK_STREAMS` = 16 MiB**: a block's uncompressed streams, the
-  zstd-bomb guard of the codec. Far above any real block.
+  zstd-bomb guard of the codec alone (a block with no count bound). Far
+  above any real block.
 - **`COL_RECORD_TARGET` = 64 KiB** is a constant of the format too, though
   not a bound against inflation: it fixes where streams are cut and how
   blocks are packed, and `expand` checks both ("Packed records" above).
@@ -420,8 +456,9 @@ How each form is read:
   fixed size, then the index records it points at, then the header. Only
   the blocks of the asked series whose time range overlaps the read's are
   read and decoded. The index order is checked (series, then time, no
-  block named twice, a series' blocks apart in time), and a decoded block
-  must match its entry. What a range read can't see is an omission (an
+  block named twice, a series' blocks apart in time), a decoded block
+  must match its entry (series, count, first and last time), and its times
+  must strictly increase. What a range read can't see is an omission (an
   entry left out, or a time range that makes it skip its block): that is
   caught by `expand` at build and at every recovery, which check the index
   against the blocks.
@@ -430,6 +467,44 @@ How each form is read:
   segments under head-of-line blocking or with no compactor at all.
 - A segment whose newest sample is older than the range is skipped
   unread, whatever its form.
+
+### Retention deletes a `.col` without decoding a block
+
+Retention deletes the oldest segment at a roll, on the writer thread, and
+the log's delete needs two things of it: each series' newest sample time
+(the store trims memory by it, ADR 0029's amendment) and its definitions
+and drops (the catalog check, ADR 0030, that keeps a deleted segment from
+bringing a series back). A `.seg` gives both by reading it. A `.col` gave
+both by `expand`, which decodes every block: 1.66 s for an 8 MiB segment,
+against 0.31 s for the same segment as a `.seg` (see "Measurements"). Every
+deleted segment is a `.col` now, so every TTL or disk-limit deletion
+stalled ingestion and checks that long, the spec's anti-goal (a late
+alert).
+
+So a `.col` is **skimmed** (`compacted.skim`): the newest time per series
+comes from the index (each series' last block's `MAX_TS`; a series' blocks
+are in time order), the definitions and drops from `COL_RECORDS` and
+`COL_FRAME`, put back at their LSNs by walking the frame (a sample's entry
+has a fixed size, so its bytes count without its values). Checked: the
+file (each record at its offset, the physical hash, the header against
+the segment's), its layout, the index order, and the frame and records
+against the segment's end, as `expand` checks them. Not checked: the
+blocks, and so the chain hash, which is over the rebuilt records.
+
+- **Why that is enough.** The physical hash catches every torn or flipped
+  byte, a block's included, so bit rot still stops the deletion (the store
+  fail-stops, and a restart refuses the log, as before). What gets past it
+  is a forgery (the hash is unkeyed), and a forged block in a segment
+  being deleted is deleted with it. A forged index entry would trim a
+  series' samples in memory by a wrong time until the next start, which
+  expands every `.col` and refuses the forgery.
+- **Options rejected.** `expand`, everything checked, at the stall above.
+  The index alone, no `COL_RECORDS` or `COL_FRAME`: no catalog check.
+- **The differential.** On every segment `build` writes, what `skim` says
+  equals what `expand`'s records say (`tests/test_compacted.py`, with
+  several blocks per series too), and the fuzz holds `skim` to `expand` on
+  damaged files: it may accept one `expand` refuses (a block forged past
+  the hash), never refuse one `expand` accepts, and on those it agrees.
 
 ### Live equals restart
 
@@ -491,10 +566,9 @@ over few samples, and the head and streams are about a fifth of the file.
   8 MiB run, an all-raw encoding (8 bytes a value, the same timestamps,
   zstd) would be smaller for 317 of 1,923 blocks and save 0.7% of the
   block bytes in all (1.557 bytes a sample overall with all-raw for every
-  block, against 1.055 as actually encoded). No
-  value needed the raw fallback, the median mantissa has one digit, and
-  1.6% of values have 15 digits or more. The 1 MiB run says the same
-  (0.6%).
+  block, against 1.055 as actually encoded). No value needed the raw
+  fallback, the median mantissa has one digit, and 1.6% of values have 15
+  digits or more. The 1 MiB run says the same (0.6%).
 - **One run of each size, one host.** The ratio depends on the data:
   full-precision gauges compress less than counters (see the codec's weak
   spot above).
@@ -529,13 +603,36 @@ record and the `.seg`'s unlink add a fixed few syncs, not measured here.
   records and some 120 ms of fsyncs per roll on this machine, in about 12
   slices. A roll at 64 MiB comes every 70 minutes at node_exporter's rate
   here.
-- **Why 64 KiB was chosen for the format.** It is the WAL's own cap, the read it costs
-  (one record, at most 64 KiB) is what a dashboard query pays per block
-  anyway, and the writer's cost is tens of milliseconds per roll, spread
-  out. Fixed in format version 1: another value is a new format version
-  or a migration ("Packed records"). The unsynced-append capability stays
-  deferred: at this cost it
-  would save little, and it would be a new medium capability.
+- **Why 64 KiB was chosen for the format.** It is the WAL's own cap, the
+  read it costs (one record, at most 64 KiB) is what a dashboard query
+  pays per block anyway, and the writer's cost is tens of milliseconds per
+  roll, spread out. Fixed in format version 1: another value is a new
+  format version or a migration ("Packed records"). The unsynced-append
+  capability stays deferred: at this cost it would save little, and it
+  would be a new medium capability.
+
+### Deleting a compacted segment
+
+`TenantLog.delete_segment` of the oldest segment, timed alone, on a
+`MemoryMedium` (no disk in it: the cost is the writer thread's CPU). An
+8 MiB segment of 640 synthetic series, 334,720 samples (round values at
+15 s, one batch per scrape), compacted, then deleted; three runs each,
+median, on an M3 Pro, 2026-12-12 (a script outside the repo, reproducible
+from this description):
+
+| form deleted | what the delete reads | time |
+|---|---|---|
+| `.col`, before (`expand`) | every block decoded, every record rebuilt | 1.66 s |
+| `.col`, after (`skim`) | index, `COL_RECORDS`, `COL_FRAME`, physical hash | 0.12 s |
+| `.seg` | every record decoded | 0.31 s |
+
+- **Fourteen times less writer time per deleted `.col`**, and less than a
+  `.seg`'s: the frame walk counts a sample's 25 bytes without decoding
+  them. What is left is reading the file (its CRCs and the physical hash,
+  in C) and the frame walk, a Python loop over every sample's code; the
+  Rust port makes that a scan.
+- **At the 64 MiB default, extrapolated, not measured:** about eight times
+  this, some 1 s per deletion against some 13 s with `expand`.
 
 ## Consequences
 
@@ -550,12 +647,20 @@ record and the `.seg`'s unlink add a fixed few syncs, not measured here.
 - **The writer pays one fsync per `.col` record**, spread over slices
   between batches: 13 to 14 fsyncs, 33 to 41 ms, per 8 MiB segment
   (above).
+- **Retention's deletion of a `.col` reads it whole but decodes no block**:
+  0.12 s on the writer thread for an 8 MiB segment, where `expand` took
+  1.66 s ("Retention deletes a `.col` without decoding a block"). A block
+  forged past the physical hash in a segment being deleted goes unseen.
+- **A disk limit counts a `.col` being written.** From its first record,
+  beside the `.seg` it will replace: for the length of a job, a segment
+  takes up to both, so a roll in the middle of a job may delete one
+  segment more than it would otherwise (docs/gotchas.md).
 - **`expand` holds a whole segment in memory**: a few hundred MB at peak
   for a 64 MiB segment, at recovery and in the builder. Accepted (ADR
   0022); streaming is a later optimization.
 - **The first build of each pool spawns its child from the writer
-  thread**: a spawn of a fresh Python interpreter, about 1.5 ms measured, once per
-  pool (the first job, and after a timeout or a broken pool).
+  thread**: a spawn of a fresh Python interpreter, about 1.5 ms measured,
+  once per pool (the first job, and after a timeout or a broken pool).
 - **A start decodes every `.col`.** Slower starts, accepted.
 - **`serve` runs a second Python process** from its first compaction on;
   it exits with `serve`, a `kill -9` included (it waits on its parent).

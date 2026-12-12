@@ -106,6 +106,7 @@ from gregoreo.infrastructure.compacted import (
     read_index,
     read_tail,
     select,
+    skim,
 )
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
@@ -158,6 +159,7 @@ from tests.test_compacted import (
     LOG,
     _closed_segment,
     _defined,
+    _expanded_answer,
     _on_medium,
     _reseal,
     _sample,
@@ -1709,6 +1711,15 @@ def _stream_of(col, rtype) -> bytes:
 
 
 def _col_exact_or_refused(col) -> None:
+    # skim (what deleting a `.col` reads) checks a part of what expand
+    # checks and decodes no block: it may accept a file expand refuses (a
+    # block forged past the physical hash), never refuse one expand accepts,
+    # and on those it says what the expanded records say. Anything else it
+    # raises is a bug the fuzz finds here.
+    try:
+        skimmed = skim(col)
+    except WalCorrupted:
+        skimmed = None
     try:
         out = list(expand(col))
     except WalCorrupted:
@@ -1719,6 +1730,8 @@ def _col_exact_or_refused(col) -> None:
         assert list(expand(again)) == out
         for rtype in _COL_STREAMS:
             assert _stream_of(again, rtype) == _stream_of(col, rtype)
+        assert skimmed is not None
+        assert (skimmed.newest, skimmed.events) == _expanded_answer(out)
     try:
         index = read_index(col)
     except WalCorrupted:
@@ -1882,8 +1895,14 @@ def _selected_exactly_or_refused(col, series_ids, start_ts: int, end_ts: int) ->
         held = _block_samples(col)
         assert all(r in held and r[0] in series_ids and start_ts <= r[1] < end_ts for r in rows)
         # And in the read API's order, none twice: series, then time, strictly
-        # (a series' samples have distinct times). A resealed index that names
-        # a block twice, or out of order, is refused before any block is read.
+        # (a series' samples have distinct times). Sound because of two
+        # checks, one for each way a forger could break it with every hash
+        # made right: a resealed index that names a block twice, or out of
+        # order, is refused before any block is read (read_tail), and a
+        # block whose own times repeat or go back is refused as it is
+        # decoded (read_block), though its count, first and last time match
+        # its entry. Without the second, this held only as long as the
+        # fuzz didn't find such a block.
         assert all((a[0], a[1]) < (b[0], b[1]) for a, b in itertools.pairwise(rows))
         return
     event(f"selective read: read {'some' if rows else 'none'}, expand accepted")

@@ -235,7 +235,9 @@ class EventLog(Protocol):
         ...
 
     def abort_compaction(self) -> None:
-        """Close and delete the open `.col`, if any; the `.seg` stays."""
+        """Close and delete the open `.col`, if any; the `.seg` stays. ValueError,
+        deleting nothing, once its SegmentCompacted is durable: committed, the
+        `.col` holds the segment, and what remains is to retire the `.seg`."""
         ...
 
 
@@ -1226,20 +1228,22 @@ class TimeSeriesStore:
         # limit, which exists for when the disk is filling up) or this.
         # Live equals restart (ADR 0029, amendment): a restart replays only
         # the segments kept, so the samples of this one leave memory with it.
-        # The log's delete reads the segment once (for its own catalog check)
-        # and hands back each series' newest time in it; nothing after it is
-        # read. Deletion goes oldest first, and a series' samples grow in LSN
-        # and time together, so what the segment held of a series is a
-        # prefix of its samples in memory, up to that time; the newest times
-        # the series keep (the out-of-order guard's) are untouched. For a TTL
-        # deletion the trim changes nothing (every sample in it is past the
-        # cutoff, which _retain evicts by); for a forced one (a disk limit,
-        # within the TTL) it is the only eviction. The cost: that one read,
-        # reads and no writes, while the disk is under pressure. Options were
-        # evicting by time alone (`latest` and the duplicate check then
-        # answered with a forced segment's samples, which a restart did not
-        # have), the LSN of each sample (eight bytes per sample in memory,
-        # to save the read), or this.
+        # The log's delete reads the segment once, for its own catalog check
+        # (a `.col` skimmed: its index and its non-sample streams, no block
+        # decoded), and hands back each series' newest time in it from that
+        # same read; nothing after it is read. Deletion goes oldest first,
+        # and a series' samples grow in LSN and time together, so what the
+        # segment held of a series is a prefix of its samples in memory, up
+        # to that time; the newest times the series keep (the out-of-order
+        # guard's) are untouched. For a TTL deletion the trim changes
+        # nothing (every sample in it is past the cutoff, which _retain
+        # evicts by); for a forced one (a disk limit, within the TTL) it is
+        # the only eviction. The cost: no read of its own, and one dict
+        # entry per series in the segment. Options were evicting by time
+        # alone (`latest` and the duplicate check then answered with a
+        # forced segment's samples, which a restart did not have), the LSN
+        # of each sample (eight bytes per sample in memory, for an answer
+        # the delete's read gives anyway), or this.
         held = self._log.delete_segment(start)
         if start == self._compacting:
             self._compacting = None
@@ -1307,9 +1311,12 @@ class TimeSeriesStore:
         each synced. False, writing nothing, if `start`'s job is not open.
 
         A record after the `.col`'s end is the caller's bug (ValueError, as
-        the log raises it, the job left open for the caller to abort): the
-        records are the builder's, in its order. Damage in them that the
-        log can't see here is caught by the seal, at the commit.
+        the log raises it, nothing of the slice written): the records are
+        the builder's, in its order. Under `serve` the slice is a posted
+        item, and what an item raises is a log failure: the writer
+        fail-stops (exit 70) and the restart deletes the partial `.col`.
+        Damage in them that the log can't see here is caught by the seal, at
+        the commit.
         """
         if start != self._compacting:
             return False

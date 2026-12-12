@@ -353,9 +353,10 @@ _APPEND = 3  # fstat_size, write, fsync
 _FORGET = 2  # a delete: unlink, its directory's sync (the close counted at the open)
 _STEP_CALLS = {
     # Read the `.seg` by name (the O_EXCL create refused, open, fstat_size,
-    # two preads a record); create the `.col` and sync its directory;
-    # recover the new file (fstat_size, fsync); its close.
-    "_begin": 3 + 2 * _SEG_RECORDS + 2 + 2 + 1,
+    # two preads a record); list the data directory and wal/ (no `.col` of
+    # the segment may be there yet); create the `.col` and sync its
+    # directory; recover the new file (fstat_size, fsync); its close.
+    "_begin": 3 + 2 * _SEG_RECORDS + 2 + 2 + 2 + 1,
     "slice0": 3 * _APPEND,
     "slice1": 3 * _APPEND,
     "slice2": 3 * _APPEND,

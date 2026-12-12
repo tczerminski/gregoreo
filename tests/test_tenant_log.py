@@ -1,6 +1,7 @@
 """A tenant's log: WAL segments and the series catalog over a medium (docs/adr/0025)."""
 
 import hashlib
+import struct
 from dataclasses import replace
 
 import pytest
@@ -27,6 +28,7 @@ from gregoreo.infrastructure.event_log import (
     decode_record,
     decode_segment_header,
     encode_segment_compacted,
+    hash_record,
 )
 from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.infrastructure.tenant_log import (
@@ -45,6 +47,7 @@ from gregoreo.infrastructure.tenant_log import (
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
+from tests.test_quarantine import _copy
 
 CPU = {"__name__": "cpu"}
 # The first catalog generation (docs/adr/0030); nothing here compacts it.
@@ -897,8 +900,9 @@ def test_a_fact_of_a_deleted_segment_is_history():
 
 @pytest.mark.parametrize("complete", [True, False])
 def test_another_logs_col_refused(complete):
-    # Review Focus 4: a `.col` of another log beside our `.seg` is never
-    # deleted as ours, whole or partial, as a catalog generation isn't.
+    # A `.col` of another log beside our `.seg` is never deleted as ours,
+    # whole or partial, as a catalog generation isn't: what isn't ours is
+    # refused and left alone (docs/adr/0039, 0040).
     m = MemoryMedium()
     _rolled(m)
     log = _recovered(m)
@@ -997,6 +1001,113 @@ def test_retention_refuses_a_col_with_uncataloged_definitions():
     with pytest.raises(RuntimeError, match="catalog lacks"):
         log.delete_segment(0)
     assert compacted_name(0) in m.names()
+
+
+def _segment_twins() -> tuple[MemoryMedium, MemoryMedium]:
+    """Two copies of a log whose oldest segment holds six series, each defined
+    there and then sampled many times: one to keep as `.seg`, one to compact."""
+    m = MemoryMedium()
+    with open_memory_store(m, segment_size=4096) as s:
+        for t in range(1, 120):
+            s.append_batch(
+                [({"__name__": "m", "i": str(i)}, t * 10 + i, t + i / 4) for i in range(6)]
+            )
+    return m, _copy(m)
+
+
+def test_delete_returns_the_same_newest_times_from_either_form(monkeypatch):
+    # The `.seg`'s map comes from decoding every sample; the `.col`'s from
+    # its index (compacted.skim), no block decoded. Several blocks a series
+    # (MAX_BLOCK_SAMPLES of 3), so the newest is the last block's MAX_TS.
+    monkeypatch.setattr(compacted, "MAX_BLOCK_SAMPLES", 3)
+    seg_m, col_m = _segment_twins()
+    seg_log, col_log = _recovered(seg_m), _recovered(col_m)
+    assert col_log.compactable() == 0
+    _compact(col_log, col_m, 0)
+    index = compacted.read_index(col_m.open(compacted_name(0)).recover(strict=True))
+    assert len(index.blocks) > 2 * len({b.series_id for b in index.blocks})
+    for log in (seg_log, col_log):
+        log.audit([])
+    from_seg = seg_log.delete_segment(0)
+    assert col_log.delete_segment(0) == from_seg
+    assert len(from_seg) == 6
+
+
+def test_delete_of_a_col_decodes_no_block(monkeypatch):
+    # Retention runs on the writer thread: deleting a `.col` reads its
+    # index, RECORDS and FRAME (compacted.skim), never a block.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    log.audit([])
+
+    def refuse(*_):
+        raise AssertionError("a block was decoded")
+
+    monkeypatch.setattr(compacted, "read_block", refuse)
+    monkeypatch.setattr(compacted, "decode_block", refuse)
+    assert log.delete_segment(0) == {SeriesId(1): 1}
+    assert compacted_name(0) not in m.names()
+
+
+def test_delete_of_a_col_with_a_damaged_index_deletes_nothing():
+    # The cheap checks hold: an index out of order (resealed, so the
+    # physical hash agrees) raises before anything is deleted.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _compact(log, m, 0)
+    log.audit([])
+    col = list(m.open(compacted_name(0)).recover(strict=True))
+    entries = list(compacted.read_index(col).blocks)
+    forged = [*entries, entries[-1]]  # a block named twice
+    body = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_INDEX]
+    body += compacted._stream_records(RecordType.COL_INDEX, compacted._encode_index(forged))
+    index_offset = sum(HEADER_SIZE + len(p) for t, p in body if t != RecordType.COL_INDEX)
+    hasher = hashlib.sha256()
+    for record in compacted._with_offsets(body):
+        hash_record(hasher, *record)
+    count = sum(1 for t, _ in body if t == RecordType.COL_INDEX)
+    end = (RecordType.COL_END, struct.pack("<QI32s", index_offset, count, hasher.digest()))
+    m._files[compacted_name(0)].entries[:] = compacted._with_offsets([*body, end])
+    with pytest.raises(WalCorrupted, match="out of order"):
+        log.delete_segment(0)
+    assert compacted_name(0) in m.names()
+
+
+def test_begin_refuses_a_col_that_is_already_there():
+    # Holds by construction: recovery deletes every `.col` no fact names,
+    # and one job is open at a time. A `.col` found anyway would have the
+    # builder's records appended after whatever it holds, a file whose
+    # physical hash could still come out right for the records this log
+    # wrote. Refused, before anything is written, and the file left as found.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    stray = m.open(compacted_name(0))
+    list(stray.recover())
+    stray.append(RecordType.COL_HEADER, b"left over")
+    before = snap._files(m)
+    with pytest.raises(RuntimeError, match="already holds"):
+        log.begin_compaction(0)
+    assert snap._files(m) == before
+    assert log.compactable() == 0  # no job opened
+
+
+def test_size_counts_a_partial_col():
+    # A disk limit counts what the disk holds, so a `.col` being written
+    # counts from its first record, beside the `.seg` it will replace: for
+    # the length of a job, a segment takes up to its `.seg` plus its `.col`.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    before = log.size()
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records[:3])
+    assert log.size() == before + m.size(compacted_name(0)) > before
+    assert log.size() == sum(m.size(n) for n in m.names() if n != AUDIT)
 
 
 def test_delete_aborts_open_compaction():

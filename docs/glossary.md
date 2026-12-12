@@ -54,7 +54,9 @@ for a moment after a roll; growing means a build keeps failing (see
 **Block (`COL_BLOCK`).** One series' samples, at most `MAX_BLOCK_SAMPLES`, as
 two columns (timestamps, values) encoded by the column codec. Blocks are
 packed into `COL_BLOCK` records, so a record holds many blocks; a block
-read decodes only its own bytes. Not a record. → [ADR 0040](adr/0040-compacted-segments.md)
+read decodes only its own bytes. Its times strictly increase, which every
+reader of a block checks (`read_block`). Not a record.
+→ [ADR 0040](adr/0040-compacted-segments.md)
 
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
 proving them lossless by expanding them back and comparing byte for byte.
@@ -62,6 +64,11 @@ Done by a child process of `serve` (`compacted.build_from_path`), never by
 the writer thread; it only reads.
 → [ADR 0040](adr/0040-compacted-segments.md),
 [`compacted.py`](../gregoreo/infrastructure/compacted.py)
+
+**Builder.** What builds a `.col`: `compacted.build`, run by `serve`'s
+child process over a closed `.seg` read by path (`build_from_path`); in
+tests, in the test's own process (`compact_inline`). See *Build*.
+→ [ADR 0040](adr/0040-compacted-segments.md)
 
 **Catalog (series catalog).** The files `series.<lsn>.catalog` that hold
 every series definition (and drop) the log still needs, so a series
@@ -153,6 +160,14 @@ runs from its LSN on (and the config repo's commit). Written when the set
 changes. Identities that left get a `CheckRemoved`; new ones announce
 where their warm-up ended. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
+**Crash sweep.** A test that cuts a scenario at every write (or every
+system call) it makes, one cut per run, and checks what recovery makes of
+each cut: that it starts, keeps everything acknowledged, and reaches only
+the states allowed at that point. `for_each_failure` over a
+`MemoryMedium`; `for_each_syscall_failure` over the real files and a model
+of the page cache. → [ADR 0024](adr/0024-tested-like-sqlite.md),
+[`tests/faults.py`](../tests/faults.py), [`tests/disk_faults.py`](../tests/disk_faults.py)
+
 **Data time.** Time as the samples' timestamps say, not the wall clock.
 Checks measure every duration in data time, so a replay decides exactly as
 live did. Retention is the exception: it compares data time with the wall
@@ -203,6 +218,14 @@ store has applied, shown at `/status`. Ahead of `as_of_lsn` means the
 writer is stuck (a notifier blocking a delivery round).
 → [ADR 0038](adr/0038-problems-are-facts.md),
 [`problems.py`](../gregoreo/domain/problems.py)
+
+**Equivalence machine.** A Hypothesis state machine (`RuleBasedStateMachine`)
+that runs random sequences of operations on two things that must agree,
+and checks they do after every step: a store and the same store
+recovered (`LiveAndRecovered`), a store with snapshots and one replaying
+the whole log (`SnapshotEquivalence`, `RetentionEquivalence`), merged and
+sequential batches (`MergedEqualsSequential`).
+→ [ADR 0024](adr/0024-tested-like-sqlite.md)
 
 **`expand`.** Rebuilds a segment's records from its `.col`, byte for byte,
 checking everything on the way: CRCs, physical hash, chain hash, format
@@ -295,7 +318,9 @@ stored inside; its own offsets are not LSNs.
 → [ADR 0002](adr/0002-wal-record-format.md)
 
 **`MAX_BLOCK_SAMPLES`.** At most 4096 samples per block; a block that would
-still be over `COL_RECORD_TARGET` is halved until it fits. A format bound.
+still be over `COL_RECORD_TARGET` is halved until it fits. A format bound,
+which also bounds what a `.col` block may inflate to (about 82 KiB,
+`column_codec.max_block_streams`), checked before its samples are decoded.
 → [ADR 0040](adr/0040-compacted-segments.md), "Format bounds"
 
 **`MAX_BLOCK_STREAMS`.** At most 16 MiB of a block's uncompressed streams,
@@ -358,6 +383,12 @@ carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-a
 **Query process.** The planned second process (`gregoreo query`): dashboards
 and the Prometheus query API, read-only over the segments, with a looser
 SLA than `serve`. Not built yet. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md)
+
+**Range read.** Reading the samples of some series within a time range,
+`start_ts <= timestamp < end_ts`: what `read_series` does. From a `.col`
+it reads only the index and the blocks the index picks. Not a whole read
+(`TenantLog.read`, every event in log order).
+→ [ADR 0040](adr/0040-compacted-segments.md), "The read API"
 
 **`read_series`.** The range read: samples of some series within a time
 range. `TenantLog.read_series` takes series ids and is lazy (not held
@@ -427,6 +458,14 @@ runs checks, delivers and compacts, for one tenant. The *write* side of
 ADR 0032; the query process is the other.
 → [ADR 0039](adr/0039-the-disk-medium.md)
 
+**Skim (`compacted.skim`).** Reading a `.col` for what deleting its segment
+needs, without decoding a block: each series' newest sample time from the
+index, the definitions and drops from `COL_RECORDS` and `COL_FRAME`. It
+checks the file (the physical hash included) but not the blocks, so not
+the chain hash. Not `expand`, which rebuilds every record.
+→ [ADR 0040](adr/0040-compacted-segments.md), "Retention deletes a `.col`
+without decoding a block"
+
 **Slice (compaction).** One posted item's share of a `.col`'s records (at
 most 256 KiB), appended by the writer between two batches, so no batch
 waits behind a whole segment's writes. → [ADR 0040](adr/0040-compacted-segments.md)
@@ -457,6 +496,14 @@ samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 repo that goes with it. One `serve` per tenant. Two retention policies mean
 two tenants. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+
+**Time-lapse (test).** A scenario test that drives a store through
+simulated days on a fake clock (scrapes, rolls, compactions, retention,
+drops, restarts), checking it at every simulated hour against a trivially
+simple model and against a twin that keeps every `.seg`. `TimeLapse`, with
+fixed scripts and drawn ones; `_WriterLapse` runs the same through a
+`Writer` and a `Compactor`. → [ADR 0024](adr/0024-tested-like-sqlite.md),
+[`tests/test_compaction_store.py`](../tests/test_compaction_store.py)
 
 **`TIMEOUT_S`.** How long (600 s) a build may run before its process is
 killed and the job given up; the segment stays a `.seg` and is retried

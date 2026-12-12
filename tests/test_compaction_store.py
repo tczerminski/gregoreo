@@ -116,11 +116,11 @@ def test_compactable_passes_through_the_log():
 
 
 def test_backlog_drains_oldest_first():
-    # Review Focus 1: six `.seg` files (five closed and the active one),
-    # written before compaction existed (no compaction call while they
-    # were written). Compaction drains them one at a time, oldest first,
-    # never the newest closed one; a restart after the second continues
-    # with the third.
+    # A backlog drains oldest first: six `.seg` files (five closed and the
+    # active one), written before compaction existed (no compaction call
+    # while they were written). Compaction drains them one at a time,
+    # oldest first, never the newest closed one; a restart after the
+    # second continues with the third.
     m = MemoryMedium()
     store = _rolled(m, 5)
     starts = [s.start for s in store._log.segments()]
@@ -247,7 +247,7 @@ def _half_compacted(m: MemoryMedium, clock: Clock, retention: Retention | None):
 
 @pytest.mark.parametrize("how", ["ttl", "forced"])
 def test_retention_cancels_compaction(how):
-    # Review Focus 2: retention wins. A segment deleted while it is being
+    # Retention wins over compaction. A segment deleted while it is being
     # compacted cancels its job: the partial `.col` goes with it, the
     # store's next calls answer False, and recovery finds nothing to repair.
     m, clock = MemoryMedium(), Clock(0)
@@ -410,20 +410,22 @@ def _forced_starts(store) -> list[int]:
     return [r.event.start for r in store._log.read() if isinstance(r.event, RetentionForced)]
 
 
-def test_a_forced_deletion_expands_the_deleted_col_once_and_no_other(monkeypatch):
+def test_a_forced_deletion_skims_the_deleted_col_once_and_expands_none(monkeypatch):
     # The deleted segment is read once, by the log's delete (its catalog
     # check), which hands the store each series' newest time in it for the
-    # trim; the next segment, a `.col` too, is not read at all. A read that
-    # went on into it would expand it whole, on the writer thread, while
-    # the disk is filling.
+    # trim; the next segment, a `.col` too, is not read at all. Neither is
+    # expanded: the delete skims the deleted one (compacted.skim, no block
+    # decoded), and a read that went on into the next would expand it
+    # whole, on the writer thread, while the disk is filling.
     m = MemoryMedium()
     store, batch, oldest = _limited(m)
     assert store._log.segments()[1].compacted  # the next one is a `.col` too
-    expanded = []
-    real = compacted.expand
-    monkeypatch.setattr(compacted, "expand", lambda r: expanded.append(1) or real(r))
+    expanded, skimmed = [], []
+    real_expand, real_skim = compacted.expand, compacted.skim
+    monkeypatch.setattr(compacted, "expand", lambda r: expanded.append(1) or real_expand(r))
+    monkeypatch.setattr(compacted, "skim", lambda r: skimmed.append(1) or real_skim(r))
     store.append_batch(batch)
-    assert len(expanded) == 1
+    assert (len(skimmed), len(expanded)) == (1, 0)
     # Exactly the oldest went (read after counting: a whole read expands all).
     assert store._log.segments()[0].start > oldest
     assert _forced_starts(store) == [oldest]
