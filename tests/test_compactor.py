@@ -1012,6 +1012,75 @@ def test_serve_compacts_in_the_background(tmp_path):
     assert made[0]._closed  # serve closed it after the writer stopped
 
 
+def test_a_posted_item_that_fails_at_start_is_fail_stop(tmp_path, monkeypatch):
+    # serve posts one maybe_start as it starts (a backlog the last run left).
+    # If that item fails (a disk error creating the `.col`), the process
+    # must stop with exit 70 like any other log failure, even when the item
+    # runs before anything else: on_fatal is called, and serve returns.
+    # serve binds its server before it starts the writer, so a failure on
+    # the writer thread always finds a server to shut down. The hooks below
+    # hold the bind until the item has failed if the writer is already
+    # running when the bind starts (what serve did before: a fatal() that
+    # found no server, raised on the writer thread, and left the process up
+    # answering 503); a serve that binds first never waits on them.
+    from gregoreo.infrastructure import http_ingest
+
+    started, failure_handled, fatal = threading.Event(), threading.Event(), threading.Event()
+    real_start, real_bind, real_fail = Writer.start, http_ingest._Server.server_bind, Writer._fail
+
+    def start(writer):
+        started.set()
+        real_start(writer)
+
+    def fail(writer, batch, error):
+        try:
+            real_fail(writer, batch, error)
+        finally:  # whatever the writer's failure handling raised
+            failure_handled.set()
+
+    def bind(server):
+        if started.is_set():
+            assert failure_handled.wait(WAIT), "the posted item never failed"
+        real_bind(server)
+
+    monkeypatch.setattr(Writer, "start", start)
+    monkeypatch.setattr(Writer, "_fail", fail)
+    monkeypatch.setattr(http_ingest._Server, "server_bind", bind)
+
+    class Failing:
+        closed = False
+
+        def maybe_start(self) -> None:
+            raise OSError(28, "No space left on device")
+
+        def close(self) -> None:
+            self.closed = True
+
+    failing = Failing()
+    box = {}
+    thread = threading.Thread(
+        target=http_ingest.serve,
+        args=(_disk(tmp_path),),
+        kwargs={
+            "port": 0,
+            "ready": lambda server: box.setdefault("server", server),
+            "on_fatal": fatal.set,
+            "compactor": lambda post: failing,
+        },
+        daemon=True,
+    )
+    thread.start()
+    try:
+        assert fatal.wait(WAIT), "a failed posted item did not stop serve"
+        thread.join(WAIT)
+        assert not thread.is_alive()
+        assert failing.closed
+    finally:
+        if thread.is_alive() and "server" in box:  # the bug: serving on, failed
+            box["server"].shutdown()
+            thread.join(WAIT)
+
+
 @pytest.mark.process
 def test_a_worker_dies_with_its_parent(tmp_path):
     # serve exits by os._exit(70) on a log failure and may be killed -9: its

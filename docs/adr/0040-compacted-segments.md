@@ -506,6 +506,19 @@ blocks, and so the chain hash, which is over the rebuilt records.
   damaged files: it may accept one `expand` refuses (a block forged past
   the hash), never refuse one `expand` accepts, and on those it agrees.
 
+### `serve` binds before its writer starts
+
+`serve` posts one `maybe_start` as it starts, for a backlog the last run
+left, so the writer can run a posted item before any request reaches it.
+A failure there (a disk error creating the `.col`) is a log failure, and
+the fail-stop shuts the server down; with the server not bound yet, there
+was none to shut down, and the process stayed up, failed, answering 503,
+never exiting 70. So `serve` binds its server first, then starts the
+writer, then posts. Options were a fail-stop that handles a missing server
+by exiting on its own (a second exit path, which would skip answering
+what waits and joining the handlers) or this, one order. Connections that
+arrive between the bind and `serve_forever` wait in the listen backlog.
+
 ### Live equals restart
 
 Compaction's time-lapse tests compare the live store with a store

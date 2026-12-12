@@ -734,8 +734,12 @@ def serve(
     def fatal() -> None:
         # On the writer thread: every waiting request has its LogFailed.
         # Stop serving; the exit itself waits until the handlers answered.
+        # The server is bound before the writer starts (below), so whatever
+        # fails on the writer thread, a request or a posted item, finds it.
+        # If serve_forever hasn't started yet, shutdown() waits for it to
+        # start and see the request, which it does at once.
         failed.set()
-        assert server is not None  # a request reached the writer, so it serves
+        assert server is not None  # bound before the writer started
         server.shutdown()
 
     # The Compactor needs the writer's post, and the writer the Compactor's
@@ -752,12 +756,26 @@ def serve(
         before_submit=before_submit,
         after_batch=nothing_after_a_batch if background is None else background.maybe_start,
     )
-    writer.start()
-    if background is not None:
-        writer.post(background.maybe_start)
     try:
+        # Bound first, then the writer started, then the first item posted.
+        # The writer runs posted items from the moment it starts, not only
+        # once a request reaches it: the backlog's maybe_start, posted here,
+        # may fail (a disk error creating the `.col`) before the server
+        # would have been bound, and a fatal() with no server to shut down
+        # left the process up, failed, answering 503, never exiting 70.
+        # Options were binding first (chosen: one order, and nothing can
+        # reach the writer before there is a server) or a fatal() that
+        # handles a missing server by exiting on its own (a second exit
+        # path, which would skip answering what waits and joining the
+        # handlers). Binding before the writer starts accepts no request
+        # early: connections wait in the listen backlog until serve_forever.
         server = _Server((host, port), handler(writer, timeout, after_write), close_timeout=timeout)
         try:
+            # Inside: a writer that can't start (its first view raised)
+            # leaves a bound server to close, as any other way out does.
+            writer.start()
+            if background is not None:
+                writer.post(background.maybe_start)
             if ready is not None:
                 ready(server)
             server.serve_forever()
