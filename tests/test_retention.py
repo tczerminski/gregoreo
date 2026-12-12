@@ -1026,11 +1026,12 @@ def _changes(store: TimeSeriesStore) -> list[HaLeaderChanged]:
     return [r.event for r in store._log.read() if isinstance(r.event, HaLeaderChanged)]
 
 
-def _churn(log: type[TenantLog], limit: int | None) -> tuple[TimeSeriesStore, list, list[int]]:
+def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list, list[int]]:
     """A new series every ms, written once: each goes quiet and the TTL drops
-    it. Returns the store (closed), every RetentionForced it dispatched (the
-    log keeps only those whose segment is still there), and the log's size
-    after every append."""
+    it. Returns how many segments the log kept (counted before the store
+    closes: a closed log's files refuse every call), every RetentionForced it
+    dispatched (the log keeps only those whose segment is still there), and
+    the log's size after every append."""
     clock, recorder = Clock(1), Recorder()
     store = _store(MemoryMedium(), clock, Retention(3, max_disk_bytes=limit), [recorder], log=log)
     sizes = []
@@ -1038,9 +1039,10 @@ def _churn(log: type[TenantLog], limit: int | None) -> tuple[TimeSeriesStore, li
         clock.now = t
         store.append(_host(f"h{t}"), t, 1.0)
         sizes.append(store._log.size())
+    kept = len(store._log.segments())
     store.close()
     forced = [e for e in recorder.events if isinstance(e, RetentionForced)]
-    return store, forced, sizes
+    return kept, forced, sizes
 
 
 def test_churn_no_longer_makes_the_disk_limit_delete_every_segment():
@@ -1057,7 +1059,7 @@ def test_churn_no_longer_makes_the_disk_limit_delete_every_segment():
     assert forced == []
     grown, forced, _ = _churn(Uncompacted, limit)
     assert len(forced) > 50
-    assert len(grown._log.segments()) == 1  # nothing kept but the active segment
+    assert grown == 1  # nothing kept but the active segment
 
 
 def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():

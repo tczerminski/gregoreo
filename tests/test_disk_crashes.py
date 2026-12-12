@@ -1,0 +1,882 @@
+"""A power cut at every system call of a store on disk (spec 2026-12-12-disk-medium).
+
+The memory model's sweeps (tests/faults.py) prove TenantLog's rules over
+MemoryMedium; they can't see DiskMedium's own calls: a create whose
+directory was never synced, an unlink a power cut undoes, bytes written but
+not yet synced. Here every call DiskMedium and WriteAheadLog make goes
+through CachingOps (tests/disk_faults.py), which keeps what is only in the
+page cache apart from what is durable, and the sweep cuts the power at each
+call in turn. It proves our calls, not a filesystem's behaviour (the LazyFS
+job does that).
+"""
+
+import errno
+import os
+import shutil
+
+import pytest
+
+from gregoreo import _open
+from gregoreo.application import TimeSeriesStore
+from gregoreo.config import Retention
+from gregoreo.domain import Labels, SampleAppended, SeriesDefined
+from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.infrastructure.tenant_log import base_of, catalog_name
+from gregoreo.infrastructure.writer import LogFailed, Writer
+from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
+from tests.test_retention import Clock
+
+CPU = {"__name__": "cpu"}
+A = {**CPU, "host": "a"}
+B = {**CPU, "host": "b"}
+# Small enough to roll every two or three batches, so the scenario starts
+# several segments (each with a snapshot), deletes some by TTL and writes a
+# catalog generation, in a few hundred calls: the sweep runs it once per call.
+_SEGMENT_SIZE = 64
+_TTL = 3
+_LAST = 7
+
+
+def _batch(t: int) -> list[tuple[dict[str, str], int, float]]:
+    """Batch t's samples: b at every t, and a series of its own, so that each
+    acknowledged batch has a sample `latest` can show (b alone would show
+    only the newest)."""
+    if t == 1:
+        return [(A, 1, 1.0), (B, 1, 1.0)]
+    return [(B, t, float(t)), ({**CPU, "batch": str(t)}, t, -float(t))]
+
+
+def _store(m: DiskMedium, clock: Clock, retention: Retention | None = None) -> TimeSeriesStore:
+    # The roots' one builder (gregoreo._open, behind open_tenant_store), with
+    # the settings one by one: some runs need no retention, which a Config
+    # can't say.
+    return _open(m, [], None, clock, segment_size=_SEGMENT_SIZE, retention=retention, ha=None)
+
+
+Op = tuple[str, int]
+
+
+class Journal:
+    """What the scenario asked for: calls that returned, in order, and the one that
+    raised, with where it came among them (a restart may write more after it)."""
+
+    def __init__(self) -> None:
+        self.acked: list[Op] = []
+        self.inflight: Op | None = None
+        self.inflight_at = 0
+        self.opened = 0
+
+    def reset(self) -> None:
+        self.acked.clear()
+        self.inflight = None
+
+    def start(self, op: Op) -> None:
+        self.inflight, self.inflight_at = op, len(self.acked)
+
+    def done(self) -> None:
+        assert self.inflight is not None
+        self.acked.append(self.inflight)
+        self.inflight = None
+
+    def send(self, s: TimeSeriesStore, t: int) -> None:
+        self.start(("batch", t))
+        result = s.append_batch(_batch(t))
+        assert not result.rejected
+        self.done()
+
+    def drop(self, s: TimeSeriesStore) -> None:
+        self.start(("drop", 0))
+        s.drop_series({"host": "a"}, "decommissioned")
+        self.done()
+
+    def histories(self) -> list[list[Op]]:
+        """Every order of ops the log may hold: without the one in flight, and with it."""
+        if self.inflight is None:
+            return [self.acked]
+        at = self.inflight_at
+        return [self.acked, [*self.acked[:at], self.inflight, *self.acked[at:]]]
+
+
+Sample = tuple[Labels, int, float]
+
+
+def _samples(history: list[Op]) -> list[Sample]:
+    return [
+        (Labels.of(lbl), t, v) for kind, b in history if kind == "batch" for lbl, t, v in _batch(b)
+    ]
+
+
+def _scenario(journal: Journal):
+    def scenario(ops: CachingOps) -> None:
+        journal.reset()
+        clock = Clock(1)
+        with (
+            DiskMedium(ops.root, base_of, ops=ops) as m,
+            _store(m, clock, Retention(ttl_ms=_TTL)) as s,
+        ):
+            journal.send(s, 1)
+            journal.drop(s)
+            for t in range(2, _LAST + 1):
+                clock.now = t
+                journal.send(s, t)
+
+    return scenario
+
+
+class _Unsynced(FileOps):
+    """The real calls, but no sync: what the check's own restart writes needn't last."""
+
+    def fsync(self, fd: int) -> None:
+        pass
+
+    def sync_directory(self, path) -> None:
+        pass
+
+
+def _recovered(root) -> tuple[dict[Labels, tuple[int, float]], list[Sample]]:
+    """What a new process reads: the newest sample of every series, and every
+    sample record the log still holds, in LSN order."""
+    # On the real files the crash left, through the real calls, but without
+    # their syncs: the directory is deleted once checked, so the restart's
+    # own durability is not under test, and on macOS each F_FULLFSYNC costs
+    # milliseconds, two thirds of the sweep's time. Options were real syncs
+    # (about 3x slower, for nothing the sweep checks) or this.
+    #
+    # A recovery that raises is a failed check too, not an error of the
+    # test: a missing file between two segments, say, is WalCorrupted.
+    try:
+        with DiskMedium(root, base_of, ops=_Unsynced()) as m, _store(m, Clock(_LAST)) as s:
+            latest = {labels: (x.timestamp, x.value) for _, labels, x in s.latest(CPU)}
+            # From the catalog (definitions of series whose segment is gone)
+            # through every surviving segment.
+            labels: dict[int, Labels] = {}
+            logged: list[Sample] = []
+            for record in s._log.read():
+                event = record.event
+                if isinstance(event, SeriesDefined):
+                    labels[event.series_id] = event.labels
+                elif isinstance(event, SampleAppended):
+                    x = event.sample
+                    logged.append((labels[event.series_id], x.timestamp, x.value))
+            return latest, logged
+    except Exception as error:
+        raise AssertionError(f"recovery failed: {error!r}") from error
+
+
+def _check(journal: Journal):
+    """The acknowledgement rule: every call that returned is there, the one that
+    raised may or may not be, and nothing never written is."""
+
+    def check(root) -> None:
+        seen, logged = _recovered(root)
+        # Sample by sample: the log holds exactly what was acknowledged, from
+        # the first sample retention kept on, with the one in flight in its
+        # place or not at all. No duplicate, no gap, nothing invented. Only
+        # a prefix may be gone (TTL deletes the oldest segments); latest,
+        # below, says how much of it had to stay.
+        assert any(
+            logged == full[len(full) - len(logged) :] for full in map(_samples, journal.histories())
+        ), f"the log's samples are no suffix of what was written: {logged}"
+        possible = [*journal.acked, *([journal.inflight] if journal.inflight else [])]
+        batches = [t for kind, t in possible if kind == "batch"]
+        # A suffix may also be too short: every acknowledged sample retention
+        # could not have deleted (its segment's newest sample is at least
+        # this one's, within the TTL) must be among them.
+        now = max((t for t in batches if t <= _LAST), default=0)  # the scenario's clock
+        kept = set(logged)
+        for sample in _samples(journal.acked):
+            assert sample[1] < now - _TTL or sample in kept, f"lost from the log: {sample}"
+        acked = [t for kind, t in journal.acked if kind == "batch"]
+        written = {(Labels.of(lbl), t, v) for b in batches for lbl, t, v in _batch(b)}
+        # Nothing invented: each series shows a sample some batch wrote.
+        for labels, (t, v) in seen.items():
+            assert (labels, t, v) in written, f"never written: {labels} {t} {v}"
+        if not acked:
+            return
+        # The newest acknowledged batch, or the one in flight after it.
+        assert seen.get(Labels.of(B), (0,))[0] >= max(acked), f"batch {max(acked)} missing"
+        # Every acknowledged batch's own series, unless the TTL may have
+        # dropped it: silent since t, it goes at a roll with now - TTL > t.
+        for t in acked:
+            if t > 1 and t >= now - _TTL:
+                assert Labels.of({**CPU, "batch": str(t)}) in seen, f"batch {t} missing"
+        if ("drop", 0) in journal.acked:
+            assert Labels.of(A) not in seen, "an acknowledged drop came back"
+        elif ("batch", 1) in journal.acked and journal.inflight != ("drop", 0) and now - _TTL <= 1:
+            assert Labels.of(A) in seen, "batch 1 missing"
+
+    return check
+
+
+def test_the_scenario_rolls_deletes_drops_and_starts_a_catalog_generation(tmp_path):
+    # What the sweep below cuts the power in: without a failure, every part
+    # of the disk medium's life (several segments, TTL deletes, a drop, a
+    # catalog generation past the first) is in it.
+    journal = Journal()
+    ops = CachingOps(tmp_path / "data")
+    _scenario(journal)(ops)
+    root = ops.crash()
+    with DiskMedium(root, base_of) as m:
+        names = m.names()
+        with _store(m, Clock(_LAST)) as s:
+            segments = s._log.segments()
+    assert len(segments) > 2
+    assert segments[0].start > 0  # TTL deleted the oldest
+    assert catalog_name(0) not in names
+    assert sum(n.startswith("series.") for n in names) == 1
+    assert len(journal.acked) == _LAST + 1
+    _check(journal)(root)
+    # A few hundred calls: the sweep runs the scenario once per call.
+    assert 100 < len(ops.calls) < 400
+
+
+# FileOps' calls, as CachingOps.calls names them (an O_CREAT open is "create").
+_CALL_KINDS = frozenset(
+    {"open", "create", "write", "pread", "fsync", "truncate", "unlink"}
+    | {"sync_directory", "listdir", "mkdir", "fstat_size", "lock", "close"}
+)
+
+
+def test_every_system_call_crash_recovers():
+    journal = Journal()
+    # Every kind of call but truncate, which only a recovery that cuts a torn
+    # tail makes: the checks' restarts, and the ENOSPC restarts below on
+    # CachingOps.
+    kinds = {*_CALL_KINDS} - {"truncate"}
+    calls = for_each_syscall_failure(_scenario(journal), _check(journal), calls=kinds)
+    assert calls > 100
+
+
+class ForgetsCreateSync(CachingOps):
+    """A mutant DiskMedium: a new file's directory is never synced.
+
+    Through the file ops, where WriteAheadLog makes the call (DiskMedium
+    hands it the ops): the sync right after an O_EXCL create returns
+    without doing anything.
+    """
+
+    strict = False  # it breaks the model's rule on purpose
+    _created = False
+
+    def open(self, path, flags, mode=0o644):
+        fd = super().open(path, flags, mode)
+        self._created = bool(flags & os.O_EXCL)
+        return fd
+
+    def sync_directory(self, path):
+        if self._created:
+            self._created = False
+            return
+        super().sync_directory(path)
+
+
+class ForgetsMkdirSync(CachingOps):
+    """A mutant DiskMedium: wal/ is made but neither it nor the root is synced."""
+
+    _skip = 0
+
+    def mkdir(self, path):
+        super().mkdir(path)
+        self._skip = 2
+
+    def sync_directory(self, path):
+        if self._skip:
+            self._skip -= 1
+            return
+        super().sync_directory(path)
+
+
+class ForgetsUnlinkSync(CachingOps):
+    """A mutant DiskMedium: a delete's directory sync is skipped."""
+
+    strict = False  # it breaks the model's rule on purpose
+    _unlinked = False
+
+    def unlink(self, path):
+        super().unlink(path)
+        self._unlinked = True
+
+    def sync_directory(self, path):
+        if self._unlinked:
+            self._unlinked = False
+            return
+        super().sync_directory(path)
+
+
+class ForgetsFsync(CachingOps):
+    """A mutant WriteAheadLog: an append returns without its bytes being durable."""
+
+    def fsync(self, fd):
+        if self._call("fsync"):
+            raise self._fail("fsync")
+
+
+@pytest.mark.parametrize("mutant", [ForgetsCreateSync, ForgetsMkdirSync, ForgetsUnlinkSync])
+def test_a_forgotten_directory_sync_is_caught(mutant):
+    # The sweep is only worth its runtime if it fails on the bugs it exists
+    # for. A forgotten create sync: a segment whose records were synced, in a
+    # directory whose entry for it was not, is gone after a power cut, and
+    # its batches with it (or the catalog, synced later, names series the
+    # log lost). The same for wal/ itself, and for a deleted segment that
+    # comes back beside the catalog generation that outlived it.
+    journal = Journal()
+    with pytest.raises(AssertionError, match="missing|recovery failed"):
+        for_each_syscall_failure(_scenario(journal), _check(journal), ops=mutant)
+
+
+def test_a_forgotten_fsync_is_caught():
+    # An append that returns before its bytes are durable. (An unsynced
+    # truncate is not caught, and needn't be: it brings back a torn tail
+    # recovery cuts again, and the next append's fsync syncs the size
+    # anyway; no crash can tell the two apart.)
+    journal = Journal()
+    with pytest.raises(AssertionError, match="missing|recovery failed"):
+        for_each_syscall_failure(_scenario(journal), _check(journal), ops=ForgetsFsync)
+
+
+@pytest.mark.parametrize("partly", [False, True], ids=["refused", "partly-done"])
+def test_enospc_fails_the_store_and_recovers(tmp_path, partly):
+    # Review Focus 3: the disk fills up during an append or a roll. ENOSPC
+    # is not a power cut: the process lives on, and so does the page cache.
+    # The store must raise (serve's fail-stop, Task 4), and a new process
+    # must recover every acknowledged batch, from the cache as it stands
+    # and from what a power cut after it would leave. A full disk refuses
+    # the whole call, or does part of it: a short write, or a file created
+    # whose fd never came back. Both, at every call that allocates.
+    journal = Journal()
+    probe = CachingOps(tmp_path / "probe")
+    _scenario(journal)(probe)
+    allocating = [i for i, call in enumerate(probe.calls, 1) if call in ALLOCATING]
+    assert {probe.calls[i - 1] for i in allocating} == ALLOCATING
+    cuts = 0
+    for n in allocating:
+        ops = CachingOps(tmp_path / f"run-{n}")
+        ops.fail_after(n, torn=partly, dies=False)
+        with pytest.raises(OSError) as raised:
+            _scenario(journal)(ops)
+        assert not ops.failure_pending
+        if partly and probe.calls[n - 1] == "write":
+            assert "short write" in str(raised.value)
+        else:
+            assert raised.value.errno == errno.ENOSPC
+        # A restart after the fail-stop, with the cache still there: the
+        # recovery runs on the same files, cutting what a short write left,
+        # and the log takes writes again.
+        before = len(ops.calls)
+        with DiskMedium(ops.root, base_of, ops=ops) as m, _store(m, Clock(_LAST)) as s:
+            s.append_batch(_batch(_LAST + 1))
+        cuts += "truncate" in ops.calls[before:]
+        journal.acked.append(("batch", _LAST + 1))
+        _check(journal)(ops.crash())
+    # A short write leaves a torn tail that recovery cuts; a refused one doesn't.
+    assert bool(cuts) == partly
+
+
+def _through_writer(journal: Journal, ops: CachingOps, fatal: list[bool]) -> LogFailed | None:
+    """Batches 1.. through a Writer, as serve sends them; the LogFailed that stopped
+    them, if one did. `journal.opened` is the calls made opening the store."""
+    journal.reset()
+    clock = Clock(1)
+    with DiskMedium(ops.root, base_of, ops=ops) as m:
+        store = _store(m, clock, Retention(ttl_ms=_TTL))
+        journal.opened = len(ops.calls)
+        writer = Writer(store, on_fatal=lambda: fatal.append(True))
+        try:
+            for t in range(1, _LAST + 1):
+                clock.now = t
+                journal.start(("batch", t))
+                future = writer.submit(_batch(t))
+                writer.pump_once()
+                try:
+                    assert not future.result().rejected
+                except LogFailed as failed:
+                    return failed
+                journal.done()
+            return None
+        finally:
+            writer.stop()
+
+
+@pytest.mark.parametrize(
+    ("call", "partly"),
+    [("write", False), ("write", True), ("fsync", False), ("fsync", True)],
+    ids=["enospc", "short-write", "fsync-eio", "fsync-eio-after-sync"],
+)
+def test_a_log_failure_fail_stops_the_writer_and_recovers(tmp_path, call, partly):
+    # Fail-stop is the Writer's, not the store's (writer.py): the store
+    # raises and would take the next batch, e.g. after a refused write,
+    # where nothing is wrong with the file, or after a failed sync of the
+    # audit log, whose poisoned handle refuses only its own appends. Its
+    # memory may be half applied, which only the Writer knows to distrust:
+    # it refuses everything after, and exits (serve's exit 70, Task 4).
+    # At every write (ENOSPC, refused or short) and every fsync (EIO, the
+    # bytes durable or not) once the store is open: the failed batch gets
+    # LogFailed, a later one is refused at once, on_fatal runs, and a
+    # restart, on the cache as it stands and after a power cut, recovers
+    # every acknowledged batch.
+    journal = Journal()
+    _through_writer(journal, probe := CachingOps(tmp_path / "probe"), [])
+    targets = [i for i, c in enumerate(probe.calls, 1) if c == call and i > journal.opened]
+    assert len(targets) > _LAST
+    for n in targets:
+        ops = CachingOps(tmp_path / f"run-{n}")
+        ops.fail_after(n, torn=partly, dies=False)
+        fatal: list[bool] = []
+        failed = _through_writer(journal, ops, fatal)
+        assert failed is not None and fatal == [True], f"no fail-stop at {call} {n}"
+        cause = failed.__cause__
+        assert isinstance(cause, OSError)
+        if call == "fsync":
+            assert cause.errno == errno.EIO
+        elif partly:
+            assert "short write" in str(cause)
+        else:
+            assert cause.errno == errno.ENOSPC
+        # "fsync-eio" passes partly because CachingOps is optimistic about a
+        # failed fsync: the bytes stay in its cache, still dirty, and the
+        # restart's recover() syncs them for real. Linux may instead mark
+        # them clean without writing them (fsyncgate), which no restart in
+        # the same boot can see; ADR 0039 names that limit. What this shows
+        # is the fail-stop and a recovery that holds every acknowledged
+        # batch, not that a lost write is found.
+        with DiskMedium(ops.root, base_of, ops=ops) as m, _store(m, Clock(_LAST)) as s:
+            s.append_batch(_batch(_LAST + 1))
+        journal.acked.append(("batch", _LAST + 1))
+        _check(journal)(ops.crash())
+
+
+def test_a_writer_refuses_every_batch_after_a_log_failure(tmp_path):
+    # The direct case: the store raises ENOSPC at the batch's own write,
+    # and the Writer takes nothing more. The store alone would: the probe
+    # fails the same write on a bare store, whose next batch goes through.
+    probe = CachingOps(tmp_path / "probe")
+    with DiskMedium(probe.root, base_of, ops=probe) as m, _store(m, Clock(1)) as s:
+        opened = len(probe.calls)
+        s.append_batch(_batch(1))
+    write = probe.calls.index("write", opened) + 1 - opened
+    bare = CachingOps(tmp_path / "bare")
+    with DiskMedium(bare.root, base_of, ops=bare) as m, _store(m, Clock(1)) as s:
+        bare.fail_after(write, dies=False)
+        with pytest.raises(OSError) as refused:
+            s.append_batch(_batch(1))
+        assert refused.value.errno == errno.ENOSPC
+        assert s.append_batch(_batch(2)).lsns[0] is not None
+    ops = CachingOps(tmp_path / "data")
+    fatal: list[bool] = []
+    with DiskMedium(ops.root, base_of, ops=ops) as m:
+        writer = Writer(_store(m, Clock(1)), on_fatal=lambda: fatal.append(True))
+        ops.fail_after(write, dies=False)
+        first = writer.submit(_batch(1))
+        writer.pump_once()
+        with pytest.raises(LogFailed) as failed:
+            first.result()
+        assert failed.value.__cause__.errno == errno.ENOSPC
+        assert fatal == [True]
+        with pytest.raises(LogFailed):
+            writer.submit(_batch(2))
+        writer.stop()
+
+
+# --- a power cut inside the restart: the two-phase sweep ---------------------------
+#
+# The sweep above starts from an empty directory, and its checks restart
+# without faults. So no cut ever lands inside a recovery on disk: its sync of
+# what it read, a torn tail's truncate and sync, finish_recovery's deletes (a
+# newest segment without a whole snapshot, a catalog generation partial or
+# stale), or the first roll after it. Here the scenario is cut once at a
+# chosen point (phase 1), and then the restart, with a batch that rolls, is
+# swept call by call on what that cut left (phase 2), under the same rule.
+#
+# Why chosen points rather than phase 1 at every call: every call times every
+# restart call is some 300 x 300 x 2 runs, minutes; the points below are the
+# ones that leave a recovery something to repair, the rest leave a log
+# recovery only reads. Options were that product, random pairs (a seed to
+# chase when one fails), or these.
+
+
+class _Traced(CachingOps):
+    """CachingOps noting the path each open, write, unlink and directory sync acted on,
+    by the call's number (as fail_after counts them)."""
+
+    def __init__(self, root, **kwargs) -> None:
+        super().__init__(root, **kwargs)
+        self.on: dict[int, str] = {}
+        self._fd_paths: dict[int, str] = {}
+
+    def _note(self, path) -> None:
+        self.on[len(self.calls)] = os.path.relpath(os.fspath(path), self.root)
+
+    def open(self, path, flags, mode=0o644):
+        fd = super().open(path, flags, mode)
+        self._fd_paths[fd] = os.fspath(path)
+        self._note(path)
+        return fd
+
+    def write(self, fd, data):
+        wrote = super().write(fd, data)
+        self._note(self._fd_paths[fd])
+        return wrote
+
+    def unlink(self, path):
+        super().unlink(path)
+        self._note(path)
+
+    def sync_directory(self, path):
+        super().sync_directory(path)
+        self._note(path)
+
+
+def _is_segment(path: str) -> bool:
+    return path.startswith("wal/") and path.endswith(".seg")
+
+
+def _second_write_after_create(probe: _Traced, kind, skip: str) -> int:
+    """The second write to the first file `kind` accepts created after the start
+    (not `skip`): a cut there leaves the file begun, its header only."""
+    for n, call in enumerate(probe.calls, 1):
+        path = probe.on.get(n, "")
+        if call == "create" and kind(path) and path != skip:
+            writes = [m for m in range(n + 1, len(probe.calls) + 1) if probe.on.get(m) == path]
+            writes = [m for m in writes if probe.calls[m - 1] == "write"]
+            return writes[1]
+    raise AssertionError(f"no {skip!r}-like file created")
+
+
+def _sync_after_unlink(probe: _Traced, kind) -> int:
+    """The directory sync right after the first unlink of a file `kind` accepts:
+    cut cleanly there, the unlink is undone."""
+    for n, call in enumerate(probe.calls, 1):
+        if call == "unlink" and kind(probe.on[n]):
+            assert probe.calls[n] == "sync_directory"
+            return n + 1
+    raise AssertionError("no such unlink")
+
+
+# Each point: where in phase 1 it cuts, and what a restart on what it left must
+# do (a kind of call the unfaulted restart makes), so the sweep is shown to cut
+# inside it. A roll ("create") always: the batch after the restart rolls.
+_POINTS = {
+    # The last batch's write: torn, a torn tail the restart truncates.
+    "mid-append": (lambda p: max(n for n, c in enumerate(p.calls, 1) if c == "write"), set()),
+    # A new segment with its header and no whole snapshot: deleted at
+    # finish_recovery (a clean cut leaves it with the header only).
+    "mid-roll": (
+        lambda p: _second_write_after_create(p, _is_segment, "wal/" + "0" * 20 + ".seg"),
+        {"unlink"},
+    ),
+    # A TTL delete undone (clean; torn, the sync made it durable): the
+    # segment is back, and goes again at the next roll.
+    "unlink-segment": (lambda p: _sync_after_unlink(p, _is_segment), {"unlink"}),
+    # The old catalog generation's delete undone (clean): stale, deleted at
+    # finish_recovery.
+    "unlink-catalog": (
+        lambda p: _sync_after_unlink(p, lambda path: path.startswith("series.")),
+        {"unlink"},
+    ),
+    # A generation begun and not ended: partial, deleted at finish_recovery.
+    "mid-compaction": (
+        lambda p: _second_write_after_create(
+            p, lambda path: path.startswith("series."), catalog_name(0)
+        ),
+        {"unlink"},
+    ),
+}
+
+
+def _first_cut(tmp_path, n: int, torn: bool) -> tuple[Journal, object]:
+    """Phase 1: the scenario cut at call n; its journal (the batch in flight
+    resolved by what the cut left) and the directory."""
+    journal = Journal()
+    ops = CachingOps(tmp_path / "first")
+    ops.fail_after(n, torn=torn)
+    with pytest.raises(Exception):  # noqa: B017 (the cut, whichever call met it)
+        _scenario(journal)(ops)
+    assert not ops.failure_pending
+    root = ops.crash(writeback=torn)
+    _check(journal)(_copy(root, tmp_path / "checked"))
+    # The batch in flight is in the log or not, for good: the restart can
+    # neither add it nor (it is the newest) let retention take it. Resolved
+    # once, on a copy, so phase 2's rule has one uncertain batch, its own.
+    if journal.inflight is not None:
+        _, logged = _recovered(_copy(root, tmp_path / "resolved"))
+        assert journal.inflight[0] == "batch", "a point cut the drop"
+        if set(_samples([journal.inflight])) <= set(logged):
+            journal.done()
+        journal.inflight = None
+    return journal, root
+
+
+def _copy(root, to):
+    shutil.copytree(root, to)
+    return to
+
+
+def _restart(base: list[Op], journal: Journal):
+    """Phase 2: a new process on the cut directory, and two batches (a roll).
+
+    At the clock of the newest batch phase 1 acknowledged, as the rule's
+    `now` assumes: a later clock would let retention take that batch too,
+    which the rule (rightly, at its clock) calls lost."""
+    clock = max((t for kind, t in base if kind == "batch"), default=1)
+
+    def scenario(ops: CachingOps) -> None:
+        journal.acked, journal.inflight = list(base), None
+        with (
+            DiskMedium(ops.root, base_of, ops=ops) as m,
+            _store(m, Clock(clock), Retention(ttl_ms=_TTL)) as s,
+        ):
+            for t in (_LAST + 1, _LAST + 2):
+                journal.send(s, t)
+
+    return scenario
+
+
+@pytest.mark.parametrize("point", list(_POINTS))
+@pytest.mark.parametrize("torn", [False, True], ids=["clean", "torn"])
+def test_a_power_cut_inside_the_restart_after_a_power_cut_recovers(tmp_path, point, torn):
+    probe = _Traced(tmp_path / "probe")
+    _scenario(Journal())(probe)
+    where, repairs = _POINTS[point]
+    journal, root = _first_cut(tmp_path, where(probe), torn)
+    base = list(journal.acked)
+    # The restart, unfaulted, makes the repairs this point needs, and rolls;
+    # a torn write mid-append leaves a tail it cuts.
+    sample = _Traced(tmp_path / "sample", seed=root)
+    _restart(base, Journal())(sample)
+    made = set(sample.calls)
+    expected = {"create", "fsync"} | repairs
+    if torn and point.startswith("unlink"):
+        expected -= repairs  # the torn sync made the delete durable: nothing back
+    if torn and point == "mid-append":
+        expected |= {"truncate"}
+    assert expected <= made, sorted(expected - made)
+    assert any(_is_segment(p) for n, p in sample.on.items() if sample.calls[n - 1] == "create")
+    calls = for_each_syscall_failure(
+        _restart(base, journal),
+        _check(journal),
+        ops=lambda r: CachingOps(r, seed=root),
+    )
+    assert calls == len(sample.calls)
+
+
+def test_the_restart_sweep_catches_a_restart_that_forgets_its_fsyncs(tmp_path):
+    # Phase 2's rule has teeth: a restart whose appends return before their
+    # bytes are durable loses an acknowledged batch, or the snapshot of the
+    # segment its roll began, at a later cut.
+    probe = _Traced(tmp_path / "probe")
+    _scenario(Journal())(probe)
+    journal, root = _first_cut(tmp_path, _POINTS["mid-roll"][0](probe), torn=False)
+    base = list(journal.acked)
+    with pytest.raises(AssertionError, match="missing|lost|recovery failed"):
+        for_each_syscall_failure(
+            _restart(base, journal), _check(journal), ops=lambda r: ForgetsFsync(r, seed=root)
+        )
+
+
+# --- the model itself: CachingOps keeps only what a power cut keeps -------------
+
+
+def _tree(root) -> dict[str, bytes | None]:
+    found: dict[str, bytes | None] = {}
+    for parent, dirs, files in os.walk(root):
+        for d in dirs:
+            found[os.path.relpath(os.path.join(parent, d), root)] = None
+        for f in files:
+            with open(os.path.join(parent, f), "rb") as raw:
+                found[os.path.relpath(os.path.join(parent, f), root)] = raw.read()
+    return found
+
+
+_NEW = os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL
+
+
+def test_an_unsynced_create_is_lost_and_a_synced_one_kept(tmp_path):
+    ops = CachingOps(tmp_path / "d", strict=False)
+    root = str(ops.root)
+    kept = ops.open(f"{root}/kept", _NEW)
+    ops.write(kept, b"abc")
+    ops.fsync(kept)
+    ops.sync_directory(root)
+    lost = ops.open(f"{root}/lost", _NEW)
+    ops.write(lost, b"xyz")
+    ops.fsync(lost)  # its data, not its name
+    assert _tree(ops.crash()) == {"kept": b"abc"}
+
+
+def test_unsynced_bytes_are_lost_unless_written_back(tmp_path):
+    for writeback, expected in ((False, b"ab"), (True, b"abcd")):
+        ops = CachingOps(tmp_path / f"wb-{writeback}")
+        root = str(ops.root)
+        fd = ops.open(f"{root}/f", _NEW)
+        ops.sync_directory(root)
+        ops.write(fd, b"ab")
+        ops.fsync(fd)
+        ops.write(fd, b"cd")
+        assert ops.fstat_size(fd) == 4 and ops.pread(fd, 3, 1) == b"bcd"
+        assert _tree(ops.crash(writeback=writeback)) == {"f": expected}
+
+
+def test_an_unsynced_unlink_or_truncate_is_undone(tmp_path):
+    ops = CachingOps(tmp_path / "d", strict=False)
+    root = str(ops.root)
+    ops.mkdir(f"{root}/sub")
+    ops.sync_directory(root)
+    fd = ops.open(f"{root}/sub/f", _NEW)
+    ops.write(fd, b"abcd")
+    ops.fsync(fd)
+    ops.sync_directory(f"{root}/sub")
+    ops.truncate(fd, 1)
+    ops.close(fd)
+    ops.unlink(f"{root}/sub/f")
+    assert ops.listdir(f"{root}/sub") == []
+    assert _tree(ops.crash()) == {"sub": None, "sub/f": b"abcd"}
+
+
+def test_an_unsynced_mkdir_takes_its_files_with_it(tmp_path):
+    ops = CachingOps(tmp_path / "d", strict=False)
+    root = str(ops.root)
+    ops.mkdir(f"{root}/sub")
+    fd = ops.open(f"{root}/sub/f", _NEW)
+    ops.fsync(fd)
+    ops.sync_directory(f"{root}/sub")
+    assert _tree(ops.crash()) == {}
+
+
+def test_the_model_refuses_what_the_system_would(tmp_path):
+    ops = CachingOps(tmp_path / "d", strict=False)
+    root = str(ops.root)
+    fd = ops.open(f"{root}/f", _NEW)
+    with pytest.raises(FileExistsError):
+        ops.open(f"{root}/f", _NEW)
+    with pytest.raises(FileExistsError):
+        ops.mkdir(f"{root}/f")
+    with pytest.raises(FileNotFoundError):
+        ops.open(f"{root}/g", os.O_RDONLY)
+    with pytest.raises(FileNotFoundError):
+        ops.unlink(f"{root}/g")
+    with pytest.raises(NotADirectoryError):
+        ops.open(f"{root}/f/x", _NEW)
+    with pytest.raises(NotADirectoryError):
+        ops.open(f"{root}/f", os.O_RDONLY | os.O_DIRECTORY)
+    with pytest.raises(NotADirectoryError):
+        ops.listdir(f"{root}/f")
+    with pytest.raises(IsADirectoryError):
+        ops.open(root, os.O_RDWR)
+    with pytest.raises(OSError, match="outside"):
+        ops.open(str(tmp_path), os.O_RDONLY)
+    # One flock per file: a second holder is refused until the first closes.
+    first = ops.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    second = ops.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    ops.lock(first)
+    with pytest.raises(BlockingIOError):
+        ops.lock(second)
+    ops.close(first)
+    ops.lock(second)
+    ops.close(fd)
+    with pytest.raises(OSError) as closed:
+        ops.close(fd)
+    assert closed.value.errno == errno.EBADF
+
+
+def test_a_crashed_model_refuses_every_call(tmp_path):
+    # Like MemoryMedium after crash(): the old process's handles are dead,
+    # and a test that used them would see a state no restart could.
+    ops = CachingOps(tmp_path / "d")
+    fd = ops.open(str(ops.root), os.O_RDONLY | os.O_DIRECTORY)
+    ops.crash()
+    with pytest.raises(RuntimeError):
+        ops.listdir(str(ops.root))
+    with pytest.raises(RuntimeError):
+        ops.crash()
+    ops.close(fd)  # closing a dead process's handle changes nothing
+
+
+def test_fail_after_counts_every_call_and_fires_once(tmp_path):
+    ops = CachingOps(tmp_path / "d")
+    with pytest.raises(ValueError):
+        ops.fail_after(0)
+    ops.fail_after(2, dies=False)
+    root = str(ops.root)
+    assert ops.failure_pending
+    ops.listdir(root)
+    with pytest.raises(OSError) as failed:
+        ops.listdir(root)
+    assert failed.value.errno == errno.EIO
+    assert not ops.failure_pending
+    assert ops.listdir(root) == []  # the process lives on
+    assert ops.calls == ["listdir"] * 3
+
+
+def test_a_power_cut_kills_the_process_mid_call(tmp_path):
+    # Torn: the call reached the disk (for a write, half its bytes reached
+    # the cache), then the power went before it returned. Every later call
+    # fails: the process is gone.
+    ops = CachingOps(tmp_path / "d")
+    root = str(ops.root)
+    fd = ops.open(f"{root}/f", _NEW)
+    ops.sync_directory(root)
+    ops.fail_after(1, torn=True)
+    with pytest.raises(OSError) as failed:
+        ops.write(fd, b"abcd")
+    assert failed.value.errno == errno.ENOSPC
+    with pytest.raises(RuntimeError):
+        ops.fsync(fd)
+    ops.close(fd)
+    assert _tree(ops.crash(writeback=True)) == {"f": b"ab"}
+
+
+def test_a_torn_call_that_fails_by_itself_still_cuts_the_power(tmp_path):
+    # The WAL's O_EXCL create of a file that exists fails by itself; as the
+    # torn call of a power cut it must still cut, or the process would live
+    # on past its own death and the sweep would think the scenario caught it.
+    ops = CachingOps(tmp_path / "d", strict=False)
+    root = str(ops.root)
+    ops.close(ops.open(f"{root}/f", _NEW))
+    ops.fail_after(1, torn=True)
+    with pytest.raises(OSError) as failed:
+        ops.open(f"{root}/f", _NEW)
+    assert failed.value.errno == errno.ENOSPC
+    with pytest.raises(RuntimeError):
+        ops.listdir(root)
+
+
+def test_a_create_or_unlink_not_followed_by_its_sync_is_refused(tmp_path):
+    # The model's own rule (see CachingOps): a call between the change and
+    # its sync would open states it can't produce.
+    ops = CachingOps(tmp_path / "d")
+    root = str(ops.root)
+    ops.mkdir(f"{root}/sub")
+    fd = ops.open(f"{root}/sub/f", _NEW)
+    with pytest.raises(AssertionError, match="write after a create"):
+        ops.write(fd, b"x")
+    ops = CachingOps(tmp_path / "e")
+    root = str(ops.root)
+    ops.mkdir(f"{root}/sub")
+    ops.open(f"{root}/sub/f", _NEW)
+    with pytest.raises(AssertionError, match="synced after a create"):
+        ops.sync_directory(root)
+    ops = CachingOps(tmp_path / "f")
+    root = str(ops.root)
+    fd = ops.open(f"{root}/f", _NEW)
+    ops.sync_directory(root)  # the rule met: the next call may be anything
+    ops.close(fd)
+    ops.unlink(f"{root}/f")
+    with pytest.raises(AssertionError, match="listdir after an unlink"):
+        ops.listdir(root)
+
+
+def test_a_seeded_model_starts_from_the_directory_all_of_it_durable(tmp_path):
+    # The two-phase sweep restarts on what a first crash left: the model
+    # loads it, every entry and byte durable, so a cut before any sync of
+    # the restart still finds it whole.
+    seed = tmp_path / "seed"
+    (seed / "sub").mkdir(parents=True)
+    (seed / "sub" / "f").write_bytes(b"abc")
+    (seed / "g").write_bytes(b"")
+    ops = CachingOps(tmp_path / "d", seed=seed)
+    root = str(ops.root)
+    assert sorted(ops.listdir(root)) == ["g", "sub"]
+    fd = ops.open(f"{root}/sub/f", os.O_RDWR | os.O_APPEND)
+    assert ops.pread(fd, 3, 0) == b"abc"
+    ops.write(fd, b"de")  # unsynced: gone after the cut
+    assert _tree(ops.crash()) == _tree(seed)

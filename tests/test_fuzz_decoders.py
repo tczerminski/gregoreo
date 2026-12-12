@@ -81,7 +81,6 @@ from gregoreo.infrastructure.audit_log import (
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
     RecordType,
-    WalEventLog,
     _encode_delivery,
     _encode_str,
     decode_record,
@@ -89,6 +88,7 @@ from gregoreo.infrastructure.event_log import (
     encode_config,
     encode_delivery_failing,
     encode_delivery_restored,
+    encode_events,
     encode_ha_config_applied,
     encode_retention_forced,
     encode_series_dropped,
@@ -149,7 +149,7 @@ def _encode(events) -> bytes:
     if len(events) == 1 and isinstance(events[0], DeliveryRestored):
         return encode_delivery_restored(events[0])
     assert all(isinstance(e, SampleAppended | SeriesDefined | HaLeaderChanged) for e in events)
-    return WalEventLog.encode(events).data
+    return encode_events(events).data
 
 
 def _decodes_exactly_or_refuses(payload: bytes, rtype: int) -> None:
@@ -374,7 +374,7 @@ _HA_CHANGES = (
 
 @given(st.lists(_HA_CHANGES, min_size=1, max_size=4))
 def test_a_valid_leader_change_round_trips(changes):
-    payload = WalEventLog.encode(changes).data
+    payload = encode_events(changes).data
     assert [r.event for r in decode_record(_LSN, RecordType.EVENTS, payload)] == changes
 
 

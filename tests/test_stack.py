@@ -8,6 +8,7 @@ from bench.stack import (
     parse_time,
     promql_rule,
     rules_yaml,
+    run_plan,
 )
 from bench.workload import Anomaly, Workload
 from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
@@ -313,8 +314,31 @@ def test_text_protocol_carries_the_replica_label_too(recorder, tmp_path):
     assert all(b.count('gregoreo_cluster="bench"') == 5 for b in bodies)
 
 
+def test_small_segments_and_ttl_reach_gregoreo_only(recorder, tmp_path):
+    workload = Workload.generate("mixed", 5, 30, 7)
+    _run_both(tmp_path, workload, ticks=1, segment_size=65536, ttl_ms=60_000)
+
+    vm_args, node_args = _Proc.started
+    assert "--segment-size=65536" in node_args
+    assert "--ttl-ms=60000" in node_args
+    assert not any(a.startswith(("--segment-size", "--ttl-ms")) for a in vm_args)
+
+
+def test_the_plan_gives_the_log_sizes_to_gregoreo_only():
+    plan = run_plan(STACK_PRESETS["quick"], segment_size=65536, ttl_ms=60_000)
+    assert {c.system for c in plan} == {"vm", "gregoreo"}
+    for c in plan:
+        expected = (65536, 60_000) if c.system == "gregoreo" else (None, None)
+        assert (c.segment_size, c.ttl_ms) == expected
+    assert all((c.segment_size, c.ttl_ms) == (None, None) for c in run_plan(STACK_PRESETS["quick"]))
+
+
 def test_config_names_say_how_the_stack_was_fed():
     assert StackConfig("vm", 10, 0).name == "vm-n10-k0"
+    assert (
+        StackConfig("gregoreo", 10, 0, segment_size=65536, ttl_ms=60_000).name
+        == "gregoreo-n10-k0-seg65536-ttl60000ms"
+    )
     assert StackConfig("vm", 10, 0, protocol="text", ha=True).name == "vm-n10-k0-text-ha"
     with pytest.raises(ValueError, match="protocol"):
         StackConfig("vm", 10, 0, protocol="json")

@@ -1,6 +1,7 @@
 # 23. Core first, over a storage medium port
 
-- Status: Accepted
+- Status: Accepted; refined by [0039](0039-the-disk-medium.md) (the disk
+  medium, and two more crash-test levels below the model)
 - Date: 2026-12-10
 
 ## Context
@@ -16,6 +17,8 @@ can only be provoked by killing processes.
   flat set of named `RecordFile`s. `RecordFile` is the surface
   `WriteAheadLog` already has (`recover`, `read`, `append`, `end`, `close`),
   so the WAL is a `RecordFile` unchanged. A disk medium comes later.
+  (It came: `DiskMedium`, ADR 0039. The WAL gained a base, taken from
+  the file name.)
 - **LSN arithmetic is identical across media.** An LSN is a byte offset,
   header included; a file may start at a `base`, its first record's LSN.
 - **The memory medium models crashes.** `crash()` returns what a restart
@@ -44,3 +47,5 @@ can only be provoked by killing processes.
 - The model can be wrong about the disk; the shared contract tests are what
   keep it honest, and must grow with every rule the core relies on.
 - `WriteAheadLog` is not modified; it is only checked against the protocol.
+  (Superseded by 0039: it gained a base, system calls through `FileOps`,
+  `O_APPEND` with a size check, and a handle poisoned by a failed fsync.)

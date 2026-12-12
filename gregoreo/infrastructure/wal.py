@@ -1,9 +1,12 @@
 import fcntl
-import mmap
 import os
 import struct
 import zlib
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)
+    from gregoreo.infrastructure.disk_medium import FileOps
 
 # Why a cap at all: recovery reads a length from a header it can't trust
 # yet. Without a cap a corrupted length could make it allocate gigabytes;
@@ -50,6 +53,14 @@ if hasattr(fcntl, "F_FULLFSYNC"):
         # Much slower than fsync (it is most of an append's cost, see the
         # benchmark), but fsync alone would make "durable" a lie on macOS.
         fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+
+    # A directory's entries need the drive flushed as much as a file's data:
+    # a retention unlink or a stale catalog generation's delete that sits in
+    # the drive's cache comes back after a power cut, beside the generation
+    # that replaced it, and the store can't start. F_FULLFSYNC works on a
+    # directory's fd. Options were a plain fsync (what this did: the entry
+    # reaches the drive, not its platter) or this.
+    _flush_directory = sync  # pragma: no cover (macOS only, see above)
 else:  # pragma: no cover (Linux only, see above)
     SYNC_METHOD = "fdatasync"
 
@@ -59,12 +70,22 @@ else:  # pragma: no cover (Linux only, see above)
         # to read appended records back) but skips timestamps nobody reads.
         os.fdatasync(fd)
 
+    # fsync, not fdatasync: a directory's entries are what must be durable,
+    # and fsync on the directory's fd is the call POSIX and the kernel
+    # document for it; fdatasync on a directory is left to each filesystem.
+    def _flush_directory(fd: int) -> None:
+        os.fsync(fd)
+
 
 def sync_directory(path: str | os.PathLike) -> None:
-    """Make changes to a directory's entries (e.g. a rename) durable."""
-    fd = os.open(path, os.O_RDONLY)
+    """Make changes to a directory's entries (a create, an unlink) durable."""
+    # O_DIRECTORY: a file at the path is NotADirectoryError here, not a file
+    # synced in the directory's place (a stray file named `wal`, say), which
+    # would make a later create in "it" look durable. O_CLOEXEC as for every
+    # fd we open: a child process must not inherit it.
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     try:
-        os.fsync(fd)
+        _flush_directory(fd)
     finally:
         os.close(fd)
 
@@ -74,8 +95,8 @@ class WalCorrupted(Exception):
 
 
 class _InvalidRecord(Exception):
-    def __init__(self, offset: int) -> None:
-        self.offset = offset
+    def __init__(self, lsn: int) -> None:
+        self.lsn = lsn
 
 
 def _checksum(payload: bytes, rtype: int, lsn: int) -> int:
@@ -88,46 +109,134 @@ class WriteAheadLog:
     `recover` runs once at startup: it validates the whole file, cuts off a
     torn tail and establishes the write position. Until then `append` and
     `read` refuse to run, so nothing is ever written after a torn record.
+
+    `base`: the first record's LSN; a record's LSN is `base` plus its offset
+    in the file. A segment of a longer log starts where the previous one
+    ended (docs/adr/0023), and its name says where (tenant_log.base_of), so
+    the file holds only records, as the model does. The CRC covers the LSN,
+    so a file read with another base is not read as records.
+
+    `ops`: every system call goes through it (disk_medium.FileOps), so a
+    crash sweep can fail each one; the default makes the real calls.
     """
 
-    def __init__(self, path: str | os.PathLike) -> None:
+    def __init__(
+        self, path: str | os.PathLike, base: int = 0, *, ops: FileOps | None = None
+    ) -> None:
+        if ops is None:
+            # Imported here, not at the top: disk_medium imports this module
+            # (DiskMedium opens WriteAheadLogs), so a top-level import either
+            # way is a cycle. Options were moving FileOps here (but it is the
+            # medium's port to the OS, the WAL is one of its users) or this.
+            from gregoreo.infrastructure.disk_medium import FileOps
+
+            ops = FileOps()
+        self._ops = ops
+        self._base = base
+        # O_APPEND: every write lands at the file's end, which is where the
+        # next record goes. The options were a positioned write (pwritev at
+        # the LSN, what the WAL did before it had a base) or this, which
+        # needs one call fewer from FileOps. It relies on the file ending at
+        # the log's end, which append checks first (see there).
+        flags = os.O_RDWR | os.O_APPEND | os.O_CLOEXEC
         try:
-            self._fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC, 0o644)
+            self._fd = ops.open(path, flags | os.O_CREAT | os.O_EXCL, 0o644)
         except FileExistsError:
-            self._fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+            self._fd = ops.open(path, flags, 0o644)
         else:
             # A new file's name lives in its directory: without this, a crash
             # could lose the whole log even though every record was synced.
-            # Once, on creation: the log is never renamed or replaced, so no
-            # later directory change needs to be durable. Keeping the store to
-            # this one file (no temp files, no rename-over, no side files) is a
-            # deliberate choice for operational simplicity.
+            # Once, on creation: a file is never renamed or replaced, so no
+            # later directory change of its own needs to be durable (a
+            # delete is the medium's, which syncs it).
             try:
-                sync_directory(os.path.dirname(os.path.abspath(path)))
+                ops.sync_directory(os.path.dirname(os.path.abspath(path)))
             except BaseException:
-                os.close(self._fd)
+                ops.close(self._fd)
                 raise
         self._lsn: int | None = None
         self._torn_at: int | None = None
+        self._sync_failed = False
+        self._closed = False
 
     @property
     def end(self) -> int:
-        """Offset just past the last durable record."""
+        """LSN just past the last durable record."""
+        self._check_open()
         if self._lsn is None:
             raise RuntimeError("WAL not recovered yet")
         return self._lsn
 
     def close(self) -> None:
-        os.close(self._fd)
+        """Release the file; a second close is nothing, and every other call raises."""
+        # Marked before the close: close(2) frees the fd number even when it
+        # reports an error, so the handle must not use it again either way.
+        if self._closed:
+            return
+        self._closed = True
+        self._ops.close(self._fd)
+
+    def _check_open(self) -> None:
+        # The fd number is free once closed, and the next open in the
+        # process (another segment, the medium's lock) may get it: a call
+        # through a closed handle would act on that file. Options were
+        # setting _fd to -1 (EBADF from the system, but only on calls that
+        # reach it; recover's bookkeeping and end would still answer) or a
+        # flag every entry point checks (this).
+        if self._closed:
+            raise RuntimeError("WAL closed")
+
+    def _check_synced(self) -> None:
+        self._check_open()
+        # fsyncgate: after a failed fsync, Linux may mark the dirty pages
+        # clean without ever writing them. This handle's view (the page
+        # cache) then holds bytes the disk may not: a recover() here would
+        # read them back and treat them as durable, and append after them.
+        # So a failed sync poisons the handle for good, and the process
+        # fail-stops (the Writer, exit 70): nothing more is built on what
+        # this handle has seen. A new process is no oracle either: it reads
+        # the same page cache, so if the kernel kept the pages and marked
+        # them clean, its recover() reads them, syncs (nothing to write) and
+        # trusts them. Only reads that bypass the cache (O_DIRECT) or a
+        # reboot would show what the disk has (docs/adr/0039, its limit).
+        # What the poison buys is that this process never adds to the
+        # damage. PostgreSQL panics on a failed fsync for the same reason.
+        # Options were retrying the sync (it reports success on the pages
+        # it dropped) or recovering in place (above); both build on data
+        # the kernel may already have lost.
+        if self._sync_failed:
+            raise OSError("WAL - a sync failed; only a new process may reopen this file")
+
+    def _sync(self) -> None:
+        try:
+            self._ops.fsync(self._fd)
+        except BaseException:
+            self._sync_failed = True
+            raise
 
     def append(self, rtype: int, payload: bytes) -> int:
         """Write one record durably; returns its LSN once it is on disk."""
+        self._check_synced()
         lsn = self.end
         if len(payload) > MAX_PAYLOAD_SIZE:
             raise ValueError("WAL - payload too large")
+        # The file must end at the log's end: an O_APPEND write goes to the
+        # file's end, wherever that is. After a failed append it doesn't (a
+        # short write's bytes, or a whole record whose sync failed, are in
+        # the file), and a record written after them would sit at an offset
+        # its LSN doesn't name: recovery would take it for a torn tail and
+        # cut it, an acknowledged record lost. Refused instead, until
+        # recover() cuts the unacknowledged bytes (after a short write; a
+        # failed sync is final for the handle, see _check_synced). One
+        # fstat per append, nothing beside the sync.
+        if self._ops.fstat_size(self._fd) != lsn - self._base:
+            raise OSError("WAL - the file does not end at the log's end; recover it")
         header = _HEADER.pack(_checksum(payload, rtype, lsn), len(payload), lsn, rtype)
-        wrote = os.pwritev(self._fd, [header, payload], lsn)
-        if wrote < len(header) + len(payload):
+        # One write, so the record is one system call: a crash sweep then
+        # sees a record as written or not, plus a torn part of it.
+        record = header + payload
+        wrote = self._ops.write(self._fd, record)
+        if wrote < len(record):
             raise OSError("WAL - short write")
         # One sync per record, before append returns (docs/adr/0003, 0013). This is the simplest
         # rule that makes "append returned" mean "durable", and recovery
@@ -139,7 +248,7 @@ class WriteAheadLog:
         # reach the disk out of order and break the torn-tail rule. Skipping
         # the sync for "unimportant" records (Delivered, say) is out for the
         # same reason: a later synced record after an unsynced one breaks it.
-        sync(self._fd)
+        self._sync()
         self._lsn = lsn + wrote
         return lsn
 
@@ -156,30 +265,50 @@ class WriteAheadLog:
         until then the file is not recovered: append refuses, read stops at
         the tail.
         """
+        self._check_synced()
         self._lsn = None
         self._torn_at = None
-        size = os.fstat(self._fd).st_size
-        end = size
+        end = self._base + self._ops.fstat_size(self._fd)
         try:
-            yield from self._scan(0, size)
+            yield from self._scan(self._base, end)
         except _InvalidRecord as invalid:
             if strict:
-                raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+                raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
             # Every append is synced before the next one starts, so a torn
             # write is always the last thing in the file. If any valid record
             # follows the invalid one, this was not a torn write: it is
             # corruption of acknowledged data, and truncating would lose it.
-            if self._valid_record_after(invalid.offset, size):
-                raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+            if self._valid_record_after(invalid.lsn, end):
+                raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
             if not cut:
-                self._torn_at = invalid.offset
+                self._torn_at = invalid.lsn
                 return
             # A torn tail was never acknowledged (its append didn't return),
             # so cutting it off loses nothing anyone was promised. The other
             # option, refusing to start, would turn every power cut during a
             # write into manual work.
-            self._truncate(invalid.offset)
-            end = invalid.offset
+            self._truncate(invalid.lsn)  # and syncs
+            end = invalid.lsn
+        else:
+            # What was just read came from the page cache, which may hold
+            # records the disk doesn't: a writer killed between write and
+            # fsync, or whose fsync failed. Taken as the log's, they must be
+            # durable before anything is built on them, and the next thing
+            # may be in another file (a roll starts the next segment at this
+            # one's end) that never syncs this one: a power cut would then
+            # leave a gap. Options were syncing before a roll only (every
+            # later path relying on a file's end would have to remember) or
+            # here, once per writable file per start. Not free: on macOS
+            # F_FULLFSYNC flushes the drive's cache even when nothing of
+            # this file is dirty.
+            #
+            # Not when `strict`: a closed segment can't hold unsynced bytes.
+            # Every append was synced, and the restart that last found it
+            # active synced it here before anything rolled past it; so a
+            # sync per closed segment would buy nothing, at a drive flush
+            # each, on every start.
+            if not strict:
+                self._sync()
         self._lsn = end
 
     def cut_tail(self, at: int | None = None) -> None:
@@ -188,16 +317,17 @@ class WriteAheadLog:
         `at`: cut from the record at this LSN on (see RecordFile.cut_tail);
         ValueError if no record starts there and it is not the valid end.
         """
+        self._check_open()
         if at is None:
             if self._torn_at is None:
                 return
             at = self._torn_at
         else:
             valid = self._torn_at if self._torn_at is not None else self.end
-            # A record's LSN is its offset, so scanning from `at` to the
+            # A record's LSN names its position, so scanning from `at` to the
             # valid end succeeds exactly when a record starts there.
             try:
-                if not 0 <= at <= valid:
+                if not self._base <= at <= valid:
                     raise _InvalidRecord(at)
                 for _ in self._scan(at, valid):
                     pass
@@ -213,54 +343,69 @@ class WriteAheadLog:
         up to it. A log that defers its repairs until its reader has checked
         everything (the store's replay, see EventLog.finish_recovery) reads
         its records before the cut; append still refuses until then.
+
+        A `start` before the base is no record's, as one inside a record:
+        WalCorrupted, as on the model.
         """
+        self._check_synced()
         stop = self._torn_at if self._torn_at is not None else self.end
         try:
+            if start < self._base:
+                raise _InvalidRecord(start)
             yield from self._scan(start, stop)
         except _InvalidRecord as invalid:
-            raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+            raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
 
-    def _valid_record_after(self, offset: int, size: int) -> bool:
-        """Whether any valid record starts after `offset`.
+    def _valid_record_after(self, lsn: int, end: int) -> bool:
+        """Whether any valid record starts after `lsn`.
 
         The length of the invalid record can't be trusted, so there is no way
         to jump over it. Instead, every later position is tried as the start
-        of a record: since a record's LSN is its own offset, a header whose
-        LSN equals its position and whose checksum matches is a real record,
-        not a coincidence. Only runs when recovery hits an invalid record.
+        of a record: since a record's LSN names its own position, a header
+        whose LSN equals its position and whose checksum matches is a real
+        record, not a coincidence. Only runs when recovery hits an invalid
+        record.
         """
-        if size - offset <= _HEADER.size:
+        if end - lsn <= _HEADER.size:
             return False
-        with mmap.mmap(self._fd, size, access=mmap.ACCESS_READ) as data:
-            for pos in range(offset + 1, size - _HEADER.size + 1):
-                checksum, length, lsn, rtype = _HEADER.unpack_from(data, pos)
-                if lsn != pos or length > MAX_PAYLOAD_SIZE:
-                    continue
-                start = pos + _HEADER.size
-                if start + length > size:
-                    continue
-                if checksum == _checksum(data[start : start + length], rtype, lsn):
-                    return True
+        # Read whole through FileOps, not mmap'd: a mapping is a system call
+        # a crash sweep couldn't see. At most one segment (64 MiB by default),
+        # once, and only when recovery found an invalid record.
+        offset = lsn - self._base
+        data = self._ops.pread(self._fd, end - lsn, offset)
+        for pos in range(1, len(data) - _HEADER.size + 1):
+            checksum, length, record_lsn, rtype = _HEADER.unpack_from(data, pos)
+            if record_lsn != lsn + pos or length > MAX_PAYLOAD_SIZE:
+                continue
+            start = pos + _HEADER.size
+            if start + length > len(data):
+                continue
+            if checksum == _checksum(data[start : start + length], rtype, record_lsn):
+                return True
         return False
 
     def _scan(self, start: int, stop: int) -> Iterator[tuple[int, int, bytes]]:
-        offset = start
-        while offset < stop:
-            header = os.pread(self._fd, _HEADER.size, offset)
+        """Records with LSNs in [start, stop); the file's offset is LSN - base."""
+        lsn = start
+        while lsn < stop:
+            offset = lsn - self._base
+            header = self._ops.pread(self._fd, _HEADER.size, offset)
             if len(header) < _HEADER.size:
-                raise _InvalidRecord(offset)
-            checksum, length, lsn, rtype = _HEADER.unpack(header)
-            payload = os.pread(self._fd, min(length, MAX_PAYLOAD_SIZE), offset + _HEADER.size)
+                raise _InvalidRecord(lsn)
+            checksum, length, stored, rtype = _HEADER.unpack(header)
+            payload = self._ops.pread(
+                self._fd, min(length, MAX_PAYLOAD_SIZE), offset + _HEADER.size
+            )
             valid = (
-                offset == lsn
+                stored == lsn
                 and MAX_PAYLOAD_SIZE >= length == len(payload)
                 and checksum == _checksum(payload, rtype, lsn)
             )
             if not valid:
-                raise _InvalidRecord(offset)
+                raise _InvalidRecord(lsn)
             yield lsn, rtype, payload
-            offset += _HEADER.size + length
+            lsn += _HEADER.size + length
 
-    def _truncate(self, offset: int) -> None:
-        os.ftruncate(self._fd, offset)
-        sync(self._fd)
+    def _truncate(self, lsn: int) -> None:
+        self._ops.truncate(self._fd, lsn - self._base)
+        self._sync()

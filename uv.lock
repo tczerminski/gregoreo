@@ -407,6 +407,7 @@ bench = [
 ]
 dev = [
     { name = "cramjam" },
+    { name = "docker" },
     { name = "hypothesis" },
     { name = "protobuf" },
     { name = "pytest" },
@@ -427,6 +428,7 @@ bench = [
 ]
 dev = [
     { name = "cramjam", specifier = ">=2.15.0" },
+    { name = "docker", specifier = ">=7.2.0" },
     { name = "hypothesis", specifier = ">=6.170.40" },
     { name = "protobuf", specifier = ">=7.37.0" },
     { name = "pytest", specifier = ">=9.2.0" },

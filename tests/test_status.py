@@ -33,10 +33,10 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.domain.problems import Problem
-from gregoreo.infrastructure.event_log import WalEventLog
 from gregoreo.infrastructure.http_ingest import PATH, serve
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.status import StatusView, render_status, series_text
+from tests.stores import memory_events
 
 WAIT = 10  # seconds: only ever reached when a test is already failing
 POISON = 666.0
@@ -276,7 +276,7 @@ class Notifier:
 
 
 def _store(medium, checks, notifier) -> TimeSeriesStore:
-    return TimeSeriesStore(WalEventLog(medium.open("log")), checks, notifier, lambda: AT)
+    return open_memory_store(medium, checks, notifier, lambda: AT)
 
 
 def _sample(instance: str, timestamp: int, value: float):
@@ -284,9 +284,10 @@ def _sample(instance: str, timestamp: int, value: float):
 
 
 def test_an_empty_store_s_view():
-    # No checks, so not even a ConfigApplied: the log is empty.
+    # No checks, so not even a ConfigApplied: the log holds its first
+    # segment's snapshot only, at LSN 0, the newest durable thing it knows.
     view = _store(MemoryMedium(), [], Notifier()).status_view()
-    assert view == StatusView(-1, -1, (), MappingProxyType({}), 0, None)
+    assert view == StatusView(0, 0, (), MappingProxyType({}), 0, None)
     assert render_status(view)[0] == 200
 
 
@@ -396,11 +397,7 @@ def _post(url: str, body: str) -> int:
 
 
 def _events(medium: MemoryMedium) -> list:
-    log = WalEventLog(medium.crash().open("log"))
-    try:
-        return list(log.recover()[1])
-    finally:
-        log.close()
+    return memory_events(medium)
 
 
 def test_a_server_with_no_problem_answers_200():

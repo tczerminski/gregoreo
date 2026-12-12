@@ -187,7 +187,9 @@ only after the last point where it can refuse.
   need the registry replayed); (b) a second, non-mutating scan (duplicates
   the checks and risks them drifting apart); (c) deferred repairs (chosen).
 - `RecordFile.read` reads up to the torn tail while a cut is pending;
-  `append` still refuses. `WalEventLog` recovers with `cut=False` and cuts
+  `append` still refuses. (`WalEventLog` is removed by
+  [0039](0039-the-disk-medium.md); `TenantLog` is the only log.)
+  `WalEventLog` recovers with `cut=False` and cuts
   in `finish_recovery`. `TenantLog` keeps what it would repair and makes
   the repairs there. `TenantLog` raises `RuntimeError` for a write before
   that.
@@ -313,7 +315,8 @@ The query process and the later MCP read problems from there.
     only on a hand-built log whose newest snapshot predates an earlier
     second fact (F2) after retention. The store's own rolls cannot produce
     one, so no code guards it.
-  - *`WalEventLog` before `finish_recovery`.* With no torn tail it accepts
+  - *`WalEventLog` before `finish_recovery`* (gone with the class, ADR
+    0039). With no torn tail it accepts
     appends before `finish_recovery`. The store never does, and `TenantLog`
     refuses.
 - **Later, not built:** re-arming a quarantined check, a dead letter, system

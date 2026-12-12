@@ -306,6 +306,9 @@ class TimeSeriesStore:
         self._log = log
         self._clock = clock
         self._retention = retention
+        # Whether this process has logged a delivery failure at WARNING yet
+        # (_deliver_round): an outage already open in the log still gets one.
+        self._warned_delivery = False
         self._registry = SeriesRegistry()
         self._projections = list(projections)
         self._checks = [p for p in self._projections if isinstance(p, Check)]
@@ -896,19 +899,42 @@ class TimeSeriesStore:
             try:
                 receipts = self._notifier.notify(transition)
             except Exception as error:
-                logger.exception(
-                    "notifier failed; %d transition(s) stay pending", len(self._pending) - sent
-                )
                 failed = (transition, error)
                 break
             at = self._clock()
             deliveries += [Delivery.of(transition, receipt, at) for receipt in receipts]
             sent += 1
+        owed = len(self._pending) - sent
         written = self._record_round(sent, deliveries) if sent else []
         # Then the problem's transition, if the round made one: after the
         # round's Delivered, so a round that sent some and then failed reads
         # in the log as it happened.
-        if (fact := self._delivery_fact(failed)) is not None:
+        fact = self._delivery_fact(failed)
+        if failed is not None:
+            # One WARNING, with the traceback, when delivery starts failing
+            # (the round that writes DeliveryFailing); DEBUG for every round
+            # that fails after it, until DeliveryRestored. A notifier down
+            # for an hour (or `serve`'s Refusing, which is always down) would
+            # otherwise log a traceback per batch. Options were a traceback
+            # every round (what this was: stderr drowned, the one line that
+            # says delivery broke lost among thousands), rate-limiting by
+            # time (a clock and a window to tune), or the problem's own
+            # transitions (this): the same edges /status reports, so the log
+            # and the open problem agree on when it started. Plus the first
+            # failed round of each process: after a restart the outage is
+            # already open in the log (no new DeliveryFailing), and without
+            # it the new process's logs would say nothing at all.
+            first = not self._warned_delivery
+            warn = first or isinstance(fact, DeliveryFailing)
+            self._warned_delivery = True
+            level = logging.WARNING if warn else logging.DEBUG
+            logger.log(
+                level,
+                "notifier failed; %d transition(s) stay pending",
+                owed,
+                exc_info=failed[1],
+            )
+        if fact is not None:
             self._record(fact)
         if written or self._unaudited:
             self._audit(written)
@@ -922,8 +948,8 @@ class TimeSeriesStore:
         problem is open writes DeliveryFailing, one that ends without a
         failure while it is open writes DeliveryRestored, a round with
         nothing pending included. Only transitions are facts: every other
-        failed round is the log line above, or a notifier down for an hour
-        would fill the WAL with the same fact. Options for when Restored is
+        failed round is a DEBUG log line (_deliver_round), or a notifier down
+        for an hour would fill the WAL with the same fact. Options for when Restored is
         written were the first round that delivers anything (but pending can
         empty without a send: after a restart a later CheckRemoved may
         supersede what was owed, and the problem would never close) or this.
@@ -1659,8 +1685,8 @@ class TimeSeriesStore:
         # a live quarantine does. A snapshot can still hold some: one
         # written while the check ran, before a restart quarantined it
         # earlier than live (an L' below the fact's L, see recover). Options
-        # were trusting the snapshot (a log of segments owing what the same
-        # log in one file doesn't) or this.
+        # were trusting the snapshot (a restart from a snapshot owing what a
+        # replay of the whole log doesn't) or this.
         stopped = {
             q.projection.identity: q.lsn
             for q in self._quarantined

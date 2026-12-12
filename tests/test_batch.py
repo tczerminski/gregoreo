@@ -4,7 +4,7 @@ import struct
 import pytest
 
 import gregoreo.infrastructure.wal as wal_module
-from gregoreo import open_store
+from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     Delivered,
@@ -17,9 +17,11 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck
 from gregoreo.domain.checks.n_of_m import NOfMState
-from gregoreo.infrastructure.event_log import RecordType, WalEventLog
+from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.tenant_log import catalog_name, segment_name
 from gregoreo.infrastructure.wal import WriteAheadLog
+from tests.stores import disk_events, fd_path, log_bytes, memory_events, open_disk_store
 
 FIRING = CheckState.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -28,7 +30,7 @@ CPU_B = {"__name__": "cpu", "host": "b"}
 
 @pytest.fixture
 def path(tmp_path):
-    return tmp_path / "wal.bin"
+    return tmp_path / "data"
 
 
 @pytest.fixture
@@ -36,8 +38,11 @@ def syncs(monkeypatch):
     calls = []
     original = wal_module.sync
 
+    # The segment's syncs only: the catalog syncs its own records, of the
+    # definitions a batch brings (TenantLog), after the segment's.
     def counting(fd):
-        calls.append(fd)
+        if fd_path(fd).endswith(".seg"):
+            calls.append(fd)
         original(fd)
 
     monkeypatch.setattr(wal_module, "sync", counting)
@@ -45,8 +50,8 @@ def syncs(monkeypatch):
 
 
 def records(path) -> list[tuple[int, int]]:
-    """(lsn, record type) of every record in the file."""
-    wal = WriteAheadLog(path)
+    """(lsn, record type) of every record in the log's one segment."""
+    wal = WriteAheadLog(path / segment_name(0))
     try:
         return [(lsn, rtype) for lsn, rtype, _ in wal.recover()]
     finally:
@@ -54,24 +59,20 @@ def records(path) -> list[tuple[int, int]]:
 
 
 def events(path) -> list:
-    log = WalEventLog(WriteAheadLog(path))
-    try:
-        return list(log.recover()[1])
-    finally:
-        log.close()
+    return disk_events(path)
 
 
 def test_a_batch_is_one_record_and_one_sync(path, syncs):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         syncs.clear()
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
         assert len(syncs) == 1
     assert result.rejected == ()
-    assert [rtype for _, rtype in records(path)] == [RecordType.EVENTS]
+    assert [rtype for _, rtype in records(path)][3:] == [RecordType.EVENTS]  # after the snapshot
 
 
 def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         result = store.append_batch([(CPU_A, 1, 0.1), (CPU_B, 1, 0.2), (CPU_A, 2, 0.3)])
     lsns = result.lsns
     assert all(lsn is not None for lsn in lsns) and list(lsns) == sorted(set(lsns))
@@ -86,12 +87,12 @@ def test_every_sample_gets_its_own_lsn_and_survives_a_restart(path):
     ]
     samples = [r.lsn for r in recovered if isinstance(r.event, SampleAppended)]
     assert samples == list(lsns)
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1), Sample(2, 0.3)]
 
 
 def test_a_new_series_is_defined_once_per_batch(path):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         store.append_batch([(CPU_A, 1, 0.1), (CPU_A, 2, 0.2), (CPU_A, 3, 0.3)])
     defined = [r.event for r in events(path) if isinstance(r.event, SeriesDefined)]
     assert len(defined) == 1
@@ -99,7 +100,7 @@ def test_a_new_series_is_defined_once_per_batch(path):
 
 def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path):
     too_long = {"__name__": "x" * 256}
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=5, value=0.1)
         result = store.append_batch(
             [
@@ -128,37 +129,43 @@ def test_bad_samples_are_rejected_one_by_one_and_leave_no_trace(path):
 
 
 def test_an_empty_or_fully_rejected_batch_writes_nothing(path):
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=5, value=0.1)
-        size = os.path.getsize(path)
+        size = log_bytes(path)
         assert store.append_batch([]).lsns == ()
         assert store.append_batch([(CPU_A, 4, 0.1)]).lsns == (None,)
-        assert os.path.getsize(path) == size
+        assert log_bytes(path) == size
 
 
 def test_a_batch_larger_than_a_record_is_split_and_each_part_synced(path, syncs):
     many = [({"__name__": "cpu", "i": str(i)}, 1, 0.5) for i in range(4000)]
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         syncs.clear()
         result = store.append_batch(many)
         parts = len(syncs)
     assert parts > 1  # one sync per record, never several records per sync
-    assert [rtype for _, rtype in records(path)] == [RecordType.EVENTS] * parts
+    start = [RecordType.SEGMENT_HEADER, RecordType.SNAPSHOT, RecordType.SNAPSHOT_END]
+    assert [rtype for _, rtype in records(path)] == start + [RecordType.EVENTS] * parts
     assert result.rejected == () and len(set(result.lsns)) == 4000
-    with open_store(path) as store:
+    with open_disk_store(path) as store:
         assert len(store.latest({"__name__": "cpu"})) == 4000
 
 
 def test_a_torn_batch_is_lost_whole(path):
-    with open_store(path) as store:
+    segment, catalog = path / segment_name(0), path / catalog_name(0)
+    with open_disk_store(path) as store:
         store.append(CPU_A, timestamp=1, value=0.1)
-        end = os.path.getsize(path)
+        end, cataloged = os.path.getsize(segment), os.path.getsize(catalog)
         store.append_batch([(CPU_A, 2, 0.2), (CPU_B, 1, 0.3)])
-    with open(path, "r+b") as f:
-        f.truncate(os.path.getsize(path) - 3)  # the crash tore the batch's record
+    with open(segment, "r+b") as f:
+        f.truncate(os.path.getsize(segment) - 3)  # the crash tore the batch's record
+    # ... before the catalog got cpu{b}'s definition: it is written after
+    # the WAL record is durable (TenantLog), so a crash that tears the
+    # record never leaves the catalog ahead of it.
+    os.truncate(catalog, cataloged)
 
-    with open_store(path) as store:
-        assert os.path.getsize(path) == end
+    with open_disk_store(path) as store:
+        assert os.path.getsize(segment) == end
         assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1)]
         assert store._registry.get(Labels.of(CPU_B)) is None
 
@@ -175,11 +182,11 @@ def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path):
     data.sort(key=lambda d: d[1])
 
     one_by_one = checks()
-    with open_store(path, projections=one_by_one) as store:
+    with open_disk_store(path, projections=one_by_one) as store:
         for labels, ts, value in data:
             store.append(labels, ts, value)
     batched = checks()
-    with open_store(path.with_name("batched.bin"), projections=batched) as store:
+    with open_disk_store(path.with_name("batched"), projections=batched) as store:
         for ts in range(5):
             store.append_batch([d for d in data if d[1] == ts])
     for single, batch in zip(one_by_one, batched, strict=True):
@@ -196,7 +203,7 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
             return ()
 
     check = ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9, independent_by=["host"])
-    with open_store(path, [check], Notifier()) as s:
+    with open_disk_store(path, [check], Notifier()) as s:
         result = s.append_batch([(CPU_A, 1, 1.0), (CPU_B, 1, 0.1), (CPU_B, 2, 1.0)])
     assert [(t.lsn, t.to_state) for t in sent] == [
         (result.lsns[0], FIRING),
@@ -207,7 +214,7 @@ def test_transitions_point_at_the_sample_and_go_out_once_per_batch(path):
 
 
 def _memory_store() -> TimeSeriesStore:
-    return TimeSeriesStore(WalEventLog(MemoryMedium().open("log")))
+    return open_memory_store(MemoryMedium())
 
 
 def test_a_sample_the_log_cannot_encode_leaves_its_series_clock_alone():
@@ -240,7 +247,7 @@ OTHER_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000001))[0]
 
 def _medium_store(projections=()) -> tuple[MemoryMedium, TimeSeriesStore]:
     medium = MemoryMedium()
-    return medium, TimeSeriesStore(WalEventLog(medium.open("log")), projections)
+    return medium, open_memory_store(medium, projections)
 
 
 def _written(medium: MemoryMedium) -> dict[str, list]:
@@ -280,7 +287,7 @@ def test_a_duplicate_inside_one_batch_is_idempotent():
     assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.1), Sample(2, 0.2)]
     assert store._registry.get(Labels.of(CPU_B)).samples == [Sample(1, 0.3)]
     # Written once each: a definition for cpu{b}, and the two new samples.
-    entries = list(WalEventLog(medium.crash().open("log")).recover()[1])
+    entries = memory_events(medium)
     assert [type(r.event) for r in entries] == [
         SeriesDefined,
         SampleAppended,
@@ -306,7 +313,7 @@ def test_same_timestamp_other_value_is_a_conflict():
 
     medium = MemoryMedium()
     check = ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9)
-    store = TimeSeriesStore(WalEventLog(medium.open("log")), [check], Notifier())
+    store = open_memory_store(medium, [check], Notifier())
     store.append(CPU_A, timestamp=1, value=0.1)
     before = _written(medium)
 
@@ -333,7 +340,7 @@ def test_a_conflict_inside_one_batch_leaves_no_trace():
     [(index, error)] = result.rejected
     assert index == 1 and isinstance(error, SampleConflict)
     assert store._registry.get(Labels.of(CPU_A)).samples == [Sample(1, 0.0)]
-    entries = list(WalEventLog(medium.crash().open("log")).recover()[1])
+    entries = memory_events(medium)
     assert [type(r.event) for r in entries] == [SeriesDefined, SampleAppended]
 
 
@@ -345,7 +352,7 @@ def test_a_staleness_nan_resent_after_a_restart_is_a_duplicate():
     assert store.append_batch([(CPU_A, 1, STALE_NAN)]).rejected == ()
     store.close()
     medium = medium.crash()
-    restarted = TimeSeriesStore(WalEventLog(medium.open("log")))
+    restarted = open_memory_store(medium)
     before = _written(medium)
 
     result = restarted.append_batch([(CPU_A, 1, STALE_NAN)])

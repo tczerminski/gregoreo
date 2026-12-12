@@ -2,7 +2,7 @@ import logging
 
 import pytest
 
-from gregoreo import open_store
+from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     Delivered,
@@ -15,10 +15,10 @@ from gregoreo.domain import (
     SampleAppended,
 )
 from gregoreo.domain.checks import AlertTransition, CheckRemoved, CheckState, ThresholdCheck
-from gregoreo.infrastructure.event_log import RecordType, WalEventLog
+from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.wal import WriteAheadLog
 from tests.faults import for_each_failure
+from tests.stores import disk_events, memory_events, open_disk_store
 from tests.test_drop_series import _store as _tenant_store
 from tests.test_retention import Clock
 
@@ -50,15 +50,11 @@ def cpu_high() -> ThresholdCheck:
 
 @pytest.fixture
 def path(tmp_path):
-    return tmp_path / "wal.bin"
+    return tmp_path / "data"
 
 
 def records(path) -> list:
-    log = WalEventLog(WriteAheadLog(path))
-    try:
-        return list(log.recover()[1])
-    finally:
-        log.close()
+    return disk_events(path)
 
 
 def delivered_up_to(path) -> int | None:
@@ -73,34 +69,75 @@ def deliveries(path) -> list[Delivery]:
 
 def test_transition_lost_to_a_crash_is_delivered_after_restart(path):
     down = FlakyNotifier(down=True)
-    with open_store(path, projections=[cpu_high()], notifier=down) as store:
+    with open_disk_store(path, projections=[cpu_high()], notifier=down) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)  # durable, notify fails
     # ...and the process dies here without ever delivering it.
     assert down.sent == []
 
     up = FlakyNotifier()
-    with open_store(path, projections=[cpu_high()], notifier=up):
+    with open_disk_store(path, projections=[cpu_high()], notifier=up):
         pass
     assert [(t.check, t.to_state, t.lsn) for t in up.sent] == [("cpu_high", FIRING, lsn)]
 
 
 def test_delivered_transition_is_not_sent_again_after_restart(path):
     first = FlakyNotifier()
-    with open_store(path, projections=[cpu_high()], notifier=first) as store:
+    with open_disk_store(path, projections=[cpu_high()], notifier=first) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
     assert [t.lsn for t in first.sent] == [lsn]
     assert delivered_up_to(path) == lsn
 
     second = FlakyNotifier()
-    with open_store(path, projections=[cpu_high()], notifier=second):
+    with open_disk_store(path, projections=[cpu_high()], notifier=second):
         pass
     assert second.sent == []
 
 
+def test_a_failing_notifier_logs_one_warning_per_outage(caplog):
+    """WARNING (with the traceback) when delivery starts failing, DEBUG while it stays
+    down, and WARNING again for the next outage after DeliveryRestored."""
+    notifier = FlakyNotifier(down=True)
+    with (
+        open_memory_store(MemoryMedium(), [cpu_high()], notifier) as store,
+        caplog.at_level(logging.DEBUG, logger="gregoreo.application.store"),
+    ):
+        store.append(CPU, timestamp=1, value=1.0)  # FIRING: the outage starts
+        store.append(CPU, timestamp=2, value=1.0)
+        store.deliver()
+        notifier.down = False
+        store.deliver()  # delivered: DeliveryRestored
+        notifier.down = True
+        store.append(CPU, timestamp=3, value=0.1)  # RESOLVED: a new outage
+        store.deliver()
+    failed = [r for r in caplog.records if r.getMessage().startswith("notifier failed")]
+    assert [r.levelname for r in failed] == ["WARNING", "DEBUG", "DEBUG", "WARNING", "DEBUG"]
+    assert all(r.exc_info is not None for r in failed)
+    assert failed[0].getMessage() == "notifier failed; 1 transition(s) stay pending"
+
+
+def test_a_restart_into_an_open_outage_logs_one_warning(caplog):
+    """The outage is open in the log, so no new DeliveryFailing: the new process
+    still warns once, on its first failed round, then DEBUG."""
+    medium = MemoryMedium()
+    with open_memory_store(medium, [cpu_high()], FlakyNotifier(down=True)) as store:
+        store.append(CPU, timestamp=1, value=1.0)
+        assert store.problems()  # delivery_failing is open
+    caplog.clear()
+    with (
+        caplog.at_level(logging.DEBUG, logger="gregoreo.application.store"),
+        open_memory_store(medium.crash(), [cpu_high()], FlakyNotifier(down=True)) as store,
+    ):
+        store.append(CPU, timestamp=2, value=1.0)
+        store.deliver()
+    failed = [r for r in caplog.records if r.getMessage().startswith("notifier failed")]
+    assert [r.levelname for r in failed] == ["WARNING", "DEBUG", "DEBUG"]
+    assert failed[0].exc_info is not None
+
+
 def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(path, caplog):
     notifier = FlakyNotifier(down=True)
-    with open_store(path, projections=[cpu_high()], notifier=notifier) as store:
-        with caplog.at_level(logging.ERROR):
+    with open_disk_store(path, projections=[cpu_high()], notifier=notifier) as store:
+        with caplog.at_level(logging.WARNING):
             fired = store.append(CPU, timestamp=1, value=1.0)  # must not raise
         assert notifier.sent == []
         assert [t.lsn for t in store.pending] == [fired]
@@ -125,7 +162,7 @@ def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(p
         ]
 
     notifier = FlakyNotifier(fail_on_calls=(2,))  # the second check's transition fails
-    with open_store(path, projections=checks(), notifier=notifier) as store:
+    with open_disk_store(path, projections=checks(), notifier=notifier) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
     assert [t.check for t in notifier.sent] == ["cpu_high"]
     assert delivered_up_to(path) is None  # cpu_very_high at this LSN is still owed
@@ -133,7 +170,7 @@ def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(p
     assert [(d.check, d.lsn) for d in deliveries(path)] == [("cpu_high", lsn)]
 
     retry = FlakyNotifier()
-    with open_store(path, projections=checks(), notifier=retry):
+    with open_disk_store(path, projections=checks(), notifier=retry):
         pass
     # At least once: cpu_high is delivered again, cpu_very_high for the first time.
     assert [(t.check, t.lsn) for t in retry.sent] == [("cpu_high", lsn), ("cpu_very_high", lsn)]
@@ -141,13 +178,15 @@ def test_delivery_position_waits_until_every_transition_of_an_lsn_is_delivered(p
 
 
 def test_a_notifier_that_never_worked_loses_nothing_across_restarts(path):
-    with open_store(path, projections=[cpu_high()], notifier=FlakyNotifier(down=True)) as store:
+    with open_disk_store(
+        path, projections=[cpu_high()], notifier=FlakyNotifier(down=True)
+    ) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
-    with open_store(path, projections=[cpu_high()], notifier=FlakyNotifier(down=True)):
+    with open_disk_store(path, projections=[cpu_high()], notifier=FlakyNotifier(down=True)):
         pass
 
     up = FlakyNotifier()
-    with open_store(path, projections=[cpu_high()], notifier=up):
+    with open_disk_store(path, projections=[cpu_high()], notifier=up):
         pass
     assert [t.lsn for t in up.sent] == [lsn]
 
@@ -164,14 +203,14 @@ class Everything:
 
 def test_projections_see_delivered_live_on_replay_and_on_warm_up(path):
     live = Everything()
-    with open_store(path, projections=[live, cpu_high()], notifier=FlakyNotifier()) as store:
+    with open_disk_store(path, projections=[live, cpu_high()], notifier=FlakyNotifier()) as store:
         store.append(CPU, timestamp=1, value=1.0)
         late = Everything()
         store.subscribe(late)
 
     replayed = Everything()
     # With the same check: without it, the restart would close its alert (docs/adr/0026).
-    with open_store(path, projections=[replayed, cpu_high()], notifier=FlakyNotifier()):
+    with open_disk_store(path, projections=[replayed, cpu_high()], notifier=FlakyNotifier()):
         pass
     for seen in (live.events, late.events, replayed.events):
         assert [e for e in seen if isinstance(e, Delivered)] == [
@@ -188,7 +227,7 @@ def test_delivered_records_what_to_whom_how_where_and_when(path):
                 Receipt("bob", "pager", "+48 600 000 000"),
             ]
 
-    with open_store(path, [cpu_high()], TwoWays(), clock=lambda: 1_700_000_000_123) as store:
+    with open_disk_store(path, [cpu_high()], TwoWays(), clock=lambda: 1_700_000_000_123) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
     series = Labels(())  # the check's one alert: no independent_by, the empty group
     version = cpu_high().version
@@ -226,7 +265,7 @@ def test_sent_to_nobody_still_moves_the_position(path):
         def notify(self, transition):
             return []
 
-    with open_store(path, [cpu_high()], Nobody()) as store:
+    with open_disk_store(path, [cpu_high()], Nobody()) as store:
         lsn = store.append(CPU, timestamp=1, value=1.0)
     assert deliveries(path) == []
     assert delivered_up_to(path) == lsn
@@ -238,7 +277,7 @@ def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it
     def per_host():
         return ThresholdCheck("cpu_high", CPU, threshold=0.9, independent_by=["host"])
 
-    with open_store(path, [per_host()], FlakyNotifier()) as store:
+    with open_disk_store(path, [per_host()], FlakyNotifier()) as store:
         result = store.append_batch(
             [({"__name__": "cpu", "host": f"h{i}"}, 1, 1.0) for i in range(2000)]
         )
@@ -249,14 +288,13 @@ def test_a_round_too_big_for_one_record_is_split_and_only_the_last_part_moves_it
     assert len(deliveries(path)) == 2000
 
     again = FlakyNotifier()
-    with open_store(path, [per_host()], again):
+    with open_disk_store(path, [per_host()], again):
         pass
     assert again.sent == []
 
 
 def _memory_store(medium, projections=(), notifier=None) -> TimeSeriesStore:
-    f = medium.open("log")
-    return TimeSeriesStore(WalEventLog(f), projections, notifier)
+    return open_memory_store(medium, projections, notifier)
 
 
 def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
@@ -279,7 +317,10 @@ def test_a_round_with_no_receipts_and_no_progress_writes_nothing():
     store = _memory_store(medium, checks, SilentThenDown())
     fired = store.append(CPU, timestamp=1, value=1.0)
     assert [t.lsn for t in store.pending] == [fired]
-    rtypes = [rtype for _, rtype, _ in medium.crash().open("log").recover()]
+    medium = medium.crash()
+    [segment] = [n for n in medium.names() if n.startswith("wal/")]
+    # After the segment's header, snapshot and snapshot end:
+    rtypes = [rtype for _, rtype, _ in medium.open(segment).recover()][3:]
     assert rtypes == [RecordType.CONFIG_APPLIED, RecordType.EVENTS, RecordType.DELIVERY_FAILING]
 
 
@@ -316,15 +357,11 @@ def test_delivery_rounds_go_to_plain_projections_not_to_observers():
 
 
 def _store_on(medium, projections=(), notifier=None) -> TimeSeriesStore:
-    return TimeSeriesStore(WalEventLog(medium.open("log")), list(projections), notifier, lambda: 7)
+    return open_memory_store(medium, list(projections), notifier, lambda: 7)
 
 
 def _logged(medium) -> list:
-    log = WalEventLog(medium.crash().open("log"))
-    try:
-        return list(log.recover()[1])
-    finally:
-        log.close()
+    return memory_events(medium)
 
 
 def _problem_facts(medium) -> list:
@@ -506,5 +543,9 @@ def test_a_crash_appending_a_delivery_fact_stops_the_store():
             ["delivery_failing"] if facts[-1:] == [DeliveryFailing] else []
         )
 
-    # The config, two samples, DeliveryFailing, Delivered, DeliveryRestored.
-    assert for_each_failure(_failing_scenario, check) == 6
+    # A new log's catalog (header, end), audit header and segment start
+    # (header, snapshot, end): 6. Then the config, two samples,
+    # DeliveryFailing, Delivered, DeliveryRestored: 6, plus the series'
+    # catalog entry and the audit's 5 appends, one after each write that
+    # had something to audit.
+    assert for_each_failure(_failing_scenario, check) == 6 + 6 + 1 + 5

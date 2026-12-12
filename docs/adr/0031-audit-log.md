@@ -146,7 +146,8 @@ How it is built:
   repairing anything, and its one guard is that log's delete. The other
   option, an audit port of its own wired by the composition root, would
   make every root and test pair two objects, and the delete would need the
-  other's position. `WalEventLog` (one file, never cut) and the benchmark's
+  other's position. (Superseded by [0039](0039-the-disk-medium.md):
+  `WalEventLog` is gone and every real store keeps an audit.) `WalEventLog` (one file, never cut) and the benchmark's
   memory log keep none: the first has every fact in its own records for as
   long as the file lives, the second keeps nothing at all.
 - **Not counted against `max_disk_bytes`.** The limit bounds what

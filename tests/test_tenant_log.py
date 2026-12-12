@@ -226,7 +226,7 @@ def test_read_from_a_position_starts_in_the_right_segment():
     with open_memory_store(m, segment_size=64) as s:
         lsns = [s.append(CPU, t, float(t)) for t in (1, 2, 3)]
     log = _recovered(m)
-    # `start` is a record's LSN, as for WalEventLog: here the second segment's.
+    # `start` is a record's LSN, as for any read: here the second segment's.
     assert [r.lsn for r in log.read(log.segments()[1].start)] == lsns[1:]
     assert list(log.read(log.segments()[-1].end)) == []
 

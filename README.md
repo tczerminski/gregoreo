@@ -225,8 +225,10 @@ Early. What exists today:
   delivered nothing yet, so everything in it is owed. A check warming up
   from history sends nothing about the past.
 
-- **Segments, snapshots and retention** — over a storage medium port
-  (in memory today; the disk medium is next). The log is cut into
+- **Segments, snapshots and retention** — over a storage medium port:
+  `DiskMedium`, a data directory of WAL files, in production, and
+  `MemoryMedium`, a model that can crash, for the tests (ADR 0023, 0039).
+  The log is cut into
   segments, each beginning with a snapshot of the store's state; a
   restart starts from the newest one, and every series lives on in a
   catalog (ADR 0025, 0027). A tenant keeps its data for a TTL
@@ -276,10 +278,52 @@ Early. What exists today:
   skips. Errors in the series registry stay fatal: they mean the log itself
   is inconsistent.
 
+### Running gregoreo
+
+```sh
+mkdir -p config/checks data
+echo '{"retention": "15d"}' > config/tenant.json
+echo '{"type": "threshold", "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9}' \
+  > config/checks/cpu_high.json
+uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.1] [--port 8428]
+```
+
+- **Two directories.** `--config` is the tenant's config repo
+  (`tenant.json`, one check per file in `checks/`; ADR 0026): reviewed, in
+  git. `--data` is where the log lives: `wal/<start>.seg` segments,
+  `series.<lsn>.catalog` and `audit.log`. Both must exist; nothing is
+  created for a typo. Other files in `--data` are ignored and never
+  deleted. One `serve` per data directory: a second one is refused (an
+  `flock` on the directory, no lock file).
+- **Output.** One line on stderr once bound, `gregoreo listening on
+  HOST:PORT` (`--port 0` picks a free port and names it), plus a WARNING
+  when delivery starts failing.
+- **Exit codes.** 0 after SIGTERM or SIGINT (the writer drains, the log
+  closes). 2 when it can't start with what it was given: a usage error, a
+  missing or invalid `--config`, a missing, unreadable or unwritable
+  `--data`, a data directory in use, a port in use; one line on stderr,
+  nothing created. 70 after a log failure (fail-stop; a supervisor restarts
+  it and recovery replays the log), also when the log can't be opened for
+  a disk error such as ENOSPC. 65 (`EX_DATAERR`) when the log is
+  corrupted: a restart can't fix it, so tell the supervisor not to restart
+  on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data
+  directory (ADR 0039). 1, with a traceback, for anything else.
+- **No notifier yet, on purpose.** `serve` runs with a notifier that
+  refuses every delivery. Alerts are decided, written to the log and the
+  audit, and stay pending; `/status` answers 503 with `delivery_failing`.
+  Nothing is marked delivered to nobody, so once a real notifier exists,
+  everything still owed goes out (ADR 0039).
+
+As a library, the same composition:
+
 ```python
-from gregoreo import open_store
+import time
+
+from gregoreo import open_tenant_store
+from gregoreo.config import load_config
 from gregoreo.domain import Receipt
-from gregoreo.domain.checks import ThresholdCheck
+from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.infrastructure.tenant_log import base_of
 
 
 class Print:
@@ -288,22 +332,22 @@ class Print:
         return [Receipt(recipient="me", channel="stdout", target="terminal")]
 
 
-cpu_high = ThresholdCheck(
-    "cpu_high", {"__name__": "cpu"}, threshold=0.9, for_duration=30, resolve_for=30, max_gap=60
-)
-with open_store("wal.bin", projections=[cpu_high], notifier=Print()) as store:
-    store.append({"__name__": "cpu", "host": "a"}, timestamp=100, value=0.95)  # OK -> PENDING
-    store.append({"__name__": "cpu", "host": "a"}, timestamp=130, value=0.97)  # PENDING -> FIRING
+# A fresh Config per store: its checks keep their alert state (ADR 0039).
+with (
+    DiskMedium("data", base_of) as medium,
+    open_tenant_store(medium, load_config("config"), Print()) as store,
+):
+    # Timestamps are ms; one older than the TTL, or 10 min ahead, is refused.
+    store.append({"__name__": "cpu", "host": "a"}, timestamp=int(time.time() * 1000), value=0.95)
 ```
 
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
-a check), a gap rule for `NOfMCheck`, segments on disk (they run over a
-memory medium), archive plugins, cold storage for closed segments and the
-audit log, compression, sharding.
+a check), a gap rule for `NOfMCheck`, a real notifier, archive plugins,
+cold storage for closed segments and the audit log, compression, sharding.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
-`serve(store)` listens on port 8428, VictoriaMetrics' port. In Prometheus:
+`python -m gregoreo serve` listens on port 8428, VictoriaMetrics' port. In Prometheus:
 
 ```yaml
 remote_write:
@@ -375,8 +419,9 @@ and in the audit log.
 gregoreo/
 ├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
 │   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, AlertTransition
-├── infrastructure/    # WriteAheadLog, WalEventLog (events <-> records), HTTP ingestion, snappy + remote write decoders
-└── application/       # TimeSeriesStore (the write path), Notifier
+├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), HTTP ingestion, decoders
+├── application/       # TimeSeriesStore (the write path), Notifier, Refusing
+└── __main__.py        # python -m gregoreo serve
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI
 ```
@@ -475,6 +520,16 @@ Correctness first, speed later ([ADR 0022](docs/adr/0022-python-prototype-correc
   network (snappy, protobuf, zstd) has a Hypothesis test: any bytes, damaged or random, give either exactly what
   was written (it re-encodes to the same bytes) or `WalCorrupted`, never
   another exception. The first run found two real bugs.
+- **A power cut at every system call.** On disk, every system call goes
+  through an injectable `FileOps`. A model of it with a page cache for file
+  data and directory entries cuts the power at call 1, 2, 3, ... of a run
+  with rolls, retention and drops; recovery must keep every acknowledged
+  sample. It found a real bug: recovery trusted unsynced page-cache data
+  (ADR 0039).
+- **Real processes killed, and a real page cache dropped.** `serve` is
+  killed with `kill -9` at random points, and on Linux run over LazyFS,
+  which drops unsynced data like a power cut. Every acknowledged batch must
+  come back, unless retention deleted it.
 - **Recovery refuses, and refusing changes nothing.** Each check recovery
   makes (a record of another log, a broken hash chain, a catalog that
   disagrees with the segments, an audit that leads the log, ...) has a
@@ -544,3 +599,14 @@ under Podman and `host.docker.internal` under Docker; `GREGOREO_IT_HOST`
 overrides the name. CI runs them in their own job, on Linux with Docker,
 with `GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a
 skip into a failure.
+
+Two more markers are left out of the plain run too:
+
+- `process` starts and `kill -9`s real `python -m gregoreo serve`
+  processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it
+  on Linux and macOS.
+- `lazyfs` runs `serve` over LazyFS in a Linux container and cuts the power
+  15 times (about 30 s warm, a few minutes for the first image build):
+  `uv run pytest -m lazyfs --no-cov`, with `DOCKER_HOST` set as above
+  for Podman; see [tests/lazyfs/README.md](tests/lazyfs/README.md). CI runs it
+  on Linux.

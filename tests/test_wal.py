@@ -3,7 +3,8 @@ import struct
 
 import pytest
 
-from gregoreo.infrastructure.wal import WalCorrupted, WriteAheadLog
+from gregoreo.infrastructure.disk_medium import FileOps
+from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, WriteAheadLog
 
 
 @pytest.fixture
@@ -106,40 +107,211 @@ def test_sync_directory_accepts_a_directory(tmp_path):
     sync_directory(tmp_path)  # must not raise
 
 
-def test_creating_the_log_syncs_its_directory_once(tmp_path, monkeypatch):
-    import gregoreo.infrastructure.wal as wal_module
+def test_a_directory_is_flushed_to_the_drive_as_a_file_is(tmp_path, monkeypatch):
+    # Retention's unlinks and a catalog generation's delete are durable only
+    # through the directory's sync; on macOS a plain fsync leaves them in the
+    # drive's cache, so a power cut could bring a deleted segment back beside
+    # a newer catalog generation. The directory gets the platform's full
+    # flush, through an fd opened as a directory and closed on exec.
+    import fcntl
 
-    synced = []
-    monkeypatch.setattr(wal_module, "sync_directory", synced.append)
+    from gregoreo.infrastructure.wal import sync_directory
+
+    calls = []
+    real_open, real_fcntl, real_fsync = os.open, fcntl.fcntl, os.fsync
+
+    def opening(path, flags, *rest):
+        calls.append(("open", flags))
+        return real_open(path, flags, *rest)
+
+    def controlling(fd, command, *rest):
+        calls.append(("fcntl", command))
+        return real_fcntl(fd, command, *rest)
+
+    def syncing(fd):
+        calls.append(("fsync", None))
+        return real_fsync(fd)
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(fcntl, "fcntl", controlling)
+    monkeypatch.setattr(os, "fsync", syncing)
+    sync_directory(tmp_path)
+    monkeypatch.undo()
+    flags = calls[0][1]
+    assert calls[0][0] == "open"
+    assert flags & os.O_DIRECTORY and flags & os.O_CLOEXEC
+    assert flags & os.O_ACCMODE == os.O_RDONLY
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        assert calls[1:] == [("fcntl", fcntl.F_FULLFSYNC)]
+    else:
+        assert calls[1:] == [("fsync", None)]
+
+
+def test_a_file_is_not_synced_as_a_directory(tmp_path):
+    from gregoreo.infrastructure.wal import sync_directory
+
+    (tmp_path / "f").write_bytes(b"x")
+    before = _open_fds()
+    with pytest.raises(NotADirectoryError):
+        sync_directory(tmp_path / "f")
+    assert _open_fds() == before
+    assert (tmp_path / "f").read_bytes() == b"x"
+
+
+class _Ops(FileOps):
+    """The real calls, with directory syncs noted and chosen calls failing."""
+
+    def __init__(self, *, fail_sync_directory=False, write=None, fsync=None):
+        self.synced = []
+        self._fail_sync_directory = fail_sync_directory
+        self._write = write
+        self._fsync = fsync
+
+    def sync_directory(self, path):
+        if self._fail_sync_directory:
+            raise OSError("sync failed")
+        self.synced.append(os.fspath(path))
+
+    def write(self, fd, data):
+        if self._write is not None:
+            return self._write(fd, data)
+        return super().write(fd, data)
+
+    def fsync(self, fd):
+        if self._fsync is not None:
+            self._fsync(fd)
+        super().fsync(fd)
+
+
+def test_creating_the_log_syncs_its_directory_once(tmp_path):
+    ops = _Ops()
     path = tmp_path / "wal.bin"
-    WriteAheadLog(path).close()
-    WriteAheadLog(path).close()  # opening an existing log changes no directory entry
-    assert synced == [str(tmp_path)]
+    WriteAheadLog(path, ops=ops).close()
+    WriteAheadLog(path, ops=ops).close()  # opening an existing log changes no directory entry
+    assert ops.synced == [str(tmp_path)]
 
 
 def _open_fds() -> int:
     return len(os.listdir("/dev/fd"))
 
 
-def test_a_log_whose_directory_cannot_be_synced_is_not_opened(tmp_path, monkeypatch):
-    import gregoreo.infrastructure.wal as wal_module
-
-    def fail(path):
-        raise OSError("sync failed")
-
-    monkeypatch.setattr(wal_module, "sync_directory", fail)
+def test_a_log_whose_directory_cannot_be_synced_is_not_opened(tmp_path):
     before = _open_fds()
     with pytest.raises(OSError, match="sync failed"):
-        WriteAheadLog(tmp_path / "wal.bin")
+        WriteAheadLog(tmp_path / "wal.bin", ops=_Ops(fail_sync_directory=True))
     assert _open_fds() == before  # and its descriptor is not leaked
 
 
-def test_a_short_write_is_an_error_and_the_end_stays(wal, monkeypatch):
-    end = wal.end
-    monkeypatch.setattr(os, "pwritev", lambda fd, buffers, offset: 3)
+def _wal_with(path, ops):
+    log = WriteAheadLog(path, ops=ops)
+    list(log.recover())
+    return log
+
+
+def test_a_short_write_is_an_error_and_the_end_stays(path):
+    def short(fd, data):
+        return os.write(fd, data[:3])
+
+    log = _wal_with(path, _Ops(write=short))
+    end = log.end
     with pytest.raises(OSError, match="short write"):
-        wal.append(0, b"payload")
-    assert wal.end == end
+        log.append(0, b"payload")
+    assert log.end == end
+    log.close()
+
+
+def _fail(fd):
+    raise OSError("fsync failed")
+
+
+def test_after_a_short_write_the_log_refuses_until_recovered(path):
+    # A short write's bytes are in the file, so it no longer ends at the
+    # log's end. Appending after them would put a record at an offset its
+    # LSN doesn't name, read back as a torn tail and cut: an acknowledged
+    # record lost. So the next append refuses, and recovery, which cuts the
+    # torn bytes, makes the log writable again.
+    ops = _Ops()
+    log = _wal_with(path, ops)
+    first = log.append(0, b"first")
+    end = log.end
+    ops._write = lambda fd, data: os.write(fd, data[:3])
+    with pytest.raises(OSError, match="short write"):
+        log.append(0, b"failed")
+    ops._write = None
+    assert log.end == end
+    with pytest.raises(OSError, match="does not end"):
+        log.append(0, b"after")
+    assert [lsn for lsn, _, _ in log.recover()] == [first]
+    assert log.end == end
+    assert log.append(0, b"after") == end
+    log.close()
+
+
+@pytest.mark.parametrize("where", ["append", "truncate"])
+def test_after_a_failed_sync_the_handle_refuses_everything(path, where):
+    # fsyncgate: after a failed fsync, Linux may mark the pages clean
+    # without writing them, so this handle's page cache can hold what the
+    # disk doesn't. Recovering in place would read it back as durable;
+    # only a fresh open (a new process, after the fail-stop) may read the
+    # file again. Whether the record survived is then the disk's answer.
+    ops = _Ops()
+    log = _wal_with(path, ops)
+    first = log.append(0, b"first")
+    if where == "truncate":
+        with open(path, "ab") as raw:
+            raw.write(b"\x07" * 5)  # a torn tail for recover() to cut, and sync
+        recovering = log.recover()
+        ops._fsync = _fail
+        with pytest.raises(OSError, match="fsync failed"):
+            list(recovering)
+    else:
+        ops._fsync = _fail
+        with pytest.raises(OSError, match="fsync failed"):
+            log.append(0, b"failed")
+    ops._fsync = None
+    for call in (
+        lambda: log.append(0, b"after"),
+        lambda: list(log.read()),
+        lambda: list(log.recover()),
+    ):
+        with pytest.raises(OSError, match="a sync failed"):
+            call()
+    log.close()
+    fresh = WriteAheadLog(path)
+    assert [lsn for lsn, _, _ in fresh.recover()][0] == first
+    fresh.append(0, b"after")
+    fresh.close()
+
+
+def test_an_append_to_a_file_that_grew_under_the_log_is_refused(path, wal):
+    wal.append(0, b"first")
+    with open(path, "ab") as f:
+        f.write(b"garbage past the durable end")
+    size = os.path.getsize(path)
+    with pytest.raises(OSError, match="does not end"):
+        wal.append(0, b"second")
+    assert os.path.getsize(path) == size
+
+
+def test_records_carry_their_lsn_from_the_base(path):
+    log = WriteAheadLog(path, 4096)
+    list(log.recover())
+    first = log.append(1, b"abc")
+    second = log.append(2, b"")
+    assert (first, second) == (4096, 4096 + HEADER_SIZE + 3)
+    log.close()
+    again = WriteAheadLog(path, 4096)
+    assert [lsn for lsn, _, _ in again.recover()] == [first, second]
+    again.close()
+    # The CRC covers the LSN: the same bytes under another base are not
+    # records. (Strict, as a closed segment is recovered: a lenient recovery
+    # would take them for a torn tail.)
+    size = os.path.getsize(path)
+    other = WriteAheadLog(path, 0)
+    with pytest.raises(WalCorrupted):
+        list(other.recover(strict=True))
+    other.close()
+    assert os.path.getsize(path) == size
 
 
 @pytest.mark.parametrize("wrong", ["length past the end", "checksum"])
@@ -158,3 +330,55 @@ def test_bytes_that_only_look_like_a_record_are_a_torn_tail(path, wal, wrong):
 
     assert list(wal.recover()) == [(first, 0, b"first")]
     assert os.path.getsize(path) == end
+
+
+def test_recovery_makes_what_it_read_durable(tmp_path):
+    # A record can be in the page cache and not on disk when a new process
+    # opens the file: its writer was killed between write and fsync (kill
+    # -9, no power cut), or its fsync failed and the store fail-stopped
+    # (this test; both leave the same cache). Recovery reads the cache, so
+    # it takes the record as one of the log's; if what is built on it next
+    # is in another file (a roll: the next segment starts at this one's
+    # end), nothing syncs this file again, and a power cut leaves a gap
+    # between the two: the log can't open. Found by the disk crash tests
+    # (test_disk_crashes, fsync-eio). So recovery syncs the file once it
+    # has read it. Options were syncing only before a roll (every later
+    # path that relies on a file's end would have to remember) or this,
+    # one fsync per file per start. (A failed fsync whose pages the kernel
+    # marked clean is beyond it: the later fsync has nothing to write.)
+    from tests.disk_faults import CachingOps
+
+    ops = CachingOps(tmp_path / "d")
+    path = ops.root / "wal.bin"
+    log = WriteAheadLog(path, ops=ops)
+    list(log.recover())
+    first = log.append(0, b"first")
+    ops.fail_after(3, dies=False)  # the next append: fstat, write, then its fsync fails
+    with pytest.raises(OSError, match="injected at fsync"):
+        log.append(0, b"unsynced")
+    log.close()
+    fresh = WriteAheadLog(path, ops=ops)
+    read = [lsn for lsn, _, _ in fresh.recover()]
+    assert read[0] == first and len(read) == 2
+    fresh.close()
+    survivor = WriteAheadLog(ops.crash() / "wal.bin")
+    assert [lsn for lsn, _, _ in survivor.recover()] == read
+    survivor.close()
+
+
+def test_a_sync_that_fails_in_recovery_poisons_the_handle(path):
+    # recover() syncs what it read (above); if that sync fails, the handle
+    # is as poisoned as after a failed append's: nothing more through it.
+    ops = _Ops(fsync=_fail)
+    log = WriteAheadLog(path, ops=ops)
+    with pytest.raises(OSError, match="fsync failed"):
+        list(log.recover())
+    ops._fsync = None
+    for call in (
+        lambda: list(log.recover()),
+        lambda: log.append(0, b"after"),
+        lambda: list(log.read()),
+    ):
+        with pytest.raises(OSError, match="a sync failed"):
+            call()
+    log.close()

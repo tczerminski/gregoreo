@@ -48,6 +48,15 @@ jobs:
       # every run.
       - name: Tests (100% branch coverage gate)
         run: uv run --locked pytest
+      # The tests that start and kill a real `python -m gregoreo serve`
+      # (kill -9 at seeded random moments, a second serve on the same data):
+      # deselected from the step above by pytest's addopts, as the container
+      # tests are, so they run here, on both OSes (flock and F_FULLFSYNC on
+      # macOS, fdatasync on Linux). --no-cov: their code runs in child
+      # processes, and in-process tests of main keep the gate at 100%.
+      - name: Tests that kill a real serve process
+        timeout-minutes: 10
+        run: uv run --locked pytest -m process --no-cov -v
 
   containers:
     # Real Prometheus and vmagent in containers (tests/containers, ADR 0024
@@ -70,6 +79,27 @@ jobs:
         env:
           GREGOREO_IT_REQUIRE_RUNTIME: "1"
         run: uv run --locked pytest -m containers --no-cov -v
+
+  lazyfs:
+    # Power cuts over LazyFS (tests/lazyfs): a FUSE filesystem that drops
+    # unsynced data on command, in a container that needs /dev/fuse and
+    # CAP_SYS_ADMIN (the test passes both, and an unconfined AppArmor
+    # profile, which Docker's default denies mount under). Linux only, as
+    # the containers job. The test builds the image itself, so this is the
+    # same command as on a laptop. Outside the coverage gate (--no-cov):
+    # its code runs in the container. About 2 minutes, most of it the build.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Power cuts over LazyFS
+        # A missing Docker fails, not skips (as in the containers job).
+        env:
+          GREGOREO_IT_REQUIRE_RUNTIME: "1"
+        run: uv run --locked pytest -m lazyfs --no-cov -v
 
   bench-smoke:
     # The full benchmarks run only on master (bench.yml); this catches a broken

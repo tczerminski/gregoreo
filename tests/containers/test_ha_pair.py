@@ -4,14 +4,11 @@ Both replicas scrape the same target and send the same series, told apart
 only by `__replica__` in their `external_labels`; both carry
 `gregoreo_cluster: it`. gregoreo keeps one stream per cluster: its leader's.
 
-Each runs on both logs (`LOGS`): the one-file WAL on disk, and the
-segmented log, which keeps an audit and the leaders in each segment's
-snapshot. On the segmented log each test also checks that the traffic
-rolled a segment and that the audit agrees with the WAL (ADR 0031); the
-one-file log keeps no audit, and the segmented log has no disk medium yet
-(ADR 0023), so those two checks run in memory only. The first replica is
-started alone and waited for, so the election is known: `p0` leads until it
-stops.
+The log is the one `serve` runs, segments on a disk medium, which keeps
+an audit and the leaders in each segment's snapshot. Each test also checks
+that the traffic rolled a segment and that the audit agrees with the WAL
+(ADR 0031). The first replica is started alone and waited for, so the
+election is known: `p0` leads until it stops.
 """
 
 import pytest
@@ -49,7 +46,6 @@ HA = {"failover_timeout": "3s"}
 HA_RESTART = {"failover_timeout": "30s"}
 TIMEOUT_MS = 3000
 SCRAPE_MS = 1000
-LOGS = pytest.mark.parametrize("log", ["disk", "segments"])
 
 
 def _acked_from(gregoreo: Gregoreo, replica: str) -> list[int]:
@@ -77,8 +73,8 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WalContents) -> None:
     """What every HA test asserts about the log itself.
 
     Every sample gregoreo acknowledged from the leader of its time is in the
-    WAL (a follower's are answered 204 and dropped, by design). On the
-    segmented log also: a segment rolled, and the audit agrees with the WAL."""
+    WAL (a follower's are answered 204 and dropped, by design); a segment
+    rolled, and the audit agrees with the WAL."""
     changes = contents.of(HaLeaderChanged)
 
     def from_the_leader(labels, timestamp) -> bool:
@@ -86,20 +82,18 @@ def _checks_of_the_log(gregoreo: Gregoreo, contents: WalContents) -> None:
         return bool(leaders) and labels.get("__replica__") == leaders[-1]
 
     assert assert_acked_are_in_the_wal(gregoreo, contents, from_the_leader) > 0
-    if gregoreo.medium is not None:
-        assert contents.segments > 1, "the traffic rolled no segment"
-        assert_audit_agrees_with_the_wal(contents)
+    assert contents.segments > 1, "the traffic rolled no segment"
+    assert_audit_agrees_with_the_wal(contents)
 
 
-@LOGS
-def test_ha_pair_of_prometheus_gives_one_stream(gregoreo_server, metrics_target, prometheus, log):
-    gregoreo = gregoreo_server(ha=HA_RESTART, log=log)
+def test_ha_pair_of_prometheus_gives_one_stream(gregoreo_server, metrics_target, prometheus):
+    gregoreo = gregoreo_server(ha=HA_RESTART)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     follower = _replica(prometheus, metrics_target, gregoreo, "p1")
     eventually(lambda: len(_acked_from(gregoreo, "p1")) >= 4, what="the pair writing")
 
-    # A restart in the middle: the leader comes back from the log (the
-    # segmented log: from the snapshots, then replay), so p0 still leads and
+    # A restart in the middle: the leader comes back from the log (from
+    # the snapshots, then replay), so p0 still leads and
     # the restart, far shorter than the failover timeout (HA_RESTART), makes
     # no failover. A lost leader would show as a second election.
     gregoreo.stop()
@@ -129,11 +123,8 @@ def test_ha_pair_of_prometheus_gives_one_stream(gregoreo_server, metrics_target,
     _checks_of_the_log(gregoreo, contents)
 
 
-@LOGS
-def test_ha_failover_when_the_leader_container_stops(
-    gregoreo_server, metrics_target, prometheus, log
-):
-    gregoreo = gregoreo_server(ha=HA, log=log)
+def test_ha_failover_when_the_leader_container_stops(gregoreo_server, metrics_target, prometheus):
+    gregoreo = gregoreo_server(ha=HA)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     _replica(prometheus, metrics_target, gregoreo, "p1")
 
@@ -159,15 +150,14 @@ def test_ha_failover_when_the_leader_container_stops(
     _checks_of_the_log(gregoreo, contents)
 
 
-@LOGS
 def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
-    gregoreo_server, metrics_target, prometheus, log
+    gregoreo_server, metrics_target, prometheus
 ):
     # The whole story once: an election, a check firing on the leader's
     # samples, a failover, and the check resolving on the new leader's. The
     # WAL holds exactly these facts, and the audit holds each at its LSN.
     hot = {"type": "threshold", "name": "hot", "matcher": {"__name__": GAUGE}, "threshold": 1}
-    gregoreo = gregoreo_server(checks=(hot,), ha=HA, log=log)
+    gregoreo = gregoreo_server(checks=(hot,), ha=HA)
     leader = _replica(prometheus, metrics_target, gregoreo, "p0")
     _replica(prometheus, metrics_target, gregoreo, "p1")
 
@@ -199,13 +189,12 @@ def test_wal_holds_exactly_the_expected_events_and_the_audit_agrees(
     _checks_of_the_log(gregoreo, contents)
 
 
-@LOGS
 def test_ha_misconfigured_replica_without_cluster_is_rejected_loudly(
-    gregoreo_server, metrics_target, prometheus, log
+    gregoreo_server, metrics_target, prometheus
 ):
     # Only `__replica__`, no cluster label: refused (400, ADR 0034), so
     # Prometheus counts every sample failed and gregoreo stores none of them.
-    gregoreo = gregoreo_server(ha=HA, log=log)
+    gregoreo = gregoreo_server(ha=HA)
     config = prometheus_config(metrics_target, gregoreo, external_labels={"__replica__": "p0"})
     sender = prometheus(config)
     first = eventually(lambda: sender.metric(FAILED), what="failed samples")
@@ -216,5 +205,4 @@ def test_ha_misconfigured_replica_without_cluster_is_rejected_loudly(
     assert contents.samples == {}
     assert_events(contents, {"ConfigApplied": 1, "HaConfigApplied": 1})
     assert not gregoreo.acked_all()
-    if gregoreo.medium is not None:  # nothing to roll: no sample was written
-        assert_audit_agrees_with_the_wal(contents)
+    assert_audit_agrees_with_the_wal(contents)  # nothing to roll: no sample was written

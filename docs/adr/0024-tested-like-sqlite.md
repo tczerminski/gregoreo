@@ -1,6 +1,7 @@
 # 24. Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders
 
-- Status: Accepted
+- Status: Accepted; refined by [0039](0039-the-disk-medium.md) (a
+  system-call power-cut sweep, `kill -9` of real processes, LazyFS)
 - Date: 2026-12-10
 
 ## Context
@@ -135,8 +136,11 @@ running store's memory. The oracles:
   tests wait on those, never on a fixed sleep, and read vmagent's protocol
   choice from them.
 
-**Two logs.** Prometheus and vmagent tests run on `open_store`, the
-one-file WAL on disk. HA tests run on it too, and again on the segmented
+**Two logs.** *Historical, superseded by [0039](0039-the-disk-medium.md):
+`open_store` is gone, and every container test now runs once, on
+`open_tenant_store` over a `DiskMedium`, segments and audit included. The
+rest of this paragraph describes the setup before 0039.* Prometheus and
+vmagent tests ran on `open_store`, the one-file WAL on disk. HA tests run on it too, and again on the segmented
 log (`TenantLog`), with segments small enough that the traffic rolls them.
 The segmented log has no disk medium yet (ADR 0023), so it runs over the
 memory medium, and a restart there is `MemoryMedium.crash()`. What still

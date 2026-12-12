@@ -13,7 +13,7 @@ import struct
 import pytest
 
 from bench.memlog import MemoryEventLog
-from gregoreo import open_memory_store, open_store
+from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     HaConfigApplied,
@@ -28,14 +28,14 @@ from gregoreo.domain.audit import HaConfigEntry, HaLeaderEntry
 from gregoreo.domain.checks import CheckState, NOfMCheck
 from gregoreo.domain.ha import HaConfig, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.infrastructure import snapshot_codec
-from gregoreo.infrastructure.event_log import RecordType, WalEventLog, decode_record
+from gregoreo.infrastructure.event_log import RecordType, decode_record
 from gregoreo.infrastructure.http_ingest import TextParser, answer, to_samples
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.remote_write import TimeSeries
 from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import WriteAheadLog
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
+from tests.stores import open_disk_store
 
 CPU = {"__name__": "cpu"}
 HA = HaConfig()  # the defaults: gregoreo_cluster, __replica__, 30 s
@@ -627,14 +627,13 @@ def test_the_first_snapshot_is_the_oldest_retained_segment_s():
 # --- other logs and the composition roots ----------------------------------------
 
 
-def test_a_single_file_log_replays_leaders_from_its_records(tmp_path):
-    path = tmp_path / "wal.bin"
-    assert WalEventLog(WriteAheadLog(path)).first_snapshot() is None
-    with open_store(path, ha=_FAST) as s:
+def test_a_store_on_disk_restores_its_leaders_after_a_restart(tmp_path):
+    path = tmp_path / "data"
+    with open_disk_store(path, ha=_FAST) as s:
         s.append(_pair("eu", "a"), 1, 1.0)
         s.append(_pair("eu", "b"), 40, 1.0)
         table = s._ha.table()
-    with open_store(path, ha=_FAST) as s:
+    with open_disk_store(path, ha=_FAST) as s:
         assert s._ha.table() == table == {"eu": ("b", 40)}
         assert s._ha.config == _FAST
 

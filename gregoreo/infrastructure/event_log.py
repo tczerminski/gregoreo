@@ -1,5 +1,5 @@
 import struct
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -25,12 +25,10 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.audit import Audited, AuditEntry
 from gregoreo.domain.checks import CheckState
 from gregoreo.domain.checks.base import CODE_STATE, STATE_CODE
 from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.snapshot import Snapshot
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted, WriteAheadLog
+from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
 
 class RecordType(IntEnum):
@@ -234,97 +232,12 @@ class Encoded:
     newest: int | None = None
 
 
-class WalEventLog:
-    """Persists the store's domain events as WAL records."""
-
-    def __init__(self, wal: WriteAheadLog) -> None:
-        self._wal = wal
-
-    @staticmethod
-    def encode(events: Sequence[DomainEvent]) -> Encoded:
-        """Encode the events of one sample, or raise ValueError if they can't be."""
-        return encode_events(events)
-
-    def append_encoded(self, batch: Sequence[Encoded]) -> Iterator[tuple[int, list[int]]]:
-        """Write a batch; yields (index in batch, LSN of each event) once durable.
-
-        See `pack_events` for how a batch becomes records. Results come record
-        by record, so a caller never acts on what isn't durable.
-        """
-        for indexes, payload in pack_events(batch):
-            lsn = self._wal.append(RecordType.EVENTS, payload)
-            yield from event_lsns(batch, indexes, lsn)
-
-    def append[
-        E: (
-            Delivered,
-            ConfigApplied,
-            RetentionForced,
-            SeriesDropped,
-            HaConfigApplied,
-            CheckQuarantined,
-            DeliveryFailing,
-            DeliveryRestored,
-        )
-    ](self, event: E) -> list[Recorded[E]]:
-        """Write a delivery round (see `pack_delivered`), an applied config, a
-        forced retention, a drop of series, an applied HA config or a problem fact."""
-        return [
-            Recorded(self._wal.append(rtype, payload), part)
-            for rtype, payload, part in pack_fact(event)
-        ]
-
-    def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
-        return False  # one file, nothing to roll, so no snapshot either
-
-    def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
-        return None, self._replay()
-
-    def first_snapshot(self) -> None:
-        return None  # one file, never cut: every event is replayed, from no state
-
-    def _replay(self) -> Iterator[Recorded[DomainEvent]]:
-        # Not cut here: a torn tail waits for finish_recovery, so a log its
-        # reader refuses is left as found (see TenantLog.finish_recovery).
-        for lsn, rtype, payload in self._wal.recover(cut=False):
-            yield from decode_record(lsn, rtype, payload)
-
-    def finish_recovery(self) -> None:
-        """Cut the torn tail recovery found, once every event was read and the
-        reader refused nothing; then the log takes writes."""
-        self._wal.cut_tail()
-
-    def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]:
-        for lsn, rtype, payload in self._wal.read(start):
-            yield from decode_record(lsn, rtype, payload)
-
-    def next_series_id(self) -> int:
-        return 0  # one file, never cut: every definition is replayed
-
-    # No audit log (docs/adr/0031). Options were one in memory (it would
-    # look durable and vanish at every restart), a second file next to this
-    # one (a stateful file the single-file WAL was chosen to avoid) or none
-    # (this): the audit exists because retention deletes segments, and this
-    # log deletes nothing, so every fact the audit would keep is in its
-    # records for as long as the file lives.
-    def audit(self, entries: Sequence[Audited]) -> None:
-        pass
-
-    def audited_to(self) -> None:
-        return None
-
-    def read_audit(self) -> Iterator[AuditEntry]:
-        return iter(())
-
-    def close(self) -> None:
-        self._wal.close()
-
-
-# The payload codec, shared by every log that writes WAL records (one file
-# here, segments in tenant_log.py). Functions over bytes, not a base class:
-# the logs differ in where records go (one file, the active segment plus the
-# catalog), and a base class would have to know about both; functions only
-# know the format.
+# The payload codec of WAL records, used by the log (tenant_log.py), the audit
+# log and the snapshot codec. Functions over bytes, not a log class: what
+# writes the records decides where they go (the active segment, the catalog,
+# the audit), and functions only know the format. The single-file log that
+# also lived here (WalEventLog) is removed, docs/adr/0039 and docs/
+# superpowers/specs/2026-12-12-disk-medium-design.md: one write path, TenantLog.
 
 
 def encode_events(events: Sequence[DomainEvent]) -> Encoded:

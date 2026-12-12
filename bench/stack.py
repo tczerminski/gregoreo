@@ -113,6 +113,11 @@ class StackConfig:
     tuned: bool = False
     protocol: str = "remote_write"  # how the harness sends: one of PROTOCOLS
     ha: bool = False  # two replicas of one HA cluster send every scrape
+    # gregoreo only, None for its defaults (64 MiB, 15 days). Small segments
+    # and a short TTL make the run roll, snapshot and delete (ADR 0014, "Disk
+    # medium (2026-12-12)"); the defaults never roll in a quick run.
+    segment_size: int | None = None
+    ttl_ms: int | None = None
 
     def __post_init__(self) -> None:
         if self.protocol not in PROTOCOLS:
@@ -123,6 +128,8 @@ class StackConfig:
         tail = f"-i{self.interval}" if self.system == "vm" and self.k else ""
         tail += "-tuned" if self.tuned else ""
         tail += "-text" if self.protocol == "text" else ""
+        tail += f"-seg{self.segment_size}" if self.segment_size is not None else ""
+        tail += f"-ttl{self.ttl_ms}ms" if self.ttl_ms is not None else ""
         return f"{self.system}-n{self.n}-k{self.k}{tail}{'-ha' if self.ha else ''}"
 
     @property
@@ -562,6 +569,10 @@ def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> 
     ]
     if cfg.ha:
         args.append("--ha")
+    if cfg.segment_size is not None:
+        args.append(f"--segment-size={cfg.segment_size}")
+    if cfg.ttl_ms is not None:
+        args.append(f"--ttl-ms={cfg.ttl_ms}")
     with open(d / "gregoreo.log", "w") as log:
         procs = {"gregoreo": subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)}
         try:
@@ -585,11 +596,36 @@ def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> 
     return row
 
 
-def run_stack(preset: StackPreset, protocol: str = "remote_write", ha: bool = False) -> Path:
+def run_plan(
+    preset: StackPreset,
+    protocol: str = "remote_write",
+    ha: bool = False,
+    segment_size: int | None = None,
+    ttl_ms: int | None = None,
+) -> list[StackConfig]:
+    """The preset's configs, fed by `protocol`; the log's sizes go to gregoreo's only.
+
+    VictoriaMetrics has no segments or TTL of ours, so its rows stay as they
+    are, and a run with small segments still compares with its usual baseline.
+    """
+    plan = [replace(c, protocol=protocol, ha=ha) for c in preset.plan()]
+    return [
+        replace(c, segment_size=segment_size, ttl_ms=ttl_ms) if c.system == "gregoreo" else c
+        for c in plan
+    ]
+
+
+def run_stack(
+    preset: StackPreset,
+    protocol: str = "remote_write",
+    ha: bool = False,
+    segment_size: int | None = None,
+    ttl_ms: int | None = None,
+) -> Path:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out = Path(__file__).parent / "results" / f"stack-{stamp}"
     out.mkdir(parents=True)
-    plan = [replace(c, protocol=protocol, ha=ha) for c in preset.plan()]
+    plan = run_plan(preset, protocol, ha, segment_size, ttl_ms)
     commit = subprocess.run(
         ["git", "describe", "--always", "--dirty"], capture_output=True, text=True
     ).stdout.strip()
@@ -609,6 +645,8 @@ def run_stack(preset: StackPreset, protocol: str = "remote_write", ha: bool = Fa
         "seed": SEED,
         "protocol": protocol,
         "ha": ha,
+        "gregoreo_segment_size": segment_size,
+        "gregoreo_ttl_ms": ttl_ms,
         "samples_per_request": SAMPLES_PER_REQUEST,
         "plan": [asdict(c) for c in plan],
     }

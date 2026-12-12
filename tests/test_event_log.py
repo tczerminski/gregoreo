@@ -12,7 +12,6 @@ import struct
 
 import pytest
 
-from gregoreo.application.store import TimeSeriesStore
 from gregoreo.domain import (
     CheckQuarantined,
     Delivered,
@@ -25,6 +24,7 @@ from gregoreo.domain import (
     HaLeaderChanged,
     Labels,
     QuarantineCause,
+    Recorded,
     Sample,
     SampleAppended,
     SeriesDefined,
@@ -34,11 +34,9 @@ from gregoreo.domain import (
 from gregoreo.domain.checks import CheckState
 from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.registry import UnknownSeries
 from gregoreo.infrastructure.event_log import (
     EntryType,
     RecordType,
-    WalEventLog,
     decode_check_quarantined,
     decode_delivery_failing,
     decode_delivery_restored,
@@ -48,6 +46,7 @@ from gregoreo.infrastructure.event_log import (
     encode_check_quarantined,
     encode_delivery_failing,
     encode_delivery_restored,
+    encode_events,
     encode_ha_config_applied,
     encode_series_dropped,
     pack_fact,
@@ -59,13 +58,17 @@ from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrup
 SAMPLE, DEFINITION = b"\x00", b"\x01"
 
 
-def _log_holding(rtype: int, payload: bytes) -> WalEventLog:
-    """A restarted event log whose file holds one raw record."""
+def _recovered(rtype: int, payload: bytes) -> list[Recorded]:
+    """The events of one raw record, read back from a restarted file as the log decodes it."""
     medium = MemoryMedium()
     f = medium.open("log")
     list(f.recover())
     f.append(rtype, payload)
-    return WalEventLog(medium.crash().open("log"))
+    return [
+        entry
+        for lsn, t, p in medium.crash().open("log").recover()
+        for entry in decode_record(lsn, t, p)
+    ]
 
 
 def _delivery(**changes) -> Delivery:
@@ -108,10 +111,7 @@ def _fixed(kind: int, state: int) -> bytes:
 
 
 def test_well_formed_records_read_back_as_written():
-    log = _log_holding(RecordType.DELIVERED, _delivered(_GOOD_DELIVERY))
-    snapshot, entries = log.recover()
-    assert snapshot is None  # one file keeps no snapshots
-    [entry] = entries
+    [entry] = _recovered(RecordType.DELIVERED, _delivered(_GOOD_DELIVERY))
     assert entry.event == Delivered(
         100, (_delivery(recipient="a", channel="b", target="c", reference=""),)
     )
@@ -218,30 +218,30 @@ def test_well_formed_records_read_back_as_written():
 )
 def test_a_corrupted_record_stops_recovery(rtype, payload):
     with pytest.raises(WalCorrupted):
-        list(_log_holding(rtype, payload).recover()[1])
+        _recovered(rtype, payload)
 
 
-def _events_log() -> WalEventLog:
-    f = MemoryMedium().open("log")
-    list(f.recover())
-    return WalEventLog(f)
+def _events_log() -> TenantLog:
+    """A new log, recovered and ready for writes."""
+    log = TenantLog(MemoryMedium())
+    list(log.recover()[1])
+    log.finish_recovery()
+    return log
 
 
 def test_only_samples_and_definitions_go_into_an_events_record():
     with pytest.raises(TypeError):
-        WalEventLog.encode([Delivered(-1)])
+        encode_events([Delivered(-1)])
 
 
 def test_events_that_cannot_be_written_are_refused_before_anything_is():
     big = Labels.of({f"label{i:03}": "v" * 255 for i in range(255)})
     with pytest.raises(ValueError, match="exceed a record"):
-        WalEventLog.encode([SeriesDefined(SeriesId(1), big)])
+        encode_events([SeriesDefined(SeriesId(1), big)])
     with pytest.raises(ValueError, match="too many labels"):
-        WalEventLog.encode(
-            [SeriesDefined(SeriesId(1), Labels.of({str(i): "" for i in range(256)}))]
-        )
+        encode_events([SeriesDefined(SeriesId(1), Labels.of({str(i): "" for i in range(256)}))])
     with pytest.raises(ValueError, match="can't be encoded"):
-        WalEventLog.encode([SampleAppended(SeriesId(1), Sample(-1, 0.0))])
+        encode_events([SampleAppended(SeriesId(1), Sample(-1, 0.0))])
 
 
 def test_a_delivery_that_cannot_be_written_is_refused_before_anything_is():
@@ -351,7 +351,7 @@ def test_a_damaged_series_dropped_record_is_corruption(payload, match):
     with pytest.raises(WalCorrupted, match=match):
         decode_series_dropped(payload)
     with pytest.raises(WalCorrupted):
-        list(_log_holding(RecordType.SERIES_DROPPED, payload).recover()[1])
+        _recovered(RecordType.SERIES_DROPPED, payload)
 
 
 # --- HA: a leader change in an EVENTS record, the HA config as its own (docs/adr/0034) ---
@@ -380,7 +380,7 @@ def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(change):
         change,
         SampleAppended(SeriesId(1), Sample(1_000, 0.5)),
     ]
-    encoded = WalEventLog.encode(events)
+    encoded = encode_events(events)
     recorded = list(decode_record(4096, RecordType.EVENTS, encoded.data))
     assert [r.event for r in recorded] == events
     assert [r.lsn for r in recorded] == [4096 + HEADER_SIZE + o for o in encoded.offsets]
@@ -388,17 +388,17 @@ def test_a_leader_change_round_trips_next_to_the_samples_it_lets_in(change):
 
 
 def test_a_leader_change_is_laid_out_as_documented():
-    payload = WalEventLog.encode([HaLeaderChanged("c", "a", "b", 7)]).data
+    payload = encode_events([HaLeaderChanged("c", "a", "b", 7)]).data
     assert payload == HA_CHANGE + struct.pack("<QB", 7, 1) + _str(b"c") + _str(b"b") + _str(b"a")
-    payload = WalEventLog.encode([HaLeaderChanged("c", None, "b", 7)]).data
+    payload = encode_events([HaLeaderChanged("c", None, "b", 7)]).data
     assert payload == HA_CHANGE + struct.pack("<QB", 7, 0) + _str(b"c") + _str(b"b")
 
 
 def test_a_leader_change_that_cannot_be_written_is_refused():
     with pytest.raises(ValueError, match="can't be encoded"):
-        WalEventLog.encode([HaLeaderChanged("c", None, "b", -1)])
+        encode_events([HaLeaderChanged("c", None, "b", -1)])
     with pytest.raises(ValueError, match="string too long"):
-        WalEventLog.encode([HaLeaderChanged("c" * 0x10000, None, "b", 1)])
+        encode_events([HaLeaderChanged("c" * 0x10000, None, "b", 1)])
 
 
 def _change(at=7, flag=1, cluster=b"c", leader=b"b", previous=b"a") -> bytes:
@@ -433,7 +433,7 @@ def test_a_damaged_leader_change_is_corruption(payload, match):
     with pytest.raises(WalCorrupted, match=match):
         list(decode_record(0, RecordType.EVENTS, payload))
     with pytest.raises(WalCorrupted):
-        list(_log_holding(RecordType.EVENTS, payload).recover()[1])
+        _recovered(RecordType.EVENTS, payload)
 
 
 @pytest.mark.parametrize(
@@ -493,7 +493,7 @@ def test_a_damaged_ha_config_record_is_corruption(payload, match):
     with pytest.raises(WalCorrupted, match=match):
         decode_ha_config_applied(payload)
     with pytest.raises(WalCorrupted):
-        list(_log_holding(RecordType.HA_CONFIG_APPLIED, payload).recover()[1])
+        _recovered(RecordType.HA_CONFIG_APPLIED, payload)
 
 
 # --- Problems as facts: a quarantined check, failing and restored delivery ---
@@ -717,20 +717,6 @@ def test_a_quarantine_cause_keeps_nan_bit_for_bit():
     assert encode_check_quarantined(decoded) == payload
 
 
-def test_problem_facts_are_appended_and_recovered_as_records_of_their_own():
-    medium = MemoryMedium()
-    f = medium.open("log")
-    list(f.recover())
-    log = WalEventLog(f)
-    # The quarantine after another record: its failed LSN, 0, is below its own.
-    facts = [FAILING[0], QUARANTINED[2], RESTORED[0]]
-    written = [r for event in facts for r in log.append(event)]
-    assert [r.event for r in written] == facts
-    restarted = WalEventLog(medium.crash().open("log"))
-    # Synced like every fact: all three survive a crash right after.
-    assert list(restarted.recover()[1]) == written
-
-
 def test_problem_facts_go_into_a_segment_like_any_other_fact():
     m = MemoryMedium()
     log = TenantLog(m, 4096)
@@ -917,23 +903,4 @@ def test_a_damaged_problem_fact_is_corruption(rtype, payload, match):
     with pytest.raises(WalCorrupted, match=match):
         list(decode_record(0, rtype, payload))
     with pytest.raises(WalCorrupted):
-        list(_log_holding(rtype, payload).recover()[1])
-
-
-def test_a_log_its_reader_refuses_keeps_its_torn_tail():
-    # The store replays a WAL whose sample names a series never defined: it
-    # refuses the log during the replay, after the log's own read passed.
-    # The torn tail is cut only by finish_recovery, so the file is left as
-    # found, as one the log refuses itself is (docs/adr/0024).
-    medium = MemoryMedium()
-    f = medium.open("log")
-    list(f.recover())
-    f.append(
-        RecordType.EVENTS, WalEventLog.encode([SampleAppended(SeriesId(7), Sample(1, 1.0))]).data
-    )
-    medium = medium.crash()
-    medium.tear("log")
-    before = list(medium._files["log"].entries)
-    with pytest.raises(UnknownSeries, match="undefined series 7"):
-        TimeSeriesStore(WalEventLog(medium.open("log")), [])
-    assert medium._files["log"].entries == before
+        _recovered(rtype, payload)

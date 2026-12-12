@@ -1,0 +1,55 @@
+# LazyFS and Python 3.14, for tests/lazyfs/test_lazyfs.py (see README.md here).
+#
+# The build context is assembled by the test (test_lazyfs._context): this file,
+# pyproject.toml and uv.lock, nothing else. Options were the repo root as the
+# context (it sends .venv and everything else to the builder on every build,
+# and needs an ignore file at the root) or this. The repo itself is mounted
+# read-only at /src when the container runs, so a code change needs no rebuild:
+# the image changes only when LazyFS, the base image or the locked dependencies
+# do, and the build is then a cache hit.
+
+# Debian 12 (bookworm), not 13: LazyFS is tested upstream on Debian 11 and
+# Ubuntu 20.04, and builds spdlog 1.10, whose bundled fmt predates GCC 13/14.
+# The same base for both stages, so the binary links against the libfuse3 it
+# runs with. Pinned by the multi-arch index digest (arm64 on a Mac's
+# podman-machine, amd64 on GitHub's runners).
+ARG PYTHON_IMAGE=docker.io/library/python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
+
+FROM ${PYTHON_IMAGE} AS lazyfs
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends g++ cmake make git ca-certificates libfuse3-dev \
+ && rm -rf /var/lib/apt/lists/*
+# Pinned by commit, not by the 0.3.1 tag: 0.3.1 (045a0b3) lists a directory
+# with FUSE_FILL_DIR_PLUS and a zeroed stat, so after a readdir the kernel
+# believes every file in it is 0 bytes (upstream issue #20, fixed by a65488d,
+# 2026-11-05). The log lists its directory on every start and at every
+# retention pass, so 0.3.1 would fail the test for LazyFS's bug, not ours.
+# 3edad01 is main with that fix and the statfs fix (#21), 2026-11-12. A tag
+# can move; a SHA can't.
+ARG LAZYFS_COMMIT=3edad01aa936b81fed9bd64e47e725fc5ef6c977
+RUN git clone https://github.com/dsrhaslab/lazyfs.git /build/lazyfs \
+ && git -C /build/lazyfs checkout --detach ${LAZYFS_COMMIT} \
+ && cd /build/lazyfs/libs/libpcache && ./build.sh \
+ && cd /build/lazyfs/lazyfs && ./build.sh \
+ && mkdir -p /opt/lazyfs \
+ && cp /build/lazyfs/lazyfs/build/lazyfs /opt/lazyfs/ \
+ && cp -P /build/lazyfs/libs/libpcache/build/libpcache.so* /opt/lazyfs/
+
+FROM ${PYTHON_IMAGE}
+# fuse3 for fusermount3 (the unmount), libfuse3-3 for the binary.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends fuse3 libfuse3-3 \
+ && rm -rf /var/lib/apt/lists/* \
+ && echo user_allow_other >> /etc/fuse.conf
+COPY --from=lazyfs /opt/lazyfs /opt/lazyfs
+ENV LD_LIBRARY_PATH=/opt/lazyfs
+# The same uv as .tool-versions, by index digest.
+COPY --from=ghcr.io/astral-sh/uv:0.11.17@sha256:03bdc89bb9798628846e60c3a9ad19006c8c3c724ccd2985a33145c039a0577b /uv /bin/uv
+# The dev group only (pytest, the remote write reference encoder's cramjam and
+# protobuf): the bench group's matplotlib is not needed here. The project
+# itself is not installed: /src is on PYTHONPATH, as in tests/serve_process.py.
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy
+COPY pyproject.toml uv.lock /opt/project/
+RUN cd /opt/project && uv sync --locked --no-install-project --no-default-groups --group dev
+ENV PATH=/opt/venv/bin:$PATH PYTHONPATH=/src PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /src

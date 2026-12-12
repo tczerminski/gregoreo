@@ -2,6 +2,7 @@
 each segment beginning with a header and a snapshot (docs/adr/0027)."""
 
 import hashlib
+import itertools
 import os
 import struct
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
@@ -94,6 +95,20 @@ def _random_log_id() -> bytes:
 def segment_name(start: int) -> str:
     # Zero-padded, so names sort like the LSNs they hold; 20 digits fit any u64.
     return f"{_SEGMENT_PREFIX}{start:020d}{_SEGMENT_SUFFIX}"
+
+
+def base_of(name: str) -> int:
+    """A file's first LSN, from its name: a segment's start, 0 for every other file.
+
+    What a disk medium opens a file with (DiskMedium's `base_of`): the base
+    lives in the name, never in the file, so a file's size is its records'
+    bytes on disk as in the model. Only a name `segment_name` writes counts;
+    anything else that merely looks like one ("wal/5.seg") is not a segment.
+    """
+    digits = name.removeprefix(_SEGMENT_PREFIX).removesuffix(_SEGMENT_SUFFIX)
+    if digits.isascii() and digits.isdigit() and segment_name(int(digits)) == name:
+        return int(digits)
+    return 0
 
 
 def catalog_name(lsn: int) -> str:
@@ -360,7 +375,7 @@ class TenantLog:
         # reached, is this log's delete. Options were an audit port next to
         # the log, wired by the composition root (two objects every test and
         # root must pair, and the delete would need the other's position) or
-        # this; logs that never delete (WalEventLog, the bench's) keep none.
+        # this; a log that never deletes (the bench's) can keep none.
         self._audit: AuditLog | None = None
         # The WAL position the audit has accounted for: every auditable fact
         # and decision below it is in the audit. Moved by `audit`, which the
@@ -884,11 +899,21 @@ class TenantLog:
         header, catalog = _read_generation(lsn, records)
         self._log_id = header.log_id
         # The stale older ones too, read only for their header: those are
-        # deleted at the end of _replay as well.
+        # deleted at the end of _replay as well. Only the header, not to the
+        # end: a non-strict recover() read whole syncs the file (a drive
+        # flush on macOS), for a file about to be deleted. Options were
+        # strict=True (no sync, but it still reads the whole file, and
+        # refuses the start over damage in a file of which only the header
+        # matters), or stopping after the first record (this). A
+        # partial newer one, above, is still read to its end: only its end
+        # says it has no CATALOG_END, and that sync happens once, on the
+        # start after a crash in a compaction.
         stale = []
         for older in (g for g in generations if g < lsn):
             held = self._medium.open(catalog_name(older))
-            stale.append((older, list(held.recover(cut=False))[:1]))
+            records = held.recover(cut=False)
+            stale.append((older, list(itertools.islice(records, 1))))
+            records.close()
             held.close()
         for other, begun in (*partial, *stale):
             # As for a partial newest segment: one of another log is never

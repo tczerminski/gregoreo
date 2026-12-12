@@ -51,7 +51,7 @@ import docker
 import pytest
 from testcontainers.core.container import DockerContainer
 
-from gregoreo import open_memory_store, open_store
+from gregoreo import open_tenant_store
 from gregoreo.config import Config, load_config
 from gregoreo.domain import (
     CheckQuarantined,
@@ -75,11 +75,9 @@ from gregoreo.domain.audit import (
 from gregoreo.domain.checks import Cause
 from gregoreo.domain.delivery import Delivered, Receipt
 from gregoreo.domain.events import ConfigApplied, Recorded
-from gregoreo.infrastructure.event_log import WalEventLog
+from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.http_ingest import WRITE_PATH, decode_write_request, serve
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
-from gregoreo.infrastructure.wal import WriteAheadLog
+from gregoreo.infrastructure.tenant_log import TenantLog, base_of
 from gregoreo.infrastructure.writer import Unavailable
 from tests.containers.targets import MetricsTarget
 
@@ -215,7 +213,7 @@ class WalContents:
     `events`: every recovered event that is not a sample, in LSN order.
     `sample_at`: LSN -> (labels, timestamp, value), for the audit's decisions.
     `audit`: the fresh store's `audit()`.
-    `segments`: how many segment files the log has (1 for the one-file WAL).
+    `segments`: how many segment files the log has.
     """
 
     samples: dict[LabelKey, list[tuple[int, float]]]
@@ -306,20 +304,17 @@ NEVER = {"type": "threshold", "name": "never", "matcher": {"__name__": "up_test"
 class Gregoreo:
     """gregoreo serving on 0.0.0.0 on a free port, in a thread, on a store the test reads back.
 
-    `log`:
-    - "disk": `open_store`, the WAL file on disk in the test's directory,
-      fsynced; the one disk-backed log gregoreo has today. It keeps no audit
-      (ADR 0031: one file deletes nothing, so its records are the audit).
-    - "segments": `TenantLog` over a `MemoryMedium` (`open_memory_store`):
-      segments, the series catalog, a snapshot per segment, the hash chain
-      and the audit log. There is no disk medium yet (ADR 0023), so this one
-      is in memory; a restart is `MemoryMedium.crash()`, what a new process
-      would find. Segments are kept small, so real traffic rolls them.
-    Options were one of the two for every test (disk only: no audit to
-    check; memory only: nothing on disk), or this: every test on disk, and
-    the HA tests on both. Only in memory, until the segmented log has a disk
-    medium: the audit's agreement with the WAL, and segments, snapshots and
-    the catalog under real traffic.
+    The store is what `serve` runs: `open_tenant_store` over a `DiskMedium`
+    in the test's directory (`data/`, apart from the config, as `--config`
+    and `--data` are): segments, the series catalog, a snapshot per
+    segment, the hash chain and the audit log, all on real files, fsynced.
+    Segments are kept small, so real traffic rolls them. A restart is a new
+    `DiskMedium` and store on the same directory, what a new process finds.
+    Still in this process, not `python -m gregoreo serve`, for the hooks
+    (the request log, `before_submit`, `after_write`, `answer`, the
+    `Recorder` notifier, `on_fatal`); the real process has its own
+    end-to-end test. Options were the single file and the memory medium
+    side by side (two logs, the reason the single file went), or this one.
 
     `answer`: a test's override of gregoreo's answer, `(headers, path) ->
     (status, body) or None`, for a request gregoreo would read; the body is
@@ -333,12 +328,11 @@ class Gregoreo:
         *,
         checks: tuple[dict, ...] = (),
         ha: dict | None = None,
-        log: str = "disk",
         answer: Callable[[Message, str], tuple[int, bytes] | None] | None = None,
     ) -> None:
         self.directory = directory
         self.host_alias = host_alias
-        # 2 KiB segments, so a segments test's traffic rolls at least one:
+        # 2 KiB segments, so a test's traffic rolls at least one:
         # each segment begins with a snapshot (HA's leaders, the checks'
         # states) that recovery checks against the replay.
         tenant: dict[str, Any] = {"segment_size": 2048}
@@ -349,7 +343,9 @@ class Gregoreo:
         for check in (NEVER, *checks):
             (directory / "checks" / f"{check['name']}.json").write_text(json.dumps(check))
         self.config: Config = load_config(directory)
-        self.medium = MemoryMedium() if log == "segments" else None
+        self.data = directory / "data"
+        self.data.mkdir()
+        self.medium: DiskMedium | None = None  # while serving
         self.notifier = Recorder()
         self.requests: list[LoggedRequest] = []
         self.answer = answer
@@ -364,24 +360,13 @@ class Gregoreo:
         self._thread: threading.Thread | None = None
 
     @property
-    def wal_path(self) -> Path:
-        return self.directory / "wal.bin"
-
-    @property
     def write_url(self) -> str:
         return f"http://{self.host_alias}:{self.port}{WRITE_PATH}"
 
-    def _open(self, notifier):
-        if self.medium is not None:
-            return open_memory_store(
-                self.medium,
-                self.config.checks,
-                notifier,
-                segment_size=self.config.segment_size,
-                retention=self.config.retention,
-                ha=self.config.ha,
-            )
-        return open_store(self.wal_path, self.config.checks, notifier, ha=self.config.ha)
+    def _open(self, medium: DiskMedium, notifier):
+        # The config loaded again for each store, as each process would: a
+        # check holds its alerts' state, so two stores must never share one.
+        return open_tenant_store(medium, load_config(self.directory), notifier)
 
     def _before_submit(self) -> None:
         if time.monotonic() < self.unavailable_until:
@@ -404,9 +389,15 @@ class Gregoreo:
     def start(self) -> None:
         """Serve; on the port of the last run, if there was one (the senders' config names it)."""
         assert self._thread is None, "already serving"
-        if self.medium is not None:
-            self.medium = self.medium.crash()  # a restart sees what was durable
-        store = self._open(self.notifier)
+        self._server = None
+        # Held until stop(): serve closes the store, the opener the medium.
+        self.medium = DiskMedium(self.data, base_of)
+        try:
+            store = self._open(self.medium, self.notifier)
+        except BaseException:
+            self.medium.close()
+            self.medium = None
+            raise
         started = threading.Event()
 
         def ready(server) -> None:
@@ -428,18 +419,34 @@ class Gregoreo:
             daemon=True,
         )
         self._thread.start()
-        assert started.wait(10), "gregoreo did not start"
+        if not started.wait(10):
+            # The lock goes with the failed start, so the test's teardown
+            # (or a retry) doesn't meet a directory still held.
+            self._thread = None
+            self._release()
+            raise AssertionError("gregoreo did not start")
         self.port = self._server.server_address[1]
 
     def stop(self) -> None:
         """Shut down as on SIGTERM: what waits is answered, the store is closed."""
         if self._thread is None:
+            self._release()
             return
-        self._server.shutdown()
-        self._thread.join(40)
-        assert not self._thread.is_alive(), "serve did not return"
-        self._thread = None
+        try:
+            if self._server is not None:  # None: serve never got to listen
+                self._server.shutdown()
+            self._thread.join(40)
+            assert not self._thread.is_alive(), "serve did not return"
+        finally:
+            self._thread = None
+            self._release()
         assert not self.fatal.is_set(), "gregoreo failed (fail-stop)"
+
+    def _release(self) -> None:
+        """Close the medium, if held: whatever happened, the directory's lock goes."""
+        if self.medium is not None:
+            self.medium.close()
+            self.medium = None
 
     def acked_all(self) -> list[tuple[dict[str, str], int, float]]:
         """Every sample in the requests gregoreo answered 204."""
@@ -469,31 +476,23 @@ class Gregoreo:
         """
         self.stop()
         first = self._events()
-        store = self._open(Down())
-        try:
+        with DiskMedium(self.data, base_of) as medium, self._open(medium, Down()) as store:
             audit = list(store.audit())
-        finally:
-            store.close()
+            segments = len([n for n in medium.names() if n.startswith("wal/")])
         again = self._events()
         assert again == first, "opening a store to read back wrote to the log"
         contents = _contents(iter(first), audit)
-        if self.medium is not None:
-            contents.segments = len(
-                [n for n in self.medium.names() if n.startswith("wal/") and n.endswith(".seg")]
-            )
+        contents.segments = segments
         return contents
 
     def _events(self) -> list[Recorded]:
-        if self.medium is not None:
-            self.medium = self.medium.crash()
-            log: Any = TenantLog(self.medium, self.config.segment_size)
-        else:
-            log = WalEventLog(WriteAheadLog(self.wal_path))
-        try:
-            _, entries = log.recover()
-            return list(entries)
-        finally:
-            log.close()
+        with DiskMedium(self.data, base_of) as medium:
+            log = TenantLog(medium, self.config.segment_size)
+            try:
+                _, entries = log.recover()
+                return list(entries)
+            finally:
+                log.close()
 
 
 def _logging(base: type, gregoreo: Gregoreo) -> type:

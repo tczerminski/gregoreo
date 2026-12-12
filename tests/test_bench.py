@@ -4,6 +4,7 @@ import pytest
 
 from bench.runner import run_poll, run_push
 from bench.workload import SPIKE_FACTOR, THRESHOLD, Anomaly, Workload
+from tests.stores import fd_path
 
 
 def decisions(result):
@@ -99,18 +100,23 @@ def test_group_commit_changes_no_decision_and_syncs_once_per_scrape(monkeypatch)
     workload = Workload.generate("steady", n=50, duration=60, seed=3)
     syncs = []
     original = wal_module.sync
-    monkeypatch.setattr(wal_module, "sync", lambda fd: (syncs.append(fd), original(fd)))
+    monkeypatch.setattr(wal_module, "sync", lambda fd: (syncs.append(fd_path(fd)), original(fd)))
     batched = run_push(workload, "wal-batch", k=2)
     [poll] = run_poll(workload, "wal-batch", (2,), (1,))
     memory = run_push(workload, "memory", k=2)
     assert batched.transitions == memory.transitions
     # Poll lists a tick's transitions check by check, push sample by sample.
     assert sorted(poll.transitions) == sorted(memory.transitions)
-    # One sync per scrape in each of the two write passes, plus one per
-    # Delivered record after a scrape that produced a transition, plus the
-    # ConfigApplied push's store writes when it starts with its checks.
+    # The segment's syncs (the catalog and the audit are files of their own,
+    # synced when a series is new or a decision is made): one per scrape in
+    # each of the two write passes, plus one per Delivered record after a
+    # scrape that produced a transition, plus the ConfigApplied push's store
+    # writes when it starts with its checks, plus each pass's 5 to start a
+    # log: the new segment's recovery, its header, snapshot and snapshot
+    # end (TenantLog._start_segment), and the log's recovery of it.
     delivering = len({t for _, t, *_ in batched.transitions})
-    assert len(syncs) == 2 * workload.duration + delivering + 1
+    segment = [p for p in syncs if p.endswith(".seg")]
+    assert len(segment) == 2 * workload.duration + delivering + 1 + 2 * 5
     latencies = [d.latency_ns for d in batched.detections() if d.fired]
     assert latencies and all(lat >= 0 for lat in latencies)
 

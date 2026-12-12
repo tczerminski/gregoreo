@@ -18,7 +18,6 @@ lower bounds).
 import bisect
 import contextlib
 import gc
-import os
 import tempfile
 import time
 from collections.abc import Iterator, Sequence
@@ -29,9 +28,13 @@ from bench.memlog import MemoryEventLog
 from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.workload import Anomaly, Workload
-from gregoreo import open_store
+from gregoreo import open_tenant_store
 from gregoreo.application import TimeSeriesStore
+from gregoreo.application.delivery import Silent
+from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
 from gregoreo.domain.checks import AlertTransition, CheckState
+from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.infrastructure.tenant_log import base_of
 
 MODES = ("memory", "wal")
 
@@ -177,9 +180,28 @@ def _store(mode: str, checks, notifier) -> Iterator[TimeSeriesStore]:
     if mode == "memory":
         yield TimeSeriesStore(MemoryEventLog(), checks, notifier)
     elif mode in ("wal", "wal-batch"):
+        # The one write path, as `serve` runs it: segments of the default
+        # size and the default TTL, on a DiskMedium in a temporary directory.
+        # The clock is pinned at 0, the workload's first data time: the
+        # workload's timestamps are data seconds from 0, not wall time, so a
+        # wall clock would refuse every sample as older than the TTL. At 0
+        # nothing is too old and nothing is deleted, as before with no
+        # retention; options were retention off (not what serve runs) or
+        # this. It also leans on the future margin: at 0, a timestamp must
+        # stay below 600_000 (the default 10 min), so a workload's duration
+        # must too. A notifier is required by the root; poll runs have none
+        # and no checks, so Silent delivers nothing there.
+        #
+        # Comparing with 2026-12-11 (single file): _timed_sync now also
+        # counts the catalog's and the audit's syncs, which that log did not
+        # have, so sync_ns and write_ns include them.
+        config = Config(Retention(DEFAULT_TTL_MS), DEFAULT_SEGMENT_SIZE, tuple(checks))
         with (
             tempfile.TemporaryDirectory(prefix="gregoreo-bench-") as d,
-            open_store(os.path.join(d, "wal.bin"), checks, notifier) as store,
+            DiskMedium(d, base_of) as medium,
+            open_tenant_store(
+                medium, config, notifier if notifier is not None else Silent(), lambda: 0
+            ) as store,
         ):
             yield store
     else:

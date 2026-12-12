@@ -1,0 +1,413 @@
+"""The disk medium: TenantLog's files in a directory (spec 2026-12-12-disk-medium).
+
+What the shared contract (test_medium_contract.py) can't say, because the
+model has no directory: which directory entries are synced and when, the
+one-writer lock, the names it lists and refuses, and stray files.
+"""
+
+import os
+
+import pytest
+
+from gregoreo.application import TimeSeriesStore
+from gregoreo.config import Retention
+from gregoreo.domain.audit import OperatorDropEntry
+from gregoreo.infrastructure.audit_log import AUDIT
+from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
+from gregoreo.infrastructure.tenant_log import TenantLog, base_of, catalog_name, segment_name
+from gregoreo.infrastructure.wal import HEADER_SIZE
+from tests.test_retention import Clock
+
+CPU = {"__name__": "cpu"}
+
+
+def _tree(root) -> dict[str, bytes | None]:
+    """Every entry under `root` with its bytes (None: a directory): what "unchanged" means."""
+    found: dict[str, bytes | None] = {}
+    for parent, dirs, files in os.walk(root):
+        for d in dirs:
+            found[os.path.relpath(os.path.join(parent, d), root)] = None
+        for f in files:
+            path = os.path.join(parent, f)
+            with open(path, "rb") as raw:
+                found[os.path.relpath(path, root)] = raw.read()
+    return found
+
+
+class Recording(FileOps):
+    """The real calls, each one noted: which call, on what."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+        self._paths: dict[int, str] = {}
+
+    def open(self, path, flags, mode=0o644):
+        fd = super().open(path, flags, mode)
+        self._paths[fd] = os.fspath(path)
+        created = bool(flags & os.O_CREAT)
+        self.calls.append(("create" if created else "open", os.fspath(path)))
+        return fd
+
+    def mkdir(self, path):
+        self.calls.append(("mkdir", os.fspath(path)))
+        super().mkdir(path)
+
+    def unlink(self, path):
+        self.calls.append(("unlink", os.fspath(path)))
+        super().unlink(path)
+
+    def sync_directory(self, path):
+        self.calls.append(("sync_directory", os.fspath(path)))
+        super().sync_directory(path)
+
+    def fsync(self, fd):
+        self.calls.append(("fsync", self._paths[fd]))
+        super().fsync(fd)
+
+
+def test_create_and_delete_sync_the_directory(tmp_path):
+    # A file's existence is in its directory's entry: created or unlinked
+    # without a sync of that directory, a power cut can lose a whole synced
+    # segment, or bring back a deleted one. wal/ itself is an entry of the
+    # root, and is synced too the first time it is needed.
+    ops = Recording()
+    m = DiskMedium(tmp_path, base_of, ops=ops)
+    root, wal = str(tmp_path), str(tmp_path / "wal")
+    seg, cat = segment_name(0), catalog_name(0)
+    ops.calls.clear()  # the lock's open is not under test here
+    m.open(seg).close()
+    m.open(cat).close()
+    assert ops.calls == [
+        ("mkdir", wal),
+        ("sync_directory", wal),
+        ("sync_directory", root),
+        ("create", str(tmp_path / seg)),
+        ("sync_directory", wal),
+        ("create", str(tmp_path / cat)),
+        ("sync_directory", root),
+    ]
+    ops.calls.clear()
+    m.delete(seg)
+    m.delete(cat)
+    assert ops.calls == [
+        ("unlink", str(tmp_path / seg)),
+        ("sync_directory", wal),
+        ("unlink", str(tmp_path / cat)),
+        ("sync_directory", root),
+    ]
+    m.close()
+
+
+def test_reopening_a_file_changes_no_directory_entry(tmp_path):
+    with DiskMedium(tmp_path, base_of) as m:
+        m.open(segment_name(0)).close()
+    ops = Recording()
+    with DiskMedium(tmp_path, base_of, ops=ops) as m:
+        ops.calls.clear()
+        m.open(segment_name(0)).close()
+        m.open(segment_name(0)).close()
+    # wal/ is synced once per medium (it may be an entry a crash left
+    # unsynced), the existing file's directory never.
+    assert [c for c in ops.calls if c[0] in ("sync_directory", "mkdir")] == [
+        ("mkdir", str(tmp_path / "wal")),
+        ("sync_directory", str(tmp_path / "wal")),
+        ("sync_directory", str(tmp_path)),
+    ]
+    # Both opens find the file (its O_EXCL create fails first, unrecorded).
+    assert [c[0] for c in ops.calls if c[0] in ("open", "create")] == ["open", "open"]
+
+
+class _FailingSync(FileOps):
+    fail = False
+
+    def sync_directory(self, path):
+        if self.fail:
+            raise OSError("sync failed")
+        super().sync_directory(path)
+
+
+def test_opening_the_medium_syncs_the_root_once(tmp_path):
+    # A previous process may have created audit.log or a catalog and died
+    # before its root sync returned: this medium makes the root's entries
+    # durable before anything relies on them, whatever it opens first.
+    ops = Recording()
+    with DiskMedium(tmp_path, base_of, ops=ops) as m:
+        assert ops.calls == [("open", str(tmp_path)), ("sync_directory", str(tmp_path))]
+        ops.calls.clear()
+        m.names()
+        assert ops.calls == []
+
+
+def test_a_root_that_cannot_be_synced_is_not_opened(tmp_path):
+    ops = _FailingSync()
+    ops.fail = True
+    before = len(os.listdir("/dev/fd"))
+    with pytest.raises(OSError, match="sync failed"):
+        DiskMedium(tmp_path, base_of, ops=ops)
+    assert len(os.listdir("/dev/fd")) == before
+    with DiskMedium(tmp_path, base_of) as m:  # nor left locked
+        assert m.names() == []
+
+
+def test_a_failing_directory_sync_fails_the_open_and_leaks_nothing(tmp_path):
+    ops = _FailingSync()
+    before = len(os.listdir("/dev/fd"))
+    with DiskMedium(tmp_path, base_of, ops=ops) as m:
+        ops.fail = True
+        with pytest.raises(OSError, match="sync failed"):
+            m.open(catalog_name(0))
+        with pytest.raises(OSError, match="sync failed"):
+            m.open(segment_name(0))
+    assert len(os.listdir("/dev/fd")) == before
+
+
+def test_a_failing_directory_sync_after_unlink_fails_the_delete(tmp_path):
+    class Failing(FileOps):
+        fail = False
+
+        def sync_directory(self, path):
+            if self.fail:
+                raise OSError("sync failed")
+            super().sync_directory(path)
+
+    ops = Failing()
+    with DiskMedium(tmp_path, base_of, ops=ops) as m:
+        m.open(AUDIT).close()
+        ops.fail = True
+        with pytest.raises(OSError, match="sync failed"):
+            m.delete(AUDIT)
+
+
+def test_a_second_disk_medium_on_the_directory_is_refused(tmp_path):
+    first = DiskMedium(tmp_path, base_of)
+    f = first.open(segment_name(0))
+    list(f.recover())
+    f.append(1, b"a")
+    before = _tree(tmp_path)
+    with pytest.raises(DirectoryLocked):
+        DiskMedium(tmp_path, base_of)
+    assert _tree(tmp_path) == before
+    f.close()
+    first.close()
+    # The lock goes with the medium that held it: no lock file is left behind.
+    with DiskMedium(tmp_path, base_of) as again:
+        assert again.names() == [segment_name(0)]
+    assert _tree(tmp_path) == before
+
+
+def test_a_lock_that_fails_otherwise_is_raised_and_leaks_nothing(tmp_path):
+    # Not "in use" (ENOLCK on a filesystem without locks, say): the error
+    # itself, not DirectoryLocked, which would send the operator looking
+    # for a second process that isn't there.
+    class NoLocks(FileOps):
+        def lock(self, fd):
+            raise OSError("no locks available")
+
+    before = len(os.listdir("/dev/fd"))
+    with pytest.raises(OSError, match="no locks available"):
+        DiskMedium(tmp_path, base_of, ops=NoLocks())
+    assert len(os.listdir("/dev/fd")) == before
+    assert _tree(tmp_path) == {}
+
+
+def test_a_missing_data_directory_is_refused(tmp_path):
+    # Creating it is not the medium's job: a typo in --data would otherwise
+    # start an empty log somewhere nobody looks.
+    with pytest.raises(FileNotFoundError):
+        DiskMedium(tmp_path / "nowhere", base_of)
+    assert _tree(tmp_path) == {}
+
+
+def test_a_file_as_the_data_directory_is_refused(tmp_path):
+    (tmp_path / "data").write_bytes(b"x")
+    with pytest.raises(NotADirectoryError):
+        DiskMedium(tmp_path / "data", base_of)
+    assert _tree(tmp_path) == {"data": b"x"}
+
+
+def test_stray_files_are_ignored_and_kept(tmp_path):
+    # Review Focus 4: an editor's swap file, .DS_Store, a leftover from
+    # another tool, a name TenantLog never writes. Listed, TenantLog would
+    # refuse its log over them; deleted, we'd destroy what isn't ours.
+    strays = {
+        ".DS_Store": b"finder",
+        ".audit.log.swp": b"vim",
+        "series.1.catalog": b"short digits",
+        "series.00000000000000000000.catalog.bak": b"backup",
+        "notes/readme": b"another tool",
+        "wal/5.seg": b"short digits",
+        "wal/.DS_Store": b"finder",
+        "wal/nested/00000000000000000000.seg": b"deeper",
+    }
+    for name, data in strays.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+    clock = Clock(1)
+    with DiskMedium(tmp_path, base_of) as m:
+        assert m.names() == []
+        with _store(m, clock, segment_size=64) as s:
+            for t in range(1, 6):
+                clock.now = t
+                s.append(CPU, t, float(t))
+        assert all(not n.startswith((".", "notes", "wal/5", "wal/.")) for n in m.names())
+        for name in m.names():
+            m.delete(name)
+        assert m.names() == []
+    after = _tree(tmp_path)
+    assert {n: after[n] for n in strays} == strays
+
+
+def test_the_wal_entry_as_a_file_is_refused_and_kept(tmp_path):
+    # By names(), which recovery calls before it creates anything, so a
+    # store over it is refused with the directory as found.
+    (tmp_path / "wal").write_bytes(b"not a directory")
+    with DiskMedium(tmp_path, base_of) as m:
+        with pytest.raises(NotADirectoryError):
+            m.names()
+        with pytest.raises(NotADirectoryError):
+            m.open(segment_name(0))
+    assert _tree(tmp_path) == {"wal": b"not a directory"}
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["f", "../outside", "wal/../audit.log", "wal/5.seg", "series.1.catalog", "audit.log/x"],
+)
+def test_a_name_the_log_would_not_write_is_refused(tmp_path, name):
+    # Refused rather than created: names() would never list it, so the file
+    # would be invisible to the log that wrote it, unlike on the model.
+    with DiskMedium(tmp_path, base_of) as m:
+        with pytest.raises(ValueError):
+            m.open(name)
+        with pytest.raises(ValueError):
+            m.size(name)
+        with pytest.raises(ValueError):
+            m.delete(name)
+    assert _tree(tmp_path) == {}
+
+
+def test_a_new_file_whose_base_disagrees_with_its_name_is_refused(tmp_path):
+    # Disk only: the model takes the base it is given for a new file, while
+    # here the name is where the base lives, so a disagreement is the
+    # caller's bug from the start.
+    with DiskMedium(tmp_path, base_of) as m:
+        with pytest.raises(ValueError):
+            m.open(segment_name(1000), 0)
+        with pytest.raises(ValueError):
+            m.open(AUDIT, 5)
+    assert _tree(tmp_path) == {}
+
+
+def test_without_base_of_every_name_has_base_zero(tmp_path):
+    with DiskMedium(tmp_path) as m:
+        f = m.open(segment_name(1000))
+        list(f.recover())
+        assert f.append(1, b"a") == 0
+        f.close()
+        with pytest.raises(ValueError):
+            m.open(segment_name(1000), 1000)
+
+
+def test_a_closed_medium_refuses_everything(tmp_path):
+    m = DiskMedium(tmp_path, base_of)
+    m.open(AUDIT).close()
+    m.close()
+    m.close()  # closing twice is harmless, as for a file
+    for call in (m.names, lambda: m.open(AUDIT), lambda: m.delete(AUDIT), lambda: m.size(AUDIT)):
+        with pytest.raises(RuntimeError):
+            call()
+    assert _tree(tmp_path) == {"audit.log": b""}
+
+
+def test_size_and_delete_of_a_missing_file_raise(tmp_path):
+    with DiskMedium(tmp_path, base_of) as m:
+        with pytest.raises(FileNotFoundError):
+            m.size(AUDIT)
+        with pytest.raises(FileNotFoundError):
+            m.delete(AUDIT)
+
+
+def test_base_of_reads_a_segment_name_and_nothing_else():
+    assert base_of(segment_name(0)) == 0
+    assert base_of(segment_name(1234)) == 1234
+    assert base_of(segment_name(2**64 - 1)) == 2**64 - 1
+    for name in (AUDIT, catalog_name(1234), "wal/5.seg", "wal/x.seg", "wal/" + "٣" * 20 + ".seg"):
+        assert base_of(name) == 0
+
+
+def _store(m, clock, *, segment_size, retention=None) -> TimeSeriesStore:
+    log = TenantLog(m, segment_size)
+    try:
+        return TimeSeriesStore(log, [], clock=clock, retention=retention)
+    except BaseException:
+        log.close()
+        raise
+
+
+def test_a_tenant_log_on_disk_survives_close_and_reopen(tmp_path):
+    # Rolls, retention, a drop with its audit, and a catalog generation past
+    # the first; then a new process (a new medium) recovers the same state.
+    clock = Clock(1)
+    ttl = Retention(ttl_ms=4)
+    with DiskMedium(tmp_path, base_of) as m:
+        with _store(m, clock, segment_size=64, retention=ttl) as s:
+            s.append({**CPU, "host": "a"}, 1, 1.0)
+            s.append({**CPU, "host": "b"}, 1, 1.0)
+            s.drop_series({"host": "a"}, "decommissioned")
+            for t in range(2, 20):
+                clock.now = t
+                s.append({**CPU, "host": "b"}, t, float(t))
+            latest = s.latest(CPU)
+            segments = s._log.segments()
+            audit = list(s.audit())
+        names = m.names()
+    assert len(segments) > 1
+    assert segments[0].start > 0  # retention deleted the oldest
+    assert catalog_name(0) not in names  # a later catalog generation replaced the first
+    assert sum(n.startswith("series.") for n in names) == 1
+    assert AUDIT in names
+    assert [e.note for e in audit if isinstance(e, OperatorDropEntry)] == ["decommissioned"]
+    with DiskMedium(tmp_path, base_of) as m, _store(m, clock, segment_size=64) as s:
+        assert s.latest(CPU) == latest
+        assert s._log.segments() == segments
+        assert list(s.audit()) == audit
+        assert m.size(segment_name(segments[-1].start)) == (segments[-1].end - segments[-1].start)
+
+
+def test_a_segment_file_holds_exactly_its_records(tmp_path):
+    # On disk as in the model: no header, the base is in the name.
+    with DiskMedium(tmp_path, base_of) as m:
+        f = m.open(segment_name(500), 500)
+        list(f.recover())
+        f.append(1, b"abc")
+        f.close()
+    assert (tmp_path / segment_name(500)).stat().st_size == HEADER_SIZE + 3
+
+
+def test_a_stale_catalog_generation_is_read_for_its_header_only_and_not_synced(tmp_path):
+    # A stale older generation (a compaction whose old file's delete never
+    # happened) is only checked for its log id, then deleted: reading it to
+    # its end would sync it (recover() syncs a non-strict file it read
+    # whole), an F_FULLFSYNC on macOS for a file about to go. A partial
+    # newer generation (a crash while one was written) must still be found
+    # partial, which takes reading it to its end.
+    clock = Clock(1)
+    with DiskMedium(tmp_path, base_of) as m, _store(m, clock, segment_size=64) as s:
+        for t in range(1, 4):
+            s.append({**CPU, "host": "b"}, t, float(t))
+        latest = s.latest(CPU)
+    first = (tmp_path / catalog_name(0)).read_bytes()
+    # Generation 0 again, whole, as generation 5; generation 9 begun with
+    # its header only. 0 is now stale, 5 current, 9 partial.
+    (tmp_path / catalog_name(5)).write_bytes(first)
+    header_size = HEADER_SIZE + int.from_bytes(first[4:8], "little")
+    (tmp_path / catalog_name(9)).write_bytes(first[:header_size])
+    ops = Recording()
+    with DiskMedium(tmp_path, base_of, ops=ops) as m, _store(m, clock, segment_size=64) as s:
+        assert s.latest(CPU) == latest
+        assert m.names().count(catalog_name(5)) == 1
+        assert [n for n in m.names() if n.startswith("series.")] == [catalog_name(5)]
+    stale = str(tmp_path / catalog_name(0))
+    assert ("fsync", stale) not in ops.calls
+    assert ("unlink", stale) in ops.calls
+    assert ("unlink", str(tmp_path / catalog_name(9))) in ops.calls

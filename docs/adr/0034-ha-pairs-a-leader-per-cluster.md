@@ -168,7 +168,7 @@ never stored is `__x__`.
   spec's): one path, `apply` and `observe`, live and on replay. The cost is
   an `observe` per replayed sample. The `EventLog` port gained
   `first_snapshot()`, valid once `recover()` was called; a log without
-  snapshots (the single-file WAL, the benchmark's) gives None and replays
+  snapshots (the single-file WAL, removed by ADR 0039; the benchmark's) gives None and replays
   from HA off.
 - **The recovery checks live in `TenantLog`**, as the series checks
   (`_Lineage`) do: it knows the events come from a medium and reports
