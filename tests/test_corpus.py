@@ -6,6 +6,7 @@ it to "no other exception", as for the WAL decoders (docs/adr/0024).
 """
 
 import contextlib
+import hashlib
 import json
 from compression import zstd
 
@@ -86,8 +87,6 @@ def test_the_digest_is_pinned_to_a_hand_computed_value():
         "000000000000f03f"
         "020000000000f07f"
     )
-    import hashlib
-
     corpus = Corpus(
         {"ignored": "meta"}, (CorpusSeries((("a", "b"),), (1, 5), (bits_of(1.0), STALE)),)
     )
@@ -107,12 +106,55 @@ def test_the_digest_ignores_meta_and_sees_everything_else():
         (base.series[0], CorpusSeries(base.series[1].labels, (1001,), base.series[1].bits)),
     )
     assert corpus_digest(changed) != corpus_digest(base)
-    assert corpus_digest(Corpus({}, ())) == corpus_digest(Corpus({}, ()))
+
+
+def test_the_empty_corpus_digest_is_the_sha256_of_no_bytes():
+    assert corpus_digest(Corpus({}, ())) == hashlib.sha256(b"").hexdigest()
+    assert corpus_digest(Corpus({}, ())) == (
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    )
+
+
+def test_the_digest_counts_bytes_not_characters_and_pins_two_series():
+    # Series 1 has no labels (sorts first). Series 2 has the label
+    # "é" = "日本": 2 and 6 UTF-8 bytes but 1 and 2 characters, so an
+    # implementation that writes character counts differs here. Written out
+    # byte by byte, independently of corpus_digest.
+    layout = bytes.fromhex(
+        "00000000"  # series 1: no labels
+        "01000000"  # one sample
+        "0700000000000000"  # t = 7
+        "0000000000000000"  # bits = 0
+        "01000000"  # series 2: one label
+        "02000000"
+        "c3a9"  # name "é": 2 bytes
+        "06000000"
+        "e697a5e69cac"  # value "日本": 6 bytes
+        "02000000"  # two samples
+        "ffffffffffffffff"
+        "0200000000000000"  # t = -1, 2
+        "0000000000000080"
+        "0500000000000000"  # bits = 1 << 63, 5
+    )
+    corpus = Corpus(
+        {},
+        (
+            CorpusSeries((), (7,), (0,)),
+            CorpusSeries((("é", "日本"),), (-1, 2), (1 << 63, 5)),
+        ),
+    )
+    assert corpus_digest(corpus) == hashlib.sha256(layout).hexdigest()
+    assert (
+        corpus_digest(corpus) == "143b3fe75b530befa9fd5469d3585259f804ce2c1bdae76adcc7d15b3b262594"
+    )
 
 
 # --- refusals -------------------------------------------------------------
 
 _HEADER = {"corpus": 1, "meta": {}}
+_DEEP: object = "x"
+for _ in range(200):
+    _DEEP = [_DEEP]
 _UP = {"labels": {"__name__": "up"}, "t": [1, 2], "v": ["3ff0000000000000"] * 2}
 
 
@@ -139,6 +181,11 @@ _DAMAGED = {
     "NaN is not JSON": (_frame(_HEADER, '{"labels":{},"t":[NaN],"v":[]}'), "JSON"),
     "deeply nested": (_frame(_HEADER, "[" * 100_000), "JSON"),
     "not UTF-8": (zstd.compress(b'{"corpus":1,"meta":{}}\n\xff\n'), "UTF-8"),
+    "meta with a lone surrogate": (
+        _frame('{"corpus":1,"meta":{"a":"\\ud800"}}'),
+        "UTF-8",
+    ),
+    "meta nested too deep": (_frame({"corpus": 1, "meta": {"x": _DEEP}}), "nested"),
     "header is a list": (_frame([1]), "header"),
     "header has extra key": (_frame({**_HEADER, "x": 1}), "header"),
     "meta is a list": (_frame({"corpus": 1, "meta": []}), "meta"),
@@ -146,7 +193,7 @@ _DAMAGED = {
     "series lacks a key": (_frame(_HEADER, {"labels": {}, "t": []}), "exactly"),
     "labels is a list": (_frame(_HEADER, _series(labels=[])), "labels"),
     "t is not an array": (_frame(_HEADER, _series(t=1)), "arrays"),
-    "label value is a number": (_frame(_HEADER, _series(labels={"a": 1})), "labels"),
+    "label value is a number": (_frame(_HEADER, _series(labels={"a": 1})), "label"),
     "duplicate label name": (
         _frame(_HEADER, '{"labels":{"a":"1","a":"2"},"t":[1],"v":["0000000000000000"]}'),
         "repeats",
@@ -218,13 +265,45 @@ def test_the_writer_refuses_what_the_reader_refuses(tmp_path):
             write_corpus(tmp_path / "c", Corpus({}, (bad,)))
     with pytest.raises(CorpusError, match="order"):  # two series, wrong order
         write_corpus(tmp_path / "c", Corpus({}, (ok, CorpusSeries((("a", "a"),), (1,), (0,)))))
-    for meta in ({"x": float("nan")}, {"x": object()}):
-        with pytest.raises(CorpusError, match="meta"):
-            write_corpus(tmp_path / "c", Corpus(meta, ()))
     assert not (tmp_path / "c").exists()  # a refused corpus leaves no file
 
 
-# --- generated -------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("meta", "message"),
+    [
+        ([], "object"),  # the reader: "meta must be an object"
+        ({1: 2}, "string"),  # JSON would turn the key into "1"
+        ({"a": "\ud800"}, "UTF-8"),  # serde_json rejects a lone surrogate
+        ({"\ud800": 1}, "UTF-8"),
+        ({"a": [{"b": ["\udfff"]}]}, "UTF-8"),
+        ({"x": float("nan")}, "NaN"),
+        ({"x": float("inf")}, "NaN"),
+        ({"x": object()}, "JSON-native"),
+        ({"x": _DEEP}, "nested"),
+        ({"x": 10**5000}, "JSON"),  # beyond json's int digit limit
+    ],
+)
+def test_the_writer_refuses_a_meta_the_reader_would_refuse(tmp_path, meta, message):
+    with pytest.raises(CorpusError, match=message):
+        write_corpus(tmp_path / "c", Corpus(meta, ()))
+    assert not (tmp_path / "c").exists()
+
+
+def test_the_writer_takes_a_tuple_in_meta_and_the_reader_returns_a_list(tmp_path):
+    write_corpus(tmp_path / "c", Corpus({"a": (1, None, True, 2.5)}, ()))
+    assert read_corpus(tmp_path / "c").meta == {"a": [1, None, True, 2.5]}
+
+
+def test_the_reader_refuses_a_frame_that_expands_beyond_the_cap(tmp_path, monkeypatch):
+    # A real cap is gigabytes; shrunk here so the refusal is reachable.
+    write_corpus(tmp_path / "c", _sample_corpus())
+    monkeypatch.setattr("bench.corpus._MAX_EXPANDED", 10)
+    with pytest.raises(CorpusError, match="expands"):
+        read_corpus(tmp_path / "c")
+
+
+# --- generated (st.text() never draws a lone surrogate, so the surrogate
+# refusals above are covered by fixed cases, not by Hypothesis) -------------------------------------------------------------
 
 _json = st.recursive(
     st.none() | st.booleans() | st.integers(-(1 << 70), 1 << 70) | st.text(),
@@ -285,5 +364,19 @@ def test_a_damaged_valid_corpus_is_a_corpus_or_corpus_error(tmp_path_factory, co
     else:
         raw[at:at] = data.draw(st.binary(min_size=1, max_size=4))
     path.write_bytes(zstd.compress(bytes(raw)))
+    with contextlib.suppress(CorpusError):
+        read_corpus(path)
+
+
+@given(_corpora(), st.data())
+def test_a_corrupted_frame_is_a_corpus_or_corpus_error(tmp_path_factory, corpus, data):
+    # The disk-corruption case: bytes of the compressed frame itself change,
+    # which reaches the zstd error paths the plain-text damage cannot.
+    path = tmp_path_factory.mktemp("frame") / "c"
+    write_corpus(path, corpus)
+    raw = bytearray(path.read_bytes())
+    at = data.draw(st.integers(0, len(raw) - 1))
+    raw[at] = data.draw(st.integers(0, 255))
+    path.write_bytes(bytes(raw))
     with contextlib.suppress(CorpusError):
         read_corpus(path)

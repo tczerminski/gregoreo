@@ -67,15 +67,51 @@ hex of the sha256.
 JSON has no tuples, so a tuple in `meta` comes back as a list; that is the
 caller's to know, and the tests draw JSON-native meta.
 
+The rules a reader in any language must enforce (this one does, and
+refuses with `CorpusError`; a reader that is laxer reads a corpus this one
+would refuse, and the digests then stop meaning "the same corpus"):
+- one complete zstd frame and nothing after it; every line, the last too,
+  ends with "\n"; the file holds at least the header line;
+- the header has exactly the keys `corpus` (the integer 1) and `meta` (an
+  object); a series line has exactly `labels`, `t` and `v`;
+- no JSON object repeats a key (serde_json's `Value` silently keeps the
+  last one, so a Rust reader needs its own check, for example a
+  deserializer that errors on duplicates); no NaN or Infinity;
+- label names are strictly increasing in byte order (so no name repeats);
+  series are strictly increasing by their sorted (name, value) pairs,
+  compared pair by pair and byte-wise, so a series with no labels sorts
+  first and no series repeats. Byte order and Python's code point order
+  agree because strings with lone surrogates are refused, which is a second
+  reason for refusing them;
+- every string, in labels and in `meta` (keys too), is valid Unicode text
+  (no lone surrogate escape: serde_json rejects them, so a header with one
+  would be unreadable from Rust); `meta` nests at most `_META_DEPTH` deep
+  (serde_json's own limit is 128);
+- a series has at least one sample, `t` and `v` equal in length, `t`
+  strictly increasing int64 (JSON integers, not floats), `v` strings of
+  exactly 16 lowercase hex digits;
+- the digest of a corpus without series is the sha256 of no bytes
+  (e3b0c442...b855): the layout has no header and no series count.
+
 The reader refuses every deviation with `CorpusError`, and the writer
-refuses exactly what the reader would refuse, so a bad corpus is never
-written: it would otherwise be found hours later, at replay, far from the
-recorder that made it. Other exceptions never escape the reader (the
-fuzz test holds it to that).
+refuses exactly what the reader would refuse (it also refuses a little
+more: the writer takes Python objects, and what JSON would silently turn
+into something else, such as an int key into a string, is refused rather
+than rewritten). A bad corpus is therefore never written: it would
+otherwise be found hours later, at replay, far from the recorder that made
+it. Which exceptions can still escape the reader: `OSError` for a path
+that cannot be read (a missing file is a caller's mistake, not a damaged
+corpus) and `MemoryError` on a machine too small for a corpus of at most
+`_MAX_EXPANDED` bytes. The expanded size is capped because a few
+kilobytes of zstd can expand to gigabytes; the cap is generous (real
+corpora are hundreds of megabytes) and is an upper bound on memory, not a
+promise that a corpus that size fits. The fuzz tests hold the reader to
+"a Corpus or CorpusError" for everything else.
 """
 
 import hashlib
 import json
+import math
 import struct
 from compression import zstd
 from dataclasses import dataclass
@@ -89,6 +125,15 @@ _INT64_MAX = (1 << 63) - 1
 _U64_MAX = (1 << 64) - 1
 _HEX_DIGITS = frozenset("0123456789abcdef")
 _VALUE_WIDTH = 16  # hex digits of one u64
+# Options for bounding what a frame may expand to: none (a zstd bomb takes
+# the machine), a small cap (refuses real corpora, which are hundreds of MB),
+# or a generous one (this): it still stops the bomb before it is allocated
+# and is a number to raise on the day a corpus outgrows it.
+_MAX_EXPANDED = 4 << 30
+# serde_json's recursion limit is 128; a meta nested deeper than this is
+# refused so that every reader can read it (and Python's json never reaches
+# its own recursion limit).
+_META_DEPTH = 100
 
 
 class CorpusError(ValueError):
@@ -161,12 +206,7 @@ def _check_series(series: CorpusSeries, previous: CorpusSeries | None) -> None:
     """
     names = [name for name, _ in series.labels]
     for text in (x for pair in series.labels for x in pair):
-        if not isinstance(text, str):
-            raise CorpusError(f"labels must be strings: {series.labels!r}")
-        try:
-            text.encode("utf-8")
-        except UnicodeEncodeError as e:  # a lone surrogate
-            raise CorpusError(f"a label is not valid UTF-8 text: {e}") from e
+        _check_text(text, "label")
     if names != sorted(set(names)):
         raise CorpusError(f"labels are not sorted by name, or a name repeats: {names!r}")
     if previous is not None and not previous.labels < series.labels:
@@ -188,6 +228,44 @@ def _check_series(series: CorpusSeries, previous: CorpusSeries | None) -> None:
             raise CorpusError(f"value {bits!r} is not a u64 in {series.labels!r}")
 
 
+def _check_meta(meta: object) -> None:
+    """Raise CorpusError unless `meta` is what every reader can read back unchanged.
+
+    Shared by the writer and the reader. Iterative on purpose: a recursive
+    walk would hit Python's recursion limit on exactly the input it exists
+    to refuse.
+    """
+    if not isinstance(meta, dict):
+        raise CorpusError("meta must be an object")
+    stack: list[tuple[object, int]] = [(meta, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > _META_DEPTH:
+            raise CorpusError(f"meta is nested deeper than {_META_DEPTH}")
+        if isinstance(node, dict):
+            for key, child in node.items():
+                _check_text(key, "meta key")
+                stack.append((child, depth + 1))
+        elif isinstance(node, (list, tuple)):
+            stack.extend((child, depth + 1) for child in node)
+        elif isinstance(node, str):
+            _check_text(node, "meta string")
+        elif type(node) is float:
+            if not math.isfinite(node):
+                raise CorpusError("meta holds NaN or Infinity, which is not JSON")
+        elif node is not None and type(node) not in (bool, int):
+            raise CorpusError(f"meta holds a {type(node).__name__}, which is not JSON-native")
+
+
+def _check_text(text: object, what: str) -> None:
+    if not isinstance(text, str):
+        raise CorpusError(f"a {what} must be a string, not {type(text).__name__}: {text!r}")
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as e:  # a lone surrogate
+        raise CorpusError(f"a {what} is not valid UTF-8 text: {e}") from e
+
+
 def _dumps(obj: object) -> str:
     # ensure_ascii: a label may hold anything, including a lone surrogate
     # that UTF-8 cannot encode; escaped, every str survives, and ASCII is
@@ -195,12 +273,13 @@ def _dumps(obj: object) -> str:
     # reader refuses NaN and Infinity (not JSON), so the writer must too.
     try:
         return json.dumps(obj, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
-    except (TypeError, ValueError) as e:
-        raise CorpusError(f"meta is not JSON-native: {e}") from e
+    except ValueError as e:  # e.g. an int with more than 4300 digits
+        raise CorpusError(f"not representable as JSON: {e}") from e
 
 
 def write_corpus(path: Path, corpus: Corpus) -> None:
     """Write `corpus` to `path`, refusing with CorpusError what read_corpus would refuse."""
+    _check_meta(corpus.meta)
     previous = None
     for series in corpus.series:
         _check_series(series, previous)
@@ -251,9 +330,11 @@ def _decompress(data: bytes) -> bytes:
     # would make a codec comparison quietly smaller than it should be.
     decompressor = zstd.ZstdDecompressor()
     try:
-        out = decompressor.decompress(data)
+        out = decompressor.decompress(data, max_length=_MAX_EXPANDED + 1)
     except zstd.ZstdError as e:
         raise CorpusError(f"not a zstd frame: {e}") from e
+    if len(out) > _MAX_EXPANDED:
+        raise CorpusError(f"the frame expands to more than {_MAX_EXPANDED} bytes")
     if not decompressor.eof or decompressor.unused_data:
         raise CorpusError("zstd frame is truncated or followed by other bytes")
     return out
@@ -297,8 +378,7 @@ def read_corpus(path: Path) -> Corpus:
     if type(version) is not int or version != CORPUS_VERSION:
         raise CorpusError(f"unsupported corpus version {version!r}, this reads {CORPUS_VERSION}")
     meta = header["meta"]
-    if not isinstance(meta, dict):
-        raise CorpusError("meta must be an object")
+    _check_meta(meta)
     series: list[CorpusSeries] = []
     previous = None
     for line in lines[1:]:
