@@ -1,13 +1,10 @@
 # Compacted segments: closed history in a columnar form for dashboards
 
-Status: draft, 2026-12-12. **Blocked on the disk medium** (the user's
-decision of 2026-12-12, option A). Segments exist only on `MemoryMedium`
-today, and `serve` runs on a single WAL file (`open_store`, ADR 0023: "a
-disk medium comes later"). The disk medium is its own project and comes
-first. This document is revisited against it, then approved.
-(Update, 2026-12-12: the disk medium is built, ADR 0039. Segments live in
-`wal/` on a `DiskMedium`, `serve` is `python -m gregoreo serve`, and
-`open_store` is gone. The revisit is still to do.)
+Status: draft, revisited 2026-12-12 against the disk medium (ADR 0039,
+merged in PR #9). Segments live in `wal/` on a `DiskMedium`, `serve` is
+`python -m gregoreo serve`. The revisit changed one thing, decided with
+the user: the compacted segment is a record file the writer appends,
+not a blob a child writes and renames (see "Decided with the user").
 
 ## Why
 
@@ -115,11 +112,42 @@ the target.
   - **A separate process that commits on its own**: a second writer on the
     medium.
 - **The compacted file replaces the WAL segment file.** It is the same
-  segment in another form, not an extra stateful file. A temporary
-  working file sits next to it until commit, and recovery cleans it up.
-  The user accepted this as within "one WAL plus derived files" (ADR
+  segment in another form, not an extra stateful file. A file still being
+  written sits next to the `.seg` until commit, and recovery cleans it
+  up. The user accepted this as within "one WAL plus derived files" (ADR
   0018; memory: single WAL file). (The single-file mode itself is
   removed, ADR 0039; "one WAL" now means the segments in `wal/`.)
+- **The compacted segment is a record file, appended by the writer**
+  (decided 2026-12-12, after the revisit against the disk medium). The
+  medium, in memory and on disk, knows only record files: `open`,
+  `append`, `read` from an offset, `delete`. It has no rename and no blob,
+  and `FileOps`, `CachingOps` and the system-call sweep model neither. So:
+  - The `.col` file is a sequence of WAL records (each with its CRC):
+    header, snapshot, one record per series block, the non-sample
+    records, the record frame, the index, and a `COL_END` record carrying
+    the physical hash. It is complete once `COL_END` is durable, the same
+    rule as a catalog generation's `CATALOG_END` (ADR 0030). A `.col`
+    without it is unfinished work, deleted by `finish_recovery`.
+  - The child process does the CPU work (reading the closed segment,
+    encoding, zstd, the lossless check) and sends the finished records
+    back over a pipe. The writer thread appends them to the `.col`
+    between batches, in bounded slices, syncs it once, then commits.
+  - Why: no new medium capability and no new system calls, so the
+    existing sweeps and `MemoryMedium` cover the whole protocol; only the
+    writer thread ever changes the medium; selective reads stay (a block
+    is read from its offset in the index) and each block gets its own CRC
+    for free; and object storage, where cold storage puts these files,
+    has no atomic rename either, which "complete once its END is durable"
+    doesn't need.
+  - Costs: about 13 bytes of record framing per block, and one more
+    fsync on the writer thread per roll, the same order as the strict
+    close of the segment it rolls from.
+  - Rejected: **a blob plus a temporary file and a rename** (what this
+    draft said: a new medium capability in both media, rename in
+    `FileOps` and in the sweep, and a different commit again for cold
+    storage); **the child writing the file itself** (it bypasses the
+    medium, can't run against `MemoryMedium`, and is a second writer in
+    the data directory, which `flock` exists to prevent).
 
 ## Design
 
@@ -130,7 +158,11 @@ for review.
 
 One file per segment, replacing `wal/<start>.seg` with
 `wal/<start>.col` *(my call; naming left to the builder if a better one
-fits)*. It holds:
+fits)*. It is a record file (decided above): each part below is one or
+more WAL records, and offsets are the record file's own (its base is 0,
+like a catalog generation's: `base_of` gives a base only to `.seg`
+names). The logical LSNs of the segment are stored inside it. It holds,
+in this order:
 
 1. **A header.** It holds the log id, the segment's start LSN and end
    LSN, its `PREV_HASH` and its own chain hash (both over the logical
@@ -148,8 +180,9 @@ fits)*. It holds:
    - **The LSN of each sample,** needed to rebuild the records. These are
      encoded as deltas as well.
 
-   Each block is compressed with zstd on its own, so a reader decodes
-   only the series it asks for.
+   Each block is compressed with zstd on its own and is one record, so a
+   reader decodes only the series it asks for, and the record's CRC
+   catches damage in that block alone.
 4. **The non-sample records.** These are every record that isn't a
    sample: definitions, facts, deliveries, configs and so on. They are
    kept as their WAL payloads with their LSNs. They are few, and stored
@@ -163,12 +196,17 @@ fits)*. It holds:
    minimum and maximum timestamp, the sample count, and the minimum and
    maximum value *(my call: statistics a query planner can use, cheap to
    keep)*. It also records the segment's own time range.
-7. **A trailer.** It holds the index's offset and a hash of the whole file
-   (the physical artifact hash, separate from the chain hash). Cold
-   storage verifies uploads and downloads with it.
+7. **`COL_END`.** The last record. It holds the index record's offset and
+   the physical artifact hash: a hash over every record before it, as
+   written (separate from the chain hash). Cold storage verifies uploads
+   and downloads with it. The file is complete once this record is
+   durable.
 
-A reader opens the trailer, reads the index, and decodes only the blocks
-it needs.
+A reader finds `COL_END` (the file's last record), reads the index at
+the offset it gives, and decodes only the blocks it needs. *(How the last
+record is found cheaply, by scanning or by a fixed-size `COL_END` read
+from the file's end, is left to the builder; the medium's `read(start)`
+reads from an offset, and `size` gives the end.)*
 
 ### Lossless, proven by the builder
 
@@ -181,27 +219,35 @@ deleted and reported, and the WAL segment stays.
 ### The protocol: build, verify, commit
 
 1. **Trigger.** At a roll, the writer thread notes the segment that has
-   just become second newest.
-2. **Build.** The writer thread starts the child process, or hands it the
-   job. The child reads the closed WAL segment, which is immutable, and
-   writes `wal/<start>.col.tmp`, then syncs and verifies it.
-3. **Hand-over.** The child reports success, along with the physical
-   hash.
-4. **Commit, on the writer thread, between batches:**
-   - rename `.col.tmp` to `.col`;
+   just become second newest. One compaction runs at a time.
+2. **Build, in the child.** The writer thread hands the job to the child
+   process. The child reads the closed WAL segment, which is immutable,
+   by path (see "Settled after the revisit's builder check"), encodes it, rebuilds every logical record from the encoding
+   and compares them byte for byte (below), and sends the finished
+   records and the physical hash back over a pipe.
+3. **Write, on the writer thread, between batches.** The writer appends
+   the records to `wal/<start>.col` in bounded slices (a few hundred KiB
+   per gap between batches, *size left to the builder*), so no batch
+   waits behind a whole segment's worth of writes. The last record is
+   `COL_END`. Then one sync.
+4. **Commit, on the writer thread, between batches,** after the sync:
    - append the fact `SegmentCompacted(start, physical_hash)` to the WAL
-     *(my call: a fact, so recovery knows which form holds and the audit
-     can say when)*;
+     and sync it *(my call: a fact, so recovery knows which form holds
+     and the audit can say when)*;
    - delete the `.seg`.
 
-   The order of these three steps is the builder's call, as long as every
-   crash point leaves exactly one representation that recovery accepts.
-   The spec only fixes the invariant: the old form lives until the new
-   one is verified and committed.
+   The spec fixes the invariant: the old form lives until the new one is
+   complete, durable and committed, and every crash point leaves exactly
+   one representation that recovery accepts. With a record file the order
+   falls out of it: `.col` complete and synced, then the fact, then the
+   delete.
 5. **Failure.** A child that crashes, hangs past a timeout, or reports a
-   failed check leaves the WAL segment as it is. `serve` logs it and tries
-   again later (at the next roll, or after a delay). It is never a
-   fail-stop: the WAL segment is still valid.
+   failed check leaves the WAL segment as it is, and a partly written
+   `.col` is deleted by the writer (or by the next recovery). `serve`
+   logs it and tries again later (at the next roll, or after a delay). It
+   is never a fail-stop: the WAL segment is still valid. A failure of the
+   writer's own appends or sync to the `.col` is a log failure like any
+   other (fail-stop, exit 70, ADR 0039): it is the same disk.
 
 ### Recovery
 
@@ -209,13 +255,23 @@ deleted and reported, and the WAL segment stays.
   `.col`.
 - **Reading a `.col`.** For a `.col`, it reads the logical records through
   the decoder, checks the chain as today, and checks the physical hash.
-- **A `.col.tmp` is leftover work.** It is deleted in `finish_recovery`
-  (ADR 0038), never before the last possible refusal.
+- **A `.col` without `COL_END` is leftover work.** It is deleted in
+  `finish_recovery` (ADR 0038), never before the last possible refusal,
+  as a partial catalog generation is. Like one, it is checked for its
+  log id first: a `.col` of another log is refused, never deleted.
+- **Names.** `TenantLog`'s name set (and so `DiskMedium.names()`, which
+  lists only names `TenantLog` could write) gains `wal/<start:020d>.col`.
+  Everything else stays ignored and never deleted (ADR 0039).
 - **A `.seg` and a `.col` for the same segment** after a crash in the
   commit step are resolved by the fact. If `SegmentCompacted` is durable,
   the `.col` holds and the `.seg` goes. If not, the `.seg` holds and the
-  `.col` goes. Again, this happens in `finish_recovery`. If the fact
-  exists and the `.col` doesn't verify, recovery refuses.
+  `.col` goes (complete or not). Again, this happens in
+  `finish_recovery`. If the fact exists and the `.col` is missing,
+  incomplete or doesn't verify, recovery refuses (`WalCorrupted`, exit 65,
+  ADR 0039).
+- **Syncs.** Recovery syncs a non-strict file it has read (ADR 0039, the
+  `recover()` fix). A `.col` is read strict once complete, like a closed
+  segment: no sync per start.
 - **A slower start, accepted.** Recovery reads every retained segment
   today (the chain check, the catalog, and the pre-pass for quarantine
   facts), so a start now decodes compacted segments. The user accepts a
@@ -254,10 +310,17 @@ by scanning. Tests use it now, and the query process will use it later.
   store can write, rebuilding from the compacted form gives the same
   records byte for byte. The generated floats cover NaN payloads, ±Inf,
   -0.0, subnormals and decimals at the edge of exactness.
-- **Crash sweeps.** `for_each_failure` runs over the commit, and over
-  every point of the build that touches the medium. Every crash point
-  recovers to exactly one valid form of the segment, with the same
-  records.
+- **Crash sweeps.** `for_each_failure` (over `MemoryMedium`) and the
+  system-call sweep `for_each_syscall_failure` (over `CachingOps`,
+  including its two-phase variant with the cut inside the restart) run
+  over the `.col` appends, its sync, the fact and the delete. Every crash
+  point recovers to exactly one valid form of the segment, with the same
+  records. No new system call exists to model: that is the point of the
+  record-file form.
+- **Process tests.** The kill -9 test (`tests/test_kill9.py`) runs with a
+  segment size small enough that compactions happen while it kills, and
+  its acknowledgement rule (`tests/kill_rule.py`) still holds. The LazyFS
+  run does the same, on Linux.
 - **Refusal tests.** Each new refusal has a test, and each leaves the
   medium unchanged: a `.col` whose physical hash is wrong, a broken index,
   a `SegmentCompacted` with no file, and a chain hash that doesn't match.
@@ -311,11 +374,73 @@ by scanning. Tests use it now, and the query process will use it later.
   design problem. The commit order chosen here must not rule it out: the
   `.seg` is deleted last.
 
+## Settled after the revisit's builder check *(my calls, 2026-12-12)*
+
+- **"Hot tail" is by position, and a restart follows the same rule.** A
+  check warming up (a subscribe, a new identity, and during recovery a
+  check without a snapshot section) replays the last two segments, the
+  active one and the newest closed one, whatever form the older ones are
+  in. Options were by form (skip `.col`: decisions would then depend on
+  how far the child had got, and a compacted store would decide unlike an
+  uncompacted one, breaking the equivalence machine) or by position
+  (this: deterministic, the same with and without compaction). It changes
+  decisions for a store with more than two segments even when nothing is
+  compacted, which is what the user decided ("checks work on fresh
+  data"); the new ADR records it as narrowing ADR 0029, and the retention
+  tests that assume a whole-log warm-up are updated to it.
+- **Compaction work reaches the writer as items on its queue, not as a
+  timer.** writer.py's invariant is "no store work of its own between
+  batches (no timer, no idle round)". Options were waiting for traffic (an
+  idle tenant would never finish a compaction) or a timer (work no event
+  caused). Instead, the thread reading the child's pipe posts "records
+  ready" to the writer's queue, and each slice that leaves more to write
+  posts the next one: the writer still does only what an item on its
+  queue asks, in order with batches. The compaction steps are store
+  methods (begin, write a slice, commit, abort), so the `MemoryMedium`
+  tests and the sweeps drive them deterministically without a writer or a
+  child. `/status`'s "after every batch" stays about delivery rounds;
+  compaction items run none.
+- **The child reads the closed segment by path; the builder is a pure
+  function.** The encoding is `records -> col records` with no medium in
+  it; the child wraps it with a read of `wal/<start>.seg` by path (on
+  disk, the segment is immutable once closed). Tests call the pure
+  function in-process. Options were the writer sending the segment's
+  records over the pipe (tens of MiB through the writer thread under the
+  GIL, against goal 3). So the sweeps cover the writer's half (the
+  medium changes), and property tests cover the pure half. The claim "the
+  sweeps cover the whole protocol" means the medium-changing half; the
+  child's read is a read.
+- **Blocks are bounded; a series has as many as it needs.** A WAL record
+  carries at most `MAX_PAYLOAD_SIZE` (64 KiB, ADR 0002), and a busy
+  series in a 64 MiB segment, the non-sample records, and an index over
+  100k series don't fit one record. So: a series' samples are split into
+  blocks of at most a fixed sample count and at most one record each
+  (bounds left to the builder), each block with its own index entry (its
+  time range, count, min and max); the non-sample records and the index
+  span as many records as they need, and `COL_END` gives the index's
+  first record and its record count. Options were raising the cap for
+  `.col` files (a second record format, in the format kept for years) or
+  this. Bounded blocks also make a short query over a busy series cheaper:
+  it decodes only the blocks in range (Prometheus' chunks and
+  VictoriaMetrics' blocks are bounded for the same reason).
+- **Every closed segment but the newest is compacted, oldest first.** The
+  trigger is "after a roll, or after a compaction ends, if an older `.seg`
+  than the newest closed one exists": that drains a backlog (a store
+  opened with many `.seg` files, a child slower than the roll rate) one
+  segment at a time. Retention wins: a segment deleted while being
+  compacted cancels its job (the partial `.col` is deleted with it, the
+  child's late answer is dropped). A mix of `.seg` and `.col` among older
+  segments is a normal, transient state, not a fault; a backlog does not
+  appear on `/status` *(it could later, as a gauge, if it turns out to
+  matter)*.
+
 ## Left to the builder
 
-- The exact byte layouts: value flags, the record frame, varint details.
+- The exact byte layouts: value flags, the record frame, varint details,
+  the new record types' numbers.
 - The naming of `.col`.
 - The child process mechanism (`multiprocessing` or `subprocess`), the
-  timeout, and the retry delay.
+  pipe's framing, the timeout, and the retry delay.
+- The slice size per gap between batches.
+- How `COL_END` is found.
 - The signature of the read API.
-- The order of the commit's three steps, within the invariant.
