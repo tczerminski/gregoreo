@@ -305,15 +305,19 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   does.
 - **What happens:** `read_series` reads a `.col`'s end, index and header, and
   the blocks its index picks, each record under its CRC. It doesn't check the
-  physical hash or the blocks it skips. A decoded block must match its index
-  entry (series, count, first and last time), or the read raises
-  `WalCorrupted`. An index entry that lies about a block the read skips goes
-  unnoticed by that read.
+  physical hash or the blocks it skips. The index must be in the order its
+  builder writes (series, then time, no block named twice, a series' blocks
+  apart in time), and a decoded block must match its entry (series, count,
+  first and last time), or the read raises `WalCorrupted`. So the one lie a
+  range read can't see is an omission: an entry left out of the index, or one
+  whose time range makes the read skip its block, leaves those samples out of
+  the answer.
 - **Why:** checking the whole file would decode every block, which the index
   exists to avoid. Every `.col` is checked whole, index against blocks
   included (`compacted.expand`), by its builder before it is committed and by
-  every recovery after: damage since then is what a CRC catches, and a CRC
-  that still matches over changed bytes is a forgery (see below).
+  every recovery after. While `serve` runs, bit rot in what a read touches is
+  caught by each record's CRC; changed bytes under a CRC that still matches
+  are a forgery (see below), not rot.
 - **Where:** `compacted.read_tail` and `compacted.select` in
   `gregoreo/infrastructure/compacted.py`; fuzzed in
   `tests/test_fuzz_decoders.py`.

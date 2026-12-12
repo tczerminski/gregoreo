@@ -1538,8 +1538,9 @@ class TimeSeriesStore:
     def read_series(
         self, matcher: Mapping[str, str], start_ts: int, end_ts: int
     ) -> list[tuple[SeriesId, Labels, Sample]]:
-        """Read-only: the samples of every live series whose labels include `matcher`
-        (every series for an empty one), with `start_ts <= timestamp < end_ts`,
+        """Read-only: (series ID, labels, sample) for each sample of every live series
+        whose labels include `matcher` (every series for an empty one), with
+        `start_ts <= timestamp < end_ts`, the shape `latest` answers in,
         as the log holds them in either form (segment compaction spec, "The read
         API"). In the log's order: segments oldest first, within a segment by
         series id, a series' samples in time order. Empty when start_ts >= end_ts.

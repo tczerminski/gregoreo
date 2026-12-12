@@ -1646,7 +1646,9 @@ class TenantLog:
         its read by its clock; see TimeSeriesStore.read_series). Dropped
         series too: the log has no registry, the store asks only for live
         ones. Lazy, segment by segment: a caller reading one series over a
-        day never holds more than a segment of it.
+        day never holds more than a segment of it. So not to be held across a
+        write: a roll's retention may delete a segment it has yet to reach
+        (KeyError); TimeSeriesStore.read_series returns a list for that reason.
         """
         wanted = frozenset(series_ids)
         if not wanted or start_ts >= end_ts:

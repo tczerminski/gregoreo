@@ -8,6 +8,7 @@ restart with a confusing error; a wrong record would be worse.
 import contextlib
 import functools
 import hashlib
+import itertools
 import random
 import struct
 import zlib
@@ -1880,6 +1881,10 @@ def _selected_exactly_or_refused(col, series_ids, start_ts: int, end_ts: int) ->
         event(f"selective read: read {'some' if rows else 'none'}, expand refused")
         held = _block_samples(col)
         assert all(r in held and r[0] in series_ids and start_ts <= r[1] < end_ts for r in rows)
+        # And in the read API's order, none twice: series, then time, strictly
+        # (a series' samples have distinct times). A resealed index that names
+        # a block twice, or out of order, is refused before any block is read.
+        assert all((a[0], a[1]) < (b[0], b[1]) for a, b in itertools.pairwise(rows))
         return
     event(f"selective read: read {'some' if rows else 'none'}, expand accepted")
     assert index == read_index(col)

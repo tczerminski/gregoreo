@@ -34,6 +34,7 @@ from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog, compacted_name
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.stores import KeepingLog, compact_inline
+from tests.test_compacted import _seal
 from tests.test_quarantine import _copy
 from tests.test_retention import Clock
 
@@ -373,6 +374,42 @@ def test_a_damaged_tail_is_corruption(damage):
         compacted.read_tail(_col_reader(col), end)
 
 
+def _reindexed(col, entries):
+    """`col` with its INDEX stream replaced by `entries`, resealed (a forgery the
+    physical hash can't tell from the builder's, and a range read never checks it)."""
+    parts = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_INDEX]
+    stream = compacted._encode_index(entries)
+    return _seal([*parts, *compacted._stream_records(RecordType.COL_INDEX, stream)])
+
+
+@pytest.mark.parametrize("lie", ["duplicate", "reordered", "overlapping"])
+def test_an_index_out_of_order_is_corruption_before_any_block_is_read(lie, monkeypatch):
+    # Every block a duplicate or reordered entry names is the one it
+    # describes, so `select`'s per-block check passes them: a duplicate would
+    # return its samples twice, a reordered index samples out of the read
+    # API's order. The order `build` writes is checked on the entries alone.
+    col = _real_col()
+    entries = list(compacted.read_index(col).blocks)
+    assert len({e.series_id for e in entries}) >= 2
+    end = col[-1][0] + HEADER_SIZE + len(col[-1][2])
+    assert compacted.read_tail(_col_reader(col), end).blocks == tuple(entries)
+    match lie:
+        case "duplicate":
+            entries.insert(1, entries[0])
+        case "reordered":
+            entries[0], entries[1] = entries[1], entries[0]
+        case "overlapping":  # a series' second block starting inside its first
+            entries.insert(1, dataclasses.replace(entries[0], min_ts=entries[0].max_ts))
+    forged = _reindexed(col, entries)
+    decoded = []
+    real = compacted.read_block
+    monkeypatch.setattr(compacted, "read_block", lambda *a: decoded.append(a) or real(*a))
+    end = forged[-1][0] + HEADER_SIZE + len(forged[-1][2])
+    with pytest.raises(WalCorrupted, match="out of order"):
+        compacted.read_tail(_col_reader(forged), end)
+    assert decoded == []
+
+
 def test_a_damaged_col_block_on_the_medium_is_corruption():
     # Through the log: a COL_BLOCK record whose bytes the medium returns
     # differently from what the index says (here: its block cut short) is
@@ -494,6 +531,29 @@ _MATCHERS = st.sampled_from([{}, CPU, {"host": "a"}, {"host": "c"}, {"host": "no
 )
 @settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl, reads):
+    _differential(script, ttl, reads)
+
+
+@given(
+    script=_scripts(),
+    ttl=st.none() | st.integers(500, 5000),
+    reads=st.lists(st.tuples(_MATCHERS, _RANGES), min_size=1, max_size=4),
+    block=st.integers(2, 4),
+)
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+def test_read_series_is_the_same_with_many_blocks_per_series(script, ttl, reads, block):
+    # The same differential with blocks of two to four samples (the bound
+    # lowered, the format the same): a series holds several blocks in one
+    # `.col`, next to other series' blocks, so the exact order of the `.col`
+    # read (series, then block after block) is compared with the `.seg`
+    # scan's where it could go wrong. At 4096 samples a block, the scripts
+    # here never fill one.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(compacted, "MAX_BLOCK_SAMPLES", block)
+        _differential(script, ttl, reads, many_blocks=True)
+
+
+def _differential(script, ttl, reads, many_blocks: bool = False) -> None:
     clock = Clock(1)
     retention = None if ttl is None else Retention(ttl_ms=ttl)
     subject_m, twin_m = MemoryMedium(), MemoryMedium()
@@ -539,6 +599,12 @@ def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl, reads
         assert not any(s.compacted for s in twin._log.segments())
         after = [_plain(subject.read_series(m, a, b)) for m, (a, b) in reads]
         twin_after = [_plain(twin.read_series(m, a, b)) for m, (a, b) in reads]
+        if many_blocks:
+            event(
+                "a series of several blocks in a .col"
+                if any(_several_blocks(subject, s) for s in subject._log.segments() if s.compacted)
+                else "no series of several blocks"
+            )
         cols = sum(s.compacted for s in subject._log.segments())
         event(f"{min(cols, 3)}{'+' if cols >= 3 else ''} .col segments")
         event("a part read found samples" if any(after[:-1]) else "every part read empty")
@@ -551,3 +617,9 @@ def test_read_series_is_the_same_in_every_form_and_as_written(script, ttl, reads
     finally:
         subject.close()
         twin.close()
+
+
+def _several_blocks(store, segment) -> bool:
+    file = store._log._files[segment.start]
+    ids = [e.series_id for e in compacted.read_tail(file.read, file.end).blocks]
+    return len(ids) > len(set(ids)) and len(set(ids)) > 1

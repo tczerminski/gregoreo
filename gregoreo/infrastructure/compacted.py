@@ -670,6 +670,7 @@ def read_tail(read: ReadFrom, end: int) -> ColIndex:
     header = read_header(_record_of(read, 0, RecordType.COL_HEADER, "header"))
     limit = index_offset // _BLOCK_HEAD.size * _INDEX_ENTRY.size
     blocks = _decode_index(_unstreamed([p for _, _, p in tail[:-1]], limit))
+    _check_index_order(blocks)
     return ColIndex(
         header.log_id,
         header.start,
@@ -680,6 +681,30 @@ def read_tail(read: ReadFrom, end: int) -> ColIndex:
         max((b.max_ts for b in blocks), default=None),
         blocks,
     )
+
+
+def _check_index_order(blocks: Sequence[BlockEntry]) -> None:
+    """WalCorrupted unless the entries are in the order `build` writes them:
+    strictly ascending by (series_id, min_ts), and a series' blocks apart in
+    time (each one's min_ts after the previous one's max_ts).
+
+    What a range read needs of an index it trusts to pick blocks: `select`
+    holds every block it decodes to its entry, but two entries naming the
+    same block (or two blocks of one series that overlap in time) would each
+    pass that check and return their samples twice, and entries out of order
+    would return them out of the read API's order. Checked on the entries
+    alone, so it decodes nothing. Options were checking it in `select`, as
+    blocks are decoded (a duplicate whose first copy was skipped by its
+    range would still pass), or checking nothing (`expand` catches it, but
+    only at build and at recovery, and a read between them would return the
+    wrong data); this leaves one lie a range read can't see: an entry left
+    out, or a range that sends the read past its block.
+    """
+    for before, after in itertools.pairwise(blocks):
+        if (before.series_id, before.min_ts) >= (after.series_id, after.min_ts) or (
+            before.series_id == after.series_id and after.min_ts <= before.max_ts
+        ):
+            raise WalCorrupted("the .col's index is out of order")
 
 
 def select(
