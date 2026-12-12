@@ -307,13 +307,15 @@ def unzstd(payload: bytes, limit: int = MAX_BLOCK_STREAMS) -> bytes:
     try:
         streams = decompressor.decompress(payload, max_length=limit + 1)
     except zstd.ZstdError as e:
-        raise WalCorrupted(f"column block can't be decoded: {e}") from e
+        raise WalCorrupted(
+            f"zstd frame in a column block or .col stream can't be decoded: {e}"
+        ) from e
     if len(streams) > limit:
-        raise WalCorrupted(f"column block decodes to more than {limit} bytes")
+        raise WalCorrupted(f"zstd frame decodes to more than {limit} bytes")
     if not decompressor.eof:
-        raise WalCorrupted("column block's zstd frame is cut short")
+        raise WalCorrupted("zstd frame is cut short")
     if decompressor.unused_data:
-        raise WalCorrupted(f"{len(decompressor.unused_data)} bytes after the column block's frame")
+        raise WalCorrupted(f"{len(decompressor.unused_data)} bytes after the zstd frame")
     return streams
 
 

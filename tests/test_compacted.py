@@ -6,6 +6,7 @@ real ones, written through TenantLog on a MemoryMedium and rolled, so the
 builder sees exactly what a closed segment holds.
 """
 
+import dataclasses
 import hashlib
 import random
 import struct
@@ -47,6 +48,7 @@ from gregoreo.infrastructure.compacted import (
 from gregoreo.infrastructure.event_log import (
     RecordType,
     decode_segment_header,
+    encode_segment_header,
     hash_record,
 )
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -517,6 +519,7 @@ def _forged(how: str) -> tuple[list, str]:
             return _seal([*parts[:at], *halves, *parts[at:]]), "wrong size"
         case "item past its stream":
             streams[RecordType.COL_RECORDS] = records[:-1]  # the last item, cut
+            return _assemble(head, blocks, streams), "runs past its stream"
         case "item unused":
             streams[RecordType.COL_RECORDS] = records + b"\x01x"
             return _assemble(head, blocks, streams), "no record holds"
@@ -545,7 +548,18 @@ def _forged(how: str) -> tuple[list, str]:
         case "another end":
             end = struct.unpack("<B16sQQ32s32s", head[0][1])[3]
             return _assemble(_header(head, end=end + 1), blocks, streams), "header says"
-    return _assemble(head, blocks, streams), "runs past"
+        case "end before the records do":
+            end = struct.unpack("<B16sQQ32s32s", head[0][1])[3]
+            return _assemble(_header(head, end=end - 1), blocks, streams), "past its header's end"
+        case "start near 2**64":
+            # A segment whose LSNs would pass 2**64: START near it in both
+            # headers, every hash but the chain right.
+            start = _U64 - 10
+            segment = decode_segment_header(head[1][0], head[1][1])
+            moved = encode_segment_header(dataclasses.replace(segment, start=start))
+            head = [head[0], (RecordType.SEGMENT_HEADER, moved), *head[2:]]
+            return _assemble(_header(head, start=start), blocks, streams), "past its header's end"
+    raise AssertionError(how)
 
 
 @pytest.mark.parametrize(
@@ -574,6 +588,8 @@ def _forged(how: str) -> tuple[list, str]:
         "samples unused",
         "another prev hash",
         "another end",
+        "end before the records do",
+        "start near 2**64",
     ],
 )
 def test_expand_refuses_a_forged_col(how):

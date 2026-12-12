@@ -569,6 +569,12 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
     for _, rtype, payload in out:
         if len(payload) > MAX_PAYLOAD_SIZE:
             raise WalCorrupted(f"a rebuilt record of {len(payload)} bytes")
+        # Before hashing, not only after the loop: END is a u64, so every LSN
+        # at or below it packs as one, and a START near 2**64 can't make an
+        # LSN that doesn't (struct.error, not WalCorrupted). This one check
+        # also refuses an END below START.
+        if lsn + HEADER_SIZE + len(payload) > header.end:
+            raise WalCorrupted(f"the .col's segment runs past its header's end {header.end}")
         hash_record(chain, lsn, rtype, payload)
         logical.append((lsn, rtype, payload))
         lsn += HEADER_SIZE + len(payload)
