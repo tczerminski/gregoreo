@@ -52,6 +52,7 @@ records, exactly what the next segment's PREV_HASH holds (docs/adr/0027).
 import hashlib
 import itertools
 import math
+import os
 import struct
 from collections.abc import Iterable, Iterator, Sequence
 from compression import zstd
@@ -76,7 +77,12 @@ from gregoreo.infrastructure.event_log import (
     encode_events,
     hash_record,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from gregoreo.infrastructure.wal import (
+    HEADER_SIZE,
+    MAX_PAYLOAD_SIZE,
+    WalCorrupted,
+    parse_records,
+)
 
 FORMAT_VERSION = 1
 # The most samples in one block. Bounded, not a series per block: a busy
@@ -470,6 +476,46 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
     if rebuilt != records:
         raise CompactionFailed(f"the .col of segment {start} does not expand to the segment")
     return Built(out, physical.digest())
+
+
+def build_from_path(path: str, log_id: bytes, start: int) -> Built:
+    """`build` over the closed segment file at `path`: what the compaction child runs.
+
+    The child process of `serve` (compactor.py) gets this function, the
+    path of `wal/<start>.seg` and the log's id; it reads the file, builds,
+    and sends the `Built` back. Module-level and with plain arguments, so a
+    spawned child can unpickle it by name.
+
+    Read-only, by construction: one O_RDONLY descriptor, the whole file
+    read, the records parsed strictly (`parse_records`): a closed segment is
+    whole, so a torn tail or any invalid byte is WalCorrupted, and nothing
+    is cut. Options were `WriteAheadLog(path).recover(strict=True)`, which
+    opens the file read-write (and creates it if retention deleted it in
+    the meantime), and whose non-strict recover syncs (docs/adr/0039): a
+    second process that may write or sync a segment is a second writer on
+    the medium, which the spec rules out ("Only the writer thread changes
+    the medium"). Or this.
+
+    Read whole: a segment is at most `segment_size` (64 MiB by default), in
+    the child's memory, not the writer's; the records are then held once
+    more as tuples. Options were reading record by record with pread (two
+    reads per record, for memory the child can spare) or this.
+
+    FileNotFoundError if the file is gone (retention deleted the segment
+    after the job was handed out): the Compactor logs it as a failed build.
+    """
+    # O_CLOEXEC as for every fd we open (wal.py): nothing the child might
+    # start inherits it.
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        # To EOF, in 1 MiB reads: a read may return less than asked, and the
+        # file's end is where read returns nothing.
+        chunks = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return build(log_id, start, parse_records(b"".join(chunks), start))
 
 
 def read_header(record: tuple[int, int, bytes]) -> ColHeader:

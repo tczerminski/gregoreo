@@ -103,6 +103,47 @@ def _checksum(payload: bytes, rtype: int, lsn: int) -> int:
     return zlib.crc32(payload, zlib.crc32(_SEED.pack(lsn, rtype)))
 
 
+def encode_record(lsn: int, rtype: int, payload: bytes) -> bytes:
+    """One record as it lies in a file: header (CRC, length, LSN, type), then payload.
+
+    What `WriteAheadLog.append` writes, and what `parse_records` reads back."""
+    return _HEADER.pack(_checksum(payload, rtype, lsn), len(payload), lsn, rtype) + payload
+
+
+def parse_records(data: bytes, base: int) -> list[tuple[int, int, bytes]]:
+    """The (lsn, rtype, payload) of a whole record file's bytes, the first at `base`.
+
+    Strict: every byte must belong to a valid record, so anything else (a
+    torn tail included) is WalCorrupted. For a file closed for writing, read
+    by a process that must not change it: the segment compaction child
+    reads a closed segment by path with this (compacted.build_from_path).
+    Options were `WriteAheadLog(path).recover(strict=True)` (it opens the
+    file read-write, and creates it if it is missing), a read-only mode in
+    WriteAheadLog (a flag every write path would have to check), or this:
+    a pure function over bytes, the same checks as `_scan`, which also makes
+    it a decoder like any other, fuzzed against `encode_record`
+    (tests/test_fuzz_decoders.py).
+    """
+    records, offset = [], 0
+    while offset < len(data):
+        lsn = base + offset
+        if len(data) - offset < _HEADER.size:
+            raise WalCorrupted(f"WAL corrupted at LSN {lsn}")
+        checksum, length, stored, rtype = _HEADER.unpack_from(data, offset)
+        start = offset + _HEADER.size
+        payload = data[start : start + length]
+        valid = (
+            stored == lsn
+            and MAX_PAYLOAD_SIZE >= length == len(payload)
+            and checksum == _checksum(payload, rtype, lsn)
+        )
+        if not valid:
+            raise WalCorrupted(f"WAL corrupted at LSN {lsn}")
+        records.append((lsn, rtype, payload))
+        offset = start + length
+    return records
+
+
 class WriteAheadLog:
     """Append-only log of typed byte records. Knows nothing about the domain.
 
@@ -231,10 +272,9 @@ class WriteAheadLog:
         # fstat per append, nothing beside the sync.
         if self._ops.fstat_size(self._fd) != lsn - self._base:
             raise OSError("WAL - the file does not end at the log's end; recover it")
-        header = _HEADER.pack(_checksum(payload, rtype, lsn), len(payload), lsn, rtype)
         # One write, so the record is one system call: a crash sweep then
         # sees a record as written or not, plus a torn part of it.
-        record = header + payload
+        record = encode_record(lsn, rtype, payload)
         wrote = self._ops.write(self._fd, record)
         if wrote < len(record):
             raise OSError("WAL - short write")

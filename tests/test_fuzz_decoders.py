@@ -98,6 +98,7 @@ from gregoreo.infrastructure.compacted import (
     _stream_records,
     _to_int64,
     build,
+    build_from_path,
     expand,
     is_complete,
     read_block,
@@ -145,9 +146,19 @@ from gregoreo.infrastructure.wal import (
     MAX_PAYLOAD_SIZE,
     WalCorrupted,
     WriteAheadLog,
+    encode_record,
+    parse_records,
 )
 from tests.rw_reference import encode_write_request
-from tests.test_compacted import _closed_segment, _defined, _on_medium, _reseal, _sample, _seal
+from tests.test_compacted import (
+    LOG,
+    _closed_segment,
+    _defined,
+    _on_medium,
+    _reseal,
+    _sample,
+    _seal,
+)
 
 _LSN = 4096
 _RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
@@ -263,6 +274,103 @@ def test_damaged_wal_recovers_a_prefix_or_refuses(tmp_path_factory, records, dat
     finally:
         wal.close()
     assert recovered == written[: len(recovered)]
+
+
+# --- a closed segment read by path (the compaction child's parse_records) ------------
+#
+# The child reads a closed `.seg` whole and parses it strictly, without
+# WriteAheadLog (whose recover() cuts and syncs: a reader must not). The
+# decoder is `parse_records`, its encoder `encode_record` (what append writes).
+
+
+@given(st.binary(max_size=256), st.integers(0, 2**40))
+def test_any_bytes_parse_as_whole_records_or_are_corruption(data, base):
+    try:
+        records = parse_records(data, base)
+    except WalCorrupted:
+        return
+    assert b"".join(encode_record(*record) for record in records) == data
+    assert [lsn for lsn, _, _ in records][:1] in ([], [base])
+
+
+def _image(base: int, records: list[tuple[int, bytes]]) -> tuple[bytes, list]:
+    image, written, lsn = b"", [], base
+    for rtype, payload in records:
+        written.append((lsn, rtype, payload))
+        image += encode_record(lsn, rtype, payload)
+        lsn = base + len(image)
+    return image, written
+
+
+_RECORDS = st.lists(st.tuples(st.integers(0, 255), st.binary(max_size=64)), max_size=12)
+
+
+@given(_RECORDS, st.integers(0, 2**40))
+def test_a_record_file_parses_back_to_its_records(records, base):
+    image, written = _image(base, records)
+    assert parse_records(image, base) == written
+
+
+@settings(deadline=None)
+@given(_RECORDS, st.integers(0, 2**40))
+def test_encode_record_writes_what_the_wal_appends(tmp_path_factory, records, base):
+    # A differential test: the child parses what WriteAheadLog wrote, so the
+    # two encodings must be one (append calls encode_record; this pins it).
+    path = tmp_path_factory.mktemp("wal") / "log"
+    wal = WriteAheadLog(path, base)
+    list(wal.recover())
+    for rtype, payload in records:
+        wal.append(rtype, payload)
+    wal.close()
+    assert path.read_bytes() == _image(base, records)[0]
+
+
+@given(_RECORDS.filter(bool), st.integers(0, 2**40), st.data())
+def test_a_damaged_record_file_parses_a_prefix_or_is_corruption(records, base, data):
+    # Strict: a torn tail is corruption here, not a crash to cut. What
+    # parses is a prefix of what was written (cut at a record's end), never
+    # a record that wasn't.
+    image, written = _image(base, records)
+    raw = bytearray(image)
+    if data.draw(st.booleans(), label="truncate"):
+        raw = raw[: data.draw(st.integers(0, len(raw) - 1), label="cut at")]
+    else:
+        at = data.draw(st.integers(0, len(raw) - 1), label="flip at")
+        raw[at] ^= data.draw(st.integers(1, 255), label="xor")
+    try:
+        parsed = parse_records(bytes(raw), base)
+    except WalCorrupted:
+        return
+    assert parsed == written[: len(parsed)] and len(parsed) < len(written)
+
+
+@settings(deadline=None)
+@given(st.data())
+def test_a_damaged_closed_segment_builds_or_is_corruption(tmp_path_factory, data):
+    # The child's whole read: bytes on disk to a `.col`. A damaged segment
+    # either builds (damage that cut it at a record's end, its head whole:
+    # a shorter segment, built losslessly) or is WalCorrupted; never another
+    # exception, and never a `.col` of records that weren't there.
+    batches = data.draw(st.integers(1, 4), label="batches")
+    segment = _closed_segment(
+        [[_defined(i) for i in range(2)]]
+        + [[_sample(i, t, t / 3) for i in range(2)] for t in range(2, batches + 1)]
+    )
+    image = b"".join(encode_record(*record) for record in segment)
+    raw = bytearray(image)
+    if data.draw(st.booleans(), label="truncate"):
+        raw = raw[: data.draw(st.integers(0, len(raw) - 1), label="cut at")]
+    else:
+        at = data.draw(st.integers(0, len(raw) - 1), label="flip at")
+        raw[at] ^= data.draw(st.integers(1, 255), label="xor")
+    path = tmp_path_factory.mktemp("seg") / "00000000000000000000.seg"
+    path.write_bytes(bytes(raw))
+    try:
+        built = build_from_path(str(path), LOG, 0)
+    except WalCorrupted:
+        return
+    rebuilt = list(expand(_on_medium(built.records)))
+    assert rebuilt == segment[: len(rebuilt)] and len(rebuilt) < len(segment)
 
 
 _OK, _FIRING = CheckState.OK, CheckState.FIRING
