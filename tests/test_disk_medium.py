@@ -257,10 +257,13 @@ def test_stray_files_are_ignored_and_kept(tmp_path):
     assert {n: after[n] for n in strays} == strays
 
 
-def test_the_wal_entry_as_a_file_is_ignored_by_names(tmp_path):
+def test_the_wal_entry_as_a_file_is_refused_and_kept(tmp_path):
+    # By names(), which recovery calls before it creates anything, so a
+    # store over it is refused with the directory as found.
     (tmp_path / "wal").write_bytes(b"not a directory")
     with DiskMedium(tmp_path, base_of) as m:
-        assert m.names() == []
+        with pytest.raises(NotADirectoryError):
+            m.names()
         with pytest.raises(NotADirectoryError):
             m.open(segment_name(0))
     assert _tree(tmp_path) == {"wal": b"not a directory"}

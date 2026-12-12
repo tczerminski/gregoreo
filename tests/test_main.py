@@ -210,12 +210,65 @@ def test_a_system_call_failing_while_the_store_opens_exits_70(
     assert err == f"data directory {data}: {line}\n"
 
 
-def test_any_system_call_failing_while_the_medium_opens_exits_2(capsys, monkeypatch, config, data):
-    monkeypatch.setattr(
-        "gregoreo.__main__.DiskMedium", _raises(OSError(errno.EIO, "Input/output error"))
-    )
-    err = refused(capsys, serve_argv(config, data))
+def test_an_io_error_while_the_medium_opens_exits_70(capsys, monkeypatch, tmp_path, config, data):
+    # The root's sync failing (EIO) is the disk failing, as it would be a
+    # moment later in recovery: the same code, 70, so a supervisor treats a
+    # failing disk the same whichever call met it first. 2 is for what the
+    # operator must fix in the arguments.
+    def failing(self, path):
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr("gregoreo.infrastructure.disk_medium.FileOps.sync_directory", failing)
+    before = tree(tmp_path)
+    err = refused(capsys, serve_argv(config, data), code=70)
     assert err == f"data directory {data}: Input/output error\n"
+    assert tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("where", ["medium", "store"])
+def test_a_read_only_data_directory_exits_2(capsys, monkeypatch, config, data, where):
+    # EROFS is not a PermissionError in Python, yet it is as much the
+    # operator's to fix (a read-only mount for --data), and a supervisor
+    # restarting on 70 would loop on it.
+    error = OSError(errno.EROFS, "Read-only file system")
+    target = "DiskMedium" if where == "medium" else "open_tenant_store"
+    monkeypatch.setattr(f"gregoreo.__main__.{target}", _raises(error))
+    err = refused(capsys, serve_argv(config, data))
+    assert err == f"data directory {data}: Read-only file system\n"
+
+
+def test_a_file_named_wal_in_the_data_directory_exits_2_and_creates_nothing(
+    capsys, tmp_path, config, data
+):
+    # The segments' directory is a file: --data is not a data directory
+    # gregoreo can use, which the operator must fix (2), not a failing disk
+    # (70, which a supervisor would restart into the same refusal forever).
+    # Refused before recovery creates anything (a first catalog generation).
+    (data / "wal").write_bytes(b"not a directory")
+    before = tree(tmp_path)
+    err = refused(capsys, serve_argv(config, data))
+    assert err.startswith(f"data directory {data}: Not a directory")
+    assert tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("inside", ["same", "below", "via-symlink"])
+def test_data_in_the_config_directory_exits_2_and_creates_nothing(capsys, tmp_path, config, inside):
+    # The config is the tenant's reviewed repo (ADR 0026): data must never
+    # land in it, so --data equal to --config or inside it is refused,
+    # symlinks resolved, before anything is opened.
+    if inside == "same":
+        data = config
+    elif inside == "below":
+        data = config / "data"
+        data.mkdir()
+    else:
+        (config / "data").mkdir()
+        data = tmp_path / "link"
+        data.symlink_to(config / "data")
+    before = tree(tmp_path)
+    err = refused(capsys, serve_argv(config, data))
+    assert err == f"data directory {data} is inside the config directory {config}\n"
+    assert tree(tmp_path) == before
 
 
 def test_a_corrupted_log_keeps_its_traceback_and_exit_1(monkeypatch, config, data):

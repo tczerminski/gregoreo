@@ -11,11 +11,14 @@ Exit codes:
   medium close.
 - 2 when `serve` can't start with what it was given, before it binds:
   argparse's code for usage errors, which this is too (a path that doesn't
-  work). One line on stderr naming the path; nothing is created.
+  work: missing, not a directory, not ours to read or write, a read-only
+  file system, a file where `wal/` should be, data inside the config). One
+  line on stderr naming the path; nothing is created.
 - 70 (EX_SOFTWARE) after a log failure: fail-stop through the writer
   (writer.exit_process), so the supervisor restarts the process and
-  recovery replays the log. The same for a system call that fails while
-  the store opens (ENOSPC, EIO), with one line on stderr.
+  recovery replays the log. The same for any other system call that fails
+  while the medium or the store opens (ENOSPC, EIO), with one line on
+  stderr.
 - 1, with Python's traceback, for anything else, a corrupted log
   (WalCorrupted) included.
 
@@ -24,6 +27,7 @@ HOST:PORT`, which says the port when `--port 0` asked for any.
 """
 
 import argparse
+import errno
 import signal
 import sys
 import threading
@@ -85,6 +89,14 @@ def _serve(
     port: int,
     on_signal: Callable[[int, Any], object],
 ) -> None:
+    # Data never lands in the config (ADR 0026: the config is a reviewed
+    # repo). Resolved, so a symlink or a "config/../config/data" can't hide
+    # it; checked before anything is opened. Options were refusing only an
+    # equal path (data in a subdirectory of the config would still be
+    # committed by a careless `git add`) or this.
+    config_root, data_root = config_dir.resolve(), data.resolve()
+    if data_root == config_root or config_root in data_root.parents:
+        raise _Refused(f"data directory {data} is inside the config directory {config_dir}")
     # The config first: nothing in the data directory is touched (the
     # medium syncs it, the store may create files) until the config is
     # known to load.
@@ -93,12 +105,12 @@ def _serve(
         medium = DiskMedium(data, base_of)
     except DirectoryLocked:
         raise _Refused(f"data directory in use: {data}") from None
-    except OSError as error:  # missing, not a directory, unreadable, or its sync failed
-        raise _Refused(f"data directory {data}: {_reason(error)}") from None
+    except OSError as error:
+        raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
     with medium:
         try:
             store = open_tenant_store(medium, config, Refusing())
-        except PermissionError as error:
+        except OSError as error:
             # Writability is found by trying, here: the first file the
             # store creates (or a file it must open for writing). Options
             # were os.access before opening, which answers for the real
@@ -106,18 +118,10 @@ def _serve(
             # between the check and the use, or this: the operation itself
             # is the test. Nothing was created, since the create is what
             # failed; recovery creates no file before its first one.
-            raise _Refused(f"data directory {data}: {_reason(error)}") from None
-        except OSError as error:
-            # ENOSPC, EIO and the like while recovering: the log failed, as
-            # it does under a batch, so the same code as fail-stop (70), and
-            # the supervisor restarts as it would then. Options were 2 (but
-            # nothing about the arguments is wrong, and a supervisor that
-            # gives up on usage errors would stop restarting a disk that
-            # recovers) or a traceback and Python's 1 (a code that says
-            # nothing). WalCorrupted is not caught: it keeps 1 and its
-            # traceback until the user decides whether corruption gets a
-            # code of its own.
-            raise _Refused(f"data directory {data}: {_reason(error)}", EXIT_LOG_FAILURE) from None
+            # WalCorrupted is not an OSError: it keeps 1 and its traceback
+            # until the user decides whether corruption gets a code of its
+            # own.
+            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
         # serve owns the store from here and closes it when it returns; the
         # medium (this `with`) closes after it, releasing the directory.
         bound = False
@@ -136,6 +140,28 @@ def _serve(
             # error like a bad path (2). After binding, an OSError is a bug
             # and keeps its traceback.
             raise _Refused(f"cannot listen on {host}:{port}: {_reason(error)}") from None
+
+
+# What an OSError opening the medium or the store says about --data. These
+# say the path can't work as given, which the operator must fix: 2, and a
+# supervisor that stops on usage errors stops. Missing and not-a-directory
+# (`--data` itself, or a file where `wal/` should be), not ours to read or
+# write, a read-only file system (EROFS is no PermissionError in Python).
+_USAGE = frozenset({errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.EPERM, errno.EROFS})
+
+
+def _code(error: OSError) -> int:
+    """2 if the error is the arguments' (see _USAGE), else 70: the disk failed.
+
+    Any other OSError (EIO, ENOSPC) is the log failing, as it does under a
+    batch, wherever it is met first: the root's sync, recovery's reads, the
+    first create. So the same code as fail-stop (70), and the supervisor
+    restarts as it would then. Options were splitting by where it happened
+    (what this did: EIO from the medium's open was 2, the same EIO a call
+    later 70, and a stray `wal` file 70, a restart loop for a bad --data),
+    or a traceback and Python's 1 (a code that says nothing).
+    """
+    return EXIT_USAGE if error.errno in _USAGE else EXIT_LOG_FAILURE
 
 
 def _reason(error: OSError) -> str:

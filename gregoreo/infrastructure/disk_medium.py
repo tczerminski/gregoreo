@@ -190,10 +190,14 @@ class DiskMedium:
         if self._lock is None:
             raise RuntimeError("disk medium closed")
         found = self._ops.listdir(self._dir)
-        # No wal/ yet (no segment ever), or a stray file in its place: no
-        # segments either way. The second fails the first segment's open,
-        # loudly, rather than here.
-        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+        # No wal/ yet (no segment ever): no segments. A file in its place is
+        # NotADirectoryError, here: recovery lists the names before it
+        # creates anything, so a data directory gregoreo can't use is
+        # refused as found. Options were ignoring it here (what this did:
+        # recovery then wrote a first catalog generation and failed at the
+        # first segment's open, a refusal that changed the directory) or
+        # this.
+        with contextlib.suppress(FileNotFoundError):
             found += [f"{_WAL_DIR}/{n}" for n in self._ops.listdir(self._wal_dir())]
         return sorted(n for n in found if _NAME.fullmatch(n))
 

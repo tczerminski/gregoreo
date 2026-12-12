@@ -242,7 +242,8 @@ server and the writer). One tenant per process.
 - **Config and data are separate directories.** `--config` is the
   tenant's config repo (ADR 0026): reviewed, in git. Data must never land
   in it. The option was one directory with a `wal/` inside, mixing the
-  two.
+  two. So `--data` equal to `--config` or inside it (paths resolved, so a
+  symlink can't hide it) exits 2 before anything is opened.
 - **`--config` must exist and be a directory.** `load_config` reads a
   missing directory as an empty config, so without the check a typo would
   serve the defaults with no checks.
@@ -257,16 +258,26 @@ server and the writer). One tenant per process.
     (it deadlocks on the `serve_forever` thread).
   - **2** when `serve` can't start with what it was given, before it
     binds, with one line on stderr and nothing created: argparse's usage
-    errors; a missing, unreadable or invalid `--config`; a missing,
-    unreadable or non-directory `--data`; a `PermissionError` while the
-    store opens (writability is found by trying the first create, not by
-    `os.access`); `data directory in use: PATH`; and a port in use
-    (`cannot listen on HOST:PORT: ...`).
+    errors; a missing, unreadable or invalid `--config`; `--data` inside
+    `--config`; `data directory in use: PATH`; a port in use (`cannot
+    listen on HOST:PORT: ...`); and an `OSError` while the medium or the
+    store opens whose errno says the path can't work as given: `ENOENT`,
+    `ENOTDIR` (`--data` a file, or a file named `wal` in it), `EACCES`,
+    `EPERM`, `EROFS`. Writability is found by trying the first create,
+    not by `os.access`. A file named `wal` is refused by `names()`, which
+    recovery calls before it creates anything.
   - **70** (`EX_SOFTWARE`) after a log failure at runtime: fail-stop
     through the writer, so a supervisor restarts the process and recovery
-    replays the log. Also for any other `OSError` while the store opens
-    (ENOSPC, EIO): that is a log failure too, and wants the same
-    supervisor policy.
+    replays the log. Also for every other `OSError` while the medium or
+    the store opens (`EIO`, `ENOSPC`), wherever it is met first, the
+    root's sync included: that is the disk failing, as under a batch, and
+    wants the same supervisor policy.
+  - **The boundary is the errno, not the call.** Before, any `OSError`
+    from the medium's open was 2 and any from the store's open was 70,
+    so the same EIO gave 2 or 70 by which call met it, and a read-only
+    mount or a stray `wal` file gave 70: a supervisor restarting into the
+    same refusal forever. The option was keeping the split by call and
+    adding exceptions to it.
   - **1**, with Python's traceback, for anything else, `WalCorrupted`
     included.
   - **Open, the user's decision:** whether `WalCorrupted` gets a code of
