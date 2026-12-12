@@ -27,7 +27,8 @@ jobs:
     # same lines. Linux only: they test the store's logic over MemoryMedium,
     # which is the same on every OS.
     runs-on: ubuntu-latest
-    # About 3.5 minutes locally (week 134 s, drawn 64 s); a hang must not hold the
+    # About 12 minutes locally (week 566 s, drawn 128 s: each compares `latest`
+    # with a reopened store every simulated hour); a hang must not hold the
     # runner for GitHub's default of 6 hours.
     timeout-minutes: 60
     steps:

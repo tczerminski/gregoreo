@@ -1536,12 +1536,18 @@ class SnapshotEquivalence(RuleBasedStateMachine):
 
     @rule(config=st.integers(0, len(CONFIGS) - 1), ha=st.integers(0, len(HA_CONFIGS) - 1))
     def restart(self, config, ha=0):
+        # The live answer is what a restart at the same moment answers
+        # (Task 7b): the clock (self.t) doesn't move across it. Exact, on
+        # each store; the retention machine inherits it, where retention
+        # deleted and evicted before the restart.
+        before = [_latest(store) for store in self.stores]
         for store in self.stores:
             store.close()
         self.config = config
         self.ha = ha
         self.job = None  # closed with the stores; the restart resolves its `.col`
         self._start()
+        assert [_latest(store) for store in self.stores] == before
 
     @rule(
         values=st.lists(st.sampled_from([10.0, 99.0]), min_size=1, max_size=3),
@@ -1609,6 +1615,12 @@ class _Job:
     def whole(self) -> bool:
         """Every record written: one more write would follow the end (a ValueError)."""
         return self.written == len(self.built[0].records)
+
+
+def _latest(store: TimeSeriesStore) -> list[tuple]:
+    """`latest({})`, each value by its bits: a NaN (the machine writes them) is
+    never == itself, and two NaN payloads are different samples."""
+    return [(i, k, x.timestamp, struct.pack("<d", x.value)) for i, k, x in store.latest({})]
 
 
 def _starts_of(store: TimeSeriesStore) -> set[int]:

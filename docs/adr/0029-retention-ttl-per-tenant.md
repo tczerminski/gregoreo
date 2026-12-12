@@ -128,3 +128,33 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
 - **Not there yet:** retention blocked by archive plugins and the
   downsampler (ADR 0019; dashboard downsampling stays inside gregoreo,
   later), the system alert for a disk over its limit, and the disk medium.
+
+## Amendment (2026-12-12, Task 7b): reads answer what a restart would
+
+The WAL is the only source of truth, so the live store answers `latest`
+exactly as a store restarted at that moment would. A restart rebuilds the
+newest samples by replaying the retained segments, then evicts by the clock
+(`evict_before(clock - ttl)`); a snapshot carries newest times, for the
+out-of-order guard, but no sample (ADR 0027). Two cases differed, both found
+by the compaction time-lapse:
+
+- **An idle tenant** doesn't roll, so eviction didn't run and `latest`
+  answered with samples past the TTL. Now `latest` skips a sample older
+  than `clock - ttl` at read time, by the predicate eviction uses (a sample
+  at the cutoff is kept by both). Options were a periodic tick (the store
+  has no thread; an idle delivery tick is a later project of its own) or
+  the read-time bound (this): eviction stays a way to free memory.
+- **A disk limit** deletes a segment within the TTL, and its samples stayed
+  in memory until they passed the TTL. Now the store keeps the LSN of each
+  series' newest sample (one int per series), and a segment's delete
+  evicts every series whose newest sample is before the segment's end:
+  retention deletes oldest first, so nothing newer of it is left. Options
+  were an LSN per sample (exact for every sample, eight bytes each, for
+  reads only `latest` makes), reading the segment before its delete, or
+  this.
+
+What stays: segment files are still deleted only at a roll, so an idle
+tenant's old segments stay on disk until its next write. A series keeps
+older samples of a forcibly deleted segment when its newest is later, so
+a resend of one is a duplicate live and out of order after a restart
+(docs/gotchas.md).

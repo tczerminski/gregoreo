@@ -1,5 +1,5 @@
 import struct
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.domain.labels import Labels
@@ -109,12 +109,15 @@ class SeriesRegistry:
         smallest, rest = postings[0], postings[1:]
         return [sid for sid in smallest if all(sid in p for p in rest)]
 
-    def latest(self, matcher: Mapping[str, str]) -> list[tuple[SeriesId, Labels, Sample]]:
-        """The newest sample of every series whose labels include `matcher`, in id order."""
+    def latest(
+        self, matcher: Mapping[str, str], oldest: int | None = None
+    ) -> list[tuple[SeriesId, Labels, Sample]]:
+        """The newest sample of every series whose labels include `matcher`, in id order;
+        with `oldest`, none older than it (kept as `evict_before(oldest)` would)."""
         out = []
         for sid in self._matching(matcher):
             series = self._by_id[sid]
-            if series.samples:
+            if series.samples and (oldest is None or series.samples[-1].timestamp >= oldest):
                 out.append((sid, series.labels, series.samples[-1]))
         return out
 
@@ -154,6 +157,13 @@ class SeriesRegistry:
         """
         for series in self._by_id.values():
             series.evict_before(timestamp)
+
+    def evict_series(self, series_ids: Iterable[SeriesId]) -> None:
+        """Drop every sample of these series, as `evict_before` drops old ones: the
+        series and their newest times stay (the store's retention, when a
+        segment that held their newest sample is deleted)."""
+        for series_id in series_ids:
+            self._by_id[series_id].samples.clear()
 
     def apply(self, event: DomainEvent) -> None:
         match event:

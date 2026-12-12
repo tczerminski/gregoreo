@@ -143,23 +143,42 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** ADR [0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
   [0038](adr/0038-problems-are-facts.md).
 
-### `latest` may answer with a sample retention deleted, until a restart
+### An idle tenant's files outlive its TTL until its next write
 
-- **You might expect:** once a sample is past the TTL, or its segment was deleted
-  by a disk limit, `latest` no longer answers with it.
-- **What happens:** samples leave memory by time alone, when retention runs, which
-  is at a roll (and at a start). A tenant that stopped writing doesn't roll, so
-  `latest` can still answer with a sample past its TTL. A segment a disk limit
-  deleted within its TTL leaves its samples in memory until they pass the TTL.
-  A restart has only what the log kept, so it answers without either. Within
-  what retention kept, `latest` never differs.
+- **You might expect:** once a segment is past the TTL, its file is deleted,
+  whether or not the tenant still writes.
+- **What happens:** segment files are deleted only at a roll, and a tenant that
+  stopped writing doesn't roll, so its old segments stay on disk. What it
+  answers is not affected: `latest` skips a sample older than the clock
+  minus the TTL whenever it is asked, and forgets a series whose newest
+  sample was in a segment retention deleted (a disk limit deletes within
+  the TTL). It answers exactly what a store restarted at that moment would.
 - **Why:** retention runs on the store's own write path, with no timer (the
   store has no thread): a segment, a TTL drop and an evicted sample all wait
-  for the same roll. Evicting by segment as well (on a forced deletion) would
-  need, per sample, which segment holds it.
-- **Where:** `TimeSeriesStore._retain` and `__init__` in
+  for the same roll. Reads apply the TTL themselves, with the predicate a
+  start's eviction uses, so no answer depends on when the last roll was.
+  An idle delivery tick that would also delete files is a later project.
+- **Where:** `TimeSeriesStore.latest`, `_retain` and `_delete_segment` in
   `gregoreo/application/store.py`, ADR [0029](adr/0029-retention-ttl-per-tenant.md);
-  found by the compaction time-lapse (`tests/test_compaction_store.py`).
+  the two `latest` cases were found by the compaction time-lapse
+  (`tests/test_compaction_store.py`) and fixed in Task 7b.
+
+### A resent sample from a segment a disk limit deleted is a duplicate until a restart
+
+- **You might expect:** a sample retention deleted is gone, so resending it
+  is refused as out of order, as after a restart.
+- **What happens:** a disk limit deletes a segment within the TTL. A series
+  that has newer samples in a later segment keeps its older ones in memory
+  until they pass the TTL. A resend of one of those is taken as a duplicate
+  (accepted, nothing written). After a restart the store has only what the
+  log kept, so the same resend is refused as out of order. `latest` is not
+  affected: it answers with the newest sample, which is in the log.
+- **Why:** evicting exactly what a deleted segment held needs each sample's
+  segment (or LSN), eight bytes per sample, or a read of the segment before
+  its delete. The store keeps one LSN per series, enough for `latest`. Both
+  answers are right for the sender: the sample was written once.
+- **Where:** `TimeSeriesStore._delete_segment`, `RecordBatch._is_duplicate` in
+  `gregoreo/domain/registry.py`; Task 7b.
 
 ### A compaction cancelled by retention answers False, not an error
 

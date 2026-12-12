@@ -340,7 +340,10 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
         # Records read as before: those the run wrote, unchanged, and every
         # batch that returned among them.
         events = {r.lsn: r.event for r in records}
-        assert all(full[lsn] == event for lsn, event in events.items() if lsn in full)
+        # A prefix of the complete run's: a crash loses only a tail, and
+        # compaction changes no record. This store's own start writes
+        # nothing a store with no checks and nothing owed would add.
+        assert list(events.items()) == list(full.items())[: len(events)]
         read = {e.sample.timestamp for e in events.values() if isinstance(e, SampleAppended)}
         assert set(returned) <= read
         # The audit holds the fact if and only if the log does.
@@ -542,9 +545,22 @@ class TimeLapse:
     """
 
     def __init__(
-        self, *, ttl: int, segment_size: int, max_disk_bytes: int | None = None, seed: int = 0
+        self,
+        *,
+        ttl: int,
+        segment_size: int,
+        max_disk_bytes: int | None = None,
+        seed: int = 0,
+        reopen_every: int = 1,
     ) -> None:
         self.ttl = ttl
+        # Every how many checkpoints `latest` is compared with a store reopened
+        # on a copy (checkpoint). Each reopen replays the whole log, every
+        # `.col` expanded twice (recovery's prepass, then the replay): an
+        # hourly one took the default run from 11 s to 40 s.
+        self.reopen_every = reopen_every
+        self.checkpoints = 0
+        self.latest_compared = 0
         self.retention = Retention(ttl, max_disk_bytes=max_disk_bytes)
         self.segment_size = segment_size
         self.clock = Clock(_EPOCH)
@@ -579,7 +595,13 @@ class TimeLapse:
             self.media[1], self._config(), self.notifiers[1], self.clock, subject._log.log_id
         )
         self.stores = [subject, twin]
+        # A start may roll (it delivers, like any write), and retention runs
+        # at that roll with the start's clock: its cutoff is the one the
+        # checkpoint must hold deletions to, as for a roll in _do.
+        last = max(self.seen, default=None)
         self._noted()
+        if last is not None and max(self.seen) != last:
+            self.cutoff = self.clock() - self.ttl
 
     def close(self) -> None:
         for store in self.stores:
@@ -676,13 +698,10 @@ class TimeLapse:
             [snap._plain(n) for n in store.pending],
             list(store.audit()),
             store.status_view(),
-            # Only what retention kept: a sample past the TTL stays in memory
-            # until the next roll evicts it, and one in a segment a disk
-            # limit deleted until it passes the TTL; a restart has neither
-            # (docs/gotchas.md, "latest may answer with a sample retention
-            # deleted"). Found by the drawn variant below; older than
-            # compaction.
-            [(i, k, x) for i, k, x in store.latest({}) if x.timestamp >= self._kept_from()],
+            # Whole: what a restart answers, the live store answers too
+            # (Task 7b). Before it, a sample past the TTL in an idle tenant
+            # and one in a segment a disk limit deleted were filtered here.
+            store.latest({}),
             [(s.start, s.end, s.newest_timestamp, s.compacted) for s in store._log.segments()],
             self._read(store, *window),
         )
@@ -778,6 +797,26 @@ class TimeLapse:
                 assert newest is None or newest >= self.cutoff
         # A random window within what retention keeps reads as the model
         # says, on both.
+        # `latest`, live, is what a store reopened now answers (Task 7b): the
+        # subject's log copied and opened at the same time, so nothing of
+        # the run moves. No tolerance: a sample past the TTL, or in a
+        # segment retention deleted, is in neither. Without checks: `latest`
+        # is the registry's, which a restart rebuilds whatever the checks
+        # (they would only add their warm-up). A notifier that is up, so
+        # the copy's start delivers what it owes quietly, to nobody.
+        if self.checkpoints % self.reopen_every == 0:
+            reopened = open_tenant_store(
+                _copy_medium(self.media[0]),
+                Config(self.retention, self.segment_size, ()),
+                snap.Notifier(),
+                Clock(now),
+            )
+            try:
+                assert subject.latest({}) == reopened.latest({})
+            finally:
+                reopened.close()
+            self.latest_compared += 1
+        self.checkpoints += 1
         a = self.rng.randrange(self._kept_from(), now + 1)
         b = a + self.rng.randrange(1, 2 * _HOUR)
         expected = self._modelled(a, b)
@@ -839,7 +878,7 @@ def _hosts(hour: int, series: int) -> tuple[int, ...]:
 
 
 # The long run is opt-in (`-m timelapse`, deselected by pytest's addopts):
-# a week over 36 series (some 2 min) and 200 drawn scripts (1 min); CI runs them nightly
+# a week over 36 series (some 9 min) and 200 drawn scripts (2 min); CI runs them nightly
 # (.github/workflows/nightly.yml). The default suite keeps two days.
 _LONG = pytest.mark.timelapse
 
@@ -869,7 +908,12 @@ def test_time_lapse(days, series):
     # stores). The Hypothesis variant below covers the irregular cases at a
     # smaller scale.
     hours = 24 * days
-    lapse = TimeLapse(ttl=_DAY, segment_size=96 << 10, seed=7)
+    # `latest` against a reopened copy every 6th hour here, every hour in
+    # the long run and in the drawn variants: those are where it matters
+    # (gaps leave a tenant idle past its TTL, a disk limit deletes within
+    # the TTL), and their logs are small; this one's are a day of data, and
+    # an hourly reopen of it would cost CI about 30 s (TimeLapse).
+    lapse = TimeLapse(ttl=_DAY, segment_size=96 << 10, seed=7, reopen_every=6 if days == 2 else 1)
     rng = random.Random(7)
     reopen_at = {24 * day + rng.randrange(2, 24) for day in range(days)}
     # An operator's drop: a host still scraped, so it comes back new.
@@ -914,6 +958,11 @@ def test_time_lapse(days, series):
 
     baseline = 0 if days == 2 else 2
     assert all(peak(day) <= peak(baseline) + 2 * (96 << 10) for day in range(baseline + 1, days))
+    if days > 4:
+        # And no creep within that: the last day peaks no higher than the
+        # fourth, give or take one segment. Two segments a day, which the
+        # bound above allows, would be a leak over weeks.
+        assert peak(days - 1) <= peak(3) + (96 << 10)
     # And the compacted log is smaller than the one that keeps WAL.
     assert _wal_bytes(lapse.media[0]) < _wal_bytes(lapse.media[1]) / 2
     # The whole log reads the same in both forms, record for record.
@@ -958,7 +1007,7 @@ def test_time_lapse_drawn(hours, limit):
 @given(hours=_hours(), limit=st.none() | st.integers(30_000, 120_000))
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn_long(hours, limit):
-    # The same scripts, some 200 of them: a minute or so, for the nightly run.
+    # The same scripts, some 200 of them: two minutes or so, for the nightly run.
     _drawn(hours, limit)
 
 

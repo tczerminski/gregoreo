@@ -605,7 +605,7 @@ overrides the name. CI runs them in their own job, on Linux with Docker,
 with `GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a
 skip into a failure.
 
-Two more markers are left out of the plain run too:
+Three more markers are left out of the plain run too:
 
 - `process` starts and `kill -9`s real `python -m gregoreo serve`
   processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it
@@ -615,3 +615,8 @@ Two more markers are left out of the plain run too:
   `uv run pytest -m lazyfs --no-cov`, with `DOCKER_HOST` set as above
   for Podman; see [tests/lazyfs/README.md](tests/lazyfs/README.md). CI runs it
   on Linux.
+- `timelapse` runs the long compaction and retention time-lapses: a
+  simulated week over 36 series, and 200 drawn scripts (about 12 min):
+  `uv run pytest -m timelapse --no-cov`. The plain run keeps the short ones.
+  CI runs it nightly and on demand, in
+  [.github/workflows/nightly.yml](.github/workflows/nightly.yml).

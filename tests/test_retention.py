@@ -337,6 +337,56 @@ def test_old_samples_leave_ram_but_latest_still_answers():
         assert again.id not in (new.id, SeriesId(1)) and again.samples == [Sample(1101, 5.0)]
 
 
+def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list:
+    """What a store restarted on `m` at `now` answers to `latest({})`; `m` is left as is."""
+    with _store(_copy(m), Clock(now), retention) as restarted:
+        return restarted.latest({})
+
+
+# The rule (Task 7b): the live `latest` answers exactly what a restart at the
+# same moment would. A restart rebuilds the newest samples by replaying the
+# retained segments, then evicts by the clock (a snapshot carries newest
+# times, for the out-of-order guard, but no sample).
+
+
+@pytest.mark.parametrize(("now", "kept"), [(1100, True), (1101, False)])
+def test_an_idle_tenants_latest_is_what_a_restart_answers(now, kept):
+    # No write after the sample, so no roll and no eviction: the TTL passes
+    # in silence. At the cutoff exactly (1100 - 100 = 1000) the sample is
+    # kept, one ms later it is not, live and restarted alike: the restart's
+    # evict_before keeps a sample at the cutoff, and `latest` must too.
+    m, clock = MemoryMedium(), Clock(1000)
+    retention = Retention(ttl_ms=100)
+    with _store(m, clock, retention) as s:
+        s.append(_host("a"), 1000, 1.0)
+        clock.now = now
+        live = s.latest({})
+        assert live == _restarted_latest(m, now, retention)
+        assert [x for _, _, x in live] == ([Sample(1000, 1.0)] if kept else [])
+
+
+def test_latest_forgets_a_series_whose_segment_a_disk_limit_deleted():
+    # Within the TTL, the disk limit deletes the oldest segment, which holds
+    # host a's only sample: a restart replays no sample of a, so the live
+    # `latest` must not answer with it either. Host b keeps its newest.
+    retention = Retention(ttl_ms=10**9)
+    dry = MemoryMedium()
+    with _store(dry, Clock(1), retention) as s:
+        for t in (1, 2, 3):
+            s.append(_host("b" if t > 1 else "a"), t, float(t))
+    m, clock = MemoryMedium(), Clock(1)
+    limited = Retention(ttl_ms=10**9, max_disk_bytes=_size(dry))
+    with _store(m, clock, limited) as s:
+        s.append(_host("a"), 1, 1.0)
+        for t in range(2, 9):
+            clock.now = t
+            s.append(_host("b"), t, float(t))
+        assert _forced(s)  # a disk limit deleted segments within the TTL
+        live = s.latest({})
+        assert live == _restarted_latest(m, clock.now, limited)
+        assert [dict(labels.pairs)["host"] for _, labels, _ in live] == ["b"]
+
+
 def test_a_restart_does_not_bring_evicted_samples_back():
     A = {"__name__": "a"}
     # The newest closed segment is kept whatever its age, so it can hold
@@ -893,6 +943,28 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         for store in self.stores:
             store.append_batch(batch)
 
+    # A batch with every host, then many series more within the same ms:
+    # segments fill without time passing, so more of them are within the
+    # TTL than the usual three. That is what lets retention delete an older
+    # `.col` while a newer segment's job is open (the steered test below
+    # makes the case; this rule lets random runs reach it). Not cpu, as the
+    # pairs: the extra series fall silent until the next wide batch, and
+    # checks are not what this is about.
+    @rule(extra=st.integers(4, 12))
+    def wide(self, extra):
+        self.append([99.0, 10.0, 60.0])
+        batch = [({"__name__": "wide", "host": f"w{i}"}, self.t, 10.0) for i in range(extra)]
+        for store in self.stores:
+            store.append_batch(batch)
+
+    # The tenant writes nothing for a few ms: no roll, so no eviction, while
+    # the TTL's cutoff moves past samples still in memory. A restart then
+    # (the inherited rule compares `latest` across it) must answer as the
+    # live store did (Task 7b).
+    @rule(ms=st.integers(1, 2 * _MACHINE_TTL))
+    def idle(self, ms):
+        self.t += ms
+
     @rule(value=st.sampled_from([10.0, 99.0]))
     def quiet(self, value):
         # h1 and h2 fall silent, and stay so until a roll drops them, on
@@ -913,11 +985,15 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         torn=st.booleans(),
     )
     def crash_during_a_batch(self, values, n, torn):
+        # With every host, as append. Time stays where the lost batch took
+        # it: a gap of a ms, as `idle` makes longer ones. It used to go back
+        # to the newest durable sample, so the next batch took the lost
+        # one's ms; but the stores had already restarted at the later time,
+        # and a clock that goes back makes a later restart keep samples the
+        # earlier one evicted (found by the `latest` comparison in restart,
+        # Task 7b). No real clock does that. The gap was avoided because a
+        # warm-up once read the retained log; it reads the hot tail now.
         super().crash_during_a_batch(values, n, torn)
-        # A batch the crash took back leaves no gap in time: the next one
-        # takes its millisecond. If every series was dropped before the
-        # crash there is no newest time to go back to: time stays.
-        self.t = max(self.stores[1]._registry.last_timestamps().values(), default=self.t)
 
     @invariant()
     def the_same(self):
@@ -929,6 +1005,10 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         ]
         assert snap._checked(subject) == snap._checked(reference)
         assert snap._leaders(subject) == snap._leaders(reference)
+        # The newest samples, exactly: the subject deleted segments and
+        # restarts from snapshots, the reference replays all it keeps
+        # (Task 7b: both answer what a restart would, so the same).
+        assert snap._latest(subject) == snap._latest(reference)
         # Each `.col` of the subject as the `.seg` it holds (snap._logical):
         # the reference keeps every segment as WAL under the same facts.
         kept, full = snap._logical(self.media[0], self._open_job()), snap._files(self.media[1])
