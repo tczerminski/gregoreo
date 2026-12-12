@@ -769,28 +769,37 @@ class KeepAll(snap.Reference):
     """The reference's log: replays everything and deletes nothing, though told to;
     and compacts nothing, though told to (KeepingLog, through snap.Reference).
 
-    Which segment is compactable is the subject's call: the oldest it still
-    has. This log keeps the ones the subject deleted, so its own rule
-    (the oldest not compacted) would name a segment the subject deleted
-    before compacting it. So it is told where the subject's log begins,
-    `first`. Options were remembering the deletes it was told of (lost at
-    each restart, until the next roll tells them again) or this: one
-    number, read from the subject when asked.
+    Which segment is compactable follows from its own store's retention: the
+    oldest not compacted, past every segment the store told it to delete.
+    That store runs the same Retention on the same clock and log, so it
+    tells the deletes the subject makes (and again at each later roll, as
+    the kept segments still look past the TTL); `gone`, which the machine
+    keeps across restarts as it keeps the media, is the start of the first
+    segment after the last one told. Options were reading where the
+    subject's log begins (the reference's answer then came from the
+    subject, so equal answers proved nothing) or recomputing the TTL rule
+    from the clock (it answers for now, while the subject deleted at its
+    last roll: a segment past the TTL since then is still the subject's).
+
+    A delete told of the open job's segment cancels the job, as the
+    subject's delete does: the store forgets it in both.
     """
 
-    def __init__(self, *args, first, **kwargs) -> None:
+    def __init__(self, *args, gone: list[int], **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self._subject_first = first
+        self._gone = gone
 
     def delete_segment(self, start: int) -> None:
-        pass
+        starts = [s.start for s in self.segments()]
+        self._gone[0] = max(self._gone[0], starts[starts.index(start) + 1])
+        if self._compaction is not None and self._compaction.start == start:
+            self.abort_compaction()
 
     def compactable(self) -> int | None:
         if self._compaction is not None:
             return None
         starts = [s.start for s in self.segments()]
-        first = self._subject_first()
-        return next((s for s in starts[:-2] if s >= first and s not in self._facts), None)
+        return next((s for s in starts[:-2] if s >= self._gone[0] and s not in self._facts), None)
 
 
 class RetentionEquivalence(snap.SnapshotEquivalence):
@@ -820,15 +829,23 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     segments their changes were in: only the snapshots carry them past
     retention (docs/adr/0034).
 
-    Compaction as in Task 6's machine (its `compact` rule): retention then
-    deletes `.col` segments as it deletes `.seg` ones, and the subject's kept
-    segments compare with the reference's through what they expand to.
+    Compaction as in Task 6's machine (its `compaction_*` rules): retention
+    then deletes `.col` segments as it deletes `.seg` ones, and the segment
+    of an open job, which cancels it; and the subject's kept segments
+    compare with the reference's through what they expand to.
     """
 
     # Not cpu: a pair's series has a sample only when its leader sends, so
     # it is often silent, and a silent series seen by checks breaks warm-up
     # (see quiet). The leaders are what is tested here, not the checks.
     PAIR = {"__name__": "ha"}
+
+    def __init__(self) -> None:
+        # KeepAll's `gone`, kept here as the media are: a restart's new log
+        # must not forget what retention deleted before it. Set before the
+        # base class starts the stores.
+        self.gone = [0]
+        super().__init__()
 
     def _start(self) -> None:
         checks = self._checks()  # the reference's held to their start's hot tail
@@ -838,7 +855,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
                 self.media[1],
                 snap._SIZE,
                 new_log_id=lambda: LOG,
-                first=lambda: logs[0].segments()[0].start,
+                gone=self.gone,
             ),
         )
         self.stores = [
@@ -914,7 +931,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         assert snap._leaders(subject) == snap._leaders(reference)
         # Each `.col` of the subject as the `.seg` it holds (snap._logical):
         # the reference keeps every segment as WAL under the same facts.
-        kept, full = snap._logical(self.media[0]), snap._files(self.media[1])
+        kept, full = snap._logical(self.media[0], self._open_job()), snap._files(self.media[1])
         # The audit outlives what retention deletes (docs/adr/0031): both
         # stores hold the same entries, in byte-identical files.
         assert list(subject.audit()) == list(reference.audit())
@@ -1142,6 +1159,45 @@ def test_the_composition_root_passes_retention_on():
         with pytest.raises(TooOld):
             s.append(CPU, 899, 1.0)
         s.append(CPU, 900, 1.0)
+
+
+def test_the_retention_machine_deletes_an_older_col_under_an_open_job():
+    # The case the random runs reach least: retention deletes compacted
+    # segments older than the one whose job is open, and the job goes on.
+    # It takes more segments than the TTL usually leaves (three), so batches
+    # of extra hosts fill segments within one ms. With a store that forgot
+    # its job at any delete, the next slice would answer False (the
+    # machine asserts True while the segment is there) and the log's job
+    # would stay open: an orphan `.col`, which _logical refuses.
+    machine = RetentionEquivalence()
+
+    def wide():
+        machine.append([99.0, 10.0, 60.0])
+        batch = [({**snap.CPU, "host": f"w{i}"}, machine.t, 10.0) for i in range(12)]
+        for store in machine.stores:
+            store.append_batch(batch)
+
+    def segments():
+        return [(s.start, s.compacted) for s in machine.stores[0]._log.segments()]
+
+    for _ in range(3):
+        wide()
+    machine.compact()
+    machine.compact()
+    older = [start for start, compacted in segments() if compacted]
+    machine.compaction_begin()
+    job = machine.job.start
+    assert len(older) == 2 and job > older[-1]
+    machine.compaction_write(1)
+    machine.append([99.0, 10.0, 60.0])
+    wide()  # a roll at t=5: the TTL's cutoff deletes the two `.col`, not the job's `.seg`
+    assert segments()[0] == (job, False)
+    machine.the_same()
+    machine.compaction_write(None)
+    machine.compaction_commit(True)
+    assert segments()[0] == (job, True)
+    machine.the_same()
+    machine.teardown()
 
 
 def test_the_retention_machine_deletes_compacted_segments():

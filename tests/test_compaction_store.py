@@ -36,6 +36,7 @@ from gregoreo.infrastructure.audit_log import (
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
 from tests import test_snapshots as snap
+from tests.faults import for_each_failure
 from tests.stores import (
     KeepingLog,
     compact_inline,
@@ -287,6 +288,94 @@ def test_retention_cancels_compaction(how):
     log.finish_recovery()
     log.close()
     assert _files(m) == files
+
+
+def test_retention_of_an_older_segment_leaves_the_open_job_alone():
+    # Retention deletes the oldest segment, a `.col` already, while the next
+    # one's job is open: that job is not the deleted segment's, so it goes on
+    # and commits. (Task 8 interleaves slices with batches: this is the
+    # ordinary case, not a corner.) A store that forgot every job at any
+    # delete would answer False here and leave the log's job open: an
+    # orphan partial `.col`, and compactable() None until a restart.
+    m, clock = MemoryMedium(), Clock(0)
+    store = _store(m, clock=clock, retention=Retention(ttl_ms=98))
+    for t in (1, 2, 3):  # three closed segments, one batch each
+        clock.now = t
+        store.append_batch(_batch(t))
+    oldest, second, *_ = [s.start for s in store._log.segments()]
+    assert compact_inline(store) == oldest
+    built = compacted.build(LOG, second, read_segment(m, second))
+    assert store.compaction_begin(second)
+    assert store.compaction_write(second, built.records[:2])
+    clock.now = 100  # cutoff 2: segment `oldest` (t=1) goes, `second` (t=2) stays
+    store.append_batch(_batch(100))
+    assert store._log.segments()[0].start == second
+    assert compacted_name(oldest) not in m.names()
+    assert store.compaction_write(second, built.records[2:])
+    assert store.compaction_commit(second, built.physical_hash)
+    assert store._log.segments()[0].compacted
+    store.close()
+
+
+def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment():
+    # The store's whole job under SQLite-style failures (tests/faults.py):
+    # rolls, then begin, slices, commit (the fact, synced and audited) and
+    # the `.seg`'s delete, failing at every write and every delete in turn
+    # (Task 5 sweeps the log's steps; this sweeps the store's). After each,
+    # a restart must find what the run wrote durably, unchanged by
+    # compaction: the records, the audit with the fact exactly when the
+    # fact is in the log, one form per segment, no `.col` without its fact,
+    # and nothing left for a second recovery to repair.
+    complete = MemoryMedium()
+    _scenario(complete, [])
+    full = {r.lsn: r.event for r in _store(complete.crash())._log.read()}
+    returned: list[int] = []
+
+    def check(m: MemoryMedium) -> None:
+        store = _store(m)
+        records = list(store._log.read())
+        audit = [e for e in store.audit() if isinstance(e, SegmentCompactedEntry)]
+        segments = store._log.segments()
+        store.close()
+        # Records read as before: those the run wrote, unchanged, and every
+        # batch that returned among them.
+        events = {r.lsn: r.event for r in records}
+        assert all(full[lsn] == event for lsn, event in events.items() if lsn in full)
+        read = {e.sample.timestamp for e in events.values() if isinstance(e, SampleAppended)}
+        assert set(returned) <= read
+        # The audit holds the fact if and only if the log does.
+        facts = [(r.lsn, r.event) for r in records if isinstance(r.event, SegmentCompacted)]
+        assert [(e.lsn, e.compacted) for e in audit] == facts
+        # One form per segment; a `.col` only with its fact.
+        names = set(m.names())
+        for segment in segments[:-1]:
+            forms = {segment_name(segment.start), compacted_name(segment.start)} & names
+            assert len(forms) == 1, forms
+            if compacted_name(segment.start) in names:
+                assert any(event.start == segment.start for _, event in facts)
+        # A second recovery repairs nothing: byte for byte the same files.
+        # The log's, not a store's: a store's start may roll.
+        files = _files(m)
+        log = TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: LOG)
+        list(log.recover()[1])
+        log.finish_recovery()
+        log.close()
+        assert _files(m) == files
+
+    def scenario(m: MemoryMedium) -> None:
+        returned.clear()
+        _scenario(m, returned)
+
+    assert for_each_failure(scenario, check, deletes=True) > 20
+
+
+def _scenario(m: MemoryMedium, returned: list[int]) -> None:
+    store = _store(m)
+    for t in (1, 2, 3):
+        store.append_batch(_batch(t))
+        returned.append(t)
+    assert compact_inline(store) is not None
+    store.close()
 
 
 def _copy_medium(m: MemoryMedium) -> MemoryMedium:
@@ -736,44 +825,66 @@ def _run(lapse: TimeLapse, hours: list[Hour]) -> None:
             lapse.reopen()
 
 
-def _hosts(hour: int) -> tuple[int, ...]:
-    """Who is scraped in `hour`: hosts 0-7 throughout, 8-11 leave at hour 20 (so a
-    roll a TTL later drops them), 12-15 join at hour 26: 8 to 12 series."""
+def _hosts(hour: int, series: int) -> tuple[int, ...]:
+    """Who is scraped in `hour`, out of a pool of 4/3 `series` hosts: two thirds of
+    `series` throughout, a third that leaves at hour 20 (so a roll a TTL
+    later drops them), and a third that joins at hour 26. 12 gives hosts
+    0-7 throughout, 8-11 leaving, 12-15 joining: 8 to 12 series."""
+    stay, group = 2 * series // 3, series // 3
     return tuple(
-        h for h in range(16) if h < 8 or (h < 12 and hour < 20) or (h >= 12 and hour >= 26)
+        h
+        for h in range(stay + 2 * group)
+        if h < stay or (h < stay + group and hour < 20) or (h >= stay + group and hour >= 26)
     )
 
 
-def test_time_lapse():
-    # Two simulated days of 15 s scrapes over 8 to 12 series, a TTL of one
-    # day, 96 KiB segments (one about every two hours, a dozen within the
-    # TTL), a compaction after every roll, a checkpoint every hour.
+# The long run is opt-in (`-m timelapse`, deselected by pytest's addopts):
+# a week over 36 series (some 2 min) and 200 drawn scripts (1 min); CI runs them nightly
+# (.github/workflows/nightly.yml). The default suite keeps two days.
+_LONG = pytest.mark.timelapse
+
+
+@pytest.mark.parametrize(
+    "days, series",
+    [pytest.param(2, 12, id="2d-12-series"), pytest.param(7, 36, id="7d-36-series", marks=_LONG)],
+)
+def test_time_lapse(days, series):
+    # Simulated days of 15 s scrapes over a changing set of series (see
+    # _hosts), a TTL of one day, 96 KiB segments (one about every two hours
+    # at 12 series, a dozen within the TTL), a compaction after every roll,
+    # a checkpoint every hour; a restart every day at a drawn hour, an
+    # operator's drop every day after the first, a check added once.
     #
-    # Why these numbers: CI time (some 11 s here, of about 16 s for this
-    # file; a first draft of 3 days and 24 series took 49 s). Python writes
-    # a sample in some 15 µs per store and builds a `.col` for about half
-    # as much again; the run writes ~100k samples to each of two stores,
-    # and on top come the hourly window reads (each expands the `.col` it
-    # falls in) and three restarts (each expands every `.col`). Two days
-    # are two TTLs: the first fills the TTL, the second runs retention in
-    # its steady state, which more days would only repeat. More series
-    # would add samples, not mechanisms: 8 already pack several blocks into
-    # a COL_BLOCK record. The Hypothesis variant below covers the irregular
-    # cases at a smaller scale.
+    # Why two days and 12 series by default: CI time (some 11 s here, of
+    # about 16 s for this file; a first draft of 3 days and 24 series took
+    # 49 s). Python writes a sample in some 15 µs per store and builds a
+    # `.col` for about half as much again; the run writes ~100k samples to
+    # each of two stores, and on top come the hourly window reads (each
+    # expands the `.col` it falls in) and the restarts (each expands every
+    # `.col`). Two days are two TTLs: the first fills the TTL, the second
+    # runs retention in its steady state. The week over 36 series is the
+    # opt-in long run: seven TTLs of steady state, three times the series
+    # (several COL_BLOCK records each), six drops and seven restarts, for
+    # what only shows over time (sizes creeping up, a drift between the two
+    # stores). The Hypothesis variant below covers the irregular cases at a
+    # smaller scale.
+    hours = 24 * days
     lapse = TimeLapse(ttl=_DAY, segment_size=96 << 10, seed=7)
-    reopen_at = set(random.Random(7).sample(range(2, 48), 2))
+    rng = random.Random(7)
+    reopen_at = {24 * day + rng.randrange(2, 24) for day in range(days)}
+    # An operator's drop: a host still scraped, so it comes back new.
+    drops = {24 * day + 6: 4 + day for day in range(1, days)}
     _run(
         lapse,
         [
             Hour(
-                _hosts(hour),
-                # An operator's drop: h5 is still scraped, so it comes back new.
-                drop=5 if hour == 30 else None,
+                _hosts(hour, series),
+                drop=drops.get(hour),
                 # A check that warms up from the hot tail, all before it `.col`.
                 add_check=hour == 34,
                 reopen=hour in reopen_at,
             )
-            for hour in range(48)
+            for hour in range(hours)
         ],
     )
     subject, twin = lapse.stores
@@ -782,18 +893,27 @@ def test_time_lapse():
     audit = list(subject.audit())
     assert audit == list(twin.audit())
     assert sum(isinstance(e, SegmentCompactedEntry) for e in audit) > 20
-    assert [len(e.labels) for e in audit if isinstance(e, OperatorDropEntry)] == [1]
-    assert [e.count for e in audit if isinstance(e, TtlDropEntry)] == [4]
+    assert [len(e.labels) for e in audit if isinstance(e, OperatorDropEntry)] == [1] * len(drops)
+    assert [e.count for e in audit if isinstance(e, TtlDropEntry)] == [series // 3]
     assert min(lapse.seen) < subject._log.segments()[0].start  # retention deleted
-    assert lapse.reopens == 2
+    assert lapse.reopens == days
     assert {n.check for n in lapse.notifiers[0].sent} == {"hot", "flap"}
-    # Bytes stay bounded once retention runs: the second day's largest log
-    # is no larger than the first day's, give or take a segment (sizes
-    # swing by up to two `.seg` files: the hot tail grows until a roll and
-    # is compacted then). Linear growth would double it.
-    first = max(size for at, size in lapse.sizes if at < _EPOCH + _DAY)
-    last = max(size for at, size in lapse.sizes if at >= _EPOCH + _DAY)
-    assert last <= first + 2 * (96 << 10)
+
+    # Bytes stay bounded once retention runs: no later day's largest log is
+    # larger than a baseline day's, give or take two segments (sizes swing
+    # by up to two `.seg` files: the hot tail grows until a roll and is
+    # compacted then). Linear growth would exceed it by a day's data.
+    # The baseline: in two days, the first (the only one there is); in
+    # longer runs, the third, the first whose TTL window holds one steady
+    # mix of series (the mix changes until hour 26, and a TTL later the
+    # window still holds the leavers' data). The week's first day peaks at
+    # some 0.5 MB, later days at 0.69-0.79 MB, flat from the third on.
+    def peak(day: int) -> int:
+        start = _EPOCH + day * _DAY
+        return max(size for at, size in lapse.sizes if start <= at < start + _DAY)
+
+    baseline = 0 if days == 2 else 2
+    assert all(peak(day) <= peak(baseline) + 2 * (96 << 10) for day in range(baseline + 1, days))
     # And the compacted log is smaller than the one that keeps WAL.
     assert _wal_bytes(lapse.media[0]) < _wal_bytes(lapse.media[1]) / 2
     # The whole log reads the same in both forms, record for record.
@@ -830,7 +950,19 @@ def test_time_lapse_drawn(hours, limit):
     # disk limit, when drawn, small enough to force deletions within the
     # TTL (each a RetentionForced the twin must write alike). Fifteen examples
     # of eight hours keep it to a few seconds; the fixed run above is the
-    # long one.
+    # long one, and the long variant below draws more.
+    _drawn(hours, limit)
+
+
+@_LONG
+@given(hours=_hours(), limit=st.none() | st.integers(30_000, 120_000))
+@settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+def test_time_lapse_drawn_long(hours, limit):
+    # The same scripts, some 200 of them: a minute or so, for the nightly run.
+    _drawn(hours, limit)
+
+
+def _drawn(hours: list[Hour], limit: int | None) -> None:
     lapse = TimeLapse(ttl=2 * _HOUR, segment_size=16 << 10, max_disk_bytes=limit, seed=1)
     try:
         _run(lapse, hours)

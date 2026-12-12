@@ -1,0 +1,39 @@
+name: Nightly
+
+# Tests too long for every push: run once a night on master, and by hand
+# (workflow_dispatch) on any branch. Options were a job in ci.yml (every
+# push and PR would wait minutes for it, or it would need an `if` on the
+# event that hides it from most runs) or this file, whose schedule is its
+# whole reason to exist.
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC: off the hour, when GitHub's queues are busiest
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  timelapse:
+    # The long time-lapses of compaction and retention (`-m timelapse`,
+    # tests/test_compaction_store.py): a simulated week over 36 series, and
+    # some 200 drawn scripts. Deselected from CI's test job by pytest's
+    # addopts, as the containers, process and lazyfs tests are. Outside the
+    # coverage gate (--no-cov): the short time-lapses in the gate reach the
+    # same lines. Linux only: they test the store's logic over MemoryMedium,
+    # which is the same on every OS.
+    runs-on: ubuntu-latest
+    # About 3.5 minutes locally (week 134 s, drawn 64 s); a hang must not hold the
+    # runner for GitHub's default of 6 hours.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Long time-lapses
+        run: uv run --locked pytest -m timelapse --no-cov -v

@@ -87,9 +87,11 @@ class CompactionFailed(Exception):
     """The builder's own check failed: the `.col` does not expand to the segment,
     or the `.col` as written does not seal (no end, or an end of another hash).
 
-    A bug in the builder, never damage on the medium (that is WalCorrupted,
-    when the segment is read). The segment stays as it is, and the store
-    cancels the job (TimeSeriesStore.compaction_commit).
+    A bug in the builder or in the caller's slices (records lost, repeated
+    or out of order between the builder and the writer), never damage on
+    the medium (that is WalCorrupted, when the segment is read). The
+    segment stays as it is, and the store cancels the job
+    (TimeSeriesStore.compaction_commit).
 
     Here, in the domain, though only infrastructure raises it: the store
     catches it, and the application layer imports nothing from

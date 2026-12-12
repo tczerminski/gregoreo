@@ -159,8 +159,9 @@ class KeepingLog(TenantLog):
     makes of the `.seg`, built again after a restart (the reference has no
     `.col` to measure): the builder is deterministic within a process. An
     open job's partial `.col` is not counted, though the compacting log's
-    medium holds it: the twins here compact whole between batches
-    (compact_inline), so retention never measures one.
+    medium holds it: twins with a disk limit (the time-lapse) compact whole
+    between batches (compact_inline), so retention never measures one; the
+    machines, which leave jobs open across batches, set no limit.
     """
 
     def __init__(self, *args, **kwargs) -> None:
@@ -207,6 +208,12 @@ class KeepingLog(TenantLog):
             raise ValueError(f"the compaction of segment {c.start} is committed; retire it")
         self._compaction = None
         del self._col_sizes[c.start]
+
+    def close(self) -> None:
+        # An open job has no file here to close: forgotten, as a closed
+        # TenantLog's is (its partial `.col` is resolved at the next start).
+        self._compaction = None
+        super().close()
 
     def _resolve_compacted(
         self, start: int, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None

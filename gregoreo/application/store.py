@@ -1698,18 +1698,8 @@ class TimeSeriesStore:
                 # options were every projection (each fact would touch, so
                 # drain, every check for nothing, and a check that read one
                 # could decide by the store's health, which replay of a log
-                # from a healthy store would not reproduce) or this. Checks
-                # are excluded by id as well, not only as Observers: every
-                # check is one today, but "never to a check" should not rest
-                # on that, and the id set is there anyway (one lookup each).
-                self._apply_to(
-                    entry,
-                    [
-                        p
-                        for p in self._projections
-                        if not _is_observer(p) and id(p) not in self._check_ids
-                    ],
-                )
+                # from a healthy store would not reproduce) or this.
+                self._apply_to(entry, self._bystanders())
             case SegmentCompacted():
                 # A fact about the log's storage, not about series, alerts or
                 # the store's health. Options were every projection, as
@@ -1721,14 +1711,7 @@ class TimeSeriesStore:
                 # projection could not see it), or every projection that is
                 # not a check (this, as the problem facts above): the same
                 # set live and on replay, since both come here.
-                self._apply_to(
-                    entry,
-                    [
-                        p
-                        for p in self._projections
-                        if not _is_observer(p) and id(p) not in self._check_ids
-                    ],
-                )
+                self._apply_to(entry, self._bystanders())
             # No case for "none of these": the twelve are every kind of
             # DomainEvent, the union every caller is typed against, and
             # every event comes from the log's decoders or the store's own
@@ -1742,6 +1725,16 @@ class TimeSeriesStore:
                 # A config closes the quarantine of an identity it drops.
                 self._problems.apply(entry)
                 self._apply_to(entry, list(self._projections))
+
+    def _bystanders(self) -> list[Projection]:
+        """The projections a fact about the store itself goes to (a problem fact, a
+        SegmentCompacted): every one that is neither an Observer nor a check."""
+        # One list for both cases in _dispatch, so they can't drift apart.
+        # Checks are excluded by id as well, not only as Observers: every
+        # check is one today, but "never to a check" should not rest on that.
+        return [
+            p for p in self._projections if not _is_observer(p) and id(p) not in self._check_ids
+        ]
 
     def _apply_to(self, entry: Recorded[DomainEvent], projections: list[Projection]) -> None:
         for projection in projections:

@@ -15,7 +15,7 @@ import struct
 import pytest
 from hypothesis import settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
@@ -63,7 +63,7 @@ from gregoreo.infrastructure.tenant_log import (
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.faults import for_each_failure
-from tests.stores import KeepingLog, compact_inline
+from tests.stores import KeepingLog, read_segment
 from tests.test_quarantine import _copy
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
@@ -155,7 +155,7 @@ def _files(m: MemoryMedium) -> dict:
     return {name: (f.base, list(f.entries)) for name, f in m._files.items()}
 
 
-def _logical(m: MemoryMedium) -> dict:
+def _logical(m: MemoryMedium, open_job: int | None = None) -> dict:
     """`_files`, with each `.col` as the `.seg` it holds: its records, expanded,
     under the `.seg`'s name and base. What compaction must leave unchanged:
     a store that compacted and one that kept WAL compare equal through it,
@@ -163,13 +163,21 @@ def _logical(m: MemoryMedium) -> dict:
 
     Exactly one form per segment, checked here: a `.col` left beside its
     `.seg` (a commit that never retired) would otherwise fold into the same
-    name and compare equal. Between steps no compaction is open, so a
-    `.col` is always a committed one."""
+    name and compare equal. One exception, `open_job`: the segment whose
+    compaction is open (begun, not committed or cancelled), whose partial
+    `.col` beside the `.seg` is left out. Only that one: a job the store
+    forgot while its log kept it open leaves an orphan `.col`, which fails
+    here. Options were no exception (then the machine could only compact
+    whole between steps, and no batch, roll, retention or crash would ever
+    meet an open job) or this."""
     found = _files(m)
     files = {}
     for name, (base, entries) in found.items():
         if name.startswith("wal/") and name.endswith(".col"):
             start = int(name[4:-4])
+            if start == open_job:
+                assert segment_name(start) in found, f"open job of segment {start} without its .seg"
+                continue
             assert segment_name(start) not in found, f"both forms of segment {start}"
             files[segment_name(start)] = (start, list(compacted.expand(entries)))
         else:
@@ -1259,11 +1267,13 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     cluster alike, and their snapshots, which carry the leaders, are the
     same bytes.
 
-    Segment compaction too (the `compact` rule): the subject compacts its
-    oldest compactable segment, the reference takes the same calls on a
-    KeepingLog, which writes the same SegmentCompacted fact and keeps the
-    `.seg`. "The same bytes" then means the same records: each `.col`
-    expands to the reference's `.seg` (_logical). A store that compacted
+    Segment compaction too (the `compaction_*` rules: begin, slices, then
+    commit or abort, with batches, rolls, restarts and crashes between
+    them): the subject compacts its oldest compactable segment, the
+    reference takes the same calls on a KeepingLog, which writes the same
+    SegmentCompacted fact and keeps the `.seg`. "The same bytes" then means
+    the same records: each `.col` expands to the reference's `.seg`
+    (_logical), but for the open job's partial one. A store that compacted
     restarts, warms up, decides and audits as one that never did.
     """
 
@@ -1288,6 +1298,10 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         # or a subscribe: (the log's end then, where its memory begins). A
         # snapshot section was written by the last one begun before it.
         self.incarnations: dict[str, list[tuple[int, int]]] = {}
+        # The compaction open on both stores, begun and not yet committed,
+        # aborted or cancelled: None between jobs, and after every start
+        # (a closed store's job is gone; recovery resolves its `.col`).
+        self.job: _Job | None = None
         self._start()
 
     def _checks(self) -> tuple[list, list]:
@@ -1442,21 +1456,78 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 since = self.since[_sub().identity]
                 store.subscribe(_sub() if store is subject else _warming_from(_sub(), since))
 
+    # Compaction, a step at a time, as the writer thread will take it between
+    # batches (Task 8): begin, slices, then commit or abort, each its own
+    # rule, so batches, rolls, retention, restarts and crashes land while a
+    # job is open. The subject builds a `.col`; the reference takes the same
+    # calls (KeepingLog): the same answers, the same fact at the same LSN,
+    # its `.seg` kept. Built in this process, as the Compactor's child will
+    # build it. Options were one rule for a whole job (compact_inline: no
+    # interleaving, so a store that forgot an open job at a retention delete
+    # passed) or these.
+    @precondition(lambda self: self.job is None)
     @rule()
-    def compact(self):
-        # The subject compacts its oldest compactable segment, and the
-        # reference takes the same calls (KeepingLog): the same fact at the
-        # same LSN, its `.seg` kept. Built in this process (compact_inline),
-        # as the Compactor's child will build it (Task 8).
+    def compaction_begin(self):
         subject, reference = self.stores
         start = subject.compactable()
-        assert self._compactable(reference) == start
-        if start is not None:
-            for store in self.stores:
-                assert compact_inline(store, start) == start
+        assert reference.compactable() == start
+        if start is None:
+            return
+        built = []
+        for store in self.stores:
+            log = store._log
+            built.append(compacted.build(log.log_id, start, read_segment(log._medium, start)))
+            assert store.compaction_begin(start)
+        self.job = _Job(start, built)
 
-    def _compactable(self, reference: TimeSeriesStore) -> int | None:
-        return reference.compactable()
+    # A slice of one record, or the rest: a job ends whole often enough to
+    # commit, and stays open across other rules often enough to meet them.
+    @precondition(lambda self: self.job is not None and not self.job.whole)
+    @rule(size=st.sampled_from([1, None, None]))
+    def compaction_write(self, size):
+        job = self.job
+        end = len(job.built[0].records) if size is None else job.written + size
+        done = [
+            store.compaction_write(job.start, b.records[job.written : end])
+            for store, b in zip(self.stores, job.built, strict=True)
+        ]
+        assert done[0] == done[1]
+        # False only when retention deleted the segment under the job.
+        assert done[0] == (job.start in _starts_of(self.stores[0]))
+        if done[0]:
+            job.written = min(end, len(job.built[0].records))
+        else:
+            self.job = None
+
+    # Commit: the slices not written yet, in one write, then the commit,
+    # with the builder's hash or a wrong one. It succeeds exactly when the
+    # job is still open and the hash honest. Options were a commit only
+    # after compaction_write had written every slice (a job then takes
+    # three rules in a row among a dozen, and most runs committed none) or
+    # this. (A commit of a `.col` cut short is the unit tests'.)
+    @precondition(lambda self: self.job is not None)
+    @rule(honest=st.sampled_from([True, True, False]))
+    def compaction_commit(self, honest):
+        if not self.job.whole:
+            self.compaction_write(None)
+            if self.job is None:  # cancelled by retention: nothing to commit
+                return
+        job, self.job = self.job, None
+        open_ = job.start in _starts_of(self.stores[0])
+        done = []
+        for store, b in zip(self.stores, job.built, strict=True):
+            hashed = b.physical_hash if honest else bytes(x ^ 0xFF for x in b.physical_hash)
+            done.append(store.compaction_commit(job.start, hashed))
+        assert done[0] == done[1]
+        assert done[0] == (open_ and honest)
+
+    # Abort, at any point of the job: the `.seg` kept, on both alike.
+    @precondition(lambda self: self.job is not None)
+    @rule()
+    def compaction_abort(self):
+        job, self.job = self.job, None
+        for store in self.stores:
+            store.compaction_abort(job.start)
 
     @rule()
     def deliver(self):
@@ -1469,6 +1540,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             store.close()
         self.config = config
         self.ha = ha
+        self.job = None  # closed with the stores; the restart resolves its `.col`
         self._start()
 
     @rule(
@@ -1484,6 +1556,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 store.append_batch(batch)
             m._appends_until_failure = None  # not reached: disarm
         self.media = [m.crash() for m in self.media]
+        self.job = None  # lost with the process; the restart resolves its `.col`
         self._start()
 
     @invariant()
@@ -1498,14 +1571,48 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         assert list(subject.audit()) == list(reference.audit())
         # Compacted or not, the same records: each `.col` expands to the
         # `.seg` the reference keeps.
-        assert _logical(self.media[0]) == _logical(self.media[1])
+        assert _logical(self.media[0], self._open_job()) == _logical(self.media[1])
         assert _leaders(subject) == _leaders(reference)
         assert subject.problems() == reference.problems()
         assert _quarantined(subject) == _quarantined(reference)
 
+    # A whole job in one step, beside the split rules: what most later steps
+    # should meet is committed `.col` segments, and a job spread over the
+    # rules above is often ended by a restart first (a few commits per 100
+    # runs, against about a hundred with this rule).
+    @precondition(lambda self: self.job is None)
+    @rule()
+    def compact(self) -> None:
+        self.compaction_begin()
+        if self.job is not None:
+            self.compaction_commit(True)
+
+    def _open_job(self) -> int | None:
+        return None if self.job is None else self.job.start
+
     def teardown(self):
         for store in self.stores:
             store.close()
+
+
+@dataclasses.dataclass
+class _Job:
+    """A compaction the machine has open on both stores: what each built of the
+    segment (the same records; built per store, from its own `.seg`), and how
+    many records have been written so far."""
+
+    start: int
+    built: list[compacted.Built]
+    written: int = 0
+
+    @property
+    def whole(self) -> bool:
+        """Every record written: one more write would follow the end (a ValueError)."""
+        return self.written == len(self.built[0].records)
+
+
+def _starts_of(store: TimeSeriesStore) -> set[int]:
+    return {s.start for s in store._log.segments()}
 
 
 def _quarantined(store: TimeSeriesStore) -> list:
