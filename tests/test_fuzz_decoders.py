@@ -1605,8 +1605,13 @@ def test_a_damaged_col_expands_exactly_or_is_corruption(data):
             block = zstd.compress(streams)
             rest = payload[12 + length :]
             col[at] = (offset, rtype, struct.pack("<QI", series_id, len(block)) + block + rest)
-        case "under zstd" if rtype in _COL_STREAMS:
-            # These files' streams are one record each: a whole frame.
+        case "under zstd" if rtype in _COL_STREAMS and [t for _, t, _ in col].count(rtype) == 1:
+            # A stream of one record: that record is a whole frame. Not one
+            # of several (the big real `.col`'s INDEX spans two): a record
+            # of those is a piece of a frame, which zstd alone can't open,
+            # and which the cases below damage as bytes instead. Options
+            # were re-cutting the whole damaged stream into records (a
+            # second copy of the builder's cut, here) or this.
             streams = _damaged(zstd.decompress(payload), data.draw)
             col[at] = (offset, rtype, zstd.compress(streams))
         case "type":
