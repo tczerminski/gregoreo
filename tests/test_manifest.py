@@ -309,7 +309,52 @@ def test_recovery_refuses_a_missing_segment():
     m = MemoryMedium()
     rolled = _rolled(m)
     del m._files[segment_name(rolled.second)]
-    _refused(m, f"segment {rolled.first}")
+    # The chain's check, not the manifest's: the segment before ends short
+    # of the next one on the medium. A missing `.col` in the middle is the
+    # same. What only the manifest sees is a missing file with no segment
+    # before it to end short: the front cuts below.
+    _refused(m, f"segment {rolled.first} ends at {rolled.second}")
+
+
+def _fact_with_size(m: MemoryMedium, start: int, size: int) -> None:
+    """The SegmentCompacted naming `start` rewritten in place with another size, the
+    record's length kept: as the log would have written it had the fact said so."""
+    for name in m.names():
+        entries = m._files[name].entries if name.endswith(".seg") else []
+        for i, (lsn, rtype, payload) in enumerate(entries):
+            if rtype != RecordType.SEGMENT_COMPACTED:
+                continue
+            (r,) = decode_record(lsn, rtype, payload)
+            if r.event.start == start:
+                forged = dataclasses.replace(r.event, size=size)
+                new = encode_segment_compacted(forged)
+                assert len(new) == len(payload)
+                entries[i] = (lsn, rtype, new)
+                return
+    raise AssertionError(f"no SegmentCompacted of {start}")
+
+
+def test_recovery_refuses_a_col_of_another_size_than_its_fact():
+    # The `.col` whole and its hash right, but its fact says one byte more:
+    # the files check, not the read, refuses it. The fact is in the active
+    # segment, so no later snapshot's manifest disagrees first: only the
+    # size half of the files check is left to catch it (a local start would
+    # have that check alone).
+    m = MemoryMedium()
+    _rolled(m)
+    with _store(m) as s:
+        start = compact_inline(s)
+        active = s._log.segments()[-1].start
+    size = m.size(compacted_name(start))
+    _fact_with_size(m, start, size + 1)
+    assert any(
+        rtype == RecordType.SEGMENT_COMPACTED
+        for _, rtype, _ in m._files[segment_name(active)].entries
+    )
+    _refused(
+        m,
+        f"segment {start}: the manifest lists {compacted_name(start)} of {size + 1} bytes",
+    )
 
 
 def test_recovery_refuses_a_front_cut():
@@ -318,7 +363,7 @@ def test_recovery_refuses_a_front_cut():
     m = MemoryMedium()
     rolled = _rolled(m)
     del m._files[segment_name(rolled.first)]
-    _refused(m, f"segment {rolled.first}.*manifest")
+    _refused(m, f"segment {rolled.first}: the manifest lists {segment_name(rolled.first)} of")
 
 
 def test_recovery_refuses_a_front_cut_down_to_the_active_segment():
@@ -326,7 +371,7 @@ def test_recovery_refuses_a_front_cut_down_to_the_active_segment():
     rolled = _rolled(m)
     for start in (rolled.first, rolled.second, rolled.hot):
         del m._files[segment_name(start)]
-    _refused(m, f"segment {rolled.first}.*manifest")
+    _refused(m, f"segment {rolled.first}: the manifest lists {segment_name(rolled.first)} of")
 
 
 def _ttl_log() -> tuple[MemoryMedium, MemoryMedium, int]:
@@ -454,8 +499,13 @@ def test_a_roll_whose_snapshot_encode_raises_writes_nothing():
 
 class Manifests(RuleBasedStateMachine):
     """Writes, rolls, compactions, TTL and forced deletions, and restarts; after each
-    step the log's manifest is the head's advanced by the facts, the files, and
-    the chain (_agrees)."""
+    batch, and after each step, the log's manifest is the head's advanced by the
+    facts, the files, and the chain (_agrees).
+
+    After each batch, not only each rule: a rule writes several, and each
+    can roll and delete. A batch is the store's unit of change (one append,
+    then at most one roll and its retention), so checking after each one
+    checks every state a live store rests in between calls."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -471,6 +521,7 @@ class Manifests(RuleBasedStateMachine):
             self.store.append_batch(
                 [({**CPU, "host": h}, self.t, float(self.t)) for h in ("a", "b")]
             )
+            _agrees(self.store._log, self.m)
 
     @rule(n=st.integers(1, 4))
     def write(self, n):

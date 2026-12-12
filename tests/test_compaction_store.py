@@ -265,6 +265,10 @@ def test_retention_cancels_compaction(how):
         dry.close()
     store, start, built = _half_compacted(m, clock, retention)
     assert compacted_name(start) in m.names()
+    # The closed segments before the batch: its roll closes the active one,
+    # which the TTL keeps (the newest closed always stays), so the TTL
+    # deletes exactly these.
+    closed = [s.start for s in store._log.segments()[:-1]]
     clock.now = 100  # with the TTL of 10: every sample before is past it
     store.append_batch(_batch(100))  # rolls; retention deletes segment `start`
     assert start not in [s.start for s in store._log.segments()]
@@ -274,10 +278,11 @@ def test_retention_cancels_compaction(how):
     assert not [n for n in m.names() if n.endswith(".col")]
     # Each deletion a fact, the TTL's too: the oldest is the job's segment.
     forced = [r.event for r in store._log.read() if isinstance(r.event, RetentionForced)]
-    assert forced[0].start == start
-    assert {f.reason for f in forced} == {"max_disk_bytes" if how == "forced" else "ttl"}
     if how == "forced":
-        assert len(forced) == 1
+        assert [(f.start, f.reason) for f in forced] == [(start, "max_disk_bytes")]
+    else:
+        assert closed[0] == start and len(closed) == 3
+        assert [(f.start, f.reason) for f in forced] == [(s, "ttl") for s in closed]
     # A later job of another segment is not held back by the cancelled one.
     store.append_batch(_batch(101))
     later = store.compactable()

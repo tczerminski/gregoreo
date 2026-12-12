@@ -271,16 +271,16 @@ def test_read_yields_catalog_definitions_of_deleted_segments():
         for t in (1, 2):
             s.append(CPU, t, float(t))
     log = _recovered(m)
+    fact = RetentionForced(0, log.segments()[0].end, "ttl", 0)
     _delete(log, 0)
-    # A projection subscribing now still learns the series, from the catalog.
-    events = [r.event for r in log.read() if not isinstance(r.event, RetentionForced)]
+    # A projection subscribing now still learns the series, from the catalog;
+    # then the retained sample, then the deletion's fact, in the active
+    # segment after it.
+    events = [r.event for r in log.read()]
     assert events[0] == SeriesDefined(SeriesId(1), Labels.of(CPU))
-    assert [type(e) for e in events[1:]] == [SampleAppended]
-    assert [
-        r.event
-        for r in log.read(log.segments()[0].start)
-        if not isinstance(r.event, RetentionForced)
-    ] == events[1:]
+    assert [type(e) for e in events[1:-1]] == [SampleAppended]
+    assert events[-1] == fact
+    assert [r.event for r in log.read(log.segments()[0].start)] == events[1:]
 
 
 def test_new_series_ids_continue_after_catalog_only_definitions():
@@ -422,7 +422,9 @@ def test_delete_segment_refuses_the_active_one_and_all_but_the_oldest():
     with pytest.raises(ValueError, match="oldest"):
         log.delete_segment(second.start)
     _delete(log, first.start)
-    assert log.segments()[:1] == [second]
+    # The fact went into the active segment, so its end moved; the starts
+    # are exact.
+    assert [x.start for x in log.segments()] == [second.start, active.start]
     assert first.name not in m.names()
 
 

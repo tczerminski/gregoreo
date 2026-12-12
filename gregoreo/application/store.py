@@ -1160,7 +1160,7 @@ class TimeSeriesStore:
             newest = segment.newest_timestamp
             if newest is not None and newest >= cutoff:
                 break
-            self._forget(segment, "ttl")
+            self._forget(segment, "ttl", now)
         # The disk limit, off unless configured: over it, the oldest closed
         # segment goes even within its TTL, the active one never (so the
         # limit is a target, not a quota). Like Prometheus' retention.size,
@@ -1171,7 +1171,7 @@ class TimeSeriesStore:
             *closed, _ = self._log.segments()
             if not closed:
                 break
-            self._forget(closed[0], "max_disk_bytes")
+            self._forget(closed[0], "max_disk_bytes", now)
         # docs/adr/0030. Series nobody has written to within the TTL are
         # dropped, in one record. The comparison is ADR 0029's: the series'
         # newest sample time against the wall clock minus the TTL, as for
@@ -1209,7 +1209,7 @@ class TimeSeriesStore:
         self._registry.evict_before(cutoff)
         return bool(stale)
 
-    def _forget(self, segment: Segment, reason: str) -> None:
+    def _forget(self, segment: Segment, reason: str, now: int) -> None:
         """Delete the oldest closed segment for retention: its RetentionForced first,
         written, dispatched and audited, then the segment (_delete_segment).
 
@@ -1222,10 +1222,13 @@ class TimeSeriesStore:
         leaves a fact naming a segment still there, which the next start
         deletes (_delete_up_to). Audited before the delete, as the log
         requires of everything in a segment it deletes (docs/adr/0031).
+
+        `now` is the pass's (_retain), the one its cutoff came from: the
+        fact's `at` then says when the decision was made, the same for every
+        deletion of a pass. Reading the clock again per fact would stamp a
+        deletion with a time its cutoff was not computed from.
         """
-        recorded = self._log.append(
-            RetentionForced(segment.start, segment.end, reason, self._clock())
-        )
+        recorded = self._log.append(RetentionForced(segment.start, segment.end, reason, now))
         for entry in recorded:
             self._dispatch(entry)
         self._audit([Audited(entry.lsn, entry.event) for entry in recorded])

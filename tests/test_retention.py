@@ -7,6 +7,7 @@ drop (docs/adr/0030), which closes the alert of a series that went quiet,
 with cause `series_dropped`.
 """
 
+import dataclasses
 import math
 
 import pytest
@@ -67,6 +68,35 @@ class Recorder:
         self.events.append(entry.event)
 
 
+_LSN_FIELDS = {"lsn", "up_to", "failed_lsn"}
+
+
+def _placed(value, place: dict[int, int]):
+    """`value` with every LSN in it (a field named for one, at any depth) replaced by
+    its record's place in the log (`place`), or kept tagged when it names none."""
+    if isinstance(value, tuple | list):
+        return type(value)(_placed(v, place) for v in value)
+    if not dataclasses.is_dataclass(value) or isinstance(value, type):
+        return value
+    changes = {}
+    for f in dataclasses.fields(value):
+        v = getattr(value, f.name)
+        changes[f.name] = (
+            ("place", place.get(v, ("lsn", v))) if f.name in _LSN_FIELDS else _placed(v, place)
+        )
+    return (type(value).__name__, tuple(changes.items()))
+
+
+class _LsnRecorder:
+    """A plain projection: every event it is fed, with its LSN."""
+
+    def __init__(self) -> None:
+        self.entries: list = []
+
+    def apply(self, entry: Recorded) -> None:
+        self.entries.append((entry.lsn, entry.event))
+
+
 class Uncompacted(TenantLog):
     """A log whose catalog is never compacted (docs/adr/0030): what a crash
     between a drop's segment's delete and the compaction leaves, for as
@@ -112,19 +142,38 @@ def test_retention_does_not_change_any_decision(seed):
     # data, and a TTL of 10 ms keeps about ten batches: most segments are
     # deleted during the run. A has no retention, B has.
     a, b = MemoryMedium(), MemoryMedium()
-    sent, clocks = [], []
+    sent, clocks, streams, lsns = [], [], [], []
     for m, retention in ((a, None), (b, Retention(ttl_ms=10))):
         clock = Clock()
         notifier = snap.Notifier(seed, rate=0.1)
-        with _store(m, clock, retention, snap._per_host(), notifier, segment_size=512) as s:
+        recorder = _LsnRecorder()
+        projections = [*snap._per_host(), recorder]
+        with _store(m, clock, retention, projections, notifier, segment_size=512) as s:
             for batch in snap._workload(seed):
                 clock.now = batch[0][1]
                 s.append_batch(batch)
         sent.append([snap._without_lsn(n) for n in notifier.sent])
         clocks.append(clock)
+        # The log as the projections saw it, without the deletions' facts;
+        # and each notification's LSN as its record's place in that log.
+        kept = [(lsn, e) for lsn, e in recorder.entries if not isinstance(e, RetentionForced)]
+        place = {}
+        for i, (lsn, _) in enumerate(kept):
+            place.setdefault(lsn, i)
+        # Facts name LSNs too (a delivery's up_to, each delivery's record):
+        # as places, so they compare across the two logs.
+        streams.append([_placed(e, place) for _, e in kept])
+        lsns.append([place[n.lsn] for n in notifier.sent])
+        if retention is not None:
+            facts = [e for _, e in recorder.entries if isinstance(e, RetentionForced)]
+            assert facts and {f.reason for f in facts} == {"ttl"}
     # The same notifications. LSNs aside: every deletion is a fact first
     # (a RetentionForced, reason "ttl"), so B's records sit later than A's.
+    # By exactly those facts and nothing else: without them B's log is A's,
+    # record for record, and each notification names the same record.
     assert sent[0] == sent[1] and len(sent[0]) > 100
+    assert streams[0] == streams[1]
+    assert lsns[0] == lsns[1]
     assert len(snap._segments(b)) * 5 < len(snap._segments(a))
 
     assert _reopened(b, clocks[1], Retention(ttl_ms=10), lsns=False) == _reopened(

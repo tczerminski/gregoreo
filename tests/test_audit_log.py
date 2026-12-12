@@ -228,11 +228,10 @@ def test_config_check_removed_retention_forced_and_delivered_are_audited():
     assert [(r.check, r.version) for r in removed] == [("hot", _hot().version)]
     assert removed[0].lsn == configs[1].lsn
     assert configs[1].config.identities == ()
-    # Every deletion audited: those the limit forced, and the oldest
-    # segment's, which holds a config and no sample, so the TTL takes it
-    # first whatever its length.
-    assert [f.forced.reason for f in forced][:1] == ["ttl"]
-    assert "max_disk_bytes" in {f.forced.reason for f in forced}
+    # Every deletion audited: first the oldest segment's, which holds a
+    # config and no sample, so the TTL takes it whatever its length; then
+    # the limit of one byte forces out every closed segment left.
+    assert [f.forced.reason for f in forced] == ["ttl", *["max_disk_bytes"] * 3]
 
 
 def test_a_config_announcement_is_audited_without_a_sample():

@@ -38,6 +38,7 @@ from tests.stores import compact_inline
 from tests.test_compaction_crashes import _opened
 from tests.test_disk_crashes import _Unsynced
 from tests.test_manifest import _agrees
+from tests.test_quarantine import _copy
 from tests.test_snapshots import _down
 
 _SEGMENT_SIZE = 64
@@ -218,9 +219,9 @@ def _run(m, state: State, observe: Callable[[TimeSeriesStore], None] | None = No
 
     forget = store._forget
 
-    def forgetting(segment, reason: str) -> None:
+    def forgetting(segment, reason: str, now: int) -> None:
         boundary()
-        forget(segment, reason)
+        forget(segment, reason, now)
         boundary()
 
     store._forget = forgetting  # type: ignore[method-assign]
@@ -363,11 +364,11 @@ def test_the_sweep_catches_a_delete_before_its_fact(monkeypatch):
     name = "ttl_delete"
     _models(name)
 
-    def delete_first(store: TimeSeriesStore, segment, reason: str) -> None:
+    def delete_first(store: TimeSeriesStore, segment, reason: str, now: int) -> None:
         log = store._log
         log._files[segment.start].close()
         log._medium.delete(segment_name(segment.start))
-        log.append(RetentionForced(segment.start, segment.end, reason, store._clock()))
+        log.append(RetentionForced(segment.start, segment.end, reason, now))
         store._audit([])
         del log._files[segment.start]
         del log._newest[segment.start]
@@ -376,3 +377,60 @@ def test_the_sweep_catches_a_delete_before_its_fact(monkeypatch):
     state = State(SCENARIOS[name])
     with pytest.raises(AssertionError, match="the restart failed"):
         for_each_failure(lambda m: _run(m, state), _memory_check(state, "full_read"), deletes=True)
+
+
+# --- the restart's own repair: a crash inside _delete_up_to -----------------------------
+
+
+def _leftovers() -> MemoryMedium:
+    """The ttl_delete scenario with every deletion's fact durable and no file deleted:
+    a crash after the last fact, before any unlink. Several segments left over,
+    each named by a fact in the active segment, for the restart to delete."""
+    state = State(SCENARIOS["ttl_delete"])
+    m = MemoryMedium()
+    real = TimeSeriesStore._delete_segment
+    TimeSeriesStore._delete_segment = lambda store, start: None  # type: ignore[method-assign]
+    try:
+        _run(m, state)
+    finally:
+        TimeSeriesStore._delete_segment = real  # type: ignore[method-assign]
+    return m.crash()
+
+
+def test_a_crash_inside_the_restart_s_own_deletions_is_repaired_by_the_next():
+    # The sweeps above restart once, unfaulted. Here the restart itself is
+    # cut, at each of its writes and deletes: the repair of leftovers
+    # (_delete_up_to) deletes one segment at a time, each delete a crash
+    # point, and every point must leave facts the next start completes.
+    # Its facts are in the active segment, so every partial repair is a
+    # state the files check tolerates.
+    leftover = _leftovers()
+    state = State(SCENARIOS["ttl_delete"], clock=Clock(1200))
+    log = _full_read(_copy(leftover))
+    facts = [r.event for r in log.recover()[1] if isinstance(r.event, RetentionForced)]
+    log.close()
+    assert len(facts) >= 2
+    assert all(segment_name(f.start) in leftover.names() for f in facts)
+    with _opened(_copy(leftover)) as m:
+        clean = _open(state.scenario, m, state.clock)
+        try:
+            assert not any(segment_name(f.start) in m.names() for f in facts)
+            expected = _answers(clean)
+        finally:
+            clean.close()
+
+    def restart(m: MemoryMedium) -> None:
+        m._files.update(_copy(leftover)._files)  # the leftover state, no write counted
+        _open(state.scenario, m, state.clock).close()
+
+    def check(m: MemoryMedium) -> None:
+        with _opened(m) as m:
+            again = _open(state.scenario, m, state.clock)
+            try:
+                _agrees(again._log, m)
+                assert _answers(again) == expected
+            finally:
+                again.close()
+
+    deletes = len(facts)
+    assert for_each_failure(restart, check, deletes=True) >= deletes
