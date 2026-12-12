@@ -1,6 +1,6 @@
 # Codec corpus: `.col` against VictoriaMetrics on the same samples
 
-Status: draft (2026-12-12), waiting for the user's approval.
+Status: approved by the user (2026-12-12). Corpus committed to the repo; the sweep is kept.
 
 ## Intent
 
@@ -207,12 +207,12 @@ together with cold storage.
    release as the vmagent `tests/containers/conftest.py` already pins, by
    version and digest. That ties the results to the versions already
    tested.
-7. **The corpus on CI.** The nightly test fetches the corpus wherever it
-   lives (see "For the user") and **fails** if it can't, as
-   `GREGOREO_IT_REQUIRE_RUNTIME` makes a missing runtime fail in CI.
-   - The default suite's round-trip, refusal and fuzz tests of the corpus
-     reader and writer use a few-KB synthetic fixture built in the test.
-     They never need the real corpus.
+7. **The corpus on CI.** The corpus is in the repo, so the nightly test
+   always has it. The default suite's round-trip, refusal and fuzz tests
+   of the corpus reader and writer use a few-KB synthetic fixture built in
+   the test. Whether the default suite also pins gregoreo's bytes per
+   sample on the real corpus as a ratchet (fail if worse) is the builder's
+   call, weighed against suite time.
 8. **Collection runs on this Mac**, in the background: about 70 minutes
    at 1 s and about 17 hours at 15 s. GitHub's hosted runners stop a job
    after 6 hours.
@@ -223,16 +223,12 @@ The corpus layout, the recorder's shape, how a roll is forced at the end
 of a replay, the exact segment sizes that give the four
 samples-per-series targets, and the report's chart.
 
-## For the user
+## Decided by the user (2026-12-12)
 
-1. **Where does the corpus live?** It is about 5 million samples (2.6M per
-   interval), probably 15 to 40 MB compressed.
-   - **(a) A GitHub release asset**, pinned by sha256 and downloaded and
-     cached by the test. The repo stays small. A test needs the network
-     once. *(My pick.)*
-   - **(b) Committed to the repo.** Simplest, but every clone carries it
-     forever.
-   - **(c) Git LFS.** Small clones, but one more tool and GitHub's LFS
-     quota.
-2. **The sweep over samples per series** is my proposal, not yours. Keep
-   it, or measure only the default 64 MiB with 641 series?
+1. **The corpus is committed to the repo**, under `bench/corpus/`, about
+   15 to 40 MB. It needs no network and no extra tools, and every clone
+   carries it. The nightly test therefore always has it.
+2. **The sweep over samples per series per segment is kept**: 26, 64,
+   512 and 4096.
+3. **The final whole-branch review before the PR runs on the strongest
+   available model.**
