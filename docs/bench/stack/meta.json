@@ -1,18 +1,20 @@
 {
   "preset": "full",
-  "commit": "a9caf67",
+  "commit": "1a743a7",
   "victoriametrics": "v1.158.0",
   "python": "3.14.4",
   "machine": "x86_64",
-  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
   "cpu_count": 4,
-  "os": "Linux 7.0.0-1018-aws",
+  "os": "Linux 7.0.0-1020-azure",
   "scrape_s": 10,
   "workload_ticks": 30,
   "warmup_s": 30,
   "seed": 7,
   "protocol": "remote_write",
   "ha": false,
+  "gregoreo_segment_size": null,
+  "gregoreo_ttl_ms": null,
   "samples_per_request": 2000,
   "plan": [
     {
@@ -22,7 +24,9 @@
       "interval": 0,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "gregoreo",
@@ -31,7 +35,9 @@
       "interval": 0,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "vm",
@@ -40,7 +46,9 @@
       "interval": 15,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "vm",
@@ -49,7 +57,9 @@
       "interval": 60,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "gregoreo",
@@ -58,7 +68,9 @@
       "interval": 0,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "vm",
@@ -67,7 +79,9 @@
       "interval": 15,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "vm",
@@ -76,7 +90,9 @@
       "interval": 60,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "gregoreo",
@@ -85,7 +101,9 @@
       "interval": 0,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "vm",
@@ -94,7 +112,9 @@
       "interval": 0,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "gregoreo",
@@ -103,7 +123,9 @@
       "interval": 0,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "vm",
@@ -112,7 +134,9 @@
       "interval": 15,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "vm",
@@ -121,7 +145,9 @@
       "interval": 60,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "gregoreo",
@@ -130,7 +156,9 @@
       "interval": 0,
       "tuned": false,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     },
     {
       "system": "vm",
@@ -139,7 +167,9 @@
       "interval": 15,
       "tuned": true,
       "protocol": "remote_write",
-      "ha": false
+      "ha": false,
+      "segment_size": null,
+      "ttl_ms": null
     }
   ]
 }

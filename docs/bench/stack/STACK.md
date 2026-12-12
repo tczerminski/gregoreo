@@ -1,23 +1,23 @@
 # gregoreo vs VictoriaMetrics + vmalert: the whole stack
 
-Preset `stack full`, gregoreo `a9caf67`, VictoriaMetrics v1.158.0, Python 3.14.4, Intel(R) Xeon(R) 6975P-C, Linux 7.0.0-1018-aws. Mixed workload, one scrape every 10 s sent to both stacks as Prometheus remote write (snappy, at most 2,000 samples per request) to `/api/v1/write`, 30 scrapes with anomalies and a quiet tail; CPU and RSS read after a 30 s warm-up.
+Preset `stack full`, gregoreo `1a743a7`, VictoriaMetrics v1.158.0, Python 3.14.4, AMD EPYC 9V74 80-Core Processor, Linux 7.0.0-1020-azure. Mixed workload, one scrape every 10 s sent to both stacks as Prometheus remote write (snappy, at most 2,000 samples per request) to `/api/v1/write`, 30 scrapes with anomalies and a quiet tail; CPU and RSS read after a 30 s warm-up.
 
 | stack | N | K | CPU (millicores) | processes | RSS (MiB) | processes | disk (MiB) | alerting CPU | alerting RSS (MiB) | detected | latency p50 | p99 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| gregoreo | 10,000 | 0 | 26.1 |  | 75.9 |  | 10.5 | - | - | - | - | - |
-| VictoriaMetrics alone | 10,000 | 0 | 3.76 |  | 64.9 |  | 6.7 | - | - | - | - | - |
-| gregoreo | 10,000 | 10 | 29.1 |  | 80.2 |  | 10.5 | 2.97 | 4.3 | 466/466 | 182 ms | 313 ms |
-| VictoriaMetrics + vmalert every 15 s | 10,000 | 10 | 8.68 | vm 7.84 + vmalert 0.84 | 102.6 | vm 77.7 + vmalert 24.9 | 10.5 | 4.92 | 37.7 | 466/466 | 49.6 s | 54.6 s |
-| VictoriaMetrics + vmalert every 60 s | 10,000 | 10 | 4.81 | vm 4.39 + vmalert 0.42 | 92.4 | vm 68.1 + vmalert 24.3 | 9.8 | 1.05 | 27.5 | 305/466 | 86.3 s | 126 s |
-| gregoreo | 10,000 | 100 | 30.3 |  | 84.7 |  | 10.5 | 4.21 | 8.8 | 466/466 | 180 ms | 327 ms |
-| VictoriaMetrics + vmalert every 15 s | 10,000 | 100 | 15.6 | vm 12.4 + vmalert 3.11 | 105 | vm 79.7 + vmalert 25.3 | 9.8 | 11.8 | 40.1 | 466/466 | 46.8 s | 51.9 s |
-| VictoriaMetrics + vmalert every 15 s, latency offset 1 s | 10,000 | 100 | 18.2 | vm 14.7 + vmalert 3.45 | 110.3 | vm 84.9 + vmalert 25.4 | 9.8 | 14.4 | 45.4 | 466/466 | 21.2 s | 26.2 s |
-| VictoriaMetrics + vmalert every 60 s | 10,000 | 100 | 6.31 | vm 5.39 + vmalert 0.92 | 94.9 | vm 70.3 + vmalert 24.6 | 9.8 | 2.55 | 30 | 340/466 | 101 s | 131 s |
-| gregoreo | 100,000 | 0 | 258 |  | 463 |  | 105.0 | - | - | - | - | - |
-| VictoriaMetrics alone | 100,000 | 0 | 14.4 |  | 81.2 |  | 42.7 | - | - | - | - | - |
-| gregoreo | 100,000 | 100 | 336 |  | 556.7 |  | 105.0 | 77.9 | 93.7 | 4777/4777 | 1.75 s | 3.55 s |
-| VictoriaMetrics + vmalert every 15 s | 100,000 | 100 | 105 | vm 95.5 + vmalert 8.97 | 221.4 | vm 187.3 + vmalert 34.1 | 50.8 | 90.1 | 140 | 4777/4777 | 43 s | 48.1 s |
-| VictoriaMetrics + vmalert every 60 s | 100,000 | 100 | 32.8 | vm 30.7 + vmalert 2.16 | 195.1 | vm 167.8 + vmalert 27.3 | 50.8 | 18.5 | 114 | 3120/4777 | 104 s | 134 s |
+| gregoreo | 10,000 | 0 | 35.6 |  | 77.1 |  | 11.3 | - | - | - | - | - |
+| VictoriaMetrics alone | 10,000 | 0 | 3.13 |  | 59.3 |  | 6.2 | - | - | - | - | - |
+| gregoreo | 10,000 | 10 | 37.1 |  | 80.9 |  | 11.4 | 1.48 | 3.8 | 466/466 | 302 ms | 602 ms |
+| VictoriaMetrics + vmalert every 15 s | 10,000 | 10 | 8.1 | vm 7.21 + vmalert 0.89 | 102.6 | vm 77.6 + vmalert 25 | 9.8 | 4.97 | 43.3 | 466/466 | 50.7 s | 55.7 s |
+| VictoriaMetrics + vmalert every 60 s | 10,000 | 10 | 4.47 | vm 4.08 + vmalert 0.39 | 95.6 | vm 71.4 + vmalert 24.2 | 9.8 | 1.34 | 36.3 | 305/466 | 87.8 s | 128 s |
+| gregoreo | 10,000 | 100 | 39.1 |  | 85.4 |  | 11.5 | 3.5 | 8.3 | 466/466 | 292 ms | 968 ms |
+| VictoriaMetrics + vmalert every 15 s | 10,000 | 100 | 16 | vm 12.6 + vmalert 3.39 | 113 | vm 87.7 + vmalert 25.3 | 9.8 | 12.9 | 53.7 | 466/466 | 48.9 s | 53.9 s |
+| VictoriaMetrics + vmalert every 15 s, latency offset 1 s | 10,000 | 100 | 19.4 | vm 15.8 + vmalert 3.63 | 112.3 | vm 86.8 + vmalert 25.5 | 9.8 | 16.3 | 53 | 466/466 | 16.6 s | 21.6 s |
+| VictoriaMetrics + vmalert every 60 s | 10,000 | 100 | 6.34 | vm 5.37 + vmalert 0.97 | 94.1 | vm 69.3 + vmalert 24.8 | 9.8 | 3.21 | 34.8 | 340/466 | 103 s | 133 s |
+| gregoreo | 100,000 | 0 | 368 |  | 470.1 |  | 114.4 | - | - | - | - | - |
+| VictoriaMetrics alone | 100,000 | 0 | 14.1 |  | 82 |  | 42.6 | - | - | - | - | - |
+| gregoreo | 100,000 | 100 | 438 |  | 563.8 |  | 123.5 | 70.4 | 93.7 | 4777/4777 | 2.82 s | 7.69 s |
+| VictoriaMetrics + vmalert every 15 s | 100,000 | 100 | 109 | vm 99.4 + vmalert 9.61 | 224.7 | vm 191.3 + vmalert 33.4 | 50.9 | 94.9 | 143 | 4777/4777 | 44.3 s | 49.4 s |
+| VictoriaMetrics + vmalert every 60 s | 100,000 | 100 | 32.3 | vm 30.1 + vmalert 2.21 | 191.1 | vm 164.5 + vmalert 26.6 | 50.9 | 18.2 | 109 | 3144/4777 | 107 s | 137 s |
 
 *Alerting* = the same stack with checks / vmalert minus without (K=0): the part of the total that alerting adds. Values near zero, negative ones included, are within the noise of two separate runs.
 
@@ -32,6 +32,6 @@ Preset `stack full`, gregoreo `a9caf67`, VictoriaMetrics v1.158.0, Python 3.14.4
 
 ## Charts
 
-- `charts/stack-cpu.svg`: With N=100,000 series and K=100 checks, gregoreo uses 336 millicores of CPU; VictoriaMetrics + vmalert every 15 s use 105 millicores
-- `charts/stack-memory.svg`: With N=100,000 and K=100, gregoreo holds 557 MiB in memory; VictoriaMetrics + vmalert every 15 s hold 221 MiB
-- `charts/stack-latency.svg`: gregoreo alerts 180 ms after the anomalous sample is due; VictoriaMetrics + vmalert every 60 s alert 101 s after it (medians)
+- `charts/stack-cpu.svg`: With N=100,000 series and K=100 checks, gregoreo uses 438 millicores of CPU; VictoriaMetrics + vmalert every 15 s use 109 millicores
+- `charts/stack-memory.svg`: With N=100,000 and K=100, gregoreo holds 564 MiB in memory; VictoriaMetrics + vmalert every 15 s hold 225 MiB
+- `charts/stack-latency.svg`: gregoreo alerts 292 ms after the anomalous sample is due; VictoriaMetrics + vmalert every 60 s alert 103 s after it (medians)
