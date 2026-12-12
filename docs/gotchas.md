@@ -149,8 +149,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   whether or not the tenant still writes.
 - **What happens:** segment files are deleted only at a roll, and a tenant that
   stopped writing doesn't roll, so its old segments stay on disk. What it
-  answers is not affected: `latest` skips a sample older than the clock
-  minus the TTL whenever it is asked, and the samples of a segment a disk
+  answers is not affected: `latest` and `read_series` skip a sample older
+  than the clock minus the TTL whenever they are asked, and the samples of a segment a disk
   limit deleted (within the TTL) leave memory with it, so neither `latest`
   nor a resend's duplicate check finds them. The store answers exactly
   what a store restarted at that moment would.
@@ -159,7 +159,10 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   for the same roll. Reads apply the TTL themselves, with the predicate a
   start's eviction uses, so no answer depends on when the last roll was.
   An idle delivery tick that would also delete files is a later project.
-- **Where:** `TimeSeriesStore.latest`, `_retain` and `_delete_segment` in
+- **Watch out:** the log's own `TenantLog.read_series` is a plain read with
+  no clock, so it does return those samples until the files go. Read through
+  the store (`TimeSeriesStore.read_series`) unless you want what is on disk.
+- **Where:** `TimeSeriesStore.latest`, `read_series`, `_retain` and `_delete_segment` in
   `gregoreo/application/store.py`, ADR [0029](adr/0029-retention-ttl-per-tenant.md);
   the cases were found by the compaction time-lapse
   (`tests/test_compaction_store.py`) and fixed in Task 7b.
@@ -281,6 +284,39 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Why:** compaction is lossless, bit for bit, NaN payloads included, so values
   are never rounded to fit.
 - **Where:** `gregoreo/infrastructure/column_codec.py`, segment compaction spec.
+
+### `read_series` answers segment by segment, by series ID, not in time order
+
+- **You might expect:** a range read returns samples sorted by time, or in the
+  order they were written.
+- **What happens:** segments come oldest first; within a segment, series come
+  by ID ascending, each series' samples in time order. Two series' samples
+  interleave in time only across segments. A caller that wants one time
+  order across series sorts.
+- **Why:** it is the order a `.col` stores its blocks in, so a `.col` is read
+  in one pass over its index, and a `.seg` is sorted into it. One order for
+  both forms is what lets a test compare a store with its compacted self.
+- **Where:** `TenantLog.read_series` in `gregoreo/infrastructure/tenant_log.py`,
+  `tests/test_read_series.py`.
+
+### A range read checks only what it reads
+
+- **You might expect:** reading from a `.col` checks the whole file, as recovery
+  does.
+- **What happens:** `read_series` reads a `.col`'s end, index and header, and
+  the blocks its index picks, each record under its CRC. It doesn't check the
+  physical hash or the blocks it skips. A decoded block must match its index
+  entry (series, count, first and last time), or the read raises
+  `WalCorrupted`. An index entry that lies about a block the read skips goes
+  unnoticed by that read.
+- **Why:** checking the whole file would decode every block, which the index
+  exists to avoid. Every `.col` is checked whole, index against blocks
+  included (`compacted.expand`), by its builder before it is committed and by
+  every recovery after: damage since then is what a CRC catches, and a CRC
+  that still matches over changed bytes is a forgery (see below).
+- **Where:** `compacted.read_tail` and `compacted.select` in
+  `gregoreo/infrastructure/compacted.py`; fuzzed in
+  `tests/test_fuzz_decoders.py`.
 
 ### The `.col` hash detects damage, it doesn't prove origin
 

@@ -6,7 +6,7 @@ import hashlib
 import itertools
 import os
 import struct
-from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 from gregoreo.domain import (
@@ -1615,6 +1615,71 @@ class TenantLog:
         if all(lsn != at for lsn, _, _ in records):
             raise WalCorrupted(f"WAL corrupted at LSN {at}")
         return (r for r in records if r[0] >= at)
+
+    def read_series(
+        self, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        """(series_id, timestamp, value) of every sample of `series_ids` in the
+        retained segments with `start_ts <= timestamp < end_ts` (empty when
+        `start_ts >= end_ts`): segments oldest first; within a segment by
+        series id ascending, a series' samples in log order. The read API of
+        the segment compaction spec, whatever form each segment is in.
+
+        A `.col` is read through its index (compacted.read_tail): only the
+        blocks of these series whose time range overlaps the read's are read
+        and decoded. A `.seg` is scanned, every record decoded: it has no
+        index, and the ones that stay `.seg` are the hot tail (two segments)
+        and a backlog the builder hasn't reached.
+
+        Why this order, and not time order across series or log order within
+        a segment: it is the `.col`'s own (blocks are stored series
+        ascending), so a `.col` is read in one pass over its index, and a
+        `.seg` is put into it by a stable sort of the samples it holds (a
+        segment's worth of memory, which a `.seg` read holds anyway to sort).
+        One order for both forms is what makes a segment read the same
+        whichever form it is in. A caller that wants time order across
+        series sorts; within a series, log order is time order already (the
+        registry refuses a sample older than its series' newest, OutOfOrderSample).
+
+        A plain read of what the log holds, with no clock: samples past the
+        TTL that retention hasn't deleted yet are returned (the store bounds
+        its read by its clock; see TimeSeriesStore.read_series). Dropped
+        series too: the log has no registry, the store asks only for live
+        ones. Lazy, segment by segment: a caller reading one series over a
+        day never holds more than a segment of it.
+        """
+        wanted = frozenset(series_ids)
+        if not wanted or start_ts >= end_ts:
+            return
+        for start in list(self._files):
+            # A segment whose newest sample is older than the range, or that
+            # has none, is skipped unread, whatever its form: `_newest` is
+            # kept for retention anyway, and for a `.col` it is its index's
+            # max_ts (see segments()), so this is the index's segment range
+            # without reading the index. Only the upper end: a segment's
+            # oldest sample time is kept nowhere, and a segment after the
+            # range is found by its index (a `.col`, no block decoded) or
+            # scanned (a `.seg`). Options were keeping each segment's oldest
+            # time too (one more int per segment, kept by append and by
+            # recovery, for the hot tail's two scans) or this.
+            newest = self._newest[start]
+            if newest is None or newest < start_ts:
+                continue
+            if start in self._cols:
+                file = self._files[start]
+                index = compacted.read_tail(file.read, file.end)
+                yield from compacted.select(index.blocks, file.read, wanted, start_ts, end_ts)
+                continue
+            found: dict[int, list[tuple[int, float]]] = {}
+            for r in _decode_all(self._logical(start)):
+                event = r.event
+                if isinstance(event, SampleAppended) and event.series_id in wanted:
+                    t = event.sample.timestamp
+                    if start_ts <= t < end_ts:
+                        found.setdefault(event.series_id, []).append((t, event.sample.value))
+            for series_id in sorted(found):
+                for t, value in found[series_id]:
+                    yield series_id, t, value
 
     def close(self) -> None:
         for file in self._files.values():

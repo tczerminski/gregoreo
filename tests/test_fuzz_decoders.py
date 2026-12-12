@@ -15,7 +15,7 @@ from compression import zstd
 from email.message import Message
 
 import zstandard
-from hypothesis import assume, given, settings
+from hypothesis import assume, event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.domain import (
@@ -103,6 +103,8 @@ from gregoreo.infrastructure.compacted import (
     is_complete,
     read_block,
     read_index,
+    read_tail,
+    select,
 )
 from gregoreo.infrastructure.event_log import (
     _DELIVERED,
@@ -122,6 +124,7 @@ from gregoreo.infrastructure.event_log import (
 )
 from gregoreo.infrastructure.http_ingest import Refused, TextParser, normalize_labels
 from gregoreo.infrastructure.http_ingest import decode_write_request as decode_request
+from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
 from gregoreo.infrastructure.remote_write import decode as decode_write_request
 from gregoreo.infrastructure.snappy import SnappyError, decompress
@@ -1741,9 +1744,8 @@ def _col_exact_or_refused(col) -> None:
             assert zstd.decompress(again) == zstd.decompress(block[12:])
 
 
-@settings(deadline=None)
-@given(st.data())
-def test_a_damaged_col_expands_exactly_or_is_corruption(data):
+def _damaged_col(data) -> list[tuple[int, int, bytes]]:
+    """A real `.col`, one record damaged and mostly sealed again (see above)."""
     col = list(data.draw(st.sampled_from(_real_cols())))
     at = data.draw(st.integers(0, len(col) - 1))
     offset, rtype, payload = col[at]
@@ -1796,7 +1798,13 @@ def test_a_damaged_col_expands_exactly_or_is_corruption(data):
             col = _reseal(col)
         case "hash and index":
             col = _seal([(t, p) for _, t, p in col if t != RecordType.COL_END])
-    _col_exact_or_refused(col)
+    return col
+
+
+@settings(deadline=None)
+@given(st.data())
+def test_a_damaged_col_expands_exactly_or_is_corruption(data):
+    _col_exact_or_refused(_damaged_col(data))
 
 
 @settings(deadline=None)
@@ -1806,3 +1814,108 @@ def test_any_col_records_expand_exactly_or_are_corruption(records, sealed):
     if sealed and is_complete(col) and len(col[-1][2]) >= 32:
         col = _reseal(col)
     _col_exact_or_refused(col)
+
+
+# The selective read (the read API, tests/test_read_series.py): a damaged
+# `.col` on a medium, read through its tail (read_tail) and the blocks its
+# index picks (select). What it returns is never wrong: for a file expand
+# accepts, exactly the samples the segment holds, in the read's order; for
+# one it refuses (damage a selective read doesn't read, or an index it can't
+# check without decoding what it skips), only samples the file's blocks
+# hold, of the series and times asked for. Otherwise WalCorrupted.
+def _segment_samples(records) -> list[tuple[int, int, int]]:
+    """(series, time, bits) a segment's records hold, by series id then log
+    order: the read API's order, from the records, not from any read code."""
+    by_series: dict[int, list[tuple[int, int]]] = {}
+    for lsn, rtype, payload in records:
+        if rtype != RecordType.EVENTS:
+            continue  # the head, facts, deliveries: no samples
+        for entry in decode_record(lsn, rtype, payload):
+            if isinstance(entry.event, SampleAppended):
+                sample = entry.event.sample
+                by_series.setdefault(entry.event.series_id, []).append(
+                    (sample.timestamp, _float_bits(sample.value))
+                )
+    return [(sid, t, bits) for sid in sorted(by_series) for t, bits in by_series[sid]]
+
+
+def _float_bits(value: float) -> int:
+    return struct.unpack("<Q", struct.pack("<d", value))[0]
+
+
+def _block_samples(col) -> set[tuple[int, int, int]]:
+    """Every (series, time, bits) a block of the file decodes to, wherever it is."""
+    held = set()
+    for _, rtype, payload in col:
+        if rtype != RecordType.COL_BLOCK:
+            continue
+        with contextlib.suppress(WalCorrupted):
+            for within, length in _framed_blocks(payload):
+                with contextlib.suppress(WalCorrupted):
+                    series_id, ts, values = read_block(payload, within, length)
+                    held.update(
+                        (series_id, t, _float_bits(v)) for t, v in zip(ts, values, strict=True)
+                    )
+    return held
+
+
+def _selected_exactly_or_refused(col, series_ids, start_ts: int, end_ts: int) -> None:
+    file = MemoryMedium().open("wal/00000000000000000000.col")
+    list(file.recover())
+    for _, rtype, payload in col:
+        file.append(rtype, payload)
+    col = list(file.read())  # at the offsets a medium gives them
+    try:
+        index = read_tail(file.read, file.end)
+        rows = [
+            (sid, t, _float_bits(v))
+            for sid, t, v in select(index.blocks, file.read, series_ids, start_ts, end_ts)
+        ]
+    except WalCorrupted:
+        event("selective read: refused")
+        return
+    try:
+        records = list(expand(col))
+    except WalCorrupted:
+        event(f"selective read: read {'some' if rows else 'none'}, expand refused")
+        held = _block_samples(col)
+        assert all(r in held and r[0] in series_ids and start_ts <= r[1] < end_ts for r in rows)
+        return
+    event(f"selective read: read {'some' if rows else 'none'}, expand accepted")
+    assert index == read_index(col)
+    assert rows == [
+        r for r in _segment_samples(records) if r[0] in series_ids and start_ts <= r[1] < end_ts
+    ]
+
+
+_SERIES_READ = st.sets(st.integers(0, 6), max_size=4) | st.just(range(4000))
+# (start, end): the whole range (so a file expand accepts is read for real),
+# the real files' small times (1 to 11), or anywhere in their random 40-bit
+# ones; some empty or reversed.
+_RANGE_READ = st.one_of(
+    st.just((0, 2**64)),
+    st.tuples(st.integers(0, 14), st.integers(-2, 14)).map(lambda r: (r[0], r[0] + r[1])),
+    st.tuples(st.integers(0, 2**40), st.integers(-2, 2**39)).map(lambda r: (r[0], r[0] + r[1])),
+)
+
+
+@settings(deadline=None)
+@given(st.data(), _SERIES_READ, _RANGE_READ)
+def test_a_damaged_col_reads_selectively_exactly_or_is_corruption(data, ids, read_range):
+    _selected_exactly_or_refused(_damaged_col(data), ids, *read_range)
+
+
+@settings(deadline=None)
+@given(
+    st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8), _SERIES_READ, _RANGE_READ
+)
+def test_any_col_records_read_selectively_exactly_or_are_corruption(records, ids, read_range):
+    _selected_exactly_or_refused(_on_medium(records), ids, *read_range)
+
+
+@settings(deadline=None)
+@given(st.sampled_from(_real_cols()), _SERIES_READ, _RANGE_READ)
+def test_a_col_reads_selectively_as_it_expands(col, ids, read_range):
+    # Undamaged: the selective read against the whole file's expansion, for
+    # any series and range (the damaged files above mostly refuse).
+    _selected_exactly_or_refused(col, ids, *read_range)

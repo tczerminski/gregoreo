@@ -1,6 +1,6 @@
 import logging
 import time
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Protocol
@@ -143,6 +143,14 @@ class EventLog(Protocol):
     # A generator, not just an Iterator: subscribe closes a read it leaves
     # early, before it appends (a quarantine's fact).
     def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]: ...
+
+    def read_series(
+        self, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        """(series_id, timestamp, value) of the retained samples of `series_ids` with
+        `start_ts <= timestamp < end_ts`: segments oldest first, within one by
+        series id, then log order. A plain read, no clock (the store bounds it)."""
+        ...
 
     def next_series_id(self) -> int:
         """Once every recovered event is read: no new series may get an ID below
@@ -1526,6 +1534,45 @@ class TimeSeriesStore:
         # a way to free memory at a roll, and no read depends on when it ran.
         oldest = None if self._retention is None else self._clock() - self._retention.ttl_ms
         return self._registry.latest(matcher, oldest)
+
+    def read_series(
+        self, matcher: Mapping[str, str], start_ts: int, end_ts: int
+    ) -> list[tuple[SeriesId, Labels, Sample]]:
+        """Read-only: the samples of every live series whose labels include `matcher`
+        (every series for an empty one), with `start_ts <= timestamp < end_ts`,
+        as the log holds them in either form (segment compaction spec, "The read
+        API"). In the log's order: segments oldest first, within a segment by
+        series id, a series' samples in time order. Empty when start_ts >= end_ts.
+
+        Dropped series are left out: the matcher is resolved through the
+        registry, which a drop removes them from, though their samples stay
+        in the segments until retention deletes those (docs/adr/0030). A
+        series dropped and written again is a new series, read from its new
+        samples only.
+        """
+        # Live equals restart (ADR 0029, amendment), as `latest`: no sample
+        # older than the clock minus the TTL, by the predicate a start's
+        # eviction uses (a sample at the cutoff stays). Why the store and not
+        # the log: the bound is retention's, and the store holds the clock
+        # and the retention; the log is storage and answers what it holds.
+        # Options were the log taking a cutoff argument (every caller of the
+        # log, the tests' differentials and later the query process, would
+        # have to know to pass it), the log reading a clock (a second place
+        # retention's rule lives), or no bound (an idle tenant, whose
+        # segments past the TTL wait for the next roll to be deleted, would
+        # answer with them, and a restart, which evicts on start, without:
+        # the store's answer would depend on when it last rolled).
+        if self._retention is not None:
+            start_ts = max(start_ts, self._clock() - self._retention.ttl_ms)
+        labels = dict(self._registry.select(matcher))
+        # A list, not the log's lazy iterator: a caller holding an iterator
+        # across a batch could see a segment deleted under it by the roll's
+        # retention. The query process (ADR 0032) will need a consistent view
+        # of its own; until then a read is whole when it returns.
+        return [
+            (SeriesId(series_id), labels[series_id], Sample(timestamp, value))
+            for series_id, timestamp, value in self._log.read_series(labels, start_ts, end_ts)
+        ]
 
     @property
     def pending(self) -> tuple[Notification, ...]:

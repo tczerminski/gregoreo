@@ -54,7 +54,7 @@ import itertools
 import math
 import os
 import struct
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from compression import zstd
 from dataclasses import dataclass
 
@@ -601,6 +601,132 @@ def read_index(col: Iterable[tuple[int, int, bytes]]) -> ColIndex:
         max((b.max_ts for b in blocks), default=None),
         blocks,
     )
+
+
+# What a selective read reads a `.col` through: `read(at)` yields the file's
+# records (offset, type, payload) from offset `at` on, as RecordFile.read
+# does. Lazily: a reader takes the first record and stops, so one record is
+# read from the medium, not the rest of the file after it.
+type ReadFrom = Callable[[int], Iterator[tuple[int, int, bytes]]]
+
+# COL_END's size as a record, header included: it is fixed, and the last
+# record, so it is found from the file's end without reading anything else.
+END_RECORD_SIZE = HEADER_SIZE + _COL_END.size
+
+
+def _record_of(read: ReadFrom, at: int, rtype: int, what: str) -> tuple[int, int, bytes]:
+    """The record at offset `at`, which must be of type `rtype`; WalCorrupted otherwise.
+
+    Its offset checked, not only its type: MemoryRecordFile.read from an
+    offset inside a record yields the next record (it refuses the start only
+    once read to the end, which a reader taking one record never does), and
+    a record further on is not the one asked for.
+    """
+    record = next(read(at), None)
+    if record is None or record[0] != at or record[1] != rtype:
+        raise WalCorrupted(f"no {what} record at {at} of the .col")
+    return record
+
+
+def read_tail(read: ReadFrom, end: int) -> ColIndex:
+    """A complete `.col`'s header and index, read from its end: COL_END (the last
+    record, of a fixed size, so at `end` minus END_RECORD_SIZE), the INDEX
+    records it points at, and COL_HEADER. WalCorrupted if they aren't there
+    or don't decode.
+
+    What a selective read reads before any block: the header, the index and
+    the end, never the blocks or the other streams. The spec left open how
+    the last record is found ("by scanning or by a fixed-size COL_END read
+    from the file's end"). Options were scanning the file to its end (every
+    record read, blocks included, to find the last: the whole file per
+    query), keeping every `.col`'s index in memory from recovery on (a few
+    MiB per 100k series per segment, and a second place the index lives),
+    or this: COL_END is fixed-size, so its offset is the file's end minus
+    its size, and the medium reads from an offset.
+
+    Checked as `read_index` checks it (no physical hash: a selective read
+    checks what it reads by its records' CRCs), with one bound of its own:
+    the index's zstd-bomb guard counts the blocks the file can hold from
+    INDEX_OFFSET (every record before the index; the blocks are among them),
+    where `read_index` counts the COL_BLOCK bytes it has read. Looser by the
+    head and the other streams, which are a small part of a `.col`; still
+    a bound from what the file holds.
+    """
+    at = end - END_RECORD_SIZE
+    if at < 0:
+        raise WalCorrupted(f"a .col of {end} bytes has no room for its end")
+    last = _record_of(read, at, RecordType.COL_END, "end")
+    index_offset, count, _ = _parse_end(last)
+    tail = list(itertools.islice(read(index_offset), count + 1))
+    # The INDEX_COUNT records from INDEX_OFFSET on, and right after them the
+    # end: a count or an offset that is off reads past it or stops short.
+    if (
+        len(tail) != count + 1
+        or tail[0][0] != index_offset
+        or tail[-1] != last
+        or any(r[1] != RecordType.COL_INDEX for r in tail[:-1])
+    ):
+        raise WalCorrupted("the .col end points at no index")
+    header = read_header(_record_of(read, 0, RecordType.COL_HEADER, "header"))
+    limit = index_offset // _BLOCK_HEAD.size * _INDEX_ENTRY.size
+    blocks = _decode_index(_unstreamed([p for _, _, p in tail[:-1]], limit))
+    return ColIndex(
+        header.log_id,
+        header.start,
+        header.end,
+        header.prev_hash,
+        header.chain_hash,
+        min((b.min_ts for b in blocks), default=None),
+        max((b.max_ts for b in blocks), default=None),
+        blocks,
+    )
+
+
+def select(
+    blocks: Iterable[BlockEntry],
+    read: ReadFrom,
+    series_ids: Collection[int],
+    start_ts: int,
+    end_ts: int,
+) -> Iterator[tuple[int, int, float]]:
+    """(series_id, timestamp, value) of the samples of `series_ids` with
+    `start_ts <= timestamp < end_ts`, from the blocks of an index (`blocks`,
+    ColIndex.blocks) whose time range overlaps that; in block order, which in
+    a `.col` is series ascending, a series' samples in log order. Only those
+    blocks are read and decoded (read_block), each from its record, read
+    once for the blocks it holds in a row. WalCorrupted for a block that
+    isn't where, or what, the index says.
+
+    The index picks the blocks, and a block's range decides by its entry:
+    a block whose entry is wrong is either skipped (a read can't know
+    without decoding it, which is what the index saves; `expand` checks the
+    whole file against its index, and recovery runs it) or decoded, and then
+    held to its entry here. Options were trusting a decoded block too (an
+    index that lies would then send a read the wrong series or times
+    silently) or checking every field (the value range too: no read
+    depends on it yet).
+    """
+    if start_ts >= end_ts:
+        return  # empty: a block spanning the point would overlap it, but hold nothing
+    record: tuple[int, int, bytes] | None = None
+    for entry in blocks:
+        if entry.series_id not in series_ids:
+            continue
+        if entry.max_ts < start_ts or entry.min_ts >= end_ts:
+            continue
+        if record is None or record[0] != entry.offset:
+            record = _record_of(read, entry.offset, RecordType.COL_BLOCK, "block")
+        series_id, ts, values = read_block(record[2], entry.within, entry.length)
+        # `not ts` first: an empty block has no min (a builder writes none).
+        if (
+            not ts
+            or series_id != entry.series_id
+            or (len(ts), min(ts), max(ts)) != (entry.count, entry.min_ts, entry.max_ts)
+        ):
+            raise WalCorrupted(f"the .col's index does not describe its block at {entry.offset}")
+        for t, value in zip(ts, values, strict=True):
+            if start_ts <= t < end_ts:
+                yield series_id, t, value
 
 
 def read_block(payload: bytes, within: int, length: int) -> tuple[int, list[int], list[float]]:
