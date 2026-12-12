@@ -120,12 +120,16 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** ADR [0006](adr/0006-at-least-once-delivery.md),
   [0009](adr/0009-delivered-records-in-the-wal.md).
 
-### Decisions made during warm-up are not sent
+### Decisions made during warm-up are not sent one by one
 
-- **What happens:** a check added at runtime replays the hot tail to rebuild its
-  state, but the alerts that replay decides are discarded, not delivered. Only
-  decisions on new samples go out.
-- **Where:** ADR [0006](adr/0006-at-least-once-delivery.md).
+- **What happens:** a check warming up replays the hot tail to rebuild its
+  state, and the transitions that replay decides are discarded, not
+  delivered. A check added through config then announces where it ended up:
+  each series it ends FIRING is sent once as OK -> FIRING at the
+  `ConfigApplied`. A check added with `subscribe` (tests, embedding) announces
+  nothing; only its decisions on new samples go out.
+- **Where:** ADR [0006](adr/0006-at-least-once-delivery.md),
+  [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md).
 
 ## Storage
 
@@ -167,9 +171,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 ### How small a `.col` gets depends on your values
 
 - **What happens:** timestamps at a steady interval and values with few decimal
-  digits compress to about a byte per sample. Noisy floats (full-precision
-  measurements) don't fit the decimal form; they are stored as raw 8 bytes
-  and compress far less.
+  digits compress to about a byte per sample. Full-precision floats become
+  long decimal mantissas (or raw 8 bytes, when a block's values can't share
+  one exponent, and for NaN, infinities and -0.0) and compress far less.
 - **Why:** compaction is lossless, bit for bit, NaN payloads included, so values
   are never rounded to fit.
 - **Where:** `gregoreo/infrastructure/column_codec.py`, segment compaction spec.
@@ -200,10 +204,10 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
   | code | meaning |
   |---|---|
-  | 0 | stopped by SIGTERM |
-  | 2 | bad usage, or the data directory is locked by another `serve` |
+  | 0 | stopped by SIGTERM or SIGINT |
+  | 2 | refused at start: bad arguments or config, or the data directory is locked by another `serve` |
   | 65 | corrupted log |
-  | 70 | log or I/O failure while running |
+  | 70 | the disk failed (EIO, ENOSPC), at start or while running; the same as fail-stop |
   | 1 | anything else |
 
 - **Where:** ADR [0003](adr/0003-sync-every-record-and-torn-tail-recovery.md),
@@ -237,9 +241,11 @@ test here, and to the Rust port, which is tested against this version.
 ### A fuzz test that fails in its own setup tests nothing
 
 - **What happened:** a decoder fuzz test decompressed one record of a zstd
-  stream that spans several records. The setup raised before any decoder ran.
-  The test still looked like it was being exercised; Hypothesis stored the
-  failing example in its database and replayed it, which is how it surfaced.
+  stream that spans several records, so its setup raised before any decoder
+  ran. That one failed loudly. Its first fix was quieter: streams of several
+  records were skipped from zstd-level damage and fell through to a trivial
+  one, so the test passed while no longer damaging what it was written for.
+  A review caught it.
 - **Rule:** build damaged inputs with the builder's own code (here
   `compacted._stream_records`), not with a second copy of its layout, and
   check that the damage actually reaches the decoder.

@@ -38,8 +38,9 @@ from tests.kill_rule import check, recovered, sent_batches, write_config
 from tests.serve_process import ServeProcess
 
 KILLS = 20
-# Killed before serve is bound, not after: the first at once after Popen, the
-# others a random time after it (see the loop).
+# Killed without waiting for the bind: the first at once after Popen, so before
+# serve can bind; the others a random time after it, before or after the bind
+# (see the loop).
 STARTUP_KILLS = {3, 8, 13, 18}
 SEED = 20261212
 

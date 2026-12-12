@@ -1294,15 +1294,15 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for check in subject:
             lives = self.incarnations.setdefault(check.identity, [])
             if check.identity in snapshot.checks and check.identity not in removed:
-                # Strictly before: an object begun at a start or subscribe
-                # whose log end was the snapshot's LSN began after that
-                # snapshot was written (a roll at the end of the run before)
-                # and wrote nothing into it. The one case where a start's
-                # objects write a snapshot at their own beginning, a start
-                # that rolls before writing anything (its last batch filled
-                # the segment, then a crash before the roll), takes over
-                # every check unchanged (no config change: no ConfigApplied
-                # to write), so the object before has the same memory.
+                # Strictly before. Equality happens in one case only: a
+                # start that rolls before writing anything (its last batch
+                # filled the segment, then a crash before the roll), so the
+                # snapshot sits at that start's own beginning. Such a start
+                # takes over every check unchanged (no config change: no
+                # ConfigApplied to write), so the object before it has the
+                # same memory, and `<` picks that one. After an ordinary roll
+                # the log end already counts the header and snapshot
+                # records, so it is past the snapshot's LSN.
                 froms[check.identity] = [h for at, h in lives if at < snapshot.lsn][-1]
             elif check.identity in self.running:
                 froms[check.identity] = lives[-1][1]
