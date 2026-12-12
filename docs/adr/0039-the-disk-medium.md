@@ -305,6 +305,24 @@ server and the writer). One tenant per process.
    directory sync: three mutants (no sync after a create, after the `wal/`
    mkdir, after an unlink) each fail it. It proves our calls against the
    POSIX rules, not a real filesystem's behaviour.
+   **The two-phase sweep** (`test_a_power_cut_inside_the_restart_after_a_power_cut_recovers`)
+   puts the cut inside a recovery, which the sweep above never does (it
+   starts from an empty directory, and its checks restart unfaulted).
+   Phase 1 cuts the scenario once at a chosen point, cleanly and torn: the
+   last batch's write (a torn tail), a new segment's snapshot (a newest
+   segment without a whole snapshot), the directory sync after a TTL
+   unlink and after a catalog generation's unlink (the file comes back),
+   and a new generation before its end (a partial generation). Phase 2
+   loads what the cut left into a `CachingOps` (`seed=`), and cuts the
+   restart plus two batches that roll at every call, under the same rule:
+   recovery's truncate and sync, `finish_recovery`'s deletes and the first
+   roll after it. Each point first checks that an unfaulted restart makes
+   the repair it needs. Chosen points, not every call of phase 1: the
+   product is minutes, these are the cuts that leave a recovery something
+   to repair. A restart that forgets its fsyncs fails it. It found no bug.
+   Its limit: what phase 1 left is all durable when phase 2 starts (a power
+   cut), so `recover()`'s own sync of page-cache data is not under test
+   there; that is a kill's case, level 3.
 3. **`kill -9` of real `serve` processes** (`tests/test_kill9.py`, marker
    `process`, Linux and macOS in CI). 20 seeded kills, some during startup
    and recovery, with small segments and a 2 s TTL so retention deletes

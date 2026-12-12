@@ -12,6 +12,7 @@ job does that).
 
 import errno
 import os
+import shutil
 
 import pytest
 
@@ -476,6 +477,202 @@ def test_a_writer_refuses_every_batch_after_a_log_failure(tmp_path):
         writer.stop()
 
 
+# --- a power cut inside the restart: the two-phase sweep ---------------------------
+#
+# The sweep above starts from an empty directory, and its checks restart
+# without faults. So no cut ever lands inside a recovery on disk: its sync of
+# what it read, a torn tail's truncate and sync, finish_recovery's deletes (a
+# newest segment without a whole snapshot, a catalog generation partial or
+# stale), or the first roll after it. Here the scenario is cut once at a
+# chosen point (phase 1), and then the restart, with a batch that rolls, is
+# swept call by call on what that cut left (phase 2), under the same rule.
+#
+# Why chosen points rather than phase 1 at every call: every call times every
+# restart call is some 300 x 300 x 2 runs, minutes; the points below are the
+# ones that leave a recovery something to repair, the rest leave a log
+# recovery only reads. Options were that product, random pairs (a seed to
+# chase when one fails), or these.
+
+
+class _Traced(CachingOps):
+    """CachingOps noting the path each open, write, unlink and directory sync acted on,
+    by the call's number (as fail_after counts them)."""
+
+    def __init__(self, root, **kwargs) -> None:
+        super().__init__(root, **kwargs)
+        self.on: dict[int, str] = {}
+        self._fd_paths: dict[int, str] = {}
+
+    def _note(self, path) -> None:
+        self.on[len(self.calls)] = os.path.relpath(os.fspath(path), self.root)
+
+    def open(self, path, flags, mode=0o644):
+        fd = super().open(path, flags, mode)
+        self._fd_paths[fd] = os.fspath(path)
+        self._note(path)
+        return fd
+
+    def write(self, fd, data):
+        wrote = super().write(fd, data)
+        self._note(self._fd_paths[fd])
+        return wrote
+
+    def unlink(self, path):
+        super().unlink(path)
+        self._note(path)
+
+    def sync_directory(self, path):
+        super().sync_directory(path)
+        self._note(path)
+
+
+def _is_segment(path: str) -> bool:
+    return path.startswith("wal/") and path.endswith(".seg")
+
+
+def _second_write_after_create(probe: _Traced, kind, skip: str) -> int:
+    """The second write to the first file `kind` accepts created after the start
+    (not `skip`): a cut there leaves the file begun, its header only."""
+    for n, call in enumerate(probe.calls, 1):
+        path = probe.on.get(n, "")
+        if call == "create" and kind(path) and path != skip:
+            writes = [m for m in range(n + 1, len(probe.calls) + 1) if probe.on.get(m) == path]
+            writes = [m for m in writes if probe.calls[m - 1] == "write"]
+            return writes[1]
+    raise AssertionError(f"no {skip!r}-like file created")
+
+
+def _sync_after_unlink(probe: _Traced, kind) -> int:
+    """The directory sync right after the first unlink of a file `kind` accepts:
+    cut cleanly there, the unlink is undone."""
+    for n, call in enumerate(probe.calls, 1):
+        if call == "unlink" and kind(probe.on[n]):
+            assert probe.calls[n] == "sync_directory"
+            return n + 1
+    raise AssertionError("no such unlink")
+
+
+# Each point: where in phase 1 it cuts, and what a restart on what it left must
+# do (a kind of call the unfaulted restart makes), so the sweep is shown to cut
+# inside it. A roll ("create") always: the batch after the restart rolls.
+_POINTS = {
+    # The last batch's write: torn, a torn tail the restart truncates.
+    "mid-append": (lambda p: max(n for n, c in enumerate(p.calls, 1) if c == "write"), set()),
+    # A new segment with its header and no whole snapshot: deleted at
+    # finish_recovery (a clean cut leaves it with the header only).
+    "mid-roll": (
+        lambda p: _second_write_after_create(p, _is_segment, "wal/" + "0" * 20 + ".seg"),
+        {"unlink"},
+    ),
+    # A TTL delete undone (clean; torn, the sync made it durable): the
+    # segment is back, and goes again at the next roll.
+    "unlink-segment": (lambda p: _sync_after_unlink(p, _is_segment), {"unlink"}),
+    # The old catalog generation's delete undone (clean): stale, deleted at
+    # finish_recovery.
+    "unlink-catalog": (
+        lambda p: _sync_after_unlink(p, lambda path: path.startswith("series.")),
+        {"unlink"},
+    ),
+    # A generation begun and not ended: partial, deleted at finish_recovery.
+    "mid-compaction": (
+        lambda p: _second_write_after_create(
+            p, lambda path: path.startswith("series."), catalog_name(0)
+        ),
+        {"unlink"},
+    ),
+}
+
+
+def _first_cut(tmp_path, n: int, torn: bool) -> tuple[Journal, object]:
+    """Phase 1: the scenario cut at call n; its journal (the batch in flight
+    resolved by what the cut left) and the directory."""
+    journal = Journal()
+    ops = CachingOps(tmp_path / "first")
+    ops.fail_after(n, torn=torn)
+    with pytest.raises(Exception):  # noqa: B017 (the cut, whichever call met it)
+        _scenario(journal)(ops)
+    assert not ops.failure_pending
+    root = ops.crash(writeback=torn)
+    _check(journal)(_copy(root, tmp_path / "checked"))
+    # The batch in flight is in the log or not, for good: the restart can
+    # neither add it nor (it is the newest) let retention take it. Resolved
+    # once, on a copy, so phase 2's rule has one uncertain batch, its own.
+    if journal.inflight is not None:
+        _, logged = _recovered(_copy(root, tmp_path / "resolved"))
+        assert journal.inflight[0] == "batch", "a point cut the drop"
+        if set(_samples([journal.inflight])) <= set(logged):
+            journal.done()
+        journal.inflight = None
+    return journal, root
+
+
+def _copy(root, to):
+    shutil.copytree(root, to)
+    return to
+
+
+def _restart(base: list[Op], journal: Journal):
+    """Phase 2: a new process on the cut directory, and two batches (a roll).
+
+    At the clock of the newest batch phase 1 acknowledged, as the rule's
+    `now` assumes: a later clock would let retention take that batch too,
+    which the rule (rightly, at its clock) calls lost."""
+    clock = max((t for kind, t in base if kind == "batch"), default=1)
+
+    def scenario(ops: CachingOps) -> None:
+        journal.acked, journal.inflight = list(base), None
+        with (
+            DiskMedium(ops.root, base_of, ops=ops) as m,
+            _store(m, Clock(clock), Retention(ttl_ms=_TTL)) as s,
+        ):
+            for t in (_LAST + 1, _LAST + 2):
+                journal.send(s, t)
+
+    return scenario
+
+
+@pytest.mark.parametrize("point", list(_POINTS))
+@pytest.mark.parametrize("torn", [False, True], ids=["clean", "torn"])
+def test_a_power_cut_inside_the_restart_after_a_power_cut_recovers(tmp_path, point, torn):
+    probe = _Traced(tmp_path / "probe")
+    _scenario(Journal())(probe)
+    where, repairs = _POINTS[point]
+    journal, root = _first_cut(tmp_path, where(probe), torn)
+    base = list(journal.acked)
+    # The restart, unfaulted, makes the repairs this point needs, and rolls;
+    # a torn write mid-append leaves a tail it cuts.
+    sample = _Traced(tmp_path / "sample", seed=root)
+    _restart(base, Journal())(sample)
+    made = set(sample.calls)
+    expected = {"create", "fsync"} | repairs
+    if torn and point.startswith("unlink"):
+        expected -= repairs  # the torn sync made the delete durable: nothing back
+    if torn and point == "mid-append":
+        expected |= {"truncate"}
+    assert expected <= made, sorted(expected - made)
+    assert any(_is_segment(p) for n, p in sample.on.items() if sample.calls[n - 1] == "create")
+    calls = for_each_syscall_failure(
+        _restart(base, journal),
+        _check(journal),
+        ops=lambda r: CachingOps(r, seed=root),
+    )
+    assert calls == len(sample.calls)
+
+
+def test_the_restart_sweep_catches_a_restart_that_forgets_its_fsyncs(tmp_path):
+    # Phase 2's rule has teeth: a restart whose appends return before their
+    # bytes are durable loses an acknowledged batch, or the snapshot of the
+    # segment its roll began, at a later cut.
+    probe = _Traced(tmp_path / "probe")
+    _scenario(Journal())(probe)
+    journal, root = _first_cut(tmp_path, _POINTS["mid-roll"][0](probe), torn=False)
+    base = list(journal.acked)
+    with pytest.raises(AssertionError, match="missing|lost|recovery failed"):
+        for_each_syscall_failure(
+            _restart(base, journal), _check(journal), ops=lambda r: ForgetsFsync(r, seed=root)
+        )
+
+
 # --- the model itself: CachingOps keeps only what a power cut keeps -------------
 
 
@@ -666,3 +863,20 @@ def test_a_create_or_unlink_not_followed_by_its_sync_is_refused(tmp_path):
     ops.unlink(f"{root}/f")
     with pytest.raises(AssertionError, match="listdir after an unlink"):
         ops.listdir(root)
+
+
+def test_a_seeded_model_starts_from_the_directory_all_of_it_durable(tmp_path):
+    # The two-phase sweep restarts on what a first crash left: the model
+    # loads it, every entry and byte durable, so a cut before any sync of
+    # the restart still finds it whole.
+    seed = tmp_path / "seed"
+    (seed / "sub").mkdir(parents=True)
+    (seed / "sub" / "f").write_bytes(b"abc")
+    (seed / "g").write_bytes(b"")
+    ops = CachingOps(tmp_path / "d", seed=seed)
+    root = str(ops.root)
+    assert sorted(ops.listdir(root)) == ["g", "sub"]
+    fd = ops.open(f"{root}/sub/f", os.O_RDWR | os.O_APPEND)
+    assert ops.pread(fd, 3, 0) == b"abc"
+    ops.write(fd, b"de")  # unsynced: gone after the cut
+    assert _tree(ops.crash()) == _tree(seed)

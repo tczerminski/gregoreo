@@ -77,11 +77,22 @@ class CachingOps(FileOps):
     # Whether a create or unlink must be followed by its directory's sync.
     strict = True
 
-    def __init__(self, root: str | os.PathLike, *, strict: bool | None = None) -> None:
+    def __init__(
+        self,
+        root: str | os.PathLike,
+        *,
+        strict: bool | None = None,
+        seed: str | os.PathLike | None = None,
+    ) -> None:
         # The data directory exists (the operator made it, and its own entry
-        # is not ours to sync); nothing else does yet.
+        # is not ours to sync); nothing else does yet, unless `seed` names a
+        # directory whose tree the model starts from, all of it durable:
+        # what a restart finds after a power cut, for a sweep of the restart
+        # itself (test_disk_crashes, the two-phase sweep). Options were a
+        # real directory under the restart (its unsynced changes could not
+        # be dropped again) or loading it into the model (this).
         self.root = Path(root)
-        self._tree = _Dir()
+        self._tree = _Dir() if seed is None else _load(Path(seed))
         self._fds: dict[int, tuple[_File | _Dir, int]] = {}
         self._next_fd = 1000
         self._locks: dict[int, int] = {}
@@ -369,6 +380,21 @@ class CachingOps(FileOps):
         self.root.mkdir()
         _materialize(self._tree, self.root, writeback)
         return self.root
+
+
+def _load(path: Path) -> _Dir:
+    """A real directory's tree as the model's, every entry and byte durable."""
+    directory = _Dir()
+    for entry in sorted(path.iterdir()):
+        if entry.is_dir():
+            node: _File | _Dir = _load(entry)
+        else:
+            node = _File()
+            node.data = bytearray(entry.read_bytes())
+            node.durable = bytes(node.data)
+        directory.entries[entry.name] = node
+    directory.durable = dict(directory.entries)
+    return directory
 
 
 def _materialize(directory: _Dir, path: Path, writeback: bool) -> None:
