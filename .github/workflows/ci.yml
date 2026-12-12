@@ -48,6 +48,15 @@ jobs:
       # every run.
       - name: Tests (100% branch coverage gate)
         run: uv run --locked pytest
+      # The tests that start and kill a real `python -m gregoreo serve`
+      # (kill -9 at seeded random moments, a second serve on the same data):
+      # deselected from the step above by pytest's addopts, as the container
+      # tests are, so they run here, on both OSes (flock and F_FULLFSYNC on
+      # macOS, fdatasync on Linux). --no-cov: their code runs in child
+      # processes, and in-process tests of main keep the gate at 100%.
+      - name: Tests that kill a real serve process
+        timeout-minutes: 10
+        run: uv run --locked pytest -m process --no-cov -v
 
   containers:
     # Real Prometheus and vmagent in containers (tests/containers, ADR 0024

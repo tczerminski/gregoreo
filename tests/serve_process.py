@@ -1,0 +1,117 @@
+"""`python -m gregoreo serve` as a real child process, for the tests that kill one.
+
+Imports nothing from pytest. A process is started on port 0 and the port is
+read from the one line `serve` prints once it is bound ("gregoreo listening
+on HOST:PORT"). Remote write requests are built with the reference encoder
+(tests/rw_reference.py), as a Prometheus would send them.
+"""
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from gregoreo.infrastructure.http_ingest import WRITE_PATH
+from gregoreo.infrastructure.remote_write import TimeSeries
+from tests.rw_reference import encode_write_request
+
+ROOT = Path(__file__).resolve().parent.parent
+_LISTENING = re.compile(r"gregoreo listening on (\S+):(\d+)\n")
+
+
+class ServeProcess:
+    """One `serve` child: its process, its port, and the lines it wrote to stderr."""
+
+    def __init__(self, config: Path, data: Path, *, timeout: float = 20.0) -> None:
+        # stdout to DEVNULL: serve writes nothing there, and an unread pipe
+        # could fill and block the child. stderr is drained by a thread for
+        # the same reason: besides the listening line, the store logs there
+        # (a traceback for every delivery round the Refusing notifier fails).
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "gregoreo", "serve", "--config", str(config)]
+            + ["--data", str(data), "--port", "0"],
+            cwd=ROOT,
+            env={**os.environ, "PYTHONPATH": str(ROOT)},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.lines: list[str] = []
+        self._listening = threading.Event()
+        self._drain = threading.Thread(target=self._read, daemon=True)
+        self._drain.start()
+        if not self._listening.wait(timeout) or self.url is None:
+            self.proc.kill()
+            self._drain.join(10)
+            raise AssertionError(f"serve did not start: {''.join(self.lines)}")
+
+    url: str | None = None
+
+    def _read(self) -> None:
+        assert self.proc.stderr is not None
+        for line in self.proc.stderr:
+            self.lines.append(line)
+            match = _LISTENING.fullmatch(line)
+            if match is not None and self.url is None:
+                self.url = f"http://{match[1]}:{match[2]}"
+                self._listening.set()
+        self._listening.set()  # the process ended: stop waiting
+
+    def kill9(self) -> None:
+        self.proc.send_signal(signal.SIGKILL)
+        self.proc.wait(10)
+        self._drain.join(10)
+
+    def terminate(self) -> int:
+        """SIGTERM, then the exit code (what it wrote to stderr is in `lines`)."""
+        self.proc.send_signal(signal.SIGTERM)
+        code = self.proc.wait(20)
+        self._drain.join(10)
+        return code
+
+    def write(self, series: list[TimeSeries], timeout: float = 10.0) -> int:
+        """POST remote write; the HTTP status (an OSError if no answer came)."""
+        request = urllib.request.Request(
+            self.url + WRITE_PATH,
+            data=encode_write_request(series),
+            headers={
+                "Content-Type": "application/x-protobuf",
+                "Content-Encoding": "snappy",
+                "X-Prometheus-Remote-Write-Version": "0.1.0",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as answer:
+                return answer.status
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    def status(self) -> tuple[int, dict]:
+        try:
+            with urllib.request.urlopen(self.url + "/status", timeout=10) as answer:
+                return answer.status, json.loads(answer.read())
+        except urllib.error.HTTPError as error:
+            return error.code, json.loads(error.read())
+
+
+def run_serve(config: Path, data: Path, timeout: float = 20.0) -> subprocess.CompletedProcess:
+    """A `serve` expected to refuse before binding: its exit code and output."""
+    return subprocess.run(
+        [sys.executable, "-m", "gregoreo", "serve", "--config", str(config)]
+        + ["--data", str(data), "--port", "0"],
+        cwd=ROOT,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def series(labels: dict[str, str], timestamp: int, value: float) -> TimeSeries:
+    return TimeSeries(tuple(labels.items()), ((timestamp, value),), 0)
