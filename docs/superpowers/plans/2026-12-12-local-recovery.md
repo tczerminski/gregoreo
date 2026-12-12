@@ -697,6 +697,10 @@ record this in ADR 0042.
     `full_read` in `{False, True}`. With `False`, add to the check that
     the local start's answers equal a full-read start's on a copy of the
     crashed medium or directory.
+  - `test_live_subscribe_warms_from_the_hot_tail_like_a_restart`: a plain
+    projection subscribed live, and the same projection after a local
+    restart at that moment, hold equal state (live equals restart). Before
+    this change the live one saw the whole retained log.
   - `tests/test_main.py`: `test_serve_exits_65_on_a_missing_middle_segment_and_changes_nothing`
     uses `DiskMedium`. It compares the directory's bytes and names before
     and after.
@@ -707,7 +711,11 @@ record this in ADR 0042.
   - The HA seed is trusted (spec 5).
   - Plain projections warm up from the hot tail after a start (spec 6).
   - Why `replay(start)` is a method of its own: `read(start)` keeps its
-    meaning for callers, `subscribe` included.
+    meaning for other callers.
+  - Live `subscribe` warms a plain projection from the hot tail too
+    (`store.py:1684-1687`), so live equals restart. Definitions still come
+    from the definitions index, unchanged. Stage 2 needs this anyway,
+    because old segments will be remote.
 - [ ] **Step 4: Run** both full suites, plus
   `uv run pytest -m process -q --no-cov` (kill -9 tests). Expected: PASS,
   with 100% coverage.
@@ -978,36 +986,19 @@ record this in ADR 0042.
   correct only once every deletion's fact trims them. Task 1 only adds
   the sections; Task 2 fills the manifest, and Task 3 the newest samples.
 
-## Open questions for the controller
+## Rulings on the open questions (controller, 2026-12-12)
 
-1. **`verify`'s arguments.** The spec writes `gregoreo verify [--data DIR]`.
-   Its "Settled" 4 also says verify checks "snapshot sections that the
-   store refuses", and check sections can be restored only with the
-   configured checks. **Recommended:** `verify --data DIR [--config DIR]`,
-   with `--data` required as for `serve`. With a config, verify restores
-   check sections as `serve` would. Without one, it checks them at the
-   codec level only, and its output line says so.
-2. **Data directories written before this branch.** Snapshot version 4
-   and the longer `SEGMENT_COMPACTED` payload make them refused (exit 65,
-   "unknown snapshot version 3"), by the user's no-legacy-reader rule
-   (`snapshot_codec.py:68-72`). **Recommended:** keep the refusal, and
-   state it in ADR 0042, gotchas and the README. Confirm that no
-   deployed data must survive.
-3. **The TTL deletion's fact is `RetentionForced(reason="ttl")`.** The
-   spec leaves the fact to the builder, and reusing it gives one rule
-   and one audit kind. Its name now says "forced" for a TTL deletion.
-   **Recommended:** keep the name in this stage, and let the glossary say
-   it names every deletion. A rename (`SegmentDeleted`) would be a
-   project of its own.
-4. **Live `subscribe` still reads the whole retained log**
-   (`store.py:1684-1687`), for plain projections, and for definitions
-   for checks. Spec 6 speaks only of starts, so a plain projection
-   subscribed live sees more than one warmed up after a restart.
-   **Recommended:** leave `subscribe` as is in this stage (plain
-   projections exist only in tests), and add a gotchas entry. Stage 2
-   must revisit it, because old segments will then be remote.
-5. **Registry cost.** It is four ints per series, not the spec's
-   estimated two: two marks, the newest sample's LSN, and the LSN of the
-   one kept sample that predates the hot tail. The last one is what makes
-   "a deletion trims samples with LSN < end" exact, live and on replay.
-   **Recommended:** accept it, and record it in ADR 0042.
+1. `verify --data DIR [--config DIR]`, as recommended: `--data` required;
+   without a config, check sections are checked at the codec level only,
+   and the output says so.
+2. Data directories from before this branch are refused (exit 65). This is
+   the user's standing no-legacy-reader rule; it is stated in ADR 0042,
+   gotchas and README.
+3. TTL deletions write `RetentionForced(reason="ttl")`; the glossary says
+   the fact names every deletion. A rename is out of scope.
+4. **Changed from the recommendation:** live `subscribe` also warms from
+   the hot tail (Task 4, Step 1 and Step 3), because the project rule
+   "live equals restart" forbids a projection that sees more live than
+   after a restart. Cost if wrong: one small store change and one test.
+5. Four ints per series, as recommended; ADR 0042 records why the
+   older sample's LSN makes trimming exact.
