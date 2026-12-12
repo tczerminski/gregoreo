@@ -114,7 +114,8 @@ def main() -> None:
         corpus = collect(args.out, args.interval, duration)
         print(
             f"{args.out}: {len(corpus.series)} series, {corpus.samples()} samples, "
-            f"{corpus.meta['duplicates']} duplicates, {len(corpus.meta['gaps'])} gaps"
+            f"{corpus.meta['duplicates']} duplicates, {len(corpus.meta['gaps'])} gaps, "
+            f"{len(corpus.meta['ragged_edges'])} ragged edges"
         )
     elif args.command == "validate":
         from bench.validate import validate

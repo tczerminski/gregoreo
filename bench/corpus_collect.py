@@ -25,6 +25,7 @@ the decoder expects is refused rather than guessed at, because a half-decoded
 corpus would make the comparison quietly wrong.
 """
 
+import os
 import threading
 import time
 from collections.abc import Mapping
@@ -37,7 +38,7 @@ import cramjam
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 from google.protobuf.message import DecodeError
 
-from bench.corpus import Corpus, CorpusError, CorpusSeries, bits_of, write_corpus
+from bench.corpus import Corpus, CorpusError, CorpusSeries, write_corpus
 from bench.images import NODE_EXPORTER_IMAGE, PROMETHEUS_IMAGE, VICTORIA_METRICS_IMAGE
 
 _F = descriptor_pb2.FieldDescriptorProto
@@ -73,7 +74,11 @@ def _build_request_class():
     )
     message(
         "Sample",
-        ("value", 1, _F.TYPE_DOUBLE, None, False),
+        # fixed64 and not double: same wire type (8 little-endian bytes), but
+        # the decoder then hands over the raw bits. As a double the value would
+        # take a trip through a float register, which some FPU paths use to quiet
+        # a signalling NaN; the stale marker is one (0x7FF0000000000002).
+        ("value", 1, _F.TYPE_FIXED64, None, False),
         ("timestamp", 2, _F.TYPE_INT64, None, False),
     )
     message(
@@ -117,7 +122,7 @@ class Recording:
     def __init__(self, interval_s: int) -> None:
         self.interval_s = interval_s
         self.duplicates = 0
-        # What the recorder answered 400 to, for `collect` to fail on: Prometheus
+        # What the recorder refused (400) or failed on (500), for `collect` to fail on: Prometheus
         # does not retry a 4xx, so the samples of a refused request are lost for good.
         self.refused: list[str] = []
         self._samples: dict[Labels, dict[int, int]] = {}
@@ -152,7 +157,7 @@ class Recording:
                 continue  # a native-histogram-only series: nothing this corpus keeps
             mine = staged.setdefault(labels, {})
             for sample in item.samples:
-                bits = bits_of(sample.value)
+                bits = sample.value
                 if sample.timestamp not in mine:
                     mine[sample.timestamp] = bits
                 elif mine[sample.timestamp] == bits:
@@ -186,6 +191,35 @@ class Recording:
                 )
         return found
 
+    def ragged_edges(self) -> list[tuple[str, str, int]]:
+        """(series key, "starts late" or "ends early", ms) for series that do not span the run.
+
+        `gaps` only sees holes between two recorded samples; a node_exporter
+        that died, or a target that appeared late, leaves a series that
+        starts after or ends before the others, with no step to measure.
+        The run spans the earliest to the latest sample of any series; a
+        series whose first sample is more than 2 x the interval after the
+        start, or whose last is more than 2 x the interval before the end,
+        is listed with the distance. A series that ends in a stale marker is
+        listed too: a stale marker is a legitimate end for one series, but
+        for a whole run it is what a dead exporter looks like, and which of
+        the two it was is for the reader of the report to judge.
+        """
+        limit = 2 * self.interval_s * 1000
+        with self._lock:
+            if not self._samples:
+                return []
+            firsts = {labels: min(times) for labels, times in self._samples.items()}
+            lasts = {labels: max(times) for labels, times in self._samples.items()}
+        start, end = min(firsts.values()), max(lasts.values())
+        found: list[tuple[str, str, int]] = []
+        for labels in sorted(firsts):
+            if firsts[labels] - start > limit:
+                found.append((series_key(labels), "starts late", firsts[labels] - start))
+            if end - lasts[labels] > limit:
+                found.append((series_key(labels), "ends early", end - lasts[labels]))
+        return found
+
     def corpus(self, meta: dict[str, object]) -> Corpus:
         with self._lock:
             ordered = []
@@ -208,13 +242,22 @@ def serve_recorder(recording: Recording, port: int = 0) -> tuple[ThreadingHTTPSe
         protocol_version = "HTTP/1.1"  # Prometheus keeps its connection
 
         def do_POST(self) -> None:
-            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             try:
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 recording.add(body, dict(self.headers.items()))
                 status = 204
             except CorpusError as error:
                 recording.refused.append(str(error))
                 status = 400
+            except Exception as error:
+                # Anything else (a bad Content-Length, a decoder fault) would kill
+                # this thread, and Prometheus would retry the same batch for ever
+                # while `collect` saw nothing. 500 is retried by Prometheus, so the
+                # failure is also recorded, and `collect` aborts on it. The body may
+                # be half read: the connection is not reused.
+                recording.refused.append(f"{type(error).__name__}: {error}")
+                self.close_connection = True
+                status = 500
             self.send_response(status)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -304,6 +347,21 @@ def _prometheus_config(interval_s: int, scrape_target: str, write_url: str) -> s
     )
 
 
+def write_corpus_atomically(out: Path, corpus: Corpus) -> None:
+    """Write beside `out` and rename into place, so a failed write never touches `out`.
+
+    A re-run over an existing file would otherwise truncate it first, and a
+    17 hour corpus is the one thing that cannot be re-made. Rename is atomic
+    on one filesystem, hence the temporary name in the same directory.
+    """
+    part = out.with_name(out.name + ".part")
+    try:
+        write_corpus(part, corpus)
+        os.replace(part, out)
+    finally:
+        part.unlink(missing_ok=True)
+
+
 def collect(out: Path, interval_s: int, duration_s: float) -> Corpus:
     """Record `duration_s` seconds of node_exporter, scraped every `interval_s`, into `out`.
 
@@ -345,11 +403,27 @@ def collect(out: Path, interval_s: int, duration_s: float) -> Corpus:
         end = time.monotonic() + duration_s
         while (left := end - time.monotonic()) > 0:
             time.sleep(min(left, 30.0))
-            wrapped = prometheus.get_wrapped_container()
-            wrapped.reload()
-            if wrapped.status != "running":
-                raise RuntimeError(f"Prometheus stopped on its own ({wrapped.status})")
-        prometheus.get_wrapped_container().stop(timeout=60)
+            # A refusal is a batch Prometheus will never resend: the run is already
+            # unsalvageable, so stop now and not after 17 hours.
+            if recording.refused:
+                raise CorpusError(f"recorder refused requests: {recording.refused[:3]}")
+            # The exporter too: when it dies Prometheus records `up` 0 and stale
+            # markers and carries on, and nothing in the samples says the run is useless.
+            for name, container in (("Prometheus", prometheus), ("node_exporter", exporter)):
+                wrapped = container.get_wrapped_container()
+                wrapped.reload()
+                if wrapped.status != "running":
+                    raise RuntimeError(f"{name} stopped on its own ({wrapped.status})")
+        wrapped = prometheus.get_wrapped_container()
+        wrapped.stop(timeout=60)
+        wrapped.reload()
+        # `stop` returns normally after SIGKILL too (the 60 s ran out before the
+        # queue flushed): 137 means the tail of every series may be missing.
+        code = wrapped.attrs["State"]["ExitCode"]
+        if code != 0:
+            raise RuntimeError(
+                f"Prometheus exited with {code} on stop: its queue may not be flushed"
+            )
     finally:
         for container in (prometheus, exporter):
             if container is not None:
@@ -367,9 +441,11 @@ def collect(out: Path, interval_s: int, duration_s: float) -> Corpus:
             "prometheus_image": PROMETHEUS_IMAGE,
             "node_exporter_image": NODE_EXPORTER_IMAGE,
             "victoria_metrics_image": VICTORIA_METRICS_IMAGE,
+            "duration_s": duration_s,
             "duplicates": recording.duplicates,
             "gaps": [list(gap) for gap in recording.gaps],
+            "ragged_edges": [list(edge) for edge in recording.ragged_edges()],
         }
     )
-    write_corpus(out, corpus)
+    write_corpus_atomically(out, corpus)
     return corpus

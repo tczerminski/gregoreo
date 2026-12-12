@@ -7,7 +7,9 @@ node_exporter in containers) is the by-hand smoke collection.
 
 import ast
 import json
+import socket
 import struct
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -16,7 +18,13 @@ import cramjam
 import pytest
 
 from bench.corpus import Corpus, CorpusError, CorpusSeries, bits_of, read_corpus, write_corpus
-from bench.corpus_collect import Recording, parse_duration, series_key, serve_recorder
+from bench.corpus_collect import (
+    Recording,
+    parse_duration,
+    series_key,
+    serve_recorder,
+    write_corpus_atomically,
+)
 from bench.images import NODE_EXPORTER_IMAGE, PROMETHEUS_IMAGE, VICTORIA_METRICS_IMAGE
 from bench.remote_write_client import HEADERS, encode_write_request
 from gregoreo.infrastructure.remote_write import TimeSeries
@@ -247,3 +255,86 @@ def test_every_image_is_pinned_by_version_and_digest():
         name, _, digest = image.partition("@sha256:")
         assert ":v" in name and len(digest) == 64 and set(digest) <= set("0123456789abcdef")
     assert VICTORIA_METRICS_IMAGE.startswith("docker.io/victoriametrics/victoria-metrics:v1.158.0@")
+
+
+def test_a_series_that_starts_late_or_ends_early_is_listed_with_its_distance():
+    recording = Recording(interval_s=1)
+    other = (("__name__", "other"),)
+    recording.add(body((UP, [(t * 1000, 1.0) for t in range(11)])), HEADERS)
+    # starts 5 s after the run began, ends with it
+    recording.add(body((LOAD, [(t * 1000, 1.0) for t in range(5, 11)])), HEADERS)
+    # starts with the run, ends 8 s before its end
+    recording.add(body((other, [(t * 1000, 1.0) for t in range(0, 3)])), HEADERS)
+    assert recording.ragged_edges() == [
+        (series_key(LOAD), "starts late", 5000),
+        (series_key(other), "ends early", 8000),
+    ]
+
+
+def test_edges_within_twice_the_interval_are_not_ragged():
+    recording = Recording(interval_s=1)
+    recording.add(body((UP, [(0, 1.0), (10_000, 1.0)])), HEADERS)
+    recording.add(body((LOAD, [(2000, 1.0), (8000, 1.0)])), HEADERS)
+    assert recording.ragged_edges() == []
+    assert Recording(interval_s=1).ragged_edges() == []
+
+
+def test_threads_adding_interleaved_batches_give_the_sequential_corpus():
+    batches = [
+        body(
+            (UP, [(t * 1000, float(t)) for t in range(start, start + 5)]),
+            (LOAD, [(t * 1000, t / 2) for t in range(start, start + 5)]),
+        )
+        for start in range(0, 200, 5)
+    ]
+    sequential = Recording(interval_s=1)
+    for batch in batches:
+        sequential.add(batch, HEADERS)
+
+    concurrent = Recording(interval_s=1)
+
+    # every thread takes every 4th batch backwards (so batches arrive out of
+    # order) and resends the one before it (so duplicates race too)
+    def work(offset: int) -> None:
+        for batch in reversed(batches[offset::4]):
+            concurrent.add(batch, HEADERS)
+            concurrent.add(batch, HEADERS)
+
+    threads = [threading.Thread(target=work, args=(i,)) for i in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert concurrent.corpus({}) == sequential.corpus({})
+    assert concurrent.duplicates == len(batches) * 10
+    assert concurrent.gaps == [] and concurrent.refused == []
+
+
+def test_the_recorder_answers_500_to_a_failure_that_is_not_a_refusal_and_remembers_it():
+    recording = Recording(interval_s=1)
+    server, port = serve_recorder(recording)
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+            conn.sendall(b"POST /api/v1/write HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n")
+            answer = conn.recv(100)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert answer.startswith(b"HTTP/1.1 500")
+    assert len(recording.refused) == 1 and "ValueError" in recording.refused[0]
+
+
+def test_a_failed_write_leaves_the_file_that_was_there(tmp_path: Path):
+    out = tmp_path / "c.jsonl.zst"
+    good = Corpus({"n": 1}, (series(UP, [(1000, 1.0)]),))
+    write_corpus_atomically(out, good)
+    assert read_corpus(out) == good
+    bad = Corpus({"n": object()}, good.series)  # not JSON-native: the writer refuses
+    with pytest.raises(CorpusError):
+        write_corpus_atomically(out, bad)
+    assert read_corpus(out) == good
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["c.jsonl.zst"]
+    # and a good re-run replaces it
+    newer = Corpus({"n": 2}, good.series)
+    write_corpus_atomically(out, newer)
+    assert read_corpus(out) == newer
