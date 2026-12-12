@@ -38,7 +38,9 @@ from tests.kill_rule import check, recovered, sent_batches, write_config
 from tests.serve_process import ServeProcess
 
 KILLS = 20
-STARTUP_KILLS = {3, 8, 13, 18}  # killed a random time after Popen, not after binding
+# Killed during startup, without waiting for the bind: the first at once after
+# Popen, the others a random time after it, before or after the bind (see the loop).
+STARTUP_KILLS = {3, 8, 13, 18}
 SEED = 20261212
 
 
@@ -56,14 +58,25 @@ def test_kill9_at_random_points_recovers(tmp_path):
 
     for kill in range(KILLS):
         if kill in STARTUP_KILLS:
-            # Mid-import, mid-recovery or just bound. The first within 20 ms
-            # of Popen, before the interpreter and its imports can reach the
-            # bind, so `unbound_kills` below can't flake; the others within
-            # the time a start took last (about 0.1 s here), capped at 80 ms
-            # so one slow start doesn't push them all past the bind.
+            # Mid-import, mid-recovery or just bound. The first at once, with
+            # no sleep: the interpreter can't have started, imported and bound
+            # yet, so at least one kill lands before the bind and
+            # `unbound_kills` below can't flake. It used to sleep up to 20 ms,
+            # on the reasoning that a start takes longer; but a sleep is a
+            # lower bound only, and the macOS runners in CI overslept it past
+            # the bind (all four kills bound, `assert unbound_kills` failed).
+            # Options were a longer margin (any number is a guess on a loaded
+            # runner), a hook in serve that pauses before binding (test-only
+            # code in the product), or no sleep at all (this: the only margin
+            # that doesn't depend on the scheduler). The others within the time
+            # a start took last (about 0.1 s here), capped at 80 ms so one
+            # slow start doesn't push them all past the bind: they are the
+            # ones meant to land mid-recovery, and may or may not.
             process = ServeProcess(config, data, wait=False)
-            first = kill == min(STARTUP_KILLS)
-            time.sleep(rng.uniform(0.0, 0.02 if first else min(startup, 0.08)))
+            if kill == min(STARTUP_KILLS):
+                assert process.url is None, "bound before an immediate kill"
+            else:
+                time.sleep(rng.uniform(0.0, min(startup, 0.08)))
             unbound_kills += process.url is None
             process.kill9()
         else:
