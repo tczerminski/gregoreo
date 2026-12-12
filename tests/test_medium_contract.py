@@ -12,11 +12,31 @@ from gregoreo.infrastructure.wal import (
 )
 
 
-@pytest.fixture(params=["memory", "disk"])
-def unrecovered(request, tmp_path):
-    f = MemoryMedium().open("f") if request.param == "memory" else WriteAheadLog(tmp_path / "f")
+@pytest.fixture(params=["memory", "wal", "disk"])
+def kind(request):
+    return request.param
+
+
+@pytest.fixture
+def base(kind):
+    """The first LSN of the file under test: nonzero on the disk medium, a segment's."""
+    return 1000 if kind == "disk" else 0
+
+
+@pytest.fixture
+def unrecovered(kind, tmp_path):
+    medium = None
+    if kind == "memory":
+        f = MemoryMedium().open("f")
+    elif kind == "wal":
+        f = WriteAheadLog(tmp_path / "f")
+    else:
+        medium = DiskMedium(tmp_path, base_of)
+        f = medium.open(segment_name(1000), 1000)
     yield f
     f.close()
+    if medium is not None:
+        medium.close()
 
 
 @pytest.fixture
@@ -39,12 +59,12 @@ def test_append_and_read_before_recover_are_refused(unrecovered):
         list(unrecovered.read())
 
 
-def test_read_from_an_lsn(f):
-    f.append(1, b"a")
+def test_read_from_an_lsn(f, base):
+    assert f.append(1, b"a") == base
     second = f.append(2, b"b")
     f.append(3, b"c")
     assert [(r, p) for _, r, p in f.read(second)] == [(2, b"b"), (3, b"c")]
-    assert [p for _, _, p in f.read()] == [b"a", b"b", b"c"]
+    assert [p for _, _, p in f.read(base)] == [b"a", b"b", b"c"]
 
 
 def test_read_from_the_end_is_empty(f):
@@ -499,10 +519,10 @@ def test_read_from_inside_a_record_is_corruption(f):
         list(f.read(lsn + 1))
 
 
-def test_oversized_payload_is_refused(f):
+def test_oversized_payload_is_refused(f, base):
     with pytest.raises(ValueError):
         f.append(1, b"x" * (MAX_PAYLOAD_SIZE + 1))
-    assert f.append(1, b"x" * MAX_PAYLOAD_SIZE) == 0
+    assert f.append(1, b"x" * MAX_PAYLOAD_SIZE) == base
 
 
 def test_disk_log_satisfies_the_protocol(tmp_path):

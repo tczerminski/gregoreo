@@ -162,7 +162,7 @@ class MemoryRecordFile:
                 # thing, anything valid after it means acknowledged data was
                 # damaged and cutting would lose it.
                 if strict or i != len(entries) - 1:
-                    raise WalCorrupted(f"WAL corrupted at offset {lsn}")
+                    raise WalCorrupted(f"WAL corrupted at LSN {lsn}")
                 if not cut:
                     self._torn_at = lsn
                     return
@@ -203,7 +203,7 @@ class MemoryRecordFile:
         if not boundary and start < end:
             # A start inside a record is not a record: the disk WAL would read
             # garbage there and report corruption, so the model does too.
-            raise WalCorrupted(f"WAL corrupted at offset {start}")
+            raise WalCorrupted(f"WAL corrupted at LSN {start}")
 
 
 class MemoryMedium:

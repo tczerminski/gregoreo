@@ -77,8 +77,8 @@ class WalCorrupted(Exception):
 
 
 class _InvalidRecord(Exception):
-    def __init__(self, offset: int) -> None:
-        self.offset = offset
+    def __init__(self, lsn: int) -> None:
+        self.lsn = lsn
 
 
 def _checksum(payload: bytes, rtype: int, lsn: int) -> int:
@@ -138,6 +138,7 @@ class WriteAheadLog:
                 raise
         self._lsn: int | None = None
         self._torn_at: int | None = None
+        self._sync_failed = False
 
     @property
     def end(self) -> int:
@@ -149,8 +150,30 @@ class WriteAheadLog:
     def close(self) -> None:
         self._ops.close(self._fd)
 
+    def _check_synced(self) -> None:
+        # fsyncgate: after a failed fsync, Linux may mark the dirty pages
+        # clean without ever writing them. This handle's view (the page
+        # cache) then holds bytes the disk may not: a recover() here would
+        # read them back and treat them as durable, and append after them.
+        # So a failed sync poisons the handle for good; only a fresh open in
+        # a new process, after the store's fail-stop, reads what the disk
+        # really has. PostgreSQL panics on a failed fsync for the same
+        # reason. Options were retrying the sync (it reports success on the
+        # pages it dropped) or recovering in place (above); both trust data
+        # the kernel already lost.
+        if self._sync_failed:
+            raise OSError("WAL - a sync failed; only a new process may reopen this file")
+
+    def _sync(self) -> None:
+        try:
+            self._ops.fsync(self._fd)
+        except BaseException:
+            self._sync_failed = True
+            raise
+
     def append(self, rtype: int, payload: bytes) -> int:
         """Write one record durably; returns its LSN once it is on disk."""
+        self._check_synced()
         lsn = self.end
         if len(payload) > MAX_PAYLOAD_SIZE:
             raise ValueError("WAL - payload too large")
@@ -160,8 +183,9 @@ class WriteAheadLog:
         # the file), and a record written after them would sit at an offset
         # its LSN doesn't name: recovery would take it for a torn tail and
         # cut it, an acknowledged record lost. Refused instead, until
-        # recover() cuts the unacknowledged bytes. One fstat per append,
-        # nothing beside the sync.
+        # recover() cuts the unacknowledged bytes (after a short write; a
+        # failed sync is final for the handle, see _check_synced). One
+        # fstat per append, nothing beside the sync.
         if self._ops.fstat_size(self._fd) != lsn - self._base:
             raise OSError("WAL - the file does not end at the log's end; recover it")
         header = _HEADER.pack(_checksum(payload, rtype, lsn), len(payload), lsn, rtype)
@@ -181,7 +205,7 @@ class WriteAheadLog:
         # reach the disk out of order and break the torn-tail rule. Skipping
         # the sync for "unimportant" records (Delivered, say) is out for the
         # same reason: a later synced record after an unsynced one breaks it.
-        self._ops.fsync(self._fd)
+        self._sync()
         self._lsn = lsn + wrote
         return lsn
 
@@ -198,6 +222,7 @@ class WriteAheadLog:
         until then the file is not recovered: append refuses, read stops at
         the tail.
         """
+        self._check_synced()
         self._lsn = None
         self._torn_at = None
         end = self._base + self._ops.fstat_size(self._fd)
@@ -205,22 +230,22 @@ class WriteAheadLog:
             yield from self._scan(self._base, end)
         except _InvalidRecord as invalid:
             if strict:
-                raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+                raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
             # Every append is synced before the next one starts, so a torn
             # write is always the last thing in the file. If any valid record
             # follows the invalid one, this was not a torn write: it is
             # corruption of acknowledged data, and truncating would lose it.
-            if self._valid_record_after(invalid.offset, end):
-                raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+            if self._valid_record_after(invalid.lsn, end):
+                raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
             if not cut:
-                self._torn_at = invalid.offset
+                self._torn_at = invalid.lsn
                 return
             # A torn tail was never acknowledged (its append didn't return),
             # so cutting it off loses nothing anyone was promised. The other
             # option, refusing to start, would turn every power cut during a
             # write into manual work.
-            self._truncate(invalid.offset)
-            end = invalid.offset
+            self._truncate(invalid.lsn)
+            end = invalid.lsn
         self._lsn = end
 
     def cut_tail(self, at: int | None = None) -> None:
@@ -235,7 +260,7 @@ class WriteAheadLog:
             at = self._torn_at
         else:
             valid = self._torn_at if self._torn_at is not None else self.end
-            # A record's LSN is its offset, so scanning from `at` to the
+            # A record's LSN names its position, so scanning from `at` to the
             # valid end succeeds exactly when a record starts there.
             try:
                 if not self._base <= at <= valid:
@@ -258,13 +283,14 @@ class WriteAheadLog:
         A `start` before the base is no record's, as one inside a record:
         WalCorrupted, as on the model.
         """
+        self._check_synced()
         stop = self._torn_at if self._torn_at is not None else self.end
         try:
             if start < self._base:
                 raise _InvalidRecord(start)
             yield from self._scan(start, stop)
         except _InvalidRecord as invalid:
-            raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
+            raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
 
     def _valid_record_after(self, lsn: int, end: int) -> bool:
         """Whether any valid record starts after `lsn`.
@@ -318,4 +344,4 @@ class WriteAheadLog:
 
     def _truncate(self, lsn: int) -> None:
         self._ops.truncate(self._fd, lsn - self._base)
-        self._ops.fsync(self._fd)
+        self._sync()

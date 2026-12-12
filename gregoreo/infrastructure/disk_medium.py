@@ -125,6 +125,20 @@ class DiskMedium:
         except BaseException:
             self._ops.close(fd)
             raise
+        # The root's entries, once, now that this medium owns them: a
+        # previous process may have created audit.log or a series.*.catalog
+        # and died before its sync of the root returned, so the entry may
+        # still be only in the page cache. Without this, only TenantLog's
+        # open order (which happens to create another root file, and sync,
+        # before relying on one) would cover it; options were that implicit
+        # cover or one sync per process start (this), which holds whatever
+        # order a later caller opens files in. wal/ gets the same once its
+        # first segment is opened (_ensure_wal_dir).
+        try:
+            self._ops.sync_directory(self._dir)
+        except BaseException:
+            self._ops.close(fd)
+            raise
         self._lock: int | None = fd
         # Whether wal/ was made durable by this medium. Once per medium, not
         # "if it is missing": a previous process may have created it and

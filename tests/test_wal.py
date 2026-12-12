@@ -173,35 +173,63 @@ def _fail(fd):
     raise OSError("fsync failed")
 
 
-@pytest.mark.parametrize(
-    ("failure", "kept"),
-    [({"write": lambda fd, data: os.write(fd, data[:3])}, 1), ({"fsync": _fail}, 2)],
-    ids=["short write", "failed sync"],
-)
-def test_after_a_failed_append_the_log_refuses_until_recovered(path, failure, kept):
-    # The bytes of a failed append may be in the file (a short write) or
-    # in it but not durable (a failed sync): either way the file no longer
-    # ends at the log's end. Appending after them would put a record at an
-    # offset its LSN doesn't name, read back as a torn tail and cut: an
-    # acknowledged record lost. So the next append refuses, and recovery
-    # makes the log writable again: it cuts a torn record, and keeps a whole
-    # one whose sync failed, as after a crash between write and sync.
+def test_after_a_short_write_the_log_refuses_until_recovered(path):
+    # A short write's bytes are in the file, so it no longer ends at the
+    # log's end. Appending after them would put a record at an offset its
+    # LSN doesn't name, read back as a torn tail and cut: an acknowledged
+    # record lost. So the next append refuses, and recovery, which cuts the
+    # torn bytes, makes the log writable again.
     ops = _Ops()
     log = _wal_with(path, ops)
     first = log.append(0, b"first")
     end = log.end
-    ops._write, ops._fsync = failure.get("write"), failure.get("fsync")
-    with pytest.raises(OSError):
+    ops._write = lambda fd, data: os.write(fd, data[:3])
+    with pytest.raises(OSError, match="short write"):
         log.append(0, b"failed")
-    ops._write = ops._fsync = None
+    ops._write = None
     assert log.end == end
     with pytest.raises(OSError, match="does not end"):
         log.append(0, b"after")
-    assert [lsn for lsn, _, _ in log.recover()] == [first, end][:kept]
-    resumed = log.end
-    assert resumed == end + (kept - 1) * (HEADER_SIZE + len(b"failed"))
-    assert log.append(0, b"after") == resumed
+    assert [lsn for lsn, _, _ in log.recover()] == [first]
+    assert log.end == end
+    assert log.append(0, b"after") == end
     log.close()
+
+
+@pytest.mark.parametrize("where", ["append", "truncate"])
+def test_after_a_failed_sync_the_handle_refuses_everything(path, where):
+    # fsyncgate: after a failed fsync, Linux may mark the pages clean
+    # without writing them, so this handle's page cache can hold what the
+    # disk doesn't. Recovering in place would read it back as durable;
+    # only a fresh open (a new process, after the fail-stop) may read the
+    # file again. Whether the record survived is then the disk's answer.
+    ops = _Ops()
+    log = _wal_with(path, ops)
+    first = log.append(0, b"first")
+    if where == "truncate":
+        with open(path, "ab") as raw:
+            raw.write(b"\x07" * 5)  # a torn tail for recover() to cut, and sync
+        recovering = log.recover()
+        ops._fsync = _fail
+        with pytest.raises(OSError, match="fsync failed"):
+            list(recovering)
+    else:
+        ops._fsync = _fail
+        with pytest.raises(OSError, match="fsync failed"):
+            log.append(0, b"failed")
+    ops._fsync = None
+    for call in (
+        lambda: log.append(0, b"after"),
+        lambda: list(log.read()),
+        lambda: list(log.recover()),
+    ):
+        with pytest.raises(OSError, match="a sync failed"):
+            call()
+    log.close()
+    fresh = WriteAheadLog(path)
+    assert [lsn for lsn, _, _ in fresh.recover()][0] == first
+    fresh.append(0, b"after")
+    fresh.close()
 
 
 def test_an_append_to_a_file_that_grew_under_the_log_is_refused(path, wal):

@@ -117,13 +117,43 @@ def test_reopening_a_file_changes_no_directory_entry(tmp_path):
     assert [c[0] for c in ops.calls if c[0] in ("open", "create")] == ["open", "open"]
 
 
-def test_a_failing_directory_sync_fails_the_open_and_leaks_nothing(tmp_path):
-    class Failing(FileOps):
-        def sync_directory(self, path):
-            raise OSError("sync failed")
+class _FailingSync(FileOps):
+    fail = False
 
+    def sync_directory(self, path):
+        if self.fail:
+            raise OSError("sync failed")
+        super().sync_directory(path)
+
+
+def test_opening_the_medium_syncs_the_root_once(tmp_path):
+    # A previous process may have created audit.log or a catalog and died
+    # before its root sync returned: this medium makes the root's entries
+    # durable before anything relies on them, whatever it opens first.
+    ops = Recording()
+    with DiskMedium(tmp_path, base_of, ops=ops) as m:
+        assert ops.calls == [("open", str(tmp_path)), ("sync_directory", str(tmp_path))]
+        ops.calls.clear()
+        m.names()
+        assert ops.calls == []
+
+
+def test_a_root_that_cannot_be_synced_is_not_opened(tmp_path):
+    ops = _FailingSync()
+    ops.fail = True
     before = len(os.listdir("/dev/fd"))
-    with DiskMedium(tmp_path, base_of, ops=Failing()) as m:
+    with pytest.raises(OSError, match="sync failed"):
+        DiskMedium(tmp_path, base_of, ops=ops)
+    assert len(os.listdir("/dev/fd")) == before
+    with DiskMedium(tmp_path, base_of) as m:  # nor left locked
+        assert m.names() == []
+
+
+def test_a_failing_directory_sync_fails_the_open_and_leaks_nothing(tmp_path):
+    ops = _FailingSync()
+    before = len(os.listdir("/dev/fd"))
+    with DiskMedium(tmp_path, base_of, ops=ops) as m:
+        ops.fail = True
         with pytest.raises(OSError, match="sync failed"):
             m.open(catalog_name(0))
         with pytest.raises(OSError, match="sync failed"):
