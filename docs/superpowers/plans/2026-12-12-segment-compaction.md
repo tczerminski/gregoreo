@@ -386,7 +386,14 @@ with the user" and both "Settled ..." sections bind every task.
     within the TTL); a close-and-reopen at random hours changes nothing;
     and bytes on the medium stay bounded (sublinear in simulated time once
     retention starts). A Hypothesis variant draws scrape gaps, series that
-    appear and disappear, and `RetentionForced` from a disk limit.
+    appear and disappear, and `RetentionForced` from a disk limit. The run
+    also drops series (TTL and operator `drop_series`) mid-way, so
+    `read_series` must exclude them in both forms, and adds a check
+    mid-run, so warm-up from the hot tail meets compacted history. A twin
+    store on a `KeepingLog` (never compacts, same facts) runs the same
+    script; at every checkpoint both have identical pending notifications,
+    audit and `status_view`, which is the time-lapse form of the
+    equivalence machine.
   - Equivalence: add a `compact` rule to the retention and snapshot
     machines; the reference store (on `KeepingLog`) gets the same
     `SegmentCompacted` facts through the same store calls (its log is a
