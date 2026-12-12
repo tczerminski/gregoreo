@@ -263,7 +263,7 @@ def test_independent_by_is_sorted_unique_and_part_of_the_definition():
 
 
 def test_empty_independent_by_keeps_the_old_version():
-    # The versions every check had before independent_by existed (Task 3):
+    # The versions every check had before independent_by existed (docs/adr/0028):
     # existing identities don't change, so no store closes and re-announces.
     assert "independent_by" not in cpu_high().definition()
     assert cpu_high().version == "b7efa183229a3d7b"

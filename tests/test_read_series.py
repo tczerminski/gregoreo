@@ -11,7 +11,7 @@ restart, ADR 0029).
 
 The claim under test is the spec's anti-goal "a second source of truth":
 the form a segment is in changes no read. So the differential below is
-three-way (ruling R39), so that it doesn't only compare the read code
+three-way, so that it doesn't only compare the read code
 with itself: the same store before and after compacting, the store
 against its never-compacting twin (tests/stores.py's KeepingLog), and both
 against a plain list of the samples written.
@@ -451,7 +451,7 @@ def test_the_store_resolves_the_matcher_and_leaves_dropped_series_out():
 
 
 def test_the_store_answers_what_a_restart_answers_past_the_ttl():
-    # Live equals restart (ADR 0029, amendment; ruling R38): an idle tenant's
+    # Live equals restart (ADR 0029, amendment): an idle tenant's
     # segments past the TTL are not deleted until a roll, but the store
     # reads none of their samples, as a store restarted now replays them and
     # evicts. The log's read is a plain read with no clock: it returns them.
@@ -479,7 +479,7 @@ def test_the_store_answers_what_a_restart_answers_past_the_ttl():
 
 # --- the differential -------------------------------------------------------------
 #
-# Ruling R39: three ways. (1) The same store's read before and after
+# Three ways. (1) The same store's read before and after
 # compacting every compactable segment: what compaction is claimed not to
 # change. (2) The store against its never-compacting twin (KeepingLog): the
 # same records at the same LSNs, one with `.col` segments, one without.

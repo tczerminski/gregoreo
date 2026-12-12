@@ -510,7 +510,7 @@ def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again():
 
 
 def test_an_unfinished_write_whose_check_is_gone_is_cut_and_the_next_start_succeeds():
-    # R13: the exact sequence. A crash in the middle of the drop's audit
+    # The exact sequence: a crash in the middle of the drop's audit
     # write; a restart with a config that lacks the check, so its closing
     # can't be derived again; then a second restart. The torn write is cut
     # like a torn tail, the drop itself is derived again, and the file stays
@@ -555,7 +555,7 @@ def test_records_of_one_write_are_cut_at_the_chunk_size():
 
 
 def test_a_write_deciding_many_alerts_adds_one_audit_record():
-    # R12, group commit (docs/adr/0013): one store write, one audit record,
+    # Group commit (docs/adr/0013): one store write, one audit record,
     # one sync, however many decisions it made; the same for the delivery
     # round, a drop and a retention pass.
     per_host = ThresholdCheck("hot", CPU, 50.0, independent_by=["host"])
@@ -1257,8 +1257,9 @@ def test_a_damaged_problem_entry_is_corruption(kind, body, match):
 
 
 def test_a_log_holding_problem_facts_recovers_with_their_audit_entries():
-    # Task 1 left such a log unrecoverable with an audit: no encoder. The
-    # facts are appended through the log API, as the store will (Task 3).
+    # A log holding problem facts must recover with its audit, so each fact
+    # has an audit encoder (docs/adr/0038). The facts are appended through
+    # the log API, as the store appends them.
     m = MemoryMedium()
     log = TenantLog(m, 4096, new_log_id=lambda: snap.LOG_A)
     list(log.recover()[1])

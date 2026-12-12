@@ -343,13 +343,13 @@ def test_a_plain_projection_still_warms_up_from_the_whole_log():
 
 
 def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh():
-    # Ruling R28. A config drops X at one restart and brings it back at the
-    # next, with no roll in between: the newest snapshot still has a section
-    # for X, written by the object that ran before X went. CheckRemoved
-    # closed that identity; the X that comes back is a new check and warms
-    # up from the hot tail, as any first-time add does. Restoring the old
-    # section would give it a memory reaching back past the hot tail, across
-    # a time it did not exist.
+    # docs/adr/0040, "The hot tail". A config drops X at one restart and brings
+    # it back at the next, with no roll in between: the newest snapshot still
+    # has a section for X, written by the object that ran before X went.
+    # CheckRemoved closed that identity; the X that comes back is a new check
+    # and warms up from the hot tail, as any first-time add does. Restoring the
+    # old section would give it a memory reaching back past the hot tail,
+    # across a time it did not exist.
     m = MemoryMedium()
     written = []
     with open_memory_store(m, [SeenCheck()], segment_size=_SEGMENT) as store:

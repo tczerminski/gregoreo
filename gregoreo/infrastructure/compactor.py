@@ -74,10 +74,10 @@ TIMEOUT_S = 600.0
 # rolls' worth for a busy tenant and nothing for compaction's purpose
 # (disk, over days). Checked at the next trigger, never by a timer of its
 # own (see `maybe_start`). Only for the same segment: a job cancelled by
-# retention (its segment gone) lets the next one start at once
-# (`_given_up`). The cost, by ruling R36: compaction goes oldest first, so
-# while one segment keeps failing every newer one waits behind it, until
-# retention deletes it (with no TTL, for good); each WARNING names it and
+# retention (its segment gone) lets the next one start at once (`_given_up`).
+# The cost (docs/adr/0040, head-of-line blocking): compaction goes oldest
+# first, so while one segment keeps failing every newer one waits behind it,
+# until retention deletes it (with no TTL, for good); each WARNING names it and
 # that backlog.
 RETRY_AFTER_S = 60.0
 
@@ -169,7 +169,7 @@ class Compactor:
     """Starts a job when a segment is compactable, and drives it on the writer thread.
 
     See the module docstring. Why the build's interface is (`build`,
-    `segment_path`, `log_id`) and not one callable of the start (ruling R4):
+    `segment_path`, `log_id`) and not one callable of the start:
     a spawn pool pickles what it runs, by name, so the build must be a
     module-level function with plain arguments, and the path depends on
     the start. `executor_factory` makes the pool (a fresh one after a

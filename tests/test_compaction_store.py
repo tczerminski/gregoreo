@@ -294,10 +294,10 @@ def test_retention_cancels_compaction(how):
 def test_retention_of_an_older_segment_leaves_the_open_job_alone():
     # Retention deletes the oldest segment, a `.col` already, while the next
     # one's job is open: that job is not the deleted segment's, so it goes on
-    # and commits. (Task 8 interleaves slices with batches: this is the
-    # ordinary case, not a corner.) A store that forgot every job at any
-    # delete would answer False here and leave the log's job open: an
-    # orphan partial `.col`, and compactable() None until a restart.
+    # and commits. (serve's Compactor interleaves slices with batches: this is
+    # the ordinary case, not a corner.) A store that forgot every job at any
+    # delete would answer False here and leave the log's job open: an orphan
+    # partial `.col`, and compactable() None until a restart.
     m, clock = MemoryMedium(), Clock(0)
     store = _store(m, clock=clock, retention=Retention(ttl_ms=98))
     for t in (1, 2, 3):  # three closed segments, one batch each
@@ -322,7 +322,8 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
     # The store's whole job under SQLite-style failures (tests/faults.py):
     # rolls, then begin, slices, commit (the fact, synced and audited) and
     # the `.seg`'s delete, failing at every write and every delete in turn
-    # (Task 5 sweeps the log's steps; this sweeps the store's). After each,
+    # (test_compaction_crashes.py sweeps the log's steps; this sweeps the
+    # store's). After each,
     # a restart must find what the run wrote durably, unchanged by
     # compaction: the records, the audit with the fact exactly when the
     # fact is in the log, one form per segment, no `.col` without its fact,

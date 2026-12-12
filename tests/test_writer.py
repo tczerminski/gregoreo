@@ -180,7 +180,7 @@ def _join(thread):
 
 
 def _outcome(result: BatchResult) -> tuple:
-    """A request's answer without LSNs (ruling R2): those depend on grouping by design.
+    """A request's answer without LSNs: those depend on grouping by design.
 
     Which samples were written, which were duplicates, which a non-leader's
     (docs/adr/0034), and why each rejected one was: everything the HTTP

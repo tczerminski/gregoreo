@@ -397,11 +397,11 @@ def test_child_dies_then_retries(tmp_path, caplog):
 
 
 def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay(caplog):
-    # Ruling R36: oldest first, so a segment that never builds blocks every
-    # newer one until retention deletes it (with no TTL, for good). Accepted
-    # (skipping it would leave a `.seg` among `.col`s), and made visible:
-    # one WARNING per retry delay, naming the stuck segment and the backlog
-    # behind it, growing as segments roll.
+    # Head-of-line blocking (docs/adr/0040): oldest first, so a segment that
+    # never builds blocks every newer one until retention deletes it (with no
+    # TTL, for good). Accepted (skipping it would leave a `.seg` among
+    # `.col`s), and made visible: one WARNING per retry delay, naming the stuck
+    # segment and the backlog behind it, growing as segments roll.
     caplog.set_level(logging.WARNING, _COMPACTOR)
     m = MemoryMedium()
     store = _store(m)
@@ -1159,12 +1159,13 @@ class _WriterLapse(TimeLapse):
 @given(hours=hours_drawn(), limit=LIMITS)
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_through_the_writer(hours, limit):
-    # Task 7's drawn time-lapse (eight hours, a TTL of two, 16 KiB segments,
-    # drops, restarts, a check added, a disk limit when drawn), every
-    # checkpoint and final assertion, with the subject's compactions
-    # queue-driven: after each batch the writer's after_batch starts a job,
-    # whose steps run as posted items. The default run: some 5 s. Not the
-    # fixed day of the brief: a TTL of a day means a one-day script reaches
+    # test_compaction_store.py's drawn time-lapse (eight hours, a TTL of two,
+    # 16 KiB segments, drops, restarts, a check added, a disk limit when
+    # drawn), every checkpoint and final assertion, with the subject's
+    # compactions queue-driven: after each batch the writer's after_batch
+    # starts a job, whose steps run as posted items. The default run: some 5 s.
+    # Not the fixed day of the brief: a TTL of a day means a one-day script
+    # reaches
     # no retention, and the drawn script reaches retention, forced deletions
     # and resends in a few simulated hours. The fixed two days and the week
     # run below, under -m timelapse. Inline builds, so the run is

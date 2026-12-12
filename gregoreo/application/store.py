@@ -849,8 +849,8 @@ class TimeSeriesStore:
         # decides which samples exist and strips the replica label, so the
         # registry sees one series per pair. Only a sample the registry then
         # takes elects or moves anything: when it refuses one, or finds it a
-        # duplicate (ruling R15: replay never sees a duplicate, so live must
-        # not count one either), the HA decision is undone and its change
+        # duplicate (replay never sees a duplicate, so live must not count
+        # one either: docs/adr/0034), the HA decision is undone and its change
         # discarded, as a definition is undone for a sample the log can't
         # encode. A change goes before its sample, in the same entry list, so
         # both are in one record: durable together or not at all.
@@ -1249,12 +1249,12 @@ class TimeSeriesStore:
     #
     # docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
     # protocol: build, verify, commit". A builder outside the writer thread
-    # (the Compactor's child process, Task 8; tests build in-process) turns a
-    # closed `.seg` into `.col` records; the writer thread, between batches,
-    # calls these to begin the job, write the records in slices, and commit.
-    # Each is a step of its own, not one call: so no batch waits behind a
-    # whole segment's writes (the spec's "bounded slices"), and so the
-    # medium tests and the sweeps drive every step deterministically.
+    # (the Compactor's child process, compactor.py; tests build in-process)
+    # turns a closed `.seg` into `.col` records; the writer thread, between
+    # batches, calls these to begin the job, write the records in slices, and
+    # commit. Each is a step of its own, not one call: so no batch waits behind
+    # a whole segment's writes (the spec's "bounded slices"), and so the medium
+    # tests and the sweeps drive every step deterministically.
     #
     # Writer thread only, like every write. A job is cancelled (False, and
     # the caller drops it) when its segment is gone (retention deleted it,
@@ -1277,9 +1277,10 @@ class TimeSeriesStore:
         but the newest closed that is still a `.seg`. Read-only.
 
         What the Compactor names in a WARNING when it gives up a job: oldest
-        first, a segment that fails holds back every one behind it (ruling
-        R36), and this is the cost. Bytes as `end - start`, a `.seg`'s size,
-        from what the log keeps in memory: nothing is read."""
+        first, a segment that fails holds back every one behind it
+        (docs/adr/0040, head-of-line blocking), and this is the cost. Bytes as
+        `end - start`, a `.seg`'s size, from what the log keeps in memory:
+        nothing is read."""
         waiting = [s for s in self._log.segments()[:-2] if not s.compacted]
         return len(waiting), sum(s.end - s.start for s in waiting)
 
@@ -1969,10 +1970,10 @@ class TimeSeriesStore:
         # is quarantined there like any other.
         #
         # Nor a check whose identity a ConfigApplied after the snapshot left
-        # out (ruling R28): a config removed it at one start and brought it
-        # back at a later one, with no roll in between, so the section is of
-        # the object that ran before it went. CheckRemoved closed that
-        # identity; the one back is a new check and warms up from the hot
+        # out (docs/adr/0040, "The hot tail"): a config removed it at one start
+        # and brought it back at a later one, with no roll in between, so the
+        # section is of the object that ran before it went. CheckRemoved closed
+        # that identity; the one back is a new check and warms up from the hot
         # tail, as any first-time add does (checks work on fresh data, the
         # segment compaction spec's "Settled after the revisit's builder
         # check"). Options were keeping the section (its memory would reach

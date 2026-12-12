@@ -277,8 +277,8 @@ class CachingOps(FileOps):
         # recovery treats any partial tail alike) or none, which would never
         # put a partial record where recovery has to cut it. What half can't
         # show, a tail of zeros (a size extended before its data) or a tear
-        # exactly on a header's boundary, is the LazyFS job's (Task 5), on a
-        # real filesystem's own idea of a partial write.
+        # exactly on a header's boundary, is the LazyFS job's (tests/lazyfs),
+        # on a real filesystem's own idea of a partial write.
         wrote = len(data) // 2 if failing else len(data)
         file.data += data[:wrote]
         if failing and self._dies:

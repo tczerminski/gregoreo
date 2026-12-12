@@ -431,8 +431,8 @@ class TenantLog:
         self._cols: set[int] = set()
         # Retained segments a durable SegmentCompacted names: compacted for
         # good, so never compactable again, whichever form holds them (a
-        # reference log that keeps the `.seg`, Task 7's KeepingLog, keeps
-        # the fact too). Filled by recovery and by `append`.
+        # reference log that keeps the `.seg`, tests/stores.py's KeepingLog,
+        # keeps the fact too). Filled by recovery and by `append`.
         self._facts: dict[int, SegmentCompacted] = {}
         self._compaction: _Compaction | None = None
         # Recovery only: what was found of the `.col` files (the verified
@@ -541,14 +541,14 @@ class TenantLog:
         """ValueError unless `fact` commits the open compaction: its segment, sealed,
         with the sealed `.col`'s hash and the segment's end, not named before.
 
-        Checked before it is written: recovery refuses a log whose fact names
-        a segment twice, has another end, or names a `.col` that is missing,
-        unfinished or of another hash, so writing one would turn a caller's
-        bug into a log that never starts again. Options were checking only
-        the segment (start, end, not named: what this did, leaving the hash
-        to the store, which recovery then trusted to have got it right) or
-        everything recovery will check (this). One method, so a reference
-        log that writes no `.col` (Task 7's KeepingLog) overrides only this.
+        Checked before it is written: recovery refuses a log whose fact names a
+        segment twice, has another end, or names a `.col` that is missing,
+        unfinished or of another hash, so writing one would turn a caller's bug
+        into a log that never starts again. Options were checking only the
+        segment (start, end, not named: what this did, leaving the hash to the
+        store, which recovery then trusted to have got it right) or everything
+        recovery will check (this). One method, so a reference log that writes
+        no `.col` (tests/stores.py's KeepingLog) overrides only this.
         """
         if fact.start in self._facts:
             raise ValueError(f"segment {fact.start} is already compacted")
@@ -1030,7 +1030,8 @@ class TenantLog:
         """
         names = self._medium.names()
         # A segment is a `.seg`, a `.col`, or both (a compaction not yet
-        # settled): read from the `.seg` while there is one (ruling R2: both
+        # settled): read from the `.seg` while there is one (docs/adr/0040,
+        # "Recovery": both
         # hold the same records, and only a fact read later says which holds),
         # through its `.col` otherwise. Which one holds is settled once the
         # whole log was read (_settle_forms).
@@ -1227,8 +1228,9 @@ class TenantLog:
         """A segment's snapshot, or None if the segment ends before its end."""
         if start in self._cols:
             # The segment's head is in its `.col` verbatim, after COL_HEADER
-            # (ruling R9): read as a `.seg`'s, without expanding the rest. A
-            # `.col` is always read strict: it is whole, or refused.
+            # (docs/adr/0040, "The `.col` is a record file"): read as a
+            # `.seg`'s, without expanding the rest. A `.col` is always read
+            # strict: it is whole, or refused.
             reader = SegmentReader(self._col_records(self._files[start], start)[1:])
         else:
             # Not cut: the newest segment is read again by _replay, or deleted.
@@ -1248,10 +1250,11 @@ class TenantLog:
     def _segment_records(self, start: int, *, closed: bool) -> Iterator[tuple[int, int, bytes]]:
         """A segment's records for the replay: a `.seg`'s as read, a `.col`'s expanded.
 
-        A `.col` only holds a segment with no `.seg` (ruling R2), so it is
-        the only copy: read strict and whole, its physical and chain hashes
-        checked by `expand`, which also holds it in memory whole (ruling
-        R12). What it verified to is noted for _settle_forms.
+        A `.col` only holds a segment with no `.seg` (docs/adr/0040,
+        "Recovery"), so it is the only copy: read strict and whole, its
+        physical and chain hashes checked by `expand`, which also holds it in
+        memory whole (a known cost, docs/adr/0040, "Consequences"). What it
+        verified to is noted for _settle_forms.
         """
         if start not in self._cols:
             return self._files[start].recover(strict=closed, cut=False)
@@ -1294,10 +1297,10 @@ class TenantLog:
         and leave the other for finish_recovery to delete; WalCorrupted, changing
         nothing on the medium, if neither may hold it.
 
-        After the whole log was read (ruling R2): a SegmentCompacted lives in
-        a newer segment than the one it names, so a segment's form can only
-        be settled once every fact was met. Before any repair: a refusal here
-        leaves the log as found.
+        After the whole log was read (docs/adr/0040, "Recovery"): a
+        SegmentCompacted lives in a newer segment than the one it names, so a
+        segment's form can only be settled once every fact was met. Before any
+        repair: a refusal here leaves the log as found.
         """
         first = next(iter(self._files))
         named: dict[int, SegmentCompacted] = {}
@@ -1382,11 +1385,11 @@ class TenantLog:
         """Which form holds segment `start`: "seg" or "col"; WalCorrupted if neither may.
 
         The spec's "Recovery": a durable SegmentCompacted says the `.col`
-        holds, and then it must be there, whole and the one the fact names
-        (its physical hash); without one, the `.seg` holds, and a `.col`
-        without a `.seg` is what no crash of ours leaves (the `.seg` goes
-        only after the fact). One method, so a reference log that keeps the
-        `.seg` under the same facts (Task 7's KeepingLog) overrides only this.
+        holds, and then it must be there, whole and the one the fact names (its
+        physical hash); without one, the `.seg` holds, and a `.col` without a
+        `.seg` is what no crash of ours leaves (the `.seg` goes only after the
+        fact). One method, so a reference log that keeps the `.seg` under the
+        same facts (tests/stores.py's KeepingLog) overrides only this.
         """
         if fact is None:
             if not has_seg:

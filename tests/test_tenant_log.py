@@ -703,7 +703,8 @@ def test_recovery_with_both_forms_by_fact_keeps_the_col():
     log = TenantLog(m, segment_size=64)
     found = snap._files(m)
     assert [r.event for r in log.recover()[1]] == [*(r.event for r in before), fact]
-    # Read from the `.seg` (ruling R2); the `.seg` goes only in finish_recovery.
+    # Read from the `.seg` (docs/adr/0040, "Recovery"); the `.seg` goes only in
+    # finish_recovery.
     assert snap._files(m) == found
     log.finish_recovery()
     assert _segment(0) not in m.names()

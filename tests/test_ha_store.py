@@ -183,7 +183,7 @@ def test_a_non_leader_s_sample_is_answered_as_accepted():
 
 
 def test_a_duplicate_elects_no_leader():
-    # Ruling R15: replay never sees a duplicate, so live must not count one.
+    # Replay never sees a duplicate, so live must not count one (docs/adr/0034).
     # A cluster's series written while HA was off has no leader; the same
     # sample sent again by a replica, now with HA on, is a duplicate.
     m = MemoryMedium()

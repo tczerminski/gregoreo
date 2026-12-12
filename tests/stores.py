@@ -246,7 +246,7 @@ def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int
     """Compact one segment through the store's protocol, built in this process; its
     start, or None if nothing is compactable.
 
-    What the Compactor's child process will do (Task 8), without one: read
+    What the Compactor's child process does (compactor.py), without one: read
     the closed `.seg` by name, `compacted.build` it, then drive the store's
     begin, `slices` writes and commit, as the writer thread does between
     batches. `start`: which segment (by default the store's compactable

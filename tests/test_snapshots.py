@@ -1320,7 +1320,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
           log that could tell the two apart; it is a test tool, and
           at-least-once delivery covers what the older memory may decide
           again. A check a config removed and a later one brought back,
-          with no roll in between, is not restored (ruling R28, _hold): the
+          with no roll in between, is not restored (docs/adr/0040, "The hot
+          tail"; _hold): the
           ConfigApplied that removed it follows the snapshot;
         - else one running before this start (configured at the last one,
           or subscribed since) goes on: it is quarantined, whose decisions
@@ -1457,7 +1458,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 store.subscribe(_sub() if store is subject else _warming_from(_sub(), since))
 
     # Compaction, a step at a time, as the writer thread will take it between
-    # batches (Task 8): begin, slices, then commit or abort, each its own
+    # batches (compactor.py): begin, slices, then commit or abort, each its own
     # rule, so batches, rolls, retention, restarts and crashes land while a
     # job is open. The subject builds a `.col`; the reference takes the same
     # calls (KeepingLog): the same answers, the same fact at the same LSN,

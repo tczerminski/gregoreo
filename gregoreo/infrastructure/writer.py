@@ -163,7 +163,7 @@ def nothing_after_a_batch() -> None:
     """`after_batch`'s default: a writer with no compactor."""
 
 
-def exit_process() -> None:  # pragma: no cover (it would end the test run, ruling R3)
+def exit_process() -> None:  # pragma: no cover (it would end the test run)
     """Fail-stop's default: exit at once with EX_SOFTWARE (70), so the supervisor restarts us.
 
     `os._exit`, not `sys.exit`: it is called on the writer thread, where

@@ -107,7 +107,7 @@ def _size(m: MemoryMedium) -> int:
 
 @pytest.mark.parametrize("seed", range(50))
 def test_retention_does_not_change_any_decision(seed):
-    # Task 6's workload: 100 batches of 20 series around both checks'
+    # The workload: 100 batches of 20 series around both checks'
     # threshold, a notifier failing one call in ten. The clock follows the
     # data, and a TTL of 10 ms keeps about ten batches: most segments are
     # deleted during the run. A has no retention, B has.
@@ -897,12 +897,12 @@ class KeepAll(snap.Reference):
 
 
 class RetentionEquivalence(snap.SnapshotEquivalence):
-    """Task 6's machine with retention: the subject restarts from snapshots and
-    deletes segments past a TTL at every roll; the reference replays the whole
-    log and deletes none (it has the same retention, so it decides the same
-    drops, but its log ignores the deletes). Same input, same checks: the same
-    notifications, check states and bytes, but for the oldest segments the
-    subject deleted.
+    """The snapshot machine (tests/test_snapshots.py) with retention: the
+    subject restarts from snapshots and deletes segments past a TTL at every
+    roll; the reference replays the whole log and deletes none (it has the same
+    retention, so it decides the same drops, but its log ignores the deletes).
+    Same input, same checks: the same notifications, check states and bytes,
+    but for the oldest segments the subject deleted.
 
     Wall time follows the data, one batch per ms and no NaN. Most batches
     have every host, so every series has a sample per ms within the TTL.
@@ -919,11 +919,11 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     A `quiet` batch has h0 alone: the other hosts' series fall silent, and
     past the TTL a roll drops them (docs/adr/0030), on both stores alike.
 
-    HA pairs as in Task 6's machine, with leaders that must outlive the
+    HA pairs as in the snapshot machine, with leaders that must outlive the
     segments their changes were in: only the snapshots carry them past
     retention (docs/adr/0034).
 
-    Compaction as in Task 6's machine (its `compaction_*` rules): retention
+    Compaction as in the snapshot machine (its `compaction_*` rules): retention
     then deletes `.col` segments as it deletes `.seg` ones, and the segment
     of an open job, which cancels it; and the subject's kept segments
     compare with the reference's through what they expand to.
