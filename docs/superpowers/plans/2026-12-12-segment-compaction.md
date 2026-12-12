@@ -374,6 +374,19 @@ with the user" and both "Settled ..." sections bind every task.
     slice, then retention (TTL and forced) deletes it → `compaction_write`
     / `compaction_commit` return False, no `.col` left, recovery clean.
   - `test_commit_with_wrong_hash_aborts`.
+  - `test_time_lapse` (added 2026-12-12 at the user's request): a fake
+    clock (`open_tenant_store(..., clock=)`) drives several simulated days
+    of 15 s scrapes over a few dozen series on a `MemoryMedium`, with a
+    small `segment_size`, a TTL of about one day, and `compact_inline`
+    after every roll. At each simulated hour it asserts:
+    the active and newest closed segments are `.seg` and every older one is
+    `.col` (at most one compaction in progress); retention deleted exactly
+    the segments wholly past the TTL, in either form; `read_series` over a
+    random window equals a plain reference model (the list of samples
+    within the TTL); a close-and-reopen at random hours changes nothing;
+    and bytes on the medium stay bounded (sublinear in simulated time once
+    retention starts). A Hypothesis variant draws scrape gaps, series that
+    appear and disappear, and `RetentionForced` from a disk limit.
   - Equivalence: add a `compact` rule to the retention and snapshot
     machines; the reference store (on `KeepingLog`) gets the same
     `SegmentCompacted` facts through the same store calls (its log is a
@@ -431,6 +444,11 @@ with the user" and both "Settled ..." sections bind every task.
     submitted during the write are answered between slices.
   - `Writer.post` unit tests in `tests/test_writer.py`, including an
     exception → fail-stop path.
+  - `test_time_lapse_through_the_writer`: Task 7's `test_time_lapse`
+    scenario driven through a real `Writer` and `Compactor` (thread-pool
+    executor factory, deterministic), asserting the same layout invariant
+    at every checkpoint, so queue-driven compaction keeps up with rolls
+    and the `.seg` backlog stays bounded.
 - [ ] **Step 2:** `tests/test_kill9.py` and `tests/lazyfs/test_lazyfs.py`:
   run with a segment size small enough that several compactions happen
   during the run; assert at least one `.col` existed at some kill; the
