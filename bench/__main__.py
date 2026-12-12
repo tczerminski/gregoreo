@@ -65,6 +65,18 @@ def main() -> None:
         "--duration", default="17h", help="how long to record: 90s, 3m or 17h (default 17h)"
     )
     collect_p.add_argument("--out", type=Path, required=True, help="the corpus file to write")
+    compare_p = corpus_sub.add_parser(
+        "compare", help="replay a corpus into gregoreo and VictoriaMetrics and report bytes/sample"
+    )
+    compare_p.add_argument(
+        "corpus", type=Path, help="a corpus file, e.g. bench/corpus/node-15s.jsonl.zst"
+    )
+    compare_p.add_argument(
+        "--target",
+        type=int,
+        action="append",
+        help="samples per series per segment, repeatable (default: 26 64 512 4096)",
+    )
     args = parser.parse_args()
 
     if args.command == "run":
@@ -103,10 +115,19 @@ def main() -> None:
         from bench.compaction import run as run_compaction
 
         run_compaction(args.data, tuple(args.target or DEFAULT_TARGETS))
+    elif args.command == "corpus" and args.action == "compare":
+        from bench import corpus_compare
+
+        try:
+            result = corpus_compare.compare(
+                args.corpus, tuple(args.target or corpus_compare.DEFAULT_TARGETS)
+            )
+        except ValueError as error:
+            parser.error(str(error))
+        print(corpus_compare.write_report(result) / "CORPUS.md")
     elif args.command == "corpus":
         from bench.corpus_collect import collect, parse_duration
 
-        # Only `collect` exists for now; `compare` is added with the codec comparison.
         try:
             duration = parse_duration(args.duration)
         except ValueError as error:

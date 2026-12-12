@@ -7,7 +7,11 @@ replay's encoding is checked by other hands than the ones that read it in
 production.
 """
 
+import json
+import re
+import sys
 import threading
+import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
@@ -16,15 +20,17 @@ import cramjam
 import pytest
 
 import bench.corpus_compare as corpus_compare
-from bench.corpus import Corpus, CorpusSeries, bits_of
+from bench.corpus import Corpus, CorpusSeries, bits_of, corpus_digest, write_corpus
 from bench.corpus_collect import _WRITE_REQUEST
 from bench.corpus_compare import (
     GregoreoRow,
     VmRow,
+    compare,
     measure_gregoreo,
     measure_vm,
     parse_vm_activity,
     parse_vm_metrics,
+    render,
     requests,
     segment_size_for,
     shift,
@@ -500,3 +506,210 @@ def test_measure_vm_removes_its_container_when_a_write_is_refused(stub):
     with pytest.raises(OSError):
         measure_vm(synthetic(2, 5), runtime=runtime, clock=time_.clock, sleep=time_.sleep)
     assert runtime.removed
+
+
+# --- compare, render and the CLI: the two measurements are stubbed ---------------------
+
+NAN = 0x7FF8000000000000  # a plain quiet NaN, not Prometheus' stale marker
+
+
+def written(tmp_path, corpus):
+    path = tmp_path / "c.jsonl.zst"
+    write_corpus(path, corpus)
+    return path
+
+
+@pytest.fixture
+def stubbed(monkeypatch):
+    """`compare` with both measurements replaced; `seen` records what each was given."""
+    seen = {"gregoreo": [], "vm": []}
+
+    def fake_gregoreo(corpus, target, work, now_ms=None):
+        seen["gregoreo"].append((target, work, now_ms))
+        return GregoreoRow(target, 1000 * target, target * 0.9, 3, corpus.samples(), 2000, 5000)
+
+    def fake_vm(corpus, runtime=None, now_ms=None, **kwargs):
+        seen["vm"].append(now_ms)
+        return VmRow(corpus.samples(), corpus.samples() - 2, 3000, 600)
+
+    monkeypatch.setattr(corpus_compare, "measure_gregoreo", fake_gregoreo)
+    monkeypatch.setattr(corpus_compare, "measure_vm", fake_vm)
+    return seen
+
+
+def test_compare_gives_both_sides_one_hour_floored_now_and_records_it(tmp_path, stubbed):
+    path = written(tmp_path, synthetic(3, 10))
+    result = compare(path, (26, 64), work=tmp_path / "w")
+    now_ms = result["now_ms"]
+    assert now_ms % 3_600_000 == 0
+    assert abs(now_ms - time.time() * 1000) < 3_600_000 + 5_000
+    assert [t for t, _, _ in stubbed["gregoreo"]] == [26, 64]
+    assert {n for _, _, n in stubbed["gregoreo"]} == {now_ms}
+    assert stubbed["vm"] == [
+        now_ms
+    ]  # VictoriaMetrics runs once: its size does not depend on a target
+    assert result["now"] == datetime.fromtimestamp(now_ms / 1000, UTC).isoformat()
+
+
+def test_compare_gives_each_target_its_own_work_directory(tmp_path, stubbed):
+    compare(written(tmp_path, synthetic(3, 10)), (26, 64), work=tmp_path / "w")
+    works = [w for _, w, _ in stubbed["gregoreo"]]
+    assert len(set(works)) == 2 and all(w.parent == tmp_path / "w" for w in works)
+
+
+def test_compare_without_a_work_directory_makes_a_temporary_one(tmp_path, stubbed):
+    compare(written(tmp_path, synthetic(3, 10)), (26,))
+    ((_, work, _),) = stubbed["gregoreo"]
+    assert not work.exists()  # removed again: the caller kept no handle on it
+
+
+def test_compare_describes_the_corpus_and_both_sides(tmp_path, stubbed):
+    corpus = synthetic(3, 10)
+    result = compare(written(tmp_path, corpus), (26, 64), work=tmp_path / "w")
+    assert result["corpus"]["file"] == "c.jsonl.zst"
+    assert result["corpus"]["series"] == 3
+    assert result["corpus"]["samples"] == 30
+    assert result["corpus"]["stale_markers"] == 3
+    assert result["corpus"]["nans"] == 0
+    assert result["corpus"]["digest"] == corpus_digest(corpus)
+    assert result["corpus"]["interval_s"] == 15
+    first = result["gregoreo"][0]
+    assert first["target"] == 26 and first["segments"] == 3
+    assert first["block_b_per_sample"] == 2000 / 30
+    assert first["col_b_per_sample"] == 5000 / 30
+    assert result["victoria_metrics"]["b_per_sample"] == 3000 / 30
+    assert result["victoria_metrics"]["b_per_sample_with_index"] == 3600 / 30
+    assert result["victoria_metrics"]["rows"] == 28
+    json.dumps(result)  # the CLI writes it as JSON
+
+
+def test_compare_counts_nans_apart_from_stale_markers(tmp_path, stubbed):
+    base = synthetic(1, 4)
+    series = base.series[0]
+    bits = (series.bits[0], NAN, series.bits[2], STALE)
+    corpus = Corpus(base.meta, (CorpusSeries(series.labels, series.timestamps, bits),))
+    result = compare(written(tmp_path, corpus), (26,), work=tmp_path / "w")
+    assert (result["corpus"]["nans"], result["corpus"]["stale_markers"]) == (1, 1)
+
+
+def test_compare_refuses_a_target_below_one_before_measuring(tmp_path, stubbed):
+    with pytest.raises(ValueError, match="at least 1"):
+        compare(written(tmp_path, synthetic(3, 10)), (26, 0), work=tmp_path / "w")
+    assert stubbed == {"gregoreo": [], "vm": []}
+
+
+def result_for_render(**corpus_changes):
+    corpus = {
+        "file": "node-15s.jsonl.zst",
+        "digest": "ab" * 32,
+        "series": 1000,
+        "samples": 4_080_000,
+        "nans": 12,
+        "stale_markers": 345,
+        "interval_s": 15,
+    } | corpus_changes
+    rows = [
+        {
+            "target": t,
+            "segment_size": 1,
+            "measured_samples_per_series": t * 0.9,
+            "segments": 5,
+            "samples": 4_080_000,
+            "block_bytes": 1,
+            "col_bytes": 2,
+            "block_b_per_sample": 1.1 + t / 1e4,
+            "col_b_per_sample": 1.5 + t / 1e4,
+        }
+        for t in (26, 4096)
+    ]
+    vm = {
+        "samples_sent": 4_080_000,
+        "rows": 4_079_000,
+        "storage_bytes": 1,
+        "indexdb_bytes": 1,
+        "b_per_sample": 0.75,
+        "b_per_sample_with_index": 0.8,
+    }
+    return {
+        "now_ms": 1_700_000_000_000,
+        "now": "2023-11-14T22:00:00+00:00",
+        "corpus": corpus,
+        "gregoreo": rows,
+        "victoria_metrics": vm,
+    }
+
+
+def test_render_has_one_row_per_target_and_one_for_victoria_metrics():
+    text = render(result_for_render())
+    table = [line for line in text.splitlines() if line.startswith("|")]
+    header, rule, *body = table
+    for column in (
+        "target",
+        "measured samples/series",
+        "segments",
+        "blocks B/sample",
+        ".col B/sample",
+        "VM storage B/sample",
+        "VM with indexdb B/sample",
+        "VM rows vs sent",
+    ):
+        assert column in header
+    assert len(body) == 3
+    assert body[0].startswith("| 26 ") and body[1].startswith("| 4096 ")
+    assert body[2].startswith("| VictoriaMetrics")
+    assert "0.750" in body[2] and "0.800" in body[2] and "4079000 of 4080000" in body[2]
+    assert "1.103" in body[0] and "1.503" in body[0]  # gregoreo's two figures, three decimals
+
+
+def test_render_states_the_corpus_nan_and_stale_marker_counts():
+    text = render(result_for_render())
+    assert "4080000 samples" in text and "1000 series" in text
+    assert "12 NaN" in text and "345 stale" in text
+    assert "ab" * 32 in text
+    assert "2023-11-14T22:00:00+00:00" in text
+
+
+def test_render_says_the_whole_col_figure_carries_per_segment_overhead():
+    text = render(result_for_render())
+    assert "per-segment overhead" in text
+    assert "headline" in text and "storage bytes divided by the samples sent" in text
+    assert "indexdb" in text and "separately" in text
+    assert "few bytes" in text and "`now`" in text
+    assert "does not measure" in text
+
+
+def test_render_of_a_corpus_with_no_vm_rows_difference_says_all_rows_stored():
+    result = result_for_render()
+    result["victoria_metrics"]["rows"] = result["victoria_metrics"]["samples_sent"]
+    assert "all 4080000" in render(result)
+
+
+def test_the_cli_writes_corpus_md_and_json_in_a_timestamped_directory(
+    tmp_path, stubbed, monkeypatch
+):
+    import bench.__main__ as cli
+    import bench.corpus_compare as cc
+
+    path = written(tmp_path, synthetic(3, 10))
+    monkeypatch.setattr(cc, "RESULTS", tmp_path / "results")
+    monkeypatch.setattr(
+        sys, "argv", ["bench", "corpus", "compare", str(path), "--target", "26", "--target", "64"]
+    )
+    cli.main()
+    (out,) = (tmp_path / "results").iterdir()
+    assert re.fullmatch(r"\d{8}T\d{6}Z", out.name)
+    data = json.loads((out / "corpus.json").read_text())
+    assert [r["target"] for r in data["gregoreo"]] == [26, 64]
+    assert (out / "CORPUS.md").read_text() == render(data)
+
+
+def test_the_cli_sweeps_the_default_targets_when_none_is_given(tmp_path, stubbed, monkeypatch):
+    import bench.__main__ as cli
+    import bench.corpus_compare as cc
+
+    monkeypatch.setattr(cc, "RESULTS", tmp_path / "results")
+    monkeypatch.setattr(
+        sys, "argv", ["bench", "corpus", "compare", str(written(tmp_path, synthetic(3, 10)))]
+    )
+    cli.main()
+    assert [t for t, _, _ in stubbed["gregoreo"]] == [26, 64, 512, 4096]

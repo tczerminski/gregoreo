@@ -44,3 +44,31 @@ jobs:
           version-file: .tool-versions
       - name: Long time-lapses
         run: uv run --locked pytest -m timelapse --no-cov -v
+
+  codec-corpus:
+    # `.col` against VictoriaMetrics on the committed real corpora
+    # (bench/corpus/, tests/containers/test_codec_corpus.py): each corpus is
+    # replayed into gregoreo once per target and into a pinned VictoriaMetrics
+    # once, and the report is printed with -s. Docker is on ubuntu-latest, so
+    # the pinned image runs as it does under Podman locally. Outside the
+    # coverage gate (--no-cov): it exercises bench/, which is not measured.
+    runs-on: ubuntu-latest
+    # 90 minutes: the replays dominate. Measured on a Mac with the normal
+    # syncs on (F_FULLFSYNC), one replay of a 4.08 M-sample, 1000-series
+    # corpus (the size of 17 h at 15 s) took 146 s at 26 samples per series
+    # (157 segments) and 140 s at 4096; the syncs are about 10% of it. Two
+    # corpora of that size times four targets is about 20 minutes, plus
+    # VictoriaMetrics' merge wait and the image pull; a CI runner may be
+    # twice as slow. 90 is a wide margin over about 40, and still stops a hang
+    # well before GitHub's 6 hours. If a night nears it, cut the sweep of
+    # the second corpus (the test's targets), not the timeout.
+    timeout-minutes: 90
+    env:
+      GREGOREO_IT_REQUIRE_RUNTIME: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Codec corpus against VictoriaMetrics
+        run: uv run --locked pytest -m containers --no-cov tests/containers/test_codec_corpus.py -s

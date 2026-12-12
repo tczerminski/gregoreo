@@ -41,18 +41,22 @@ does). The serving pattern here is therefore a copy of
 tests/containers/conftest.py's `Gregoreo`, cut down to what a replay needs.
 """
 
+import json
+import math
 import re
+import shutil
+import tempfile
 import threading
 import time
 import urllib.request
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from heapq import merge
 from itertools import repeat
 from pathlib import Path
 
-from bench.corpus import Corpus, value_of
+from bench.corpus import Corpus, corpus_digest, read_corpus, value_of
 from bench.corpus_collect import PodmanOrDockerRuntime
 from bench.images import VICTORIA_METRICS_IMAGE
 from bench.remote_write_client import HEADERS, encode_write_request
@@ -319,17 +323,22 @@ def _measure(target: int, segment_size: int, wal: Path) -> GregoreoRow:
     )
 
 
-def measure_gregoreo(corpus: Corpus, samples_per_series: int, work: Path) -> GregoreoRow:
+def measure_gregoreo(
+    corpus: Corpus, samples_per_series: int, work: Path, now_ms: int | None = None
+) -> GregoreoRow:
     """Replay `corpus` (shifted to now) into a fresh gregoreo in `work/` and measure its `.col`s.
 
-    `work` must be empty or absent; it keeps the data directory, so a
+    `now_ms` is the shift's `now` (`compare` passes the same one to both
+    sides; default: the wall clock floored to the hour). `work` must be
+    empty or absent; it keeps the data directory, so a
     surprising number can be looked at afterwards. AssertionError if the
     `.col` indexes do not hold exactly the corpus' samples.
     """
     segment_size = segment_size_for(corpus, samples_per_series)
     data = work / "data"
     data.mkdir(parents=True)
-    _replay(shift(corpus, int(time.time() * 1000)), segment_size, data)
+    now_ms = _wall_clock_hour_ms() if now_ms is None else now_ms
+    _replay(shift(corpus, now_ms), segment_size, data)
     row = _measure(samples_per_series, segment_size, data / "wal")
     if row.samples != corpus.samples():
         # Not `assert`: python -O would strip it, and a wrong denominator is
@@ -614,3 +623,160 @@ def measure_vm(
         raise OSError(f"{error}; last /metrics:\n{last_seen[0]}") from error
     finally:
         container.remove()
+
+
+# --- The report ---------------------------------------------------------------------------
+
+RESULTS = Path(__file__).parent / "results"
+DEFAULT_TARGETS = (26, 64, 512, 4096)
+
+# Prometheus' stale marker: a NaN with this exact payload (a plain NaN is a
+# real, if odd, sample). Both are counted because the report must say what
+# the codec was fed, and a corpus of mostly markers would flatter it.
+_STALE_BITS = 0x7FF0000000000002
+
+
+def _corpus_facts(path: Path, corpus: Corpus) -> dict:
+    stale = nans = 0
+    for series in corpus.series:
+        for bits in series.bits:
+            if bits == _STALE_BITS:
+                stale += 1
+            elif math.isnan(value_of(bits)):
+                nans += 1
+    return {
+        "file": path.name,
+        "digest": corpus_digest(corpus),
+        "series": len(corpus.series),
+        "samples": corpus.samples(),
+        "nans": nans,
+        "stale_markers": stale,
+        "interval_s": corpus.meta.get("interval_s"),
+    }
+
+
+def compare(
+    corpus_path: Path,
+    targets: tuple[int, ...] = DEFAULT_TARGETS,
+    work: Path | None = None,
+) -> dict:
+    """Replay a corpus into gregoreo once per target and into VictoriaMetrics once; JSON-able.
+
+    ONE `now_ms` goes to both sides and into the result: the wall clock
+    floored to the hour. Options were the corpus' own end (byte-repeatable,
+    but gregoreo's TTL runs on the wall clock and refuses samples that old),
+    the exact clock at each call (the two sides would shift by different
+    constants, and nothing would repeat), or this: runs inside one hour are
+    repeatable, both sides see the same timestamps, and the report says
+    which hour. The `.col` total can still drift by a few bytes between
+    hours, since the codec writes absolute timestamps in headers and varints.
+
+    VictoriaMetrics runs once, not per target: its size does not depend on
+    gregoreo's segment size, and a container start plus a merge wait per
+    target would only repeat the same number. `work` (default: a temporary
+    directory, removed afterwards) keeps one data directory per target.
+    """
+    # Refused before the corpus is read or a container starts, not after the
+    # first target's minutes of replay.
+    for target in targets:
+        if target < 1:
+            raise ValueError(f"samples_per_series must be at least 1, not {target}")
+    corpus = read_corpus(corpus_path)
+    now_ms = _wall_clock_hour_ms()
+    temporary = work is None
+    root = Path(tempfile.mkdtemp(prefix="corpus-compare-")) if work is None else work
+    try:
+        rows = []
+        for target in targets:
+            row = measure_gregoreo(corpus, target, root / f"target-{target}", now_ms)
+            rows.append(
+                asdict(row)
+                | {
+                    "block_b_per_sample": row.block_b_per_sample,
+                    "col_b_per_sample": row.col_b_per_sample,
+                }
+            )
+        vm = measure_vm(corpus, now_ms=now_ms)
+    finally:
+        if temporary:
+            shutil.rmtree(root, ignore_errors=True)
+    return {
+        "now_ms": now_ms,
+        "now": datetime.fromtimestamp(now_ms / 1000, UTC).isoformat(),
+        "corpus": _corpus_facts(corpus_path, corpus),
+        "gregoreo": rows,
+        "victoria_metrics": asdict(vm)
+        | {
+            "b_per_sample": vm.b_per_sample,
+            "b_per_sample_with_index": vm.b_per_sample_with_index,
+        },
+    }
+
+
+def render(result: dict) -> str:
+    """The Markdown report: what was measured, the table, and what it does not say."""
+    c, vm = result["corpus"], result["victoria_metrics"]
+    lines = [
+        f"# `.col` against VictoriaMetrics: {c['file']}",
+        "",
+        f"Corpus: {c['series']} series, {c['samples']} samples, scrape interval "
+        f"{c['interval_s']} s, {c['nans']} NaN and {c['stale_markers']} stale markers "
+        f"(stale markers are samples too and are in every count). "
+        f"Digest `{c['digest']}`.",
+        "",
+        f"Both sides were fed the same samples, shifted to end a minute before `now` = "
+        f"{result['now']} ({result['now_ms']} ms).",
+        "",
+        "| target | measured samples/series | segments | blocks B/sample | .col B/sample "
+        "| VM storage B/sample | VM with indexdb B/sample | VM rows vs sent |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for row in result["gregoreo"]:
+        lines.append(
+            f"| {row['target']} | {row['measured_samples_per_series']:.1f} | {row['segments']} "
+            f"| {row['block_b_per_sample']:.3f} | {row['col_b_per_sample']:.3f} | | | |"
+        )
+    rows_vs_sent = (
+        f"all {vm['samples_sent']}"
+        if vm["rows"] == vm["samples_sent"]
+        else f"{vm['rows']} of {vm['samples_sent']}"
+    )
+    lines.append(
+        f"| VictoriaMetrics | | | | | {vm['b_per_sample']:.3f} "
+        f"| {vm['b_per_sample_with_index']:.3f} | {rows_vs_sent} |"
+    )
+    lines += [
+        "",
+        "## What this measures",
+        "",
+        "- The headline is storage bytes divided by the samples sent, on both sides. "
+        "It is not divided by the rows VictoriaMetrics reports storing: a row it "
+        "dropped or merged would otherwise make it look cheaper.",
+        "- VictoriaMetrics' indexdb (the series index) is reported separately in the "
+        "`with indexdb` column; the headline column leaves it out.",
+        "- gregoreo's two figures: `blocks` is the codec's output alone (the COL_BLOCK "
+        "records' payloads); `.col` is the whole file, which adds the head, the streams, "
+        "the index and every record's header, so it carries per-segment overhead. That "
+        "overhead is why the target matters: a small target means many small segments "
+        "and the overhead is paid for each. The `.col` total may also drift by a few "
+        "bytes with `now`, because absolute timestamps sit in headers and varints.",
+        "",
+        "## What this does not measure",
+        "",
+        "- CPU, memory, latency or query speed, on either side. The replay times are "
+        "not a benchmark of either system.",
+        "- VictoriaMetrics' deduplication or retention: retention is set to 100 years "
+        "so it cannot drop samples; the `VM rows vs sent` column shows any difference.",
+        "- Anything but this one corpus: another workload may compress differently.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def write_report(result: dict, results: Path | None = None) -> Path:
+    """Write CORPUS.md and corpus.json under `results/<UTC timestamp>/`; return that directory."""
+    out = (RESULTS if results is None else results) / datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    out.mkdir(parents=True)
+    (out / "corpus.json").write_text(json.dumps(result, indent=2) + "\n")
+    (out / "CORPUS.md").write_text(render(result))
+    return out
