@@ -342,6 +342,40 @@ def test_a_plain_projection_still_warms_up_from_the_whole_log():
     assert subscribed.seen == restarted.seen == [lsn for lsn, _ in written]
 
 
+def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh():
+    # Ruling R28. A config drops X at one restart and brings it back at the
+    # next, with no roll in between: the newest snapshot still has a section
+    # for X, written by the object that ran before X went. CheckRemoved
+    # closed that identity; the X that comes back is a new check and warms
+    # up from the hot tail, as any first-time add does. Restoring the old
+    # section would give it a memory reaching back past the hot tail, across
+    # a time it did not exist.
+    m = MemoryMedium()
+    written = []
+    with open_memory_store(m, [SeenCheck()], segment_size=_SEGMENT) as store:
+        while len(store._log.segments()) < 4:
+            t = 100 * (len(written) + 1)
+            written.append((store.append(HOST_A, t, 0.95), t))
+    hot = _hot_tail(m)
+    hot_samples = [(lsn, t) for lsn, t in written if lsn >= hot]
+    # Segments too large to roll from here on: the snapshot before the
+    # removal stays the newest.
+    newest = _segments(m)[-1].start
+    other = ThresholdCheck("other", CPU, threshold=0.9)
+    with open_memory_store(m, [other], segment_size=_NO_ROLL):
+        pass  # a ConfigApplied without X: X's CheckRemoved
+    notifier, back = RecordingNotifier(), SeenCheck()
+    with open_memory_store(m, [back], notifier, segment_size=_NO_ROLL):
+        pass
+    assert _segments(m)[-1].start == newest  # no roll: X's old section is still there
+    assert back.seen == [lsn for lsn, _ in hot_samples]
+    [state] = back.states().values()
+    assert (state.state, state.since) == (PENDING, hot_samples[0][1])
+    # The old object was FIRING (above 0.9 since t=100); the new one tells
+    # receivers nothing.
+    assert [n for n in notifier.sent if n.check == back.name] == []
+
+
 def _compact_old(m: MemoryMedium) -> list[int]:
     """Every compactable segment of the log on `m` compacted, through the log's
     own steps and its fact (tests/test_tenant_log.py's `_compact`); their starts."""

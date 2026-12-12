@@ -501,7 +501,7 @@ class TimeSeriesStore:
         # check the log's read makes, to keep in step) or (c) deferring the
         # repairs (this): the log's reads stop at a torn tail until it is cut,
         # and it takes no write before.
-        self._facts, orphaned = self._prepass(snapshot, recovered)
+        self._facts, orphaned, removed = self._prepass(snapshot, recovered)
         # Checks warm up from the hot tail (segment compaction spec, "Settled
         # after the revisit's builder check": "'Hot tail' is by position, and
         # a restart follows the same rule"). A check warming up here, one the
@@ -535,7 +535,7 @@ class TimeSeriesStore:
         # the snapshot's, so warm-up decisions there are dropped and a
         # ConfigApplied there closes and announces nothing: the snapshot
         # already holds what it decided.
-        held = self._hold(snapshot)
+        held = self._hold(snapshot, removed)
         forced = -1  # the end of the last range a RetentionForced names
         # docs/adr/0031. The audit lags the log by at most the last write
         # (WAL first, then audit). Its facts from there on are taken as
@@ -1398,9 +1398,14 @@ class TimeSeriesStore:
         # Options were writing a ConfigApplied here too (then a runtime add
         # would announce, and the log would list a set nobody configured) or
         # this, today's semantics. The cost: on the next restart the check is
-        # new unless a ConfigApplied listed it, so it warms up again and
-        # announces what is FIRING (or resolves what receivers were told and
-        # is no longer so): at least once, never an alert left open.
+        # new unless a ConfigApplied listed it. Configured then, its state
+        # comes back from a snapshot section if a roll wrote one since it was
+        # subscribed (and no ConfigApplied since left it out, see _hold);
+        # without one it warms up again, from the hot tail of that restart,
+        # which may hold less than the subscribed check had seen. Either
+        # way that start's ConfigApplied announces what is FIRING (or
+        # resolves what receivers were told and is no longer so): at least
+        # once, never an alert left open.
         if isinstance(projection, Check) and projection.name in self._check_names():
             raise ValueError(f"duplicate check name: {projection.name}")
         # Routed during warm-up too, as on replay: the same samples reach the
@@ -1693,9 +1698,11 @@ class TimeSeriesStore:
                     self._open.record(announced)
         return [*kept, *changes]
 
-    def _hold(self, snapshot: Snapshot | None) -> _Held | None:
+    def _hold(self, snapshot: Snapshot | None, removed: set[str]) -> _Held | None:
         """Take the checks the snapshot has a section for out of dispatch until it is
-        restored; None without a snapshot."""
+        restored; None without a snapshot. `removed`: identities a
+        ConfigApplied after the snapshot left out, whose sections are not
+        restored."""
         if snapshot is None:
             return None
         # Only a SeriesCheck has a codec (snapshot/restore). Options for
@@ -1711,6 +1718,24 @@ class TimeSeriesStore:
         # when replay meets its L, so _obey could not take it out, and the
         # restore would put it back to run. Not held, it warms up until L and
         # is quarantined there like any other.
+        #
+        # Nor a check whose identity a ConfigApplied after the snapshot left
+        # out (ruling R28): a config removed it at one start and brought it
+        # back at a later one, with no roll in between, so the section is of
+        # the object that ran before it went. CheckRemoved closed that
+        # identity; the one back is a new check and warms up from the hot
+        # tail, as any first-time add does (checks work on fresh data, the
+        # segment compaction spec's "Settled after the revisit's builder
+        # check"). Options were keeping the section (its memory would reach
+        # back past the hot tail, across a time the check did not exist,
+        # and the same config history would decide differently with a roll
+        # in between or not), ignoring it when the identity was removed
+        # (this), or keying sections by incarnation (a counter per identity
+        # in every snapshot, a format change for the same answer). A check
+        # subscribed again with no ConfigApplied in between still gets its
+        # earlier section: subscribe writes nothing to the log to tell the
+        # two apart, it is a test tool, and at-least-once delivery covers
+        # the decision it may repeat.
         before = {f.identity for f in self._facts if f.failed_lsn < snapshot.lsn}
         held = [
             c
@@ -1718,6 +1743,7 @@ class TimeSeriesStore:
             if isinstance(c, SeriesCheck)
             and c.identity in snapshot.checks
             and c.identity not in before
+            and c.identity not in removed
         ]
         ids = {id(c) for c in held}
         kept = _Held(
@@ -1912,9 +1938,11 @@ class TimeSeriesStore:
 
     def _prepass(
         self, snapshot: Snapshot | None, entries: Iterable[Recorded[DomainEvent]]
-    ) -> tuple[list[CheckQuarantined], set[str]]:
+    ) -> tuple[list[CheckQuarantined], set[str], set[str]]:
         """Before replay: the quarantine facts in force, of configured identities,
-        by failed LSN; and the identities not configured that one names.
+        by failed LSN; the identities not configured that one names; and the
+        identities the snapshot has a section for that a ConfigApplied after
+        it leaves out (see _hold).
 
         In force: in the snapshot's problems or the retained records, and not
         followed by a ConfigApplied that leaves its identity out. That one
@@ -1926,6 +1954,7 @@ class TimeSeriesStore:
         Problems holds in force at the end of it, for the same log.
         """
         in_force: dict[str, Recorded[CheckQuarantined]] = {}
+        removed: set[str] = set()
 
         def meet(fact: Recorded[CheckQuarantined]) -> None:
             known = in_force.get(fact.event.identity)
@@ -1943,6 +1972,8 @@ class TimeSeriesStore:
                 case ConfigApplied(identities=identities):
                     # A snapshot's fact may come after a record before it.
                     kept = set(identities)
+                    if snapshot is not None and entry.lsn > snapshot.lsn:
+                        removed |= snapshot.checks.keys() - kept
                     in_force = {
                         identity: fact
                         for identity, fact in in_force.items()
@@ -1962,7 +1993,7 @@ class TimeSeriesStore:
             for fact in sorted(in_force.values(), key=lambda f: (f.event.failed_lsn, f.lsn))
             if fact.event.identity in self._configured
         ]
-        return facts, set(in_force) - self._configured
+        return facts, set(in_force) - self._configured, removed
 
     def _obey(self, upto: int | None) -> None:
         """On replay: quarantine each check whose fact's failed LSN is at or before

@@ -20,6 +20,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
+    ConfigApplied,
     Delivered,
     Delivery,
     HaLeaderChanged,
@@ -1256,11 +1257,18 @@ class SnapshotEquivalence(RuleBasedStateMachine):
 
         As the subject's recovery decides, read from a copy of its log (the
         medium is left alone), before this start writes anything:
-        - a check the newest snapshot has a section for is restored from it:
-          its memory is that of the check object that wrote the section (the
-          last one begun before the snapshot). That is not always the newest:
-          a check subscribed, gone at a restart and subscribed again, with
-          no roll since, comes back to its first run's section;
+        - a check the newest snapshot has a section for, whose identity no
+          ConfigApplied after the snapshot left out, is restored from it: its
+          memory is that of the check object that wrote the section (the
+          last one begun before the snapshot). That is not always the
+          newest: a check subscribed, gone at a restart that wrote no
+          ConfigApplied, and subscribed again, with no roll since, comes
+          back to its first run's section. Subscribe writes nothing to the
+          log that could tell the two apart; it is a test tool, and
+          at-least-once delivery covers what the older memory may decide
+          again. A check a config removed and a later one brought back,
+          with no roll in between, is not restored (ruling R28, _hold): the
+          ConfigApplied that removed it follows the snapshot;
         - else one running before this start (configured at the last one,
           or subscribed since) goes on: it is quarantined, whose decisions
           before its L the subject keeps from the snapshot, or started with
@@ -1273,8 +1281,10 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         log = TenantLog(_copy(self.media[0]), _SIZE)
         try:
             snapshot, events = log.recover()
-            for _ in events:
-                pass
+            removed: set[str] = set()
+            for entry in events:
+                if isinstance(entry.event, ConfigApplied) and entry.lsn > snapshot.lsn:
+                    removed |= snapshot.checks.keys() - set(entry.event.identities)
             log.finish_recovery()  # the active segment's end is known only then
             hot, end = log.hot_tail_start(), log.segments()[-1].end
         finally:
@@ -1283,7 +1293,16 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         froms = {}
         for check in subject:
             lives = self.incarnations.setdefault(check.identity, [])
-            if check.identity in snapshot.checks:
+            if check.identity in snapshot.checks and check.identity not in removed:
+                # Strictly before: an object begun at a start or subscribe
+                # whose log end was the snapshot's LSN began after that
+                # snapshot was written (a roll at the end of the run before)
+                # and wrote nothing into it. The one case where a start's
+                # objects write a snapshot at their own beginning, a start
+                # that rolls before writing anything (its last batch filled
+                # the segment, then a crash before the roll), takes over
+                # every check unchanged (no config change: no ConfigApplied
+                # to write), so the object before has the same memory.
                 froms[check.identity] = [h for at, h in lives if at < snapshot.lsn][-1]
             elif check.identity in self.running:
                 froms[check.identity] = lives[-1][1]
