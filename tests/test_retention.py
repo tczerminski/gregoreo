@@ -37,7 +37,7 @@ from gregoreo.domain.series import Series
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import CatalogDrop, TenantLog
+from gregoreo.infrastructure.tenant_log import CatalogDrop, TenantLog, _decode_all
 from gregoreo.infrastructure.wal import WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
@@ -343,7 +343,7 @@ def _restarted_latest(m: MemoryMedium, now: int, retention: Retention) -> list:
         return restarted.latest({})
 
 
-# The rule (Task 7b): the live `latest` answers exactly what a restart at the
+# The rule (ADR 0029, amendment): the live `latest` answers exactly what a restart at the
 # same moment would. A restart rebuilds the newest samples by replaying the
 # retained segments, then evicts by the clock (a snapshot carries newest
 # times, for the out-of-order guard, but no sample).
@@ -399,7 +399,7 @@ def _resent(store: TimeSeriesStore, sample) -> tuple:
 
 
 def test_a_resend_from_a_segment_a_disk_limit_deleted_is_answered_as_after_a_restart():
-    # R33. A disk limit deletes the oldest segments within the TTL; host b
+    # A disk limit deletes the oldest segments within the TTL; host b
     # has a sample there and newer ones after. A store restarted now has
     # only the newer ones, so a resend of the deleted one is out of order
     # (b's newest time is later); the live store must answer the same, not
@@ -875,11 +875,19 @@ class KeepAll(snap.Reference):
         super().__init__(*args, **kwargs)
         self._gone = gone
 
-    def delete_segment(self, start: int) -> None:
+    def delete_segment(self, start: int) -> dict[SeriesId, int]:
         starts = [s.start for s in self.segments()]
         self._gone[0] = max(self._gone[0], starts[starts.index(start) + 1])
         if self._compaction is not None and self._compaction.start == start:
             self.abort_compaction()
+        # What TenantLog's delete hands the store to trim, read from the
+        # segment kept here: the reference's memory then follows the
+        # subject's, as a restart of either would rebuild it.
+        return {
+            r.event.series_id: r.event.sample.timestamp
+            for r in _decode_all(self._logical(start))
+            if isinstance(r.event, SampleAppended)
+        }
 
     def compactable(self) -> int | None:
         if self._compaction is not None:
@@ -996,7 +1004,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     # The tenant writes nothing for a few ms: no roll, so no eviction, while
     # the TTL's cutoff moves past samples still in memory. A restart then
     # (the inherited rule compares `latest` across it) must answer as the
-    # live store did (Task 7b).
+    # live store did (live equals restart, ADR 0029).
     @rule(ms=st.integers(1, 2 * _MACHINE_TTL))
     def idle(self, ms):
         self.t += ms
@@ -1027,7 +1035,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         # one's ms; but the stores had already restarted at the later time,
         # and a clock that goes back makes a later restart keep samples the
         # earlier one evicted (found by the `latest` comparison in restart,
-        # Task 7b). No real clock does that. The gap was avoided because a
+        # ADR 0029). No real clock does that. The gap was avoided because a
         # warm-up once read the retained log; it reads the hot tail now.
         super().crash_during_a_batch(values, n, torn)
 
@@ -1043,7 +1051,7 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         assert snap._leaders(subject) == snap._leaders(reference)
         # The newest samples, exactly: the subject deleted segments and
         # restarts from snapshots, the reference replays all it keeps
-        # (Task 7b: both answer what a restart would, so the same).
+        # (ADR 0029: both answer what a restart would, so the same).
         assert snap._latest(subject) == snap._latest(reference)
         # Each `.col` of the subject as the `.seg` it holds (snap._logical):
         # the reference keeps every segment as WAL under the same facts.

@@ -835,9 +835,19 @@ class TenantLog:
         # it) or this: the limit bounds what retention can act on.
         return sum(self._medium.size(name) for name in self._medium.names() if name != AUDIT)
 
-    def delete_segment(self, start: int) -> None:
+    def delete_segment(self, start: int) -> dict[SeriesId, int]:
         """Delete the oldest closed segment, whichever form holds it (and a `.col`
-        of it being written); its series live on in the catalog."""
+        of it being written); its series live on in the catalog. Returns each
+        series' newest sample time in it: what the store trims from memory.
+
+        The segment is read once, here, for the catalog check below and for
+        that answer together, and nothing after it is read. Options were the
+        store reading it first through `read(start)` (which goes on into the
+        next segment, expanding a whole `.col` to learn where this one ends,
+        and reads this one a second time), a separate `read_segment` (still
+        two reads of the deleted segment, the check's and the store's), or
+        this. A damaged segment raises WalCorrupted before anything is
+        deleted."""
         if start == next(reversed(self._files)):
             raise ValueError("the active segment can't be deleted")
         # Oldest only: deleting one in the middle would leave a gap, and a gap
@@ -863,11 +873,14 @@ class TenantLog:
         # bring its series back from the catalog's definitions (docs/adr/0030).
         # A `.col` too, over its logical records: a full expand per deleted
         # `.col`, as a `.seg` is read whole here today.
-        uncataloged = [
-            r.lsn
-            for r in _decode_all(self._logical(start))
-            if isinstance(r.event, SeriesDefined | SeriesDropped) and r.lsn not in self._cataloged
-        ]
+        uncataloged = []
+        newest: dict[SeriesId, int] = {}
+        for r in _decode_all(self._logical(start)):
+            event = r.event
+            if isinstance(event, SampleAppended):
+                newest[event.series_id] = event.sample.timestamp
+            elif isinstance(event, SeriesDefined | SeriesDropped) and r.lsn not in self._cataloged:
+                uncataloged.append(r.lsn)
         if uncataloged:
             raise RuntimeError(
                 f"segment {start} has definitions or drops the catalog lacks: {uncataloged}"
@@ -891,6 +904,7 @@ class TenantLog:
         self._cols.discard(start)
         self._facts.pop(start, None)
         self._medium.delete(name)
+        return newest
 
     def compact_catalog(self, next_series_id: int) -> bool:
         """Write the catalog's next generation without the series that can leave;

@@ -1,4 +1,3 @@
-import itertools
 import logging
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
@@ -175,7 +174,10 @@ class EventLog(Protocol):
     # with segments: the retained ones, oldest first, the last active; the
     # oldest closed one deleted; the bytes the log takes on its medium.
     def segments(self) -> Sequence[Segment]: ...
-    def delete_segment(self, start: int) -> None: ...
+    def delete_segment(self, start: int) -> Mapping[SeriesId, int]:
+        """Delete the oldest closed segment; each series' newest sample time in it."""
+        ...
+
     def size(self) -> int: ...
     def compact_catalog(self, next_series_id: int) -> bool:
         """Let the series whose drop's segment is gone leave the log's catalog,
@@ -415,8 +417,10 @@ class TimeSeriesStore:
         # snapshot's) or this: what the store itself has seen, for free.
         self._durable_lsn = -1
         # Told _durable_lsn once a batch's records are synced, before its
-        # delivery round (on_durable): how /status's durable_lsn runs ahead
-        # of a view a stuck notify() keeps from being published.
+        # delivery round, and at every roll, whose snapshot record is synced
+        # (deliver, which batches, drops and starts end in): how /status's
+        # durable_lsn runs ahead of a view a stuck notify() keeps from being
+        # published (on_durable).
         self._durable: Callable[[int], None] = _ignore
         # The segment whose compaction is open (compaction_begin to its commit
         # or abort), None if none: the store's own note of the job, so a
@@ -951,7 +955,8 @@ class TimeSeriesStore:
         # has none of, and a pass while a batch is half applied) or this.
         rolled = self._log.roll(self._snapshot)
         if rolled:
-            # R32: the new segment's snapshot record is synced at its start, so
+            # Live equals restart (ADR 0029, amendment): the new segment's
+            # snapshot record is synced at its start, so
             # it is the newest durable thing, live as after a restart, which
             # counts it (_restore). Told to the writer too, at once: its
             # on_durable call in append_batch came before this round, and
@@ -1151,7 +1156,7 @@ class TimeSeriesStore:
             for entry in recorded:
                 self._dispatch(entry)
             self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
-            self._delete_segment(oldest.start, forced=True)
+            self._delete_segment(oldest.start)
         # docs/adr/0030. Series nobody has written to within the TTL are
         # dropped, in one record. The comparison is ADR 0029's: the series'
         # newest sample time against the wall clock minus the TTL, as for
@@ -1198,11 +1203,11 @@ class TimeSeriesStore:
         for segment in self._log.segments()[:-1]:
             if segment.end > end:
                 break
-            self._delete_segment(segment.start, forced=True)
+            self._delete_segment(segment.start)
 
-    def _delete_segment(self, start: int, *, forced: bool = False) -> None:
-        """Delete the oldest closed segment; a compaction of it is cancelled with it.
-        `forced`: within the TTL (a disk limit), so its samples leave memory too."""
+    def _delete_segment(self, start: int) -> None:
+        """Delete the oldest closed segment and its samples in memory; a compaction
+        of it is cancelled with it."""
         # Retention wins over compaction (segment compaction spec, "Every
         # closed segment but the newest is compacted"): the log deletes the
         # segment's `.col` being written along with its `.seg`
@@ -1211,40 +1216,26 @@ class TimeSeriesStore:
         # caller drops it. Options were refusing to delete a segment under
         # compaction (a slow or hung builder would then hold back a disk
         # limit, which exists for when the disk is filling up) or this.
-        # Task 7b, R33: memory as a restart would rebuild it, which replays
-        # only the segments kept. A deletion by TTL is exact by time already:
-        # every sample of the segment is past the cutoff, and _retain evicts
-        # by it. A forced one (a disk limit, within the TTL) is not, so its
-        # samples are trimmed from memory here, read from the segment just
-        # before it goes: for each series, its newest time in it. Deletion
-        # goes oldest first, and a series' samples grow in LSN and time
-        # together, so what the segment held of a series is a prefix of its
-        # samples in memory, up to that time. The newest times the series
-        # keep (the out-of-order guard's) are untouched. The cost: one
-        # sequential read of the segment, reads and no writes, when the disk
-        # is under pressure. Options were evicting by time alone (`latest`
-        # and the duplicate check then answered with a forced segment's
-        # samples, which a restart did not have), the LSN of each sample
-        # (eight bytes per sample in memory, to save that read), or this.
-        held = self._newest_in(start) if forced else {}
-        self._log.delete_segment(start)
+        # Live equals restart (ADR 0029, amendment): a restart replays only
+        # the segments kept, so the samples of this one leave memory with it.
+        # The log's delete reads the segment once (for its own catalog check)
+        # and hands back each series' newest time in it; nothing after it is
+        # read. Deletion goes oldest first, and a series' samples grow in LSN
+        # and time together, so what the segment held of a series is a
+        # prefix of its samples in memory, up to that time; the newest times
+        # the series keep (the out-of-order guard's) are untouched. For a TTL
+        # deletion the trim changes nothing (every sample in it is past the
+        # cutoff, which _retain evicts by); for a forced one (a disk limit,
+        # within the TTL) it is the only eviction. The cost: that one read,
+        # reads and no writes, while the disk is under pressure. Options were
+        # evicting by time alone (`latest` and the duplicate check then
+        # answered with a forced segment's samples, which a restart did not
+        # have), the LSN of each sample (eight bytes per sample in memory,
+        # to save the read), or this.
+        held = self._log.delete_segment(start)
         if start == self._compacting:
             self._compacting = None
         self._registry.evict_through(held)
-
-    def _newest_in(self, start: int) -> dict[SeriesId, int]:
-        """Each series' newest sample time in the closed segment at `start`."""
-        end = next(s.end for s in self._log.segments() if s.start == start)
-        newest: dict[SeriesId, int] = {}
-        reader = self._log.read(start)
-        try:
-            # Up to the segment's end: the reader goes on into later segments.
-            for entry in itertools.takewhile(lambda e: e.lsn < end, reader):
-                if isinstance(entry.event, SampleAppended):
-                    newest[entry.event.series_id] = entry.event.sample.timestamp
-        finally:
-            reader.close()
-        return newest
 
     # --- Segment compaction --------------------------------------------------
     #
@@ -1501,7 +1492,8 @@ class TimeSeriesStore:
         Not part of the write path; it exists so a polling evaluator can be
         compared against checks evaluated on write.
 
-        Exactly what a store restarted now would answer (Task 7b): no sample
+        Exactly what a store restarted now would answer (live equals restart,
+        ADR 0029, amendment): no sample
         older than the clock minus the TTL, which a restart's eviction drops,
         however long ago the last roll was (_delete_segment does the same for
         a segment deleted within the TTL).
@@ -1530,10 +1522,12 @@ class TimeSeriesStore:
 
     def on_durable(self, callback: Callable[[int], None]) -> None:
         """Call `callback` with the newest durable LSN once each batch's records are
-        synced and applied, before its delivery round; replaces any earlier one.
+        synced and applied, before its delivery round, and again whenever a
+        roll's snapshot record is synced (in deliver, which a batch and a
+        drop_series end in); replaces any earlier one.
 
-        Called on the thread that writes, inside append_batch: it must be
-        quick and must not call back into the store. The writer passes one
+        Called on the thread that writes, inside append_batch or deliver: it
+        must be quick and must not call back into the store. The writer passes one
         that stores the int (Writer.durable_lsn), so /status can say the log
         moved on while the round is stuck in notify()."""
         self._durable = callback

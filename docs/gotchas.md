@@ -164,6 +164,24 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   the cases were found by the compaction time-lapse
   (`tests/test_compaction_store.py`) and fixed in Task 7b.
 
+### A damaged oldest segment stops a disk-limit deletion, with its fact written
+
+- **You might expect:** a segment about to be deleted can't matter any more, so
+  damage in it is skipped, or the deletion leaves no trace.
+- **What happens:** the log's delete reads the segment first (its catalog
+  check and each series' newest time, which the store trims memory by). On
+  damage it raises WalCorrupted before deleting anything, and the store
+  stops. The RetentionForced naming the segment is already written and
+  synced; a restart replays that segment too and refuses it the same way.
+  Damage in the next segment doesn't matter here: only the deleted one is
+  read.
+- **Why:** deleting a segment it couldn't read would let memory keep samples a
+  restart wouldn't have, and skip the catalog check that keeps series from
+  coming back. Reading before the fact would read the segment twice for the
+  same outcome (the restart refuses either way).
+- **Where:** `TenantLog.delete_segment`, `TimeSeriesStore._delete_segment`;
+  `test_a_corrupt_deleted_segment_stops_the_store_and_the_restart_refuses`.
+
 ### A compaction cancelled by retention answers False, not an error
 
 - **You might expect:** retention waits for a segment's compaction to finish, or

@@ -147,15 +147,21 @@ found by the compaction time-lapse:
 - **A disk limit** deletes a segment within the TTL, and its samples stayed
   in memory until they passed the TTL: `latest` answered with them, and a
   resend of one was a duplicate live and out of order after a restart. Now
-  a forced deletion reads the segment (either form) just before it goes and
-  trims, per series, the samples it held: a prefix of the series' samples,
-  since deletion goes oldest first and a series' samples grow in LSN and
-  time together. A TTL deletion needs no read: every sample in it is past
-  the cutoff, which eviction applies. The cost is one sequential read of a
-  segment, reads and no writes, when the disk is under pressure. Options
-  were the LSN of each series' newest sample (one int per series: exact
-  for `latest`, not for the duplicate check; the first fix), the LSN of
-  each sample (eight bytes per sample, to save the read), or this.
+  the log's delete, which already read the deleted segment (either form)
+  for its catalog check, returns each series' newest sample time in it,
+  and the store trims, per series, the samples up to that time: a prefix
+  of the series' samples, since deletion goes oldest first and a series'
+  samples grow in LSN and time together. For a TTL deletion the trim
+  changes nothing (every sample in it is past the cutoff, which eviction
+  applies). The cost is no extra read: the deleted segment is read once,
+  as before, and no other segment is read (a first version read it through
+  the log's cross-segment reader, which expanded the next segment's `.col`
+  too and failed the delete on damage there). A damaged deleted segment
+  stops the store before anything is deleted, with its RetentionForced
+  already written; a restart refuses the same segment. Options were the
+  LSN of each series' newest sample (one int per series: exact for
+  `latest`, not for the duplicate check), the LSN of each sample (eight
+  bytes per sample, to save the read), or this.
 - **`durable_lsn`** (`/status`): a restart counts the newest segment's
   snapshot record as durable, and the live roll that wrote it did not, so
   after a roll with no write since, the two differed. Now the roll advances

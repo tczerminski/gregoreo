@@ -1537,7 +1537,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     @rule(config=st.integers(0, len(CONFIGS) - 1), ha=st.integers(0, len(HA_CONFIGS) - 1))
     def restart(self, config, ha=0):
         # The live answer is what a restart at the same moment answers
-        # (Task 7b): the clock (self.t) doesn't move across it. Exact, on
+        # (live equals restart, ADR 0029): the clock (self.t) doesn't move across it. Exact, on
         # each store; the retention machine inherits it, where retention
         # deleted and evicted before the restart.
         before = [_latest(store) for store in self.stores]

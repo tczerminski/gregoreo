@@ -341,7 +341,7 @@ def test_a_restart_from_a_snapshot_with_nothing_after_it_is_at_the_snapshot():
 
 
 def test_a_roll_is_durable_live_as_after_a_restart():
-    # R32: the last write before the read is a roll. Its snapshot record is
+    # Live equals restart (ADR 0029): the last write before the read is a roll. Its snapshot record is
     # synced at the new segment's start, so the live store says durable_lsn
     # is there, as a store restarted now does (_restore), and tells the
     # writer (on_durable), so /status publishes the same.

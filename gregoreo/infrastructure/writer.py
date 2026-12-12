@@ -43,7 +43,9 @@ after every round as well. Options were:
 
 How stale, against what: `durable_lsn` is not the view's but `Writer.durable_lsn`,
 an int the store sets through `on_durable` as soon as a batch's records are
-synced and applied, before its delivery round. So while notify() hangs,
+synced and applied, before its delivery round, and again when a roll's
+snapshot record is synced (in the store's deliver, which batches and drops
+end in: a restart counts that record too). So while notify() hangs,
 `durable_lsn` has moved past the stuck batch and `as_of_lsn` has not: the gap
 is the staleness. Options were:
 - keeping the two equal (both from the view): honest but useless, the

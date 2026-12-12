@@ -19,7 +19,7 @@ import random
 from dataclasses import dataclass, replace
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo import open_memory_store, open_tenant_store
@@ -35,6 +35,7 @@ from gregoreo.infrastructure.audit_log import (
 )
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
+from gregoreo.infrastructure.wal import WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import (
@@ -381,6 +382,91 @@ def _scenario(m: MemoryMedium, returned: list[int]) -> None:
     store.close()
 
 
+# --- a forced deletion reads what it deletes, and nothing else --------------------
+
+
+def _limited(m: MemoryMedium) -> tuple:
+    """A store whose three oldest segments are `.col`, about to delete exactly the
+    oldest (by a disk limit, within the TTL) at its next batch's roll; that
+    batch, and the oldest segment's start."""
+    store = _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12))
+    for t in range(1, 7):
+        store.append_batch(_batch(t))
+    for _ in range(3):
+        compact_inline(store)
+    # The limit, measured on a copy: what the log holds after the next batch,
+    # less the oldest `.col`, plus room for the RetentionForced record.
+    oldest = store._log.segments()[0].start
+    dry = _store(_copy_medium(m), clock=Clock(0), retention=Retention(ttl_ms=10**12))
+    dry.append_batch(_batch(7))
+    limit = dry._log.size() - m.size(compacted_name(oldest)) + 200
+    dry.close()
+    store._retention = Retention(ttl_ms=10**12, max_disk_bytes=limit)
+    return store, _batch(7), oldest
+
+
+def _forced_starts(store) -> list[int]:
+    """The starts every RetentionForced names (a whole read: every `.col` expanded)."""
+    return [r.event.start for r in store._log.read() if isinstance(r.event, RetentionForced)]
+
+
+def test_a_forced_deletion_expands_the_deleted_col_once_and_no_other(monkeypatch):
+    # The deleted segment is read once, by the log's delete (its catalog
+    # check), which hands the store each series' newest time in it for the
+    # trim; the next segment, a `.col` too, is not read at all. A read that
+    # went on into it would expand it whole, on the writer thread, while
+    # the disk is filling.
+    m = MemoryMedium()
+    store, batch, oldest = _limited(m)
+    assert store._log.segments()[1].compacted  # the next one is a `.col` too
+    expanded = []
+    real = compacted.expand
+    monkeypatch.setattr(compacted, "expand", lambda r: expanded.append(1) or real(r))
+    store.append_batch(batch)
+    assert len(expanded) == 1
+    # Exactly the oldest went (read after counting: a whole read expands all).
+    assert store._log.segments()[0].start > oldest
+    assert _forced_starts(store) == [oldest]
+    store.close()
+
+
+def test_a_corrupt_next_segment_does_not_fail_the_deletion_of_the_oldest():
+    # Only the deleted segment is read: damage in the one after it is for
+    # whoever reads that one (a restart refuses it), not this deletion's.
+    m = MemoryMedium()
+    store, batch, oldest = _limited(m)
+    after = store._log.segments()[1].start
+    entries = m._files[compacted_name(after)].entries
+    entries[1] = (entries[1][0], entries[1][1], b"\xff" * len(entries[1][2]))
+    store.append_batch(batch)  # no WalCorrupted: the damaged one isn't read
+    assert store._log.segments()[0].start == after
+    assert compacted_name(oldest) not in m.names()
+    store.close()
+
+
+def test_a_corrupt_deleted_segment_stops_the_store_and_the_restart_refuses():
+    # The oldest `.col` is damaged; the disk limit then deletes it. The
+    # RetentionForced is written first and synced, then the log's delete
+    # reads the segment (its catalog check and the trim), finds the damage
+    # and raises before deleting anything: the store stops (fail-stop, as
+    # on any WalCorrupted), leaving the fact and the segment. A restart
+    # replays every retained segment, this one too, so it refuses the log
+    # as well: nothing was deleted, and nothing in memory was trimmed.
+    # Options for the order were reading first (a damaged segment then
+    # leaves no fact; but the delete must read it again for its catalog
+    # check, two reads per deletion, for the same outcome: the restart
+    # refuses either way) or this, one read.
+    m = MemoryMedium()
+    store, batch, oldest = _limited(m)
+    entries = m._files[compacted_name(oldest)].entries
+    entries[1] = (entries[1][0], entries[1][1], b"\xff" * len(entries[1][2]))
+    with pytest.raises(WalCorrupted):
+        store.append_batch(batch)
+    assert compacted_name(oldest) in m.names()
+    with pytest.raises(WalCorrupted):
+        _store(m.crash(), clock=Clock(0), retention=Retention(ttl_ms=10**12))
+
+
 def _copy_medium(m: MemoryMedium) -> MemoryMedium:
     from tests.test_quarantine import _copy
 
@@ -561,6 +647,9 @@ class TimeLapse:
         self.reopen_every = reopen_every
         self.checkpoints = 0
         self.latest_compared = 0
+        # Resends compared after a disk limit forced a deletion: what the
+        # drawn runs report (event), to show they reach the case.
+        self.resent_after_forced = 0
         self.retention = Retention(ttl, max_disk_bytes=max_disk_bytes)
         self.segment_size = segment_size
         self.clock = Clock(_EPOCH)
@@ -706,7 +795,7 @@ class TimeLapse:
             list(store.audit()),
             store.status_view(),
             # Whole: what a restart answers, the live store answers too
-            # (Task 7b). Before it, a sample past the TTL in an idle tenant
+            # (live equals restart, ADR 0029). Before it, a sample past the TTL in an idle tenant
             # and one in a segment a disk limit deleted were filtered here.
             store.latest({}),
             [(s.start, s.end, s.newest_timestamp, s.compacted) for s in store._log.segments()],
@@ -752,7 +841,10 @@ class TimeLapse:
         resend = []
         for key, samples in self.model.items():
             kept = [(t, v) for t, v in samples if t >= oldest]
-            if kept and kept[0][0] < samples[-1][0]:
+            # A series whose only kept sample is its newest too: its resend
+            # is the newest again (a duplicate live and after a restart, as
+            # the newest time is kept by both), still never written.
+            if kept:
                 resend.append((dict(key), *kept[0]))
         return resend
 
@@ -814,8 +906,9 @@ class TimeLapse:
                 assert newest is None or newest >= self.cutoff
         # A random window within what retention keeps reads as the model
         # says, on both.
-        # `latest`, live, is what a store reopened now answers (Task 7b): the
-        # subject's log copied and opened at the same time, so nothing of
+        # `latest`, live, is what a store reopened now answers (live equals
+        # restart, ADR 0029): the subject's log copied and opened at the
+        # same time, so nothing of
         # the run moves. No tolerance: a sample past the TTL, or in a
         # segment retention deleted, is in neither. With the same config:
         # another one writes a ConfigApplied at the start, which may roll,
@@ -828,7 +921,7 @@ class TimeLapse:
             )
             try:
                 assert subject.latest({}) == reopened.latest({})
-                # And a resend (R33): each series' oldest sample within the
+                # And a resend: each series' oldest sample within the
                 # TTL, sent again, is answered as the reopened store answers
                 # it, a duplicate or out of order (a disk limit may have
                 # deleted its segment). Never written, as its time is not
@@ -838,6 +931,9 @@ class TimeLapse:
                 expected = _answered(reopened.append_batch(resend))
                 for result in self._do(lambda store: store.append_batch(resend)):
                     assert _answered(result) == expected
+                assert expected[2] == 0
+                if resend and self.forced.starts:
+                    self.resent_after_forced += 1
             finally:
                 reopened.close()
             self.latest_compared += 1
@@ -1026,7 +1122,21 @@ def _hours(draw) -> list[Hour]:
     return hours
 
 
-@given(hours=_hours(), limit=st.none() | st.integers(16_000, 120_000))
+# A disk limit, drawn mostly from 16-30 KB: with six hosts in eight hours only
+# such a limit forces deletions within the TTL (60 KB and up never did, in a
+# measurement), and the default fifteen examples should reach a forced
+# deletion followed by a resend; a wider range keeps the rest drawn.
+# Options were a uniform 16-120 KB (most examples then forced nothing) or
+# this skew.
+_LIMITS = st.one_of(
+    st.none(),
+    st.integers(16_000, 30_000),
+    st.integers(16_000, 30_000),
+    st.integers(16_000, 120_000),
+)
+
+
+@given(hours=_hours(), limit=_LIMITS)
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn(hours, limit):
     # The time-lapse under drawn scripts: a TTL of two hours and 16 KiB
@@ -1039,7 +1149,7 @@ def test_time_lapse_drawn(hours, limit):
 
 
 @_LONG
-@given(hours=_hours(), limit=st.none() | st.integers(16_000, 120_000))
+@given(hours=_hours(), limit=_LIMITS)
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn_long(hours, limit):
     # The same scripts, some 200 of them: two minutes or so, for the nightly run.
@@ -1050,6 +1160,7 @@ def _drawn(hours: list[Hour], limit: int | None) -> None:
     lapse = TimeLapse(ttl=2 * _HOUR, segment_size=16 << 10, max_disk_bytes=limit, seed=1)
     try:
         _run(lapse, hours)
+        event("forced deletion, then a resend" if lapse.resent_after_forced else "no forced resend")
         subject, twin = lapse.stores
         assert list(subject.audit()) == list(twin.audit())
         assert list(subject._log.read()) == list(twin._log.read())
