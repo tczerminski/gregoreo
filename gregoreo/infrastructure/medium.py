@@ -129,16 +129,25 @@ class MemoryRecordFile:
         self._file = file
         self._end: int | None = None
         self._torn_at: int | None = None
+        self._closed = False
+
+    def _check_open(self) -> None:
+        # As WriteAheadLog: a closed handle refuses every call, so a test
+        # on the model fails where a use after close on disk would act on
+        # whatever file reused the fd.
+        self._medium._check_alive()
+        if self._closed:
+            raise RuntimeError("WAL closed")
 
     @property
     def end(self) -> int:
-        self._medium._check_alive()
+        self._check_open()
         if self._end is None:
             raise RuntimeError("WAL not recovered yet")
         return self._end
 
     def close(self) -> None:
-        pass
+        self._closed = True
 
     def append(self, rtype: int, payload: bytes) -> int:
         lsn = self.end
@@ -152,7 +161,7 @@ class MemoryRecordFile:
     def recover(
         self, *, strict: bool = False, cut: bool = True
     ) -> Iterator[tuple[int, int, bytes]]:
-        self._medium._check_alive()
+        self._check_open()
         self._end = self._torn_at = None
         entries = self._file.entries
         lsn = self._file.base
@@ -173,7 +182,7 @@ class MemoryRecordFile:
         self._end = lsn
 
     def cut_tail(self, at: int | None = None) -> None:
-        self._medium._check_alive()
+        self._check_open()
         entries = self._file.entries
         if at is None:
             if self._torn_at is None:
@@ -190,7 +199,7 @@ class MemoryRecordFile:
 
     def read(self, start: int = 0) -> Iterator[tuple[int, int, bytes]]:
         # Up to a torn tail waiting for cut_tail too, as WriteAheadLog.read.
-        self._medium._check_alive()
+        self._check_open()
         end = self._torn_at if self._torn_at is not None else self.end
         boundary = False
         for entry in list(self._file.entries):

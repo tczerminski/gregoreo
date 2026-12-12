@@ -101,6 +101,15 @@ append, cut a torn tail, refuse anything else (ADR 0003).
   such a file can't be written either, and `../x` can't escape the
   directory. The spec left "ignore or refuse" to the builder; refusing to
   start would make a `.DS_Store` an outage.
+- **A closed handle refuses every call.** `close()` on a `WriteAheadLog`
+  marks it closed before closing the fd, a second `close()` does nothing,
+  and `end`, `append`, `read`, `recover` and `cut_tail` raise
+  `RuntimeError("WAL closed")`. Why: a closed fd's number is reused by the
+  next open in the process, which may be another segment or the medium's
+  lock, so a use after close would act on that file. `MemoryRecordFile`
+  refuses the same way, and the shared contract tests say so. The option
+  was setting the fd to -1, which only fails the calls that reach the
+  system.
 - **A missing data directory is an error, not something to create.**
   `DiskMedium` raises `FileNotFoundError` or `NotADirectoryError`, and
   creates nothing. A typo in `--data` must not start an empty store.

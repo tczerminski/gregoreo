@@ -157,18 +157,37 @@ class WriteAheadLog:
         self._lsn: int | None = None
         self._torn_at: int | None = None
         self._sync_failed = False
+        self._closed = False
 
     @property
     def end(self) -> int:
         """LSN just past the last durable record."""
+        self._check_open()
         if self._lsn is None:
             raise RuntimeError("WAL not recovered yet")
         return self._lsn
 
     def close(self) -> None:
+        """Release the file; a second close is nothing, and every other call raises."""
+        # Marked before the close: close(2) frees the fd number even when it
+        # reports an error, so the handle must not use it again either way.
+        if self._closed:
+            return
+        self._closed = True
         self._ops.close(self._fd)
 
+    def _check_open(self) -> None:
+        # The fd number is free once closed, and the next open in the
+        # process (another segment, the medium's lock) may get it: a call
+        # through a closed handle would act on that file. Options were
+        # setting _fd to -1 (EBADF from the system, but only on calls that
+        # reach it; recover's bookkeeping and end would still answer) or a
+        # flag every entry point checks (this).
+        if self._closed:
+            raise RuntimeError("WAL closed")
+
     def _check_synced(self) -> None:
+        self._check_open()
         # fsyncgate: after a failed fsync, Linux may mark the dirty pages
         # clean without ever writing them. This handle's view (the page
         # cache) then holds bytes the disk may not: a recover() here would
@@ -298,6 +317,7 @@ class WriteAheadLog:
         `at`: cut from the record at this LSN on (see RecordFile.cut_tail);
         ValueError if no record starts there and it is not the valid end.
         """
+        self._check_open()
         if at is None:
             if self._torn_at is None:
                 return

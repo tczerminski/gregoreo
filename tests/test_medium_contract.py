@@ -589,3 +589,30 @@ def test_a_handle_reads_only_up_to_its_own_end(f_factory):
     a.append(1, b"b")
     assert [lsn for lsn, _, _ in b.read(f_factory.base)] == [first]
     assert [p for _, _, p in b.recover()] == [b"a", b"b"]
+
+
+def test_a_closed_handle_refuses_everything_and_changes_nothing(f_factory):
+    # The spec's "a closed handle refusing". On disk a closed handle's fd
+    # number is free for the next open, which may be the medium's lock or
+    # another file's: a use after close would act on that file. So every
+    # operation raises, and a second close is nothing (the owner and a
+    # cleanup path may both close).
+    f = f_factory.open()
+    list(f.recover())
+    lsn = f.append(1, b"a")
+    size = f_factory.size()
+    f.close()
+    f.close()
+    for call in (
+        lambda: f.end,
+        lambda: f.append(2, b"b"),
+        lambda: list(f.read()),
+        lambda: list(f.recover()),
+        f.cut_tail,
+        lambda: f.cut_tail(lsn),
+    ):
+        with pytest.raises(RuntimeError, match="closed"):
+            call()
+    assert f_factory.size() == size
+    other = f_factory.open()
+    assert list(other.recover()) == [(lsn, 1, b"a")]
