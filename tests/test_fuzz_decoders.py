@@ -345,6 +345,50 @@ def test_a_damaged_record_file_parses_a_prefix_or_is_corruption(records, base, d
 
 
 @settings(deadline=None)
+@given(_RECORDS, st.integers(0, 2**40), st.data())
+def test_parse_records_accepts_exactly_what_recovery_accepts_whole(
+    tmp_path_factory, records, base, data
+):
+    # A differential test of the two parsers of one format: the child's
+    # (parse_records, over bytes) and recovery's (WriteAheadLog, over the
+    # file). parse_records succeeds exactly when recovery reads the whole
+    # image with nothing to cut, strict or not, and both give the same
+    # records. Images damaged or not, so both sides of "exactly" are drawn.
+    image, _ = _image(base, records)
+    raw = bytearray(image)
+    if raw and data.draw(st.booleans(), label="damage"):
+        if data.draw(st.booleans(), label="truncate"):
+            raw = raw[: data.draw(st.integers(0, len(raw) - 1), label="cut at")]
+        else:
+            at = data.draw(st.integers(0, len(raw) - 1), label="flip at")
+            raw[at] ^= data.draw(st.integers(1, 255), label="xor")
+    raw += data.draw(st.binary(max_size=8), label="trailing")
+    path = tmp_path_factory.mktemp("wal") / "log"
+    path.write_bytes(bytes(raw))
+    try:
+        parsed = parse_records(bytes(raw), base)
+    except WalCorrupted:
+        parsed = None
+    wal = WriteAheadLog(path, base)
+    try:
+        strict = list(wal.recover(strict=True))
+    except WalCorrupted:
+        strict = None
+    try:
+        whole = list(wal.recover(cut=False))
+        torn = wal._torn_at is not None
+    except WalCorrupted:
+        whole, torn = None, False
+    finally:
+        wal.close()
+    assert parsed == strict
+    if parsed is not None:
+        assert whole == parsed and not torn
+    else:
+        assert whole is None or torn
+
+
+@settings(deadline=None)
 @given(st.data())
 def test_a_damaged_closed_segment_builds_or_is_corruption(tmp_path_factory, data):
     # The child's whole read: bytes on disk to a `.col`. A damaged segment

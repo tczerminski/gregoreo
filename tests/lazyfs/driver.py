@@ -22,8 +22,9 @@ its faults FIFO. Each cut:
 Segment compaction runs as in production (a spawned child builds each
 closed segment's `.col`, serve appends and commits it), so cuts land in
 its writes and syncs too. The cuts in COL_CUTS first wait until a `.col`
-is on the mount (a condition, as in tests/test_kill9.py), and the run must
-have cut with a `.col` present at least once. The child is not stopped by
+is on the mount that the previous cut didn't find (a condition, as in
+tests/test_kill9.py), and the run must have cut at least once with such a
+new `.col` present. The child is not stopped by
 the cut's SIGSTOP: it only reads closed segments, and exits on its own
 once serve is killed (compactor.spawn_pool); the unmount waits for it.
 
@@ -326,7 +327,8 @@ def run(seed: int, cuts: int) -> int:
     deleted_any = False
     startup = 0.3  # seconds from Popen to bound, measured at every start that waits
     unbound_cuts = 0
-    cuts_with_col = 0
+    cuts_with_new_col = 0
+    cols_before: set[str] = set()  # the `.col` files at the previous cut
     began = time.monotonic()
 
     for cut in range(cuts + 1):
@@ -380,11 +382,13 @@ def run(seed: int, cuts: int) -> int:
                 time.sleep(rng.uniform(0.1, 0.8))
                 if cut in COL_CUTS:
                     deadline = time.monotonic() + COL_DEADLINE_S
-                    while not _cols(data):
+                    while not set(_cols(data)) - cols_before:
                         assert time.monotonic() < deadline, "".join(process.lines)
                         time.sleep(0.01)
                 power_cut(process, lazyfs)
-                cuts_with_col += bool(_cols(data))
+                cols = set(_cols(data))
+                cuts_with_new_col += bool(cols - cols_before)
+                cols_before = cols
                 stop.set()
                 sender.join(DEADLINE_S)
                 assert not sender.is_alive()
@@ -399,10 +403,10 @@ def run(seed: int, cuts: int) -> int:
     assert unbound_cuts, "no startup cut landed before the bind"
     assert deleted_any, "retention deleted nothing"
     assert len(out["acked"]) > cuts, f"only {len(out['acked'])} batches acknowledged"
-    assert cuts_with_col, "no cut found a .col: compaction never ran under the cuts"
+    assert cuts_with_new_col, "no cut found a new .col: compaction never ran under the cuts"
     print(
         f"PASSED: {cuts} power cuts, {len(out['acked'])} batches acknowledged, "
-        f"{len(out['lost'])} in flight, {cuts_with_col} cuts with a .col, "
+        f"{len(out['lost'])} in flight, {cuts_with_new_col} cuts with a new .col, "
         f"{time.monotonic() - began:.1f} s",
         flush=True,
     )

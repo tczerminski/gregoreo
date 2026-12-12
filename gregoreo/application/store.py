@@ -1264,6 +1264,17 @@ class TimeSeriesStore:
         the writer thread owns the store."""
         return self._log.log_id
 
+    def compaction_backlog(self) -> tuple[int, int]:
+        """How many closed segments wait to be compacted, and their bytes: every one
+        but the newest closed that is still a `.seg`. Read-only.
+
+        What the Compactor names in a WARNING when it gives up a job: oldest
+        first, a segment that fails holds back every one behind it (ruling
+        R36), and this is the cost. Bytes as `end - start`, a `.seg`'s size,
+        from what the log keeps in memory: nothing is read."""
+        waiting = [s for s in self._log.segments()[:-2] if not s.compacted]
+        return len(waiting), sum(s.end - s.start for s in waiting)
+
     def compactable(self) -> int | None:
         """The start of the segment to compact next (the oldest closed one but the
         newest, not compacted yet); None if none, or while a job is open."""

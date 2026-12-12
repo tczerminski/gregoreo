@@ -42,6 +42,7 @@ writer treats it as it treats a batch's (writer.py, posted items).
 import logging
 import multiprocessing
 import os
+import signal
 import threading
 import time
 from collections.abc import Callable
@@ -66,14 +67,18 @@ logger = logging.getLogger(__name__)
 # stuck child costs only time, as the `.seg` stays valid.
 TIMEOUT_S = 600.0
 
-# How long after a failed or cancelled job the next one may start. A build
+# How long after a failed job the same segment may be tried again. A build
 # that failed will likely fail again at once (a damaged `.seg` fails every
 # time; a child the OOM killer took needs the memory back): a delay keeps a
 # hot loop of spawns and failures off the machine. A minute is several
 # rolls' worth for a busy tenant and nothing for compaction's purpose
 # (disk, over days). Checked at the next trigger, never by a timer of its
-# own (see `maybe_start`). The cost: a cancellation by retention, which is
-# ordinary, also waits it out.
+# own (see `maybe_start`). Only for the same segment: a job cancelled by
+# retention (its segment gone) lets the next one start at once
+# (`_given_up`). The cost, by ruling R36: compaction goes oldest first, so
+# while one segment keeps failing every newer one waits behind it, until
+# retention deletes it (with no TTL, for good); each WARNING names it and
+# that backlog.
 RETRY_AFTER_S = 60.0
 
 # How much of a `.col` one posted item appends: what a batch may wait
@@ -99,7 +104,14 @@ def _exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child 
     the process. Options were polling os.getppid() (a timer in the child),
     PR_SET_PDEATHSIG (Linux only, not in the stdlib), or this: no polling,
     portable. os._exit: what the child was doing (a build) is unwanted
-    now, and the writer it would answer is gone."""
+    now, and the writer it would answer is gone.
+
+    And SIGINT ignored: a Ctrl-C at the terminal reaches the whole
+    foreground process group. `serve` stops on it, and kills this child as
+    it closes; the child dying of it first would only turn a build in
+    flight into a KeyboardInterrupt (or a broken pool) on the writer's side.
+    """
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
 
     def watch() -> None:
         parent = multiprocessing.parent_process()
@@ -124,6 +136,16 @@ def spawn_pool() -> ProcessPoolExecutor:
     (some 100 ms) once per pool, not per job: the worker stays for the next
     one. Options were `subprocess` with a pipe of our own framing (one
     interpreter start per job, and a protocol to write) or this.
+
+    The start itself happens on the writer thread: the pool starts its
+    worker at the first `submit`, which `maybe_start` makes there, once per
+    pool (the first job, and after a timeout or a broken pool). It is a
+    fork and exec of `serve`, not the new interpreter's start-up, which
+    runs in the child: some 1.5 ms measured here, more for a large `serve`
+    (a fork copies its page tables). Options were warming the pool at
+    start (a process for every store that never compacts, and the respawn
+    after a timeout would still be on the writer thread) or accepting this
+    one short stall per pool (this).
     """
     return ProcessPoolExecutor(
         max_workers=1,
@@ -269,11 +291,15 @@ class Compactor:
         job.timer.cancel()
         try:
             built = job.future.result()
-        except Exception as error:
-            # BrokenProcessPool (the child died: killed, out of memory, a
-            # crash) leaves the pool unusable, so it is replaced; any other
-            # error (WalCorrupted, CompactionFailed, a file retention
-            # deleted) came from the build itself, in a sound pool.
+        except BaseException as error:
+            # BaseException, not Exception: what a build's future holds is the
+            # child's to raise (a KeyboardInterrupt from a Ctrl-C that
+            # reached it, a SystemExit), never the writer's, and nothing a
+            # build does may end the writer thread. BrokenProcessPool (the
+            # child died: killed, out of memory, a crash) leaves the pool
+            # unusable, so it is replaced; any other error (WalCorrupted,
+            # CompactionFailed, a file retention deleted) came from the build
+            # itself, in a sound pool.
             if isinstance(error, BrokenExecutor):
                 self._discard_executor()
             self._given_up(job.start, f"failed in its build ({error!r})")
@@ -350,18 +376,25 @@ class Compactor:
         nothing for a minute while retention deleted the backlog) or this.
         """
         retry = self._store.compactable() == start
-        logger.warning(
-            "compaction of segment %d %s; %s",
-            start,
-            why,
-            f"the segment stays WAL, retried in {self._retry_after_s}s"
-            if retry
-            else "the segment is gone (retention), the next one starts",
-        )
+        if retry:
+            count, size = self._store.compaction_backlog()
+            outcome = (
+                f"the segment stays WAL, retried in {self._retry_after_s}s; "
+                f"the backlog it holds up, itself included: {count} segments "
+                f"({size} bytes) not compacted"
+            )
+        else:
+            outcome = "the segment is gone (retention), the next one starts"
+        logger.warning("compaction of segment %d %s; %s", start, why, outcome)
         self._job = None
         if retry:
             self._retry_at = self._clock() + self._retry_after_s
-        self.maybe_start()
+        # Posted, not called: a retry with no delay (retry_after_s 0, which
+        # tests use) of a build that fails at once would otherwise recurse
+        # here until RecursionError, which the writer takes for a log
+        # failure. As an item, each try is one writer step, with batches
+        # between, on a flat stack.
+        self._post(self.maybe_start)
 
     def _discard_executor(self) -> None:
         """Drop the pool, killing its worker if it is a process: never waits for it."""

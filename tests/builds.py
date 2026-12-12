@@ -20,3 +20,21 @@ def sleeps(path: str, log_id: bytes, start: int) -> None:
     with open(path, "w") as file:
         file.write(str(os.getpid()))
     time.sleep(3600)
+
+
+# What `dies_once` reads, set by the test (a spawned child inherits the
+# environment it was started with): a path whose creation marks the first try.
+DIES_ONCE = "GREGOREO_TEST_DIES_ONCE"
+
+
+def dies_once(path: str, log_id: bytes, start: int):
+    """A build whose process dies on its first try (os._exit, as the OOM killer
+    or a segfault would end it) and builds normally after that."""
+    try:
+        fd = os.open(os.environ[DIES_ONCE], os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        from gregoreo.infrastructure.compacted import build_from_path
+
+        return build_from_path(path, log_id, start)
+    os.close(fd)
+    os._exit(1)

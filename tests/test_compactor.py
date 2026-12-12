@@ -26,6 +26,7 @@ import itertools
 import logging
 import multiprocessing
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -37,6 +38,7 @@ from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import pytest
+from hypothesis import HealthCheck, given, settings
 
 from gregoreo.config import Retention
 from gregoreo.infrastructure import compacted
@@ -56,7 +58,17 @@ from gregoreo.infrastructure.writer import Writer
 from tests import builds
 from tests.serve_process import ROOT, write
 from tests.stores import compact_inline, open_disk_store, read_segment
-from tests.test_compaction_store import _SEGMENT_SIZE, LOG, TimeLapse, _batch, _store, time_lapse
+from tests.test_compaction_store import (
+    _SEGMENT_SIZE,
+    LIMITS,
+    LOG,
+    TimeLapse,
+    _batch,
+    _drawn,
+    _store,
+    hours_drawn,
+    time_lapse,
+)
 from tests.test_retention import Clock
 from tests.test_writer import _post, _serving
 
@@ -369,7 +381,9 @@ def test_child_dies_then_retries(tmp_path, caplog):
     )
     _roll(writer, store)
     start = calls[0]
-    assert writer.pump_once()  # the failed build's answer: give up, and retry at once
+    assert writer.pump_once()  # the failed build's answer: give up, the retry posted
+    assert calls == [start]
+    assert writer.pump_once()  # the retry, at once (no delay here)
     assert len(_warnings(caplog)) == 1 and f"segment {start}" in _warnings(caplog)[0]
     assert segment_name(start).removeprefix("wal/") in _wal(tmp_path)
     assert compacted_name(start).removeprefix("wal/") not in _wal(tmp_path)
@@ -380,6 +394,167 @@ def test_child_dies_then_retries(tmp_path, caplog):
     assert segment_name(start).removeprefix("wal/") not in _wal(tmp_path)
     writer.stop()
     compactor.close()
+
+
+def test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay(caplog):
+    # Ruling R36: oldest first, so a segment that never builds blocks every
+    # newer one until retention deletes it (with no TTL, for good). Accepted
+    # (skipping it would leave a `.seg` among `.col`s), and made visible:
+    # one WARNING per retry delay, naming the stuck segment and the backlog
+    # behind it, growing as segments roll.
+    caplog.set_level(logging.WARNING, _COMPACTOR)
+    m = MemoryMedium()
+    store = _store(m)
+    now = [0.0]
+    stuck = []
+
+    def fails_on_the_first(name, log_id, start):
+        stuck.append(start)
+        if start == stuck[0]:
+            raise compacted.CompactionFailed("does not expand to the segment")
+        return _memory_build(m)(name, log_id, start)
+
+    writer, compactor = _wired(
+        store, segment_name, build=fails_on_the_first, retry_after_s=60, clock=lambda: now[0]
+    )
+    t = _roll(writer, store)
+    _pump(writer)
+    for minute in range(1, 5):
+        for _ in range(3):  # three rolls a minute, then the delay is over
+            now[0] += 20
+            writer.submit(_batch(t))
+            t += 1
+            _pump(writer)
+        assert len(_warnings(caplog)) == minute + 1
+    warnings = _warnings(caplog)
+    assert all(f"segment {stuck[0]} " in w for w in warnings)
+    assert set(stuck) == {stuck[0]}  # never a newer one
+    assert not any(s.compacted for s in store._log.segments())
+    backlog = [int(re.search(r"(\d+) segments? \(", w)[1]) for w in warnings]
+    assert backlog == sorted(backlog) and backlog[-1] > backlog[0] >= 1
+    count, size = store.compaction_backlog()
+    assert f"{count} segments ({size} bytes)" in warnings[-1]
+    writer.stop()
+    compactor.close()
+
+
+def test_compaction_backlog_counts_the_closed_segments_not_compacted_but_the_newest():
+    m = MemoryMedium()
+    store = _store(m)
+    assert store.compaction_backlog() == (0, 0)
+    for t in range(1, 5):
+        store.append_batch(_batch(t))
+    segments = store._log.segments()
+    waiting = segments[:-2]
+    assert store.compaction_backlog() == (
+        len(waiting),
+        sum(s.end - s.start for s in waiting),
+    )
+    compact_inline(store)
+    assert store.compaction_backlog()[0] == len(waiting) - 1
+    store.close()
+
+
+def test_a_build_that_keeps_failing_with_no_delay_never_recurses(tmp_path):
+    # Minor 3a: with no retry delay, a submit that always fails retried at
+    # once from inside its own failure would recurse until RecursionError,
+    # which the writer would take for a log failure. Each retry is posted
+    # instead: one try per writer item, the stack flat, batches between.
+    fatal = []
+
+    class Refusing(InlineExecutor):
+        def submit(self, fn, *args):
+            raise OSError(11, "Resource temporarily unavailable")
+
+    store = _disk(tmp_path)
+    writer, compactor = _wired(
+        store,
+        _on_disk(tmp_path),
+        executor_factory=Refusing,
+        retry_after_s=0,
+        writer_options={"on_fatal": lambda: fatal.append(True)},
+    )
+    t = _roll(writer, store)
+    for _ in range(3 * sys.getrecursionlimit()):
+        assert writer.pump_once()
+    answered = writer.submit(_batch(t))
+    for _ in range(3):
+        writer.pump_once()
+    assert answered.done() and not fatal
+    writer.stop()
+    compactor.close()
+
+
+class _Interrupted(InlineExecutor):
+    """A pool whose build comes back as a KeyboardInterrupt: what a Ctrl-C that
+    reached the child returns through future.result()."""
+
+    def submit(self, fn, *args) -> Future:
+        future: Future = Future()
+        future.set_exception(KeyboardInterrupt())
+        return future
+
+
+def test_a_build_that_comes_back_as_a_base_exception_is_a_warning(tmp_path, caplog):
+    # Minor 3b: whatever the build's future holds, the writer thread lives.
+    caplog.set_level(logging.WARNING, _COMPACTOR)
+    fatal = []
+    store = _disk(tmp_path)
+    writer, compactor = _wired(
+        store,
+        _on_disk(tmp_path),
+        executor_factory=_Interrupted,
+        retry_after_s=3600,
+        writer_options={"on_fatal": lambda: fatal.append(True)},
+    )
+    t = _roll(writer, store)
+    _pump(writer)
+    assert "KeyboardInterrupt" in _warnings(caplog)[0] and not fatal
+    assert writer.submit(_batch(t)).done() is False
+    _pump(writer)
+    writer.stop()
+    compactor.close()
+
+
+def test_a_spawned_worker_ignores_sigint():
+    # Minor 3b: Ctrl-C reaches the whole foreground process group. serve
+    # stops on it (and kills its child); the child must not die of it first,
+    # nor answer a build with KeyboardInterrupt.
+    pool = spawn_pool()
+    try:
+        assert pool.submit(signal.getsignal, signal.SIGINT).result(WAIT) == signal.SIG_IGN
+        pid = pool.submit(os.getpid).result(WAIT)
+        os.kill(pid, signal.SIGINT)
+        assert pool.submit(os.getpid).result(WAIT) == pid  # still the same worker
+    finally:
+        pool.kill_workers()
+
+
+def test_a_spawned_worker_that_dies_mid_build_is_retried(tmp_path, caplog, monkeypatch):
+    # Minor 6: a real worker that dies (os._exit) mid-build: BrokenProcessPool,
+    # a WARNING, the `.seg` kept, the pool replaced, and the retry compacts.
+    caplog.set_level(logging.WARNING, _COMPACTOR)
+    monkeypatch.setenv(builds.DIES_ONCE, str(tmp_path / "died"))
+    store = _disk(tmp_path)
+    writer, compactor = _wired(
+        store,
+        _on_disk(tmp_path),
+        build=builds.dies_once,
+        executor_factory=spawn_pool,
+        retry_after_s=0,
+    )
+    try:
+        _roll(writer, store)
+        start = compactor._job.start
+        _pump_until(writer, lambda: _warnings(caplog), "the worker's death")
+        assert "BrokenProcessPool" in _warnings(caplog)[0]
+        assert segment_name(start).removeprefix("wal/") in _wal(tmp_path)
+        col = compacted_name(start).removeprefix("wal/")
+        _pump_until(writer, lambda: col in _wal(tmp_path), "the retry's .col")
+        assert (tmp_path / "died").exists()
+    finally:
+        writer.stop()
+        compactor.close()
 
 
 def test_a_failed_build_keeps_its_pool(tmp_path, caplog):
@@ -842,15 +1017,27 @@ def test_a_worker_dies_with_its_parent(tmp_path):
     # serve exits by os._exit(70) on a log failure and may be killed -9: its
     # spawned worker must not live on as an orphan (a pool's worker holds its
     # own end of the call queue, so it never sees EOF). spawn_pool's
-    # initializer waits on the parent's sentinel and exits with it.
-    pid_file = tmp_path / "pid"
+    # initializer waits on the parent's sentinel and exits with it. And
+    # multiprocessing's resource tracker, which both hold a pipe to, goes
+    # once neither is left.
+    #
+    # "Gone" is checked with kill(pid, 0), which a zombie still answers: the
+    # orphans are reparented to PID 1, which must reap them. launchd and
+    # systemd do; a container whose PID 1 is not an init (no --init, no
+    # tini) never does, and this test would time out there, with the
+    # children dead but unreaped.
+    pid_file, tracker_file = tmp_path / "pid", tmp_path / "tracker"
     script = textwrap.dedent(
         f"""
-        import sys, time
+        import time
+        from multiprocessing import resource_tracker
         from gregoreo.infrastructure.compactor import spawn_pool
         from tests import builds
         pool = spawn_pool()
         pool.submit(builds.sleeps, {str(pid_file)!r}, b"", 0)
+        # Private, test-only: the tracker's pid, started by the spawn.
+        with open({str(tracker_file)!r}, "w") as file:
+            file.write(str(resource_tracker._resource_tracker._pid))
         time.sleep(3600)
         """
     )
@@ -859,20 +1046,23 @@ def test_a_worker_dies_with_its_parent(tmp_path):
     )
     try:
         _until(lambda: pid_file.exists() and pid_file.read_text(), "the worker's pid")
-        worker = int(pid_file.read_text())
-        os.kill(worker, 0)  # alive
+        _until(lambda: tracker_file.exists() and tracker_file.read_text(), "the tracker's pid")
+        children = [int(pid_file.read_text()), int(tracker_file.read_text())]
+        for pid in children:
+            os.kill(pid, 0)  # alive
     finally:
         parent.send_signal(signal.SIGKILL)
         parent.wait(WAIT)
 
-    def gone() -> bool:
+    def gone(pid: int) -> bool:
         try:
-            os.kill(worker, 0)
+            os.kill(pid, 0)
         except ProcessLookupError:
             return True
         return False
 
-    _until(gone, "the orphaned worker to exit")
+    for pid in children:
+        _until(lambda pid=pid: gone(pid), f"orphaned child {pid} to exit")
 
 
 # --- the time-lapse, through the writer ----------------------------------------------------
@@ -966,13 +1156,25 @@ class _WriterLapse(TimeLapse):
             self.compactions += 1
 
 
-def test_time_lapse_through_the_writer():
-    # Task 7's time-lapse (two days, 12 series), its every checkpoint and
-    # final assertion, with the subject's compactions queue-driven: after
-    # each batch the writer's after_batch starts a job, whose steps run as
-    # posted items. Inline builds, so the run is deterministic (a thread
-    # pool would make when a build's answer reaches the queue a matter of
-    # scheduling); the threaded path is the tests above.
+@given(hours=hours_drawn(), limit=LIMITS)
+@settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+def test_time_lapse_through_the_writer(hours, limit):
+    # Task 7's drawn time-lapse (eight hours, a TTL of two, 16 KiB segments,
+    # drops, restarts, a check added, a disk limit when drawn), every
+    # checkpoint and final assertion, with the subject's compactions
+    # queue-driven: after each batch the writer's after_batch starts a job,
+    # whose steps run as posted items. The default run: some 5 s. Not the
+    # fixed day of the brief: a TTL of a day means a one-day script reaches
+    # no retention, and the drawn script reaches retention, forced deletions
+    # and resends in a few simulated hours. The fixed two days and the week
+    # run below, under -m timelapse. Inline builds, so the run is
+    # deterministic (a thread pool would make when a build's answer reaches
+    # the queue a matter of scheduling); the threaded path is the tests above.
+    _drawn(hours, limit, _WriterLapse)
+
+
+@pytest.mark.timelapse
+def test_time_lapse_through_the_writer_fixed():
     lapse = time_lapse(2, 12, _WriterLapse)
     assert lapse.compactions > 20
 

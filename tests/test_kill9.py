@@ -27,9 +27,11 @@ closed segment's `.col`, the writer appends it between batches and commits
 it (segment compaction spec). With 1 KiB segments every few batches roll,
 so kills land mid-build, mid-slice, mid-commit and among `.col` files
 retention deletes; recovery must accept every one of those states. The
-kills in COL_KILLS wait until a `.col` is on disk before killing, so at
-least those find one (`kills_with_col`): a condition, not a sleep, since a
-spawned child's start takes as long as the machine makes it.
+kills in COL_KILLS wait until a `.col` is on disk that the previous kill
+did not find, so a compaction committed (or began) in this very run: a
+condition, not a sleep, since a spawned child's start takes as long as the
+machine makes it. `kills_with_new_col` counts the kills that found such a
+`.col`; a `.col` left over from an earlier run proves nothing.
 
 Not tested with a real process: a second serve started while the first
 drains after a fail-stop. It needs a filesystem that fills up on command,
@@ -52,7 +54,8 @@ KILLS = 20
 # serve can bind; the others a random time after it, before or after the bind
 # (see the loop).
 STARTUP_KILLS = {3, 8, 13, 18}
-# Kills that first wait for a `.col` (any) in wal/, after their random sleep.
+# Kills that first wait for a `.col` new since the previous kill, after their
+# random sleep.
 # Not every kill: the others must still land before the first compaction of
 # a start (a spawned child takes a while), which waiting would rule out.
 COL_KILLS = {5, 11, 16}
@@ -64,9 +67,9 @@ def _cols(data) -> list[str]:
     return [name for name in os.listdir(data / "wal") if name.endswith(".col")]
 
 
-def _until_a_col(data, process) -> None:
+def _until_a_new_col(data, process, before: set[str]) -> None:
     deadline = time.monotonic() + WAIT_S
-    while not _cols(data):
+    while not set(_cols(data)) - before:
         assert time.monotonic() < deadline, f"no .col in {WAIT_S} s: {''.join(process.lines)}"
         time.sleep(0.01)
 
@@ -82,7 +85,8 @@ def test_kill9_at_random_points_recovers(tmp_path):
     deleted_any = False
     startup = 0.1  # seconds from Popen to bound, measured at every start that waits
     unbound_kills = 0
-    kills_with_col = 0
+    kills_with_new_col = 0
+    cols_before: set[str] = set()  # the `.col` files the previous kill left
 
     for kill in range(KILLS):
         if kill in STARTUP_KILLS:
@@ -120,14 +124,16 @@ def test_kill9_at_random_points_recovers(tmp_path):
             sender.start()
             time.sleep(rng.uniform(0.05, 0.6))
             if kill in COL_KILLS:
-                _until_a_col(data, process)
+                _until_a_new_col(data, process, cols_before)
             process.kill9()
             stop.set()
             sender.join(10)
             assert not sender.is_alive()
             assert out.get("error") is None, out["error"]
 
-        kills_with_col += bool(_cols(data))
+        cols = set(_cols(data))
+        kills_with_new_col += bool(cols - cols_before)
+        cols_before = cols
         now = int(time.time() * 1000)
         found = recovered(data)
         check(kill, found, out, now)
@@ -152,8 +158,8 @@ def test_kill9_at_random_points_recovers(tmp_path):
     assert out["lost"]
     assert unbound_kills
     assert len(out["acked"]) > KILLS
-    # Compaction ran under the kills: some left a `.col` behind (at least
-    # the COL_KILLS, unless retention took every one in the instant between
-    # the wait and the kill: with a 2 s TTL and rolls every few batches,
-    # dozens are kept).
-    assert kills_with_col
+    # Compaction ran under the kills: some found a `.col` made since the
+    # kill before (at least the COL_KILLS, unless retention took every new
+    # one in the instant between the wait and the kill), and recovery read
+    # it (`recovered` reads the log through each `.col`).
+    assert kills_with_new_col

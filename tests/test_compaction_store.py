@@ -1114,7 +1114,7 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
 
 
 @st.composite
-def _hours(draw) -> list[Hour]:
+def hours_drawn(draw) -> list[Hour]:
     """Eight hours over a pool of six hosts: who scrapes changes every hour (series
     appear, fall silent, come back), with gaps, drops, restarts, and a check
     added at a drawn hour."""
@@ -1140,7 +1140,7 @@ def _hours(draw) -> list[Hour]:
 # deletion followed by a resend; a wider range keeps the rest drawn.
 # Options were a uniform 16-120 KB (most examples then forced nothing) or
 # this skew.
-_LIMITS = st.one_of(
+LIMITS = st.one_of(
     st.none(),
     st.integers(16_000, 30_000),
     st.integers(16_000, 30_000),
@@ -1148,7 +1148,7 @@ _LIMITS = st.one_of(
 )
 
 
-@given(hours=_hours(), limit=_LIMITS)
+@given(hours=hours_drawn(), limit=LIMITS)
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn(hours, limit):
     # The time-lapse under drawn scripts: a TTL of two hours and 16 KiB
@@ -1161,15 +1161,17 @@ def test_time_lapse_drawn(hours, limit):
 
 
 @_LONG
-@given(hours=_hours(), limit=_LIMITS)
+@given(hours=hours_drawn(), limit=LIMITS)
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn_long(hours, limit):
     # The same scripts, some 200 of them: two minutes or so, for the nightly run.
     _drawn(hours, limit)
 
 
-def _drawn(hours: list[Hour], limit: int | None) -> None:
-    lapse = TimeLapse(ttl=2 * _HOUR, segment_size=16 << 10, max_disk_bytes=limit, seed=1)
+def _drawn(hours: list[Hour], limit: int | None, lapse_type: type[TimeLapse] = TimeLapse):
+    """One drawn script on `lapse_type` (tests/test_compactor.py runs it through
+    a Writer and a Compactor); the lapse, closed."""
+    lapse = lapse_type(ttl=2 * _HOUR, segment_size=16 << 10, max_disk_bytes=limit, seed=1)
     try:
         _run(lapse, hours)
         event("forced deletion, then a resend" if lapse.resent_after_forced else "no forced resend")
@@ -1178,3 +1180,4 @@ def _drawn(hours: list[Hour], limit: int | None) -> None:
         assert list(subject._log.read()) == list(twin._log.read())
     finally:
         lapse.close()
+    return lapse

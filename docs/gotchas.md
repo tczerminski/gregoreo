@@ -210,10 +210,17 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   no `/status` problem, no fail-stop. The `.seg` stays, valid, and is tried
   again once 60 s have passed, at the next trigger: a batch, or another
   job's end. No timer retries it, so a tenant that went idle retries when it
-  writes again. A segment that fails every time stays WAL for good, costing
-  only its disk, with a WARNING per try. If retention deleted the segment
-  meanwhile, there is nothing to retry: the next segment starts at once,
-  with no delay.
+  writes again. If retention deleted the segment meanwhile, there is
+  nothing to retry: the next segment starts at once, with no delay.
+- **A segment that fails every time holds up all the others:** compaction
+  goes oldest first, so every newer segment waits behind it and stays a
+  `.seg`. The cost is the whole backlog's disk, not one segment's, until
+  retention deletes the stuck segment; with no TTL and no disk limit, that
+  is never. Each WARNING (one per retry delay) names the stuck segment and
+  the backlog it holds up (`N segments (B bytes) not compacted`): a count
+  that keeps growing there means a builder bug or a damaged `.seg` to look
+  at. Skipping it was rejected: every closed segment but the newest is a
+  `.col`, and a `.seg` left among them would break that rule (ruling R36).
 - **Why:** the `.seg` is whole, so a failed compaction loses nothing; a
   fail-stop would turn a disk-saving chore into an outage. The writer does
   only what an item on its queue asks (no timer), and the delay keeps a
@@ -221,8 +228,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   writer's own appends or sync to the `.col` is different: that is the log's
   disk failing, and it is fail-stop (exit 70) like any other.
 - **Where:** `gregoreo/infrastructure/compactor.py` (`TIMEOUT_S`,
-  `RETRY_AFTER_S`, `maybe_start`), segment compaction spec ("The protocol",
-  "Compaction work reaches the writer as items on its queue").
+  `RETRY_AFTER_S`, `maybe_start`, `_given_up`), segment compaction spec
+  ("The protocol", "Compaction work reaches the writer as items on its
+  queue"); `test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay`.
 
 ### `serve` runs a second Python process
 
