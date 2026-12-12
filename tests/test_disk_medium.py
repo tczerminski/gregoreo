@@ -456,7 +456,7 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path):
             log.begin_compaction(start)
             log.write_compaction(built.records)
             end = next(seg.end for seg in log.segments() if seg.start == start)
-            log.append(SegmentCompacted(start, end, log.seal_compaction()))
+            log.append(SegmentCompacted(start, end, *log.seal_compaction()))
             log.retire_segment(start)
         # A partial `.col` beside the newest closed `.seg`, written by hand
         # (that one is never compacted; it stands for a crash mid-write), for

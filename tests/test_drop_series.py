@@ -44,6 +44,7 @@ from gregoreo.infrastructure.tenant_log import (
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
+from tests.stores import delete_oldest
 from tests.test_retention import Clock, Recorder, Uncompacted
 
 CPU = {"__name__": "cpu"}
@@ -293,9 +294,12 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path():
             m, other = snap._fork(m)
             with _store(other, clock, retention=ttl, segment_size=64, log=log) as s:
                 assert _hosts(s) == {"b": SeriesId(2)}
+        # What this start's recovery reads: the oldest segment on the medium
+        # before it opens, not after (its start may roll a segment the
+        # deletions' facts filled, and retention then deletes more).
+        first = min(snap._start(n) for n in snap._segments(m))
+        seen.add((first > defined, first > drop))  # definition gone, drop gone
         with _store(m, clock, segment_size=64, retention=ttl) as s:
-            first = s._log.segments()[0].start
-            seen.add((first > defined, first > drop))  # definition gone, drop gone
             s.append(host("b"), t, 1.0)
     assert {(True, False), (True, True)} <= seen
     # IDs are never reused: the catalog still counts the dropped one.
@@ -510,7 +514,7 @@ def test_delete_segment_refuses_a_segment_with_an_uncataloged_drop():
     log._cataloged.discard(drop)
     with pytest.raises(RuntimeError, match="catalog lacks"):
         while log.segments()[0].start <= drop:
-            log.delete_segment(log.segments()[0].start)
+            delete_oldest(log)
 
 
 def test_catalog_drop_entries_round_trip_and_refuse_what_we_never_write():

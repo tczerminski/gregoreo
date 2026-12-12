@@ -37,7 +37,7 @@ from gregoreo.domain.series import Series
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import CatalogDrop, TenantLog, _decode_all
+from gregoreo.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog, _decode_all
 from gregoreo.infrastructure.wal import WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
@@ -120,13 +120,16 @@ def test_retention_does_not_change_any_decision(seed):
             for batch in snap._workload(seed):
                 clock.now = batch[0][1]
                 s.append_batch(batch)
-        sent.append([snap._plain(n) for n in notifier.sent])
+        sent.append([snap._without_lsn(n) for n in notifier.sent])
         clocks.append(clock)
-    # The same notifications, LSNs included: deletion writes nothing.
+    # The same notifications. LSNs aside: every deletion is a fact first
+    # (a RetentionForced, reason "ttl"), so B's records sit later than A's.
     assert sent[0] == sent[1] and len(sent[0]) > 100
     assert len(snap._segments(b)) * 5 < len(snap._segments(a))
 
-    assert _reopened(b, clocks[1], Retention(ttl_ms=10)) == _reopened(a, clocks[0], None)
+    assert _reopened(b, clocks[1], Retention(ttl_ms=10), lsns=False) == _reopened(
+        a, clocks[0], None, lsns=False
+    )
 
 
 def _reopened(
@@ -182,9 +185,13 @@ def test_segment_past_ttl_is_deleted_at_the_next_roll():
         s.append(CPU, 1150, 1.0)
         # Every closed segment past the TTL, except the newest closed one.
         assert [i.newest_timestamp for i in s._log.segments()] == [1150, None]
-    # Recovery reads the newest times back from the segments.
+        # Each deletion a fact first, in the active segment.
+        assert [(f.reason, f.at) for f in _forced(s)] == [("ttl", 1200)] * 3
+    # Recovery reads the newest times back from the segments. The facts
+    # filled the active segment (32 bytes), so the restart's delivery
+    # rolls it, as any write would have: a segment of facts, no sample.
     with _store(m.crash(), clock, Retention(ttl_ms=100)) as s:
-        assert [i.newest_timestamp for i in s._log.segments()] == [1150, None]
+        assert [i.newest_timestamp for i in s._log.segments()] == [1150, None, None]
 
 
 def test_segment_with_a_recent_sample_is_kept():
@@ -257,13 +264,19 @@ def test_the_ttl_deletes_first_and_the_disk_limit_only_what_is_still_over():
     with _store(m, clock, Retention(ttl_ms=100)) as s:
         for t in range(1000, 1004):
             s.append(CPU, t, 1.0)
-        limit = _size(m) - 1  # one byte too many
     clock.now = 1102  # 1000 and 1001 are past the TTL
+    # The limit: what the log takes once the TTL took its two segments (their
+    # facts and the new segment's snapshot included), measured on a twin
+    # without one. Over it at the roll, before the TTL's deletes; at it after.
+    twin = _copy(m)
+    with _store(twin, clock, Retention(ttl_ms=100)) as s:
+        s.append(CPU, 1102, 1.0)
+        limit = s._log.size()
     with _store(m.crash(), clock, Retention(ttl_ms=100, max_disk_bytes=limit)) as s:
         s.append(CPU, 1102, 1.0)
         # The TTL took two segments, which brought the medium under the limit.
         assert [i.newest_timestamp for i in s._log.segments()] == [1002, 1003, 1102, None]
-        assert _forced(s) == []
+        assert [f.reason for f in _forced(s)] == ["ttl", "ttl"]
 
 
 def test_a_forced_deletion_cut_short_is_finished_at_recovery():
@@ -276,10 +289,16 @@ def test_a_forced_deletion_cut_short_is_finished_at_recovery():
         for t in range(1000, 1003):
             s.append(CPU, t, 1.0)
         first, second, *_ = s._log.segments()
-        s._log.append(RetentionForced(first.start, second.end, "max_disk_bytes", 1000))
+        # One fact per segment, the oldest first: the log refuses any other.
+        facts = [
+            RetentionForced(first.start, first.end, "max_disk_bytes", 1000),
+            RetentionForced(second.start, second.end, "max_disk_bytes", 1000),
+        ]
+        for fact in facts:
+            s._log.append(fact)
     with _store(m.crash(), clock, None) as s:
         assert _starts(s)[0] == second.end
-        assert _forced(s) == [RetentionForced(first.start, second.end, "max_disk_bytes", 1000)]
+        assert _forced(s) == facts
 
 
 # --- ingestion bounds and RAM ---------------------------------------------------
@@ -791,7 +810,7 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing():
     decided = {snap._key(n) for n in (*reference.sent, *store.pending)}
     # The scenario exercises both: deletions the disk limit forced, and
     # deletions of segments past the TTL alone.
-    forced = _forced(store)
+    forced = [f for f in _forced(store) if f.reason == "max_disk_bytes"]
     gone = [lsn for _, lsn in appended if lsn < _starts(store)[0]]
     assert any(f.start <= lsn < f.end for lsn in gone for f in forced)
     assert any(not any(f.start <= lsn < f.end for f in forced) for lsn in gone)
@@ -823,9 +842,9 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing():
             delivered = s._delivered
         forced = [e for e in (*recorder.events, *seen.events) if isinstance(e, RetentionForced)]
         assert set(logged) <= set(forced)
-        # (1) every forced deletion is true of the log: its range is gone,
+        # (1) every deletion's fact is true of the log: its range is gone,
         # also when the crash came between the record and the delete.
-        assert all(f.end <= first and f.reason == "max_disk_bytes" for f in forced)
+        assert all(f.end <= first and f.reason in ("ttl", "max_disk_bytes") for f in forced)
         # (2) nothing lost within retention: a returned sample is readable,
         # past the TTL, or in a range a RetentionForced records.
         for t, lsn in returned:
@@ -855,17 +874,25 @@ class KeepAll(snap.Reference):
     """The reference's log: replays everything and deletes nothing, though told to;
     and compacts nothing, though told to (KeepingLog, through snap.Reference).
 
-    Which segment is compactable follows from its own store's retention: the
-    oldest not compacted, past every segment the store told it to delete.
+    Which segments it lists, and which is compactable, follow from its own
+    store's retention: those past every segment the store told it to delete.
     That store runs the same Retention on the same clock and log, so it
-    tells the deletes the subject makes (and again at each later roll, as
-    the kept segments still look past the TTL); `gone`, which the machine
-    keeps across restarts as it keeps the media, is the start of the first
-    segment after the last one told. Options were reading where the
+    tells the deletes the subject makes, each with its RetentionForced
+    first (TimeSeriesStore._forget); `gone`, which the machine keeps across
+    restarts as it keeps the media, is the start of the first segment after
+    the last one told. Listed from there only, so each delete is told once
+    and its fact written once, at the subject's LSN: a reference that still
+    listed a kept segment would be told again at every later roll, and
+    write a fact the subject doesn't. Options were reading where the
     subject's log begins (the reference's answer then came from the
     subject, so equal answers proved nothing) or recomputing the TTL rule
     from the clock (it answers for now, while the subject deleted at its
     last roll: a segment past the TTL since then is still the subject's).
+
+    Its recovery finds every segment it was told to delete still there, the
+    facts that removed them from the manifest in segments long closed: the
+    leftovers a full read tolerates (_check_files) are every one of those,
+    not only the active segment's.
 
     A delete told of the open job's segment cancels the job, as the
     subject's delete does: the store forgets it in both.
@@ -874,6 +901,12 @@ class KeepAll(snap.Reference):
     def __init__(self, *args, gone: list[int], **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._gone = gone
+
+    def segments(self) -> list[SegmentInfo]:
+        return [s for s in super().segments() if s.start >= self._gone[0]]
+
+    def _check_files(self, leftovers: set[int]) -> None:
+        super()._check_files(leftovers | {s for s in self._files if s < self._gone[0]})
 
     def delete_segment(self, start: int) -> dict[SeriesId, int]:
         starts = [s.start for s in self.segments()]
@@ -893,7 +926,7 @@ class KeepAll(snap.Reference):
         if self._compaction is not None:
             return None
         starts = [s.start for s in self.segments()]
-        return next((s for s in starts[:-2] if s >= self._gone[0] and s not in self._facts), None)
+        return next((s for s in starts[:-2] if s not in self._facts), None)
 
 
 class RetentionEquivalence(snap.SnapshotEquivalence):
@@ -1212,9 +1245,10 @@ def _changes(store: TimeSeriesStore) -> list[HaLeaderChanged]:
 def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list, list[int]]:
     """A new series every ms, written once: each goes quiet and the TTL drops
     it. Returns how many segments the log kept (counted before the store
-    closes: a closed log's files refuse every call), every RetentionForced it
-    dispatched (the log keeps only those whose segment is still there), and
-    the log's size after every append."""
+    closes: a closed log's files refuse every call), every RetentionForced
+    the disk limit made that it dispatched (the log keeps only those whose
+    segment is still there; the TTL's own have reason "ttl"), and the log's
+    size after every append."""
     clock, recorder = Clock(1), Recorder()
     store = _store(MemoryMedium(), clock, Retention(3, max_disk_bytes=limit), [recorder], log=log)
     sizes = []
@@ -1224,7 +1258,11 @@ def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list, list[int
         sizes.append(store._log.size())
     kept = len(store._log.segments())
     store.close()
-    forced = [e for e in recorder.events if isinstance(e, RetentionForced)]
+    forced = [
+        e
+        for e in recorder.events
+        if isinstance(e, RetentionForced) and e.reason == "max_disk_bytes"
+    ]
     return kept, forced, sizes
 
 

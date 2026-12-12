@@ -53,6 +53,7 @@ from gregoreo.infrastructure.event_log import (
     decode_segment_header,
     encode_segment_header,
     hash_record,
+    pack_fact,
 )
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import (
@@ -94,6 +95,12 @@ def _closed_segment(steps) -> list[tuple[int, int, bytes]]:
     for step in steps:
         if isinstance(step, list):
             list(log.append_encoded([TenantLog.encode(events) for events in step]))
+        elif isinstance(step, RetentionForced):
+            # As its record, past the append's rule (it must name the oldest
+            # closed segment, and this log has none): what is built here is
+            # the record's shape in a `.col`, not a deletion.
+            for rtype, payload, _ in pack_fact(step):
+                log._write(rtype, payload)
         else:
             log.append(step)
     assert log.roll(empty_snapshot)

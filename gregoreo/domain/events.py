@@ -69,11 +69,22 @@ class SegmentCompacted:
     The fact says only which range and which file, not how it was made: the
     `.col` is self-describing, and a fact that repeated its header would be a
     second copy that could disagree with it.
+
+    `size`: the `.col` file's bytes on its medium (each record's header and
+    payload), what the segment's manifest entry says from this fact on (local
+    recovery, "Settled after the builder check" 2): a start checks the file
+    against it without reading it. In the fact, not only in the next
+    snapshot: the manifest is derived at every LSN from the newest snapshot
+    and the facts after it, so a fact that changes an entry must carry all
+    of the change. Options were reading the size off the medium at recovery
+    (then the manifest says what the file holds, not what was committed,
+    and a `.col` cut or grown after its commit would pass) or this.
     """
 
     start: int
     end: int
     physical_hash: bytes
+    size: int
 
     def __post_init__(self) -> None:
         # Like RetentionForced: the range of a closed segment, never empty. The
@@ -83,6 +94,9 @@ class SegmentCompacted:
             raise ValueError(f"empty or negative LSN range [{self.start}, {self.end})")
         if len(self.physical_hash) != 32:
             raise ValueError("a physical hash is a sha256: 32 bytes")
+        # A file holds at least its header record: never empty.
+        if self.size <= 0:
+            raise ValueError(f"a .col of {self.size} bytes")
 
 
 class CompactionFailed(Exception):
@@ -107,11 +121,24 @@ class CompactionFailed(Exception):
 
 @dataclass(frozen=True, slots=True)
 class RetentionForced:
-    """The segment of LSNs [start, end) was deleted before its TTL had passed.
+    """The closed segment of LSNs [start, end) was deleted by retention.
 
-    docs/adr/0029. Written when a tenant's disk limit (`max_disk_bytes`)
-    forces retention to delete the oldest segment; `reason` says which
-    limit ("max_disk_bytes"). `at` is wall clock, ms, like ConfigApplied.at.
+    docs/adr/0029. Every deletion of a segment by retention is one of
+    these, written before its file goes (local recovery, "Settled after the
+    builder check" 3), and names exactly one segment, the oldest closed one
+    (TenantLog.append refuses any other). `reason` says why: "ttl" when its
+    newest sample passed the tenant's TTL, "max_disk_bytes" when the disk
+    limit forced it within the TTL. `at` is wall clock, ms, like
+    ConfigApplied.at. The name is older than the TTL reason: it was written
+    only for forced deletions until every deletion had to be a fact.
+
+    Why one fact for both reasons and not a SegmentDeleted of its own for
+    the TTL: both say the same thing, this range was deleted and why. A
+    second fact would be a record type, a codec, an audit kind and a fuzz
+    case for it, and recovery would have two rules for completing a
+    deletion whose file remained; with one there is one rule (the store's
+    _delete_up_to) and one audit kind. The cost: a fact per TTL deletion,
+    some 40 bytes per segment deleted, and a name that says less than it means.
 
     Written before the segment is deleted, and a recovery that finds one
     naming segments still there deletes them: the record is then always

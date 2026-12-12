@@ -7,7 +7,7 @@ import itertools
 import os
 import struct
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from gregoreo.domain import (
     CheckQuarantined,
@@ -30,7 +30,7 @@ from gregoreo.domain import (
 from gregoreo.domain.audit import Audited, AuditEntry
 from gregoreo.domain.ha import HaLeaders
 from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.infrastructure.compacted import CompactionFailed
@@ -179,7 +179,9 @@ class _Compaction:
 
     `hash`: the physical hash of the records appended so far, kept as they
     are written, as the active segment's chain hash is; `end`: the COL_END
-    payload once appended; `sealed`: the physical hash, once seal checked it.
+    payload once appended; `sealed`: the physical hash, once seal checked it;
+    `size`: the bytes appended so far, as the medium counts them (each
+    record's header and payload), what its SegmentCompacted says.
     """
 
     def __init__(self, start: int, file: RecordFile) -> None:
@@ -187,6 +189,7 @@ class _Compaction:
         self.hash = hashlib.sha256()
         self.end: bytes | None = None
         self.sealed: bytes | None = None
+        self.size = 0
 
 
 @dataclass(frozen=True)
@@ -440,6 +443,19 @@ class TenantLog:
         # forms; settled by _settle_forms once the whole log was read.
         self._found: dict[int, ColFound] = {}
         self._beside: set[int] = set()
+        # The closed segments retained, oldest first, each as the next roll's
+        # snapshot will name it (local recovery, "Settled after the builder
+        # check" 2 and 3): the newest snapshot's manifest, advanced by every
+        # fact since. A roll adds the segment it closes; a SegmentCompacted
+        # turns an entry into its `.col`; a RetentionForced removes the
+        # oldest entry, before its file goes (delete_segment refuses a
+        # segment still listed). A dict by start, insertion-ordered, so the
+        # oldest is the first key and an entry is found by its start.
+        # Options were deriving it from `_files` when asked (the files say
+        # what is there, not what should be, which is what a start checks
+        # them against) or keeping it here, the log's own record of what
+        # its facts say.
+        self._manifest: dict[int, ManifestEntry] = {}
 
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
@@ -516,15 +532,28 @@ class TenantLog:
         `pack_fact` splits and encodes everything first, so a fact that
         can't be written is a ValueError before anything is. So is a
         SegmentCompacted that doesn't commit the open, sealed compaction
-        exactly (_check_compacted).
+        exactly (_check_compacted), and a RetentionForced that doesn't name
+        exactly the oldest closed segment in the manifest. Once written,
+        either changes the manifest (_advance): a recovery derives it from
+        the same facts the same way.
         """
         if isinstance(event, SegmentCompacted):
             self._check_compacted(event)
+        # Checked before it is written, as a SegmentCompacted is: recovery
+        # refuses a log whose RetentionForced doesn't name the oldest entry,
+        # so writing one would make a log that never starts again.
+        elif (
+            isinstance(event, RetentionForced)
+            and (refusal := _manifest_refusal(self._manifest, event)) is not None
+        ):
+            raise ValueError(refusal)
         out = []
         for rtype, payload, part in pack_fact(event):
             lsn = self._write(rtype, payload)
             if isinstance(part, SegmentCompacted):
                 self._facts[part.start] = part
+            if isinstance(part, SegmentCompacted | RetentionForced):
+                _advance(self._manifest, part)
             if isinstance(part, SeriesDropped):
                 # WAL first, then the catalog, record by record, as for
                 # definitions (append_encoded) and for the same reason: a
@@ -539,7 +568,8 @@ class TenantLog:
 
     def _check_compacted(self, fact: SegmentCompacted) -> None:
         """ValueError unless `fact` commits the open compaction: its segment, sealed,
-        with the sealed `.col`'s hash and the segment's end, not named before.
+        with the sealed `.col`'s hash and size and the segment's end, a closed
+        segment in the manifest not compacted before.
 
         Checked before it is written: recovery refuses a log whose fact names a
         segment twice, has another end, or names a `.col` that is missing,
@@ -550,8 +580,11 @@ class TenantLog:
         recovery will check (this). One method, so a reference log that writes
         no `.col` (tests/stores.py's KeepingLog) overrides only this.
         """
-        if fact.start in self._facts:
-            raise ValueError(f"segment {fact.start} is already compacted")
+        # The manifest's rules first, the ones recovery applies to the fact
+        # too (_manifest_refusal): a closed segment, listed, of that end,
+        # not compacted already (a retention fact may have removed it).
+        if (refusal := _manifest_refusal(self._manifest, fact)) is not None:
+            raise ValueError(refusal)
         c = self._compaction
         if c is None or c.start != fact.start or c.sealed is None:
             raise ValueError(
@@ -561,8 +594,11 @@ class TenantLog:
             raise ValueError(
                 f"SegmentCompacted of segment {fact.start}: not its sealed .col's hash"
             )
-        if dict(itertools.pairwise(self._files)).get(fact.start) != fact.end:
-            raise ValueError(f"SegmentCompacted of segment {fact.start}: {fact.end} is not its end")
+        if fact.size != c.size:
+            raise ValueError(
+                f"SegmentCompacted of segment {fact.start}: {fact.size} bytes, "
+                f"not its sealed .col's size ({c.size})"
+            )
 
     def next_series_id(self) -> int:
         """No new series may get an ID below this (docs/adr/0030); once recovered.
@@ -612,12 +648,31 @@ class TenantLog:
         snapshot bigger than the limit would otherwise roll after every
         batch, a segment per batch each carrying the whole state. A file is
         then its snapshot plus about `segment_size`.
+
+        The new segment's snapshot names every closed segment, the one this
+        closes last (its manifest, see `manifest`). The log fills that
+        section, not the store: only the log knows its segments, their
+        hashes and sizes. Options were the store asking the log for it in
+        its `snapshot` callable (two places that build one snapshot, and a
+        store that could pass the wrong one) or this. The entry is added to
+        the log's manifest only once the new segment's snapshot is durable:
+        a roll that fails before (a crash, or a snapshot the codec refuses,
+        ValueError before anything is written) leaves the manifest as the
+        newest snapshot and its facts say it is.
         """
         self._ready()
+        old = next(reversed(self._files))
         start = self._active.end
         if start - self._events_start < self._segment_size:
             return False
-        self._start_segment(start, self._hash.digest(), snapshot(start))
+        # A `.seg` holds exactly its records' bytes (base_of), so its size is
+        # its range: what the medium will report for it.
+        closing = ManifestEntry(
+            old, start, self._hash.digest(), False, None, self._newest[old], start - old
+        )
+        head = replace(snapshot(start), manifest=(*self._manifest.values(), closing))
+        self._start_segment(start, closing.chain_hash, head)
+        self._manifest[old] = closing
         return True
 
     def _start_segment(self, start: int, prev_hash: bytes, snapshot: Snapshot) -> None:
@@ -663,6 +718,28 @@ class TenantLog:
 
     def _name(self, start: int) -> str:
         return compacted_name(start) if start in self._cols else segment_name(start)
+
+    def manifest(self) -> tuple[ManifestEntry, ...]:
+        """The closed segments retained now, oldest first, as the next roll writes them
+        into its snapshot (local recovery, "Settled after the builder check" 2).
+
+        Not `segments()`: a segment whose RetentionForced is durable has left
+        the manifest though its file may wait for its delete (the store's
+        next step, or the next start's _delete_up_to), and the active
+        segment is in no manifest until a roll closes it.
+        """
+        return tuple(self._manifest.values())
+
+    def _expected_file(self, entry: ManifestEntry) -> tuple[str, int]:
+        """The name and size the medium must hold for a manifest entry: its `.col`
+        once compacted, its `.seg` otherwise, at the entry's size.
+
+        One method, so a reference log that keeps the `.seg` of a compacted
+        segment (tests/stores.py's KeepingLog) overrides only this, as it
+        does `_check_compacted` and `_resolve_compacted`.
+        """
+        name = compacted_name(entry.start) if entry.compacted else segment_name(entry.start)
+        return name, entry.size
 
     @property
     def log_id(self) -> bytes:
@@ -756,6 +833,7 @@ class TenantLog:
             raise ValueError(f"records after the end of segment {c.start}'s .col")
         for rtype, payload in records:
             offset = c.file.append(rtype, payload)
+            c.size += HEADER_SIZE + len(payload)
             # The physical hash over every record before COL_END, as written
             # (compacted.py): kept here, from the offsets this file gave, so
             # the seal checks the file without reading it back.
@@ -764,14 +842,17 @@ class TenantLog:
             else:
                 hash_record(c.hash, offset, rtype, payload)
 
-    def seal_compaction(self) -> bytes:
-        """The open `.col`'s physical hash, once it is complete: its last record
-        COL_END, carrying the hash of the records before it as this log wrote
-        them. CompactionFailed otherwise (the builder's records, not the medium,
-        are wrong; the `.seg` stays, and the caller aborts).
+    def seal_compaction(self) -> tuple[bytes, int]:
+        """The open `.col`'s physical hash and size in bytes, once it is complete: its
+        last record COL_END, carrying the hash of the records before it as this
+        log wrote them. CompactionFailed otherwise (the builder's records, not
+        the medium, are wrong; the `.seg` stays, and the caller aborts).
 
         Durable already: each record was synced as it was appended (see
-        write_compaction), so the seal is a check, not a sync.
+        write_compaction), so the seal is a check, not a sync. The size is
+        what this log counted as it appended (HEADER_SIZE plus the payload,
+        per record), not a read of the medium: what its SegmentCompacted
+        then says, and what a start checks the file against.
         """
         c = self._open_compaction()
         if c.end is None:
@@ -785,7 +866,7 @@ class TenantLog:
         if stored != c.hash.digest():
             raise CompactionFailed(f"the .col of segment {c.start} does not hash to its end")
         c.sealed = stored
-        return stored
+        return stored, c.size
 
     def retire_segment(self, start: int) -> None:
         """Delete segment `start`'s `.seg` once its sealed `.col` is committed by a
@@ -852,8 +933,9 @@ class TenantLog:
 
     def delete_segment(self, start: int) -> dict[SeriesId, int]:
         """Delete the oldest closed segment, whichever form holds it (and a `.col`
-        of it being written); its series live on in the catalog. Returns each
-        series' newest sample time in it: what the store trims from memory.
+        of it being written), once a durable RetentionForced has removed it from
+        the manifest; its series live on in the catalog. Returns each series'
+        newest sample time in it: what the store trims from memory.
 
         The segment is read once, here, for the catalog check below and for
         that answer together, and nothing after it is read. Options were the
@@ -871,6 +953,17 @@ class TenantLog:
         # is what recovery reads as lost data.
         if start != next(iter(self._files)):
             raise ValueError(f"only the oldest segment can be deleted, not {start}")
+        # Local recovery, "Settled after the builder check" 3: every deletion
+        # is a durable fact before the file goes, a RetentionForced whose
+        # append removed the segment from the manifest. A segment still
+        # listed has no such fact, and a crash after its delete would leave a
+        # log whose manifest names a file that is gone, which recovery
+        # refuses. A raise, not an assert, for the reason below; RuntimeError
+        # because the caller, not the files, is wrong.
+        if start in self._manifest:
+            raise RuntimeError(
+                f"segment {start} is still in the manifest: no fact says it was deleted"
+            )
         # docs/adr/0031, "never behind across a roll": the segment's facts
         # and decisions must be in the audit before the segment goes, or
         # the audit would lose them with it. Holds by construction (the
@@ -1321,10 +1414,7 @@ class TenantLog:
         return header
 
     def _settle_forms(
-        self,
-        facts: Sequence[Recorded[SegmentCompacted]],
-        ends: dict[int, int],
-        chains: dict[int, bytes],
+        self, facts: Sequence[Recorded[SegmentCompacted]], chains: dict[int, bytes]
     ) -> None:
         """Settle which form holds each segment with a `.col` or named by a fact,
         and leave the other for finish_recovery to delete; WalCorrupted, changing
@@ -1336,6 +1426,8 @@ class TenantLog:
         repair: a refusal here leaves the log as found.
         """
         first = next(iter(self._files))
+        # A fact naming a segment twice, or with another end, was refused as
+        # it was read (_manifest_refusal): each names a retained segment once.
         named: dict[int, SegmentCompacted] = {}
         for r in facts:
             fact = r.event
@@ -1343,13 +1435,6 @@ class TenantLog:
             # RetentionForced of a deleted segment is.
             if fact.start < first:
                 continue
-            if fact.start in named:
-                raise WalCorrupted(f"segment {fact.start} compacted twice, again at LSN {r.lsn}")
-            if fact.start in ends and fact.end != ends[fact.start]:
-                raise WalCorrupted(
-                    f"segment {fact.start} ends at {ends[fact.start]}, "
-                    f"yet the fact at LSN {r.lsn} says {fact.end}"
-                )
             named[fact.start] = fact
         segs = set(self._files) - self._cols
         for start in sorted({*named, *self._found, *self._beside}):
@@ -1368,6 +1453,43 @@ class TenantLog:
                 file.close()
                 self._stale.append(compacted_name(start))
         self._facts, self._found, self._beside = named, {}, set()
+
+    def _check_files(self, leftovers: set[int]) -> None:
+        """WalCorrupted, naming the segment and the check, unless the files are what
+        the manifest says (local recovery, "Settled after the builder check" 3).
+
+        Every entry's file (_expected_file) is there at its size; and every
+        closed segment on the medium is listed, but for `leftovers`: those a
+        RetentionForced in the active segment removed, whose delete a crash
+        cut short and the store's _delete_up_to completes. The other crash
+        leftovers were settled before this: a `.col` no fact names and a `.seg`
+        beside its committed `.col` (_settle_forms), a newest segment without
+        a whole snapshot (recover); none of them is in `_files` as a segment's
+        form. Anything else extra or missing is not a crash of ours: a
+        segment deleted without its fact (the front cut a chain of hashes
+        can't see, as its oldest PREV_HASH is unchecked), or one put back.
+
+        Called after the full read here, so a retained entry's range, chain
+        hash and newest time are the read's by construction (each was built
+        from the read, and every later snapshot had to agree); what is left
+        to the files is presence and size. A start that reads less will
+        check this alone.
+        """
+        names = set(self._medium.names())
+        for entry in self._manifest.values():
+            name, size = self._expected_file(entry)
+            if name not in names or self._medium.size(name) != size:
+                raise WalCorrupted(
+                    f"segment {entry.start}: the manifest lists {name} of {size} bytes, "
+                    "which the medium doesn't hold"
+                )
+        *closed, _ = self._files
+        for start in closed:
+            if start not in self._manifest and start not in leftovers:
+                raise WalCorrupted(
+                    f"segment {start} is on the medium, yet the manifest doesn't list it "
+                    "and no fact in the active segment deletes it"
+                )
 
     def _read_beside(
         self, start: int, fact: SegmentCompacted | None, chain: bytes | None
@@ -1469,11 +1591,22 @@ class TenantLog:
         seen: set[int] = set()
         missing: list[tuple[int, SeriesDefined | SeriesDropped]] = []
         previous: bytes | None = None
-        # Segment compaction: the facts, and each segment's end and chain
-        # hash, for _settle_forms once every segment was read.
+        # Segment compaction: the facts, and each segment's chain hash, for
+        # _settle_forms once every segment was read.
         facts: list[Recorded[SegmentCompacted]] = []
-        ends: dict[int, int] = {}
         chains: dict[int, bytes] = {}
+        # Local recovery, "Settled after the builder check" 3: the manifest as
+        # the log stood at the point being read. It starts as the oldest
+        # snapshot's; each fact advances it (_advance, the live append's
+        # rule); each closed segment adds its own entry, as the read found it;
+        # and each later snapshot must name exactly it. So every snapshot's
+        # manifest is checked against the log, as its HA section is, and what
+        # is left at the end is the active segment's, advanced by the facts
+        # in it: the log's manifest from here on (`manifest`). `removed`: the
+        # starts a RetentionForced in the segment being read removed; those
+        # of the active segment may still have their file (_check_files).
+        manifest = {e.start: e for e in self._first.manifest}
+        removed: list[int] = []
         for number, start in enumerate(starts):
             closed = number + 1 < len(starts)
             # Closed segments strictly: nobody writes to one after the roll,
@@ -1510,12 +1643,29 @@ class TenantLog:
                 # cost: every snapshot is decoded at every start, not only
                 # the newest.
                 assert reader.snapshot is not None
-                leaders.agree(start, snapshot_codec.decode(reader.snapshot))
+                head = snapshot_codec.decode(reader.snapshot)
+                leaders.agree(start, head)
+                # Like the HA section, against the replay up to it: a
+                # snapshot whose manifest is not its log's would become, once
+                # retention deletes what is before it, the one a start checks
+                # the files against, with nothing left to contradict it.
+                if head.manifest != tuple(manifest.values()):
+                    raise WalCorrupted(
+                        f"the manifest in segment {start}'s snapshot disagrees with the log "
+                        "replayed up to it"
+                    )
+            removed = []
             for lsn, rtype, payload in reader.rest():
                 events = list(decode_record(lsn, rtype, payload))
                 for r in events:
                     lineage.check(r)
                     leaders.check(r)
+                    if isinstance(r.event, RetentionForced | SegmentCompacted):
+                        if (refusal := _manifest_refusal(manifest, r.event)) is not None:
+                            raise WalCorrupted(f"{refusal}, at LSN {r.lsn}")
+                        _advance(manifest, r.event)
+                    if isinstance(r.event, RetentionForced):
+                        removed.append(r.event.start)
                     if isinstance(r.event, SegmentCompacted):
                         facts.append(r)
                     if not isinstance(r.event, SeriesDefined | SeriesDropped):
@@ -1547,7 +1697,14 @@ class TenantLog:
                     f"segment {start} ends at {reader.end}, not {starts[number + 1]}"
                 )
             previous = chains[start] = reader.hash.digest()
-            ends[start] = reader.end
+            if closed:
+                # Its entry as the roll that closed it wrote it, from what
+                # was just read: a `.seg`'s range, chain hash, newest time
+                # and size (a `.seg` holds exactly its records' bytes).
+                size = reader.end - start
+                manifest[start] = ManifestEntry(
+                    start, reader.end, previous, False, None, self._newest[start], size
+                )
         # The catalog is written after the WAL, so it can't hold a definition
         # or a drop the retained log doesn't. If it does, one of them was damaged.
         for lsn, entry in catalog.items():
@@ -1562,7 +1719,9 @@ class TenantLog:
                 f"audit leads the log: an entry of LSN {self._audit.last}, "
                 f"the log ends at {reader.end}"
             )
-        self._settle_forms(facts, ends, chains)
+        self._settle_forms(facts, chains)
+        self._manifest = manifest
+        self._check_files(set(removed))
         self._hash, self._events_start = reader.hash, reader.events_start
         self._audited = starts[-1]
         # Every check of the log passed; its repairs wait for the reader's
@@ -1926,6 +2085,50 @@ def _caused(events: Sequence[Recorded[DomainEvent]]) -> None:
         after = [type(e.event) for e in events[i + 1 : i + 3]]
         if after[:1] != [SampleAppended] and after != [SeriesDefined, SampleAppended]:
             raise WalCorrupted(f"an HA leader change at LSN {r.lsn} without its sample")
+
+
+def _manifest_refusal(
+    manifest: dict[int, ManifestEntry], fact: RetentionForced | SegmentCompacted
+) -> str | None:
+    """Why `fact` can't follow `manifest`, or None if it can (local recovery,
+    "Settled after the builder check" 3).
+
+    A RetentionForced names exactly the oldest entry: retention deletes
+    oldest first, one segment per fact, so anything else names a segment
+    that isn't next or a range that isn't one. A SegmentCompacted names a
+    listed `.seg` by its exact range. One rule for the live append, which
+    refuses with a ValueError before writing, and for recovery, which
+    refuses the log with WalCorrupted: a fact the log accepts live is one
+    it accepts on every start.
+    """
+    if isinstance(fact, RetentionForced):
+        oldest = next(iter(manifest.values()), None)
+        if oldest is None or (oldest.start, oldest.end) != (fact.start, fact.end):
+            held = "none" if oldest is None else f"[{oldest.start}, {oldest.end})"
+            return (
+                f"RetentionForced of [{fact.start}, {fact.end}) does not name the oldest "
+                f"closed segment in the manifest ({held})"
+            )
+        return None
+    entry = manifest.get(fact.start)
+    if entry is None:
+        return f"SegmentCompacted of segment {fact.start}: no closed segment in the manifest"
+    if entry.compacted:
+        return f"segment {fact.start} is compacted already: a SegmentCompacted names it twice"
+    if entry.end != fact.end:
+        return f"segment {fact.start} ends at {entry.end}, yet its SegmentCompacted says {fact.end}"
+    return None
+
+
+def _advance(manifest: dict[int, ManifestEntry], fact: RetentionForced | SegmentCompacted) -> None:
+    """Apply a fact `_manifest_refusal` accepted: a RetentionForced removes its
+    entry, a SegmentCompacted turns its entry into the `.col` it names."""
+    if isinstance(fact, RetentionForced):
+        del manifest[fact.start]
+        return
+    manifest[fact.start] = replace(
+        manifest[fact.start], compacted=True, physical_hash=fact.physical_hash, size=fact.size
+    )
 
 
 def _stray(lsn: int, entry: SeriesDefined | CatalogDrop) -> WalCorrupted:

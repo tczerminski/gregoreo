@@ -48,7 +48,7 @@ from gregoreo.domain.checks import (
 from gregoreo.domain.ha import HaConfig, HaLeaders
 from gregoreo.domain.open_alerts import OpenAlerts
 from gregoreo.domain.problems import Problem, Problems, StatusView
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.domain.snapshot import ManifestEntry, Snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,9 @@ class EventLog(Protocol):
     as one Delivered, or several if the round doesn't fit one record (all
     but the last then carry no position, -1); a ConfigApplied as one, or
     ValueError before anything is written if it doesn't fit; a
-    RetentionForced as one; a SeriesDropped as one, or several if its
+    RetentionForced as one, or ValueError before anything is written unless
+    it names exactly the oldest closed segment in `manifest()` (which it
+    then leaves); a SeriesDropped as one, or several if its
     series don't fit one record, one Recorded per record, each a whole
     SeriesDropped of some of the series, in ID order (docs/adr/0030), and a
     note too big to leave room for a single series in any record is
@@ -87,7 +89,8 @@ class EventLog(Protocol):
     CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
     ValueError before anything is written if it doesn't fit one record; a
     SegmentCompacted as one, or ValueError before anything is written if it
-    names no closed segment of the log, or one named already.
+    names no closed segment of the manifest, or one compacted already, or
+    not the sealed `.col`'s hash and size.
     """
 
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
@@ -182,8 +185,16 @@ class EventLog(Protocol):
     # with segments: the retained ones, oldest first, the last active; the
     # oldest closed one deleted; the bytes the log takes on its medium.
     def segments(self) -> Sequence[Segment]: ...
+    def manifest(self) -> tuple[ManifestEntry, ...]:
+        """The closed segments retained now, oldest first, as the next roll's
+        snapshot names them: a segment leaves it with its durable
+        RetentionForced, before its file goes (local recovery)."""
+        ...
+
     def delete_segment(self, start: int) -> Mapping[SeriesId, int]:
-        """Delete the oldest closed segment; each series' newest sample time in it."""
+        """Delete the oldest closed segment; each series' newest sample time in it.
+        RuntimeError, deleting nothing, while it is still in `manifest()`: its
+        RetentionForced must be durable first."""
         ...
 
     def size(self) -> int: ...
@@ -224,9 +235,9 @@ class EventLog(Protocol):
         """Append (type, payload) records to the open `.col`, each synced."""
         ...
 
-    def seal_compaction(self) -> bytes:
-        """The `.col`'s physical hash once it ends in COL_END over what was written;
-        CompactionFailed otherwise."""
+    def seal_compaction(self) -> tuple[bytes, int]:
+        """The `.col`'s physical hash and size in bytes once it ends in COL_END over
+        what was written; CompactionFailed otherwise."""
         ...
 
     def retire_segment(self, start: int) -> None:
@@ -1149,24 +1160,18 @@ class TimeSeriesStore:
             newest = segment.newest_timestamp
             if newest is not None and newest >= cutoff:
                 break
-            self._delete_segment(segment.start)
+            self._forget(segment, "ttl")
         # The disk limit, off unless configured: over it, the oldest closed
         # segment goes even within its TTL, the active one never (so the
         # limit is a target, not a quota). Like Prometheus' retention.size,
-        # it wins over the TTL; unlike it, every such deletion is a fact in
-        # the log. The record first, then the delete (see RetentionForced).
+        # it wins over the TTL; like every deletion, each is a fact in the
+        # log (see _forget).
         limit = retention.max_disk_bytes
         while limit is not None and self._log.size() > limit:
             *closed, _ = self._log.segments()
             if not closed:
                 break
-            oldest = closed[0]
-            event = RetentionForced(oldest.start, oldest.end, "max_disk_bytes", now)
-            recorded = self._log.append(event)
-            for entry in recorded:
-                self._dispatch(entry)
-            self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
-            self._delete_segment(oldest.start)
+            self._forget(closed[0], "max_disk_bytes")
         # docs/adr/0030. Series nobody has written to within the TTL are
         # dropped, in one record. The comparison is ADR 0029's: the series'
         # newest sample time against the wall clock minus the TTL, as for
@@ -1204,8 +1209,33 @@ class TimeSeriesStore:
         self._registry.evict_before(cutoff)
         return bool(stale)
 
+    def _forget(self, segment: Segment, reason: str) -> None:
+        """Delete the oldest closed segment for retention: its RetentionForced first,
+        written, dispatched and audited, then the segment (_delete_segment).
+
+        Every deletion is a durable fact before its file goes (local
+        recovery, "Settled after the builder check" 3), a TTL's as a disk
+        limit's: the log's manifest is then derived at every LSN from the
+        newest snapshot and the facts after it, and a start can tell a
+        segment retention deleted from one that went missing. The record
+        first, then the delete (see RetentionForced): a crash in between
+        leaves a fact naming a segment still there, which the next start
+        deletes (_delete_up_to). Audited before the delete, as the log
+        requires of everything in a segment it deletes (docs/adr/0031).
+        """
+        recorded = self._log.append(
+            RetentionForced(segment.start, segment.end, reason, self._clock())
+        )
+        for entry in recorded:
+            self._dispatch(entry)
+        self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
+        self._delete_segment(segment.start)
+
     def _delete_up_to(self, end: int) -> None:
-        """Delete the oldest closed segments that end at or before `end`."""
+        """Delete the oldest closed segments that end at or before `end`: the start's
+        repair of RetentionForced facts whose delete a crash cut short. No second
+        fact: the one there already says it, and took the segment out of the
+        manifest."""
         # One highest end is enough only because forced deletes are always
         # of the oldest closed segment: every range a RetentionForced named
         # lies before it, so whatever ends at or before it went (or was to
@@ -1345,9 +1375,9 @@ class TimeSeriesStore:
         # writer would be committed as the segment, and only a restart's
         # expand would find it) or both (this).
         try:
-            sealed = self._log.seal_compaction()
+            sealed, size = self._log.seal_compaction()
         except CompactionFailed:
-            sealed = None
+            sealed, size = None, 0
         if sealed is None or sealed != physical_hash:
             self.compaction_abort(start)
             return False
@@ -1356,7 +1386,7 @@ class TimeSeriesStore:
         # and durable, then the fact, then the `.seg` goes), and audited
         # before the delete too, as a forced deletion is: a crash between
         # leaves both forms, settled by the durable fact at recovery.
-        recorded = self._log.append(SegmentCompacted(start, end, sealed))
+        recorded = self._log.append(SegmentCompacted(start, end, sealed, size))
         for entry in recorded:
             self._dispatch(entry)
         self._audit([Audited(entry.lsn, entry.event) for entry in recorded])

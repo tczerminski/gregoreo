@@ -35,7 +35,7 @@ from gregoreo.infrastructure.audit_log import (
 )
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog, compacted_name, segment_name
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import (
@@ -254,11 +254,14 @@ def test_retention_cancels_compaction(how):
     if how == "ttl":
         retention = Retention(ttl_ms=10)
     else:
-        # Within the TTL, but over a disk limit only the next batch crosses:
-        # the size the same steps reach, partial `.col` included, measured
-        # on a dry run (a limit any lower would delete during the setup).
-        dry, _, _ = _half_compacted(MemoryMedium(), Clock(0), None)
-        retention = Retention(ttl_ms=10**9, max_disk_bytes=dry._log.size())
+        # Within the TTL, but over a disk limit only the next batch crosses,
+        # and the oldest segment's deletion alone brings it back under: what
+        # a dry run holds after that batch, less the oldest segment's `.seg`
+        # and partial `.col`, plus room for the RetentionForced record.
+        dry, oldest, _ = _half_compacted(dry_m := MemoryMedium(), Clock(0), None)
+        held = dry_m.size(segment_name(oldest)) + dry_m.size(compacted_name(oldest))
+        dry.append_batch(_batch(100))
+        retention = Retention(ttl_ms=10**9, max_disk_bytes=dry._log.size() - held + 100)
         dry.close()
     store, start, built = _half_compacted(m, clock, retention)
     assert compacted_name(start) in m.names()
@@ -269,8 +272,12 @@ def test_retention_cancels_compaction(how):
     assert store.compaction_commit(start, built.physical_hash) is False
     store.compaction_abort(start)  # harmless: nothing is open
     assert not [n for n in m.names() if n.endswith(".col")]
+    # Each deletion a fact, the TTL's too: the oldest is the job's segment.
     forced = [r.event for r in store._log.read() if isinstance(r.event, RetentionForced)]
-    assert [f.start for f in forced] == ([start] if how == "forced" else [])
+    assert forced[0].start == start
+    assert {f.reason for f in forced} == {"max_disk_bytes" if how == "forced" else "ttl"}
+    if how == "forced":
+        assert len(forced) == 1
     # A later job of another segment is not held back by the cancelled one.
     store.append_batch(_batch(101))
     later = store.compactable()
@@ -389,15 +396,23 @@ def _limited(m: MemoryMedium) -> tuple:
     """A store whose three oldest segments are `.col`, about to delete exactly the
     oldest (by a disk limit, within the TTL) at its next batch's roll; that
     batch, and the oldest segment's start."""
-    store = _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12))
-    for t in range(1, 7):
-        store.append_batch(_batch(t))
-    for _ in range(3):
-        compact_inline(store)
-    # The limit, measured on a copy: what the log holds after the next batch,
-    # less the oldest `.col`, plus room for the RetentionForced record.
+
+    def built(m: MemoryMedium):
+        store = _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12))
+        for t in range(1, 7):
+            store.append_batch(_batch(t))
+        for _ in range(3):
+            compact_inline(store)
+        return store
+
+    store = built(m)
+    # The limit, measured on a twin built alike: what the log holds after
+    # the next batch, less the oldest `.col`, plus room for the
+    # RetentionForced record. A twin, not a restart of a copy: a restart
+    # rolls a segment its facts filled, which the store itself does only at
+    # its next batch, so its sizes are not the store's.
     oldest = store._log.segments()[0].start
-    dry = _store(_copy_medium(m), clock=Clock(0), retention=Retention(ttl_ms=10**12))
+    dry = built(MemoryMedium())
     dry.append_batch(_batch(7))
     limit = dry._log.size() - m.size(compacted_name(oldest)) + 200
     dry.close()
@@ -536,11 +551,18 @@ def test_the_keeping_log_refuses_as_tenant_log_does():
     assert store.compaction_write(0, built.records)
     with pytest.raises(ValueError, match="after the end"):
         log.write_compaction(built.records[:1])
-    log.seal_compaction()
+    digest, size = log.seal_compaction()
+    # The size the `.col` would have: what the builder's records take on a medium.
+    assert (digest, size) == (
+        built.physical_hash,
+        sum(HEADER_SIZE + len(p) for _, p in built.records),
+    )
     with pytest.raises(ValueError, match="no durable SegmentCompacted"):
         log.retire_segment(0)
     end = log.segments()[0].end
-    log.append(SegmentCompacted(0, end, built.physical_hash))
+    with pytest.raises(ValueError, match="size"):
+        log.append(SegmentCompacted(0, end, digest, size + 1))
+    log.append(SegmentCompacted(0, end, digest, size))
     with pytest.raises(ValueError, match="committed"):
         log.abort_compaction()
     log.retire_segment(0)

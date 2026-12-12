@@ -35,7 +35,7 @@ from gregoreo.infrastructure.remote_write import TimeSeries
 from gregoreo.infrastructure.tenant_log import TenantLog
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import open_disk_store
+from tests.stores import delete_oldest, open_disk_store
 
 CPU = {"__name__": "cpu"}
 HA = HaConfig()  # the defaults: gregoreo_cluster, __replica__, 30 s
@@ -306,8 +306,15 @@ def test_a_snapshot_holds_the_leaders_and_the_config():
             HA,
         )
     )
-    for name in older:
-        m.delete(name)
+    # Deleted as retention deletes them, each a fact first: a segment gone
+    # without one is a log recovery refuses.
+    log = TenantLog(m, 32, new_log_id=lambda: LOG_ID)
+    list(log.recover()[1])
+    log.finish_recovery()
+    while len(log.segments()) > 1:
+        delete_oldest(log)
+    log.close()
+    assert snap._segments(m) == [newest]
     with _open(m, segment_size=32) as s:
         assert (s._ha.table(), s._ha.config) == (table, config)
         assert _logged(s, HaLeaderChanged) == []  # nothing left to replay them from

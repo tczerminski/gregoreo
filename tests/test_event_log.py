@@ -916,15 +916,15 @@ _DIGEST = bytes(range(32))
 
 
 def test_a_segment_compacted_record_round_trips():
-    event = SegmentCompacted(4096, 8192, _DIGEST)
+    event = SegmentCompacted(4096, 8192, _DIGEST, 1234)
     payload = encode_segment_compacted(event)
     assert decode_segment_compacted(payload) == event
     assert list(decode_record(64, RecordType.SEGMENT_COMPACTED, payload)) == [Recorded(64, event)]
 
 
 def test_a_segment_compacted_record_is_laid_out_as_documented():
-    payload = encode_segment_compacted(SegmentCompacted(1, 2, _DIGEST))
-    assert payload == struct.pack("<QQ", 1, 2) + _DIGEST
+    payload = encode_segment_compacted(SegmentCompacted(1, 2, _DIGEST, 3))
+    assert payload == struct.pack("<QQQ", 1, 2, 3) + _DIGEST
 
 
 def test_a_physical_hash_is_the_size_of_the_logs_chain_hashes():
@@ -932,16 +932,20 @@ def test_a_physical_hash_is_the_size_of_the_logs_chain_hashes():
     assert HASH_SIZE == 32
 
 
-def test_a_segment_compacted_range_and_hash_are_never_malformed():
+def test_a_segment_compacted_range_hash_and_size_are_never_malformed():
     with pytest.raises(ValueError):
-        SegmentCompacted(10, 10, _DIGEST)
+        SegmentCompacted(10, 10, _DIGEST, 1)
     with pytest.raises(ValueError):
-        SegmentCompacted(-1, 10, _DIGEST)
+        SegmentCompacted(-1, 10, _DIGEST, 1)
     with pytest.raises(ValueError):
-        SegmentCompacted(0, 10, _DIGEST[:-1])
+        SegmentCompacted(0, 10, _DIGEST[:-1], 1)
+    with pytest.raises(ValueError, match="bytes"):
+        SegmentCompacted(0, 10, _DIGEST, 0)
+    with pytest.raises(ValueError, match="bytes"):
+        SegmentCompacted(0, 10, _DIGEST, -1)
 
 
-_COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST))
+_COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST, 1))
 
 
 @pytest.mark.parametrize(
@@ -950,8 +954,9 @@ _COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST))
         (b"", "wrong size"),
         (_COMPACTED[:-1], "wrong size"),
         (_COMPACTED + b"\x00", "wrong size"),
-        (struct.pack("<QQ", 5, 5) + _DIGEST, "empty range"),
-        (struct.pack("<QQ", 9, 5) + _DIGEST, "empty range"),
+        (struct.pack("<QQQ", 5, 5, 1) + _DIGEST, "empty .*range"),
+        (struct.pack("<QQQ", 9, 5, 1) + _DIGEST, "empty .*range"),
+        (struct.pack("<QQQ", 0, 5, 0) + _DIGEST, "0 bytes"),
     ],
 )
 def test_a_damaged_segment_compacted_record_is_corruption(payload, match):

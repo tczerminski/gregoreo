@@ -637,14 +637,17 @@ def test_ha_config_shaped_payload_decodes_exactly_or_is_corruption(payload):
 
 @st.composite
 def _segment_compacted_payload(draw):
-    """Bytes shaped like a SEGMENT_COMPACTED payload: START|END, then 32 bytes of hash.
+    """Bytes shaped like a SEGMENT_COMPACTED payload: START|END|SIZE, then 32 bytes
+    of hash.
 
-    Ranges not always increasing, the hash sometimes short or long, sometimes
-    cut or followed by a byte: the fixed size is what the decoder must hold to.
+    Ranges not always increasing, sizes sometimes 0, the hash sometimes short
+    or long, sometimes cut or followed by a byte: the fixed size is what the
+    decoder must hold to.
     """
     start = draw(_U64)
     end = min(max(start + draw(st.integers(-2, 1 << 20)), 0), 2**64 - 1)
-    data = struct.pack("<QQ", start, end) + draw(st.binary(min_size=30, max_size=34))
+    size = draw(st.one_of(st.just(0), st.integers(1, 1 << 30), _U64))
+    data = struct.pack("<QQQ", start, end, size) + draw(st.binary(min_size=30, max_size=34))
     data += draw(st.sampled_from([b"", b"\x00"]))
     cut = draw(st.integers(0, len(data)))
     return data[:cut] if draw(st.booleans()) else data
@@ -655,10 +658,10 @@ def test_segment_compacted_shaped_payload_decodes_exactly_or_is_corruption(paylo
     _decodes_exactly_or_refuses(payload, RecordType.SEGMENT_COMPACTED)
 
 
-@given(_U64, st.integers(1, 2**32), st.binary(min_size=32, max_size=32))
-def test_a_valid_segment_compacted_record_round_trips(start, length, digest):
+@given(_U64, st.integers(1, 2**32), st.binary(min_size=32, max_size=32), st.integers(1, 2**64 - 1))
+def test_a_valid_segment_compacted_record_round_trips(start, length, digest, size):
     assume(start + length < 2**64)
-    event = SegmentCompacted(start, start + length, digest)
+    event = SegmentCompacted(start, start + length, digest, size)
     payload = encode_segment_compacted(event)
     assert [r.event for r in decode_record(_LSN, RecordType.SEGMENT_COMPACTED, payload)] == [event]
 
@@ -1487,8 +1490,11 @@ _AUDIT_ENTRIES = st.one_of(
         SegmentCompactedEntry,
         _U64,
         st.tuples(
-            st.integers(0, 2**32), st.integers(1, 2**32), st.binary(min_size=32, max_size=32)
-        ).map(lambda t: SegmentCompacted(t[0], t[0] + t[1], t[2])),
+            st.integers(0, 2**32),
+            st.integers(1, 2**32),
+            st.binary(min_size=32, max_size=32),
+            st.integers(1, 2**40),
+        ).map(lambda t: SegmentCompacted(t[0], t[0] + t[1], t[2], t[3])),
     ),
     st.builds(DeliveredEntry, _U64, st.builds(Delivered, _I64)),
     st.builds(

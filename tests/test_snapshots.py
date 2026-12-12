@@ -63,7 +63,7 @@ from gregoreo.infrastructure.tenant_log import (
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.faults import for_each_failure
-from tests.stores import KeepingLog, read_segment
+from tests.stores import KeepingLog, delete_oldest, read_segment
 from tests.test_quarantine import _copy
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
@@ -347,7 +347,7 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed):
     list(log.recover()[1])
     log.finish_recovery()
     while len(log.segments()) > 1:
-        log.delete_segment(log.segments()[0].start)
+        delete_oldest(log)
     log.close()
     assert reopened(b, 512) == expected
 
@@ -556,7 +556,7 @@ def test_out_of_order_guard_survives_deleted_samples():
     list(log.recover()[1])
     log.finish_recovery()
     while len(log.segments()) > 1:
-        log.delete_segment(log.segments()[0].start)
+        delete_oldest(log)
     log.close()
     with _open(log._medium, []) as s:
         assert s.latest(CPU) == []  # every sample of the series is gone...

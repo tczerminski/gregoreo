@@ -739,13 +739,14 @@ def _decode_retention_forced(payload: bytes) -> RetentionForced:
         raise WalCorrupted(f"retention record of an empty range [{start}, {end})") from None
 
 
-# SEGMENT_COMPACTED payload: START|END, then the 32 bytes of PHYSICAL_HASH.
-_COMPACTED = struct.Struct("<QQ")
+# SEGMENT_COMPACTED payload: START|END|SIZE u64, then the 32 bytes of
+# PHYSICAL_HASH. SIZE is the `.col` file's bytes (SegmentCompacted.size).
+_COMPACTED = struct.Struct("<QQQ")
 
 
 def encode_segment_compacted(event: SegmentCompacted) -> bytes:
     """A SEGMENT_COMPACTED payload."""
-    return _COMPACTED.pack(event.start, event.end) + event.physical_hash
+    return _COMPACTED.pack(event.start, event.end, event.size) + event.physical_hash
 
 
 def _decode_segment_compacted(payload: bytes) -> SegmentCompacted:
@@ -753,11 +754,11 @@ def _decode_segment_compacted(payload: bytes) -> SegmentCompacted:
     # carry more, so extra bytes are damage, not a later version's field.
     if len(payload) != _COMPACTED.size + HASH_SIZE:
         raise WalCorrupted("segment compacted record of the wrong size")
-    start, end = _COMPACTED.unpack_from(payload)
+    start, end, size = _COMPACTED.unpack_from(payload)
     try:
-        return SegmentCompacted(start, end, payload[_COMPACTED.size :])
-    except ValueError:
-        raise WalCorrupted(f"segment compacted record of an empty range [{start}, {end})") from None
+        return SegmentCompacted(start, end, payload[_COMPACTED.size :], size)
+    except ValueError as error:
+        raise WalCorrupted(f"segment compacted record not as we write it: {error}") from None
 
 
 def _drop_overhead(event: SeriesDropped) -> int:

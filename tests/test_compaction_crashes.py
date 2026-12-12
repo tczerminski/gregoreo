@@ -45,6 +45,7 @@ from gregoreo.infrastructure.tenant_log import (
 )
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
+from tests.stores import forget
 from tests.test_disk_crashes import (
     _copy,
     _is_segment,
@@ -89,10 +90,11 @@ def _log(m) -> TenantLog:
 
 
 class Run:
-    """One run's own state between steps: the records the builder made, the seal's hash."""
+    """One run's own state between steps: the records the builder made, the seal's
+    hash and size."""
 
     records: list[tuple[int, bytes]]
-    digest: bytes
+    sealed: tuple[bytes, int]
 
 
 def _begin(log: TenantLog, m, run: Run) -> None:
@@ -114,15 +116,21 @@ def _slice(i: int) -> Callable[[TenantLog, object, Run], None]:
 
 
 def _seal(log: TenantLog, m, run: Run) -> None:
-    run.digest = log.seal_compaction()
+    run.sealed = log.seal_compaction()
 
 
 def _commit(log: TenantLog, m, run: Run) -> None:
-    _fact(log, _COMPACTED, run.digest)
+    _fact(log, _COMPACTED, run.sealed)
 
 
 def _retire(log: TenantLog, m, run: Run) -> None:
     log.retire_segment(_COMPACTED)
+
+
+def _retention_fact(log: TenantLog, m, run: Run) -> None:
+    # Retention's fact, before its delete (local recovery): a step of its
+    # own, so a crash between the two reads as a checkpoint.
+    forget(log, _COMPACTED)
 
 
 def _delete(log: TenantLog, m, run: Run) -> None:
@@ -139,15 +147,15 @@ _COMPACT = (*_WRITE, _seal, _commit, _retire)
 SCENARIOS: dict[str, tuple[Step, ...]] = {
     # The protocol, whole.
     "compact": _COMPACT,
-    # Retention meets an open compaction: the delete aborts it, `.col`
-    # first, then the `.seg` (the brief's (a)).
-    "delete-open": (_begin, _slice(0), _delete),
-    # Retention meets a committed compaction not yet retired: the delete
-    # retires it, `.seg` first, then deletes the `.col` (b).
-    "delete-committed": (*_WRITE, _seal, _commit, _delete),
+    # Retention meets an open compaction: its fact, then the delete aborts
+    # it, `.col` first, then the `.seg` (the brief's (a)).
+    "delete-open": (_begin, _slice(0), _retention_fact, _delete),
+    # Retention meets a committed compaction not yet retired: its fact, then
+    # the delete retires it, `.seg` first, then deletes the `.col` (b).
+    "delete-committed": (*_WRITE, _seal, _commit, _retention_fact, _delete),
     # Retention deletes a retired `.col` whose fact lives in a later
     # segment, where it stays as history (c).
-    "delete-retired": (*_COMPACT, _delete),
+    "delete-retired": (*_COMPACT, _retention_fact, _delete),
     # A compaction aborted before any fact (d).
     "abort": (*_WRITE, _abort),
 }
@@ -337,6 +345,7 @@ _STEP_WRITES = {
     "slice2": 3,
     "_seal": 0,  # a check (records are synced as appended)
     "_commit": 1,  # the fact
+    "_retention_fact": 1,  # retention's fact
     "_retire": 1,  # the `.seg`'s delete
     "_abort": 1,  # the `.col`'s delete
 }
@@ -362,6 +371,7 @@ _STEP_CALLS = {
     "slice2": 3 * _APPEND,
     "_seal": 0,
     "_commit": _APPEND,
+    "_retention_fact": _APPEND,
     "_retire": _FORGET,
     "_abort": _FORGET,
 }
