@@ -83,6 +83,24 @@ class SegmentCompacted:
             raise ValueError("a physical hash is a sha256: 32 bytes")
 
 
+class CompactionFailed(Exception):
+    """The builder's own check failed: the `.col` does not expand to the segment,
+    or the `.col` as written does not seal (no end, or an end of another hash).
+
+    A bug in the builder, never damage on the medium (that is WalCorrupted,
+    when the segment is read). The segment stays as it is, and the store
+    cancels the job (TimeSeriesStore.compaction_commit).
+
+    Here, in the domain, though only infrastructure raises it: the store
+    catches it, and the application layer imports nothing from
+    infrastructure (see `_open` in gregoreo/__init__.py, the same reasoning about
+    MalformedState). Options were catching every exception at the commit
+    (it would swallow a failed disk, which must fail stop, docs/adr/0039),
+    making it a ValueError (an `except ValueError` anywhere would then
+    catch a builder's bug by accident), or this.
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class RetentionForced:
     """The segment of LSNs [start, end) was deleted before its TTL had passed.

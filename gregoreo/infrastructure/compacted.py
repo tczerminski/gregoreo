@@ -57,7 +57,11 @@ from collections.abc import Iterable, Iterator, Sequence
 from compression import zstd
 from dataclasses import dataclass
 
-from gregoreo.domain import Sample, SampleAppended, SeriesId
+# CompactionFailed: defined in the domain, beside SegmentCompacted, and named
+# here too, where it is raised: the store cancels a compaction on it
+# (TimeSeriesStore.compaction_commit), and the application layer imports
+# nothing from infrastructure. See its docstring for the options.
+from gregoreo.domain import CompactionFailed, Sample, SampleAppended, SeriesId
 from gregoreo.infrastructure.column_codec import (
     decode_block,
     encode_block,
@@ -174,14 +178,6 @@ class Built:
 
     records: list[tuple[int, bytes]]
     physical_hash: bytes
-
-
-class CompactionFailed(Exception):
-    """The builder's own check failed: the `.col` does not expand to the segment.
-
-    A bug in the builder, never damage on the medium (that is WalCorrupted,
-    when the segment is read). The segment stays as it is.
-    """
 
 
 @dataclass(frozen=True)

@@ -44,7 +44,7 @@ from gregoreo.domain.checks import (
 )
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.snapshot import Snapshot
-from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import _TORN, MemoryMedium, SimulatedCrash
 from gregoreo.infrastructure.tenant_log import (
@@ -59,9 +59,11 @@ from gregoreo.infrastructure.tenant_log import (
     empty_snapshot,
     encode_catalog,
     encode_segment_header,
+    segment_name,
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.faults import for_each_failure
+from tests.stores import KeepingLog, compact_inline
 from tests.test_quarantine import _copy
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
@@ -129,6 +131,14 @@ class FullReplay(TenantLog):
         return 0
 
 
+class Reference(KeepingLog, FullReplay):
+    """The equivalence machines' reference log: it replays everything (FullReplay)
+    and takes the subject's compactions without compacting (KeepingLog), so
+    it gets the same SegmentCompacted facts at the same LSNs and keeps every
+    segment as WAL (segment compaction spec, "Equivalence with an
+    uncompacted store")."""
+
+
 def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=TenantLog, ha=None):
     tenant = log(m, segment_size, new_log_id=lambda: log_id)
     try:
@@ -143,6 +153,28 @@ def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=T
 def _files(m: MemoryMedium) -> dict:
     """Everything the medium holds, to show a refusal changed nothing."""
     return {name: (f.base, list(f.entries)) for name, f in m._files.items()}
+
+
+def _logical(m: MemoryMedium) -> dict:
+    """`_files`, with each `.col` as the `.seg` it holds: its records, expanded,
+    under the `.seg`'s name and base. What compaction must leave unchanged:
+    a store that compacted and one that kept WAL compare equal through it,
+    byte for byte, every other file as it is.
+
+    Exactly one form per segment, checked here: a `.col` left beside its
+    `.seg` (a commit that never retired) would otherwise fold into the same
+    name and compare equal. Between steps no compaction is open, so a
+    `.col` is always a committed one."""
+    found = _files(m)
+    files = {}
+    for name, (base, entries) in found.items():
+        if name.startswith("wal/") and name.endswith(".col"):
+            start = int(name[4:-4])
+            assert segment_name(start) not in found, f"both forms of segment {start}"
+            files[segment_name(start)] = (start, list(compacted.expand(entries)))
+        else:
+            files[name] = (base, entries)
+    return files
 
 
 def _fork(m: MemoryMedium) -> tuple[MemoryMedium, MemoryMedium]:
@@ -1226,6 +1258,13 @@ class SnapshotEquivalence(RuleBasedStateMachine):
     and restarts change the HA configuration. Both stores lead every
     cluster alike, and their snapshots, which carry the leaders, are the
     same bytes.
+
+    Segment compaction too (the `compact` rule): the subject compacts its
+    oldest compactable segment, the reference takes the same calls on a
+    KeepingLog, which writes the same SegmentCompacted fact and keeps the
+    `.seg`. "The same bytes" then means the same records: each `.col`
+    expands to the reference's `.seg` (_logical). A store that compacted
+    restarts, warms up, decides and audits as one that never did.
     """
 
     # The pair's series: cpu, so the checks see the leader's stream.
@@ -1327,7 +1366,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 ha=HA_CONFIGS[self.ha],
             )
             for m, n, log, configured in zip(
-                self.media, self.notifiers, (TenantLog, FullReplay), checks, strict=True
+                self.media, self.notifiers, (TenantLog, Reference), checks, strict=True
             )
         ]
 
@@ -1404,6 +1443,22 @@ class SnapshotEquivalence(RuleBasedStateMachine):
                 store.subscribe(_sub() if store is subject else _warming_from(_sub(), since))
 
     @rule()
+    def compact(self):
+        # The subject compacts its oldest compactable segment, and the
+        # reference takes the same calls (KeepingLog): the same fact at the
+        # same LSN, its `.seg` kept. Built in this process (compact_inline),
+        # as the Compactor's child will build it (Task 8).
+        subject, reference = self.stores
+        start = subject.compactable()
+        assert self._compactable(reference) == start
+        if start is not None:
+            for store in self.stores:
+                assert compact_inline(store, start) == start
+
+    def _compactable(self, reference: TimeSeriesStore) -> int | None:
+        return reference.compactable()
+
+    @rule()
     def deliver(self):
         for store in self.stores:
             store.deliver()
@@ -1441,7 +1496,9 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         # The audit too (docs/adr/0031): the same entries, and since the two
         # media must hold the same bytes, the same audit file.
         assert list(subject.audit()) == list(reference.audit())
-        assert _files(self.media[0]) == _files(self.media[1])
+        # Compacted or not, the same records: each `.col` expands to the
+        # `.seg` the reference keeps.
+        assert _logical(self.media[0]) == _logical(self.media[1])
         assert _leaders(subject) == _leaders(reference)
         assert subject.problems() == reference.problems()
         assert _quarantined(subject) == _quarantined(reference)
@@ -1587,4 +1644,28 @@ def test_the_state_machine_quarantines_alike_from_a_snapshot_and_from_the_whole_
         assert [i for i, *_ in _quarantined(store)] == [Fragile().identity]
         assert sorted(p.kind for p in store.problems()) == ["check_quarantined", "delivery_failing"]
     assert len(_segments(machine.media[0])) > 2
+    machine.teardown()
+
+
+def test_the_state_machine_compacts_on_one_path_only():
+    # What the compact rule is there for: the subject's older segments
+    # become `.col`, the reference's stay `.seg` under the same facts, and
+    # both restart into the same state, from a snapshot and from the whole
+    # log, with a check that warms up over compacted history.
+    machine = SnapshotEquivalence()
+    for _ in range(8):
+        machine.append([99.0, 10.0, 60.0])
+    machine.compact()
+    machine.compact()
+    machine.the_same()
+    cols = [n for n in _segments(machine.media[0]) if n.endswith(".col")]
+    assert len(cols) == 2
+    assert not [n for n in _segments(machine.media[1]) if n.endswith(".col")]
+    machine.restart(2)  # a new identity: it warms up from the hot tail
+    machine.the_same()
+    machine.crash_during_a_batch([99.0, 99.0], 3, True)
+    machine.the_same()
+    machine.compact()
+    machine.restart(1)
+    machine.the_same()
     machine.teardown()

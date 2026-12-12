@@ -143,6 +143,38 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** ADR [0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
   [0038](adr/0038-problems-are-facts.md).
 
+### `latest` may answer with a sample retention deleted, until a restart
+
+- **You might expect:** once a sample is past the TTL, or its segment was deleted
+  by a disk limit, `latest` no longer answers with it.
+- **What happens:** samples leave memory by time alone, when retention runs, which
+  is at a roll (and at a start). A tenant that stopped writing doesn't roll, so
+  `latest` can still answer with a sample past its TTL. A segment a disk limit
+  deleted within its TTL leaves its samples in memory until they pass the TTL.
+  A restart has only what the log kept, so it answers without either. Within
+  what retention kept, `latest` never differs.
+- **Why:** retention runs on the store's own write path, with no timer (the
+  store has no thread): a segment, a TTL drop and an evicted sample all wait
+  for the same roll. Evicting by segment as well (on a forced deletion) would
+  need, per sample, which segment holds it.
+- **Where:** `TimeSeriesStore._retain` and `__init__` in
+  `gregoreo/application/store.py`, ADR [0029](adr/0029-retention-ttl-per-tenant.md);
+  found by the compaction time-lapse (`tests/test_compaction_store.py`).
+
+### A compaction cancelled by retention answers False, not an error
+
+- **You might expect:** retention waits for a segment's compaction to finish, or
+  the compaction fails loudly when its segment disappears.
+- **What happens:** retention deletes the segment anyway, with the `.col` being
+  written. The store's next `compaction_write` or `compaction_commit` for that
+  segment returns False, and the caller drops the job. Nothing is logged as a
+  failure.
+- **Why:** a disk limit exists for when the disk is filling up; a slow builder
+  must not hold it back. Retention may run between any two steps of a job, so
+  a cancellation is ordinary, not an error.
+- **Where:** `TimeSeriesStore._delete_segment` and the compaction methods in
+  `gregoreo/application/store.py`, segment compaction spec.
+
 ### Every append is synced, and a compacted segment costs one fsync per record
 
 - **What happens:** every write to the log (a batch, a fact, a piece of a `.col`)

@@ -12,12 +12,21 @@ from collections.abc import Callable, Iterable
 
 from gregoreo import _open
 from gregoreo.application import Notifier, TimeSeriesStore
-from gregoreo.config import Retention
-from gregoreo.domain import DomainEvent, Projection, Recorded
+from gregoreo.config import Config, Retention
+from gregoreo.domain import DomainEvent, Projection, Recorded, SegmentCompacted
 from gregoreo.domain.ha import HaConfig
+from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of
+from gregoreo.infrastructure.event_log import RecordType, hash_record
+from gregoreo.infrastructure.medium import Medium, MemoryMedium
+from gregoreo.infrastructure.tenant_log import (
+    ColFound,
+    TenantLog,
+    _Compaction,
+    base_of,
+    segment_name,
+)
+from gregoreo.infrastructure.wal import HEADER_SIZE
 
 
 def open_disk_store(
@@ -114,3 +123,164 @@ def fd_path(fd: int) -> str:
     if sys.platform == "darwin":
         return fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0").decode()
     return os.readlink(f"/proc/self/fd/{fd}")
+
+
+# --- segment compaction: a reference log that never compacts --------------------
+#
+# docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "Equivalence
+# with an uncompacted store": the reference store takes the same compaction
+# calls and gets the same SegmentCompacted facts at the same LSNs, but its
+# log keeps every segment as WAL. Why the facts too, and not a reference
+# that simply never compacts: a fact takes space in the active segment, so
+# a log without them rolls at other samples, its hot tail starts elsewhere,
+# and its checks warm up from other samples (docs/gotchas.md, "Where the hot
+# tail starts depends on where segments rolled"). With the facts, both logs
+# hold the same records at the same LSNs, and only the form of the older
+# segments differs: exactly what compaction is claimed not to change.
+
+
+class KeepingLog(TenantLog):
+    """A TenantLog that commits compactions without ever writing a `.col`.
+
+    `begin_compaction` takes the same segments (the compactable one) and
+    creates no file; `write_compaction` only feeds the physical hash, at the
+    offsets the `.col` would have given; `seal_compaction` is TenantLog's,
+    so it returns that hash or refuses as it would; the SegmentCompacted
+    fact is checked and appended as TenantLog does; `retire_segment` keeps
+    the `.seg`; and recovery (`_resolve_compacted`) keeps the `.seg` a fact
+    names, with no `.col` beside it.
+
+    `size()` counts each compacted segment at the size its `.col` would
+    have, so a disk limit (Retention.max_disk_bytes) forces the same
+    deletions as on the log that compacts: a RetentionForced is a fact,
+    and the twin must write the same ones. Options were running the twin
+    without a disk limit (then it keeps segments the subject deleted, and
+    their facts and audits part) or this. The size is what `compacted.build`
+    makes of the `.seg`, built again after a restart (the reference has no
+    `.col` to measure): the builder is deterministic within a process. An
+    open job's partial `.col` is not counted, though the compacting log's
+    medium holds it: the twins here compact whole between batches
+    (compact_inline), so retention never measures one.
+    """
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # Start -> the bytes its `.col` would take: as the medium counts a
+        # record file (HEADER_SIZE plus payload, per record).
+        self._col_sizes: dict[int, int] = {}
+
+    def begin_compaction(self, start: int) -> None:
+        self._ready()
+        if start != (compactable := self.compactable()):
+            raise ValueError(f"segment {start} is not the compactable one ({compactable})")
+        # No file: TenantLog's write path is replaced below, and its seal
+        # reads only the hash and the end kept here.
+        self._compaction = _Compaction(start, None)  # type: ignore[arg-type]
+        self._col_sizes[start] = 0
+
+    def write_compaction(self, records) -> None:
+        c = self._open_compaction()
+        if c.end is not None or any(t == RecordType.COL_END for t, _ in records[:-1]):
+            raise ValueError(f"records after the end of segment {c.start}'s .col")
+        for rtype, payload in records:
+            offset = self._col_sizes[c.start]
+            self._col_sizes[c.start] = offset + HEADER_SIZE + len(payload)
+            if rtype == RecordType.COL_END:
+                c.end = payload
+            else:
+                hash_record(c.hash, offset, rtype, payload)
+
+    def retire_segment(self, start: int) -> None:
+        # TenantLog's checks, then nothing: the `.seg` stays the segment's form.
+        c = self._compaction
+        if c is None or c.start != start or c.sealed is None:
+            raise ValueError(f"no sealed compaction of segment {start}")
+        fact = self._facts.get(start)
+        if fact is None or fact.physical_hash != c.sealed:
+            raise ValueError(f"no durable SegmentCompacted of segment {start} with its .col's hash")
+        self._compaction = None
+
+    def abort_compaction(self) -> None:
+        if (c := self._compaction) is None:
+            return
+        if c.start in self._facts:
+            raise ValueError(f"the compaction of segment {c.start} is committed; retire it")
+        self._compaction = None
+        del self._col_sizes[c.start]
+
+    def _resolve_compacted(
+        self, start: int, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
+    ) -> str:
+        # A fact naming a `.seg` with no `.col`: what this log always leaves.
+        if fact is not None and has_seg and col is None:
+            return "seg"
+        return super()._resolve_compacted(start, has_seg, col, fact)
+
+    def size(self) -> int:
+        total = super().size()
+        for start in self._facts:  # the retained compacted segments
+            if start not in self._col_sizes:
+                built = compacted.build(self.log_id, start, read_segment(self._medium, start))
+                self._col_sizes[start] = sum(HEADER_SIZE + len(p) for _, p in built.records)
+            total += self._col_sizes[start] - self._medium.size(segment_name(start))
+        return total
+
+
+def read_segment(medium: Medium, start: int) -> list[tuple[int, int, bytes]]:
+    """A closed `.seg`'s records, read by name as the builder's child reads them."""
+    file = medium.open(segment_name(start), start)
+    try:
+        return list(file.recover(strict=True))
+    finally:
+        file.close()
+
+
+def compact_inline(store: TimeSeriesStore, start: int | None = None, slices: int = 3) -> int | None:
+    """Compact one segment through the store's protocol, built in this process; its
+    start, or None if nothing is compactable.
+
+    What the Compactor's child process will do (Task 8), without one: read
+    the closed `.seg` by name, `compacted.build` it, then drive the store's
+    begin, `slices` writes and commit, as the writer thread does between
+    batches. `start`: which segment (by default the store's compactable
+    one); a reference log that ignores deletes (tests/test_retention.py's
+    KeepAll) is told the subject's. Each step must succeed: a test that
+    wants a cancelled one drives the steps itself.
+    """
+    start = store.compactable() if start is None else start
+    if start is None:
+        return None
+    log = store._log
+    built = compacted.build(log.log_id, start, read_segment(log._medium, start))
+    assert store.compaction_begin(start)
+    n = len(built.records)
+    for i in range(slices):
+        assert store.compaction_write(start, built.records[n * i // slices : n * (i + 1) // slices])
+    assert store.compaction_commit(start, built.physical_hash)
+    return start
+
+
+def open_keeping_store(
+    medium: MemoryMedium,
+    config: Config,
+    notifier: Notifier,
+    clock: Callable[[], int],
+    log_id: bytes,
+) -> TimeSeriesStore:
+    """`open_tenant_store`'s store, on a KeepingLog: the never-compacting twin.
+
+    `log_id`: the subject's (`store._log.log_id`), for a new log. A `.col`'s
+    header carries its log's id, so the physical hash in each
+    SegmentCompacted does too: twins with ids of their own would write
+    facts, and audits, that differ in that hash alone. Options were
+    comparing the facts without their hashes (blind to a fact naming
+    another file) or this.
+    """
+    log = KeepingLog(medium, config.segment_size, new_log_id=lambda: log_id)
+    try:
+        return TimeSeriesStore(
+            log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
+        )
+    except BaseException:
+        log.close()
+        raise

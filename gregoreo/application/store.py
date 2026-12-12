@@ -9,6 +9,7 @@ from gregoreo.application.delivery import Notifier, Silent
 from gregoreo.config import Retention
 from gregoreo.domain import (
     CheckQuarantined,
+    CompactionFailed,
     ConfigApplied,
     Delivered,
     Delivery,
@@ -416,6 +417,13 @@ class TimeSeriesStore:
         # delivery round (on_durable): how /status's durable_lsn runs ahead
         # of a view a stuck notify() keeps from being published.
         self._durable: Callable[[int], None] = _ignore
+        # The segment whose compaction is open (compaction_begin to its commit
+        # or abort), None if none: the store's own note of the job, so a
+        # call for a job retention cancelled answers False. Options were
+        # asking the log which compaction it has open (one more method on
+        # every EventLog, for a fact the store already knows: it began the
+        # job and it makes every delete) or this; _delete_segment clears it.
+        self._compacting: int | None = None
         # Facts the store wrote on its own in the middle of a write (a
         # quarantine during a batch, delivery's fact in a round), waiting for
         # that write's audit: they are audited with it, sorted by LSN with
@@ -1116,7 +1124,7 @@ class TimeSeriesStore:
             newest = segment.newest_timestamp
             if newest is not None and newest >= cutoff:
                 break
-            self._log.delete_segment(segment.start)
+            self._delete_segment(segment.start)
         # The disk limit, off unless configured: over it, the oldest closed
         # segment goes even within its TTL, the active one never (so the
         # limit is a target, not a quota). Like Prometheus' retention.size,
@@ -1133,7 +1141,7 @@ class TimeSeriesStore:
             for entry in recorded:
                 self._dispatch(entry)
             self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
-            self._log.delete_segment(oldest.start)
+            self._delete_segment(oldest.start)
         # docs/adr/0030. Series nobody has written to within the TTL are
         # dropped, in one record. The comparison is ADR 0029's: the series'
         # newest sample time against the wall clock minus the TTL, as for
@@ -1180,7 +1188,120 @@ class TimeSeriesStore:
         for segment in self._log.segments()[:-1]:
             if segment.end > end:
                 break
-            self._log.delete_segment(segment.start)
+            self._delete_segment(segment.start)
+
+    def _delete_segment(self, start: int) -> None:
+        """Delete the oldest closed segment; a compaction of it is cancelled with it."""
+        # Retention wins over compaction (segment compaction spec, "Every
+        # closed segment but the newest is compacted"): the log deletes the
+        # segment's `.col` being written along with its `.seg`
+        # (TenantLog.delete_segment), and the store forgets the job, so the
+        # caller's next compaction_* call for it answers False and the
+        # caller drops it. Options were refusing to delete a segment under
+        # compaction (a slow or hung builder would then hold back a disk
+        # limit, which exists for when the disk is filling up) or this.
+        self._log.delete_segment(start)
+        if start == self._compacting:
+            self._compacting = None
+
+    # --- Segment compaction --------------------------------------------------
+    #
+    # docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
+    # protocol: build, verify, commit". A builder outside the writer thread
+    # (the Compactor's child process, Task 8; tests build in-process) turns a
+    # closed `.seg` into `.col` records; the writer thread, between batches,
+    # calls these to begin the job, write the records in slices, and commit.
+    # Each is a step of its own, not one call: so no batch waits behind a
+    # whole segment's writes (the spec's "bounded slices"), and so the
+    # medium tests and the sweeps drive every step deterministically.
+    #
+    # Writer thread only, like every write. A job is cancelled (False, and
+    # the caller drops it) when its segment is gone (retention deleted it,
+    # which deletes its partial `.col` too) or when another job is open.
+    # Options for the cancelled answer were raising (the caller would tell
+    # a cancellation from a bug by the exception's type, and a cancellation
+    # is ordinary: retention may run between any two steps) or a bool (this).
+
+    def compactable(self) -> int | None:
+        """The start of the segment to compact next (the oldest closed one but the
+        newest, not compacted yet); None if none, or while a job is open."""
+        return self._log.compactable()
+
+    def compaction_begin(self, start: int) -> bool:
+        """Open the job of segment `start`: its empty `.col` beside its `.seg`.
+        False, writing nothing, unless `start` is the compactable segment."""
+        # Asked of the log, the one that knows which segment is next: a
+        # builder's job names the segment compactable when it was handed
+        # out, and a roll or a delete since may have changed that (only a
+        # delete can: a roll adds a younger segment, never an older one).
+        if start != self._log.compactable():
+            return False
+        self._log.begin_compaction(start)
+        self._compacting = start
+        return True
+
+    def compaction_write(self, start: int, records: Sequence[tuple[int, bytes]]) -> bool:
+        """Append a slice of the builder's (type, payload) records to the open `.col`,
+        each synced. False, writing nothing, if `start`'s job is not open.
+
+        A record after the `.col`'s end is the caller's bug (ValueError, as
+        the log raises it, the job left open for the caller to abort): the
+        records are the builder's, in its order. Damage in them that the
+        log can't see here is caught by the seal, at the commit.
+        """
+        if start != self._compacting:
+            return False
+        self._log.write_compaction(records)
+        return True
+
+    def compaction_commit(self, start: int, physical_hash: bytes) -> bool:
+        """Commit `start`'s job: seal the `.col`, check its hash is the builder's,
+        write SegmentCompacted (synced, dispatched and audited, as a
+        RetentionForced is), then retire the `.seg`. True once the `.col`
+        holds the segment.
+
+        False if the job is not open; and False, the job aborted (the `.col`
+        deleted, the `.seg` kept, nothing written to the WAL), if the `.col`
+        does not seal or its hash is not `physical_hash`: what the builder
+        sent is not what was written, so the segment stays as WAL and may be
+        compacted again. A failed write of the fact raises: the log has
+        failed, as for any other write (docs/adr/0039).
+        """
+        if start != self._compacting:
+            return False
+        # The spec's two hashes agree or nothing is committed: the one the
+        # builder computed over the records it made, and the one the log
+        # computed over what it wrote. Options were trusting the log's
+        # alone (a record lost or reordered between the builder and the
+        # writer would be committed as the segment, and only a restart's
+        # expand would find it) or both (this).
+        try:
+            sealed = self._log.seal_compaction()
+        except CompactionFailed:
+            sealed = None
+        if sealed is None or sealed != physical_hash:
+            self.compaction_abort(start)
+            return False
+        end = next(s.end for s in self._log.segments() if s.start == start)
+        # The fact before the delete (the spec's order: the `.col` complete
+        # and durable, then the fact, then the `.seg` goes), and audited
+        # before the delete too, as a forced deletion is: a crash between
+        # leaves both forms, settled by the durable fact at recovery.
+        recorded = self._log.append(SegmentCompacted(start, end, sealed))
+        for entry in recorded:
+            self._dispatch(entry)
+        self._audit([Audited(entry.lsn, entry.event) for entry in recorded])
+        self._log.retire_segment(start)
+        self._compacting = None
+        return True
+
+    def compaction_abort(self, start: int) -> None:
+        """Cancel `start`'s job: its `.col` deleted, its `.seg` kept. A no-op if
+        that job is not open (cancelled already, or never begun)."""
+        if start != self._compacting:
+            return
+        self._log.abort_compaction()
+        self._compacting = None
 
     def drop_series(self, matcher: Mapping[str, str], note: str) -> list[tuple[SeriesId, Labels]]:
         """Drop every series whose labels include `matcher`; returns them, in ID order.
@@ -1589,7 +1710,26 @@ class TimeSeriesStore:
                         if not _is_observer(p) and id(p) not in self._check_ids
                     ],
                 )
-            # No case for "none of these": the eleven are every kind of
+            case SegmentCompacted():
+                # A fact about the log's storage, not about series, alerts or
+                # the store's health. Options were every projection, as
+                # RetentionForced (each roll's compaction would touch, so
+                # drain, every check, and a check that read it could decide
+                # by how far compaction had got, which a store that never
+                # compacts would not reproduce: the equivalence the spec's
+                # "Equivalence" bullet promises), none at all (an audit
+                # projection could not see it), or every projection that is
+                # not a check (this, as the problem facts above): the same
+                # set live and on replay, since both come here.
+                self._apply_to(
+                    entry,
+                    [
+                        p
+                        for p in self._projections
+                        if not _is_observer(p) and id(p) not in self._check_ids
+                    ],
+                )
+            # No case for "none of these": the twelve are every kind of
             # DomainEvent, the union every caller is typed against, and
             # every event comes from the log's decoders or the store's own
             # writes, which make nothing else. (The registry, which ran

@@ -765,11 +765,32 @@ _MACHINE_TTL = 3
 _QUIET_LIMIT = 60
 
 
-class KeepAll(snap.FullReplay):
-    """The reference's log: replays everything and deletes nothing, though told to."""
+class KeepAll(snap.Reference):
+    """The reference's log: replays everything and deletes nothing, though told to;
+    and compacts nothing, though told to (KeepingLog, through snap.Reference).
+
+    Which segment is compactable is the subject's call: the oldest it still
+    has. This log keeps the ones the subject deleted, so its own rule
+    (the oldest not compacted) would name a segment the subject deleted
+    before compacting it. So it is told where the subject's log begins,
+    `first`. Options were remembering the deletes it was told of (lost at
+    each restart, until the next roll tells them again) or this: one
+    number, read from the subject when asked.
+    """
+
+    def __init__(self, *args, first, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._subject_first = first
 
     def delete_segment(self, start: int) -> None:
         pass
+
+    def compactable(self) -> int | None:
+        if self._compaction is not None:
+            return None
+        starts = [s.start for s in self.segments()]
+        first = self._subject_first()
+        return next((s for s in starts[:-2] if s >= first and s not in self._facts), None)
 
 
 class RetentionEquivalence(snap.SnapshotEquivalence):
@@ -798,6 +819,10 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     HA pairs as in Task 6's machine, with leaders that must outlive the
     segments their changes were in: only the snapshots carry them past
     retention (docs/adr/0034).
+
+    Compaction as in Task 6's machine (its `compact` rule): retention then
+    deletes `.col` segments as it deletes `.seg` ones, and the subject's kept
+    segments compare with the reference's through what they expand to.
     """
 
     # Not cpu: a pair's series has a sample only when its leader sends, so
@@ -809,7 +834,12 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         checks = self._checks()  # the reference's held to their start's hot tail
         logs = (
             TenantLog(self.media[0], snap._SIZE, new_log_id=lambda: LOG),
-            KeepAll(self.media[1], snap._SIZE, new_log_id=lambda: LOG),
+            KeepAll(
+                self.media[1],
+                snap._SIZE,
+                new_log_id=lambda: LOG,
+                first=lambda: logs[0].segments()[0].start,
+            ),
         )
         self.stores = [
             TimeSeriesStore(
@@ -882,7 +912,9 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
         ]
         assert snap._checked(subject) == snap._checked(reference)
         assert snap._leaders(subject) == snap._leaders(reference)
-        kept, full = snap._files(self.media[0]), snap._files(self.media[1])
+        # Each `.col` of the subject as the `.seg` it holds (snap._logical):
+        # the reference keeps every segment as WAL under the same facts.
+        kept, full = snap._logical(self.media[0]), snap._files(self.media[1])
         # The audit outlives what retention deletes (docs/adr/0031): both
         # stores hold the same entries, in byte-identical files.
         assert list(subject.audit()) == list(reference.audit())
@@ -1110,3 +1142,27 @@ def test_the_composition_root_passes_retention_on():
         with pytest.raises(TooOld):
             s.append(CPU, 899, 1.0)
         s.append(CPU, 900, 1.0)
+
+
+def test_the_retention_machine_deletes_compacted_segments():
+    # What the compact rule meets here: retention deleting `.col` segments,
+    # and the reference, which deletes nothing, compacting only what the
+    # subject still has.
+    machine = RetentionEquivalence()
+    for _ in range(4):
+        machine.append([99.0, 10.0, 60.0])
+        machine.compact()
+        machine.the_same()
+    assert [n for n in snap._segments(machine.media[0]) if n.endswith(".col")]
+    for _ in range(8):
+        machine.append([99.0, 10.0, 60.0])
+        machine.the_same()
+    # Retention deleted the compacted ones; the next compaction takes the
+    # subject's oldest, which the reference has under an older one it kept.
+    assert not [n for n in snap._segments(machine.media[0]) if n.endswith(".col")]
+    machine.compact()
+    machine.the_same()
+    machine.restart(2)
+    machine.compact()
+    machine.the_same()
+    machine.teardown()

@@ -1,6 +1,7 @@
 from gregoreo.domain.delivery import Delivered, Delivery, Receipt
 from gregoreo.domain.events import (
     CheckQuarantined,
+    CompactionFailed,
     ConfigApplied,
     DeliveryFailing,
     DeliveryRestored,
@@ -32,6 +33,7 @@ from gregoreo.domain.series import (
 
 __all__ = [
     "CheckQuarantined",
+    "CompactionFailed",
     "ConfigApplied",
     "Delivered",
     "Delivery",
