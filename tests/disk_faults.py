@@ -12,7 +12,7 @@ import errno
 import os
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 
 from gregoreo.infrastructure.disk_medium import FileOps
@@ -38,7 +38,7 @@ class _Dir:
 # (Review Focus 3): a write, a create, a mkdir. EIO for the rest, the error
 # a dying device gives; what the code under test does with an OSError is
 # the same either way, only the message differs.
-_ALLOCATES = {"write", "create", "mkdir"}
+ALLOCATING = frozenset({"write", "create", "mkdir"})
 
 
 class CachingOps(FileOps):
@@ -61,9 +61,23 @@ class CachingOps(FileOps):
     holds both copies exactly. Its limits: it is POSIX as the WAL relies on
     it, not every filesystem's extra guarantees (ext4 syncing a new file's
     entry with its data, say), which is the point: we must not rely on them.
+
+    It relies on every create and unlink being immediately followed by its
+    sync_directory, and checks it (`strict`; an AssertionError otherwise).
+    Why: a directory entry's own writeback (the kernel making an unsynced
+    create or unlink durable early, which it may) is not modelled. With
+    nothing between the change and its sync, the only states such a
+    writeback could leave are the ones the sweep already crashes in: the
+    change torn (done, then the cut), or its sync done. A call in between
+    would open states the model can't produce, so it is refused rather
+    than silently under-tested. Off for mutants that skip the sync on
+    purpose, and for tests of the model itself.
     """
 
-    def __init__(self, root: str | os.PathLike) -> None:
+    # Whether a create or unlink must be followed by its directory's sync.
+    strict = True
+
+    def __init__(self, root: str | os.PathLike, *, strict: bool | None = None) -> None:
         # The data directory exists (the operator made it, and its own entry
         # is not ours to sync); nothing else does yet.
         self.root = Path(root)
@@ -77,6 +91,11 @@ class CachingOps(FileOps):
         self._torn = False
         self._dies = True
         self.calls: list[str] = []
+        if strict is not None:
+            self.strict = strict
+        # The directory (its path parts) a create or unlink just changed,
+        # and what changed it: its sync must be the next call.
+        self._owed: tuple[tuple[str, ...], str] | None = None
 
     # --- failures -------------------------------------------------------------
 
@@ -109,6 +128,11 @@ class CachingOps(FileOps):
         """
         if not self._alive:
             raise RuntimeError("the power is off - restart on crash()")
+        if self._owed is not None and name != "sync_directory":
+            raise AssertionError(
+                f"{name} after {self._owed[1]} before its directory's sync, which the"
+                " model relies on (see CachingOps)"
+            )
         self.calls.append(name)
         if self._until_failure is None:
             return False
@@ -125,7 +149,7 @@ class CachingOps(FileOps):
             # would hold a state no power cut leaves. The same rule as
             # MemoryMedium._die.
             self._alive = False
-        code = errno.ENOSPC if name in _ALLOCATES else errno.EIO
+        code = errno.ENOSPC if name in ALLOCATING else errno.EIO
         return OSError(code, f"{os.strerror(code)} (injected at {name})")
 
     @contextlib.contextmanager
@@ -181,6 +205,10 @@ class CachingOps(FileOps):
             raise FileNotFoundError(errno.ENOENT, "No such file", os.fspath(path))
         return parent.entries[name]
 
+    def _owe(self, path: str | os.PathLike, change: str) -> None:
+        if self.strict:
+            self._owed = (tuple(self._parts(path)[:-1]), f"{change} of {os.fspath(path)}")
+
     def _dir(self, path: str | os.PathLike) -> _Dir:
         node = self._node(path)
         if not isinstance(node, _Dir):
@@ -208,6 +236,8 @@ class CachingOps(FileOps):
                 raise
             parent, entry = self._parent(path)
             node = parent.entries[entry] = _File()
+            if not failing:
+                self._owe(path, "a create")
         else:
             if creates and flags & os.O_EXCL:
                 raise FileExistsError(errno.EEXIST, "File exists", os.fspath(path))
@@ -234,7 +264,10 @@ class CachingOps(FileOps):
         # record's header for the smallest records. The other options were
         # every length from 1 up (a sweep inside the sweep, for a WAL whose
         # recovery treats any partial tail alike) or none, which would never
-        # put a partial record where recovery has to cut it.
+        # put a partial record where recovery has to cut it. What half can't
+        # show, a tail of zeros (a size extended before its data) or a tear
+        # exactly on a header's boundary, is the LazyFS job's (Task 5), on a
+        # real filesystem's own idea of a partial write.
         wrote = len(data) // 2 if failing else len(data)
         file.data += data[:wrote]
         if failing and self._dies:
@@ -266,8 +299,13 @@ class CachingOps(FileOps):
             if isinstance(node, _Dir):
                 raise IsADirectoryError(errno.EISDIR, "Is a directory", os.fspath(path))
             del parent.entries[name]
+            self._owe(path, "an unlink")
 
     def sync_directory(self, path: str | os.PathLike) -> None:
+        if self._owed is not None:
+            owed, self._owed = self._owed, None
+            if tuple(self._parts(path)) != owed[0]:
+                raise AssertionError(f"{path} synced after {owed[1]} elsewhere")
         with self._effect("sync_directory"):
             directory = self._dir(path)
             directory.durable = dict(directory.entries)
@@ -349,6 +387,7 @@ def for_each_syscall_failure(
     *,
     torn: bool = True,
     ops: Callable[[Path], CachingOps] = CachingOps,
+    calls: Collection[str] | None = None,
 ) -> int:
     """Run `scenario` on fresh CachingOps cutting the power at call 1, 2, 3, ... (clean,
     and torn if `torn`), each time calling `check` on the directory the crash left,
@@ -356,7 +395,9 @@ def for_each_syscall_failure(
     more. Returns the number of calls.
 
     `ops`: what makes each run's CachingOps (a mutant, to prove the sweep
-    catches its bug)."""
+    catches its bug). `calls`: the kinds of call the scenario must make,
+    checked on the run that completes, so a scenario that stops making one
+    (and so stops having it failed) is noticed."""
     # Why a fresh model per run rather than one and a rewind: a scenario may
     # keep state between calls (an open handle, a cache), and only a fresh
     # start guarantees run n sees exactly n - 1 calls. The cost is running
@@ -395,6 +436,8 @@ def for_each_syscall_failure(
                         # just returns would pass as "completed" and stop the
                         # loop early, before its later calls had their failures.
                         raise AssertionError(f"scenario swallowed the failure at call {n}")
+                    if calls is not None:
+                        assert set(model.calls) == set(calls), sorted(set(model.calls))
                     _check(check, model.crash(), f"after all {n - 1} calls")
                     return n - 1
                 kind = "a torn" if torn_call else "a clean"
