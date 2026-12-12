@@ -799,12 +799,26 @@ class TimeLapse:
             # and one in a segment a disk limit deleted were filtered here.
             store.latest({}),
             [(s.start, s.end, s.newest_timestamp, s.compacted) for s in store._log.segments()],
-            self._read(store, *window),
+            self._scanned(store, *window),
+            self._plain(store.read_series({}, *window)),
         )
 
-    def _read(self, store, a: int, b: int) -> list[tuple]:
-        """The window read (ruling R29): the samples of live series with a <= time < b,
-        as the log holds them. Task 9 extends this scenario to `read_series`.
+    @staticmethod
+    def _plain(rows) -> list[tuple]:
+        # Comparable with ==: the values here are never NaN (_value).
+        return [(sid, labels, s.timestamp, s.value) for sid, labels, s in rows]
+
+    @staticmethod
+    def _as_model(rows) -> list[tuple]:
+        """A read API answer (_plain) as the model keeps samples: (labels, time,
+        value), sorted as the model is; the read's own order is compared
+        between the twins whole (checkpoint)."""
+        return sorted((_key(labels.pairs), t, v) for _, labels, t, v in rows)
+
+    def _scanned(self, store, a: int, b: int) -> list[tuple]:
+        """The same window read by scanning the log's events (`read`): what
+        `read_series` is held to beside the model, through the log's other
+        read path (a `.col` expanded whole, not read through its index).
 
         From the first segment with a sample at or after `a`, up to the first
         sample at or after `b`: every batch here has one time for all its
@@ -921,6 +935,17 @@ class TimeLapse:
             )
             try:
                 assert subject.latest({}) == reopened.latest({})
+                # The whole log through the read API, as `latest`: what a
+                # restart answers, no tolerance (an idle tenant's segments
+                # past the TTL are not deleted until a roll, and the read
+                # leaves their samples out as a restart's eviction does);
+                # and the model's samples from where retention promises to
+                # keep them. Not the twin's whole read too: it scans a day
+                # of `.seg` every time, and the twin is compared with the
+                # subject on every window read below.
+                whole = self._plain(subject.read_series({}, 0, 2**63))
+                assert whole == self._plain(reopened.read_series({}, 0, 2**63))
+                assert self._as_model(whole) == self._modelled(self._kept_from(), 2**63)
                 # And a resend: each series' oldest sample within the
                 # TTL, sent again, is answered as the reopened store answers
                 # it, a duplicate or out of order (a disk limit may have
@@ -941,8 +966,13 @@ class TimeLapse:
         a = self.rng.randrange(self._kept_from(), now + 1)
         b = a + self.rng.randrange(1, 2 * _HOUR)
         expected = self._modelled(a, b)
-        assert self._read(subject, a, b) == expected
-        assert self._read(twin, a, b) == expected
+        read = [self._plain(store.read_series({}, a, b)) for store in self.stores]
+        # The read API's own answer, order and IDs included, is the twin's:
+        # `.col` segments read through their index as `.seg` ones by a scan.
+        assert read[0] == read[1]
+        assert self._as_model(read[0]) == expected
+        for store in self.stores:
+            assert self._scanned(store, a, b) == expected
         self.sizes.append((now, subject._log.size()))
 
 
@@ -1036,13 +1066,16 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     # a checkpoint every hour; a restart every day at a drawn hour, an
     # operator's drop every day after the first, a check added once.
     #
-    # Why two days and 12 series by default: CI time (some 11 s here, of
-    # about 16 s for this file; a first draft of 3 days and 24 series took
+    # Why two days and 12 series by default: CI time (some 20 s here, of
+    # about 27 s for this file; a first draft of 3 days and 24 series took
     # 49 s). Python writes a sample in some 15 µs per store and builds a
     # `.col` for about half as much again; the run writes ~100k samples to
     # each of two stores, and on top come the hourly window reads (each
-    # expands the `.col` it falls in) and the restarts (each expands every
-    # `.col`). Two days are two TTLs: the first fills the TTL, the second
+    # through the read API on both stores, which decodes the blocks in the
+    # window and scans the twin's `.seg`, and by a scan of the log, which
+    # expands the `.col` it falls in), a whole read at every reopened copy
+    # (about 4 s of the 20 together with the window reads) and the restarts
+    # (each expands every `.col`). Two days are two TTLs: the first fills the TTL, the second
     # runs retention in its steady state. The week over 36 series is the
     # opt-in long run: seven TTLs of steady state, three times the series
     # (several COL_BLOCK records each), six drops and seven restarts, for
