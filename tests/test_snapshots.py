@@ -1321,8 +1321,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
           at-least-once delivery covers what the older memory may decide
           again. A check a config removed and a later one brought back,
           with no roll in between, is not restored (docs/adr/0040, "The hot
-          tail"; _hold): the
-          ConfigApplied that removed it follows the snapshot;
+          tail"; _hold): the ConfigApplied that removed it follows the
+          snapshot;
         - else one running before this start (configured at the last one,
           or subscribed since) goes on: it is quarantined, whose decisions
           before its L the subject keeps from the snapshot, or started with

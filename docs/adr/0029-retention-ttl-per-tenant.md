@@ -86,7 +86,8 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
 - **Retention never changes a decision** of a check that runs throughout:
   tested over 50 seeded workloads (the same notifications, LSNs included,
   and the same state after a restart, as a store without retention), and
-  by Task 6's state machine with retention (tests/test_retention.py).
+  by the snapshot-equivalence state machine run with retention
+  (`RetentionEquivalence`, tests/test_retention.py).
 - **A check that starts warms up from what is retained.** A new identity,
   or one without a snapshot section, sees only retained samples; its
   state matches a store that kept everything only if it depends on no

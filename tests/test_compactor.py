@@ -1164,10 +1164,9 @@ def test_time_lapse_through_the_writer(hours, limit):
     # drawn), every checkpoint and final assertion, with the subject's
     # compactions queue-driven: after each batch the writer's after_batch
     # starts a job, whose steps run as posted items. The default run: some 5 s.
-    # Not the fixed day of the brief: a TTL of a day means a one-day script
-    # reaches
-    # no retention, and the drawn script reaches retention, forced deletions
-    # and resends in a few simulated hours. The fixed two days and the week
+    # Drawn rather than a fixed day: with a TTL of a day, a one-day script
+    # reaches no retention, and the drawn script reaches retention, forced
+    # deletions and resends in a few simulated hours. The fixed two days and the week
     # run below, under -m timelapse. Inline builds, so the run is
     # deterministic (a thread pool would make when a build's answer reaches
     # the queue a matter of scheduling); the threaded path is the tests above.

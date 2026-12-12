@@ -1521,11 +1521,11 @@ class TimeSeriesStore:
         Not part of the write path; it exists so a polling evaluator can be
         compared against checks evaluated on write.
 
-        Exactly what a store restarted now would answer (live equals restart,
-        ADR 0029, amendment): no sample
-        older than the clock minus the TTL, which a restart's eviction drops,
-        however long ago the last roll was (_delete_segment does the same for
-        a segment deleted within the TTL).
+        Exactly what a store restarted now would answer (live equals
+        restart, ADR 0029, amendment): no sample older than the clock minus
+        the TTL, which a restart's eviction drops, however long ago the last
+        roll was (_delete_segment does the same for a segment deleted within
+        the TTL).
         """
         # The bound at read time, by the predicate a start's eviction uses
         # (SeriesRegistry.evict_before keeps a sample at the cutoff, and so

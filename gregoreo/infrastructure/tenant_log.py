@@ -1031,10 +1031,9 @@ class TenantLog:
         names = self._medium.names()
         # A segment is a `.seg`, a `.col`, or both (a compaction not yet
         # settled): read from the `.seg` while there is one (docs/adr/0040,
-        # "Recovery": both
-        # hold the same records, and only a fact read later says which holds),
-        # through its `.col` otherwise. Which one holds is settled once the
-        # whole log was read (_settle_forms).
+        # "Recovery": both hold the same records, and only a fact read later
+        # says which holds), through its `.col` otherwise. Which one holds is
+        # settled once the whole log was read (_settle_forms).
         segs, cols = _starts(names, _SEGMENT_SUFFIX), _starts(names, _COL_SUFFIX)
         starts = sorted(segs | cols)
         # Only a closed segment is ever compacted: a newest one without a

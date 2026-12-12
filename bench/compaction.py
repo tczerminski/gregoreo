@@ -4,8 +4,10 @@
 
 DATA is a data directory that has segments in it, `.seg` or `.col` (one a
 container run kept: `tests/containers/test_compacted_size.py` with
-pytest's `--basetemp`). For each closed segment but the newest, for each
-`COL_RECORD_TARGET` asked for (64 KiB, the format's, by default):
+pytest's `--basetemp`). For every closed segment (every segment but the
+active one, so the newest closed one included, which a store's compactor
+would leave in the hot tail), for each `COL_RECORD_TARGET` asked for
+(64 KiB, the format's, by default):
 
 1. its logical records are read: a `.seg` parsed, a `.col` expanded (the
    same records, byte for byte; that is what compaction promises);
@@ -89,7 +91,8 @@ def _measure(start: int, records, target: int, scratch: Path) -> dict:
     with tempfile.TemporaryDirectory(dir=scratch) as d, DiskMedium(d, base_of) as medium:
         file = medium.open(compacted_name(start))
         list(file.recover())
-        syncs.clear()  # the create's own syncs (the file's and wal/'s entries) aside
+        # Timed from here only: the create's own syncs (the file's and wal/'s
+        # entries) happen before, untimed, as they are not per record.
         wal_module.sync = timed
         t0 = time.perf_counter_ns()
         try:

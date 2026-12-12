@@ -323,9 +323,8 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
     # rolls, then begin, slices, commit (the fact, synced and audited) and
     # the `.seg`'s delete, failing at every write and every delete in turn
     # (test_compaction_crashes.py sweeps the log's steps; this sweeps the
-    # store's). After each,
-    # a restart must find what the run wrote durably, unchanged by
-    # compaction: the records, the audit with the fact exactly when the
+    # store's). After each, a restart must find what the run wrote durably,
+    # unchanged by compaction: the records, the audit with the fact exactly when the
     # fact is in the log, one form per segment, no `.col` without its fact,
     # and nothing left for a second recovery to repair.
     complete = MemoryMedium()

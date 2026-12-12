@@ -12,8 +12,10 @@ and the scrape interval, and a bound picked from one run would either be
 loose enough to mean nothing or flaky. What it asserts is that the run did
 what it measures: every compacted segment read back by a fresh store
 (`read_back` recovers the whole log, `.col` files through `expand`, and
-checks the hash chain), and the `.col` files holding every sample their
-`.seg` held.
+checks the hash chain). That the `.col` files hold every sample their
+`.seg` held follows from the chain check (a `.col` that lost a sample
+would rebuild records whose hashes break the chain); the test counts no
+samples against the `.seg`, which is gone by then.
 
 How to see the numbers (printed even when the test passes):
 
