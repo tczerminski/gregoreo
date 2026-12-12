@@ -27,6 +27,7 @@ from gregoreo.domain import (
     RetentionForced,
     Sample,
     SampleAppended,
+    SegmentCompacted,
     SeriesDefined,
     SeriesDropped,
     SeriesId,
@@ -83,7 +84,9 @@ class EventLog(Protocol):
     note too big to leave room for a single series in any record is
     ValueError before anything is written; a HaConfigApplied as one; a
     CheckQuarantined, DeliveryFailing or DeliveryRestored as one, or
-    ValueError before anything is written if it doesn't fit one record.
+    ValueError before anything is written if it doesn't fit one record; a
+    SegmentCompacted as one, or ValueError before anything is written if it
+    names no closed segment of the log, or one named already.
     """
 
     def encode(self, events: Sequence[DomainEvent]) -> Any: ...
@@ -98,6 +101,7 @@ class EventLog(Protocol):
             CheckQuarantined,
             DeliveryFailing,
             DeliveryRestored,
+            SegmentCompacted,
         )
     ](self, event: E) -> list[Recorded[E]]: ...
     def roll(self, snapshot: Callable[[int], Snapshot]) -> bool:
@@ -175,6 +179,47 @@ class EventLog(Protocol):
         """Let the series whose drop's segment is gone leave the log's catalog,
         noting that no new series gets an ID below `next_series_id`; True if
         anything left (docs/adr/0030)."""
+        ...
+
+    # Segment compaction (docs/superpowers/specs/2026-12-12-segment-
+    # compaction-design.md), asked only of a log with segments, from the
+    # writer thread: a closed segment rewritten as a `.col` beside its
+    # `.seg` (begin, write in slices, seal), committed by the store's
+    # SegmentCompacted fact, then its `.seg` retired.
+    @property
+    def log_id(self) -> bytes:
+        """Which log this is: what a `.col` is built with (and checked against)."""
+        ...
+
+    def hot_tail_start(self) -> int:
+        """The newest closed segment's start (the active one's if none is closed)."""
+        ...
+
+    def compactable(self) -> int | None:
+        """The oldest closed segment but the newest not compacted yet; None if
+        none, or while a compaction is open."""
+        ...
+
+    def begin_compaction(self, start: int) -> None:
+        """Create the segment's empty `.col`; ValueError unless it is `compactable()`."""
+        ...
+
+    def write_compaction(self, records: Sequence[tuple[int, bytes]]) -> None:
+        """Append (type, payload) records to the open `.col`, each synced."""
+        ...
+
+    def seal_compaction(self) -> bytes:
+        """The `.col`'s physical hash once it ends in COL_END over what was written;
+        CompactionFailed otherwise."""
+        ...
+
+    def retire_segment(self, start: int) -> None:
+        """Once the SegmentCompacted with the sealed hash is durable: delete the
+        `.seg`; the segment is read through its `.col` from then on."""
+        ...
+
+    def abort_compaction(self) -> None:
+        """Close and delete the open `.col`, if any; the `.seg` stays."""
         ...
 
 

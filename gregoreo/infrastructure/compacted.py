@@ -153,7 +153,9 @@ class CompactionFailed(Exception):
 
 
 @dataclass(frozen=True)
-class _Header:
+class ColHeader:
+    """A `.col`'s first record: whose segment it is, and the hashes it chains by."""
+
     log_id: bytes
     start: int
     end: int
@@ -367,14 +369,20 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
     return Built(out, physical.digest())
 
 
-def _parse_header(record: tuple[int, int, bytes]) -> _Header:
+def read_header(record: tuple[int, int, bytes]) -> ColHeader:
+    """A `.col`'s COL_HEADER; WalCorrupted for any other record or version.
+
+    Alone, for what must be known of a `.col` that may be unfinished: which
+    log and segment it belongs to (recovery reads only this of one it is
+    about to delete).
+    """
     _, rtype, payload = record
     if rtype != RecordType.COL_HEADER or len(payload) != _COL_HEADER.size:
         raise WalCorrupted("a .col does not begin with its header")
     version, *fields = _COL_HEADER.unpack(payload)
     if version != FORMAT_VERSION:
         raise WalCorrupted(f".col format version {version}, not {FORMAT_VERSION}")
-    return _Header(*fields)
+    return ColHeader(*fields)
 
 
 def _parse_end(record: tuple[int, int, bytes]) -> tuple[int, int, bytes]:
@@ -383,6 +391,11 @@ def _parse_end(record: tuple[int, int, bytes]) -> tuple[int, int, bytes]:
     if len(payload) != _COL_END.size:
         raise WalCorrupted("bad .col end")
     return _COL_END.unpack(payload)
+
+
+def end_hash(payload: bytes) -> bytes:
+    """The physical hash a COL_END payload carries; WalCorrupted if it is not one's size."""
+    return _parse_end((0, RecordType.COL_END, payload))[2]
 
 
 def is_complete(col: Sequence[tuple[int, int, bytes]]) -> bool:
@@ -414,7 +427,7 @@ def read_index(col: Iterable[tuple[int, int, bytes]]) -> ColIndex:
     records = list(col)
     if not is_complete(records):
         raise WalCorrupted("a .col without its end: unfinished")
-    header = _parse_header(records[0])
+    header = read_header(records[0])
     blocks = _decode_index(_unchunked(p for _, _, p in _index_records(records)))
     return ColIndex(
         header.log_id,
@@ -476,7 +489,7 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
     _, _, physical_hash = _parse_end(records[-1])
     if physical.digest() != physical_hash:
         raise WalCorrupted("the .col's physical hash does not match")
-    header = _parse_header(records[0])
+    header = read_header(records[0])
 
     # The sections, each a run of one record type, in their order.
     head_end = _head_end(records, 1)

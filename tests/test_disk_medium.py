@@ -11,10 +11,18 @@ import pytest
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
+from gregoreo.domain import SegmentCompacted
 from gregoreo.domain.audit import OperatorDropEntry
+from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
-from gregoreo.infrastructure.tenant_log import TenantLog, base_of, catalog_name, segment_name
+from gregoreo.infrastructure.tenant_log import (
+    TenantLog,
+    base_of,
+    catalog_name,
+    compacted_name,
+    segment_name,
+)
 from gregoreo.infrastructure.wal import HEADER_SIZE
 from tests.test_retention import Clock
 
@@ -411,3 +419,63 @@ def test_a_stale_catalog_generation_is_read_for_its_header_only_and_not_synced(t
     assert ("fsync", stale) not in ops.calls
     assert ("unlink", stale) in ops.calls
     assert ("unlink", str(tmp_path / catalog_name(9))) in ops.calls
+
+
+def test_unknown_names_still_ignored(tmp_path):
+    # A compacted segment's name is listed (and opened) like a segment's;
+    # anything merely like one is not (Review Focus 4).
+    for name in ("wal/5.col", "wal/x.col.tmp", "wal/00000000000000000000.col.tmp"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_bytes(b"not ours")
+    with DiskMedium(tmp_path, base_of) as m:
+        assert m.names() == []
+        m.open(compacted_name(0)).close()
+        assert m.names() == [compacted_name(0)]
+        for name in ("wal/5.col", "wal/x.col.tmp"):
+            with pytest.raises(ValueError):
+                m.open(name)
+    assert base_of(compacted_name(7)) == 0  # offsets in a `.col` are its own
+
+
+def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path):
+    # docs/adr/0039: recovery syncs a non-strict file it read whole. A whole
+    # `.col` is read strict, as a closed segment is: no drive flush per start.
+    clock = Clock(1)
+    with DiskMedium(tmp_path, base_of) as m:
+        with _store(m, clock, segment_size=64) as s:
+            for t in range(1, 6):
+                s.append(CPU, t, float(t))
+        log = TenantLog(m, segment_size=64)
+        list(log.recover()[1])
+        log.finish_recovery()
+        before = list(log.read())
+        while (start := log.compactable()) is not None:
+            records = list(m.open(segment_name(start), start).recover(strict=True))
+            built = compacted.build(log.log_id, start, records)
+            log.begin_compaction(start)
+            log.write_compaction(built.records)
+            end = next(seg.end for seg in log.segments() if seg.start == start)
+            log.append(SegmentCompacted(start, end, log.seal_compaction()))
+            log.retire_segment(start)
+        # A partial `.col` beside the newest closed `.seg`, written by hand
+        # (that one is never compacted; it stands for a crash mid-write), for
+        # recovery to delete. Read for its header only, so not synced either
+        # (as a stale catalog generation, docs/adr/0030).
+        partial = log.segments()[2].start
+        records = list(m.open(segment_name(partial), partial).recover(strict=True))
+        log.close()
+        f = m.open(compacted_name(partial))
+        list(f.recover())
+        for rtype, payload in compacted.build(log.log_id, partial, records).records[:3]:
+            f.append(rtype, payload)
+        f.close()
+    ops = Recording()
+    with DiskMedium(tmp_path, base_of, ops=ops) as m:
+        log = TenantLog(m, segment_size=64)
+        events = list(log.recover()[1])
+        log.finish_recovery()
+        assert [r for r in events if not isinstance(r.event, SegmentCompacted)] == before
+        assert [seg.compacted for seg in log.segments()] == [True, True, False, False]
+        assert compacted_name(partial) not in m.names()
+        log.close()
+    assert not [c for c in ops.calls if c[0] == "fsync" and c[1].endswith(".col")]

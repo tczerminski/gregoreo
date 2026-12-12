@@ -75,10 +75,10 @@ class DirectoryLocked(Exception):
 
 
 _WAL_DIR = "wal"
-# The names TenantLog writes (tenant_log.segment_name, catalog_name, AUDIT),
-# exactly: 20 digits, as they are padded. tests/test_medium_contract.py checks
-# that every name they make is listed.
-_NAME = re.compile(r"wal/[0-9]{20}\.seg|series\.[0-9]{20}\.catalog|audit\.log")
+# The names TenantLog writes (tenant_log.segment_name, compacted_name,
+# catalog_name, AUDIT), exactly: 20 digits, as they are padded.
+# tests/test_medium_contract.py checks that every name they make is listed.
+_NAME = re.compile(r"wal/[0-9]{20}\.(?:seg|col)|series\.[0-9]{20}\.catalog|audit\.log")
 
 
 class DiskMedium:

@@ -516,9 +516,12 @@ def pack_fact[
         CheckQuarantined,
         DeliveryFailing,
         DeliveryRestored,
+        SegmentCompacted,
     )
 ](event: E) -> list[tuple[int, bytes, E]]:
     """A fact the store appends on its own, as (record type, payload, event) per record."""
+    if isinstance(event, SegmentCompacted):
+        return [(RecordType.SEGMENT_COMPACTED, encode_segment_compacted(event), event)]
     if isinstance(event, CheckQuarantined):
         return [(RecordType.CHECK_QUARANTINED, encode_check_quarantined(event), event)]
     if isinstance(event, DeliveryFailing):
