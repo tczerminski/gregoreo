@@ -18,7 +18,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0011 | [Route samples only to the projections that select their series](0011-route-samples-per-series.md) | Accepted |
 | 0012 | [Push vs poll benchmark on a virtual clock, validated in real time](0012-benchmark-methodology.md) | Accepted; cost comparison superseded by 0014 |
 | 0013 | [Group commit as one WAL record per batch](0013-group-commit-one-record-per-batch.md) | Accepted; refined 2026-12-11 |
-| 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted |
+| 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted; rerun on the disk medium 2026-12-12 (0039) |
 | 0015 | [HTTP ingestion: Prometheus' text format, one request per batch](0015-http-ingestion-prometheus-text.md) | Accepted; refined by 0033 |
 | 0016 | [Benchmarks run in CI; the README shows the latest master's charts](0016-benchmarks-in-ci-charts-in-the-readme.md) | Accepted |
 | 0017 | [Delivered is a domain event: what, to whom, how, where, when](0017-delivered-is-a-domain-event.md) | Accepted |
@@ -27,8 +27,8 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0020 | [Scale out by sharding, Kubernetes-native, with an operator and CRDs](0020-sharding-kubernetes-native-operator.md) | Accepted (direction) |
 | 0021 | [Charts are drawn twice: light, and a chosen dark theme](0021-charts-in-light-and-dark.md) | Accepted |
 | 0022 | [The Python prototype aims at correct features; performance waits for a Rust rewrite](0022-python-prototype-correctness-first-rust-later.md) | Accepted; refined by 0036 |
-| 0023 | [Core first, over a storage medium port](0023-core-first-over-a-storage-medium.md) | Accepted; crash model refined by 0024 |
-| 0024 | [Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders](0024-tested-like-sqlite.md) | Accepted |
+| 0023 | [Core first, over a storage medium port](0023-core-first-over-a-storage-medium.md) | Accepted; crash model refined by 0024; the disk medium refined by 0039 |
+| 0024 | [Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders](0024-tested-like-sqlite.md) | Accepted; two test levels below the model and one log for the container tests, 0039 |
 | 0025 | [The log is split into segments; series live on in a catalog](0025-segments-and-series-catalog.md) | Accepted; segment frame and rolling refined by 0027, drops in the catalog by 0030 |
 | 0026 | [Config comes from the repo; identity is name and content hash; ConfigApplied is in the log](0026-config-from-the-repo-identity-and-config-applied.md) | Accepted; closing of runtime-subscribed checks and alert level by 0028 |
 | 0027 | [Every segment begins with a header and a snapshot; recovery starts from the newest](0027-snapshot-at-the-start-of-each-segment.md) | Accepted; pending order and an announcement's missing value refined by 0028; repairs deferred to `finish_recovery` by 0038 |
@@ -43,3 +43,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0036 | [The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle](0036-target-language-rust.md) | Accepted |
 | 0037 | [Labels are normalized by one rule on every ingest path, and the store refuses an empty value](0037-labels-normalized-at-ingest.md) | Accepted |
 | 0038 | [Problems are facts: in the log, in the audit, and at `/status`](0038-problems-are-facts.md) | Accepted |
+| 0039 | [The disk medium: a directory of WAL files, one composition root, `python -m gregoreo serve`](0039-the-disk-medium.md) | Accepted; supersedes the single-file mode; `WalCorrupted`'s exit code open |

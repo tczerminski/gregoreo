@@ -1,0 +1,319 @@
+# 39. The disk medium: a directory of WAL files, one composition root, `python -m gregoreo serve`
+
+- Status: Accepted
+- Date: 2026-12-12
+- Design: [the disk medium](../superpowers/specs/2026-12-12-disk-medium-design.md)
+- Refines: [0023](0023-core-first-over-a-storage-medium.md) (the disk
+  medium it promised, and the crash model it is tested against),
+  [0024](0024-tested-like-sqlite.md) (two more test levels below the
+  memory model; the container tests' "two logs" are one)
+- Supersedes: the single-file mode (`open_store`, `WalEventLog`) that
+  ADRs 0009, 0018, 0024, 0029, 0031, 0034 and 0038 describe. Those ADRs
+  keep their text, with a note.
+
+## Context
+
+Segments, snapshots, the series catalog, retention, drops and the audit log
+live in `TenantLog` over the `Medium` port (ADR 0023). Until now the only
+medium was `MemoryMedium`. `serve` ran on something else: `open_store` was
+`WalEventLog` over one `WriteAheadLog` file, with no segments, no
+snapshots, no retention, no audit and no catalog. Everything ADRs 0025 to
+0031 promise was proven on the model and absent in production, and two log
+implementations had to be kept in step. The next projects (compacted
+segments, then cold storage) need real files.
+
+## Decision
+
+### `DiskMedium` is a directory of `WriteAheadLog` files
+
+`DiskMedium(directory, base_of)` implements `Medium` over the data
+directory. A name is a path relative to it: `wal/<start:020d>.seg`,
+`series.<lsn:020d>.catalog` and `audit.log`. Each file is a
+`WriteAheadLog(path, base)`, with every rule it already had: sync each
+append, cut a torn tail, refuse anything else (ADR 0003).
+
+- **The base is in the file name, not in a header.** A segment's first
+  LSN is its start, and segments were already named by it. `TenantLog`
+  provides `base_of(name)`, and `DiskMedium` refuses an `open(name, base)`
+  whose base disagrees with the name (`ValueError`, before any system
+  call), also for a new file.
+  - Why: on disk, `size(name)` must equal the record bytes,
+    `end - base`, exactly as on `MemoryMedium`. `size()` feeds
+    `max_disk_bytes` (ADR 0029), and the shared contract test asserts it.
+  - The other option was a small header holding the base. Then every
+    file's size would differ from the model's, and either the contract or
+    the meaning of `size()` would have to change: the divergence between
+    media that this ADR exists to prevent. A compacted segment (the next
+    project) is another format, with a header of its own that can hold
+    its start.
+  - `read(start < base)` is `WalCorrupted`, as on the model.
+- **Files are opened with `O_APPEND`, and `append` checks the size before
+  every write.** `FileOps`, the injectable system-call surface (below),
+  has `write(fd, data)` and no positioned write, so the old `pwritev` at
+  the LSN became an append.
+  - The risk: after a short write or a failed sync, an `O_APPEND` write
+    would land at an offset its LSN doesn't name. Recovery would cut it
+    as a torn tail, and an acknowledged record would be lost.
+  - So `append` asserts `fstat_size(fd) == end - base` first, and after a
+    failed append the handle refuses further appends until `recover()`.
+    The cost is one `fstat` per append, next to the sync.
+  - Options were a `pwrite` method on `FileOps` (small to add later) or
+    this, which matches an append-only log.
+- **Every create and every unlink is followed by a sync of its directory.**
+  A file whose directory entry isn't durable can vanish after a power cut
+  (a whole segment, or the catalog) or come back (a segment retention
+  deleted).
+  - The WAL syncs the parent directory after it creates a file;
+    `delete()` unlinks, then syncs the parent.
+  - The first `wal/` open in a medium makes `wal/` (an existing one is
+    fine), then syncs `wal/` and the root. Once per medium.
+  - The root is synced once when `DiskMedium` opens, right after the lock.
+    A dead process may have created `audit.log` or a catalog without
+    syncing the root. The other option was to rely on `TenantLog`'s open
+    order to cover it implicitly.
+  - Files are synced with `F_FULLFSYNC` on macOS, `fsync` elsewhere
+    (`wal.sync`), as before.
+- **One writer: an `flock` on the data directory.** `DiskMedium` opens the
+  directory `O_RDONLY | O_DIRECTORY` and takes `flock(LOCK_EX | LOCK_NB)`
+  on that fd for as long as it is open. A second open raises
+  `DirectoryLocked`; `serve` turns it into exit 2.
+  - No lock file is created. The option was a lock file, which would be
+    one more file in the data directory, and one a crash can leave behind.
+  - The lock is only on writers. A future compaction child or query
+    process can still read.
+  - The kernel releases it when the process dies, also on `kill -9` or
+    `os._exit(70)`.
+- **Stray files are ignored and never deleted.** `names()` lists only the
+  three name patterns above. An editor's swap file, `.DS_Store` or another
+  tool's leftover is invisible to it, so `serve` neither crashes on it nor
+  deletes it. `open()` refuses a name outside the set (`ValueError`), so
+  such a file can't be written either, and `../x` can't escape the
+  directory. The spec left "ignore or refuse" to the builder; refusing to
+  start would make a `.DS_Store` an outage.
+- **A missing data directory is an error, not something to create.**
+  `DiskMedium` raises `FileNotFoundError` or `NotADirectoryError`, and
+  creates nothing. A typo in `--data` must not start an empty store.
+
+### fsyncgate: a failed fsync poisons the handle
+
+Any failed `fsync` (in `append`, or in the truncate of `recover` or
+`cut_tail`) poisons that `WriteAheadLog` handle. After it, `append`,
+`read` and `recover` raise "a sync failed; only a new process may reopen
+this file".
+
+- Why: on Linux, a failed fsync may mark the dirty pages clean. A retried
+  fsync then succeeds with nothing written, and the process believes data
+  is durable that is not (PostgreSQL's "fsyncgate", 2018; PostgreSQL now
+  panics on it).
+- Rejected: retrying the sync (exactly the bug above) and recovering in
+  place in the same process (it reads the page cache, which may hold what
+  the disk lost).
+- The writer fail-stops on the error anyway (exit 70); the poison makes
+  sure nothing in the process writes through that handle in the meantime.
+
+### The bug the crash sweep found: `recover()` trusted the page cache
+
+- **What happened.** A writer is killed between its write and its fsync
+  (a plain `kill -9` does it), or its fsync fails. The record is in the
+  page cache, not on disk. The restart's `recover()` reads it as part of
+  the log, and the store builds on it. Its segment was full, so the store
+  rolled at once, and nothing ever synced the old segment again. A power
+  cut then left a gap between the two segments: `WalCorrupted('segment 0
+  ends at 166, not 293')`, a store that cannot start.
+- **The fix.** `recover()` syncs each non-strict file it read, once per
+  file per start. The torn-tail path already synced through its truncate.
+- **Strict (closed) segments are skipped.** Every append to them was
+  synced, and the restart that last found one active synced it before
+  rolling past it. On macOS `F_FULLFSYNC` flushes the drive's cache even
+  when nothing is dirty, so syncing every closed segment at each start
+  would cost real time for nothing.
+- Rejected: syncing only before a roll. It covers the case that was found
+  and leaves the others (a read-back that acts on the record without a
+  roll) open.
+- Its limit: if the kernel already marked the pages clean after a failed
+  fsync, a later fsync has nothing to write. No userspace fix of this
+  kind covers that, short of `O_DIRECT` reads.
+
+### One composition root: `open_tenant_store(medium, config, notifier, clock=None, *, projections=())`
+
+It builds `TenantLog(medium, config.segment_size)` and a
+`TimeSeriesStore` with the config's retention, HA and checks.
+`open_memory_store` delegates to the same private builder, which owns the
+`MalformedState` → `WalCorrupted` translation and closes the log on any
+failure.
+
+- **`open_store` and `WalEventLog` are removed.** There is one write path.
+  Nothing is deployed, so there is no migration. What only `WalEventLog`
+  did, and where it went:
+
+  | `WalEventLog` behaviour | Fate |
+  |---|---|
+  | One file at a path (`wal.bin`) | Dropped: the data directory holds `wal/*.seg`, `series.<lsn>.catalog` and `audit.log` |
+  | The file was created if missing | Dropped: `DiskMedium` refuses a missing directory; `serve` exits 2 |
+  | Never rolls, no segments | Dropped: a very large `segment_size` gives the same on `TenantLog` |
+  | No snapshots, a full replay from no state | Dropped for real logs. The `EventLog` port still allows None (the benchmark's memory log, test fakes), so the store's None paths stay |
+  | `next_series_id()` always 0 | Dropped: `TenantLog` derives it from the catalog |
+  | No audit log | Dropped: every store keeps `audit.log`, which ends ADR 0031's single-file exception |
+  | `encode` without the catalog-size check | Dropped: `TenantLog.encode` checks it |
+  | The torn tail cut in `finish_recovery`, after the reader passed | Already in `TenantLog`; nothing moved |
+  | No retention (`open_store` passed none) | Moved to the root: `open_tenant_store` always applies `config.retention` |
+  | No lock: two processes could open one file | Replaced by the `flock` |
+  | A default `Silent` notifier | Dropped: a notifier is required, `serve` passes `Refusing` |
+  | No `MalformedState` translation | Now in the one builder, for every root |
+  | Appends accepted before `finish_recovery` with no torn tail (ADR 0038) | Gone with the class; `TenantLog` refuses |
+
+- **Whoever opens the medium closes it.** Closing the store closes the
+  log's files, not the medium:
+  `with DiskMedium(...) as m, open_tenant_store(m, ...) as s:`. The option
+  was an ownership flag, which would need a `close` on the `Medium` port,
+  and `MemoryMedium` has none.
+- **A `Config`'s checks are stateful.** `SeriesCheck` keeps its alert
+  state in the instance, so two stores opened with one `Config` object
+  share it, and the second store's replay corrupts the first's state (a
+  test hit this as a `KeyError` on reopen). Each store needs a fresh
+  `Config` from `load_config`. `serve` loads it once per process, so
+  production is fine today. It is a latent hazard for an in-process
+  reopen, or for a config reload that reuses check objects. The guard,
+  when one is needed: `Config` holds check *specs* (the parsed JSON) or
+  *factories*, and each store builds its own instances. Documented in the
+  docstrings for now.
+- **A notifier of None is refused** (`TypeError`, before anything is
+  built). There is no default: the obvious default, `Silent`, is
+  permanent (below).
+
+### `serve`'s notifier is `Refusing` (the user's decision, option B)
+
+There is no real notifier in the code yet. `Refusing.notify()` raises
+`NotifierUnavailable("no notifier is configured")`.
+
+- **Why not `Silent`.** It would write every alert transition as
+  `Delivered` to nobody, and a `Delivered` is permanent: once a real
+  notifier is plugged in, those alerts would never go out.
+- **With `Refusing`, alerts stay pending**, delivery never skips (ADR
+  0006), and `/status` shows `delivery_failing` (ADR 0038). Nothing is
+  lost; everything goes out once a real notifier exists.
+- Rejected: refusing to start when the config has checks (then `serve`
+  is useless with checks), and a minimal webhook now (routing comes later
+  in the vision, and would be built twice).
+- **Logging.** A failed delivery round logs "notifier failed; N
+  transition(s) stay pending" with its traceback at WARNING when it writes
+  `DeliveryFailing` (an outage starts), and on the first failed round of
+  each process (a restart into an outage already open in the log writes no
+  new `DeliveryFailing`, but the operator must still hear of it). Every
+  other failed round logs at DEBUG. Rejected: a traceback every round (with
+  `Refusing` that is every batch once an alert is pending) and rate
+  limiting by time (a clock the store otherwise doesn't need).
+
+### `python -m gregoreo serve --config DIR --data DIR [--host 127.0.0.1] [--port 8428]`
+
+`load_config(--config)`, then `DiskMedium(--data, base_of)`, then
+`open_tenant_store(medium, config, Refusing())`, then `serve` (the HTTP
+server and the writer). One tenant per process.
+
+- **Config and data are separate directories.** `--config` is the
+  tenant's config repo (ADR 0026): reviewed, in git. Data must never land
+  in it. The option was one directory with a `wal/` inside, mixing the
+  two.
+- **`--config` must exist and be a directory.** `load_config` reads a
+  missing directory as an empty config, so without the check a typo would
+  serve the defaults with no checks.
+- **Its only output is one line on stderr once bound:** `gregoreo
+  listening on HOST:PORT`, flushed; with `--port 0` it names the port
+  chosen. (The store's own WARNING lines, above, also go to stderr.)
+- **Exit codes:**
+  - **0** after SIGTERM or SIGINT. The handler starts a thread that calls
+    `server.shutdown()`, so `serve` returns normally: the writer drains,
+    the store closes, then the medium. Rejected: `SystemExit` from the
+    handler (it can cut `serve`'s cleanup short) and `shutdown()` inline
+    (it deadlocks on the `serve_forever` thread).
+  - **2** when `serve` can't start with what it was given, before it
+    binds, with one line on stderr and nothing created: argparse's usage
+    errors; a missing, unreadable or invalid `--config`; a missing,
+    unreadable or non-directory `--data`; a `PermissionError` while the
+    store opens (writability is found by trying the first create, not by
+    `os.access`); `data directory in use: PATH`; and a port in use
+    (`cannot listen on HOST:PORT: ...`).
+  - **70** (`EX_SOFTWARE`) after a log failure at runtime: fail-stop
+    through the writer, so a supervisor restarts the process and recovery
+    replays the log. Also for any other `OSError` while the store opens
+    (ENOSPC, EIO): that is a log failure too, and wants the same
+    supervisor policy.
+  - **1**, with Python's traceback, for anything else, `WalCorrupted`
+    included.
+  - **Open, the user's decision:** whether `WalCorrupted` gets a code of
+    its own, such as 65 (`EX_DATAERR`). A supervisor that restarts on any
+    nonzero exit loops forever on a corrupted log; a dedicated code lets it
+    stop and page a human instead. Until decided, it stays 1.
+
+### Four test levels, and what each can and cannot see
+
+1. **Contract tests over both media** (`tests/test_medium_contract.py`).
+   The same suite runs over `MemoryMedium`, a bare `WriteAheadLog` and a
+   `DiskMedium` segment at base 1000: names, open with a base, reopen,
+   append, read, recover, torn tails, strict mode, cut, delete, size,
+   refusals. They pin the behaviour; they crash nothing.
+2. **A power-cut sweep over every system call**
+   (`tests/test_disk_crashes.py`, `tests/disk_faults.py`). `DiskMedium`
+   and `WriteAheadLog` make every system call through `FileOps`.
+   `CachingOps` is an in-memory POSIX filesystem with a page cache for
+   **file data and for directory entries**: a create, unlink or mkdir is
+   durable only after its directory is synced. `for_each_syscall_failure`
+   cuts the power at call 1, 2, 3, ... (282 calls, with rolls, TTL deletes
+   and a catalog generation), once cleanly and once torn, and checks the
+   acknowledgement rule sample by sample. This is the level that **found
+   the `recover()` bug** above, and the only one that sees a forgotten
+   directory sync: three mutants (no sync after a create, after the `wal/`
+   mkdir, after an unlink) each fail it. It proves our calls against the
+   POSIX rules, not a real filesystem's behaviour.
+3. **`kill -9` of real `serve` processes** (`tests/test_kill9.py`, marker
+   `process`, Linux and macOS in CI). 20 seeded kills, some during startup
+   and recovery, with small segments and a 2 s TTL so retention deletes
+   all the time. The **acknowledgement rule**: every acknowledged batch is
+   present, or missing only as a prefix that retention deleted (stamped
+   before `now - TTL`, and older than every acknowledged batch still
+   found); nothing present was never sent; the in-flight batch may go
+   either way. **It cannot drop the page cache:** the kernel keeps what
+   the killed process wrote, so a missing fsync is invisible to it.
+4. **LazyFS in a Linux container** (`tests/lazyfs/`, marker `lazyfs`,
+   Linux CI only). LazyFS is a FUSE filesystem with its own page cache for
+   file data. The driver freezes `serve` (SIGSTOP), clears LazyFS's cache,
+   then kills it: a power cut on a real kernel path. 15 cuts per run, the
+   same acknowledgement rule. A mutant that syncs a segment only at
+   rotation (the classic "sync on roll, not on append" bug) fails it with
+   "acknowledged batch N is gone", so LazyFS plus the rule have teeth.
+
+**A correction to the spec.** The spec said LazyFS "catches what the
+sweep above can't: how a real filesystem treats an unsynced directory
+entry". It does not. LazyFS models file data only: its `create`, `unlink`
+and `mkdir` pass straight through to the underlying filesystem, and it has
+no `fsyncdir` (FUSE turns the missing handler into success). A directory
+entry is durable the moment it is made, so a missing directory sync can't
+show up there; a mutant that skips it passed all 15 cuts. **A forgotten
+directory sync is caught only by the `CachingOps` sweep** (level 2).
+`tests/lazyfs/README.md` records how to bring the directory mutant back if
+LazyFS ever models directory entries.
+
+**Still untested: a second `serve` during a fail-stop drain.** After a log
+failure, `serve` drains the writer and then calls `os._exit(70)`. A second
+`serve` started during the drain must refuse. By construction it does: the
+medium is never closed by hand, so the `flock` is held until `os._exit`,
+and the kernel releases it only then. A real test would need a filesystem
+that fills up on command, which isn't portable.
+
+## Consequences
+
+- One write path. Everything ADRs 0025 to 0031 and 0038 describe now runs
+  in production, on disk, and the container tests run on it (HA tests
+  included, once each instead of twice).
+- `serve` with checks reports 503 at `/status` as soon as an alert is
+  pending, until a real notifier exists. That is the intended signal.
+- One extra fsync per non-strict file at each start (the `recover()` fix),
+  one `fstat` per append, and directory syncs at every create and delete.
+  The rerun benchmark (ADR 0014, "Disk medium (2026-12-12)") shows what
+  segments, the audit and snapshots at rolls cost.
+- The data directory's layout is now a format: `wal/<start:020d>.seg`,
+  `series.<lsn:020d>.catalog`, `audit.log`. Changing it later needs a
+  migration.
+- `WalCorrupted`'s exit code is open (above).
+- The shared-`Config` hazard stays latent until a reload or in-process
+  reopen exists; the guard is named above.

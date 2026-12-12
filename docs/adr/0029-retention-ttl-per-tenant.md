@@ -60,7 +60,8 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   system alert (to come) to report.
 - **Over a memory medium first** (ADR 0023). The disk medium is the next
   project: `DiskMedium(directory)`, directory syncs on create and delete,
-  then `open_store` over `TenantLog`.
+  then `open_store` over `TenantLog`. (Done, with `open_store` removed
+  instead: `open_tenant_store` over a `DiskMedium`, ADR 0039.)
 
 ## Options
 

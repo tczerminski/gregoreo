@@ -5,6 +5,9 @@ decision of 2026-12-12, option A). Segments exist only on `MemoryMedium`
 today, and `serve` runs on a single WAL file (`open_store`, ADR 0023: "a
 disk medium comes later"). The disk medium is its own project and comes
 first. This document is revisited against it, then approved.
+(Update, 2026-12-12: the disk medium is built, ADR 0039. Segments live in
+`wal/` on a `DiskMedium`, `serve` is `python -m gregoreo serve`, and
+`open_store` is gone. The revisit is still to do.)
 
 ## Why
 

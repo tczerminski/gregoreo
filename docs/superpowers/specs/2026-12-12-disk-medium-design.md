@@ -236,3 +236,38 @@ the fast exhaustive sweeps. The disk is proven two ways:
 - The name of the composition root.
 - The crash-test harness (`multiprocessing` or `subprocess`), the number
   of kills, and the marker.
+
+## Corrections after build
+
+Added 2026-12-12, after Tasks 1 to 5. The text above is kept as approved;
+[ADR 0039](../../adr/0039-the-disk-medium.md) records what was built.
+
+- **LazyFS does not model directory entries.** The claim above that it
+  "catches what the sweep above can't: how a real filesystem treats an
+  unsynced directory entry" is wrong. LazyFS caches file data only: its
+  `create`, `unlink` and `mkdir` pass straight through, and it has no
+  `fsyncdir`. A mutant that skips the directory sync after a create passed
+  all 15 cuts. A missing directory sync is caught only by the system-call
+  sweep (`CachingOps`, which models directory entries). LazyFS's teeth are
+  shown by a segment-only fsync mutant that the acknowledgement rule
+  catches.
+- **The system-call sweep found a real bug**, which the spec did not
+  foresee: `recover()` read unsynced page-cache data, the store built on
+  it, and a power cut then left a gap between segments. `recover()` now
+  syncs each non-strict file it read, once per file per start.
+- **Unknown files are ignored and never deleted** (the builder's choice
+  left open above). `open()` refuses names outside `TenantLog`'s set.
+- **The root is synced once when `DiskMedium` opens**, besides the
+  directory syncs listed above. A failed fsync poisons the WAL handle
+  (fsyncgate).
+- **Exit codes are more than "70 on a log failure":** 2 for usage, bad
+  directories, a directory in use or a port in use; 70 also for an
+  `OSError` while the store opens; 1 for `WalCorrupted`, whose dedicated
+  code (such as 65) is an open user decision.
+- **The crash test's rule** is "every acknowledged batch present, or
+  missing only as a prefix that retention deleted", not "every
+  acknowledged batch present": the kill test runs retention, which
+  deletes acknowledged data by design.
+- **Not tested:** a second `serve` during a fail-stop drain. It would need
+  a filesystem that fills up on command; by construction the `flock` is
+  held until `os._exit(70)`.

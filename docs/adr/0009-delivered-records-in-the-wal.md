@@ -24,7 +24,8 @@ database in one ordinary file is much of why it's used everywhere.
   data, so no "first start on an old log" case and no marker record.
 - The store's whole durable state is the one WAL file: no temp files, no
   rename, no side files. A future feature that wants a file (snapshots,
-  segments, indexes) needs its own ADR weighing that cost.
+  segments, indexes) needs its own ADR weighing that cost. (Refined by
+  0018, 0025 and 0031; the single file itself is gone, ADR 0039.)
 
 ## Consequences
 
