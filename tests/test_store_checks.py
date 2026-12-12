@@ -4,8 +4,9 @@ import random
 import pytest
 
 from gregoreo import open_memory_store
-from gregoreo.domain import Labels, SampleAppended, SeriesId
+from gregoreo.domain import HaLeaderChanged, Labels, SampleAppended, SeriesId
 from gregoreo.domain.checks import AlertTransition, Cause, CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
 from tests.stores import disk_events, open_disk_store
@@ -392,6 +393,13 @@ def _segments(m: MemoryMedium):
         log.close()
 
 
+# The time-lapse's HA pair (docs/adr/0034): a leader silent for more than
+# 250 ms is taken over from; the pair is a cpu series, so the checks see
+# the leader's stream.
+_HA = HaConfig(failover_timeout_ms=250)
+_PAIR = {"__name__": "cpu", "gregoreo_cluster": "c1"}
+
+
 def _twins(checkpoint: int) -> list:
     """The checks the time-lapse warms up: a timed threshold and an n-of-m,
     one alert per host, so each decides from more than its last sample.
@@ -439,11 +447,12 @@ def _sampled(notifier: RecordingNotifier) -> list[tuple]:
 @pytest.mark.parametrize("compacting", [False, True], ids=["plain", "compacting"])
 def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
     # The hot tail by position, through rolls, compaction, a series that
-    # starts mid-run and one dropped. At every checkpoint the same checks
-    # warm up twice: subscribed to the running store, and configured in a
-    # restart of a copy of it. Both must hold what the simple model holds
-    # (every event, but no sample before the hot tail). Then both take the
-    # same next samples and must decide alike. With `compacting`, every
+    # starts mid-run, one dropped, and an HA pair whose leader fails over
+    # long before the hot tail. At every checkpoint the same checks warm up
+    # twice: subscribed to the running store, and configured in a restart
+    # of a copy of it. Both must hold what the simple model holds (every
+    # event, but no sample before the hot tail). Then both take the same
+    # next samples and must decide alike. With `compacting`, every
     # compactable segment is compacted at each checkpoint, so the hot tail
     # follows `.col` segments: the warm-up must not notice.
     rng = random.Random(6)
@@ -452,7 +461,10 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
 
     def window(steps: int) -> list[tuple[dict, int, float]]:
         """The next samples: hosts a and b, c too from t=1500 on (a series
-        defined mid-run), values above and below 0.9 at random."""
+        defined mid-run), values above and below 0.9 at random; and the
+        pair's replicas, a until t=800, b always (a leads, then falls
+        silent, and b takes over: the leader change is HA's, before the
+        checks' hot tail; b's samples are refused while a leads)."""
         nonlocal t
         out = []
         for _ in range(steps):
@@ -460,14 +472,19 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
             for host in ["a", "b"] + (["c"] if t > 1500 else []):
                 value = rng.choice([0.5, 0.95, 0.95, 0.99])
                 out.append(({"__name__": "cpu", "host": host}, t, value))
+            value = rng.choice([0.5, 0.95])
+            for replica in ["a", "b"] if t <= 800 else ["b"]:
+                out.append(({**_PAIR, "__replica__": replica}, t, value))
         return out
 
     def write(store, samples) -> None:
-        for labels, timestamp, value in samples:
-            store.append(labels, timestamp, value)
+        store.append_batch(samples)
 
-    compacted, bit, decided = [], 0, 0
-    with open_memory_store(m, segment_size=_SEGMENT) as store:
+    def opened(medium, checks=(), notifier=None):
+        return open_memory_store(medium, checks, notifier, segment_size=_SEGMENT, ha=_HA)
+
+    compacted, bit, decided, changes = [], 0, 0, []
+    with opened(m) as store:
         write(store, window(6))
     for checkpoint in range(8):
         if compacting:
@@ -476,24 +493,30 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
             # rolls it then (every start ends with a roll if one is due).
             # Settled here, so neither twin's start below moves the hot
             # tail from under the other.
-            with open_memory_store(m, segment_size=_SEGMENT):
+            with opened(m):
                 pass
         if checkpoint == 4:  # host b goes: a drop within a warm-up's reach
-            with open_memory_store(m, segment_size=_SEGMENT) as dropping:
+            with opened(m) as dropping:
                 dropping.drop_series({"__name__": "cpu", "host": "b"}, "decommissioned")
         live, restarted = RecordingNotifier(), RecordingNotifier()
         subscribed, recovered = _twins(checkpoint), _twins(checkpoint)
-        # The hot tail the restart replays from: the twin's own start writes
-        # a ConfigApplied (its checks are new) and may roll right after, so
-        # its log's hot tail can move past this once it is open.
-        hot = _hot_tail(m)
+        # The hot tail the restart replays from, derived here from the
+        # medium's file names, not asked of the log: the newest closed
+        # segment's start. Taken before any start below, since the twin's
+        # own start writes a ConfigApplied (its checks are new) and may
+        # roll right after.
+        starts = sorted({int(name[4:24]) for name in m.names() if name.startswith("wal/")})
+        hot = starts[-2] if len(starts) > 1 else starts[-1]
         with (
-            open_memory_store(m, notifier=live, segment_size=_SEGMENT) as store,
-            open_memory_store(_copy(m), recovered, restarted, segment_size=_SEGMENT) as twin,
+            opened(m, notifier=live) as store,
+            opened(_copy(m), recovered, restarted) as twin,
         ):
             # No checks configured, so this start wrote nothing and didn't
             # roll: subscribe warms up from the same hot tail.
             assert store._log.hot_tail_start() == hot
+            changes += [
+                r.lsn < hot for r in store._log.read() if isinstance(r.event, HaLeaderChanged)
+            ]
             model = _model(store._log.read(), hot, checkpoint)
             # Whether the rule bit here: a whole-log warm-up would differ.
             whole = _model(store._log.read(), 0, checkpoint)
@@ -502,16 +525,18 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
                 store.subscribe(check)
             for s, r, ref in zip(subscribed, recovered, model, strict=True):
                 assert s.states() == r.states() == ref.states(), (checkpoint, s.name)
-            # The next samples, the same to both: decided alike.
+            # The next samples, the same to both: decided alike, and led alike.
             samples = window(4)
             write(store, samples)
             write(twin, samples)
             for s, r in zip(subscribed, recovered, strict=True):
                 assert s.states() == r.states(), (checkpoint, s.name)
+            assert store._ha.table() == twin._ha.table(), checkpoint
         assert _sampled(live) == _sampled(restarted), checkpoint
         decided += len(_sampled(live))
     # The run did what it claims: many segments, compaction (or none), a
-    # hot tail that changed what a warm-up holds, and decisions to compare.
+    # failover that a later hot tail left behind, a hot tail that changed
+    # what a warm-up holds, and decisions to compare.
     assert len(_segments(m)) > 6
     assert bool(compacted) is compacting
-    assert bit and decided
+    assert any(changes) and bit and decided

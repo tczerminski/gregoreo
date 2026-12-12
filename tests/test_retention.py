@@ -788,7 +788,10 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
     They now warm up from the hot tail, which retention never deletes, and
     the reference's checks are held to the same hot tail (snap._warming_from),
     so the TTL no longer bounds what a warm-up sees; the rules keep every
-    host anyway, which keeps the drops below to the `quiet` rule's.
+    host anyway, which keeps the drops below to the `quiet` rule's. No NaN
+    had the same reason (a NaN run let a starting check's memory reach past
+    the TTL, see the NaN test); that reason is gone too, and NaN stays out
+    only to keep the machine's input what it was.
     A `quiet` batch has h0 alone: the other hosts' series fall silent, and
     past the TTL a roll drops them (docs/adr/0030), on both stores alike.
 
@@ -845,12 +848,12 @@ class RetentionEquivalence(snap.SnapshotEquivalence):
 
     @rule(value=st.sampled_from([10.0, 99.0]))
     def quiet(self, value):
-        # h1 and h2 fall silent, and stay so until a roll drops them. Once
-        # a silent series that is not dropped yet would have been seen by the
+        # h1 and h2 fall silent, and stay so until a roll drops them, on
+        # both stores: that is what makes the TTL drop happen. Formerly a
+        # silent series not dropped yet would have been seen by the
         # reference's warm-up (its whole log) and not by the subject's (what
-        # retention left), the limit of warm-up the NaN test shows; both now
-        # warm up from the same hot tail. The rule still ends only with the
-        # drop, on both stores: it is what makes the TTL drop happen.
+        # retention left): the limit of warm-up the NaN test shows. Now both
+        # warm up from the same hot tail, which retention never deletes.
         for _ in range(_QUIET_LIMIT):
             super().append([value])
             if len(self.stores[0]._registry.last_timestamps()) == 1:
@@ -1087,10 +1090,11 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():
         clock = Clock()
         ran = ThresholdCheck("hot", CPU, 50.0)
         with _store(m, clock, retention, [ran]) as s:
+            lsns = []
             for t, v in enumerate(values, 1):
                 clock.now = t
-                s.append(CPU, t, v)
-            assert s._log.hot_tail_start() > 0  # the 99 is before it
+                lsns.append(s.append(CPU, t, v))
+            assert s._log.hot_tail_start() > lsns[0]  # the 99 is before the hot tail
         restored, fresh = ThresholdCheck("hot", CPU, 50.0), ThresholdCheck("new", CPU, 50.0)
         with _store(_copy(m), clock, retention, [restored], snap._down()):
             pass

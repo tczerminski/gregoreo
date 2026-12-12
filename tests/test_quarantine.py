@@ -765,8 +765,9 @@ def test_an_earlier_failed_lsn_is_obeyed_past_its_fact_s_segment():
     # hot tail only (segment compaction spec, "Settled after the revisit's
     # builder check", first bullet), so replay meets L' only while L' is in
     # the last two segments. At 64, L' would be two segments back by the
-    # restart and replay would never raise there. Then 64 again, so
-    # retention deletes the facts' segments.
+    # restart and replay would never raise there. The second run's appends
+    # (still _WIDE) roll often enough for retention to delete the facts'
+    # segments; the third run only reopens, at 64.
     medium, now = MemoryMedium(), [1]
     store = _flaky_on(medium, now, segment_size=_WIDE)
     early = store.append(CPU, 1, 0.5)  # L'
@@ -788,6 +789,44 @@ def test_an_earlier_failed_lsn_is_obeyed_past_its_fact_s_segment():
     assert [q.lsn for q in store.quarantined] == [early]
     [problem] = store.problems()
     assert (problem.id, problem.cause.lsn) == (first.lsn, early)
+
+
+def test_a_quarantine_older_than_the_hot_tail_is_obeyed_and_not_derived_again():
+    # Quarantine meets the hot tail. The check's L, and samples before it,
+    # are two segments and more back by the restart; the environment is bad
+    # again. A check warms up from the hot tail only (segment compaction
+    # spec, "Settled after the revisit's builder check", first bullet), so
+    # replay feeds it no sample before L where it could raise at an L' and
+    # earn a second fact (as it did when warm-up read the whole log). It is
+    # taken out at L by its fact, writes nothing new, and its problem stays
+    # the one F opened. The medium after the restart is what a restart in a
+    # good environment leaves: nothing but what any restart writes.
+    medium = MemoryMedium()
+    store = _open("tenant", medium, [Flaky()], segment_size=64)
+    before = [store.append(CPU, t, 0.5) for t in (1, 2)]  # where an L' could be
+    with _bad_environment():
+        failed = store.append(CPU, 3, 1.0)  # L
+    [fact] = _of(medium, CheckQuarantined)
+    for t in range(4, 20):
+        store.append(CPU, t, 0.5)
+    hot = store._log.hot_tail_start()
+    assert max(*before, failed, fact.lsn) < hot
+    store.close()
+    problem = None
+    media = []
+    for bad in (False, True):
+        m = medium.crash() if bad else _copy(medium)
+        with _bad_environment() if bad else contextlib.nullcontext():
+            store = _open("tenant", m, [Flaky()], segment_size=64)
+        assert [q.lsn for q in store.quarantined] == [failed]
+        assert _of(m, CheckQuarantined) == [fact]  # no new fact
+        [now] = store.problems()
+        assert (now.id, now.cause.lsn) == (fact.lsn, failed)
+        problem = problem or now
+        assert now == problem
+        store.close()
+        media.append(_files(m))
+    assert media[0] == media[1]
 
 
 def test_a_check_held_by_the_snapshot_is_restored_then_taken_out_at_its_fact():

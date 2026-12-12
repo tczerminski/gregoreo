@@ -1241,26 +1241,60 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         # Identity -> the hot tail's start when its check last started: the
         # first sample the reference's check of it is to see.
         self.since: dict[str, int] = {}
+        # The identities running in the stores: configured at the last
+        # start, or subscribed since.
+        self.running: set[str] = set()
+        # Identity -> each check object of it the stores began, at a start
+        # or a subscribe: (the log's end then, where its memory begins). A
+        # snapshot section was written by the last one begun before it.
+        self.incarnations: dict[str, list[tuple[int, int]]] = {}
         self._start()
 
     def _checks(self) -> tuple[list, list]:
-        """This start's checks: the subject's, and the reference's held to `since`.
+        """This start's checks: the subject's, and the reference's held to the hot
+        tail its state began at.
 
-        Read from the subject's log as its recovery will read it (a copy, so
-        the medium is left alone): a check the newest snapshot has a section
-        for is restored, so it keeps the `since` of the start that began it;
-        any other starts now, from the hot tail as it is before this start
-        writes anything."""
+        As the subject's recovery decides, read from a copy of its log (the
+        medium is left alone), before this start writes anything:
+        - a check the newest snapshot has a section for is restored from it:
+          its memory is that of the check object that wrote the section (the
+          last one begun before the snapshot). That is not always the newest:
+          a check subscribed, gone at a restart and subscribed again, with
+          no roll since, comes back to its first run's section;
+        - else one running before this start (configured at the last one,
+          or subscribed since) goes on: it is quarantined, whose decisions
+          before its L the subject keeps from the snapshot, or started with
+          no roll since, so it warms up from the same hot tail again;
+        - else it starts now, from the hot tail as it is.
+        Options were keying on the sections alone (wrong for a quarantined
+        check) or on running alone (wrong for one that comes back to a
+        section); the incarnations are what both need.
+        """
         log = TenantLog(_copy(self.media[0]), _SIZE)
         try:
-            restored, hot = log.recover()[0].checks, log.hot_tail_start()
+            snapshot, events = log.recover()
+            for _ in events:
+                pass
+            log.finish_recovery()  # the active segment's end is known only then
+            hot, end = log.hot_tail_start(), log.segments()[-1].end
         finally:
             log.close()
         subject, reference = CONFIGS[self.config](), CONFIGS[self.config]()
+        froms = {}
         for check in subject:
-            if check.identity not in restored:
-                self.since[check.identity] = hot
-        return subject, [_warming_from(c, self.since[c.identity]) for c in reference]
+            lives = self.incarnations.setdefault(check.identity, [])
+            if check.identity in snapshot.checks:
+                froms[check.identity] = [h for at, h in lives if at < snapshot.lsn][-1]
+            elif check.identity in self.running:
+                froms[check.identity] = lives[-1][1]
+            else:
+                froms[check.identity] = hot
+            # This start's check object, whatever its memory: the sections
+            # it writes at later rolls carry that memory.
+            lives.append((end, froms[check.identity]))
+        self.since = froms
+        self.running = {c.identity for c in subject}
+        return subject, [_warming_from(c, froms[c.identity]) for c in reference]
 
     def _start(self) -> None:
         checks = self._checks()
@@ -1340,7 +1374,11 @@ class SnapshotEquivalence(RuleBasedStateMachine):
             # It starts now, from the subject's hot tail; the reference's
             # log says the whole log is its hot tail, so the check itself
             # holds back what is before (_warming_from).
-            self.since[_sub().identity] = subject._log.hot_tail_start()
+            hot = subject._log.hot_tail_start()
+            end = subject._log.segments()[-1].end
+            self.incarnations.setdefault(_sub().identity, []).append((end, hot))
+            self.since[_sub().identity] = hot
+            self.running.add(_sub().identity)
         for store in self.stores:
             if "sub" not in store._check_names():
                 since = self.since[_sub().identity]
