@@ -1,0 +1,231 @@
+"""The disk medium: TenantLog's record files in one data directory.
+
+The `Medium` port over real files (docs/adr/0023 said "a disk medium comes
+later"; spec 2026-12-12-disk-medium-design.md). Each name is a
+WriteAheadLog file at that path under the directory: `wal/<start>.seg`,
+`series.<lsn>.catalog` and `audit.log`.
+"""
+
+import contextlib
+import fcntl
+import os
+import re
+from collections.abc import Callable
+from types import TracebackType
+
+from gregoreo.infrastructure import wal
+from gregoreo.infrastructure.wal import WriteAheadLog
+
+
+class FileOps:
+    """Every system call the disk medium and the WAL make, one thin method each.
+
+    Why an object rather than calling `os` directly: a crash sweep (docs/adr/
+    0024) has to fail each call in turn, and to drop what a power cut drops
+    (data written but not synced). That needs one place every call goes
+    through. Options were monkeypatching `os` in tests (it reaches every
+    caller in the process, pytest's own files included, and a call added
+    later under another name escapes it) or this injected object, which the
+    WAL and the medium take explicitly, so a call that bypasses it stands
+    out in review.
+    """
+
+    def open(self, path: str | os.PathLike, flags: int, mode: int = 0o644) -> int:
+        return os.open(path, flags, mode)
+
+    def write(self, fd: int, data: bytes) -> int:
+        return os.write(fd, data)
+
+    def pread(self, fd: int, n: int, offset: int) -> bytes:
+        return os.pread(fd, n, offset)
+
+    def fsync(self, fd: int) -> None:
+        # The WAL's sync: F_FULLFSYNC on macOS, fdatasync elsewhere.
+        wal.sync(fd)
+
+    def truncate(self, fd: int, size: int) -> None:
+        os.ftruncate(fd, size)
+
+    def unlink(self, path: str | os.PathLike) -> None:
+        os.unlink(path)
+
+    def sync_directory(self, path: str | os.PathLike) -> None:
+        wal.sync_directory(path)
+
+    def listdir(self, path: str | os.PathLike) -> list[str]:
+        return os.listdir(path)
+
+    def mkdir(self, path: str | os.PathLike) -> None:
+        os.mkdir(path)
+
+    def fstat_size(self, fd: int) -> int:
+        return os.fstat(fd).st_size
+
+    def lock(self, fd: int) -> None:
+        """Take an exclusive lock on `fd`'s file now, or raise BlockingIOError."""
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def close(self, fd: int) -> None:
+        os.close(fd)
+
+
+class DirectoryLocked(Exception):
+    """Another DiskMedium (another process, most likely) holds the data directory."""
+
+
+_WAL_DIR = "wal"
+# The names TenantLog writes (tenant_log.segment_name, catalog_name, AUDIT),
+# exactly: 20 digits, as they are padded. tests/test_medium_contract.py checks
+# that every name they make is listed.
+_NAME = re.compile(r"wal/[0-9]{20}\.seg|series\.[0-9]{20}\.catalog|audit\.log")
+
+
+class DiskMedium:
+    """A Medium on a directory: one WriteAheadLog file per name.
+
+    Exactly the model's rules (MemoryMedium), proven by the shared contract
+    tests, plus what only a directory has:
+
+    - every create and every unlink is followed by a sync of the file's
+      directory, and `wal/` is created and synced along with its parent;
+    - one writer: an exclusive flock on the directory, held until `close`;
+    - only names TenantLog writes are listed or opened; anything else in
+      the directory is left alone.
+    """
+
+    def __init__(
+        self,
+        directory: str | os.PathLike,
+        base_of: Callable[[str], int] = lambda n: 0,
+        *,
+        ops: FileOps | None = None,
+    ) -> None:
+        self._dir = os.fspath(directory)
+        self._base_of = base_of
+        self._ops = ops if ops is not None else FileOps()
+        # Missing, or not a directory: refused here, never created. Making
+        # the data directory is the operator's (or the CLI's) call; creating
+        # one would turn a typo in --data into an empty log nobody looks at.
+        fd = self._ops.open(self._dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        # One writer per data directory. Two writers would each append at
+        # what they believe is the end, and each delete what it believes
+        # retention allows: the log is lost, not just inconsistent. Options:
+        # a lock file (a new file, which would have to be created, synced
+        # and ignored by names(), and whose stale copy after a crash is a
+        # question of its own) or flock on the directory itself (this). The
+        # kernel drops a flock when the process dies, kill -9 included, so
+        # nothing is ever stale. It is advisory: it stops another gregoreo,
+        # not `rm`. Non-blocking: a second serve should refuse at once and
+        # say why, not hang until the first one exits.
+        try:
+            self._ops.lock(fd)
+        except BlockingIOError:
+            self._ops.close(fd)
+            raise DirectoryLocked(f"{self._dir} is in use by another gregoreo") from None
+        except BaseException:
+            self._ops.close(fd)
+            raise
+        self._lock: int | None = fd
+        # Whether wal/ was made durable by this medium. Once per medium, not
+        # "if it is missing": a previous process may have created it and
+        # died before syncing, so its entry may still be only in the page
+        # cache. Two syncs per process start buy certainty.
+        self._wal_ready = False
+
+    def __enter__(self) -> DiskMedium:
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Release the directory; open files stay usable, they are their owner's to close."""
+        if self._lock is not None:
+            fd, self._lock = self._lock, None
+            self._ops.close(fd)
+
+    def _path(self, name: str) -> str:
+        if self._lock is None:
+            raise RuntimeError("disk medium closed")
+        # Only TenantLog's names, for two reasons: names() lists only those
+        # (see below), so a file opened under another name would exist on
+        # disk and not in the log's namespace, which the model never does;
+        # and a name is a path, so "../x" would reach outside the directory.
+        if not _NAME.fullmatch(name):
+            raise ValueError(f"{name!r} is not a name the log writes")
+        return os.path.join(self._dir, name)
+
+    def names(self) -> list[str]:
+        """The record files TenantLog could have written, sorted; nothing else.
+
+        Anything else is ignored, and never deleted (Review Focus 4): an
+        editor's swap file, a .DS_Store, a leftover from another tool. The
+        other option was refusing to start over them, which would turn a
+        Finder window opened on the data directory into an outage, for a
+        file that can't hold any of the log's records. Listed, TenantLog
+        would refuse it as a file of its own it can't read. Not a wildcard
+        (`*.seg`) either: TenantLog parses the names it is given, so
+        "wal/5.seg" would be read as a segment starting at 5.
+        """
+        if self._lock is None:
+            raise RuntimeError("disk medium closed")
+        found = self._ops.listdir(self._dir)
+        # No wal/ yet (no segment ever), or a stray file in its place: no
+        # segments either way. The second fails the first segment's open,
+        # loudly, rather than here.
+        with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+            found += [f"{_WAL_DIR}/{n}" for n in self._ops.listdir(self._wal_dir())]
+        return sorted(n for n in found if _NAME.fullmatch(n))
+
+    def open(self, name: str, base: int = 0) -> WriteAheadLog:
+        """Open or create the file. `base` must be the one its name gives (`base_of`).
+
+        The model refuses a base that disagrees with an existing file's;
+        here the name is where the base lives, so the rule holds for a new
+        file too, before anything is created.
+        """
+        path = self._path(name)
+        expected = self._base_of(name)
+        if base != expected:
+            raise ValueError(f"{name} starts at {expected}, not {base}")
+        if name.startswith(f"{_WAL_DIR}/"):
+            self._ensure_wal_dir()
+        # WriteAheadLog syncs the directory itself when it creates the file.
+        return WriteAheadLog(path, base, ops=self._ops)
+
+    def delete(self, name: str) -> None:
+        path = self._path(name)
+        self._ops.unlink(path)
+        # Without this a power cut can bring the file back: retention would
+        # have deleted a segment the next start finds again, and a deleted
+        # catalog generation would come back beside its successor.
+        self._ops.sync_directory(os.path.dirname(path))
+
+    def size(self, name: str) -> int:
+        """The file's bytes: its records', headers included (no file header, see base_of)."""
+        fd = self._ops.open(self._path(name), os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            return self._ops.fstat_size(fd)
+        finally:
+            self._ops.close(fd)
+
+    def _wal_dir(self) -> str:
+        return os.path.join(self._dir, _WAL_DIR)
+
+    def _ensure_wal_dir(self) -> None:
+        if self._wal_ready:
+            return
+        path = self._wal_dir()
+        with contextlib.suppress(FileExistsError):
+            self._ops.mkdir(path)
+        # wal/ itself (its own entries, none yet if new, so this is cheap)
+        # and its entry in the root: a segment synced into a directory whose
+        # own entry is lost is lost with it.
+        self._ops.sync_directory(path)
+        self._ops.sync_directory(self._dir)
+        self._wal_ready = True

@@ -1,9 +1,12 @@
 import fcntl
-import mmap
 import os
 import struct
 import zlib
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # pragma: no cover (only for annotations; see WriteAheadLog.__init__)
+    from gregoreo.infrastructure.disk_medium import FileOps
 
 # Why a cap at all: recovery reads a length from a header it can't trust
 # yet. Without a cap a corrupted length could make it allocate gigabytes;
@@ -88,46 +91,85 @@ class WriteAheadLog:
     `recover` runs once at startup: it validates the whole file, cuts off a
     torn tail and establishes the write position. Until then `append` and
     `read` refuse to run, so nothing is ever written after a torn record.
+
+    `base`: the first record's LSN; a record's LSN is `base` plus its offset
+    in the file. A segment of a longer log starts where the previous one
+    ended (docs/adr/0023), and its name says where (tenant_log.base_of), so
+    the file holds only records, as the model does. The CRC covers the LSN,
+    so a file read with another base is not read as records.
+
+    `ops`: every system call goes through it (disk_medium.FileOps), so a
+    crash sweep can fail each one; the default makes the real calls.
     """
 
-    def __init__(self, path: str | os.PathLike) -> None:
+    def __init__(
+        self, path: str | os.PathLike, base: int = 0, *, ops: FileOps | None = None
+    ) -> None:
+        if ops is None:
+            # Imported here, not at the top: disk_medium imports this module
+            # (DiskMedium opens WriteAheadLogs), so a top-level import either
+            # way is a cycle. Options were moving FileOps here (but it is the
+            # medium's port to the OS, the WAL is one of its users) or this.
+            from gregoreo.infrastructure.disk_medium import FileOps
+
+            ops = FileOps()
+        self._ops = ops
+        self._base = base
+        # O_APPEND: every write lands at the file's end, which is where the
+        # next record goes. The options were a positioned write (pwritev at
+        # the LSN, what the WAL did before it had a base) or this, which
+        # needs one call fewer from FileOps. It relies on the file ending at
+        # the log's end, which append checks first (see there).
+        flags = os.O_RDWR | os.O_APPEND | os.O_CLOEXEC
         try:
-            self._fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC, 0o644)
+            self._fd = ops.open(path, flags | os.O_CREAT | os.O_EXCL, 0o644)
         except FileExistsError:
-            self._fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+            self._fd = ops.open(path, flags, 0o644)
         else:
             # A new file's name lives in its directory: without this, a crash
             # could lose the whole log even though every record was synced.
-            # Once, on creation: the log is never renamed or replaced, so no
-            # later directory change needs to be durable. Keeping the store to
-            # this one file (no temp files, no rename-over, no side files) is a
-            # deliberate choice for operational simplicity.
+            # Once, on creation: a file is never renamed or replaced, so no
+            # later directory change of its own needs to be durable (a
+            # delete is the medium's, which syncs it).
             try:
-                sync_directory(os.path.dirname(os.path.abspath(path)))
+                ops.sync_directory(os.path.dirname(os.path.abspath(path)))
             except BaseException:
-                os.close(self._fd)
+                ops.close(self._fd)
                 raise
         self._lsn: int | None = None
         self._torn_at: int | None = None
 
     @property
     def end(self) -> int:
-        """Offset just past the last durable record."""
+        """LSN just past the last durable record."""
         if self._lsn is None:
             raise RuntimeError("WAL not recovered yet")
         return self._lsn
 
     def close(self) -> None:
-        os.close(self._fd)
+        self._ops.close(self._fd)
 
     def append(self, rtype: int, payload: bytes) -> int:
         """Write one record durably; returns its LSN once it is on disk."""
         lsn = self.end
         if len(payload) > MAX_PAYLOAD_SIZE:
             raise ValueError("WAL - payload too large")
+        # The file must end at the log's end: an O_APPEND write goes to the
+        # file's end, wherever that is. After a failed append it doesn't (a
+        # short write's bytes, or a whole record whose sync failed, are in
+        # the file), and a record written after them would sit at an offset
+        # its LSN doesn't name: recovery would take it for a torn tail and
+        # cut it, an acknowledged record lost. Refused instead, until
+        # recover() cuts the unacknowledged bytes. One fstat per append,
+        # nothing beside the sync.
+        if self._ops.fstat_size(self._fd) != lsn - self._base:
+            raise OSError("WAL - the file does not end at the log's end; recover it")
         header = _HEADER.pack(_checksum(payload, rtype, lsn), len(payload), lsn, rtype)
-        wrote = os.pwritev(self._fd, [header, payload], lsn)
-        if wrote < len(header) + len(payload):
+        # One write, so the record is one system call: a crash sweep then
+        # sees a record as written or not, plus a torn part of it.
+        record = header + payload
+        wrote = self._ops.write(self._fd, record)
+        if wrote < len(record):
             raise OSError("WAL - short write")
         # One sync per record, before append returns (docs/adr/0003, 0013). This is the simplest
         # rule that makes "append returned" mean "durable", and recovery
@@ -139,7 +181,7 @@ class WriteAheadLog:
         # reach the disk out of order and break the torn-tail rule. Skipping
         # the sync for "unimportant" records (Delivered, say) is out for the
         # same reason: a later synced record after an unsynced one breaks it.
-        sync(self._fd)
+        self._ops.fsync(self._fd)
         self._lsn = lsn + wrote
         return lsn
 
@@ -158,10 +200,9 @@ class WriteAheadLog:
         """
         self._lsn = None
         self._torn_at = None
-        size = os.fstat(self._fd).st_size
-        end = size
+        end = self._base + self._ops.fstat_size(self._fd)
         try:
-            yield from self._scan(0, size)
+            yield from self._scan(self._base, end)
         except _InvalidRecord as invalid:
             if strict:
                 raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
@@ -169,7 +210,7 @@ class WriteAheadLog:
             # write is always the last thing in the file. If any valid record
             # follows the invalid one, this was not a torn write: it is
             # corruption of acknowledged data, and truncating would lose it.
-            if self._valid_record_after(invalid.offset, size):
+            if self._valid_record_after(invalid.offset, end):
                 raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
             if not cut:
                 self._torn_at = invalid.offset
@@ -197,7 +238,7 @@ class WriteAheadLog:
             # A record's LSN is its offset, so scanning from `at` to the
             # valid end succeeds exactly when a record starts there.
             try:
-                if not 0 <= at <= valid:
+                if not self._base <= at <= valid:
                     raise _InvalidRecord(at)
                 for _ in self._scan(at, valid):
                     pass
@@ -213,54 +254,68 @@ class WriteAheadLog:
         up to it. A log that defers its repairs until its reader has checked
         everything (the store's replay, see EventLog.finish_recovery) reads
         its records before the cut; append still refuses until then.
+
+        A `start` before the base is no record's, as one inside a record:
+        WalCorrupted, as on the model.
         """
         stop = self._torn_at if self._torn_at is not None else self.end
         try:
+            if start < self._base:
+                raise _InvalidRecord(start)
             yield from self._scan(start, stop)
         except _InvalidRecord as invalid:
             raise WalCorrupted(f"WAL corrupted at offset {invalid.offset}") from None
 
-    def _valid_record_after(self, offset: int, size: int) -> bool:
-        """Whether any valid record starts after `offset`.
+    def _valid_record_after(self, lsn: int, end: int) -> bool:
+        """Whether any valid record starts after `lsn`.
 
         The length of the invalid record can't be trusted, so there is no way
         to jump over it. Instead, every later position is tried as the start
-        of a record: since a record's LSN is its own offset, a header whose
-        LSN equals its position and whose checksum matches is a real record,
-        not a coincidence. Only runs when recovery hits an invalid record.
+        of a record: since a record's LSN names its own position, a header
+        whose LSN equals its position and whose checksum matches is a real
+        record, not a coincidence. Only runs when recovery hits an invalid
+        record.
         """
-        if size - offset <= _HEADER.size:
+        if end - lsn <= _HEADER.size:
             return False
-        with mmap.mmap(self._fd, size, access=mmap.ACCESS_READ) as data:
-            for pos in range(offset + 1, size - _HEADER.size + 1):
-                checksum, length, lsn, rtype = _HEADER.unpack_from(data, pos)
-                if lsn != pos or length > MAX_PAYLOAD_SIZE:
-                    continue
-                start = pos + _HEADER.size
-                if start + length > size:
-                    continue
-                if checksum == _checksum(data[start : start + length], rtype, lsn):
-                    return True
+        # Read whole through FileOps, not mmap'd: a mapping is a system call
+        # a crash sweep couldn't see. At most one segment (64 MiB by default),
+        # once, and only when recovery found an invalid record.
+        offset = lsn - self._base
+        data = self._ops.pread(self._fd, end - lsn, offset)
+        for pos in range(1, len(data) - _HEADER.size + 1):
+            checksum, length, record_lsn, rtype = _HEADER.unpack_from(data, pos)
+            if record_lsn != lsn + pos or length > MAX_PAYLOAD_SIZE:
+                continue
+            start = pos + _HEADER.size
+            if start + length > len(data):
+                continue
+            if checksum == _checksum(data[start : start + length], rtype, record_lsn):
+                return True
         return False
 
     def _scan(self, start: int, stop: int) -> Iterator[tuple[int, int, bytes]]:
-        offset = start
-        while offset < stop:
-            header = os.pread(self._fd, _HEADER.size, offset)
+        """Records with LSNs in [start, stop); the file's offset is LSN - base."""
+        lsn = start
+        while lsn < stop:
+            offset = lsn - self._base
+            header = self._ops.pread(self._fd, _HEADER.size, offset)
             if len(header) < _HEADER.size:
-                raise _InvalidRecord(offset)
-            checksum, length, lsn, rtype = _HEADER.unpack(header)
-            payload = os.pread(self._fd, min(length, MAX_PAYLOAD_SIZE), offset + _HEADER.size)
+                raise _InvalidRecord(lsn)
+            checksum, length, stored, rtype = _HEADER.unpack(header)
+            payload = self._ops.pread(
+                self._fd, min(length, MAX_PAYLOAD_SIZE), offset + _HEADER.size
+            )
             valid = (
-                offset == lsn
+                stored == lsn
                 and MAX_PAYLOAD_SIZE >= length == len(payload)
                 and checksum == _checksum(payload, rtype, lsn)
             )
             if not valid:
-                raise _InvalidRecord(offset)
+                raise _InvalidRecord(lsn)
             yield lsn, rtype, payload
-            offset += _HEADER.size + length
+            lsn += _HEADER.size + length
 
-    def _truncate(self, offset: int) -> None:
-        os.ftruncate(self._fd, offset)
-        sync(self._fd)
+    def _truncate(self, lsn: int) -> None:
+        self._ops.truncate(self._fd, lsn - self._base)
+        self._ops.fsync(self._fd)

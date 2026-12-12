@@ -1,6 +1,9 @@
 import pytest
 
+from gregoreo.infrastructure.audit_log import AUDIT
+from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import _TORN, MemoryMedium, RecordFile, SimulatedCrash
+from gregoreo.infrastructure.tenant_log import base_of, catalog_name, segment_name
 from gregoreo.infrastructure.wal import (
     HEADER_SIZE,
     MAX_PAYLOAD_SIZE,
@@ -159,25 +162,105 @@ def test_a_torn_failure_on_a_torn_tail_leaves_one_torn_tail():
     assert [p for _, _, p in after.open("x").recover()] == [b"a"]
 
 
-def test_base_sets_the_first_lsn():
-    f = MemoryMedium().open("x", base=1000)
+# The medium-level contract (names, size, delete, base) over both media: a
+# disk medium is a directory of WriteAheadLog files named as TenantLog names
+# them, with the base taken from the name (docs/superpowers/specs/
+# 2026-12-12-disk-medium-design.md).
+SEGMENT = segment_name(1000)
+
+
+@pytest.fixture(params=["memory", "disk"])
+def medium(request, tmp_path):
+    if request.param == "memory":
+        yield MemoryMedium()
+        return
+    m = DiskMedium(tmp_path, base_of)
+    yield m
+    m.close()
+
+
+def test_base_sets_the_first_lsn(medium):
+    f = medium.open(SEGMENT, base=1000)
     list(f.recover())
     assert f.end == 1000
     assert f.append(1, b"a") == 1000
     assert f.append(1, b"b") == 1000 + HEADER_SIZE + 1
     assert [lsn for lsn, _, _ in f.read(1000)] == [1000, 1000 + HEADER_SIZE + 1]
+    f.close()
 
 
-def test_names_size_and_delete():
-    m = MemoryMedium()
-    list(m.open("b").recover())
-    f = m.open("a")
+def test_a_reopened_file_keeps_its_base(medium):
+    f = medium.open(SEGMENT, base=1000)
+    list(f.recover())
+    first = f.append(1, b"a")
+    f.close()
+    g = medium.open(SEGMENT, base=1000)
+    assert [(lsn, p) for lsn, _, p in g.recover()] == [(first, b"a")]
+    assert g.end == 1000 + HEADER_SIZE + 1
+    g.close()
+
+
+def test_reading_from_before_the_base_is_corruption(medium):
+    # Not a record: no LSN below the base is in the file, as no LSN inside a
+    # record is.
+    f = medium.open(SEGMENT, base=1000)
+    list(f.recover())
+    f.append(1, b"a")
+    with pytest.raises(WalCorrupted):
+        list(f.read(0))
+    f.close()
+
+
+def test_names_size_and_delete(medium):
+    first, second = catalog_name(0), segment_name(0)
+    b = medium.open(second)
+    list(b.recover())
+    f = medium.open(first)
     list(f.recover())
     f.append(1, b"abc")
-    assert m.names() == ["a", "b"]
-    assert m.size("a") == HEADER_SIZE + 3
-    m.delete("a")
-    assert m.names() == ["b"]
+    assert medium.names() == [first, second]
+    assert medium.size(first) == HEADER_SIZE + 3
+    medium.delete(first)
+    assert medium.names() == [second]
+    f.close()
+    b.close()
+
+
+def test_names_are_sorted_across_the_namespace(medium):
+    # One sorted list, the wal/ subdirectory included: TenantLog finds its
+    # segments, catalogs and audit in it, oldest first.
+    names = [segment_name(64), AUDIT, catalog_name(5), segment_name(0), segment_name(2**64 - 1)]
+    for name in names:
+        medium.open(name, base_of(name)).close()
+    assert medium.names() == sorted(names)
+
+
+def test_size_is_record_bytes(medium):
+    # size() feeds max_disk_bytes: on both media it is the records' bytes,
+    # headers included, so end - base (the base is in the name, not a header).
+    f = medium.open(SEGMENT, base=1000)
+    list(f.recover())
+    assert medium.size(SEGMENT) == 0
+    f.append(1, b"abc")
+    f.append(2, b"")
+    assert medium.size(SEGMENT) == f.end - 1000 == 2 * HEADER_SIZE + 3
+    f.close()
+
+
+def test_base_mismatch_is_refused_and_changes_nothing(medium):
+    f = medium.open(SEGMENT, base=1000)
+    list(f.recover())
+    f.append(1, b"a")
+    f.close()
+    names, size = medium.names(), medium.size(SEGMENT)
+    with pytest.raises(ValueError):
+        medium.open(SEGMENT, base=0)
+    assert medium.names() == names
+    assert medium.size(SEGMENT) == size
+    g = medium.open(SEGMENT, base=1000)
+    assert [p for _, _, p in g.recover()] == [b"a"]
+    assert g.end == 1000 + HEADER_SIZE + 1
+    g.close()
 
 
 # Damage tests need to reach behind the file: tear its tail, or break a
@@ -185,37 +268,37 @@ def test_names_size_and_delete():
 # bytes and a flipped byte on disk, a torn entry in memory), so a small
 # harness per medium hides how; the assertions are shared.
 class _MemoryHarness:
+    base = 1000
+
     def __init__(self, tmp_path):
         self._medium = MemoryMedium()
 
     def open(self):
-        return self._medium.open("f")
+        return self._medium.open(SEGMENT, 1000)
 
     def tear_tail(self):
-        self._medium.tear("f")
+        self._medium.tear(SEGMENT)
 
     def damage_first_record(self):
         # The model has no bytes to flip; a torn entry in the record's place
         # is what a damaged record is to it.
-        self._medium._files["f"].entries[0] = _TORN
+        self._medium._files[SEGMENT].entries[0] = _TORN
 
     def restart(self):
         self._medium = self._medium.crash()
         return self.open()
 
     def size(self):
-        return self._medium.size("f")
+        return self._medium.size(SEGMENT)
+
+    def close(self):
+        pass
 
 
-class _DiskHarness:
-    def __init__(self, tmp_path):
-        self._path = tmp_path / "f"
-        self._open = []
+class _BytesHarness:
+    """Shared by the two disk harnesses: damage is done to the file's bytes."""
 
-    def open(self):
-        f = WriteAheadLog(self._path)
-        self._open.append(f)
-        return f
+    _path: object
 
     def tear_tail(self):
         with open(self._path, "ab") as raw:
@@ -226,26 +309,70 @@ class _DiskHarness:
         data[HEADER_SIZE] ^= 0xFF  # the first payload byte of the first record
         self._path.write_bytes(bytes(data))
 
-    def restart(self):
-        for f in self._open:
-            f.close()
-        self._open.clear()
-        return self.open()
-
     def size(self):
         return self._path.stat().st_size
+
+
+class _WalHarness(_BytesHarness):
+    """A bare WriteAheadLog file, base 0: the single file as the WAL knows it."""
+
+    base = 0
+
+    def __init__(self, tmp_path):
+        self._path = tmp_path / "f"
+        self._open = []
+
+    def open(self):
+        f = WriteAheadLog(self._path)
+        self._open.append(f)
+        return f
+
+    def restart(self):
+        self.close()
+        return self.open()
 
     def close(self):
         for f in self._open:
             f.close()
+        self._open.clear()
 
 
-@pytest.fixture(params=["memory", "disk"])
+class _DiskHarness(_BytesHarness):
+    """A segment of a DiskMedium, base 1000 from its name; a restart is a new medium."""
+
+    base = 1000
+
+    def __init__(self, tmp_path):
+        self._dir = tmp_path
+        self._path = tmp_path / SEGMENT
+        self._medium = DiskMedium(tmp_path, base_of)
+        self._open = []
+
+    def open(self):
+        f = self._medium.open(SEGMENT, 1000)
+        self._open.append(f)
+        return f
+
+    def restart(self):
+        self.close()
+        self._medium = DiskMedium(self._dir, base_of)
+        return self.open()
+
+    def close(self):
+        for f in self._open:
+            f.close()
+        self._open.clear()
+        self._medium.close()
+
+
+_HARNESSES = {"memory": _MemoryHarness, "wal": _WalHarness, "disk": _DiskHarness}
+
+
+@pytest.fixture(params=list(_HARNESSES))
 def f_factory(request, tmp_path):
-    harness = (_MemoryHarness if request.param == "memory" else _DiskHarness)(tmp_path)
+    harness = _HARNESSES[request.param](tmp_path)
     yield harness
-    if isinstance(harness, _DiskHarness):
-        harness.close()
+    harness.close()
 
 
 def test_torn_tail_is_cut(f_factory):
@@ -287,12 +414,12 @@ def test_a_torn_tail_can_be_left_until_the_caller_has_checked_more(f_factory):
     with pytest.raises(RuntimeError):  # ...so nothing may be written after it
         g.append(2, b"b")
     # Read stops at it: a reader checks the records before the cut is made.
-    assert [(lsn, p) for lsn, _, p in g.read()] == [(first, b"a")]
+    assert [(lsn, p) for lsn, _, p in g.read(f_factory.base)] == [(first, b"a")]
     g.cut_tail()
-    assert f_factory.size() == g.end == first + HEADER_SIZE + 1
+    assert f_factory.base + f_factory.size() == g.end == first + HEADER_SIZE + 1
     assert g.append(2, b"b") == first + HEADER_SIZE + 1
     g.cut_tail()  # nothing left to cut: changes nothing
-    assert [p for _, _, p in g.read()] == [b"a", b"b"]
+    assert [p for _, _, p in g.read(f_factory.base)] == [b"a", b"b"]
 
 
 def test_a_tail_of_valid_records_can_be_cut_from_a_record_on(f_factory):
@@ -308,9 +435,9 @@ def test_a_tail_of_valid_records_can_be_cut_from_a_record_on(f_factory):
     g = f_factory.restart()
     assert len(list(g.recover(cut=False))) == 3
     g.cut_tail(second)
-    assert f_factory.size() == g.end == second
+    assert f_factory.base + f_factory.size() == g.end == second
     assert g.append(4, b"d") == second
-    assert [p for _, _, p in g.read()] == [b"a", b"d"]
+    assert [p for _, _, p in g.read(f_factory.base)] == [b"a", b"d"]
 
 
 def test_a_cut_only_goes_from_a_record_within_the_file(f_factory):
@@ -323,7 +450,7 @@ def test_a_cut_only_goes_from_a_record_within_the_file(f_factory):
         with pytest.raises(ValueError):
             g.cut_tail(at)
     g.cut_tail(g.end)  # the end itself: nothing to cut
-    assert [p for _, _, p in g.read()] == [b"a"]
+    assert [p for _, _, p in g.read(f_factory.base)] == [b"a"]
 
 
 def test_an_intact_file_recovered_without_cutting_is_ready(f_factory):
@@ -432,16 +559,6 @@ def test_a_crashed_medium_refuses_everything():
         m.tear("x")
 
 
-def test_reopening_with_another_base_is_refused():
-    m = MemoryMedium()
-    list(m.open("x", base=1000).recover())
-    with pytest.raises(ValueError):
-        m.open("x", base=0)
-    f = m.open("x", base=1000)
-    list(f.recover())
-    assert f.end == 1000
-
-
 def test_a_handle_reads_only_up_to_its_own_end(f_factory):
     # Two handles on one file: what one appends, the other does not see
     # until it recovers again. On disk `read` stops at the handle's end.
@@ -450,5 +567,5 @@ def test_a_handle_reads_only_up_to_its_own_end(f_factory):
     first = a.append(1, b"a")
     list(b.recover())
     a.append(1, b"b")
-    assert [lsn for lsn, _, _ in b.read()] == [first]
+    assert [lsn for lsn, _, _ in b.read(f_factory.base)] == [first]
     assert [p for _, _, p in b.recover()] == [b"a", b"b"]

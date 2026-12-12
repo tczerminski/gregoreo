@@ -96,6 +96,20 @@ def segment_name(start: int) -> str:
     return f"{_SEGMENT_PREFIX}{start:020d}{_SEGMENT_SUFFIX}"
 
 
+def base_of(name: str) -> int:
+    """A file's first LSN, from its name: a segment's start, 0 for every other file.
+
+    What a disk medium opens a file with (DiskMedium's `base_of`): the base
+    lives in the name, never in the file, so a file's size is its records'
+    bytes on disk as in the model. Only a name `segment_name` writes counts;
+    anything else that merely looks like one ("wal/5.seg") is not a segment.
+    """
+    digits = name.removeprefix(_SEGMENT_PREFIX).removesuffix(_SEGMENT_SUFFIX)
+    if digits.isascii() and digits.isdigit() and segment_name(int(digits)) == name:
+        return int(digits)
+    return 0
+
+
 def catalog_name(lsn: int) -> str:
     """A catalog generation's file: `lsn` is the log's end when it was started."""
     # Padded like a segment's, so generations sort by age (docs/adr/0030).
