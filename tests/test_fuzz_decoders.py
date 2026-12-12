@@ -8,6 +8,7 @@ restart with a confusing error; a wrong record would be worse.
 import contextlib
 import functools
 import hashlib
+import random
 import struct
 import zlib
 from compression import zstd
@@ -1529,6 +1530,14 @@ def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
         [[[HaLeaderChanged("c", None, "r1", 3), *_sample(5, 3, -0.0)]]],
         [RetentionForced(0, 9, "x", 4)],
     ]
+    # Big enough for real layouts of several records: 3500 series of one
+    # random sample, so 2+ packed COL_BLOCK records and an INDEX stream
+    # (random value ranges) of 2+ records, where "packed apart" and a stream
+    # record of the wrong size can be reached from real files.
+    rng = random.Random(11)
+    segments.append(
+        [[[*_defined(i)[:1], *_sample(i, rng.getrandbits(40), rng.random())] for i in range(3500)]]
+    )
     out = []
     for steps in segments:
         records = _closed_segment(steps)

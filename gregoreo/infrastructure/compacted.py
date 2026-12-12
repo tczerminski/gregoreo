@@ -80,8 +80,9 @@ FORMAT_VERSION = 1
 # it decodes only the blocks in its range (Prometheus' chunks hold 120
 # samples, VictoriaMetrics' blocks 8192). 4096: a regular series' block is a
 # few KiB compressed, far below a record, and its streams far below the
-# codec's MAX_BLOCK_STREAMS; the per-block cost (record framing, series id,
-# an index entry: about 70 bytes) is then under 0.02 bytes a sample. A block
+# codec's MAX_BLOCK_STREAMS; the per-block cost (its 12-byte SERIES_ID|LENGTH
+# head and its 60-byte index entry; record framing is per record, shared by
+# the blocks packed into it) is then under 0.02 bytes a sample. A block
 # that would still be over COL_RECORD_TARGET (incompressible values) is
 # halved until it fits.
 MAX_BLOCK_SAMPLES = 4096
@@ -103,6 +104,21 @@ MAX_BLOCK_SAMPLES = 4096
 # Task 10 measures the writer's fsync time per roll and the read sizes, and
 # settles the value. Above MAX_PAYLOAD_SIZE it can't go: no record can.
 COL_RECORD_TARGET = MAX_PAYLOAD_SIZE
+# The longest segment a `.col` holds: END - START at most 2 GiB (ruling R21).
+# A format bound, checked before anything is decompressed, because it is what
+# bounds RECORDS and FRAME (each no bigger than the segment's records): the
+# physical hash is an unkeyed sha256, so a forged header with any END is
+# cheap to reseal, and a stream bound of END - START alone would let a few
+# KiB of zstd ask for gigabytes. Options were:
+# - the `.col`'s size times zstd's best ratio: no bound at all, zstd's
+#   run-length blocks reach ratios in the tens of thousands;
+# - the store's configured segment_size: compacted.py doesn't know it, and
+#   it can change between runs, so a `.col` valid when written would be
+#   refused after a restart with a smaller one;
+# - a constant of the format (chosen): 32 times the 64 MiB default, and the
+#   largest zstd window there is. A longer segment is never compacted; it
+#   stays a `.seg` (TenantLog.compactable skips it).
+MAX_COL_SPAN = 2**31
 
 _U8 = struct.Struct("<B")
 _COL_HEADER = struct.Struct("<B16sQQ32s32s")
@@ -330,7 +346,12 @@ def _unstreamed(payloads: Sequence[bytes], limit: int) -> bytes:
         return b""
     if any(len(p) != COL_RECORD_TARGET for p in payloads[:-1]) or not payloads[-1]:
         raise WalCorrupted("stream record of the wrong size")
-    return unzstd(b"".join(payloads), limit)
+    stream = unzstd(b"".join(payloads), limit)
+    # `_stream_records` writes no record for an empty stream, so a frame of
+    # nothing is a second encoding of it.
+    if not stream:
+        raise WalCorrupted("a stream record for an empty stream")
+    return stream
 
 
 def _with_offsets(records: Iterable[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]:
@@ -366,6 +387,10 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
         hash_record(chain, *record)
     lsn, _, payload = records[-1]
     end = lsn + HEADER_SIZE + len(payload)
+    if end - start > MAX_COL_SPAN:
+        raise CompactionFailed(
+            f"segment {start} spans {end - start} bytes, over MAX_COL_SPAN {MAX_COL_SPAN}"
+        )
 
     # One pass over the events: samples to their series, everything else to
     # RECORDS, and per record the order to put them back in. A sample is a
@@ -464,7 +489,15 @@ def read_header(record: tuple[int, int, bytes]) -> ColHeader:
     version, *fields = _COL_HEADER.unpack(payload)
     if version != FORMAT_VERSION:
         raise WalCorrupted(f".col format version {version}, not {FORMAT_VERSION}")
-    return ColHeader(*fields)
+    header = ColHeader(*fields)
+    if header.end < header.start:
+        raise WalCorrupted(f"the .col's segment ends at {header.end}, before it starts")
+    if header.end - header.start > MAX_COL_SPAN:
+        raise WalCorrupted(
+            f"the .col's segment spans {header.end - header.start} bytes, "
+            f"over MAX_COL_SPAN {MAX_COL_SPAN}"
+        )
+    return header
 
 
 def _parse_end(record: tuple[int, int, bytes]) -> tuple[int, int, bytes]:
@@ -602,9 +635,7 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
     # records (an item is a payload or an entry plus a varint shorter than
     # the record header it stands for; a frame entry is shorter than the
     # entry), the INDEX is one entry per block, known once blocks are read.
-    span = header.end - header.start
-    if span < 0:
-        raise WalCorrupted(f"the .col's segment ends at {header.end}, before it starts")
+    span = header.end - header.start  # within MAX_COL_SPAN: read_header checked
     items, frame = (_unstreamed([p for _, _, p in run], span) for run in streams[:2])
 
     samples: dict[int, list[tuple[int, float]]] = {}

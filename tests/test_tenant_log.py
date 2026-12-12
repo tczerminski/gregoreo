@@ -1040,6 +1040,18 @@ def test_abort_deletes_the_col_and_is_a_no_op_without_one():
     assert log.compactable() == 0
 
 
+def test_a_segment_longer_than_a_col_may_hold_stays_a_seg(monkeypatch):
+    m = MemoryMedium()
+    _rolled(m)  # closed segments of 231 and 247 bytes, then the hot tail
+    log = _recovered(m)
+    monkeypatch.setattr(compacted, "MAX_COL_SPAN", 230)
+    assert log.compactable() is None  # both too long: skipped, not refused
+    monkeypatch.setattr(compacted, "MAX_COL_SPAN", 240)
+    assert log.compactable() == 0
+    _compact(log, m, 0)
+    assert log.compactable() is None  # 231's 247 bytes stay a .seg
+
+
 def test_begin_compaction_takes_only_the_compactable_segment():
     m = MemoryMedium()
     _rolled(m)

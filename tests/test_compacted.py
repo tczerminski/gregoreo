@@ -39,6 +39,7 @@ from gregoreo.infrastructure.column_codec import encode_block, varint
 from gregoreo.infrastructure.compacted import (
     COL_RECORD_TARGET,
     MAX_BLOCK_SAMPLES,
+    MAX_COL_SPAN,
     CompactionFailed,
     build,
     expand,
@@ -632,6 +633,10 @@ def _forged(how: str) -> tuple[list, str]:
             head = [head[0], (RecordType.SEGMENT_HEADER, moved), *head[2:]]
             moved = _header(head, start=start, end=_U64 - 1)
             return _assemble(moved, blocks, streams), "past its header's end"
+        case "span over MAX_COL_SPAN":
+            start = struct.unpack("<B16sQQ32s32s", head[0][1])[2]
+            longer = _header(head, end=start + MAX_COL_SPAN + 1)
+            return _assemble(longer, blocks, streams), f"spans {MAX_COL_SPAN + 1} bytes"
         case "end before start":
             end = struct.unpack("<B16sQQ32s32s", head[0][1])[3]
             return _assemble(_header(head, start=end + 1), blocks, streams), "before it starts"
@@ -671,12 +676,37 @@ def _forged(how: str) -> tuple[list, str]:
         "end before the records do",
         "start near 2**64",
         "end before start",
+        "span over MAX_COL_SPAN",
     ],
 )
 def test_expand_refuses_a_forged_col(how):
     col, says = _forged(how)
     with pytest.raises(WalCorrupted, match=says):
         list(expand(col))
+
+
+@pytest.mark.parametrize("rtype", _STREAMS)
+def test_expand_refuses_a_stream_record_of_an_empty_stream(rtype):
+    # A segment of only its head has no RECORDS, FRAME or INDEX: `build`
+    # writes no record for them. One holding a valid frame of nothing is a
+    # second encoding of that segment.
+    m = MemoryMedium()
+    log = TenantLog(m, new_log_id=lambda: LOG)
+    list(log.recover()[1])
+    log.finish_recovery()
+    col = _compacted(list(m.open(segment_name(0), 0).recover()))
+    head, blocks, streams = _sections(col)
+    assert blocks == [] and not any(streams.values())
+    parts = [*head, (rtype, zstd.compress(b""))]
+    with pytest.raises(WalCorrupted, match="for an empty stream"):
+        list(expand(_seal(parts)))
+
+
+def test_build_refuses_a_segment_longer_than_a_col_may_hold(monkeypatch):
+    records = _closed_segment([[_defined(0)]])
+    monkeypatch.setattr(compacted, "MAX_COL_SPAN", 100)
+    with pytest.raises(CompactionFailed, match="over MAX_COL_SPAN 100"):
+        build(LOG, 0, records)
 
 
 def test_expand_refuses_a_record_too_big_to_be_one():

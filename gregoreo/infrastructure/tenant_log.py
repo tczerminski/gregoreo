@@ -692,8 +692,18 @@ class TenantLog:
         """
         if self._compaction is not None:
             return None
+        # A segment longer than a `.col` may hold (compacted.MAX_COL_SPAN)
+        # stays a `.seg`: skipped, not refused, so the ones after it still
+        # compact. A segment's end is the next one's start.
+        starts = list(self._files)
         return next(
-            (s for s in list(self._files)[:-2] if s not in self._cols and s not in self._facts),
+            (
+                s
+                for s, end in zip(starts[:-2], starts[1:-1], strict=True)
+                if s not in self._cols
+                and s not in self._facts
+                and end - s <= compacted.MAX_COL_SPAN
+            ),
             None,
         )
 
