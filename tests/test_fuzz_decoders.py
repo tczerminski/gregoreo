@@ -2109,10 +2109,29 @@ def test_a_damaged_col_reads_selectively_exactly_or_is_corruption(data, ids, rea
     _selected_exactly_or_refused(_damaged_col(data), ids, *read_range)
 
 
+def _cut_one_byte_past_its_first_block() -> list[tuple[int, bytes]]:
+    """The first real `.col` (_real_cols), its COL_BLOCK record cut one byte
+    into its second block, sealed again with the index as written: the input
+    the fuzz found (st.data() draws can't be an @example, so it is spelled
+    out here). Its first block is whole and its entry right; expand refuses
+    the record, so a selective read must too."""
+    segment = [
+        [_defined(0), _defined(1), _sample(0, 2, float("nan"))],
+        ConfigApplied("", ("a@1",), 1),
+    ]
+    parts = build(bytes(range(16)), 0, _closed_segment(segment)).records[:-1]
+    at = next(i for i, (rtype, _) in enumerate(parts) if rtype == RecordType.COL_BLOCK)
+    payload = parts[at][1]
+    first = _framed_blocks(payload)[0][1]
+    parts[at] = (RecordType.COL_BLOCK, payload[: first + 1])
+    return [(rtype, payload) for _, rtype, payload in _seal(parts)]
+
+
 @settings(deadline=None)
 @given(
     st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8), _SERIES_READ, _RANGE_READ
 )
+@example(_cut_one_byte_past_its_first_block(), range(4000), (2, 3))
 def test_any_col_records_read_selectively_exactly_or_are_corruption(records, ids, read_range):
     _selected_exactly_or_refused(_on_medium(records), ids, *read_range)
 

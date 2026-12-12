@@ -746,7 +746,8 @@ def select(
     a `.col` is series ascending, a series' samples in log order. Only those
     blocks are read and decoded (read_block), each from its record, read
     once for the blocks it holds in a row. WalCorrupted for a block that
-    isn't where, or what, the index says.
+    isn't where, or what, the index says, and for a record that isn't
+    blocks filling it, as `expand` frames it.
 
     The index picks the blocks, and a block's range decides by its entry:
     a block whose entry is wrong is either skipped (a read can't know
@@ -760,6 +761,7 @@ def select(
     if start_ts >= end_ts:
         return  # empty: a block spanning the point would overlap it, but hold nothing
     record: tuple[int, int, bytes] | None = None
+    places: set[tuple[int, int]] = set()
     for entry in blocks:
         if entry.series_id not in series_ids:
             continue
@@ -767,6 +769,23 @@ def select(
             continue
         if record is None or record[0] != entry.offset:
             record = _record_of(read, entry.offset, RecordType.COL_BLOCK, "block")
+            # The record framed as `expand` frames it: blocks head to head
+            # that fill it. read_block alone checks only the block the entry
+            # names, so a record with bytes past its last block (or an entry
+            # naming bytes inside a block that happen to decode as one) gave
+            # a range read samples from a record `expand` refuses. Options
+            # were: checking nothing more (a range read then returns data a
+            # full read refuses, against what this reader promises);
+            # decoding every block of the record (the whole record's zstd
+            # for one block, the cost the index exists to save); or this:
+            # walking the record's block heads, 12 bytes each, no zstd, once
+            # per record read, and holding the entry to one of them. The
+            # cost grows with the blocks per record: a few microseconds for
+            # a record of a few long blocks, about 0.3 ms at worst (a 64 KiB
+            # record of ~1700 one-sample blocks, ~35 one-block decodes).
+            places = set(_framed_blocks(record[2]))
+        if (entry.within, entry.length) not in places:
+            raise WalCorrupted(f"the .col's index names no block of its record at {entry.offset}")
         series_id, ts, values = read_block(record[2], entry.within, entry.length)
         # `not ts` first: an empty block has no min (a builder writes none).
         if (

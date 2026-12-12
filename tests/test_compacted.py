@@ -899,6 +899,58 @@ def test_expand_refuses_a_series_whose_blocks_overlap_in_time():
         list(expand(_assemble(head, framed, streams)))
 
 
+# --- a range read holds a block's record to its framing ---------------------
+#
+# expand reads a COL_BLOCK record as blocks that fill it, head to head
+# (compacted._framed_blocks), and the index as exactly those blocks. A range
+# read decodes only the blocks it picks, but holds the record it reads them
+# from to the same framing: what a full read refuses, a range read never
+# returns. Both files below have every CRC and the physical hash made right.
+
+
+def _range_read(col, series_ids, start_ts=0, end_ts=2**64) -> list[tuple[int, int, float]]:
+    file = MemoryMedium().open("wal/00000000000000000000.col")
+    list(file.recover())
+    for _, rtype, payload in col:
+        file.append(rtype, payload)
+    index = compacted.read_tail(file.read, file.end)
+    return list(compacted.select(index.blocks, file.read, series_ids, start_ts, end_ts))
+
+
+def test_a_range_read_refuses_a_block_record_with_bytes_past_its_last_block():
+    # Series 0 and 1, one block each, in one record; the record cut one byte
+    # into the second block, index left as written. Series 0's block is
+    # whole and its entry right: a read that checked only that block would
+    # return its samples from a record expand refuses. Found by the fuzz
+    # (test_a_damaged_col_reads_selectively_exactly_or_is_corruption).
+    col = _compacted(_closed_segment([[_defined(0), _defined(1), _sample(0, 2, 2.5)]]))
+    head, blocks, streams = _sections(col)
+    cut = _assemble(head, blocks, streams, packed=[blocks[0] + blocks[1][:1]])
+    with pytest.raises(WalCorrupted, match="a block runs past its record"):
+        list(expand(cut))
+    with pytest.raises(WalCorrupted, match="a block runs past its record"):
+        _range_read(cut, {0})
+
+
+def test_a_range_read_refuses_an_index_entry_inside_a_block():
+    # A record of one block whose bytes are a whole block of their own, and
+    # an index entry naming that inner one: its head agrees with the entry
+    # and it decodes, but it is no block of the record's framing.
+    col = _compacted(_closed_segment([[_sample(0, t, t / 10) for t in range(1, 12)]]))
+    head, _, streams = _sections(col)
+    times = list(range(1, 12))
+    values = [t / 10 for t in times]
+    inner = _framed(0, encode_block(times, values))
+    offset = sum(HEADER_SIZE + len(p) for _, p in head)
+    entry = compacted._entry(0, (offset, 12, len(inner)), times, values)
+    streams[RecordType.COL_INDEX] = compacted._encode_index([entry])
+    nested = _assemble(head, [_framed(0, inner)], streams)
+    with pytest.raises(WalCorrupted):
+        list(expand(nested))
+    with pytest.raises(WalCorrupted, match="names no block of its record"):
+        _range_read(nested, {0})
+
+
 # --- skim: what deleting a `.col` needs, no block decoded --------------------
 #
 # Retention deletes whole segments, and the log's delete needs two things of
