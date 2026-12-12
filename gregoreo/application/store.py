@@ -1255,6 +1255,15 @@ class TimeSeriesStore:
     # a cancellation from a bug by the exception's type, and a cancellation
     # is ordinary: retention may run between any two steps) or a bool (this).
 
+    @property
+    def log_id(self) -> bytes:
+        """Which log this store writes: what its builder builds a `.col` with.
+
+        Fixed once the log is recovered (the store's constructor does that),
+        so any thread may read it: `serve` hands it to the Compactor before
+        the writer thread owns the store."""
+        return self._log.log_id
+
     def compactable(self) -> int | None:
         """The start of the segment to compact next (the oldest closed one but the
         newest, not compacted yet); None if none, or while a job is open."""

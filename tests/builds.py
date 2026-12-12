@@ -1,0 +1,22 @@
+"""Builds a spawned compaction child can run: module-level, so they pickle by name.
+
+A spawn child imports the module a function lives in to unpickle it
+(gregoreo/infrastructure/compactor.py, "spawn"). Options were defining
+them in the test module (the child would then import pytest, Hypothesis and
+every test helper to run three lines) or a module that imports nothing but
+the standard library (this): the child starts as fast as it can.
+"""
+
+import os
+import time
+
+
+def sleeps(path: str, log_id: bytes, start: int) -> None:
+    """A build that hangs: writes its pid to `path`, then sleeps for an hour.
+
+    Stands for a child stuck on a slow disk or in a bug: only the
+    Compactor's timeout ends it. The pid is written for a test that wants
+    to see the process go."""
+    with open(path, "w") as file:
+        file.write(str(os.getpid()))
+    time.sleep(3600)

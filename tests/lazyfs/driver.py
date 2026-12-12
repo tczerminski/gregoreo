@@ -19,6 +19,14 @@ its faults FIFO. Each cut:
    cache and wait for LazyFS to say it is done, then SIGKILL serve;
 5. unmount.
 
+Segment compaction runs as in production (a spawned child builds each
+closed segment's `.col`, serve appends and commits it), so cuts land in
+its writes and syncs too. The cuts in COL_CUTS first wait until a `.col`
+is on the mount (a condition, as in tests/test_kill9.py), and the run must
+have cut with a `.col` present at least once. The child is not stopped by
+the cut's SIGSTOP: it only reads closed segments, and exits on its own
+once serve is killed (compactor.spawn_pool); the unmount waits for it.
+
 Why stop the process before the clear, not kill it after: a power cut stops
 the process and loses the cache at the same instant. Options were clearing
 first and killing after (the process keeps running in between: a record
@@ -75,6 +83,7 @@ from gregoreo import open_tenant_store  # noqa: E402
 from gregoreo.__main__ import _ready  # noqa: E402
 from gregoreo.application.delivery import Refusing  # noqa: E402
 from gregoreo.config import load_config  # noqa: E402
+from gregoreo.infrastructure.compactor import disk_compactor  # noqa: E402
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.infrastructure.http_ingest import serve  # noqa: E402
 from gregoreo.infrastructure.tenant_log import base_of  # noqa: E402
@@ -88,8 +97,16 @@ CUTS = 15
 # has bound and taken batches: a power cut in recovery, which truncates a
 # torn tail and syncs, must leave a log the next start recovers too.
 STARTUP_CUTS = {4, 10}
+# Cuts that wait for a `.col` in wal/ first (see the top); not every cut, so
+# others still land before a start's first compaction.
+COL_CUTS = {3, 8, 13}
 SEED = 20261212
 DEADLINE_S = 10.0
+COL_DEADLINE_S = 30.0  # for a `.col` to appear: only ever reached when the run fails
+
+
+def _cols(data: Path) -> list[str]:
+    return [name for name in os.listdir(data / "wal") if name.endswith(".col")]
 
 
 # --- the mutants -----------------------------------------------------------------
@@ -156,8 +173,15 @@ def serve_mutant(argv: list[str]) -> None:
         store = open_tenant_store(medium, load_config(args.config), Refusing())
         # __main__'s own `ready`: the listening line, and SIGTERM stopping
         # the server as in production (the final start terminates it and
-        # expects 0).
-        serve(store, "127.0.0.1", args.port, ready=lambda server: _ready(server, signal.signal))
+        # expects 0). And its compactor: the run waits for a `.col` (COL_CUTS),
+        # and the mutant must fail the rule, not that wait.
+        serve(
+            store,
+            "127.0.0.1",
+            args.port,
+            ready=lambda server: _ready(server, signal.signal),
+            compactor=disk_compactor(store, args.data),
+        )
 
 
 # --- LazyFS ----------------------------------------------------------------------
@@ -234,7 +258,18 @@ class LazyFS:
                 answer += os.read(self._done, 4096)
 
     def close(self) -> None:
-        subprocess.run(["fusermount3", "-u", str(self.mount)], check=True)
+        # Until it succeeds: a killed serve's compaction child may hold a
+        # segment open for the moment it takes to notice its parent is gone
+        # (EBUSY). A condition with a deadline, not a sleep before one try.
+        _until(
+            lambda: (
+                subprocess.run(
+                    ["fusermount3", "-u", str(self.mount)], stderr=subprocess.DEVNULL
+                ).returncode
+                == 0
+            ),
+            "the mount to be released",
+        )
         self._process.wait(DEADLINE_S)
         os.close(self._done)
 
@@ -291,6 +326,7 @@ def run(seed: int, cuts: int) -> int:
     deleted_any = False
     startup = 0.3  # seconds from Popen to bound, measured at every start that waits
     unbound_cuts = 0
+    cuts_with_col = 0
     began = time.monotonic()
 
     for cut in range(cuts + 1):
@@ -342,7 +378,13 @@ def run(seed: int, cuts: int) -> int:
                 )
                 sender.start()
                 time.sleep(rng.uniform(0.1, 0.8))
+                if cut in COL_CUTS:
+                    deadline = time.monotonic() + COL_DEADLINE_S
+                    while not _cols(data):
+                        assert time.monotonic() < deadline, "".join(process.lines)
+                        time.sleep(0.01)
                 power_cut(process, lazyfs)
+                cuts_with_col += bool(_cols(data))
                 stop.set()
                 sender.join(DEADLINE_S)
                 assert not sender.is_alive()
@@ -357,9 +399,11 @@ def run(seed: int, cuts: int) -> int:
     assert unbound_cuts, "no startup cut landed before the bind"
     assert deleted_any, "retention deleted nothing"
     assert len(out["acked"]) > cuts, f"only {len(out['acked'])} batches acknowledged"
+    assert cuts_with_col, "no cut found a .col: compaction never ran under the cuts"
     print(
         f"PASSED: {cuts} power cuts, {len(out['acked'])} batches acknowledged, "
-        f"{len(out['lost'])} in flight, {time.monotonic() - began:.1f} s",
+        f"{len(out['lost'])} in flight, {cuts_with_col} cuts with a .col, "
+        f"{time.monotonic() - began:.1f} s",
         flush=True,
     )
     return 0

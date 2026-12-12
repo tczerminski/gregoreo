@@ -307,7 +307,7 @@ def test_an_os_error_after_binding_is_not_a_usage_error(monkeypatch, config, dat
     class Bound:
         server_address = ("127.0.0.1", 1)
 
-    def serve(store, host, port, ready):
+    def serve(store, host, port, ready, **options):  # options: the compactor, say
         store.close()
         ready(Bound())
         raise OSError(errno.EBADF, "Bad file descriptor")

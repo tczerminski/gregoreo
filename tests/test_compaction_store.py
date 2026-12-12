@@ -1019,6 +1019,17 @@ _LONG = pytest.mark.timelapse
     [pytest.param(2, 12, id="2d-12-series"), pytest.param(7, 36, id="7d-36-series", marks=_LONG)],
 )
 def test_time_lapse(days, series):
+    time_lapse(days, series)
+
+
+def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) -> TimeLapse:
+    """The fixed time-lapse and its final assertions; the lapse, closed.
+
+    `lapse_type`: what drives the subject. tests/test_compactor.py runs the
+    same script with the subject behind a Writer and a Compactor
+    (`_WriterLapse`), so both are held to one scenario and one set of
+    assertions, not two copies that drift.
+    """
     # Simulated days of 15 s scrapes over a changing set of series (see
     # _hosts), a TTL of one day, 96 KiB segments (one about every two hours
     # at 12 series, a dozen within the TTL), a compaction after every roll,
@@ -1044,7 +1055,7 @@ def test_time_lapse(days, series):
     # (gaps leave a tenant idle past its TTL, a disk limit deletes within
     # the TTL), and their logs are small; this one's are a day of data, and
     # an hourly reopen of it would cost CI about 30 s (TimeLapse).
-    lapse = TimeLapse(ttl=_DAY, segment_size=96 << 10, seed=7, reopen_every=6 if days == 2 else 1)
+    lapse = lapse_type(ttl=_DAY, segment_size=96 << 10, seed=7, reopen_every=6 if days == 2 else 1)
     rng = random.Random(7)
     reopen_at = {24 * day + rng.randrange(2, 24) for day in range(days)}
     # An operator's drop: a host still scraped, so it comes back new.
@@ -1099,6 +1110,7 @@ def test_time_lapse(days, series):
     # The whole log reads the same in both forms, record for record.
     assert list(subject._log.read()) == list(twin._log.read())
     lapse.close()
+    return lapse
 
 
 @st.composite

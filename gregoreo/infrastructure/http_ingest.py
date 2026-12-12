@@ -57,15 +57,18 @@ from urllib.parse import parse_qs
 from gregoreo.application import TimeSeriesStore
 from gregoreo.application.store import BatchResult
 from gregoreo.infrastructure import remote_write, snappy
+from gregoreo.infrastructure.compactor import Compactor
 from gregoreo.infrastructure.remote_write import TimeSeries
 from gregoreo.infrastructure.status import CONTENT_TYPE as STATUS_CONTENT_TYPE
 from gregoreo.infrastructure.status import render_status
 from gregoreo.infrastructure.writer import (
     MAX_QUEUE,
+    Post,
     Unavailable,
     Writer,
     admit_every_request,
     exit_process,
+    nothing_after_a_batch,
 )
 
 logger = logging.getLogger(__name__)
@@ -694,6 +697,7 @@ def serve(
     on_fatal: Callable[[], None] = exit_process,
     before_submit: Callable[[], None] = admit_every_request,
     after_write: Callable[[BatchResult], None] = answer_every_write,
+    compactor: Callable[[Post], Compactor] | None = None,
 ) -> None:
     """Serve ingestion until shut down. Port 8428 is VictoriaMetrics' default, on purpose.
 
@@ -716,6 +720,13 @@ def serve(
     but also whatever is in flight. It is on the HTTP thread, not the
     writer's, so it holds up no one else's answer, and the request log can
     read the result there. One call of an empty function per request.
+
+    `compactor`: makes the segment compaction's Compactor, given the
+    writer's `post` (compactor.disk_compactor, for a store on a disk; None,
+    the default, compacts nothing, as for a store on a MemoryMedium, whose
+    segments no child process could read by path). Its `maybe_start` runs
+    after every batch and once at start (a backlog the last run left), and
+    it is closed (its child killed) after the writer stopped.
     """
     failed = threading.Event()
     server: _Server | None = None
@@ -727,8 +738,23 @@ def serve(
         assert server is not None  # a request reached the writer, so it serves
         server.shutdown()
 
-    writer = Writer(store, max_queue=max_queue, on_fatal=fatal, before_submit=before_submit)
+    # The Compactor needs the writer's post, and the writer the Compactor's
+    # maybe_start: the Compactor is made first, with a post that looks the
+    # writer up when called. It is only called from a job, which starts
+    # after the writer exists (maybe_start runs on the writer thread).
+    # Options were a setter on one of them (a half-built object in
+    # between) or this.
+    background = None if compactor is None else compactor(lambda work: writer.post(work))
+    writer = Writer(
+        store,
+        max_queue=max_queue,
+        on_fatal=fatal,
+        before_submit=before_submit,
+        after_batch=nothing_after_a_batch if background is None else background.maybe_start,
+    )
     writer.start()
+    if background is not None:
+        writer.post(background.maybe_start)
     try:
         server = _Server((host, port), handler(writer, timeout, after_write), close_timeout=timeout)
         try:
@@ -743,5 +769,9 @@ def serve(
             server.server_close()
     finally:
         writer.stop()  # a no-op, unless the server could not even be bound
+        # After the writer: nothing posts to a stopped writer's store, and
+        # a build in flight is killed rather than waited for.
+        if background is not None:
+            background.close()
     if failed.is_set():
         on_fatal()

@@ -188,13 +188,56 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   the compaction fails loudly when its segment disappears.
 - **What happens:** retention deletes the segment anyway, with the `.col` being
   written. The store's next `compaction_write` or `compaction_commit` for that
-  segment returns False, and the caller drops the job. Nothing is logged as a
-  failure.
+  segment returns False, and the caller drops the job. The store raises
+  nothing; `serve`'s Compactor logs the dropped job as a WARNING, as it logs
+  every job it gives up, and starts the next segment at once (see "A failed
+  compaction is retried quietly" below).
 - **Why:** a disk limit exists for when the disk is filling up; a slow builder
   must not hold it back. Retention may run between any two steps of a job, so
   a cancellation is ordinary, not an error.
 - **Where:** `TimeSeriesStore._delete_segment` and the compaction methods in
-  `gregoreo/application/store.py`, segment compaction spec.
+  `gregoreo/application/store.py`, `gregoreo/infrastructure/compactor.py`,
+  segment compaction spec.
+
+### A failed compaction is retried quietly, and an idle tenant retries only when it writes
+
+- **You might expect:** a compaction that fails stops `serve`, shows on
+  `/status`, or is retried on a timer until it works.
+- **What happens:** a build that raises, a child that dies, a build past the
+  10-minute timeout (its child is killed), a pool that can't be started, or
+  a job cancelled by retention: each logs one WARNING (logger
+  `gregoreo.infrastructure.compactor`) and nothing else. No fact in the log,
+  no `/status` problem, no fail-stop. The `.seg` stays, valid, and is tried
+  again once 60 s have passed, at the next trigger: a batch, or another
+  job's end. No timer retries it, so a tenant that went idle retries when it
+  writes again. A segment that fails every time stays WAL for good, costing
+  only its disk, with a WARNING per try. If retention deleted the segment
+  meanwhile, there is nothing to retry: the next segment starts at once,
+  with no delay.
+- **Why:** the `.seg` is whole, so a failed compaction loses nothing; a
+  fail-stop would turn a disk-saving chore into an outage. The writer does
+  only what an item on its queue asks (no timer), and the delay keeps a
+  segment that fails every time from a hot loop of spawns. A failure of the
+  writer's own appends or sync to the `.col` is different: that is the log's
+  disk failing, and it is fail-stop (exit 70) like any other.
+- **Where:** `gregoreo/infrastructure/compactor.py` (`TIMEOUT_S`,
+  `RETRY_AFTER_S`, `maybe_start`), segment compaction spec ("The protocol",
+  "Compaction work reaches the writer as items on its queue").
+
+### `serve` runs a second Python process
+
+- **What happens:** from its first compaction on, `serve` has a child process
+  (`python -c "from multiprocessing.spawn import spawn_main; ..."`, beside
+  multiprocessing's resource tracker). It reads closed segments and builds
+  their `.col`; it never writes. It stays for the next job, and exits with
+  `serve`: on SIGTERM, after a fail-stop, and after a `kill -9` too (it waits
+  on its parent and exits once it's gone). A build stuck past the timeout is
+  killed, and a new child is spawned for the next job.
+- **Why:** building a `.col` is CPU work in Python; on a thread of `serve` it
+  would hold the GIL against the writer, which would make alerts late. A
+  fork would copy `serve` mid-flight; spawn starts a clean interpreter.
+- **Where:** `gregoreo/infrastructure/compactor.py` (`spawn_pool`), segment
+  compaction spec ("Who builds and who commits").
 
 ### Every append is synced, and a compacted segment costs one fsync per record
 
@@ -290,6 +333,21 @@ test here, and to the Rust port, which is tested against this version.
   LazyFS. Kill tests cover the real process: its threads, signals and
   recovery.
 - **Where:** `tests/test_kill9.py`, ADR [0039](adr/0039-the-disk-medium.md).
+
+### A process pool's worker outlives a parent that was killed
+
+- **What happened:** with a plain `ProcessPoolExecutor`, a `kill -9` of the
+  parent (or `os._exit`, which fail-stop uses) left the worker and
+  multiprocessing's resource tracker running, orphaned, waiting for work
+  for ever. The worker holds its own end of the call queue, so it never
+  sees EOF. Every restart of `serve` would have leaked one. It was found by
+  hand while writing the Compactor; no test had killed a parent with a
+  live pool.
+- **Rule:** a test that kills a process with children checks that the
+  children go too. The pool's initializer waits on the parent's sentinel
+  and exits with it.
+- **Where:** `gregoreo/infrastructure/compactor.py` (`_exit_with_parent`),
+  `tests/test_compactor.py` (`test_a_worker_dies_with_its_parent`, `-m process`).
 
 ### A fuzz test that fails in its own setup tests nothing
 
