@@ -16,16 +16,19 @@ the segment's LSNs are stored inside it. Its records, in this order:
     SEGMENT_HEADER, SNAPSHOT*, SNAPSHOT_END
                    the segment's own head, verbatim and with its own record
                    types, so whatever reads a segment's snapshot reads this one
-    COL_BLOCK*     SERIES_ID u64, then a column codec block (column_codec.py)
-                   of at most MAX_BLOCK_SAMPLES samples; series ascending, a
-                   series' blocks next to each other in sample order
-    COL_RECORDS*   the RECORDS stream, cut into chunks (below)
+    COL_BLOCK*     BLOCK+, packed greedily up to COL_RECORD_TARGET bytes
+                   BLOCK = SERIES_ID u64|LENGTH u32|a column codec block
+                   (column_codec.py) of LENGTH bytes and at most
+                   MAX_BLOCK_SAMPLES samples; series ascending, a series'
+                   blocks next to each other in sample order
+    COL_RECORDS*   the RECORDS stream, as a stream's records (below)
     COL_FRAME*     the FRAME stream, likewise
     COL_INDEX*     the INDEX stream, likewise
     COL_END        INDEX_OFFSET u64|INDEX_COUNT u32|PHYSICAL_HASH 32s
 
-    a chunked stream: the stream's bytes cut every _CHUNK bytes, each piece
-                   one zstd frame in one record (none for an empty stream)
+    a stream's records: one zstd frame of the whole stream, its bytes cut
+                   every COL_RECORD_TARGET bytes, the last record shorter and
+                   none empty (no record at all for an empty stream)
     RECORDS        ITEM*, ITEM = VARINT(length) bytes: in segment order, each
                    whole record's payload that is not EVENTS, and each entry
                    of an EVENTS record that is not a sample (its TYPE byte
@@ -34,8 +37,10 @@ the segment's LSNs are stored inside it. Its records, in this order:
                    RTYPE u8, then for EVENTS only VARINT(n) and n x VARINT(code):
                    0 = the next ITEM; k >= 1 = the next sample of the k-th
                    series (1-based, in the blocks' series order)
-    INDEX          per block, in block order: SERIES_ID u64|OFFSET u64|COUNT u32|
-                   MIN_TS u64|MAX_TS u64|MIN_VALUE f64|MAX_VALUE f64
+    INDEX          per block, in block order: SERIES_ID u64|OFFSET u64|WITHIN u32|
+                   LENGTH u32|COUNT u32|MIN_TS u64|MAX_TS u64|MIN_VALUE f64|
+                   MAX_VALUE f64; OFFSET is the COL_BLOCK record's, WITHIN and
+                   LENGTH the BLOCK's place in its payload (head included)
 
 VARINT is the column codec's (LEB128, canonical). Timestamps are the WAL's
 u64; a block holds them as the int64 of the same bits (column codec, int64).
@@ -77,26 +82,33 @@ FORMAT_VERSION = 1
 # few KiB compressed, far below a record, and its streams far below the
 # codec's MAX_BLOCK_STREAMS; the per-block cost (record framing, series id,
 # an index entry: about 70 bytes) is then under 0.02 bytes a sample. A block
-# whose record would still be over MAX_PAYLOAD_SIZE (incompressible values)
-# is halved until it fits.
+# that would still be over COL_RECORD_TARGET (incompressible values) is
+# halved until it fits.
 MAX_BLOCK_SAMPLES = 4096
+# How big a `.col` record gets: blocks are packed into records, and streams
+# cut into records, up to this many bytes (ruling R15). Three units, three
+# sizes: the codec's block is the unit of encoding (MAX_BLOCK_SAMPLES), the
+# record the unit of integrity (its CRC) and of sync (every append on a medium
+# is synced, so a `.col` costs one fsync per record, on the writer thread),
+# the file the unit of the physical hash. One block per record made fsyncs
+# scale with the number of series (100k series, 100k fsyncs, F_FULLFSYNC on
+# macOS); packed, they scale with the file's size. Options were:
+# - 64 KiB, the WAL's cap (chosen): about 50 fsyncs for a 3 MiB `.col`, and a
+#   selective read of one block reads at most 64 KiB around it;
+# - 1 MiB: about 3 fsyncs, but up to 1 MiB read per block, and a cap of its
+#   own per kind of file, where the WAL keeps MAX_PAYLOAD_SIZE as its safety
+#   cap (LEN is a u32; the cap bounds what recovery allocates for one record);
+# - a medium capability for unsynced appends (2 fsyncs a file): a new medium
+#   capability, which the spec rules out; deferred.
+# Task 10 measures the writer's fsync time per roll and the read sizes, and
+# settles the value. Above MAX_PAYLOAD_SIZE it can't go: no record can.
+COL_RECORD_TARGET = MAX_PAYLOAD_SIZE
 
 _U8 = struct.Struct("<B")
 _COL_HEADER = struct.Struct("<B16sQQ32s32s")
 _COL_END = struct.Struct("<QI32s")
-_SERIES_ID = struct.Struct("<Q")
-_INDEX_ENTRY = struct.Struct("<QQIQQdd")
-# How much of a stream goes into one record, before zstd. Cut by the bytes
-# before compression, not after: the cut is then a rule over the stream
-# alone (the same stream gives the same chunks, whatever zstd's version or
-# level), and zstd's worst case, ZSTD_COMPRESSBOUND(n) = n + n/256 + (128 KiB
-# - n)/2048 = 64,796 bytes for 63 KiB, stays under MAX_PAYLOAD_SIZE.
-# Options were cutting after compression (records filled to the cap, but a
-# cut that depends on the compressor) or one zstd frame over the whole
-# stream (no cap at all). One chunk of 63 KiB compresses to a few KiB for
-# the frame and index, so a little record space is left unused; they are
-# small next to the blocks.
-_CHUNK = 63 * 1024
+_BLOCK_HEAD = struct.Struct("<QI")  # SERIES_ID|LENGTH, before each block in a record
+_INDEX_ENTRY = struct.Struct("<QQIIIQQdd")
 _STREAMS = (RecordType.COL_RECORDS, RecordType.COL_FRAME, RecordType.COL_INDEX)
 _U64 = 2**64
 _INT64_MAX = 2**63 - 1
@@ -106,13 +118,17 @@ _INT64_MAX = 2**63 - 1
 class BlockEntry:
     """One block in the index: where it is and what it holds.
 
-    `offset`: the COL_BLOCK record's offset in the `.col`. Times are the
-    WAL's (u64). The value range leaves NaN out (a staleness marker is no
-    value), and is NaN when every value is.
+    `offset`: the COL_BLOCK record's offset in the `.col`; `within` and
+    `length`: where the block (its SERIES_ID|LENGTH head included) is in that
+    record's payload, so it is read and decoded without its neighbours.
+    Times are the WAL's (u64). The value range leaves NaN out (a staleness
+    marker is no value), and is NaN when every value is.
     """
 
     series_id: int
     offset: int
+    within: int
+    length: int
     count: int
     min_ts: int
     max_ts: int
@@ -202,15 +218,25 @@ def _value_range(values: Sequence[float]) -> tuple[float, float]:
     return min(numbers), max(numbers)
 
 
-def _entry(series_id: int, offset: int, ts: Sequence[int], values: Sequence[float]) -> BlockEntry:
+def _entry(
+    series_id: int, place: tuple[int, int, int], ts: Sequence[int], values: Sequence[float]
+) -> BlockEntry:
     low, high = _value_range(values)
-    return BlockEntry(series_id, offset, len(ts), min(ts), max(ts), low, high)
+    return BlockEntry(series_id, *place, len(ts), min(ts), max(ts), low, high)
 
 
 def _encode_index(blocks: Iterable[BlockEntry]) -> bytes:
     return b"".join(
         _INDEX_ENTRY.pack(
-            e.series_id, e.offset, e.count, e.min_ts, e.max_ts, e.min_value, e.max_value
+            e.series_id,
+            e.offset,
+            e.within,
+            e.length,
+            e.count,
+            e.min_ts,
+            e.max_ts,
+            e.min_value,
+            e.max_value,
         )
         for e in blocks
     )
@@ -222,41 +248,89 @@ def _decode_index(stream: bytes) -> tuple[BlockEntry, ...]:
     return tuple(BlockEntry(*fields) for fields in _INDEX_ENTRY.iter_unpack(stream))
 
 
-def _block_records(series_id: int, ts: Sequence[int], values: Sequence[float]):
-    """(payload, start, stop) per block of one series' samples, in order.
+def _blocks(series_id: int, ts: Sequence[int], values: Sequence[float]):
+    """(block with its head, start, stop) per block of one series' samples, in order.
 
-    Cut every MAX_BLOCK_SAMPLES, and a block whose record would be over
-    MAX_PAYLOAD_SIZE halved until it fits (one sample always does: about
-    30 bytes). Options were sizing by bytes up front (a guess at what zstd
+    Cut every MAX_BLOCK_SAMPLES, and a block over COL_RECORD_TARGET (head
+    included) halved until it fits (one sample always does: about 40
+    bytes). Options were sizing by bytes up front (a guess at what zstd
     will make of them) or this, which measures.
     """
     at = 0
     while at < len(ts):
         size = min(MAX_BLOCK_SAMPLES, len(ts) - at)
         while True:
-            payload = _SERIES_ID.pack(series_id) + encode_block(
-                [_to_int64(t) for t in ts[at : at + size]], values[at : at + size]
-            )
-            if len(payload) <= MAX_PAYLOAD_SIZE:
+            block = encode_block([_to_int64(t) for t in ts[at : at + size]], values[at : at + size])
+            if _BLOCK_HEAD.size + len(block) <= COL_RECORD_TARGET:
                 break
             size //= 2
-        yield payload, at, at + size
+        yield _BLOCK_HEAD.pack(series_id, len(block)) + block, at, at + size
         at += size
 
 
-def _chunked(rtype: int, stream: bytes) -> list[tuple[int, bytes]]:
+def _pack(blocks: Iterable[bytes]) -> list[bytes]:
+    """Blocks (heads included) into COL_BLOCK payloads: greedily, in order, each
+    payload as full as COL_RECORD_TARGET allows.
+
+    Greedy and in order, so one list of blocks has one packing, which
+    `expand` can hold a file to (no record that could have taken the next
+    one's first block). Options were a best-fit packing (a few percent fewer
+    records, but blocks out of series order and a packing that is a search,
+    not a rule) or this.
+    """
+    payloads: list[bytearray] = []
+    for block in blocks:
+        if not payloads or len(payloads[-1]) + len(block) > COL_RECORD_TARGET:
+            payloads.append(bytearray())
+        payloads[-1] += block
+    return [bytes(p) for p in payloads]
+
+
+def _framed_blocks(payload: bytes) -> list[tuple[int, int]]:
+    """(within, length) of each block in a COL_BLOCK payload, which they must fill."""
+    places, at = [], 0
+    while at < len(payload):
+        if at + _BLOCK_HEAD.size > len(payload):
+            raise WalCorrupted("a block runs past its record")
+        _, length = _BLOCK_HEAD.unpack_from(payload, at)
+        size = _BLOCK_HEAD.size + length
+        if at + size > len(payload):
+            raise WalCorrupted("a block runs past its record")
+        places.append((at, size))
+        at += size
+    if not places:
+        raise WalCorrupted("a column block record holds no block")
+    return places
+
+
+def _stream_records(rtype: int, stream: bytes) -> list[tuple[int, bytes]]:
+    """A stream as records: one zstd frame of it, cut every COL_RECORD_TARGET bytes.
+
+    Cut after compression, so every record but the last is full: a stream
+    costs as few records (and syncs) as its compressed size allows. Options
+    were a zstd frame per record, cut before compression (the earlier
+    layout: a cut independent of the compressor, but 63 KiB of index
+    compresses to a few KiB, so records were mostly empty) or this; the cut
+    here depends only on the frame's bytes, so it is a rule too. The frame
+    is read whole, which every reader of a stream does anyway.
+    """
+    if not stream:
+        return []
+    frame = zstd.compress(stream)
     return [
-        (rtype, zstd.compress(stream[at : at + _CHUNK])) for at in range(0, len(stream), _CHUNK)
+        (rtype, frame[at : at + COL_RECORD_TARGET])
+        for at in range(0, len(frame), COL_RECORD_TARGET)
     ]
 
 
-def _unchunked(payloads: Iterable[bytes]) -> bytes:
-    """A chunked stream back, in the one cut `_chunked` makes: every chunk but
-    the last exactly _CHUNK bytes, none empty."""
-    chunks = [unzstd(p, _CHUNK) for p in payloads]
-    if any(len(c) != _CHUNK for c in chunks[:-1]) or (chunks and not chunks[-1]):
-        raise WalCorrupted("stream chunk of the wrong size")
-    return b"".join(chunks)
+def _unstreamed(payloads: Sequence[bytes], limit: int) -> bytes:
+    """A stream back from its records, in the one cut `_stream_records` makes;
+    at most `limit` bytes of it (the zstd-bomb guard)."""
+    if not payloads:
+        return b""
+    if any(len(p) != COL_RECORD_TARGET for p in payloads[:-1]) or not payloads[-1]:
+        raise WalCorrupted("stream record of the wrong size")
+    return unzstd(b"".join(payloads), limit)
 
 
 def _with_offsets(records: Iterable[tuple[int, bytes]]) -> list[tuple[int, int, bytes]]:
@@ -337,17 +411,25 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
         ),
         *((rtype, payload) for _, rtype, payload in records[:head_end]),
     ]
-    offset = sum(HEADER_SIZE + len(p) for _, p in out)
-    index: list[BlockEntry] = []
+    blocks, spans = [], []
     for series_id in series:
         ts, values = samples[series_id]
-        for block, a, b in _block_records(series_id, ts, values):
-            index.append(_entry(series_id, offset, ts[a:b], values[a:b]))
-            out.append((RecordType.COL_BLOCK, block))
-            offset += HEADER_SIZE + len(block)
-    out += _chunked(RecordType.COL_RECORDS, bytes(items))
-    out += _chunked(RecordType.COL_FRAME, bytes(frame))
-    index_records = _chunked(RecordType.COL_INDEX, _encode_index(index))
+        for block, a, b in _blocks(series_id, ts, values):
+            blocks.append(block)
+            spans.append((series_id, ts[a:b], values[a:b]))
+    # Where each block landed: its record's offset, and its place in it.
+    offset = sum(HEADER_SIZE + len(p) for _, p in out)
+    index: list[BlockEntry] = []
+    spans_left = iter(spans)
+    for payload in _pack(blocks):
+        for within, length in _framed_blocks(payload):
+            series_id, ts, values = next(spans_left)
+            index.append(_entry(series_id, (offset, within, length), ts, values))
+        out.append((RecordType.COL_BLOCK, payload))
+        offset += HEADER_SIZE + len(payload)
+    out += _stream_records(RecordType.COL_RECORDS, bytes(items))
+    out += _stream_records(RecordType.COL_FRAME, bytes(frame))
+    index_records = _stream_records(RecordType.COL_INDEX, _encode_index(index))
     index_offset = sum(HEADER_SIZE + len(p) for _, p in out)
     out += index_records
     physical = hashlib.sha256()
@@ -428,7 +510,12 @@ def read_index(col: Iterable[tuple[int, int, bytes]]) -> ColIndex:
     if not is_complete(records):
         raise WalCorrupted("a .col without its end: unfinished")
     header = read_header(records[0])
-    blocks = _decode_index(_unchunked(p for _, _, p in _index_records(records)))
+    # The bomb guard's bound, from what the file holds: a block takes at
+    # least its head in a COL_BLOCK record, so there are no more entries
+    # than that allows.
+    block_bytes = sum(len(p) for _, rtype, p in records if rtype == RecordType.COL_BLOCK)
+    limit = block_bytes // _BLOCK_HEAD.size * _INDEX_ENTRY.size
+    blocks = _decode_index(_unstreamed([p for _, _, p in _index_records(records)], limit))
     return ColIndex(
         header.log_id,
         header.start,
@@ -441,12 +528,19 @@ def read_index(col: Iterable[tuple[int, int, bytes]]) -> ColIndex:
     )
 
 
-def read_block(payload: bytes) -> tuple[int, list[int], list[float]]:
-    """A COL_BLOCK's series id, timestamps (the WAL's u64) and values; WalCorrupted otherwise."""
-    if len(payload) < _SERIES_ID.size:
-        raise WalCorrupted("truncated column block")
-    (series_id,) = _SERIES_ID.unpack_from(payload)
-    ts, values = decode_block(payload[_SERIES_ID.size :])
+def read_block(payload: bytes, within: int, length: int) -> tuple[int, list[int], list[float]]:
+    """The block at `within`, `length` bytes long, of a COL_BLOCK payload: its
+    series id, timestamps (the WAL's u64) and values; WalCorrupted otherwise.
+
+    Decodes that block only, not its neighbours: the place comes from the
+    index (BlockEntry.within, .length), and the block's own head must agree.
+    """
+    if within < 0 or within + _BLOCK_HEAD.size > len(payload):
+        raise WalCorrupted("not a block of its record")
+    series_id, size = _BLOCK_HEAD.unpack_from(payload, within)
+    if _BLOCK_HEAD.size + size != length or within + length > len(payload):
+        raise WalCorrupted("not a block of its record")
+    ts, values = decode_block(payload[within + _BLOCK_HEAD.size : within + length])
     return series_id, [t % _U64 for t in ts], values
 
 
@@ -504,24 +598,40 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
     # COL_END says where the index is; it must be the whole run, not a part.
     if list(_index_records(records)) != streams[-1]:
         raise WalCorrupted("the .col end points at part of its index")
-    items, frame, index = (_unchunked(p for _, _, p in run) for run in streams)
+    # Bomb guards: RECORDS and FRAME are no bigger than the segment's own
+    # records (an item is a payload or an entry plus a varint shorter than
+    # the record header it stands for; a frame entry is shorter than the
+    # entry), the INDEX is one entry per block, known once blocks are read.
+    span = header.end - header.start
+    if span < 0:
+        raise WalCorrupted(f"the .col's segment ends at {header.end}, before it starts")
+    items, frame = (_unstreamed([p for _, _, p in run], span) for run in streams[:2])
 
     samples: dict[int, list[tuple[int, float]]] = {}
     derived: list[BlockEntry] = []
+    previous = b""
     for block_offset, _, payload in blocks:
-        series_id, ts, values = read_block(payload)
-        # What `build` writes and nothing else: no empty block, none past
-        # the bound, series ascending with a series' blocks together.
-        if not 0 < len(ts) <= MAX_BLOCK_SAMPLES:
-            raise WalCorrupted(f"column block of {len(ts)} samples")
-        # Ascending, equal allowed: a series' blocks then can't be apart.
-        if derived and series_id < derived[-1].series_id:
-            raise WalCorrupted("column blocks out of series order")
-        samples.setdefault(series_id, []).extend(zip(ts, values, strict=True))
-        derived.append(_entry(series_id, block_offset, ts, values))
+        places = _framed_blocks(payload)
+        # Packed as `build` packs: no record that could have taken the next
+        # one's first block. One list of blocks, one packing.
+        if previous and len(previous) + places[0][1] <= COL_RECORD_TARGET:
+            raise WalCorrupted("column blocks packed apart that fit one record")
+        previous = payload
+        for within, length in places:
+            series_id, ts, values = read_block(payload, within, length)
+            # What `build` writes and nothing else: no empty block, none past
+            # the bound, series ascending with a series' blocks together.
+            if not 0 < len(ts) <= MAX_BLOCK_SAMPLES:
+                raise WalCorrupted(f"column block of {len(ts)} samples")
+            # Ascending, equal allowed: a series' blocks then can't be apart.
+            if derived and series_id < derived[-1].series_id:
+                raise WalCorrupted("column blocks out of series order")
+            samples.setdefault(series_id, []).extend(zip(ts, values, strict=True))
+            derived.append(_entry(series_id, (block_offset, within, length), ts, values))
     # The index is derived from the blocks; a stored one that says other
     # things would send selective reads to the wrong blocks.
-    if _encode_index(derived) != index:
+    expected = _encode_index(derived)
+    if _unstreamed([p for _, _, p in streams[2]], len(expected)) != expected:
         raise WalCorrupted("the .col's index is not its blocks'")
 
     series = list(samples)

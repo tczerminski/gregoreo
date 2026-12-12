@@ -92,6 +92,7 @@ from gregoreo.infrastructure.column_codec import (
 )
 from gregoreo.infrastructure.compacted import (
     _encode_index,
+    _framed_blocks,
     _index_records,
     _to_int64,
     build,
@@ -1536,7 +1537,9 @@ def _real_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
 
 
 def _stream_of(col, rtype) -> bytes:
-    return b"".join(zstd.decompress(p) for _, t, p in col if t == rtype)
+    """A stream's bytes: one zstd frame over its records' payloads (none: empty)."""
+    frame = b"".join(p for _, t, p in col if t == rtype)
+    return zstd.decompress(frame) if frame else b""
 
 
 def _col_exact_or_refused(col) -> None:
@@ -1555,17 +1558,25 @@ def _col_exact_or_refused(col) -> None:
     except WalCorrupted:
         pass
     else:
-        stored = b"".join(zstd.decompress(p) for _, _, p in _index_records(col))
+        frame = b"".join(p for _, _, p in _index_records(col))
+        stored = zstd.decompress(frame) if frame else b""
         assert _encode_index(index.blocks) == stored
     for _, rtype, payload in col:
-        if rtype == RecordType.COL_BLOCK:
+        if rtype != RecordType.COL_BLOCK:
+            continue
+        try:
+            places = _framed_blocks(payload)
+        except WalCorrupted:
+            continue
+        for within, length in places:
             try:
-                series_id, ts, values = read_block(payload)
+                series_id, ts, values = read_block(payload, within, length)
             except WalCorrupted:
                 continue
-            assert struct.pack("<Q", series_id) == payload[:8]
+            block = payload[within : within + length]
+            assert struct.pack("<QI", series_id, length - 12) == block[:12]
             again = encode_block([_to_int64(t) for t in ts], values)
-            assert zstd.decompress(again) == zstd.decompress(payload[8:])
+            assert zstd.decompress(again) == zstd.decompress(block[12:])
 
 
 @settings(deadline=None)
@@ -1577,11 +1588,18 @@ def test_a_damaged_col_expands_exactly_or_is_corruption(data):
     match data.draw(st.sampled_from(["bytes", "under zstd", "type", "drop", "copy"])):
         case "bytes":
             col[at] = (offset, rtype, _damaged(payload, data.draw))
-        case "under zstd" if rtype in (RecordType.COL_BLOCK, *_COL_STREAMS):
-            # Damage the streams inside a valid frame: the stream decoders see it.
-            head = 8 if rtype == RecordType.COL_BLOCK else 0
-            streams = _damaged(zstd.decompress(payload[head:]), data.draw)
-            col[at] = (offset, rtype, payload[:head] + zstd.compress(streams))
+        case "under zstd" if rtype == RecordType.COL_BLOCK:
+            # Damage the streams inside a valid frame: the stream decoders see
+            # it. The record's first block, its head's LENGTH kept right.
+            series_id, length = struct.unpack_from("<QI", payload)
+            streams = _damaged(zstd.decompress(payload[12 : 12 + length]), data.draw)
+            block = zstd.compress(streams)
+            rest = payload[12 + length :]
+            col[at] = (offset, rtype, struct.pack("<QI", series_id, len(block)) + block + rest)
+        case "under zstd" if rtype in _COL_STREAMS:
+            # These files' streams are one record each: a whole frame.
+            streams = _damaged(zstd.decompress(payload), data.draw)
+            col[at] = (offset, rtype, zstd.compress(streams))
         case "type":
             col[at] = (offset, data.draw(_COL_TYPES | _RECORD_TYPES), payload)
         case "drop":

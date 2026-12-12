@@ -37,6 +37,7 @@ from gregoreo.domain.checks import CheckState, ThresholdCheck
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.column_codec import encode_block, varint
 from gregoreo.infrastructure.compacted import (
+    COL_RECORD_TARGET,
     MAX_BLOCK_SAMPLES,
     CompactionFailed,
     build,
@@ -127,6 +128,12 @@ def _of(col, rtype) -> list[tuple[int, int, bytes]]:
     return [r for r in col if r[1] == rtype]
 
 
+def _read(col, entry):
+    """One block, as a selective read finds it: its record by offset, then its place in it."""
+    [payload] = [p for offset, _, p in col if offset == entry.offset]
+    return read_block(payload, entry.within, entry.length)
+
+
 # --- lossless ---------------------------------------------------------------
 
 _SERIES = st.integers(0, 4)
@@ -205,8 +212,8 @@ def test_floats_survive():
     records = _closed_segment([[_sample(0, t, v) for t, v in enumerate(odd)]])
     col = _compacted(records)
     assert list(expand(col)) == records
-    [(_, _, block)] = _of(col, RecordType.COL_BLOCK)
-    _, _, values = read_block(block)
+    [entry] = read_index(col).blocks
+    _, _, values = _read(col, entry)
     assert [struct.pack("<d", v) for v in values] == [struct.pack("<d", v) for v in odd]
 
 
@@ -245,8 +252,8 @@ def test_a_series_with_one_sample():
     assert (entry.series_id, entry.count, entry.min_ts, entry.max_ts) == (3, 1, 1, 1)
     assert (entry.min_value, entry.max_value) == (1.0, 1.0)
     [(offset, _, block)] = _of(col, RecordType.COL_BLOCK)
-    assert entry.offset == offset
-    assert read_block(block) == (3, [1], [1.0])
+    assert (entry.offset, entry.within, entry.length) == (offset, 0, len(block))
+    assert _read(col, entry) == (3, [1], [1.0])
 
 
 def test_extreme_timestamps():
@@ -257,8 +264,8 @@ def test_extreme_timestamps():
     col = _compacted(records)
     assert list(expand(col)) == records
     [(offset, _, block)] = _of(col, RecordType.COL_BLOCK)
-    assert read_block(block) == (0, extremes, [1.0] * 4)
     [entry] = read_index(col).blocks
+    assert _read(col, entry) == (0, extremes, [1.0] * 4)
     assert (entry.offset, entry.min_ts, entry.max_ts) == (offset, 0, _U64 - 1)
     assert (read_index(col).min_ts, read_index(col).max_ts) == (0, _U64 - 1)
 
@@ -287,11 +294,12 @@ def test_busy_series_spans_blocks():
     records = _busy(20_000)
     col = _compacted(records)
     assert list(expand(col)) == records
-    blocks = _of(col, RecordType.COL_BLOCK)
-    assert len(blocks) >= 5
     assert all(len(p) <= MAX_PAYLOAD_SIZE for _, _, p in col)
     entries = read_index(col).blocks
-    assert [e.offset for e in entries] == [o for o, _, _ in blocks]
+    assert len(entries) >= 5
+    # Packed: a regular series' blocks are small, so they share records.
+    assert len(_of(col, RecordType.COL_BLOCK)) < len(entries)
+    assert all(_read(col, e)[1][0] == e.min_ts for e in entries)
     assert all(e.count <= MAX_BLOCK_SAMPLES for e in entries)
     assert sum(e.count for e in entries) == 20_000
     assert all(a.max_ts < b.min_ts for a, b in zip(entries, entries[1:], strict=False))
@@ -311,8 +319,51 @@ def test_a_block_too_big_for_a_record_is_halved():
     assert all(len(p) <= MAX_PAYLOAD_SIZE for _, _, p in col)
 
 
+def test_many_series_pack_into_few_records():
+    records = _closed_segment(
+        [[_defined(i) for i in range(5_000)]]
+        + [[_sample(i, t, t * 0.25 + i) for i in range(5_000)] for t in range(2, 11)]
+    )
+    col = _compacted(records)
+    assert list(expand(col)) == records
+    entries = read_index(col).blocks
+    assert len(entries) == 5_000 and {e.count for e in entries} == {10}
+    block_bytes = sum(e.length for e in entries)
+    packed = _of(col, RecordType.COL_BLOCK)
+    assert len(packed) <= -(-block_bytes // COL_RECORD_TARGET) + 1
+    assert all(len(p) <= MAX_PAYLOAD_SIZE for _, _, p in col)
+
+
+def test_reads_one_block_without_its_neighbours(monkeypatch):
+    records = _closed_segment([[_defined(i) for i in range(50)]])
+    col = _compacted(records)
+    entries = read_index(col).blocks
+    assert len({e.offset for e in entries}) == 1  # all 50 in one record
+    decoded = []
+    real = compacted.decode_block
+    monkeypatch.setattr(compacted, "decode_block", lambda b: decoded.append(b) or real(b))
+    assert _read(col, entries[17]) == (17, [1], [1.0])
+    assert len(decoded) == 1
+
+
+def test_streams_fill_their_records():
+    # A stream is one zstd frame cut into records of COL_RECORD_TARGET bytes,
+    # the last one shorter: as few records (and syncs) as its size allows.
+    stream = random.Random(3).randbytes(3 * COL_RECORD_TARGET)  # incompressible
+    parts = compacted._stream_records(RecordType.COL_FRAME, stream)
+    sizes = [len(p) for _, p in parts]
+    assert all(size == COL_RECORD_TARGET for size in sizes[:-1]) and sizes[-1] > 0
+    assert compacted._unstreamed([p for _, p in parts], len(stream)) == stream
+    assert compacted._stream_records(RecordType.COL_FRAME, b"") == []
+
+
 def test_index_many_series():
-    records = _closed_segment([[_defined(i) for i in range(20_000)]])
+    # Random values, so the index's value ranges don't compress away: its
+    # stream then needs more than one record.
+    rng = random.Random(5)
+    records = _closed_segment(
+        [[[*_defined(i)[:1], *_sample(i, 1, rng.random())] for i in range(20_000)]]
+    )
     col = _compacted(records)
     assert list(expand(col)) == records
     assert len(_of(col, RecordType.COL_INDEX)) > 1
@@ -412,13 +463,6 @@ def test_build_refuses_a_segment_without_its_head():
         build(LOG, 0, records[:1])
 
 
-def test_a_stream_chunk_never_outgrows_a_record():
-    # Incompressible bytes are zstd's worst case: a whole chunk of them.
-    chunk = random.Random(3).randbytes(compacted._CHUNK)
-    [(_, payload)] = compacted._chunked(RecordType.COL_FRAME, chunk)
-    assert len(payload) <= MAX_PAYLOAD_SIZE
-
-
 # Forging: a `.col` taken apart into its sections, changed, and put together
 # with a correct COL_END, so the damage reaches the check meant for it.
 _STREAMS = (RecordType.COL_RECORDS, RecordType.COL_FRAME, RecordType.COL_INDEX)
@@ -439,18 +483,35 @@ def _seal(parts, index=None):
     )
 
 
+def _stream(parts, rtype) -> bytes:
+    payloads = b"".join(p for t, p in parts if t == rtype)
+    return zstd.decompress(payloads) if payloads else b""
+
+
 def _sections(col):
+    """(head records, framed blocks, streams): the blocks unpacked, one bytes each."""
     parts = [(rtype, payload) for _, rtype, payload in col[:-1]]
     head = [r for r in parts if r[0] not in (RecordType.COL_BLOCK, *_STREAMS)]
-    blocks = [r for r in parts if r[0] == RecordType.COL_BLOCK]
-    streams = {t: b"".join(zstd.decompress(p) for u, p in parts if u == t) for t in _STREAMS}
-    return head, blocks, streams
+    blocks = [
+        p[within : within + length]
+        for t, p in parts
+        if t == RecordType.COL_BLOCK
+        for within, length in compacted._framed_blocks(p)
+    ]
+    return head, blocks, {t: _stream(parts, t) for t in _STREAMS}
 
 
-def _assemble(head, blocks, streams, index=None):
-    parts = [*head, *blocks]
+def _framed(series_id: int, block: bytes) -> bytes:
+    return struct.pack("<QI", series_id, len(block)) + block
+
+
+def _assemble(head, blocks, streams, index=None, packed=None):
+    """A `.col` from sections; blocks packed as `build` packs them unless `packed`
+    gives the COL_BLOCK payloads."""
+    packed = compacted._pack(blocks) if packed is None else packed
+    parts = [*head, *((RecordType.COL_BLOCK, p) for p in packed)]
     for rtype in _STREAMS:
-        parts += compacted._chunked(rtype, streams[rtype])
+        parts += compacted._stream_records(rtype, streams[rtype])
     return _seal(parts, index)
 
 
@@ -495,27 +556,37 @@ def _forged(how: str) -> tuple[list, str]:
             return [*col[:-1], (col[-1][0] + 1, *col[-1][1:])], "end at"
         case "out of place":
             parts = [(t, p) for _, t, p in col[:-1]]
-            return _seal([*parts, blocks[0]]), "out of place"
+            return _seal([*parts, (RecordType.COL_BLOCK, blocks[0])]), "out of place"
         case "empty block":
-            empty = (RecordType.COL_BLOCK, struct.pack("<Q", 0) + encode_block([], []))
+            empty = _framed(0, encode_block([], []))
             return _assemble(head, [empty, *blocks], streams), "block of 0 samples"
+        case "packed apart":
+            # Two blocks that fit one record, each in a record of its own.
+            assert len(blocks) == 2
+            return _assemble(head, blocks, streams, packed=blocks), "packed apart"
+        case "empty block record":
+            packed = [b"", *compacted._pack(blocks)]
+            return _assemble(head, blocks, streams, packed=packed), "holds no block"
+        case "block past its record":
+            longer = blocks[0][:8] + struct.pack("<I", 10**6) + blocks[0][12:]
+            return _assemble(head, [longer, blocks[1]], streams), "runs past its record"
+        case "block head cut":
+            return _assemble(head, blocks, streams, packed=[b"".join(blocks) + b"abc"]), (
+                "runs past its record"
+            )
         case "series order":
             return _assemble(head, blocks[::-1], streams), "series order"
         case "index":
             streams[RecordType.COL_INDEX] = streams[RecordType.COL_INDEX][:-1] + b"\x01"
             return _assemble(head, blocks, streams), "not its blocks'"
-        case "empty chunk":
+        case "empty stream record":
             parts = [(t, p) for _, t, p in col[:-1]]
-            return _seal([*parts[:-1], (RecordType.COL_INDEX, zstd.compress(b"")), parts[-1]]), (
-                "wrong size"
-            )
-        case "short chunk":
+            return _seal([*parts, (RecordType.COL_INDEX, b"")]), "wrong size"
+        case "short stream record":
             parts = [(t, p) for _, t, p in col[:-1] if t != RecordType.COL_FRAME]
             at = next(i for i, (t, _) in enumerate(parts) if t == RecordType.COL_INDEX)
-            halves = [
-                (RecordType.COL_FRAME, zstd.compress(frame[:1])),
-                (RecordType.COL_FRAME, zstd.compress(frame[1:])),
-            ]
+            whole = zstd.compress(frame)
+            halves = [(RecordType.COL_FRAME, whole[:1]), (RecordType.COL_FRAME, whole[1:])]
             return _seal([*parts[:at], *halves, *parts[at:]]), "wrong size"
         case "item past its stream":
             streams[RecordType.COL_RECORDS] = records[:-1]  # the last item, cut
@@ -554,11 +625,16 @@ def _forged(how: str) -> tuple[list, str]:
         case "start near 2**64":
             # A segment whose LSNs would pass 2**64: START near it in both
             # headers, every hash but the chain right.
-            start = _U64 - 10
+            _, _, _, end, *_ = struct.unpack("<B16sQQ32s32s", head[0][1])
+            start = _U64 - 1 - end + 5  # the records end 5 bytes past 2**64 - 1
             segment = decode_segment_header(head[1][0], head[1][1])
             moved = encode_segment_header(dataclasses.replace(segment, start=start))
             head = [head[0], (RecordType.SEGMENT_HEADER, moved), *head[2:]]
-            return _assemble(_header(head, start=start), blocks, streams), "past its header's end"
+            moved = _header(head, start=start, end=_U64 - 1)
+            return _assemble(moved, blocks, streams), "past its header's end"
+        case "end before start":
+            end = struct.unpack("<B16sQQ32s32s", head[0][1])[3]
+            return _assemble(_header(head, start=end + 1), blocks, streams), "before it starts"
     raise AssertionError(how)
 
 
@@ -577,8 +653,12 @@ def _forged(how: str) -> tuple[list, str]:
         "empty block",
         "series order",
         "index",
-        "empty chunk",
-        "short chunk",
+        "packed apart",
+        "empty block record",
+        "block past its record",
+        "block head cut",
+        "empty stream record",
+        "short stream record",
         "item past its stream",
         "item unused",
         "item is a sample",
@@ -590,6 +670,7 @@ def _forged(how: str) -> tuple[list, str]:
         "another end",
         "end before the records do",
         "start near 2**64",
+        "end before start",
     ],
 )
 def test_expand_refuses_a_forged_col(how):
@@ -616,8 +697,14 @@ def test_read_index_refuses():
     streams[RecordType.COL_INDEX] += b"x"
     with pytest.raises(WalCorrupted, match="whole entries"):
         read_index(_assemble(head, blocks, streams))
-    with pytest.raises(WalCorrupted, match="truncated"):
-        read_block(b"abc")
+    [entry] = read_index(col).blocks
+    [(_, _, payload)] = _of(col, RecordType.COL_BLOCK)
+    with pytest.raises(WalCorrupted, match="not a block of its record"):
+        read_block(payload, entry.within + 1, entry.length)
+    with pytest.raises(WalCorrupted, match="not a block of its record"):
+        read_block(payload, entry.within, entry.length + 1)
+    with pytest.raises(WalCorrupted, match="not a block of its record"):
+        read_block(payload[:5], 0, 5)
 
 
 # --- ratio ------------------------------------------------------------------
@@ -644,6 +731,7 @@ def test_ratio():
     assert list(expand(col)) == records
     wal = sum(HEADER_SIZE + len(p) for _, _, p in records) / 100_000
     compact = sum(HEADER_SIZE + len(p) for _, _, p in col) / 100_000
-    print(f"\nWAL {wal:.2f} B/sample, .col {compact:.3f} B/sample")
+    blocks = len(_of(col, RecordType.COL_BLOCK))
+    print(f"\nWAL {wal:.2f} B/sample, .col {compact:.3f} B/sample, {blocks} COL_BLOCK records")
     assert wal > 25
     assert compact < 3

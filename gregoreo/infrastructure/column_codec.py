@@ -44,6 +44,7 @@ the canonical bytes; zstd frames are not (levels and versions differ).
 import decimal
 import math
 import struct
+import sys
 from collections.abc import Sequence
 from compression import zstd
 
@@ -303,9 +304,14 @@ def unzstd(payload: bytes, limit: int = MAX_BLOCK_STREAMS) -> bytes:
     one guarded decoder rather than a second copy of the guards.
     """
     window_log_max = zstd.DecompressionParameter.window_log_max
-    decompressor = zstd.ZstdDecompressor(options={window_log_max: (limit - 1).bit_length()})
+    # The window a frame of at most `limit` bytes needs (a compressor that
+    # knows its input's size never sets a larger one), within zstd's own
+    # range of 2**10 to 2**31: below 1 KiB it takes none smaller.
+    window = min(max((limit - 1).bit_length(), 10), 31)
+    decompressor = zstd.ZstdDecompressor(options={window_log_max: window})
     try:
-        streams = decompressor.decompress(payload, max_length=limit + 1)
+        # A limit past what one allocation can be is no limit to pass on.
+        streams = decompressor.decompress(payload, max_length=min(limit, sys.maxsize - 1) + 1)
     except zstd.ZstdError as e:
         raise WalCorrupted(
             f"zstd frame in a column block or .col stream can't be decoded: {e}"

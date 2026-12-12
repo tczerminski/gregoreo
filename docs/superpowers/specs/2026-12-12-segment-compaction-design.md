@@ -139,9 +139,14 @@ the target.
     for free; and object storage, where cold storage puts these files,
     has no atomic rename either, which "complete once its END is durable"
     doesn't need.
-  - Costs: about 13 bytes of record framing per block, and one more
-    fsync on the writer thread per roll, the same order as the strict
-    close of the segment it rolls from.
+  - Costs: one fsync on the writer thread per `.col` record, because
+    every append on a medium is synced: about the `.col`'s size / 64 KiB
+    per segment (some 50 for a 3 MiB `.col`), spread over the slices
+    between batches. Not "one more fsync per roll", as this said first:
+    with one record per block that would have been one fsync per series
+    (ruling R15). Blocks are therefore packed several to a record up to
+    `COL_RECORD_TARGET` (64 KiB), and the streams fill their records the
+    same way; record framing is about 13 bytes per record, not per block.
   - Rejected: **a blob plus a temporary file and a rename** (what this
     draft said: a new medium capability in both media, rename in
     `FileOps` and in the sweep, and a different commit again for cold
@@ -180,9 +185,13 @@ in this order:
    - **The LSN of each sample,** needed to rebuild the records. These are
      encoded as deltas as well.
 
-   Each block is compressed with zstd on its own and is one record, so a
-   reader decodes only the series it asks for, and the record's CRC
-   catches damage in that block alone.
+   Each block is compressed with zstd on its own, so a reader decodes only
+   the series it asks for. Blocks are packed several to a `COL_BLOCK`
+   record, greedily in order, up to `COL_RECORD_TARGET` (64 KiB; ruling
+   R15): the record is the unit of integrity (its CRC) and of sync, the
+   block the unit of encoding. The index locates a block by its record's
+   offset and its place within the record, so a selective read reads one
+   record and decodes one block, without its neighbours.
 4. **The non-sample records.** These are every record that isn't a
    sample: definitions, facts, deliveries, configs and so on. They are
    kept as their WAL payloads with their LSNs. They are few, and stored
