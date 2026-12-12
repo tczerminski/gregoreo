@@ -35,9 +35,9 @@ class _Dir:
 
 
 # The failure each call raises. ENOSPC where a full disk is what fails it
-# (Review Focus 3): a write, a create, a mkdir. EIO for the rest, the error
-# a dying device gives; what the code under test does with an OSError is
-# the same either way, only the message differs.
+# (the disk filling up mid-append): a write, a create, a mkdir. EIO for
+# the rest, the error a dying device gives; what the code under test does
+# with an OSError is the same either way, only the message differs.
 ALLOCATING = frozenset({"write", "create", "mkdir"})
 
 

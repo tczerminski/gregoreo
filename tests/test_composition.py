@@ -142,7 +142,7 @@ def _run(medium, config: Config, batches) -> None:
 
 
 def test_a_changed_config_on_an_existing_directory_recovers_like_memory(tmp_path):
-    # Review Focus 5: a restart with new checks and another segment_size, on
+    # A restart with new checks and another segment_size, on
     # a data directory that already holds a log. The same runs on the model
     # and on disk end with the same events at the same LSNs and the same
     # segments: a ConfigApplied for the new checks, and the new size taking

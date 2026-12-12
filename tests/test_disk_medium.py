@@ -234,9 +234,10 @@ def test_a_file_as_the_data_directory_is_refused(tmp_path):
 
 
 def test_stray_files_are_ignored_and_kept(tmp_path):
-    # Review Focus 4: an editor's swap file, .DS_Store, a leftover from
-    # another tool, a name TenantLog never writes. Listed, TenantLog would
-    # refuse its log over them; deleted, we'd destroy what isn't ours.
+    # Files that aren't ours are ignored and kept: an editor's swap file,
+    # .DS_Store, a leftover from another tool, a name TenantLog never
+    # writes. Listed, TenantLog would refuse its log over them; deleted,
+    # we'd destroy what isn't ours.
     strays = {
         ".DS_Store": b"finder",
         ".audit.log.swp": b"vim",
@@ -423,7 +424,7 @@ def test_a_stale_catalog_generation_is_read_for_its_header_only_and_not_synced(t
 
 def test_unknown_names_still_ignored(tmp_path):
     # A compacted segment's name is listed (and opened) like a segment's;
-    # anything merely like one is not (Review Focus 4).
+    # anything merely like one is not, and is kept, as every unknown file.
     for name in ("wal/5.col", "wal/x.col.tmp", "wal/00000000000000000000.col.tmp"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes(b"not ours")

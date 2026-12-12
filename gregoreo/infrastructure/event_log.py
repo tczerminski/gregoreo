@@ -103,7 +103,8 @@ class RecordType(IntEnum):
     # A closed segment now lives as a compacted `.col` file (segment
     # compaction, docs/superpowers/specs/2026-12-12-segment-compaction-design.md):
     # a fact in a later segment, like RETENTION_FORCED, so the switch of form
-    # is in the log. Its codec comes with the commit protocol.
+    # is in the log. Its payload: START u64|END u64|PHYSICAL_HASH 32s
+    # (encode_segment_compacted).
     SEGMENT_COMPACTED = 21
     # The records of a `.col` file (infrastructure/compacted.py), only there,
     # in this order. Record types of their own, not a second record format:
@@ -113,17 +114,20 @@ class RecordType(IntEnum):
     # The file's first record: format version, log id, the segment's start
     # and end LSNs, its PREV_HASH and its own chain hash.
     COL_HEADER = 22
-    # One block of one series' samples: SERIES_ID, then a column codec block
-    # (infrastructure/column_codec.py). Many per series when a series is busy.
+    # Blocks of samples, packed greedily up to COL_RECORD_TARGET bytes, one
+    # or many per record: each SERIES_ID|LENGTH, then a column codec block
+    # (infrastructure/column_codec.py) of one series' samples. A busy series
+    # has many blocks, next to each other.
     COL_BLOCK = 23
     # The segment's entries and records that are not samples, verbatim: a
-    # stream cut into zstd chunks, one per record.
+    # stream, as one zstd frame cut every COL_RECORD_TARGET bytes, the last
+    # record shorter (compacted._stream_records).
     COL_RECORDS = 24
     # How to put the logical records back together from blocks and
-    # COL_RECORDS: which entry comes next in each. A chunked stream too.
+    # COL_RECORDS: which entry comes next in each. A stream cut the same way.
     COL_FRAME = 25
-    # Per block: series, offset, count, time and value range. A chunked
-    # stream, read without the blocks for selective reads.
+    # Per block: series, offset, count, time and value range. A stream cut
+    # the same way, read without the blocks for selective reads.
     COL_INDEX = 26
     # The file's last record: where the index starts, how many records it
     # has, and the physical hash of every record before it. A `.col` without

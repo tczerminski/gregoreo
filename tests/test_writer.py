@@ -669,9 +669,9 @@ def test_after_a_log_failure_nothing_more_is_taken():
 
 
 def test_a_vanished_client_does_not_stop_the_writer(submitted):
-    """Review Focus 3: a client that disconnects while its request waits for the
-    writer. The batch is still written, and failing to send that reply neither
-    stops the writer nor fails anyone else's request."""
+    """A client that disconnects while its request waits for the writer. The
+    batch is still written, and failing to send that reply neither stops the
+    writer nor fails anyone else's request."""
     store = open_memory_store(MemoryMedium())
     gated = _Gated(store)
     with _serving(gated) as (url, server, _):

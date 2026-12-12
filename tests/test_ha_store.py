@@ -391,7 +391,7 @@ def test_an_election_and_a_takeover_are_audited_with_their_sample():
         for e in entries:
             assert e.sample.labels == _stored(e.change.cluster, host="web")
             assert e.sample.value == float(e.change.at)
-    # Two clusters changing in one batch (Review Focus 3): each change gets
+    # Two clusters changing in one batch: each change gets
     # the sample at its own index, never a neighbour's. A rejected sample
     # first shifts the indices, so an off-by-one would show too.
     with _open(MemoryMedium(), ha=_FAST) as s:
@@ -428,7 +428,7 @@ def test_the_audit_caught_up_after_any_crash_equals_the_live_one():
     # ADR 0031: a crash between the WAL write and the audit write makes no
     # difference. _FAILOVER has a change whose sample defines its series
     # (each cluster's first: SeriesDefined between the change and the
-    # sample, Review Focus 2) and one whose sample doesn't (b taking eu).
+    # sample) and one whose sample doesn't (b taking eu).
     m = MemoryMedium()
     _failover(m, [], [])
     with _open(m.crash(), ha=_FAST, segment_size=64) as s:

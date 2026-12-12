@@ -495,8 +495,8 @@ class Stuck:
 
 
 def test_status_answers_while_the_writer_is_stuck_in_notify_and_as_of_lsn_stops():
-    # Review Focus 4. /status reads the last published view, never the store
-    # nor the writer's queue, so a writer held in notify() can't hold it up.
+    # /status reads the last published view, never the store nor the
+    # writer's queue, so a writer held in notify() can't hold it up.
     notifier = Stuck()
     with _serving(_store(MemoryMedium(), [BuggyCheck()], notifier)) as url:
         assert _post(url, 'latency{job="api",instance="a"} 0.1 1\n') == 204

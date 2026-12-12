@@ -61,8 +61,10 @@ class SegmentCompacted:
     """The closed segment of LSNs [start, end) now lives as a `.col` file.
 
     Segment compaction (docs/superpowers/specs/2026-12-12-segment-compaction-design.md).
-    `physical_hash` is the sha256 of the `.col`'s bytes, so a later reader can
-    tell the file this fact names from any other file at that path.
+    `physical_hash` is the `.col`'s physical hash: sha256 over every record
+    before its COL_END (offset, type and payload each, as written), the
+    hash COL_END itself carries. So a later reader can tell the file this
+    fact names from any other file at that path.
 
     The fact says only which range and which file, not how it was made: the
     `.col` is self-describing, and a fact that repeated its header would be a

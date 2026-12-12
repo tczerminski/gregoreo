@@ -336,7 +336,7 @@ def test_a_forgotten_fsync_is_caught():
 
 @pytest.mark.parametrize("partly", [False, True], ids=["refused", "partly-done"])
 def test_enospc_fails_the_store_and_recovers(tmp_path, partly):
-    # Review Focus 3: the disk fills up during an append or a roll. ENOSPC
+    # The disk fills up during an append or a roll. ENOSPC
     # is not a power cut: the process lives on, and so does the page cache.
     # The store must raise (serve's fail-stop, docs/adr/0039), and a new process
     # must recover every acknowledged batch, from the cache as it stands

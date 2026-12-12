@@ -250,13 +250,13 @@ def _delivery_restored(audited: Audited) -> DeliveryRestoredEntry:
     return DeliveryRestoredEntry(audited.lsn, audited.event)
 
 
-# Every type the audit keeps, to what makes its entry. With DATA_EVENTS it
-# covers every DomainEvent, plus the store's decisions (a test checks it):
 def _segment_compacted(audited: Audited) -> SegmentCompactedEntry:
     assert isinstance(audited.event, SegmentCompacted)
     return SegmentCompactedEntry(audited.lsn, audited.event)
 
 
+# Every type the audit keeps, to what makes its entry. With DATA_EVENTS it
+# covers every DomainEvent, plus the store's decisions (a test checks it):
 # a type added later without an encoder here fails that test, and the write
 # (encode_entry), rather than being left out (docs/adr/0031).
 AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
