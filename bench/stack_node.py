@@ -77,6 +77,8 @@ def main() -> None:
     p.add_argument("--wal", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--ha", action="store_true", help="HA pairs on, the default policy")
+    p.add_argument("--segment-size", type=int, default=DEFAULT_SEGMENT_SIZE)
+    p.add_argument("--ttl-ms", type=int, default=DEFAULT_TTL_MS)
     args = p.parse_args()
 
     workload = Workload.generate("mixed", args.n, args.duration, args.seed)
@@ -85,12 +87,13 @@ def main() -> None:
     signal.signal(signal.SIGTERM, _stop)
     try:
         # The one write path, as `serve` runs it: TenantLog on a DiskMedium in
-        # --wal, with the default segment size and TTL (timestamps are wall
-        # time here, as sent). The bench's own notifier, not Refusing: it
-        # records FIRING times, which is what the stack run measures.
+        # --wal, with the default segment size and TTL unless --segment-size
+        # or --ttl-ms say otherwise (timestamps are wall time here, as sent).
+        # The bench's own notifier, not Refusing: it records FIRING times,
+        # which is what the stack run measures.
         config = Config(
-            Retention(DEFAULT_TTL_MS),
-            DEFAULT_SEGMENT_SIZE,
+            Retention(args.ttl_ms),
+            args.segment_size,
             tuple(scaled(r, args.scrape * 1000) for r in rules),
             HaConfig() if args.ha else None,
         )

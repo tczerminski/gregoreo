@@ -29,6 +29,14 @@ def main() -> None:
     stack_p.add_argument(
         "--ha", action="store_true", help="send every scrape from an HA pair of two replicas"
     )
+    stack_p.add_argument(
+        "--segment-size",
+        type=int,
+        help="gregoreo's segment size in bytes (default 64 MiB); small makes it roll",
+    )
+    stack_p.add_argument(
+        "--ttl-ms", type=int, help="gregoreo's retention TTL in ms (default 15 days)"
+    )
     stack_report_p = sub.add_parser("stack-report", help="charts and STACK.md for a stack run")
     stack_report_p.add_argument("results", type=Path)
     publish_p = sub.add_parser(
@@ -53,7 +61,9 @@ def main() -> None:
         from bench.stack import STACK_PRESETS, run_stack
         from bench.stack_report import render as render_stack
 
-        out = run_stack(STACK_PRESETS[args.preset], args.protocol, args.ha)
+        out = run_stack(
+            STACK_PRESETS[args.preset], args.protocol, args.ha, args.segment_size, args.ttl_ms
+        )
         render_stack(out)
     elif args.command == "stack-report":
         from bench.stack_report import render as render_stack
