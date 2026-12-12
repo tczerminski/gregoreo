@@ -72,7 +72,12 @@ def open_disk_store(
 def disk_events(directory: str | os.PathLike) -> list[Recorded[DomainEvent]]:
     """Every event the log in `directory` recovers, read as a new process would.
 
-    Read only: recovery is not finished, so nothing is cut or repaired.
+    Not read only: recovery is not finished, so nothing is cut, deleted or
+    repaired, but TenantLog.recover() opens every file it needs, and opening
+    creates a missing one (an empty directory gets a first catalog
+    generation, `audit.log` and `wal/` with a first segment), and syncs
+    each writable file it read whole. Point it at a copy if the directory must stay as
+    it is.
     """
     with DiskMedium(directory, base_of) as medium:
         return _events(medium)
