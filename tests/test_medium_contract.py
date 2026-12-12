@@ -334,7 +334,7 @@ class _BytesHarness:
 
 
 class _WalHarness(_BytesHarness):
-    """A bare WriteAheadLog file, base 0: the single file as the WAL knows it."""
+    """A bare WriteAheadLog file, base 0 (the single-file mode is removed, ADR 0039)."""
 
     base = 0
 

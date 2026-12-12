@@ -341,8 +341,8 @@ with (
 ```
 
 Not there yet: absence-of-data alerts (a wall-clock based system alert, not
-a check), a gap rule for `NOfMCheck`, a real notifier, archive plugins, cold storage for closed segments and the
-audit log, compression, sharding.
+a check), a gap rule for `NOfMCheck`, a real notifier, archive plugins,
+cold storage for closed segments and the audit log, compression, sharding.
 
 ### Pointing Prometheus and vmagent at gregoreo
 

@@ -6,7 +6,8 @@
 ## Context
 
 gregoreo doesn't scale yet: one process, one file and, in Python, one
-core. VictoriaMetrics and vmalert scale well. They have a cluster version
+core. (The one file is gone, ADR 0039: a tenant is a data directory of
+segments, catalog and audit, still one process.) VictoriaMetrics and vmalert scale well. They have a cluster version
 that splits ingestion, storage and queries, and several vmalerts can share
 the rules. An all-in-one box has to scale too, or it stays a toy.
 

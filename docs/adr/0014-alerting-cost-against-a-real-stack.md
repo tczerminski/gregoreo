@@ -177,16 +177,22 @@ because what it measures changed, not to optimize it (ADR 0022).
   N=1,000, K=10, vmalert every 15 s, M3 Pro, one run per row:
   1. **The default config**, 64 MiB segments and a 15-day TTL, comparable
      with 2026-12-11. A quick run writes about 0.65 MB, so it never rolls.
-     Run `stack-20261212T023949Z`, commit d7ffb59.
+     Run `stack-20261212T023949Z`, commit d7ffb59, clean.
   2. **Small segments and a short TTL, labelled so:** 64 KiB segments and a
      60 s TTL (`bench stack --segment-size 65536 --ttl-ms 60000`; only
      gregoreo's node gets them, and its rows are named
-     `...-seg65536-ttl60000ms`). Run `stack-20261212T025622Z`, commit
-     7e79b51 (dirty with docs only). An offline probe with the same workload
-     and config showed a roll about every second scrape. Each segment
-     starts with a snapshot of about 60 to 75 KB, larger than a scrape's
-     records (about 26 KB). The store wrote about 1.0 MB in all, against
-     0.65 MB unrolled, and retention deleted the older segments as it went.
+     `...-seg65536-ttl60000ms`). Run `stack-20261212T025622Z`. The bench
+     code it ran is committed in 7e79b51; the run is recorded as
+     `7e79b51-dirty` because this ADR's docs were not yet committed, no code.
+     The harness deletes its data directory, so the layout comes from an
+     offline probe of the same workload and config through
+     `open_tenant_store` (23 scrapes). Unrolled, it wrote one 648 KB
+     segment, about 28 KB per scrape with the series definitions. At 64 KiB
+     it rolled about every second scrape. Each segment starts with a
+     snapshot of about 60 to 75 KB, larger than a scrape's records. The
+     store wrote about 1.0 MB in all, against 0.65 MB unrolled, and
+     retention deleted the older segments as it went. The run's own disk
+     figure (0.3 to 0.4 MiB, below) confirms the deletions.
 
 Whole stack: CPU in millicores / median RSS in MiB / disk in MiB after a
 clean shutdown / median detection latency.
@@ -197,13 +203,17 @@ clean shutdown / median detection latency.
 | 2026-12-12, disk medium, defaults | 5.54 / 37.3 / 0.7 | 5.73 / 37.9 / 0.7 / 77 ms | 5.42 / 120 / 1.6 | 7.97 / 183 / 4.3 / 45.7 s |
 | 2026-12-12, 64 KiB segments, 60 s TTL | 5.81 / 36.7 / 0.3 | 6.05 / 37.5 / 0.4 / 72 ms | 5.39 / 131 / 1.6 | 8.33 / 188 / 4.2 / 40.7 s |
 
-The VictoriaMetrics side is the same binary with the same config in all
-three rows. Its spread (7.97 against 8.33 millicores between the two runs
-of today) is the noise floor: about 5 %.
+The VictoriaMetrics side is the same binary (v1.158.0) with the same
+flags in all three rows; nothing on its side changed. Its spread is the
+noise floor: 7.97 against 8.33 millicores between today's two runs, about
+5 %. That comes from one pair of runs, so it is a rough floor, not a
+confidence bound. VictoriaMetrics' own median RSS moves as much (120, 131
+and 130 MiB alone), so RSS differences of about 10 MiB mean nothing here.
 
 - **The default config costs gregoreo about 7 to 9 % more CPU than the
   single file** (5.09 → 5.54 at K=0, 5.35 → 5.73 at K=10). That is just
-  above the noise floor, so read it as small. Where it comes from:
+  above the rough noise floor, so read it as small. The likely sources,
+  what the disk medium adds (not decomposed):
   - the audit log, one synced append for each audited fact before the
     caller hears (the `ConfigApplied`, transitions, `Delivered`);
   - the catalog, a second synced append for each batch that defines new
@@ -214,17 +224,18 @@ of today) is the noise floor: about 5 %.
 - **Disk: 0.6 → 0.7 MiB.** Series definitions are now written twice, in the
   segment and in the catalog (79 KB at N=1,000, ADR 0025), and the audit
   adds about 4 KB.
-- **Latency: 64 → 77 ms at the median.** Before the notifier is called,
-  the decision's transition is audited, which is one more synced append
-  (`F_FULLFSYNC`, a few ms on this disk). Not decomposed further; one run
-  each.
+- **Latency: 64 → 77 ms at the median.** Most likely the audit sync
+  before `deliver()`: the decision's transition is audited, one more
+  synced append (`F_FULLFSYNC`), before the notifier is called. The
+  ordering is in `store.py` (`append_batch`); its share of the 13 ms is
+  not measured. One run each.
 - **RSS is unchanged.** 2026-12-11's 28.6 MiB at K=10 was the low outlier
   (its max was 37.0); both runs now sit at 37 to 38 MiB with and without
   checks.
 - **Small segments and a short TTL: rolls, snapshots and retention cost
   about 5 % more CPU** (5.54 → 5.81 at K=0, 5.73 → 6.05 at K=10). That is
-  inside the noise floor, so at this N the cost is below what one quick
-  run resolves, although the store writes about 50 % more bytes (a
+  indistinguishable from noise at this N: below what one quick run
+  resolves, although the store writes about 50 % more bytes (a
   snapshot per segment). Disk falls to 0.3 to 0.4 MiB, because retention
   keeps only the last minute. Latency doesn't move (72 ms).
 - **The whole stack, against the whole stack** (ADR 0014's rule), is
@@ -238,11 +249,12 @@ of today) is the noise floor: about 5 %.
     ms per sample, almost all of it `F_FULLFSYNC`.
   - Group commit (`wal-batch`) is slower: 13.5 → 19.3 µs per sample at
     N=1,000 (sync time 182 → 291 ms), and 54 → 73 µs at N=100.
-  - Three causes. First, `_timed_sync` in `bench/runner.py` now also
-    counts the catalog's and the audit's syncs. Second, starting a log
-    makes five syncs per pass (segment, catalog, audit and directory
-    entries), plus the `recover()` sync. Third, at a sync per scrape these
-    fixed syncs are a visible share.
+  - Three things changed that plausibly explain it; they are not
+    separated, and no second run was made. First, `_timed_sync` in
+    `bench/runner.py` now also counts the catalog's and the audit's
+    syncs. Second, starting a log makes five syncs per pass (segment,
+    catalog, audit and directory entries), plus the `recover()` sync.
+    Third, at a sync per scrape these fixed syncs are a visible share.
   - The runner's clock is pinned at 0 (its workloads' timestamps are data
     seconds from 0), so retention there never deletes anything, and the
     default TTL never refuses a sample.

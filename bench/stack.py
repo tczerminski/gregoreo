@@ -596,6 +596,25 @@ def _run_gregoreo(cfg: StackConfig, workload: Workload, d: Path, ticks: int) -> 
     return row
 
 
+def run_plan(
+    preset: StackPreset,
+    protocol: str = "remote_write",
+    ha: bool = False,
+    segment_size: int | None = None,
+    ttl_ms: int | None = None,
+) -> list[StackConfig]:
+    """The preset's configs, fed by `protocol`; the log's sizes go to gregoreo's only.
+
+    VictoriaMetrics has no segments or TTL of ours, so its rows stay as they
+    are, and a run with small segments still compares with its usual baseline.
+    """
+    plan = [replace(c, protocol=protocol, ha=ha) for c in preset.plan()]
+    return [
+        replace(c, segment_size=segment_size, ttl_ms=ttl_ms) if c.system == "gregoreo" else c
+        for c in plan
+    ]
+
+
 def run_stack(
     preset: StackPreset,
     protocol: str = "remote_write",
@@ -606,12 +625,7 @@ def run_stack(
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     out = Path(__file__).parent / "results" / f"stack-{stamp}"
     out.mkdir(parents=True)
-    plan = [replace(c, protocol=protocol, ha=ha) for c in preset.plan()]
-    # Only gregoreo's runs get the log's sizes; VictoriaMetrics' are its own.
-    plan = [
-        replace(c, segment_size=segment_size, ttl_ms=ttl_ms) if c.system == "gregoreo" else c
-        for c in plan
-    ]
+    plan = run_plan(preset, protocol, ha, segment_size, ttl_ms)
     commit = subprocess.run(
         ["git", "describe", "--always", "--dirty"], capture_output=True, text=True
     ).stdout.strip()

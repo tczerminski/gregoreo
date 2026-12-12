@@ -236,8 +236,8 @@ class Encoded:
 # log and the snapshot codec. Functions over bytes, not a log class: what
 # writes the records decides where they go (the active segment, the catalog,
 # the audit), and functions only know the format. The single-file log that
-# also lived here is gone (docs/superpowers/specs/2026-12-12-disk-medium-
-# design.md): one write path, TenantLog.
+# also lived here (WalEventLog) is removed, docs/adr/0039 and docs/
+# superpowers/specs/2026-12-12-disk-medium-design.md: one write path, TenantLog.
 
 
 def encode_events(events: Sequence[DomainEvent]) -> Encoded:

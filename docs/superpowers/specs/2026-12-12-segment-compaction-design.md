@@ -118,7 +118,8 @@ the target.
   segment in another form, not an extra stateful file. A temporary
   working file sits next to it until commit, and recovery cleans it up.
   The user accepted this as within "one WAL plus derived files" (ADR
-  0018; memory: single WAL file).
+  0018; memory: single WAL file). (The single-file mode itself is
+  removed, ADR 0039; "one WAL" now means the segments in `wal/`.)
 
 ## Design
 

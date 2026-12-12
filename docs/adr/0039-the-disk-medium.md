@@ -65,12 +65,14 @@ append, cut a torn tail, refuse anything else (ADR 0003).
   deleted).
   - The WAL syncs the parent directory after it creates a file;
     `delete()` unlinks, then syncs the parent.
-  - The first `wal/` open in a medium makes `wal/` (an existing one is
-    fine), then syncs `wal/` and the root. Once per medium.
-  - The root is synced once when `DiskMedium` opens, right after the lock.
-    A dead process may have created `audit.log` or a catalog without
-    syncing the root. The other option was to rely on `TenantLog`'s open
-    order to cover it implicitly.
+  - The root is synced twice per medium at most. First, when `DiskMedium`
+    opens, right after the lock: a dead process may have created
+    `audit.log` or a catalog without syncing the root. The other option
+    was to rely on `TenantLog`'s open order to cover it implicitly.
+    Second, on the first `wal/` open in the medium, which makes `wal/` (an
+    existing one is fine), then syncs `wal/` and the root, since `wal/`
+    may be a new entry in it. `wal/` itself is synced there once per
+    medium, and after that by each create or unlink inside it.
   - Files are synced with `F_FULLFSYNC` on macOS, `fsync` elsewhere
     (`wal.sync`), as before.
 - **One writer: an `flock` on the data directory.** `DiskMedium` opens the

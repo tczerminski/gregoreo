@@ -30,7 +30,8 @@ def open_disk_store(
     retention: Retention | None = None,
     ha: HaConfig | None = None,
 ) -> TimeSeriesStore:
-    """A store on `directory` (made if missing), as `open_store` took them.
+    """A store on `directory` (made if missing), with the arguments the removed
+    `open_store` took (ADR 0039).
 
     The root's builder (`gregoreo._open`, behind `open_tenant_store`), with
     the settings one by one, for the reason `open_memory_store` takes them
