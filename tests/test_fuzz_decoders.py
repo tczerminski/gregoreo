@@ -95,6 +95,7 @@ from gregoreo.infrastructure.compacted import (
     _encode_index,
     _framed_blocks,
     _index_records,
+    _stream_records,
     _to_int64,
     build,
     expand,
@@ -1605,15 +1606,25 @@ def test_a_damaged_col_expands_exactly_or_is_corruption(data):
             block = zstd.compress(streams)
             rest = payload[12 + length :]
             col[at] = (offset, rtype, struct.pack("<QI", series_id, len(block)) + block + rest)
-        case "under zstd" if rtype in _COL_STREAMS and [t for _, t, _ in col].count(rtype) == 1:
-            # A stream of one record: that record is a whole frame. Not one
-            # of several (the big real `.col`'s INDEX spans two): a record
-            # of those is a piece of a frame, which zstd alone can't open,
-            # and which the cases below damage as bytes instead. Options
-            # were re-cutting the whole damaged stream into records (a
-            # second copy of the builder's cut, here) or this.
-            streams = _damaged(zstd.decompress(payload), data.draw)
-            col[at] = (offset, rtype, zstd.compress(streams))
+        case "under zstd" if rtype in _COL_STREAMS:
+            # The whole stream, not the drawn record: a stream is one zstd
+            # frame cut every COL_RECORD_TARGET bytes, so a record of one
+            # that spans several (the big real `.col`'s INDEX spans two) is
+            # a piece of a frame, which zstd alone can't open. Damaged under
+            # zstd, then cut again by the builder's own `_stream_records`
+            # and spliced in place of the stream's records (offsets from the
+            # first on, as appended; later records keep theirs, as the
+            # other cases leave them, for the reseal below to settle).
+            # Options were damaging only one-record streams (the INDEX of
+            # several records never damaged under zstd) or this.
+            mine = [i for i, (_, t, _) in enumerate(col) if t == rtype]
+            frame = b"".join(col[i][2] for i in mine)
+            streams = _damaged(zstd.decompress(frame), data.draw)
+            spliced, position = [], col[mine[0]][0]
+            for t, p in _stream_records(rtype, streams):
+                spliced.append((position, t, p))
+                position += HEADER_SIZE + len(p)
+            col[mine[0] : mine[-1] + 1] = spliced
         case "type":
             col[at] = (offset, data.draw(_COL_TYPES | _RECORD_TYPES), payload)
         case "drop":

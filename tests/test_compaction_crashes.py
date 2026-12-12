@@ -35,7 +35,7 @@ from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import SegmentCompacted
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.event_log import Recorded
+from gregoreo.infrastructure.event_log import Recorded, RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import (
     TenantLog,
@@ -173,24 +173,26 @@ class Plan:
 @dataclass
 class State:
     """How far a run got: None during the rolls; then the steps done, and the one
-    in flight (equal once it returned). `fixed`: the checkpoints a run may
-    leave whatever it got to (the two-phase sweep's restart)."""
+    in flight (equal once it returned). `since`: the run may leave any
+    checkpoint from this one on, whatever it got to (the two-phase sweep's
+    restart, which may redo steps, but never undo what phase 1 made durable)."""
 
     plan: Plan
     done: int | None = None
     at: int | None = None
-    fixed: list[Checkpoint] | None = None
+    since: int | None = None
 
     def reset(self) -> None:
         self.done = self.at = None
 
-    def allowed(self) -> list[Checkpoint] | None:
-        if self.fixed is not None:
-            return self.fixed
+    def allowed(self) -> tuple[int, int] | None:
+        """The checkpoints the log may read, as [first, last]; None: a prefix of [0]."""
+        if self.since is not None:
+            return self.since, len(self.plan.checkpoints) - 1
         if self.done is None:
             return None
         assert self.at is not None
-        return self.plan.checkpoints[self.done : self.at + 1]
+        return self.done, self.at
 
 
 def _run(m, state: State, observe: Callable[[TenantLog, object], None] | None = None) -> None:
@@ -242,9 +244,12 @@ def _recover(m) -> TenantLog:
     return log
 
 
-def _verify(open_medium: Callable[[], object], files: Callable[[], object], state: State) -> None:
+def _verify(
+    open_medium: Callable[[], object], files: Callable[[], object], state: State
+) -> int | None:
     """The rule (module docstring) on the medium `open_medium` gives, opened twice;
-    `files()` is every byte the medium holds."""
+    `files()` is every byte the medium holds. The lowest checkpoint the log reads
+    (None: a prefix of the first, cut during the rolls)."""
     # A recovery that raises is a failed check too, not an error of the
     # test: a fact without its `.col`, say, is WalCorrupted.
     try:
@@ -270,17 +275,22 @@ def _verify(open_medium: Callable[[], object], files: Callable[[], object], stat
         # (test_tenant_log, test_disk_crashes); this is the scenario's.
         first = state.plan.checkpoints[0].events
         assert events == first[: len(events)], "the log is no prefix of what was written"
-        gone = False
+        gone, reached = False, None
     else:
-        matched = [c.gone for c in allowed if c.events == events]
+        first, last = allowed
+        checkpoints = state.plan.checkpoints
+        matched = [i for i in range(first, last + 1) if checkpoints[i].events == events]
         assert matched, f"the log reads no checkpoint around the cut: {events}"
         # Never both: a delete changes what the log reads (its samples go).
-        (gone,) = set(matched)
+        # An assert, not an unpacking whose ValueError would be no check's.
+        kinds = {checkpoints[i].gone for i in matched}
+        assert len(kinds) == 1, f"checkpoints {matched} read alike, gone and not"
+        (gone,), reached = kinds, matched[0]
     seg, col = segment_name(_COMPACTED), compacted_name(_COMPACTED)
     forms = {seg, col} & set(names)
     if gone:
         assert not forms, f"segment {_COMPACTED} deleted, yet {forms} remain"
-        return
+        return reached
     # Exactly one form, and the one the fact says: the `.col` once it is
     # committed, the `.seg` otherwise. Recovery would refuse the others,
     # so this checks the repairs finish_recovery made, as much as the log.
@@ -288,6 +298,7 @@ def _verify(open_medium: Callable[[], object], files: Callable[[], object], stat
         isinstance(r.event, SegmentCompacted) and r.event.start == _COMPACTED for r in events
     )
     assert forms == {col if committed else seg}, f"{forms}, the fact {committed}"
+    return reached
 
 
 class _opened:
@@ -414,9 +425,13 @@ def _disk_check(state: State):
         # restart's own durability is the two-phase sweep's (below), and
         # each F_FULLFSYNC costs milliseconds on macOS (see _recovered in
         # test_disk_crashes).
-        _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), lambda: _tree(root), state)
+        _disk_verify(root, state)
 
     return check
+
+
+def _disk_verify(root, state: State) -> int | None:
+    return _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), lambda: _tree(root), state)
 
 
 # The kinds of call every scenario makes, so a change that stops making one
@@ -581,8 +596,11 @@ _POINTS = {
 def _first_cut(tmp_path, n: int, torn: bool) -> tuple[State, object]:
     """Phase 1: the protocol cut at call n; the restart's state, and the directory.
 
-    The restart may leave the log before compaction or after it, whatever
-    the cut left: its own steps are the protocol again."""
+    The restart redoes the protocol, so it may leave any checkpoint from
+    the one phase 1's cut left on, never one before: what the cut left
+    durable (the fact, at the retire point) stays. Options were any
+    checkpoint (a restart that lost a durable fact would pass, reading the
+    log as before compaction) or this."""
     plan = _plan("compact")
     state = State(plan)
     ops = CachingOps(tmp_path / "first")
@@ -592,8 +610,9 @@ def _first_cut(tmp_path, n: int, torn: bool) -> tuple[State, object]:
     assert not ops.failure_pending
     assert state.done is not None, "every point is in the compaction"
     root = ops.crash(writeback=torn)
-    _disk_check(state)(_copy(root, tmp_path / "checked"))
-    return State(plan, fixed=plan.checkpoints), root
+    reached = _disk_verify(_copy(root, tmp_path / "checked"), state)
+    assert reached is not None
+    return State(plan, since=reached), root
 
 
 def _restart(ops: CachingOps) -> None:
@@ -636,6 +655,34 @@ def test_compaction_sweep_two_phase(tmp_path, point, torn):
         _restart, _disk_check(state), ops=lambda r: CachingOps(r, seed=root)
     )
     assert calls == len(sample.calls)
+
+
+def _forgets_the_fact(ops: CachingOps) -> None:
+    """A restart that loses a durable fact: it cuts the active segment's last
+    record (the fact, at the retire point), then deletes the `.col` as a
+    recovery without the fact would. Each step durable, the log consistent."""
+    with DiskMedium(ops.root, base_of, ops=ops) as m:
+        name = max(n for n in m.names() if _is_segment(n))
+        active = m.open(name, base_of(name))
+        records = list(active.recover(cut=False))
+        assert records[-1][1] == RecordType.SEGMENT_COMPACTED
+        active.cut_tail(records[-1][0])
+        active.close()
+        m.delete(compacted_name(_COMPACTED))
+    _restart(ops)
+
+
+def test_the_two_phase_sweep_catches_a_restart_that_loses_a_durable_fact(tmp_path):
+    # Phase 2 may not go back before what phase 1 made durable: after a cut
+    # at the retire, the fact is in the log, and a restart that drops it
+    # leaves the log as before compaction, a checkpoint phase 1 is past.
+    point = _POINTS["retire"][0](_protocol_probe(tmp_path))
+    state, root = _first_cut(tmp_path, point, torn=False)
+    assert state.since == SCENARIOS["compact"].index(_commit) + 1
+    with pytest.raises(AssertionError, match="no checkpoint around the cut"):
+        for_each_syscall_failure(
+            _forgets_the_fact, _disk_check(state), ops=lambda r: CachingOps(r, seed=root)
+        )
 
 
 def test_the_two_phase_sweep_catches_a_restart_whose_col_is_not_durable(tmp_path):
