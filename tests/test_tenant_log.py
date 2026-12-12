@@ -797,7 +797,11 @@ def test_a_fact_with_another_hash_is_refused():
     _rolled(m)
     log = _recovered(m)
     _seal(log, m, 0)
-    _fact(log, 0, bytes(32))  # not the `.col`'s
+    # Not the `.col`'s: `append` refuses that, a damaged log may still hold it.
+    log._write(
+        RecordType.SEGMENT_COMPACTED,
+        encode_segment_compacted(SegmentCompacted(0, 231, bytes(32))),
+    )
     m = m.crash()
     _refused_as_found(m, "not the one")
 
@@ -1126,11 +1130,10 @@ def test_retire_needs_the_durable_fact_of_this_col():
         log.retire_segment(231)
     with pytest.raises(ValueError, match="SegmentCompacted"):
         log.retire_segment(0)  # the fact first: without it, recovery keeps the `.seg`
-    _fact(log, 0, bytes(32))
-    with pytest.raises(ValueError, match="SegmentCompacted"):
-        log.retire_segment(0)  # a fact of another `.col`
     assert _segment(0) in m.names()
-    assert digest
+    _fact(log, 0, digest)
+    log.retire_segment(0)
+    assert _segment(0) not in m.names()
 
 
 def test_retire_before_seal_is_refused():
@@ -1142,22 +1145,69 @@ def test_retire_before_seal_is_refused():
         log.retire_segment(0)
 
 
-def test_append_refuses_a_compacted_fact_naming_no_closed_segment():
+def test_append_refuses_a_compacted_fact_recovery_would_refuse():
+    # A fact is written only for the sealed `.col` it commits: recovery
+    # refuses one whose `.col` is missing, unfinished or of another hash, so
+    # writing it would turn a caller's bug into a log that never starts.
     m = MemoryMedium()
     _rolled(m)
     log = _recovered(m)
     found = snap._files(m)
-    for fact in (
-        SegmentCompacted(760, 1000, bytes(32)),  # the active one
-        SegmentCompacted(5, 231, bytes(32)),  # no segment starts there
-        SegmentCompacted(0, 230, bytes(32)),  # not its end
-    ):
-        with pytest.raises(ValueError, match="names"):
+
+    def refused(fact: SegmentCompacted, match: str) -> None:
+        before = snap._files(m)
+        with pytest.raises(ValueError, match=match):
             log.append(fact)
+        assert snap._files(m) == before
+
+    refused(SegmentCompacted(0, 231, bytes(32)), "no sealed compaction")  # none open
     assert snap._files(m) == found
-    log.append(SegmentCompacted(0, 231, bytes(32)))
-    with pytest.raises(ValueError, match="already"):
-        log.append(SegmentCompacted(0, 231, bytes(32)))
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records[:-1])
+    refused(SegmentCompacted(0, 231, built.physical_hash), "no sealed compaction")  # unsealed
+    log.write_compaction(built.records[-1:])
+    digest = log.seal_compaction()
+    refused(SegmentCompacted(231, 478, digest), "no sealed compaction")  # another segment
+    refused(SegmentCompacted(0, 230, digest), "end")  # not its end
+    refused(SegmentCompacted(0, 231, bytes(32)), "hash")  # not the `.col`'s
+    log.append(SegmentCompacted(0, 231, digest))
+    refused(SegmentCompacted(0, 231, digest), "already")
+
+
+def test_abort_after_a_durable_fact_is_refused():
+    # Committed: the `.col` holds the segment now (recovery keeps it by the
+    # fact), so deleting it would leave a fact without its `.col`.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    _fact(log, 0, _seal(log, m, 0))
+    found = snap._files(m)
+    with pytest.raises(ValueError, match="committed"):
+        log.abort_compaction()
+    assert snap._files(m) == found
+    log.retire_segment(0)  # still open: the commit finishes
+    assert log.segments()[0].compacted
+
+
+def test_a_col_only_segment_that_breaks_the_chain_is_refused():
+    # A `.col` whole and consistent in itself, committed and retired, but of
+    # other records than the segment the next one follows: its chain hash is
+    # not segment 231's PREV_HASH.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    records = _records(m, 0)
+    i = max(i for i, r in enumerate(records) if r[1] == RecordType.EVENTS)
+    lsn, rtype, payload = records[i]
+    records[i] = (lsn, rtype, payload[:-1] + bytes([payload[-1] ^ 1]))  # a sample's value
+    built = compacted.build(log.log_id, 0, records)
+    log.begin_compaction(0)
+    log.write_compaction(built.records)
+    _fact(log, 0, log.seal_compaction())
+    log.retire_segment(0)
+    log.close()
+    _refused_as_found(m, "does not follow")
 
 
 def test_hot_tail_start_is_the_newest_closed_segment():

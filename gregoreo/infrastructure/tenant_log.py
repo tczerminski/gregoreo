@@ -515,8 +515,8 @@ class TenantLog:
 
         `pack_fact` splits and encodes everything first, so a fact that
         can't be written is a ValueError before anything is. So is a
-        SegmentCompacted that names no closed segment of this log, or one
-        named already.
+        SegmentCompacted that doesn't commit the open, sealed compaction
+        exactly (_check_compacted).
         """
         if isinstance(event, SegmentCompacted):
             self._check_compacted(event)
@@ -538,21 +538,31 @@ class TenantLog:
         return out
 
     def _check_compacted(self, fact: SegmentCompacted) -> None:
-        """ValueError unless `fact` names a closed retained segment, exactly, not yet named.
+        """ValueError unless `fact` commits the open compaction: its segment, sealed,
+        with the sealed `.col`'s hash and the segment's end, not named before.
 
-        Checked before it is written: recovery refuses a log with such a
-        fact (one naming a segment twice, or with another end), so writing
-        one would turn a caller's bug into a log that never starts again.
-        Not its hash: the store checks that against the sealed `.col`, and
-        `retire_segment` does again before the `.seg` goes.
+        Checked before it is written: recovery refuses a log whose fact names
+        a segment twice, has another end, or names a `.col` that is missing,
+        unfinished or of another hash, so writing one would turn a caller's
+        bug into a log that never starts again. Options were checking only
+        the segment (start, end, not named: what this did, leaving the hash
+        to the store, which recovery then trusted to have got it right) or
+        everything recovery will check (this). One method, so a reference
+        log that writes no `.col` (Task 7's KeepingLog) overrides only this.
         """
         if fact.start in self._facts:
             raise ValueError(f"segment {fact.start} is already compacted")
-        starts = list(self._files)
-        if dict(itertools.pairwise(starts)).get(fact.start) != fact.end:
+        c = self._compaction
+        if c is None or c.start != fact.start or c.sealed is None:
             raise ValueError(
-                f"SegmentCompacted names [{fact.start}, {fact.end}), not a closed segment"
+                f"SegmentCompacted names segment {fact.start}, which has no sealed compaction"
             )
+        if fact.physical_hash != c.sealed:
+            raise ValueError(
+                f"SegmentCompacted of segment {fact.start}: not its sealed .col's hash"
+            )
+        if dict(itertools.pairwise(self._files)).get(fact.start) != fact.end:
+            raise ValueError(f"SegmentCompacted of segment {fact.start}: {fact.end} is not its end")
 
     def next_series_id(self) -> int:
         """No new series may get an ID below this (docs/adr/0030); once recovered.
@@ -661,6 +671,7 @@ class TenantLog:
         What a `.col` is built with: the builder refuses a segment of
         another log, and recovery a `.col` of one.
         """
+        self._ready()
         return self._log_id
 
     def hot_tail_start(self) -> int:
@@ -781,9 +792,19 @@ class TenantLog:
 
     def abort_compaction(self) -> None:
         """Close and delete the open `.col`, if any: a failed or cancelled compaction.
-        The `.seg` stays, as it is."""
+        The `.seg` stays, as it is. ValueError, deleting nothing, once its
+        SegmentCompacted is durable: committed, the `.col` holds the segment.
+
+        A fact without its `.col` is a log recovery refuses, so a caller that
+        aborts on any failure (a failed retire, say) must not get there.
+        Options were letting the abort go ahead (a log that never starts
+        again) or ignoring it silently (the caller would believe the `.col`
+        gone); a raise says what happened. What remains is to retire.
+        """
         if (c := self._compaction) is None:
             return
+        if c.start in self._facts:
+            raise ValueError(f"the compaction of segment {c.start} is committed; retire it")
         self._compaction = None
         c.file.close()
         self._medium.delete(compacted_name(c.start))
@@ -1270,7 +1291,7 @@ class TenantLog:
                     f"yet the fact at LSN {r.lsn} says {fact.end}"
                 )
             named[fact.start] = fact
-        segs = (set(self._files) - self._cols) | self._beside
+        segs = set(self._files) - self._cols
         for start in sorted({*named, *self._found, *self._beside}):
             fact = named.get(start)
             col, file = self._found.get(start), None
@@ -1305,20 +1326,31 @@ class TenantLog:
         but of other records is not this segment.
         """
         file = self._medium.open(compacted_name(start))
+        try:
+            return self._what_is_beside(file, start, fact, chain), file
+        except BaseException:
+            # Refused: the handle goes with the refusal, not left open for
+            # the process (or the test) that recovers again.
+            file.close()
+            raise
+
+    def _what_is_beside(
+        self, file: RecordFile, start: int, fact: SegmentCompacted | None, chain: bytes | None
+    ) -> ColFound:
         if fact is None:
             records = file.recover(cut=False)
             head = list(itertools.islice(records, 1))
             records.close()
             if head:
                 self._check_col_header(head[0], start)
-            return ColFound(None), file
-        records = self._col_records(file, start)
-        if not compacted.is_complete(records):
-            return ColFound(None), file
-        list(compacted.expand(records))
-        if compacted.read_header(records[0]).chain_hash != chain:
+            return ColFound(None)
+        whole = self._col_records(file, start)
+        if not compacted.is_complete(whole):
+            return ColFound(None)
+        list(compacted.expand(whole))
+        if compacted.read_header(whole[0]).chain_hash != chain:
             raise WalCorrupted(f"the .col of segment {start} is not the segment beside it")
-        return ColFound(compacted.end_hash(records[-1][2])), file
+        return ColFound(compacted.end_hash(whole[-1][2]))
 
     def _resolve_compacted(
         self, start: int, has_seg: bool, col: ColFound | None, fact: SegmentCompacted | None
