@@ -26,13 +26,21 @@ _LISTENING = re.compile(r"gregoreo listening on (\S+):(\d+)\n")
 
 
 class ServeProcess:
-    """One `serve` child: its process, its port, and the lines it wrote to stderr."""
+    """One `serve` child: its process, its URL once bound, and the lines it wrote to stderr."""
 
-    def __init__(self, config: Path, data: Path, *, timeout: float = 20.0) -> None:
+    url: str | None = None  # set by the drain thread from the listening line
+
+    def __init__(
+        self, config: Path, data: Path, *, timeout: float = 20.0, wait: bool = True
+    ) -> None:
+        """Start it; with `wait`, until it is bound (an AssertionError if it never is).
+
+        `wait=False` returns at once, for a kill that should land in startup
+        or recovery.
+        """
         # stdout to DEVNULL: serve writes nothing there, and an unread pipe
         # could fill and block the child. stderr is drained by a thread for
-        # the same reason: besides the listening line, the store logs there
-        # (a traceback for every delivery round the Refusing notifier fails).
+        # the same reason: besides the listening line, the store logs there.
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "gregoreo", "serve", "--config", str(config)]
             + ["--data", str(data), "--port", "0"],
@@ -46,12 +54,10 @@ class ServeProcess:
         self._listening = threading.Event()
         self._drain = threading.Thread(target=self._read, daemon=True)
         self._drain.start()
-        if not self._listening.wait(timeout) or self.url is None:
+        if wait and (not self._listening.wait(timeout) or self.url is None):
             self.proc.kill()
             self._drain.join(10)
             raise AssertionError(f"serve did not start: {''.join(self.lines)}")
-
-    url: str | None = None
 
     def _read(self) -> None:
         assert self.proc.stderr is not None
@@ -64,8 +70,12 @@ class ServeProcess:
         self._listening.set()  # the process ended: stop waiting
 
     def kill9(self) -> None:
+        """SIGKILL it; it must have been running, and die of the signal, not on its own."""
+        assert self.proc.poll() is None, (
+            f"serve exited by itself with {self.proc.returncode}: {''.join(self.lines)}"
+        )
         self.proc.send_signal(signal.SIGKILL)
-        self.proc.wait(10)
+        assert self.proc.wait(10) == -signal.SIGKILL
         self._drain.join(10)
 
     def terminate(self) -> int:
@@ -76,28 +86,39 @@ class ServeProcess:
         return code
 
     def write(self, series: list[TimeSeries], timeout: float = 10.0) -> int:
-        """POST remote write; the HTTP status (an OSError if no answer came)."""
-        request = urllib.request.Request(
-            self.url + WRITE_PATH,
-            data=encode_write_request(series),
-            headers={
-                "Content-Type": "application/x-protobuf",
-                "Content-Encoding": "snappy",
-                "X-Prometheus-Remote-Write-Version": "0.1.0",
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as answer:
-                return answer.status
-        except urllib.error.HTTPError as error:
-            return error.code
+        assert self.url is not None
+        return write(self.url, series, timeout)
 
     def status(self) -> tuple[int, dict]:
-        try:
-            with urllib.request.urlopen(self.url + "/status", timeout=10) as answer:
-                return answer.status, json.loads(answer.read())
-        except urllib.error.HTTPError as error:
-            return error.code, json.loads(error.read())
+        assert self.url is not None
+        return status(self.url)
+
+
+def write(url: str, series: list[TimeSeries], timeout: float = 10.0) -> int:
+    """POST remote write to `url`; the HTTP status (an OSError if no answer came)."""
+    request = urllib.request.Request(
+        url + WRITE_PATH,
+        data=encode_write_request(series),
+        headers={
+            "Content-Type": "application/x-protobuf",
+            "Content-Encoding": "snappy",
+            "X-Prometheus-Remote-Write-Version": "0.1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
+            return answer.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
+def status(url: str) -> tuple[int, dict]:
+    """GET `url`/status: the HTTP status and the JSON body."""
+    try:
+        with urllib.request.urlopen(url + "/status", timeout=10) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
 
 
 def run_serve(config: Path, data: Path, timeout: float = 20.0) -> subprocess.CompletedProcess:

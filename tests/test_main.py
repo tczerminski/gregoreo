@@ -8,10 +8,12 @@ signals), and called by the test. Those marked `process` start the real
 step (`pytest -m process`, .github/workflows/ci.yml).
 """
 
+import errno
 import json
 import os
 import runpy
 import signal
+import socket
 import sys
 import threading
 import time
@@ -25,7 +27,8 @@ from gregoreo.application.delivery import Refusing
 from gregoreo.config import load_config
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.tenant_log import base_of
-from tests.serve_process import ServeProcess, run_serve, series
+from gregoreo.infrastructure.wal import WalCorrupted
+from tests.serve_process import ServeProcess, run_serve, series, status, write
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 
@@ -53,9 +56,9 @@ def tree(path: Path) -> list[tuple[str, int, int]]:
     )
 
 
-def refused(capsys, argv: list[str]) -> str:
-    """Run `main` expecting a refusal: exit 2 and exactly one line on stderr."""
-    assert main(argv) == 2
+def refused(capsys, argv: list[str], code: int = 2) -> str:
+    """Run `main` expecting a refusal: exit `code` and exactly one line on stderr."""
+    assert main(argv) == code
     out, err = capsys.readouterr()
     assert out == ""
     assert err.count("\n") == 1 and err.endswith("\n"), err
@@ -178,6 +181,78 @@ def test_module_runs_main(monkeypatch, capsys):
     assert "usage" in capsys.readouterr().err
 
 
+# --- Other failures before binding ---------------------------------------------
+
+
+def _raises(error: BaseException):
+    def fail(*args, **kwargs):
+        raise error
+
+    return fail
+
+
+@pytest.mark.parametrize(
+    ("error", "line"),
+    [
+        (
+            OSError(errno.ENOSPC, "No space left on device", "/d/audit.log"),
+            "No space left on device: /d/audit.log",
+        ),
+        (OSError(errno.EIO, "Input/output error"), "Input/output error"),
+    ],
+)
+def test_a_system_call_failing_while_the_store_opens_exits_70(
+    capsys, monkeypatch, config, data, error, line
+):
+    """A log failure, as under a batch: fail-stop's code, one line, never "None"."""
+    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(error))
+    err = refused(capsys, serve_argv(config, data), code=70)
+    assert err == f"data directory {data}: {line}\n"
+
+
+def test_any_system_call_failing_while_the_medium_opens_exits_2(capsys, monkeypatch, config, data):
+    monkeypatch.setattr(
+        "gregoreo.__main__.DiskMedium", _raises(OSError(errno.EIO, "Input/output error"))
+    )
+    err = refused(capsys, serve_argv(config, data))
+    assert err == f"data directory {data}: Input/output error\n"
+
+
+def test_a_corrupted_log_keeps_its_traceback_and_exit_1(monkeypatch, config, data):
+    # Whether corruption gets an exit code of its own is the user's call.
+    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(WalCorrupted("bad CRC")))
+    with pytest.raises(WalCorrupted):
+        main(serve_argv(config, data))
+
+
+def test_a_port_in_use_exits_2(capsys, config, data):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        argv = [*serve_argv(config, data)[:-1], str(port)]
+        err = refused(capsys, argv)
+    assert err.startswith(f"cannot listen on 127.0.0.1:{port}: ")
+    with DiskMedium(data, base_of):  # serve closed the store, main the medium
+        pass
+
+
+def test_an_os_error_after_binding_is_not_a_usage_error(monkeypatch, config, data):
+    """Only a failed bind is "cannot listen"; once bound, an OSError is a bug."""
+
+    class Bound:
+        server_address = ("127.0.0.1", 1)
+
+    def serve(store, host, port, ready):
+        store.close()
+        ready(Bound())
+        raise OSError(errno.EBADF, "Bad file descriptor")
+
+    monkeypatch.setattr("gregoreo.__main__.serve", serve)
+    with pytest.raises(OSError, match="Bad file descriptor"):
+        main(serve_argv(config, data), on_signal=lambda number, handler: None)
+
+
 # --- Serving, in this process ---------------------------------------------------
 
 
@@ -209,11 +284,9 @@ def test_sigterm_closes_store_and_medium_and_returns_0(capsys, config, data, num
     assert err.startswith("gregoreo listening on 127.0.0.1:") and err.count("\n") == 1
     url = "http://" + err.removeprefix("gregoreo listening on ").strip()
 
-    process = ServeProcess.__new__(ServeProcess)  # only its HTTP helpers
-    process.url = url
     now = int(time.time() * 1000)
-    assert process.write([series({"__name__": "temp", "host": "a"}, now, 0.95)]) == 204
-    assert process.status()[0] == 503  # the alert can't go out: Refusing
+    assert write(url, [series({"__name__": "temp", "host": "a"}, now, 0.95)]) == 204
+    assert status(url)[0] == 503  # the alert can't go out: Refusing
 
     signals.handlers[number](number, None)
     thread.join(10)

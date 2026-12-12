@@ -93,10 +93,32 @@ def test_delivered_transition_is_not_sent_again_after_restart(path):
     assert second.sent == []
 
 
+def test_a_failing_notifier_logs_one_warning_per_outage(caplog):
+    """WARNING (with the traceback) when delivery starts failing, DEBUG while it stays
+    down, and WARNING again for the next outage after DeliveryRestored."""
+    notifier = FlakyNotifier(down=True)
+    with (
+        open_memory_store(MemoryMedium(), [cpu_high()], notifier) as store,
+        caplog.at_level(logging.DEBUG, logger="gregoreo.application.store"),
+    ):
+        store.append(CPU, timestamp=1, value=1.0)  # FIRING: the outage starts
+        store.append(CPU, timestamp=2, value=1.0)
+        store.deliver()
+        notifier.down = False
+        store.deliver()  # delivered: DeliveryRestored
+        notifier.down = True
+        store.append(CPU, timestamp=3, value=0.1)  # RESOLVED: a new outage
+        store.deliver()
+    failed = [r for r in caplog.records if r.getMessage().startswith("notifier failed")]
+    assert [r.levelname for r in failed] == ["WARNING", "DEBUG", "DEBUG", "WARNING", "DEBUG"]
+    assert all(r.exc_info is not None for r in failed)
+    assert failed[0].getMessage() == "notifier failed; 1 transition(s) stay pending"
+
+
 def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(path, caplog):
     notifier = FlakyNotifier(down=True)
     with open_disk_store(path, projections=[cpu_high()], notifier=notifier) as store:
-        with caplog.at_level(logging.ERROR):
+        with caplog.at_level(logging.WARNING):
             fired = store.append(CPU, timestamp=1, value=1.0)  # must not raise
         assert notifier.sent == []
         assert [t.lsn for t in store.pending] == [fired]

@@ -14,7 +14,10 @@ Exit codes:
   work). One line on stderr naming the path; nothing is created.
 - 70 (EX_SOFTWARE) after a log failure: fail-stop through the writer
   (writer.exit_process), so the supervisor restarts the process and
-  recovery replays the log.
+  recovery replays the log. The same for a system call that fails while
+  the store opens (ENOSPC, EIO), with one line on stderr.
+- 1, with Python's traceback, for anything else, a corrupted log
+  (WalCorrupted) included.
 
 Its only output is one line on stderr once bound, `gregoreo listening on
 HOST:PORT`, which says the port when `--port 0` asked for any.
@@ -37,10 +40,15 @@ from gregoreo.infrastructure.http_ingest import serve
 from gregoreo.infrastructure.tenant_log import base_of
 
 EXIT_USAGE = 2
+EXIT_LOG_FAILURE = 70  # writer.exit_process's code
 
 
 class _Refused(Exception):
-    """`serve` can't start with these arguments: the one line to print, then exit 2."""
+    """`serve` can't start: the one line to print, and the code to exit with."""
+
+    def __init__(self, line: str, code: int = EXIT_USAGE) -> None:
+        super().__init__(line)
+        self.code = code
 
 
 def main(
@@ -66,7 +74,7 @@ def main(
         _serve(Path(args.config), Path(args.data), args.host, args.port, on_signal)
     except _Refused as refusal:
         print(refusal, file=sys.stderr)
-        return EXIT_USAGE
+        return refusal.code
     return 0
 
 
@@ -85,8 +93,8 @@ def _serve(
         medium = DiskMedium(data, base_of)
     except DirectoryLocked:
         raise _Refused(f"data directory in use: {data}") from None
-    except (FileNotFoundError, NotADirectoryError, PermissionError) as error:
-        raise _Refused(f"data directory {data}: {error.strerror}") from None
+    except OSError as error:  # missing, not a directory, unreadable, or its sync failed
+        raise _Refused(f"data directory {data}: {_reason(error)}") from None
     with medium:
         try:
             store = open_tenant_store(medium, config, Refusing())
@@ -98,10 +106,42 @@ def _serve(
             # between the check and the use, or this: the operation itself
             # is the test. Nothing was created, since the create is what
             # failed; recovery creates no file before its first one.
-            raise _Refused(f"data directory {data}: {error.strerror}: {error.filename}") from None
+            raise _Refused(f"data directory {data}: {_reason(error)}") from None
+        except OSError as error:
+            # ENOSPC, EIO and the like while recovering: the log failed, as
+            # it does under a batch, so the same code as fail-stop (70), and
+            # the supervisor restarts as it would then. Options were 2 (but
+            # nothing about the arguments is wrong, and a supervisor that
+            # gives up on usage errors would stop restarting a disk that
+            # recovers) or a traceback and Python's 1 (a code that says
+            # nothing). WalCorrupted is not caught: it keeps 1 and its
+            # traceback until the user decides whether corruption gets a
+            # code of its own.
+            raise _Refused(f"data directory {data}: {_reason(error)}", EXIT_LOG_FAILURE) from None
         # serve owns the store from here and closes it when it returns; the
         # medium (this `with`) closes after it, releasing the directory.
-        serve(store, host, port, ready=lambda server: _ready(server, on_signal))
+        bound = False
+
+        def ready(server: HTTPServer) -> None:
+            nonlocal bound
+            bound = True
+            _ready(server, on_signal)
+
+        try:
+            serve(store, host, port, ready=ready)
+        except OSError as error:
+            if bound:
+                raise
+            # The port is taken, or the host isn't this machine's: a usage
+            # error like a bad path (2). After binding, an OSError is a bug
+            # and keeps its traceback.
+            raise _Refused(f"cannot listen on {host}:{port}: {_reason(error)}") from None
+
+
+def _reason(error: OSError) -> str:
+    """The error's text, and the file it names if it names one (never "None")."""
+    reason = error.strerror or str(error)
+    return reason if error.filename is None else f"{reason}: {error.filename}"
 
 
 def _config(directory: Path) -> Config:
@@ -120,8 +160,7 @@ def _config(directory: Path) -> Config:
     except ValueError as error:  # its messages name the file at fault
         raise _Refused(f"config directory {directory}: {error}") from None
     except OSError as error:  # a file it can't read, e.g. EACCES
-        message = f"{error.strerror}: {error.filename}"
-        raise _Refused(f"config directory {directory}: {message}") from None
+        raise _Refused(f"config directory {directory}: {_reason(error)}") from None
 
 
 def _ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:
