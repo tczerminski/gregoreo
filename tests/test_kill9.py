@@ -134,11 +134,14 @@ def test_kill9_at_random_points_recovers(tmp_path):
 
     for kill in range(KILLS):
         if kill in STARTUP_KILLS:
-            # Mid-import, mid-recovery or just bound: a random moment within
-            # the time a start took last (about 0.1 s here; slower runners
-            # scale with it).
+            # Mid-import, mid-recovery or just bound. The first within 20 ms
+            # of Popen, before the interpreter and its imports can reach the
+            # bind, so `unbound_kills` below can't flake; the others within
+            # the time a start took last (about 0.1 s here), capped at 80 ms
+            # so one slow start doesn't push them all past the bind.
             process = ServeProcess(config, data, wait=False)
-            time.sleep(rng.uniform(0.0, startup))
+            first = kill == min(STARTUP_KILLS)
+            time.sleep(rng.uniform(0.0, 0.02 if first else min(startup, 0.08)))
             unbound_kills += process.url is None
             process.kill9()
         else:

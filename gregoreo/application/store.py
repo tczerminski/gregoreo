@@ -306,6 +306,9 @@ class TimeSeriesStore:
         self._log = log
         self._clock = clock
         self._retention = retention
+        # Whether this process has logged a delivery failure at WARNING yet
+        # (_deliver_round): an outage already open in the log still gets one.
+        self._warned_delivery = False
         self._registry = SeriesRegistry()
         self._projections = list(projections)
         self._checks = [p for p in self._projections if isinstance(p, Check)]
@@ -917,8 +920,14 @@ class TimeSeriesStore:
             # says delivery broke lost among thousands), rate-limiting by
             # time (a clock and a window to tune), or the problem's own
             # transitions (this): the same edges /status reports, so the log
-            # and the open problem agree on when it started.
-            level = logging.WARNING if isinstance(fact, DeliveryFailing) else logging.DEBUG
+            # and the open problem agree on when it started. Plus the first
+            # failed round of each process: after a restart the outage is
+            # already open in the log (no new DeliveryFailing), and without
+            # it the new process's logs would say nothing at all.
+            first = not self._warned_delivery
+            warn = first or isinstance(fact, DeliveryFailing)
+            self._warned_delivery = True
+            level = logging.WARNING if warn else logging.DEBUG
             logger.log(
                 level,
                 "notifier failed; %d transition(s) stay pending",

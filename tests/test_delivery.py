@@ -115,6 +115,25 @@ def test_a_failing_notifier_logs_one_warning_per_outage(caplog):
     assert failed[0].getMessage() == "notifier failed; 1 transition(s) stay pending"
 
 
+def test_a_restart_into_an_open_outage_logs_one_warning(caplog):
+    """The outage is open in the log, so no new DeliveryFailing: the new process
+    still warns once, on its first failed round, then DEBUG."""
+    medium = MemoryMedium()
+    with open_memory_store(medium, [cpu_high()], FlakyNotifier(down=True)) as store:
+        store.append(CPU, timestamp=1, value=1.0)
+        assert store.problems()  # delivery_failing is open
+    caplog.clear()
+    with (
+        caplog.at_level(logging.DEBUG, logger="gregoreo.application.store"),
+        open_memory_store(medium.crash(), [cpu_high()], FlakyNotifier(down=True)) as store,
+    ):
+        store.append(CPU, timestamp=2, value=1.0)
+        store.deliver()
+    failed = [r for r in caplog.records if r.getMessage().startswith("notifier failed")]
+    assert [r.levelname for r in failed] == ["WARNING", "DEBUG", "DEBUG"]
+    assert failed[0].exc_info is not None
+
+
 def test_failing_notifier_does_not_fail_append_and_delivery_is_retried(path, caplog):
     notifier = FlakyNotifier(down=True)
     with open_disk_store(path, projections=[cpu_high()], notifier=notifier) as store:
