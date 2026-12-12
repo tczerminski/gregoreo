@@ -904,8 +904,11 @@ def test_expand_refuses_a_series_whose_blocks_overlap_in_time():
 # expand reads a COL_BLOCK record as blocks that fill it, head to head
 # (compacted._framed_blocks), and the index as exactly those blocks. A range
 # read decodes only the blocks it picks, but holds the record it reads them
-# from to the same framing: what a full read refuses, a range read never
-# returns. Both files below have every CRC and the physical hash made right.
+# from to the same framing, and an entry to one of its blocks: what it
+# returns is correct data. It can still succeed on a file a full read
+# refuses (a sibling block that doesn't decode, damage in records it never
+# reads): the full read finds that. Both files below have every CRC and the
+# physical hash made right.
 
 
 def _range_read(col, series_ids, start_ts=0, end_ts=2**64) -> list[tuple[int, int, float]]:
@@ -945,7 +948,7 @@ def test_a_range_read_refuses_an_index_entry_inside_a_block():
     entry = compacted._entry(0, (offset, 12, len(inner)), times, values)
     streams[RecordType.COL_INDEX] = compacted._encode_index([entry])
     nested = _assemble(head, [_framed(0, inner)], streams)
-    with pytest.raises(WalCorrupted):
+    with pytest.raises(WalCorrupted, match="zstd frame in a column block"):
         list(expand(nested))
     with pytest.raises(WalCorrupted, match="names no block of its record"):
         _range_read(nested, {0})

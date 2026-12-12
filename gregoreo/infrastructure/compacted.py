@@ -746,8 +746,10 @@ def select(
     a `.col` is series ascending, a series' samples in log order. Only those
     blocks are read and decoded (read_block), each from its record, read
     once for the blocks it holds in a row. WalCorrupted for a block that
-    isn't where, or what, the index says, and for a record that isn't
-    blocks filling it, as `expand` frames it.
+    isn't where, or what, the index says, and for a record it reads that
+    isn't blocks filling it, as `expand` frames it. What it returns is
+    correct; that it returns is no proof the file is whole (a full read,
+    `expand`, checks the rest).
 
     The index picks the blocks, and a block's range decides by its entry:
     a block whose entry is wrong is either skipped (a read can't know
@@ -769,20 +771,32 @@ def select(
             continue
         if record is None or record[0] != entry.offset:
             record = _record_of(read, entry.offset, RecordType.COL_BLOCK, "block")
-            # The record framed as `expand` frames it: blocks head to head
-            # that fill it. read_block alone checks only the block the entry
-            # names, so a record with bytes past its last block (or an entry
-            # naming bytes inside a block that happen to decode as one) gave
-            # a range read samples from a record `expand` refuses. Options
-            # were: checking nothing more (a range read then returns data a
-            # full read refuses, against what this reader promises);
-            # decoding every block of the record (the whole record's zstd
-            # for one block, the cost the index exists to save); or this:
-            # walking the record's block heads, 12 bytes each, no zstd, once
-            # per record read, and holding the entry to one of them. The
-            # cost grows with the blocks per record: a few microseconds for
-            # a record of a few long blocks, about 0.3 ms at worst (a 64 KiB
-            # record of ~1700 one-sample blocks, ~35 one-block decodes).
+            # The rule: the record a range read decodes from must frame
+            # exactly as `expand` frames it (blocks head to head that fill
+            # it), and the entry must be one of those blocks. read_block
+            # alone checks only the block the entry names, so a record with
+            # bytes past its last block (or an entry naming bytes inside a
+            # block that happen to decode as one) gave a range read samples
+            # no block of the file holds as `expand` reads it.
+            #
+            # What this buys: whatever a range read returns is correct data
+            # (a block of the record's framing, decoded and held to its
+            # entry). What it does not: a range read can still succeed on a
+            # file a full read refuses. Damage elsewhere (a sibling block
+            # of this record that doesn't decode, blocks out of series
+            # order, a wrong value range, the packing rule, records the read
+            # never touches) is found by the full read, `verify` and
+            # recovery, not here.
+            #
+            # Options were: checking nothing more (a range read could return
+            # bytes that are no block of the file); decoding every block of
+            # the record (all its zstd to return one block: the cost the
+            # index exists to save); or this: walking the record's block
+            # heads, 12 bytes each, no zstd, once per record read. Its cost
+            # grows with the blocks per record: a few microseconds for a
+            # record of a few long blocks; about 0.3 ms, ~35 times one
+            # block's decode, when one block is wanted from a 64 KiB record
+            # of 1,722 one-sample blocks.
             places = set(_framed_blocks(record[2]))
         if (entry.within, entry.length) not in places:
             raise WalCorrupted(f"the .col's index names no block of its record at {entry.offset}")
