@@ -18,13 +18,15 @@ orders payloads by LSN too, but the codec checks on its own.
 Whatever stores the payloads (one record each, with its own CRC) owns
 detecting damage inside one; this owns the whole.
 
-Body: LSN|DELIVERED, CONFIG, CHECKS, LAST_TIMESTAMPS, OPEN_ALERTS, PENDING,
-HA_CONFIG, HA_LEADERS, PROBLEMS. Every collection is a u32 count and its
-items, written sorted (pending: in decision order), and the decoder refuses
-anything unsorted or duplicated, so decoding is exact: what decodes encodes
-back to the same payloads.
+Body: LSN|DELIVERED, CONFIG, CHECKS, LAST_TIMESTAMPS (each with its series'
+newest sample, if held), OPEN_ALERTS, PENDING, HA_CONFIG, HA_LEADERS,
+PROBLEMS, MANIFEST. Every collection is a u32 count and its items, written
+sorted (pending: in decision order; the manifest: oldest segment first), and
+the decoder refuses anything unsorted or duplicated, so decoding is exact:
+what decodes encodes back to the same payloads.
 """
 
+import itertools
 import math
 import struct
 import zlib
@@ -36,6 +38,7 @@ from gregoreo.domain import (
     DeliveryFailing,
     Labels,
     Recorded,
+    Sample,
     SeriesId,
 )
 from gregoreo.domain.checks.base import (
@@ -49,7 +52,7 @@ from gregoreo.domain.checks.base import (
     Notification,
 )
 from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.infrastructure.event_log import (
     RecordType,
     _decode_str,
@@ -66,11 +69,12 @@ from gregoreo.infrastructure.event_log import (
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
-# (problems as facts). Bumped, not appended to: an older snapshot is refused
+# (problems as facts), 4 since the newest samples and the manifest (local
+# recovery). Bumped, not appended to: an older snapshot is refused
 # by its number, plainly, rather than as a body that stops short of a
 # section. No reader of an older version is kept (no legacy formats, the
 # user's rule); nothing is deployed, so no log with one is meant to exist.
-_VERSION = 3
+_VERSION = 4
 _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32
 _POSITIONS = struct.Struct("<qq")  # LSN|DELIVERED
 _COUNT = struct.Struct("<I")
@@ -78,7 +82,20 @@ _FLAG = struct.Struct("<B")
 _AT = struct.Struct("<q")
 _U64 = struct.Struct("<Q")
 _I64 = struct.Struct("<q")
-_PAIR = struct.Struct("<QQ")  # SERIES_ID|TIMESTAMP
+# LAST_TIMESTAMPS: per series, ascending, SERIES_ID|TIMESTAMP|HAS_SAMPLE,
+# then VALUE_BITS|LSN when HAS_SAMPLE is 1: its newest sample still held, and
+# the LSN it was written at (local recovery, "Settled after the builder
+# check" 1). The sample's time is TIMESTAMP: the registry's newest held
+# sample is always at its series' newest time, so one time serves both, and
+# the encoder refuses a sample anywhere else. Options were a section of its
+# own keyed by series again (8 bytes more per series, and a second sorted
+# list to check against the first) or this: 1 byte per series and 16 more
+# per held sample, 17 for a series that holds one.
+# VALUE_BITS is the value's IEEE 754 bits ("<d" packs exactly those bytes):
+# a value is kept as written, NaN payloads, -0.0 and the infinities
+# included, so `latest` answers after a restart with the bits it had live.
+_STAMP = struct.Struct("<QQB")  # SERIES_ID|TIMESTAMP|HAS_SAMPLE
+_HELD = struct.Struct("<dQ")  # VALUE_BITS|LSN
 # HA_CONFIG: event_log.encode_ha_config's bytes, as in an HA_CONFIG_APPLIED
 # record (one format). HA_LEADERS: COUNT, then per cluster, ascending by
 # name: CLUSTER, LEADER (strings) and LAST_SEEN, a sample timestamp (u64).
@@ -98,6 +115,24 @@ _ALERT = struct.Struct("<BBBqQQBd")
 # or a snapshot. Options were a layout of the problem's own (a second
 # encoding of the same fact, to keep in step with the first) or this.
 _PROBLEM = struct.Struct("<QBI")
+# MANIFEST, the last section: COUNT, then per closed segment, oldest first and
+# contiguous (one's END the next's START), START|END|CHAIN_HASH|FORM|
+# PHYSICAL_HASH|HAS_NEWEST|NEWEST|SIZE. FORM 0 is a `.seg`, 1 a `.col`
+# (docs/adr/0040). A `.seg` has no physical hash: 32 zero bytes. No newest
+# sample time: HAS_NEWEST 0 and NEWEST 0. One encoding per entry, so the
+# decoder refuses any other and decoding stays exact.
+# Options were a manifest record of its own in the segment head (a second
+# frame for recovery to find and check beside the snapshot, though the
+# manifest is derived state at the snapshot's LSN like every other section)
+# or a section here, inside the snapshot's CRC and its canonical cut. And
+# SIZE for a `.seg` too, though it is END - START by construction (a `.seg`
+# holds exactly its records' bytes, tenant_log.base_of): omitting it would
+# save 8 bytes per entry but make the entry's shape depend on its form, and
+# keeping it gives the decoder one more redundancy to check (a SIZE that
+# disagrees is corruption), for a few hundred bytes per snapshot.
+_MANIFEST_ENTRY = struct.Struct("<QQ32sB32sBQQ")
+_SEG_FORM, _COL_FORM = 0, 1
+_NO_HASH = bytes(32)
 _ALERT_KIND, _REMOVED_KIND = 0, 1
 _ZERO = struct.pack("<d", 0.0)
 
@@ -144,9 +179,14 @@ def _encode_body(s: Snapshot) -> bytes:
     parts.append(_COUNT.pack(len(s.checks)))
     for identity, state in sorted(s.checks.items()):
         parts += [_encode_str(identity), _COUNT.pack(len(state)), state]
+    _check_newest_samples(s)
     parts.append(_COUNT.pack(len(s.last_timestamps)))
     for series_id, timestamp in sorted(s.last_timestamps.items()):
-        parts.append(_PAIR.pack(series_id, timestamp))
+        held = s.newest_samples.get(series_id)
+        parts.append(_STAMP.pack(series_id, timestamp, held is not None))
+        if held is not None:
+            sample, lsn = held
+            parts.append(_HELD.pack(sample.value, lsn))
     parts.append(_COUNT.pack(len(s.open_alerts.decided)))
     for identity, group, lsn, state in s.open_alerts.decided:
         parts += [
@@ -166,6 +206,57 @@ def _encode_body(s: Snapshot) -> bytes:
     for entry in sorted(s.problems, key=lambda entry: entry.lsn):
         rtype, payload = _encode_problem(entry.event)
         parts += [_PROBLEM.pack(entry.lsn, rtype, len(payload)), payload]
+    if s.manifest and s.manifest[-1].end > s.lsn:
+        raise ValueError(f"manifest ends after its snapshot: {s.manifest[-1].end} > {s.lsn}")
+    parts.append(encode_manifest(s.manifest))
+    return b"".join(parts)
+
+
+def _check_newest_samples(s: Snapshot) -> None:
+    # The encoder refuses what the decoder would (a sample after the
+    # snapshot) or could not even write (a sample off its series' time,
+    # which the layout has no place for), so that what encodes decodes back
+    # to itself. A sample with no series in LAST_TIMESTAMPS has no row.
+    for series_id, (sample, lsn) in s.newest_samples.items():
+        if series_id not in s.last_timestamps:
+            raise ValueError(f"newest sample of series {series_id}, not in last_timestamps")
+        if sample.timestamp != s.last_timestamps[series_id]:
+            raise ValueError(
+                f"newest sample of series {series_id} at time {sample.timestamp}, "
+                f"not its series' {s.last_timestamps[series_id]}"
+            )
+        if lsn >= s.lsn:
+            raise ValueError(f"newest sample at LSN {lsn} not below its snapshot's {s.lsn}")
+
+
+def encode_manifest(entries: Sequence[ManifestEntry]) -> bytes:
+    """The MANIFEST section; ValueError for entries `decode_manifest` would refuse.
+
+    Public, with `decode_manifest`, so the section can be fuzzed on its own;
+    `encode` writes it as the snapshot's last section.
+    """
+    for older, newer in itertools.pairwise(entries):
+        if older.end != newer.start:
+            raise ValueError(f"manifest entries not contiguous: {older.end} then {newer.start}")
+    parts = [_COUNT.pack(len(entries))]
+    for e in entries:
+        if not e.compacted and e.size != e.end - e.start:
+            raise ValueError(f"a .seg of size {e.size}, not end - start {e.end - e.start}")
+        try:
+            parts.append(
+                _MANIFEST_ENTRY.pack(
+                    e.start,
+                    e.end,
+                    e.chain_hash,
+                    _COL_FORM if e.compacted else _SEG_FORM,
+                    e.physical_hash or _NO_HASH,
+                    e.newest_timestamp is not None,
+                    e.newest_timestamp or 0,
+                    e.size,
+                )
+            )
+        except struct.error as error:
+            raise ValueError(f"manifest entry can't be encoded: {error}") from None
     return b"".join(parts)
 
 
@@ -288,8 +379,19 @@ def _decode_body(r: _Reader) -> Snapshot:
     checks = r.items(lambda: (r.string(), r.raw(r.unpack(_COUNT)[0])))
     _strictly_ascending([identity for identity, _ in checks], "checks")
 
-    timestamps = r.items(lambda: r.unpack(_PAIR))
-    _strictly_ascending([series_id for series_id, _ in timestamps], "timestamps")
+    def stamp():
+        series_id, timestamp, has_sample = r.unpack(_STAMP)
+        if has_sample > 1:
+            raise WalCorrupted(f"bad newest-sample flag {has_sample} in a snapshot")
+        if not has_sample:
+            return series_id, timestamp, None
+        value, written = r.unpack(_HELD)
+        if written >= lsn:
+            raise WalCorrupted(f"a newest sample written after its snapshot, at LSN {written}")
+        return series_id, timestamp, (Sample(timestamp, value), written)
+
+    timestamps = r.items(stamp)
+    _strictly_ascending([series_id for series_id, _, _ in timestamps], "timestamps")
 
     def decided():
         identity, group = r.string(), r.labels()
@@ -327,18 +429,73 @@ def _decode_body(r: _Reader) -> Snapshot:
         if key is None or key in seconds or entry.event.failed_lsn >= first.event.failed_lsn:
             raise WalCorrupted("two open problems of one kind and subject in a snapshot")
         seconds.add(key)
+    manifest = _decode_manifest(r)
+    if manifest and manifest[-1].end > lsn:
+        raise WalCorrupted(f"manifest ends after its snapshot: {manifest[-1].end} > {lsn}")
     return Snapshot(
         lsn,
         dict(checks),
         tuple(pending),
         delivered,
         OpenAlertsState(tuple(decided_entries), tuple(closed)),
-        {SeriesId(series_id): timestamp for series_id, timestamp in timestamps},
+        {SeriesId(series_id): timestamp for series_id, timestamp, _ in timestamps},
         config,
         ha_config,
         dict(leaders),
         tuple(problems),
+        {SeriesId(series_id): held for series_id, _, held in timestamps if held is not None},
+        manifest,
     )
+
+
+def decode_manifest(data: bytes) -> tuple[ManifestEntry, ...]:
+    """The entries `encode_manifest` wrote; WalCorrupted for anything else.
+
+    It has no snapshot LSN, so the last entry's END is checked by `decode`.
+    """
+    reader = _Reader(data, 0)
+    entries = _decode_manifest(reader)
+    if reader.pos != len(data):
+        raise WalCorrupted("trailing bytes in manifest")
+    return entries
+
+
+def _decode_manifest(r: _Reader) -> tuple[ManifestEntry, ...]:
+    entries = tuple(r.items(lambda: _decode_manifest_entry(r)))
+    for older, newer in itertools.pairwise(entries):
+        if older.end != newer.start:
+            raise WalCorrupted(f"manifest entries not contiguous: {older.end} then {newer.start}")
+    return entries
+
+
+def _decode_manifest_entry(r: _Reader) -> ManifestEntry:
+    start, end, chain, form, physical, has_newest, newest, size = r.unpack(_MANIFEST_ENTRY)
+    # One encoding per entry, so decoding stays exact: a known form, a flag
+    # of 0 or 1, zeros where nothing is held, and a `.seg`'s size its range.
+    if form not in (_SEG_FORM, _COL_FORM):
+        raise WalCorrupted(f"unknown segment form {form} in a manifest")
+    if has_newest > 1:
+        raise WalCorrupted(f"bad newest flag {has_newest} in a manifest")
+    if not has_newest and newest != 0:
+        raise WalCorrupted("a newest time where there is none in a manifest")
+    if form == _SEG_FORM and physical != _NO_HASH:
+        raise WalCorrupted("a physical hash on a .seg in a manifest")
+    if form == _SEG_FORM and size != end - start:
+        raise WalCorrupted(f"a .seg of size {size} in a manifest, not end - start {end - start}")
+    try:
+        return ManifestEntry(
+            start,
+            end,
+            chain,
+            form == _COL_FORM,
+            physical if form == _COL_FORM else None,
+            newest if has_newest else None,
+            size,
+        )
+    except ValueError as error:
+        # An empty or reversed range, or a `.col` of size 0: the entry's own
+        # checks, as corruption here, not a crash (no ValueError escapes).
+        raise WalCorrupted(f"a manifest entry not as we write them: {error}") from None
 
 
 def _decode_problem(r: _Reader) -> Recorded[CheckQuarantined] | Recorded[DeliveryFailing]:

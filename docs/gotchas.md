@@ -24,6 +24,26 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   candidate for later, not scheduled.
 - **Where:** README ("remote write"), ADR [0033](adr/0033-remote-write-ingestion.md).
 
+### A resend older than the hot tail is refused as late
+
+- **You might expect:** a sample sent again (a sender's retry) is accepted as a
+  duplicate as long as it is retained, as it was before.
+- **What happens:** a resend is a duplicate (204, nothing written) only if
+  the registry still holds that sample: the hot tail (the newest closed
+  segment and the active one) and each series' newest sample. A resend of an
+  older sample is refused as out of order (`OutOfOrderSample`, a 400 on
+  remote write), live and after a restart alike. The sample is still in the
+  log and readable (`read_series`); only the resend is refused.
+- **Why:** memory is bounded by the hot tail, not the TTL, and a restart
+  replays only the hot tail; holding every retained sample to recognize
+  old resends would make memory grow with the TTL again and make live and
+  restart decide differently. Prometheus and vmagent resend within minutes,
+  and the hot tail at 64 MiB covers hours.
+- **Where:** `SeriesRegistry` (`_is_duplicate`, `roll`) and `Series.value_at`,
+  ADR [0042](adr/0042-local-recovery.md) ("The behaviour that changes for
+  users"), [0029](adr/0029-retention-ttl-per-tenant.md) (amendment, local
+  recovery).
+
 ### One bad sample does not fail its batch
 
 - **You might expect:** a batch (a scrape, a remote-write request) is accepted or
@@ -53,15 +73,34 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What happens:** it replays only the samples from the start of the newest
   closed segment onward (the "hot tail"), on subscribe and on restart alike.
   Older samples are still stored and readable; they just don't reach checks.
-  Series definitions, dropped series and HA leader changes still come from
-  the whole log. A check restored from a snapshot keeps its saved memory.
+  Series definitions and drops below the hot tail come from the catalog,
+  HA leaders from the hot tail's snapshot, and both then from the hot tail
+  itself. A check restored from a snapshot keeps its saved memory.
 - **Consequence:** a check with a long window (say `for_duration` longer than a
   segment's span) may start without the history that would let it fire at
   once. It fires once enough new samples arrive.
 - **Why:** checks work on fresh data, and compacted history (`.col`) never has
   to be decoded for alerting.
 - **Where:** ADR [0040](adr/0040-compacted-segments.md) ("The hot tail"), which narrows ADR
-  [0029](adr/0029-retention-ttl-per-tenant.md).
+  [0029](adr/0029-retention-ttl-per-tenant.md); [0042](adr/0042-local-recovery.md)
+  (a start reads only the hot tail).
+
+### A plain projection warms up from the hot tail too
+
+- **You might expect:** a projection that isn't a check (one you `subscribe`
+  in a test or an embedding) sees every retained event when it starts.
+- **What happens:** like a check, it gets the hot tail: the catalog's
+  definitions and drops below it, then every event from the newest closed
+  segment on. The same on `subscribe` and after a restart.
+- **What to do:** a projection that needs the whole retained log reads it
+  through `read_series`.
+- **Why:** a restart replays only the hot tail, and live must not see more
+  than a restart would. Production subscribes only checks.
+- **Watch out (tests):** a full-read store (`TenantLog(full_read=True)`)
+  replays the whole log into a plain projection, so it is no oracle for how
+  one warms up.
+- **Where:** `TimeSeriesStore.subscribe`, ADR [0042](adr/0042-local-recovery.md)
+  ("The replay crosses every start").
 
 ### A check removed from config and added back is a new check
 
@@ -150,7 +189,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   stopped writing doesn't roll, so its old segments stay on disk. What it
   answers is not affected: `latest` and `read_series` skip a sample older
   than the clock minus the TTL whenever they are asked, and the samples of a segment a disk
-  limit deleted (within the TTL) leave memory with it, so neither `latest`
+  limit deleted (within the TTL) leave memory with its `RetentionForced`, so neither `latest`
   nor a resend's duplicate check finds them. The store answers exactly
   what a store restarted at that moment would.
 - **Why:** retention runs on the store's own write path, with no timer (the
@@ -167,36 +206,192 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   (`tests/test_compaction_store.py`) and fixed as ADR 0029's amendment
   records.
 
-### A damaged oldest segment stops a disk-limit deletion, with its fact written
+### Retention deletes a segment the start never read without reading it
 
-- **You might expect:** a segment about to be deleted can't matter any more, so
-  damage in it is skipped, or the deletion leaves no trace.
-- **What happens:** the log's delete reads the segment first (its catalog
-  check and each series' newest time, which the store trims memory by). On
-  damage it raises WalCorrupted before deleting anything, and the store
-  stops. The RetentionForced naming the segment is already written and
-  synced; a restart replays that segment too and refuses it the same way.
-  Damage in the next segment doesn't matter here: only the deleted one is
-  read.
-- **What "damage" means for a `.col`:** its delete decodes no block
-  (`compacted.skim`). It checks the file's records and offsets, the
-  physical hash, the layout, the index order, and the definitions and
-  drops put back at their LSNs; it takes the newest times from the index.
-  So every torn or flipped byte stops it, a block's included (the physical
-  hash covers them), but a block forged past the hash (resealed) is
-  deleted unseen, and a forged index entry trims memory by a wrong time
-  until the next start, which refuses the file.
-- **Why:** deleting a segment it couldn't read would let memory keep samples a
-  restart wouldn't have, and skip the catalog check that keeps series from
-  coming back. Reading before the fact would read the segment twice for the
-  same outcome (the restart refuses either way). Not decoding the blocks:
-  retention runs on the writer thread, and decoding an 8 MiB segment's
-  blocks took 1.66 s there (0.12 s skimmed), a stall per deleted segment.
+- **You might expect:** a segment about to be deleted is read first, so damage
+  in it stops the deletion.
+- **What happens:** it depends on whether this process read the segment.
+  - **One a local start skipped** (older than the hot tail, never read by a
+    query since) is deleted by its `RetentionForced` unread. Damage inside
+    it goes with it, unseen; so does the delete's catalog check (no
+    definition or drop the catalog lacks), which now guards only segments
+    this process read.
+  - **One this process read** (the hot tail as it ages, or one a query
+    read) is read once more for the catalog check. On damage the delete
+    raises `WalCorrupted` before anything is deleted, and the store stops;
+    the `RetentionForced` is already written and synced, and the next start
+    completes the deletion by that fact without reading the segment again.
+- **What "damage" means for a `.col` read here:** the delete decodes no block
+  (`compacted.skim`): it checks the file's records and offsets, the physical
+  hash, the layout, the index order, and the definitions and drops put back
+  at their LSNs. Every torn or flipped byte stops it; a block forged past
+  the hash (resealed) is deleted unseen.
+- **Why:** reading an old segment at its deletion could refuse a log after a
+  start had already repaired it, which breaks "a refused start leaves the
+  medium as found"; damage older than the hot tail is `gregoreo verify`'s
+  to find. The catalog guard holds by construction (WAL first, then the
+  catalog, reconciled at every start). Not decoding blocks: retention runs
+  on the writer thread, and an 8 MiB segment's blocks took 1.66 s there
+  (0.12 s skimmed).
 - **Where:** `TenantLog.delete_segment`, `TimeSeriesStore._delete_segment`,
-  `compacted.skim`; ADR [0040](adr/0040-compacted-segments.md) ("Retention
-  deletes a `.col` without decoding a block");
-  `test_a_corrupt_deleted_segment_stops_the_store_and_the_restart_refuses`,
+  `compacted.skim`; ADR [0042](adr/0042-local-recovery.md) ("Retention
+  deletes an unread segment unread"), [0040](adr/0040-compacted-segments.md);
+  `test_retention_deletes_a_damaged_older_segment_without_reading_it`,
+  `test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_it`,
   `test_skim_does_not_see_a_forged_block_body`.
+
+### A start reads only the hot tail and trusts what it doesn't read
+
+- **You might expect:** a start checks the whole log, as it did.
+- **What happens:** a start reads the catalog, the newest closed segment and
+  the active one (the hot tail), and their snapshots. Every older segment is
+  checked against the manifest in the active segment's snapshot by name
+  (so its form, `.seg` or `.col`) and size, without being read. A segment
+  missing, extra, of the other form or of another size is refused (exit
+  65). What passes a start, and only `gregoreo verify` finds:
+  - an older segment replaced by another of the same size and form (inside
+    the hot tail it is refused: the hot tail is read; a `.seg` is refused
+    by compaction's seal too, whose `.col` carries another chain hash than
+    the manifest's, and the job fails at every retry until retention
+    deletes it);
+  - a `.col` whose blocks don't hash to its fact, or that breaks the chain;
+  - catalog entries for segments older than the hot tail that disagree with
+    them;
+  - an older snapshot whose HA leaders or manifest disagree with its log.
+- **What to do:** run `gregoreo verify` after anything that touched the disk
+  (a restore, a disk error, a copy).
+- **Why:** start time and memory no longer grow with the TTL, and once old
+  segments are in cold storage a start fetches none of them. The user chose
+  this (option (b)) on condition of exhaustive testing; a local start is
+  held to a full read at every step of an equivalence machine.
+- **Where:** `TenantLog.recover`, `_check_files`; ADR [0042](adr/0042-local-recovery.md)
+  ("What a local start trusts"); `test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone`.
+
+### The HA seed is trusted at start
+
+- **You might expect:** a start checks the HA leaders it starts from against
+  the log that led to them, as every start did.
+- **What happens:** the leaders come from the newest closed segment's
+  snapshot and are trusted, like every other field of a snapshot; the
+  changes after it are checked against them. The changes that led to that
+  snapshot are in segments a start doesn't read. `gregoreo verify` compares
+  every retained snapshot's leaders with the replay.
+- **Where:** ADR [0034](adr/0034-ha-pairs-a-leader-per-cluster.md) (amendment),
+  [0042](adr/0042-local-recovery.md).
+
+### Damage in an older segment is found by its first reader, not at start
+
+- **What happens:** a segment the start skipped is recovered strictly the
+  first time something reads it: a query (`read_series`), or `replay` below
+  the hot tail. Its frames, CRCs and header (this log, this start) are
+  checked then, and damage there raises `WalCorrupted` to that reader. Its
+  physical hash and its chain are not: those are `verify`'s.
+- **Why:** "verified when read", the same rule cold segments will follow
+  once they are fetched on read.
+- **Where:** `TenantLog._file`, ADR [0042](adr/0042-local-recovery.md);
+  `test_a_damaged_older_segment_is_found_by_its_first_reader`.
+
+### A damaged `.seg` older than the hot tail holds up compaction, not the start
+
+- **What happens:** the start doesn't read it, so it starts. The compactor's
+  child reads it and fails on every retry, a WARNING per retry delay naming
+  the segment; every newer segment waits behind it (head-of-line) until
+  retention deletes it. The same for a `.seg` replaced by another of the
+  same size whose records all read: the build succeeds, the seal refuses
+  its `.col` (its chain hash is not the manifest's), and the job is aborted.
+- **What to do:** a WARNING that names the same segment again and again is a
+  reason to run `gregoreo verify`.
+- **Where:** ADR [0042](adr/0042-local-recovery.md), [0040](adr/0040-compacted-segments.md)
+  ("Who builds, who writes, who commits").
+
+### Every retained segment holds a file descriptor
+
+- **You might expect:** a local start reads two segments, so it holds two
+  files open.
+- **What happens:** it opens every retained segment, to check its name,
+  form and size, and keeps each open for the process's life; each roll
+  adds one. With `RLIMIT_NOFILE` below the segment count plus a few (the
+  catalog, the audit log, the lock), a start or the next roll fails with
+  `EMFILE` (exit 70). Linux's default soft limit, 1,024, is reached at
+  about 1,000 samples/s kept a month in 64 MiB segments.
+- **What to do:** raise the limit for `serve` (systemd: `LimitNOFILE=`)
+  above the segments the TTL retains, with room to spare.
+- **Why:** older segments are opened once and read on demand through the
+  open file; opening them on demand instead is a change of its own, due
+  before cold storage. On master too.
+- **Where:** `TenantLog.recover` (`self._files`), ADR
+  [0042](adr/0042-local-recovery.md) "Measurements".
+
+### Memory holds the hot tail, even with no retention at all
+
+- **You might expect:** a store opened without a TTL keeps every sample in
+  memory, as it once did.
+- **What happens:** at every roll the registry drops each series' samples
+  older than the new hot tail, keeping only its newest sample. The log and
+  `read_series` keep everything; memory doesn't. `latest` and the out-of-order
+  guard are unaffected.
+- **Why:** a restart replays only the hot tail, so live holds the same.
+- **Where:** `SeriesRegistry.roll`, `Series.roll`, ADR [0042](adr/0042-local-recovery.md)
+  ("Memory is the hot tail").
+
+### A series' old newest sample stays in memory until the next roll
+
+- **What happens:** a series keeps its newest sample past the hot tail (so
+  `latest` still answers). When it gets a new sample, it holds both, the old
+  one and the new one, until the next roll drops the old one. So the samples
+  held are at most the hot tail's plus one per series, not the hot tail's
+  exactly.
+- **Where:** `Series` (its marks), ADR [0042](adr/0042-local-recovery.md); the
+  time-lapse asserts the bound every simulated hour (`_held_bounded`,
+  `tests/test_compaction_store.py`).
+
+### Every TTL deletion writes a fact and an audit entry
+
+- **You might expect:** only forced deletions (a disk limit) leave a trace.
+- **What happens:** every deletion of a segment by retention is a
+  `RetentionForced` record before its file goes, with `reason` `"ttl"` or
+  `"max_disk_bytes"`, and one audit entry: one each per segment deleted.
+  The name is older than the TTL reason. A log with a TTL therefore has
+  more records than the same input without one, and LSNs after them shift.
+- **Why:** each snapshot carries a manifest of the closed segments, which
+  must follow from the snapshot plus the facts after it.
+- **Where:** `TimeSeriesStore._forget`, ADR [0042](adr/0042-local-recovery.md)
+  ("Every deletion is a fact"), [0029](adr/0029-retention-ttl-per-tenant.md)
+  (amendment).
+
+### A start never rolls, even when its active segment is full
+
+- **What happens:** a start delivers but doesn't roll. A segment that facts
+  filled (a roll's retention, a compaction's commit) stays the active one,
+  past its size, until the next batch rolls it; so does a batch a crash left
+  between its write and its roll. An idle tenant's TTL pass waits for its
+  next batch after a restart.
+- **Why:** live rolls such a segment only at the next batch, and a restart
+  must answer what live would (durable LSN, manifest, hot tail, resend
+  decisions).
+- **Where:** `TimeSeriesStore.__init__` (its last line), ADR
+  [0042](adr/0042-local-recovery.md) ("A start never rolls"),
+  [0029](adr/0029-retention-ttl-per-tenant.md) (amendment);
+  `test_a_restart_after_facts_filled_the_segment_answers_as_live`.
+
+### The audit log is still read whole at every start
+
+- **What happens:** a start reads `audit.log` from its first record, and the
+  audit is never deleted, so this part of start time grows with the log's
+  lifetime (not with the TTL), by an entry per TTL deletion among others.
+- **Why it's left:** cutting the audit into files a start no longer reads
+  belongs with cold storage, out of scope for local recovery.
+- **Where:** ADR [0031](adr/0031-audit-log.md) (Consequences),
+  [0042](adr/0042-local-recovery.md) ("Not in scope").
+
+### A data directory from before local recovery is refused
+
+- **What happens:** `serve` and `verify` exit 65 on a log whose snapshots are
+  version 3 or older ("unknown snapshot version 3"), or whose
+  `SegmentCompacted` has no size. No reader of an older format is kept.
+- **What to do:** start such a tenant from an empty data directory.
+- **Where:** `snapshot_codec._VERSION`, ADR [0042](adr/0042-local-recovery.md)
+  ("Older logs are refused").
 
 ### A compaction cancelled by retention answers False, not an error
 
@@ -348,8 +543,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 ### A range read checks only what it reads
 
-- **You might expect:** reading from a `.col` checks the whole file, as recovery
-  does.
+- **You might expect:** reading from a `.col` checks the whole file, as a full
+  read (`gregoreo verify`) does.
 - **What happens:** `read_series` reads a `.col`'s end, index and header, and
   the blocks its index picks, each record under its CRC. It doesn't check the
   physical hash or the blocks it skips. The index must be in the order its
@@ -360,16 +555,29 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   omission: an entry left out of the index, or one whose time range makes
   the read skip its block, leaves those samples out of the answer. A
   sample is never returned twice or out of order.
+- **A record it reads must frame whole:** each `COL_BLOCK` record a range
+  read decodes from must be blocks head to head that fill it, as `expand`
+  frames it, and the entry must name one of those blocks. So a read refuses
+  a record whose blocks don't fill it, or an entry that names no block of
+  it, even when the block it wants is intact. Damage inside another
+  block's body is not seen: the read returns correct data and succeeds. A
+  successful range read is no proof the file is whole.
 - **Why:** checking the whole file would decode every block, which the index
-  exists to avoid. Every `.col` is checked whole, index against blocks
-  included (`compacted.expand`), by its builder before it is committed and by
-  every recovery after. While `serve` runs, bit rot in what a read touches is
-  caught by each record's CRC; changed bytes under a CRC that still matches
-  are a forgery (see below), not rot.
+  exists to avoid; framing a record walks its 12-byte block heads, no zstd
+  (at worst about 35 times one block's decode, for one block wanted from a
+  record of 1,722 one-sample blocks). Every `.col` is checked whole, index
+  against blocks included (`compacted.expand`), by its builder before it is
+  committed, and afterwards by `gregoreo verify`: a start no longer reads
+  it. While `serve` runs, bit rot in what a read touches is caught by each
+  record's CRC; changed bytes under a CRC that still matches are a forgery
+  (see below), not rot.
 - **Where:** `compacted.read_tail`, `compacted.select` and `compacted.read_block`
   in `gregoreo/infrastructure/compacted.py`; fuzzed in
   `tests/test_fuzz_decoders.py`,
-  `test_every_reader_refuses_a_block_whose_times_do_not_strictly_increase`.
+  `test_every_reader_refuses_a_block_whose_times_do_not_strictly_increase`;
+  the framing rule in ADR [0040](adr/0040-compacted-segments.md) (amendment):
+  it fixed a bug present since compaction was merged, where a range read
+  returned a block `expand` refused.
 
 ### The `.col` hash detects damage, it doesn't prove origin
 
@@ -406,6 +614,55 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 - **Where:** ADR [0003](adr/0003-sync-every-record-and-torn-tail-recovery.md),
   [0039](adr/0039-the-disk-medium.md).
+
+### `gregoreo verify` is the full check a start skips, and runs beside `serve`
+
+- **What happens:** `python -m gregoreo verify --data DIR [--config DIR]`
+  reads every retained segment as a full-read start does and writes
+  nothing: no lock, no sync, no file created or deleted, on any medium.
+- **Exit codes:**
+
+  | code | meaning |
+  |---|---|
+  | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
+  | 65 | a mismatch, naming the segment and the check (`segment S: ...`) |
+  | 75 | the log changed under every pass (a busy `serve`): nothing found damaged, run it again later |
+  | 2 | unusable arguments, an unreadable segment (EACCES), or no log: none of the log's files, or one caught mid-creation, which holds nothing acknowledged. A catalog and audit log whose segments are all gone is 65, as for `serve` |
+  | 70 | any other disk error (EIO) |
+  | 1 | anything else, with a traceback: a bug |
+
+- **Beside `serve`, files go while it reads.** Retention deletes, a
+  compaction retires a `.seg`, a restart of `serve` deletes an aborted
+  `.col` or a stale catalog generation. A pass opens every file before it
+  reads any, and a file it opened stays readable after `serve` unlinks it:
+  a segment that goes after that was read whole, and is accepted, without
+  reading anything again, when the manifest read afresh at the end says a
+  fact deleted or retired it. One no fact explains (an operator's `rm`,
+  of the active segment too) is 65 at once: `read, then gone, and no fact
+  says it went`. If that fresh read meets a deletion in progress, the pass
+  is read again. A `.col` committed during the pass (its fact read by the
+  pass) is read late, once the whole replay is done, not trusted unread.
+  A pass that failed while the log moved for another reason (a file gone
+  between the listing and its open, a late `.col` deleted before it was
+  opened) is read again, up to 3 passes, when a fresh local read of the
+  manifest shows the log moved or accepts the directory as it is now. "The
+  log changed under verify 3 times" means a busy `serve` kept moving it
+  that way: exit 75, not 65; run it again (the message names the last
+  pass's refusal).
+- **Without `--config`** no check's snapshot section is decoded by its check
+  type (the snapshot codec still frames it as bytes), so a section only its
+  check would refuse passes. The output says so: the success line ends
+  `; check sections checked at the codec level only (no --config)`, and
+  `VerifyReport.sections_restored` is False. Give the tenant's config to
+  check them.
+- **The report:** `N` counts a segment whose deletion fact is durable and whose
+  delete a crash cut short (the next start finishes it). `END` is where the
+  valid records end: a torn tail, which the next start cuts, is accepted and
+  not counted.
+- **Refusals name the segment**, `segment S: ...`, for a start's refusals too.
+- **Where:** `gregoreo/__main__.py`, `verify_log` in `gregoreo/__init__.py`,
+  ADR [0042](adr/0042-local-recovery.md) ("`gregoreo verify`");
+  `tests/test_verify.py`.
 
 ## Testing gregoreo
 
@@ -501,3 +758,119 @@ test here, and to the Rust port, which is tested against this version.
 - **Rule:** when a model and the store disagree, find out which one is wrong
   before changing either, and write the answer into the model's docstring.
 - **Where:** `tests/test_snapshots.py`.
+
+### Hypothesis can't `@example` a test that draws with `st.data()`
+
+- **What happened:** the fuzz found a `.col` whose damaged block record a
+  range read accepted and `expand` refused, in a test that draws its input
+  with `st.data()`. Hypothesis refuses an explicit `@example` on such a test,
+  so the found input can't be pinned there.
+- **Rule:** pin the input as an `@example` on a sibling test that takes the
+  same input as plain arguments, and check that it fails before the fix.
+- **Where:** `tests/test_fuzz_decoders.py`
+  (`test_any_col_records_read_selectively_exactly_or_are_corruption`, beside
+  `test_a_damaged_col_reads_selectively_exactly_or_is_corruption`).
+
+### A mutant that changes nothing observable is not a gap in the tests
+
+- **What happened:** a mutant made a start warm a newly added check from the
+  oldest retained segment instead of the hot tail. Every test stayed green:
+  the check was an N-of-M over its last 3 samples, so warming it on more
+  history ends in the same state. It is an equivalent mutant there, not a
+  missed bug.
+- **Rule:** before adding a test for a surviving mutant, ask whether any
+  input can tell it apart; if none can for that check type, record why
+  rather than write a test that can't fail.
+- **Where:** the time-lapse in `tests/test_compaction_store.py`
+  (`_against_full_read`, whose comment says what each comparison catches).
+
+### A structural test proves a call is made, not that it is needed
+
+- **What happened:** a test pins that every deleting crash sweep cuts the
+  `fsync`, the `sync_directory` and the `unlink`, so the directory sync
+  after an unlink is made. Once a start deleted unread segments by their
+  facts, a store-level sweep with that sync removed passed: the next start
+  re-deletes the resurrected segment, so the store never sees it. Only a
+  sweep that reads the log itself, before any store repairs it, shows the
+  harm (the log reads back samples a durable fact removed), and that is
+  what any log-level reader in the window (`verify`, a tool) would see.
+- **Rule:** for each durability call, keep a behavioural test that fails
+  without it, observed below whatever repairs the damage. A structural
+  test that the call happens is not that.
+- **Where:** `tests/test_compaction_crashes.py`
+  (`test_the_delete_sweep_catches_a_forgotten_unlink_sync`),
+  `tests/test_disk_crashes.py`
+  (`test_a_forgotten_unlink_sync_is_repaired_by_its_deletion_fact`),
+  `tests/test_manifest_crashes.py`
+  (`test_every_deleting_sweep_cuts_the_durability_calls`).
+
+### The recovery benchmark measures a warm page cache
+
+- **What happens:** `bench/recovery.py` builds a log, then starts it 5 times,
+  each in a fresh child. Every start after the build finds the files in the
+  page cache, so the times are the CPU work of reading and replaying, not
+  the disk. A cold start widens the gap between a full read and a local one.
+- **Watch out:** the working directory decides which `gregoreo` the child
+  imports (`python -m` puts it first on `sys.path`, whatever `PYTHONPATH`
+  says). Each JSON line names the file it imported; check it.
+- **Where:** `bench/recovery.py`, ADR [0042](adr/0042-local-recovery.md)
+  ("Measurements").
+
+### Tests of damage older than the hot tail must use the full read
+
+- **What happens:** a local start doesn't read segments older than the hot
+  tail, so a test that damages one and expects a start to refuse passes
+  nothing: the start succeeds. Such tests open with `full_read=True`
+  (`open_full_read_store`), and helpers that list the whole log
+  (`memory_events`, `disk_events`, `_logged` in `tests/test_quarantine.py`)
+  read it fully. Where the local start behaves differently, a test pins
+  that beside the full-read one. The `LiveAndRecovered` machine keeps a
+  full read for its LSN-prefix check (`Seen`), because how a plain
+  projection warms up depends on the start mode.
+- **Where:** `tests/stores.py`, `tests/test_local_recovery.py`,
+  `tests/test_quarantine.py`.
+
+### Crash sweeps need a boundary before each roll, and at each deletion
+
+- **What happens:** a start never rolls, so a crash after a batch is durable
+  and before its roll restarts with the batch unrolled: the live store's
+  state just before that roll. And one step can roll and then delete
+  several segments, passing through valid states between. The manifest
+  sweeps accept the model at each of those boundaries, not only before and
+  after a step. They cannot tell an unrolled restart from one that rolled;
+  `LocalEqualsFullRead` and
+  `test_a_restart_after_facts_filled_the_segment_answers_as_live` hold "a
+  start never rolls".
+- **Where:** `tests/test_manifest_crashes.py` (`Models`).
+
+### Snapshots and logs moved under tests that pinned them
+
+- **What happens:** every snapshot grew (the manifest's count, a byte per
+  series, 98 bytes per closed segment, 16 per held sample), and every TTL
+  deletion now writes a fact. Tests that pinned byte offsets, LSNs or sizes
+  broke. Derive offsets from the log (`_rolled` in
+  `tests/test_tenant_log.py` reads them back from the medium), compare
+  stores with and without retention after removing their `RetentionForced`
+  records, and measure size limits again.
+- **Also:** `TenantLog.delete_segment` refuses a segment still in the
+  manifest, so a test deletes through `tests.stores.forget` or
+  `delete_oldest`, which append the fact first; a reference log that keeps
+  deleted segments (`KeepingLog`, `KeepAll`) overrides `_expected_file` or
+  `_check_files`.
+- **Values:** a snapshot keeps newest samples' IEEE bits, NaN payloads
+  included, and `Snapshot.__eq__` is false for any NaN (NaN != NaN):
+  compare value bits.
+- **Where:** `tests/stores.py`, `tests/test_tenant_log.py`,
+  `tests/test_snapshot_codec.py`.
+
+### Some windows can only be reached by calling the store's internals
+
+- **What happens:** the store rolls the registry before retention runs, so in
+  its own flow no deletion lands between a series' new sample and the next
+  roll. Tests of that window call `TimeSeriesStore._forget` directly (the
+  real write-and-dispatch path). And a roll reads exactly one file: the
+  new segment's own `recover`, which learns where the empty file ends;
+  tests that count a roll's reads allow it.
+- **Where:** `tests/test_eviction.py`
+  (`test_old_newest_then_new_sample_then_delete_live_equals_restart`,
+  `test_a_roll_reads_no_segment`).

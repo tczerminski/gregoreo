@@ -722,9 +722,10 @@ def _check_index_order(blocks: Sequence[BlockEntry]) -> None:
     alone, so it decodes nothing. Options were checking it in `select`, as
     blocks are decoded (a duplicate whose first copy was skipped by its
     range would still pass), or checking nothing (`expand` catches it, but
-    only at build and at recovery, and a read between them would return the
-    wrong data); this leaves one lie a range read can't see: an entry left
-    out, or a range that sends the read past its block.
+    only at build and in a full read, `gregoreo verify`, and a read between
+    them would return the wrong data); this leaves one lie a range read
+    can't see: an entry left out, or a range that sends the read past its
+    block.
     """
     for before, after in itertools.pairwise(blocks):
         if (before.series_id, before.min_ts) >= (after.series_id, after.min_ts) or (
@@ -746,12 +747,16 @@ def select(
     a `.col` is series ascending, a series' samples in log order. Only those
     blocks are read and decoded (read_block), each from its record, read
     once for the blocks it holds in a row. WalCorrupted for a block that
-    isn't where, or what, the index says.
+    isn't where, or what, the index says, and for a record it reads that
+    isn't blocks filling it, as `expand` frames it. What it returns is
+    correct; that it returns is no proof the file is whole (a full read,
+    `expand`, checks the rest).
 
     The index picks the blocks, and a block's range decides by its entry:
     a block whose entry is wrong is either skipped (a read can't know
     without decoding it, which is what the index saves; `expand` checks the
-    whole file against its index, and recovery runs it) or decoded, and then
+    whole file against its index, and `gregoreo verify`, the full read, runs
+    it: a local start reads no `.col`) or decoded, and then
     held to its entry here. Options were trusting a decoded block too (an
     index that lies would then send a read the wrong series or times
     silently) or checking every field (the value range too: no read
@@ -760,6 +765,7 @@ def select(
     if start_ts >= end_ts:
         return  # empty: a block spanning the point would overlap it, but hold nothing
     record: tuple[int, int, bytes] | None = None
+    places: set[tuple[int, int]] = set()
     for entry in blocks:
         if entry.series_id not in series_ids:
             continue
@@ -767,6 +773,35 @@ def select(
             continue
         if record is None or record[0] != entry.offset:
             record = _record_of(read, entry.offset, RecordType.COL_BLOCK, "block")
+            # The rule: the record a range read decodes from must frame
+            # exactly as `expand` frames it (blocks head to head that fill
+            # it), and the entry must be one of those blocks. read_block
+            # alone checks only the block the entry names, so a record with
+            # bytes past its last block (or an entry naming bytes inside a
+            # block that happen to decode as one) gave a range read samples
+            # no block of the file holds as `expand` reads it.
+            #
+            # What this buys: whatever a range read returns is correct data
+            # (a block of the record's framing, decoded and held to its
+            # entry). What it does not: a range read can still succeed on a
+            # file a full read refuses. Damage elsewhere (a sibling block
+            # of this record that doesn't decode, blocks out of series
+            # order, a wrong value range, the packing rule, records the read
+            # never touches) is found by the full read, `gregoreo verify`,
+            # not here: a local start reads no `.col`.
+            #
+            # Options were: checking nothing more (a range read could return
+            # bytes that are no block of the file); decoding every block of
+            # the record (all its zstd to return one block: the cost the
+            # index exists to save); or this: walking the record's block
+            # heads, 12 bytes each, no zstd, once per record read. Its cost
+            # grows with the blocks per record: a few microseconds for a
+            # record of a few long blocks; about 0.3 ms, ~35 times one
+            # block's decode, when one block is wanted from a 64 KiB record
+            # of 1,722 one-sample blocks.
+            places = set(_framed_blocks(record[2]))
+        if (entry.within, entry.length) not in places:
+            raise WalCorrupted(f"the .col's index names no block of its record at {entry.offset}")
         series_id, ts, values = read_block(record[2], entry.within, entry.length)
         # `not ts` first: an empty block has no min (a builder writes none).
         if (
@@ -821,24 +856,20 @@ def read_block(payload: bytes, within: int, length: int) -> tuple[int, list[int]
 class Skimmed:
     """What deleting a `.col`'s segment needs of it (TenantLog.delete_segment).
 
-    `newest`: each series' newest sample time in the segment, from the
-    index (the last block's MAX_TS; a series' blocks are in time order);
     `events`: every event of the segment that is not a sample, at its LSN,
     in log order: definitions, drops, facts, deliveries.
     """
 
-    newest: dict[SeriesId, int]
     events: list[Recorded[DomainEvent]]
 
 
 def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
-    """A whole `.col` checked and read without decoding a block: its newest
-    sample time per series from the index, its other events from RECORDS and
-    FRAME. WalCorrupted for what it checks and finds wrong.
+    """A whole `.col` checked and read without decoding a block: its events other
+    than samples, from RECORDS and FRAME. WalCorrupted for what it checks and
+    finds wrong.
 
-    What retention needs of a segment it deletes: the store trims memory by
-    the newest times, and the log's catalog check looks at the definitions
-    and drops. `expand` gave both before, at the cost of decoding every
+    What retention needs of a segment it deletes: the log's catalog check
+    looks at the definitions and drops. `expand` gave them before, at the cost of decoding every
     block on the writer thread: 1.66 s for an 8 MiB segment (640 series,
     334,720 samples), where deleting the same segment as a `.seg` takes
     0.31 s and skimming its `.col` 0.12 s (docs/adr/0040, "Measurements").
@@ -858,9 +889,7 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
     - this: the physical hash still catches every flipped or torn byte, a
       block's included; what gets past it is a forgery (the hash is
       unkeyed), and a forged block in a segment being deleted is deleted
-      with it. Its index entry is what the store trims memory by, so a
-      forged entry would trim a series' samples by a wrong time, until the
-      next start, which expands every `.col` and refuses the forgery.
+      with it.
 
     FRAME is walked code by code, a sample's code counting its entry's
     fixed size (_SAMPLE_ENTRY_SIZE) toward the record's: that is how a
@@ -876,8 +905,8 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
     limit = block_bytes // _BLOCK_HEAD.size * _INDEX_ENTRY.size
     blocks = _decode_index(_unstreamed([p for _, _, p in layout.streams[2]], limit))
     _check_index_order(blocks)
-    # The last entry of a series wins: its blocks are in time order.
-    newest = {SeriesId(e.series_id): e.max_ts for e in blocks}
+    # The series the index names: what a FRAME code may point at.
+    series = len({e.series_id for e in blocks})
 
     lsn = header.start + sum(HEADER_SIZE + len(p) for _, _, p in records[1 : layout.head_end])
     events: list[Recorded[DomainEvent]] = []
@@ -900,8 +929,8 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
                     item, item_at = _next_item(items, item_at)
                     events += _non_sample(lsn + HEADER_SIZE + size, item)
                     size += len(item)
-                elif code > len(newest):
-                    raise WalCorrupted(f"the frame points at series {code} of {len(newest)}")
+                elif code > series:
+                    raise WalCorrupted(f"the frame points at series {code} of {series}")
                 else:
                     size += _SAMPLE_ENTRY_SIZE
         # As `expand` holds each rebuilt record: within a record's cap, and
@@ -915,7 +944,7 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
         raise WalCorrupted("records in the .col no record holds")
     if lsn != header.end:
         raise WalCorrupted(f"the .col's segment ends at {lsn}, its header says {header.end}")
-    return Skimmed(newest, events)
+    return Skimmed(events)
 
 
 def _run(records: Sequence[tuple[int, int, bytes]], at: int, rtype: int) -> int:

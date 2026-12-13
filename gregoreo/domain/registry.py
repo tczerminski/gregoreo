@@ -1,7 +1,13 @@
 import struct
 from collections.abc import Mapping
 
-from gregoreo.domain.events import DomainEvent, SampleAppended, SeriesDefined, SeriesDropped
+from gregoreo.domain.events import (
+    DomainEvent,
+    RetentionForced,
+    SampleAppended,
+    SeriesDefined,
+    SeriesDropped,
+)
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.series import (
     OutOfOrderSample,
@@ -52,6 +58,12 @@ class SeriesRegistry:
         # Delivered or a snapshot naming it would then mean another series),
         # or this, which is also O(1) where max() was O(N) per batch.
         self._next_id = 1
+        # Where the hot tail begins (H, the newest closed segment's start)
+        # and the active segment (A), as LSNs: what each series' marks count
+        # from (Series). Both 0 until the first roll: a log without segments
+        # is all hot tail. Local recovery, "Settled after the builder check" 7.
+        self._hot = 0
+        self._active = 0
 
     @property
     def next_id(self) -> int:
@@ -153,22 +165,78 @@ class SeriesRegistry:
         Definitions stay, and so does each series' newest time: a series
         whose samples all aged out is still known, keeps its ID, and still
         refuses a sample older than one it had. O(series) per call, made once
-        per segment roll, not per sample.
+        per segment roll, not per sample. Each series' marks move with the
+        samples dropped (Series._drop_front).
         """
         for series in self._by_id.values():
             series.evict_before(timestamp)
 
-    def evict_through(self, newest: Mapping[SeriesId, int]) -> None:
-        """Drop each series' samples up to and including its time in `newest`, as
-        `evict_before` drops old ones: the series and their newest times stay
-        (the store's forced retention, for the samples of a deleted segment).
-        A series not defined any more (dropped since) is skipped."""
-        for series_id, timestamp in newest.items():
-            series = self._by_id.get(series_id)
-            if series is not None:
-                series.evict_before(timestamp + 1)
+    # --- eviction by position (local recovery, "Design (decided)" 1) ---------
+    #
+    # Memory is the hot tail, the newest closed segment and the active one,
+    # plus each series' newest sample: exactly what a restart that replays
+    # from the hot tail holds, so live and restart decide every resend alike
+    # (`_is_duplicate` searches what is held). Options for evicting a segment's
+    # samples were time (a sample's time says nothing about its segment, and
+    # a restart would hold other samples than live), the segment's own read
+    # when it leaves (writer-thread I/O, remote once segments are cold), or
+    # marks set at each roll (this): O(series) per roll, from memory.
 
-    def apply(self, event: DomainEvent) -> None:
+    def roll(self, at: int) -> None:
+        """A segment begins at `at`: the old active one is the newest closed, and
+        each series drops the samples older than it, keeping its newest.
+
+        Called live right after the log rolls, before retention runs, and on
+        replay before the first entry at or past each segment's start but
+        the first (`restore_newest`), or after the last entry for a start no
+        entry reached (a segment with no event yet, right after a roll)."""
+        for series in self._by_id.values():
+            series.roll()
+        self._hot, self._active = self._active, at
+
+    def restore_newest(self, newest: Mapping[SeriesId, tuple[Sample, int]], at: int) -> None:
+        """Replay reached its first segment, at `at`: each series in `newest` (that
+        segment's snapshot, `Snapshot.newest_samples`) holds that sample alone,
+        written at the LSN given, and its time is the series' newest; the hot
+        tail starts at `at`. UnknownSeries, before anything changes, for a
+        series not defined.
+
+        Before any sample or roll is applied (RuntimeError otherwise): what
+        the replay brings later lies at or after `at`. The segments before
+        `at` are gone or not replayed, and of them a live registry holds only
+        each series' newest (a roll keeps nothing else of them), so a restart
+        holds the same.
+        """
+        # A raise, not an assert, so it holds under `python -O` too; a
+        # RuntimeError because the caller, not the log, is wrong. Options were
+        # documenting the rule alone (a seed made later in a replay would
+        # silently replace what a series holds, and its marks would count
+        # from a hot tail that already moved) or this.
+        if self._active or any(series.samples for series in self._by_id.values()):
+            raise RuntimeError("restore_newest must come before any sample or roll is applied")
+        for series_id in newest:
+            if series_id not in self._by_id:
+                raise UnknownSeries(f"newest sample for undefined series {series_id}")
+        for series_id, (sample, lsn) in newest.items():
+            self._by_id[series_id].seed(sample, lsn)
+            self._last[series_id] = sample.timestamp
+        self._hot = self._active = at
+
+    def newest_samples(self) -> dict[SeriesId, tuple[Sample, int]]:
+        """Each series' newest held sample and the LSN it was written at, for a
+        snapshot (`Snapshot.newest_samples`); a series holding none is left out."""
+        return {
+            series_id: (series.samples[-1], series.lsn)
+            for series_id, series in self._by_id.items()
+            if series.samples
+        }
+
+    def held(self) -> int:
+        """The samples held in memory, every series' summed: what eviction bounds."""
+        return sum(len(series.samples) for series in self._by_id.values())
+
+    def apply(self, event: DomainEvent, lsn: int) -> None:
+        """Apply an event written at `lsn`: the only place state changes."""
         match event:
             case SeriesDefined(series_id, labels):
                 if series_id in self._by_id or labels in self._by_labels:
@@ -191,8 +259,15 @@ class SeriesRegistry:
                 series = self._by_id.get(series_id)
                 if series is None:
                     raise UnknownSeries(f"sample for undefined series {series_id}")
-                series.append(sample)
+                series.append(sample, lsn)
                 self._last[series_id] = sample.timestamp
+            case RetentionForced(_, end, _, _):
+                # Every held sample written below `end` goes with the deleted
+                # segment, live and on replay alike: the fact is dispatched
+                # both ways, so a restart past it holds what live holds.
+                # The newest times (the out-of-order guard's) stay.
+                for series in self._by_id.values():
+                    series.forget(end, self._hot)
             case SeriesDropped(series_ids):
                 # All or nothing: a drop naming one unknown series changes none.
                 for series_id in series_ids:
@@ -319,10 +394,20 @@ class RecordBatch:
         # and refuse a different one as a conflict, naming both.
         #
         # This batch first: a sample recorded earlier in it is not in the
-        # registry yet. Then the retained samples. A series retention evicted
-        # still has a newest time (SeriesRegistry._last) but no values, so a
-        # resend of an evicted sample is out of order, not a duplicate: it
-        # can no longer be told from a late one, and TTL has passed it anyway.
+        # registry yet. Then the held samples: the hot tail and each series'
+        # newest (SeriesRegistry.roll). A series keeps its newest time
+        # (SeriesRegistry._last) past its samples, so a resend of a sample no
+        # longer held is out of order, not a duplicate: it can no longer be
+        # told from a late one. That is a sample past the TTL, one whose
+        # segment retention deleted, and, since eviction is by position, one
+        # older than the hot tail's start other than the series' newest
+        # (local recovery, "The behaviour that changes for users": refused,
+        # a 400, where it was a duplicate while every retained sample was
+        # held). Options were holding every retained sample (memory growing
+        # with the TTL, and a restart from the hot tail holding less than
+        # live, so the two decided differently) or this: live and restart
+        # hold the same, so they decide the same, and Prometheus and vmagent
+        # resend within minutes, which the hot tail covers.
         key = (series_id, sample.timestamp)
         if key in self._values:
             stored: float | None = self._values[key]

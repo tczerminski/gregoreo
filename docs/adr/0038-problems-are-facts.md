@@ -1,6 +1,7 @@
 # 38. Problems are facts: in the log, in the audit, and at `/status`
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
+  (the pre-pass reads the hot tail)
 - Date: 2026-12-11
 - Design: [problems as facts](../superpowers/specs/2026-12-11-problems-as-facts-design.md)
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
@@ -324,3 +325,20 @@ The query process and the later MCP read problems from there.
   problem. Every such action will be a fact in the WAL with who acted, and
   will go through `serve`, the only writer. The problem model is ready for
   them: `remedy.actions` names the operation, `"available": false`.
+
+## Amendment (2026-12-12): local recovery
+
+ADR [0042](0042-local-recovery.md). A start now reads only the hot tail
+(the newest closed segment and the active one), and so does the pre-pass:
+it collects the `CheckQuarantined` facts in force from the newest
+snapshot's `problems` and the hot tail's records. A fact older than the
+hot tail lives on in the snapshot's `problems`, exactly as one past
+retention already did ("Consequences": "a restart has the same problems
+the run had, also past retention"). "The log is read twice" still holds,
+for the hot tail: the pre-pass through `recover`'s own read, then the
+replay through `replay`. Its cost no longer grows with the TTL.
+
+"A refused start leaves the medium exactly as found" is kept, and is now
+also why retention deletes a segment the start never read without reading
+it: a strict read there could refuse after this start's repairs (ADR 0042,
+"Retention deletes an unread segment unread").

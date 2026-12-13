@@ -92,6 +92,20 @@ class DiskMedium:
     - one writer: an exclusive flock on the directory, held until `close`;
     - only names TenantLog writes are listed or opened; anything else in
       the directory is left alone.
+
+    `read_only`: for `gregoreo verify`, beside `serve`. No lock, so it opens
+    while a writer holds the directory; no directory sync; `open` opens what
+    is there, read-only (a missing name is FileNotFoundError, never created),
+    and `delete` raises PermissionError. Every file it opens is a read-only
+    WriteAheadLog, so no byte of the directory changes through it.
+
+    Why a read-only medium rather than verifying a copy of the directory:
+    a copy of 30 days of data is the cost the local recovery spec refuses (a
+    start that reads it all is what local recovery replaced), and a copy
+    taken while `serve` writes is no more consistent than reading in place.
+    Options were that copy, a snapshot of the file system (not ours to
+    take), or this: the same recovery, over files it can only read, with the
+    writer's changes under it judged by the log's own facts (verify_log).
     """
 
     def __init__(
@@ -100,14 +114,26 @@ class DiskMedium:
         base_of: Callable[[str], int] = lambda n: 0,
         *,
         ops: FileOps | None = None,
+        read_only: bool = False,
     ) -> None:
         self._dir = os.fspath(directory)
         self._base_of = base_of
         self._ops = ops if ops is not None else FileOps()
+        self._read_only = read_only
+        # Whether wal/ was made durable by this medium (see _ensure_wal_dir).
+        self._wal_ready = False
         # Missing, or not a directory: refused here, never created. Making
         # the data directory is the operator's (or the CLI's) call; creating
         # one would turn a typo in --data into an empty log nobody looks at.
         fd = self._ops.open(self._dir, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        if read_only:
+            # No lock: a reader must run beside the one writer, which holds
+            # it, and two readers can't harm each other. No sync of the root
+            # either: what a previous writer left unsynced is the next
+            # writer's to make durable (below), and a sync is a write. The
+            # fd is kept as a writer's is, for `close` to mean the same.
+            self._lock: int | None = fd
+            return
         # One writer per data directory. Two writers would each append at
         # what they believe is the end, and each delete what it believes
         # retention allows: the log is lost, not just inconsistent. Options:
@@ -140,12 +166,7 @@ class DiskMedium:
         except BaseException:
             self._ops.close(fd)
             raise
-        self._lock: int | None = fd
-        # Whether wal/ was made durable by this medium. Once per medium, not
-        # "if it is missing": a previous process may have created it and
-        # died before syncing, so its entry may still be only in the page
-        # cache. Two syncs per process start buy certainty.
-        self._wal_ready = False
+        self._lock = fd
 
     def __enter__(self) -> DiskMedium:
         return self
@@ -212,6 +233,9 @@ class DiskMedium:
         expected = self._base_of(name)
         if base != expected:
             raise ValueError(f"{name} starts at {expected}, not {base}")
+        if self._read_only:
+            # Opened as it is, or FileNotFoundError: wal/ isn't made either.
+            return WriteAheadLog(path, base, ops=self._ops, read_only=True)
         if name.startswith(f"{_WAL_DIR}/"):
             self._ensure_wal_dir()
         # WriteAheadLog syncs the directory itself when it creates the file.
@@ -219,6 +243,8 @@ class DiskMedium:
 
     def delete(self, name: str) -> None:
         path = self._path(name)
+        if self._read_only:
+            raise PermissionError(f"disk medium opened read-only: {name} is not deleted")
         self._ops.unlink(path)
         # Without this a power cut can bring the file back: retention would
         # have deleted a segment the next start finds again, and a deleted
@@ -237,6 +263,10 @@ class DiskMedium:
         return os.path.join(self._dir, _WAL_DIR)
 
     def _ensure_wal_dir(self) -> None:
+        # Once per medium, not "if it is missing": a previous process may
+        # have created wal/ and died before syncing, so its entry may still
+        # be only in the page cache. Two syncs per process start buy
+        # certainty.
         if self._wal_ready:
             return
         path = self._wal_dir()

@@ -56,11 +56,14 @@ class MemoryEventLog:
     def first_snapshot(self) -> None:
         return None  # nothing kept, so nothing to seed HA leaders from
 
-    def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
-        # Recovery reads the log twice (problems as facts: the pre-pass, then
-        # the replay through `read`), before anything is written: then there
-        # is no history to keep, and nothing is the true answer. After a
-        # write, history is what this log leaves out.
+    def replay_starts(self) -> list[int]:
+        return []  # no segments: the registry is never rolled
+
+    def replay(self, start: int) -> Iterator[Recorded[DomainEvent]]:
+        # A warm-up reads the log (subscribe, from the hot tail: 0 here)
+        # before anything is written: then there is no history to keep, and
+        # nothing is the true answer. After a write, history is what this
+        # log leaves out. Recovery never calls it: no replay starts.
         if self._lsn >= 0:
             raise NotImplementedError("the memory log keeps no history")
         return iter(())

@@ -53,6 +53,7 @@ from gregoreo.infrastructure.event_log import (
     decode_segment_header,
     encode_segment_header,
     hash_record,
+    pack_fact,
 )
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import (
@@ -94,6 +95,12 @@ def _closed_segment(steps) -> list[tuple[int, int, bytes]]:
     for step in steps:
         if isinstance(step, list):
             list(log.append_encoded([TenantLog.encode(events) for events in step]))
+        elif isinstance(step, RetentionForced):
+            # As its record, past the append's rule (it must name the oldest
+            # closed segment, and this log has none): what is built here is
+            # the record's shape in a `.col`, not a deletion.
+            for rtype, payload, _ in pack_fact(step):
+                log._write(rtype, payload)
         else:
             log.append(step)
     assert log.roll(empty_snapshot)
@@ -899,6 +906,61 @@ def test_expand_refuses_a_series_whose_blocks_overlap_in_time():
         list(expand(_assemble(head, framed, streams)))
 
 
+# --- a range read holds a block's record to its framing ---------------------
+#
+# expand reads a COL_BLOCK record as blocks that fill it, head to head
+# (compacted._framed_blocks), and the index as exactly those blocks. A range
+# read decodes only the blocks it picks, but holds the record it reads them
+# from to the same framing, and an entry to one of its blocks: what it
+# returns is correct data. It can still succeed on a file a full read
+# refuses (a sibling block that doesn't decode, damage in records it never
+# reads): the full read finds that. Both files below have every CRC and the
+# physical hash made right.
+
+
+def _range_read(col, series_ids, start_ts=0, end_ts=2**64) -> list[tuple[int, int, float]]:
+    file = MemoryMedium().open("wal/00000000000000000000.col")
+    list(file.recover())
+    for _, rtype, payload in col:
+        file.append(rtype, payload)
+    index = compacted.read_tail(file.read, file.end)
+    return list(compacted.select(index.blocks, file.read, series_ids, start_ts, end_ts))
+
+
+def test_a_range_read_refuses_a_block_record_with_bytes_past_its_last_block():
+    # Series 0 and 1, one block each, in one record; the record cut one byte
+    # into the second block, index left as written. Series 0's block is
+    # whole and its entry right: a read that checked only that block would
+    # return its samples from a record expand refuses. Found by the fuzz
+    # (test_a_damaged_col_reads_selectively_exactly_or_is_corruption).
+    col = _compacted(_closed_segment([[_defined(0), _defined(1), _sample(0, 2, 2.5)]]))
+    head, blocks, streams = _sections(col)
+    cut = _assemble(head, blocks, streams, packed=[blocks[0] + blocks[1][:1]])
+    with pytest.raises(WalCorrupted, match="a block runs past its record"):
+        list(expand(cut))
+    with pytest.raises(WalCorrupted, match="a block runs past its record"):
+        _range_read(cut, {0})
+
+
+def test_a_range_read_refuses_an_index_entry_inside_a_block():
+    # A record of one block whose bytes are a whole block of their own, and
+    # an index entry naming that inner one: its head agrees with the entry
+    # and it decodes, but it is no block of the record's framing.
+    col = _compacted(_closed_segment([[_sample(0, t, t / 10) for t in range(1, 12)]]))
+    head, _, streams = _sections(col)
+    times = list(range(1, 12))
+    values = [t / 10 for t in times]
+    inner = _framed(0, encode_block(times, values))
+    offset = sum(HEADER_SIZE + len(p) for _, p in head)
+    entry = compacted._entry(0, (offset, 12, len(inner)), times, values)
+    streams[RecordType.COL_INDEX] = compacted._encode_index([entry])
+    nested = _assemble(head, [_framed(0, inner)], streams)
+    with pytest.raises(WalCorrupted, match="zstd frame in a column block"):
+        list(expand(nested))
+    with pytest.raises(WalCorrupted, match="names no block of its record"):
+        _range_read(nested, {0})
+
+
 # --- skim: what deleting a `.col` needs, no block decoded --------------------
 #
 # Retention deletes whole segments, and the log's delete needs two things of
@@ -909,24 +971,20 @@ def test_expand_refuses_a_series_whose_blocks_overlap_in_time():
 # what `skim` says equals what a full `expand` says.
 
 
-def _expanded_answer(records) -> tuple[dict[int, int], list]:
-    """Each series' newest sample time and the non-sample events, from the records."""
-    newest: dict[int, int] = {}
+def _expanded_answer(records) -> list:
+    """The non-sample events, from the records."""
     others = []
     for lsn, rtype, payload in records:
         if rtype in (RecordType.SEGMENT_HEADER, RecordType.SNAPSHOT, RecordType.SNAPSHOT_END):
             continue
         for entry in decode_record(lsn, rtype, payload):
-            if isinstance(entry.event, SampleAppended):
-                newest[entry.event.series_id] = entry.event.sample.timestamp
-            else:
+            if not isinstance(entry.event, SampleAppended):
                 others.append(entry)
-    return newest, others
+    return others
 
 
 def _skims_as_it_expands(records) -> None:
-    skimmed = compacted.skim(_compacted(records))
-    assert (skimmed.newest, skimmed.events) == _expanded_answer(records)
+    assert compacted.skim(_compacted(records)).events == _expanded_answer(records)
 
 
 @settings(deadline=None, max_examples=60)
@@ -939,18 +997,18 @@ def test_skim_says_what_expand_says(steps):
 @given(_STEPS, st.integers(1, 3))
 def test_skim_says_what_expand_says_with_many_blocks_per_series(steps, block):
     # Blocks of 1 to 3 samples: every busy series in several blocks, so the
-    # newest time is the last block's, not the first's.
+    # index names a series more than once (the FRAME's codes count each once).
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(compacted, "MAX_BLOCK_SAMPLES", block)
         records = _closed_segment(steps)
         _skims_as_it_expands(records)
 
 
-def test_skim_of_a_busy_series_takes_its_last_blocks_time():
+def test_skim_of_a_busy_series_in_several_blocks():
     records = _busy(20_000)
     col = _compacted(records)
     assert len(read_index(col).blocks) >= 5
-    assert compacted.skim(col).newest == {0: 15_000 * 19_999}
+    assert compacted.skim(col).events == _expanded_answer(records)
 
 
 def test_skim_decodes_no_block(monkeypatch):
@@ -961,7 +1019,7 @@ def test_skim_decodes_no_block(monkeypatch):
 
     monkeypatch.setattr(compacted, "read_block", refuse)
     monkeypatch.setattr(compacted, "decode_block", refuse)
-    assert compacted.skim(col).newest == {0: 15_000 * 4_999}
+    assert compacted.skim(col).events == _expanded_answer(_busy(5_000))
 
 
 @pytest.mark.parametrize(
@@ -1013,9 +1071,11 @@ def test_skim_refuses_an_index_out_of_order():
 def test_skim_does_not_see_a_forged_block_body():
     # What it doesn't check, by design: a block it doesn't decode. Its times
     # repeat here, every hash but the chain made right; expand refuses it,
-    # skim answers from the index, which still says 11 is the newest time.
+    # skim answers (a segment being deleted, the forged block with it).
     col = _with_block_times([1, 2, 3, 4, 5, 5, 5, 5, 7, 9, 11])
-    assert compacted.skim(col).newest == {0: 11}
+    with pytest.raises(WalCorrupted):
+        list(compacted.expand(col))
+    compacted.skim(col)
 
 
 def test_skim_refuses_a_record_too_big_to_be_one():

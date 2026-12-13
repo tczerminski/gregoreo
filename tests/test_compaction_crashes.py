@@ -45,7 +45,9 @@ from gregoreo.infrastructure.tenant_log import (
 )
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
+from tests.stores import forget
 from tests.test_disk_crashes import (
+    ForgetsUnlinkSync,
     _copy,
     _is_segment,
     _second_write_after_create,
@@ -89,10 +91,11 @@ def _log(m) -> TenantLog:
 
 
 class Run:
-    """One run's own state between steps: the records the builder made, the seal's hash."""
+    """One run's own state between steps: the records the builder made, the seal's
+    hash and size."""
 
     records: list[tuple[int, bytes]]
-    digest: bytes
+    sealed: tuple[bytes, int]
 
 
 def _begin(log: TenantLog, m, run: Run) -> None:
@@ -114,15 +117,21 @@ def _slice(i: int) -> Callable[[TenantLog, object, Run], None]:
 
 
 def _seal(log: TenantLog, m, run: Run) -> None:
-    run.digest = log.seal_compaction()
+    run.sealed = log.seal_compaction()
 
 
 def _commit(log: TenantLog, m, run: Run) -> None:
-    _fact(log, _COMPACTED, run.digest)
+    _fact(log, _COMPACTED, run.sealed)
 
 
 def _retire(log: TenantLog, m, run: Run) -> None:
     log.retire_segment(_COMPACTED)
+
+
+def _retention_fact(log: TenantLog, m, run: Run) -> None:
+    # Retention's fact, before its delete (local recovery): a step of its
+    # own, so a crash between the two reads as a checkpoint.
+    forget(log, _COMPACTED)
 
 
 def _delete(log: TenantLog, m, run: Run) -> None:
@@ -139,15 +148,15 @@ _COMPACT = (*_WRITE, _seal, _commit, _retire)
 SCENARIOS: dict[str, tuple[Step, ...]] = {
     # The protocol, whole.
     "compact": _COMPACT,
-    # Retention meets an open compaction: the delete aborts it, `.col`
-    # first, then the `.seg` (the brief's (a)).
-    "delete-open": (_begin, _slice(0), _delete),
-    # Retention meets a committed compaction not yet retired: the delete
-    # retires it, `.seg` first, then deletes the `.col` (b).
-    "delete-committed": (*_WRITE, _seal, _commit, _delete),
+    # Retention meets an open compaction: its fact, then the delete aborts
+    # it, `.col` first, then the `.seg` (the brief's (a)).
+    "delete-open": (_begin, _slice(0), _retention_fact, _delete),
+    # Retention meets a committed compaction not yet retired: its fact, then
+    # the delete retires it, `.seg` first, then deletes the `.col` (b).
+    "delete-committed": (*_WRITE, _seal, _commit, _retention_fact, _delete),
     # Retention deletes a retired `.col` whose fact lives in a later
     # segment, where it stays as history (c).
-    "delete-retired": (*_COMPACT, _delete),
+    "delete-retired": (*_COMPACT, _retention_fact, _delete),
     # A compaction aborted before any fact (d).
     "abort": (*_WRITE, _abort),
 }
@@ -230,7 +239,7 @@ def _plan(name: str) -> Plan:
 
     def observe(log: TenantLog, m) -> None:
         forms = {segment_name(_COMPACTED), compacted_name(_COMPACTED)} & set(m.names())
-        plan.checkpoints.append(Checkpoint(list(log.read()), not forms))
+        plan.checkpoints.append(Checkpoint(list(log.replay(0)), not forms))
 
     _run(MemoryMedium(), State(plan), observe)
     assert len(plan.checkpoints) == len(plan.steps) + 1
@@ -255,13 +264,13 @@ def _verify(
     try:
         with _opened(open_medium()) as m:
             log = _recover(m)
-            events = list(log.read())
+            events = list(log.replay(0))
             names = m.names()
             log.close()
         found = files()
         with _opened(open_medium()) as m:
             again = _recover(m)
-            assert list(again.read()) == events, "a second recovery reads otherwise"
+            assert list(again.replay(0)) == events, "a second recovery reads otherwise"
             again.close()
         assert files() == found, "a second recovery changed the files"
     except AssertionError:
@@ -337,6 +346,7 @@ _STEP_WRITES = {
     "slice2": 3,
     "_seal": 0,  # a check (records are synced as appended)
     "_commit": 1,  # the fact
+    "_retention_fact": 1,  # retention's fact
     "_retire": 1,  # the `.seg`'s delete
     "_abort": 1,  # the `.col`'s delete
 }
@@ -362,6 +372,7 @@ _STEP_CALLS = {
     "slice2": 3 * _APPEND,
     "_seal": 0,
     "_commit": _APPEND,
+    "_retention_fact": _APPEND,
     "_retire": _FORGET,
     "_abort": _FORGET,
 }
@@ -542,6 +553,22 @@ def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant):
     # whose `.col` is empty, torn or gone, a log recovery refuses.
     state = State(_plan("compact"))
     with pytest.raises(AssertionError, match="recovery failed"):
+        for_each_syscall_failure(_on_disk(state), _disk_check(state), ops=mutant)
+
+
+@pytest.mark.parametrize("mutant", [ForgetsUnlinkSync])
+@pytest.mark.parametrize("name", ["delete-open", "delete-committed", "delete-retired"])
+def test_the_delete_sweep_catches_a_forgotten_unlink_sync(name, mutant):
+    # A delete that returned is durable: without its directory sync a cut
+    # brings the segment back, and the log alone (before any store's
+    # _delete_up_to repairs it by the fact) reads samples a durable
+    # RetentionForced removed: a state behind a checkpoint the run passed.
+    # A store's start deletes it again (test_disk_crashes,
+    # test_a_forgotten_unlink_sync_is_repaired_by_its_deletion_fact); the
+    # sync is for every reader of the log before that start (`verify`, a
+    # tool).
+    state = State(_plan(name))
+    with pytest.raises(AssertionError, match="the log reads no checkpoint around the cut"):
         for_each_syscall_failure(_on_disk(state), _disk_check(state), ops=mutant)
 
 

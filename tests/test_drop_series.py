@@ -44,6 +44,7 @@ from gregoreo.infrastructure.tenant_log import (
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
+from tests.stores import copied, delete_oldest
 from tests.test_retention import Clock, Recorder, Uncompacted
 
 CPU = {"__name__": "cpu"}
@@ -83,7 +84,7 @@ def _store(
 
 
 def _drops(store: TimeSeriesStore) -> list[Recorded]:
-    return [r for r in store._log.read() if isinstance(r.event, SeriesDropped)]
+    return [r for r in store._log.replay(0) if isinstance(r.event, SeriesDropped)]
 
 
 def _hosts(store: TimeSeriesStore) -> dict[str, SeriesId]:
@@ -91,9 +92,9 @@ def _hosts(store: TimeSeriesStore) -> dict[str, SeriesId]:
     return {dict(labels.pairs)["host"]: sid for sid, labels, _ in store.latest(CPU)}
 
 
-def _log_only(m: MemoryMedium) -> TenantLog:
+def _log_only(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
     """The medium's log, recovered, without a store: to write what a store never would."""
-    log = TenantLog(m, 1 << 20)
+    log = TenantLog(m, 1 << 20, full_read=full_read)
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -161,7 +162,7 @@ def test_a_series_without_samples_in_ram_is_selected_too():
     # still there to drop, though `latest` has nothing to show for it.
     registry = SeriesRegistry()
     for event in registry.record(Labels.of(host("a")), Sample(1, 1.0)):
-        registry.apply(event)
+        registry.apply(event, 0)
     registry.evict_before(5)
     assert registry.latest(CPU) == []
     assert registry.select(CPU) == [(SeriesId(1), Labels.of(host("a")))]
@@ -285,7 +286,7 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path():
         s.append(host("b"), 1, 1.0)
         s.drop_series({"host": "a"}, "")
         drop = _drops(s)[0].lsn
-        defined = next(r.lsn for r in s._log.read() if isinstance(r.event, SeriesDefined))
+        defined = next(r.lsn for r in s._log.replay(0) if isinstance(r.event, SeriesDefined))
     for t in range(2, 20):
         clock.now = t
         m = m.crash()
@@ -293,9 +294,14 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path():
             m, other = snap._fork(m)
             with _store(other, clock, retention=ttl, segment_size=64, log=log) as s:
                 assert _hosts(s) == {"b": SeriesId(2)}
+        # What this start's recovery reads: the oldest segment on the medium
+        # before it opens. A start never rolls, and here no crash left a
+        # deletion fact whose delete it would complete (_delete_up_to), so
+        # it deletes nothing and after would read the same; before is what
+        # the recovery saw, whatever the start does.
+        first = min(snap._start(n) for n in snap._segments(m))
+        seen.add((first > defined, first > drop))  # definition gone, drop gone
         with _store(m, clock, segment_size=64, retention=ttl) as s:
-            first = s._log.segments()[0].start
-            seen.add((first > defined, first > drop))  # definition gone, drop gone
             s.append(host("b"), t, 1.0)
     assert {(True, False), (True, True)} <= seen
     # IDs are never reused: the catalog still counts the dropped one.
@@ -342,7 +348,7 @@ def test_an_aged_out_drop_reaches_nobody_as_an_event():
             sub = ThresholdCheck("sub", CPU, 50.0)
             s.subscribe(sub)
             assert list(hot.states()) == list(sub.states()) == [SeriesId(2)]
-            read = [r.event for r in s._log.read()]
+            read = [r.event for r in s._log.replay(0)]
             assert _hosts(s) == {"b": SeriesId(2)}
         for events in (recorder.events, read):
             assert not any(isinstance(e, SeriesDropped) for e in events)
@@ -409,7 +415,7 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing():
 
     def check(m: MemoryMedium) -> None:
         with _store(m, Clock(5), [ThresholdCheck("hot", CPU, 50.0)], snap._down()) as s:
-            records = list(s._log.read())
+            records = list(s._log.replay(0))
             owed = {(n.to_state, n.cause, n.lsn) for n in s.pending}
             delivered, hosts = s._delivered, _hosts(s)
         fired = [
@@ -487,7 +493,7 @@ def test_a_catalog_lagging_by_definitions_and_drops_is_caught_up_in_lsn_order():
     log.close()
     m = m.crash()
     with _store(m, Clock()) as s:
-        assert [r.event for r in s._log.read()][1:] == [
+        assert [r.event for r in s._log.replay(0)][1:] == [
             SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0),
             SeriesDefined(SeriesId(2), b),
         ]
@@ -506,11 +512,20 @@ def test_delete_segment_refuses_a_segment_with_an_uncataloged_drop():
         s.drop_series(CPU, "")
         s.append(host("b"), 2, 1.0)
         drop = _drops(s)[0].lsn
-    log = _log_only(m.crash())
+    m = m.crash()
+    # A segment this process read (the full read reads them all).
+    log = _log_only(copied(m), full_read=True)
     log._cataloged.discard(drop)
     with pytest.raises(RuntimeError, match="catalog lacks"):
         while log.segments()[0].start <= drop:
-            log.delete_segment(log.segments()[0].start)
+            delete_oldest(log)
+    # One it never read (a local start's older segment) is deleted unread:
+    # its catalog check is the full read's, `verify`'s.
+    log = _log_only(m)
+    log._cataloged.discard(drop)
+    while log.segments()[0].start <= drop:
+        assert log.segments()[0].start in log._unread
+        delete_oldest(log)
 
 
 def test_catalog_drop_entries_round_trip_and_refuse_what_we_never_write():
@@ -612,13 +627,13 @@ def test_a_definition_reusing_an_id_is_refused():
 def test_the_registry_refuses_an_id_handed_out_before():
     registry = SeriesRegistry()
     one, two = Labels.of(host("a")), Labels.of(host("b"))
-    registry.apply(SeriesDefined(SeriesId(1), one))
-    registry.apply(SeriesDefined(SeriesId(2), two))
-    registry.apply(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0))
+    registry.apply(SeriesDefined(SeriesId(1), one), 0)
+    registry.apply(SeriesDefined(SeriesId(2), two), 0)
+    registry.apply(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0), 0)
     with pytest.raises(DuplicateSeries, match="handed out before"):
-        registry.apply(SeriesDefined(SeriesId(1), one))
+        registry.apply(SeriesDefined(SeriesId(1), one), 0)
     assert registry.labels() == {SeriesId(2): two}
-    registry.apply(SeriesDefined(SeriesId(3), one))
+    registry.apply(SeriesDefined(SeriesId(3), one), 0)
 
 
 def _stale_snapshot(stale: str) -> MemoryMedium:
@@ -629,11 +644,14 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
         held, last = hot.snapshot(), s._registry.last_timestamps()
+        newest = s._registry.newest_samples()
         s.drop_series({"host": "a"}, "")
         if stale == "check":
             hot.snapshot = lambda: held
         else:
+            # The newest samples alike, as the codec requires them to agree.
             s._registry.last_timestamps = lambda: last
+            s._registry.newest_samples = lambda: newest
         s._log._segment_size = 1  # the next round rolls
         s.append(host("b"), 2, 10.0)
     m = m.crash()
@@ -867,7 +885,7 @@ def test_every_failure_around_catalog_compaction_recovers():
     def check(m: MemoryMedium) -> None:
         with _store(m, Clock(clock.now)) as s:  # no retention: it compacts nothing itself
             [generation] = snap._generations(m)
-            records = [r.event for r in s._log.read()]
+            records = [r.event for r in s._log.replay(0)]
             entries = _entries(m, generation).values()
             hosts = _hosts(s)
             s.append(host("z"), 99, 1.0)

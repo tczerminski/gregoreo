@@ -327,19 +327,24 @@ class SeenSamples:
             self.seen.append(entry.lsn)
 
 
-def test_a_plain_projection_still_warms_up_from_the_whole_log():
-    # The rule is about checks ("Checks and warm-up read the hot tail"):
-    # what a plain projection keeps (a count, a view) is about every
-    # retained sample, so it gets them all, subscribed or on a restart.
+def test_a_plain_projection_warms_up_from_the_hot_tail_like_a_check():
+    # A start reads nothing older than the hot tail (local recovery,
+    # "Recovery"), so a plain projection (a count, a view) warms up from the
+    # hot tail on a restart, and, to answer alike, when subscribed live
+    # too. Before, it got every retained sample, both ways: that needed the
+    # whole log read at every start.
     m = MemoryMedium()
     written = _above(m)
-    assert _hot_tail(m) > written[0][0]  # some samples are before the hot tail
+    hot = _hot_tail(m)
+    assert hot > written[0][0]  # some samples are before the hot tail
     subscribed, restarted = SeenSamples(), SeenSamples()
     with open_memory_store(m, segment_size=_SEGMENT) as store:
         store.subscribe(subscribed)
     with open_memory_store(m, [restarted], segment_size=_SEGMENT):
         pass
-    assert subscribed.seen == restarted.seen == [lsn for lsn, _ in written]
+    expected = [lsn for lsn, _ in written if lsn >= hot]
+    assert subscribed.seen == restarted.seen == expected
+    assert expected
 
 
 def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh():
@@ -400,16 +405,15 @@ def test_warm_up_same_with_and_without_compaction():
     assert _compact_old(compacted) == [s.start for s in _segments(plain)[:3]]
     states, seen = [], []
     for m in (plain, compacted):
-        # Reopened with segments too large to roll: the compaction facts sit
-        # in the active segment, and at _SEGMENT their bytes alone would
-        # roll it at this start, moving the hot tail of one twin and not the
-        # other's. The rule is by position; this compares two logs whose
-        # segments start at the same LSNs.
+        # The compaction facts sit in the active segment, and may fill it:
+        # a start never rolls (ADR 0042), so neither twin's hot tail moves
+        # here, and the two logs' segments start at the same LSNs. The rule
+        # is by position, which this compares.
         subscribed = SeenCheck()
-        with open_memory_store(m, segment_size=_NO_ROLL) as store:
+        with open_memory_store(m, segment_size=_SEGMENT) as store:
             store.subscribe(subscribed)
         recovered = SeenCheck()
-        with open_memory_store(_copy(m), [recovered], segment_size=_NO_ROLL):
+        with open_memory_store(_copy(m), [recovered], segment_size=_SEGMENT):
             pass
         states += [subscribed.states(), recovered.states()]
         seen += [subscribed.seen, recovered.seen]
@@ -523,12 +527,6 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
     for checkpoint in range(8):
         if compacting:
             compacted += _compact_old(m)
-            # The facts sit in the active segment and may fill it: a start
-            # rolls it then (every start ends with a roll if one is due).
-            # Settled here, so neither twin's start below moves the hot
-            # tail from under the other.
-            with opened(m):
-                pass
         if checkpoint == 4:  # host b goes: a drop within a warm-up's reach
             with opened(m) as dropping:
                 dropping.drop_series({"__name__": "cpu", "host": "b"}, "decommissioned")
@@ -537,8 +535,8 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
         # The hot tail the restart replays from, derived here from the
         # medium's file names, not asked of the log: the newest closed
         # segment's start. Taken before any start below, since the twin's
-        # own start writes a ConfigApplied (its checks are new) and may
-        # roll right after.
+        # own start writes a ConfigApplied (its checks are new), and the
+        # next batch after it may roll (a start itself never does).
         starts = sorted({int(name[4:24]) for name in m.names() if name.startswith("wal/")})
         hot = starts[-2] if len(starts) > 1 else starts[-1]
         with (
@@ -549,11 +547,11 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
             # roll: subscribe warms up from the same hot tail.
             assert store._log.hot_tail_start() == hot
             changes += [
-                r.lsn < hot for r in store._log.read() if isinstance(r.event, HaLeaderChanged)
+                r.lsn < hot for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)
             ]
-            model = _model(store._log.read(), hot, checkpoint)
+            model = _model(store._log.replay(0), hot, checkpoint)
             # Whether the rule bit here: a whole-log warm-up would differ.
-            whole = _model(store._log.read(), 0, checkpoint)
+            whole = _model(store._log.replay(0), 0, checkpoint)
             bit += [c.states() for c in whole] != [c.states() for c in model]
             for check in subscribed:
                 store.subscribe(check)

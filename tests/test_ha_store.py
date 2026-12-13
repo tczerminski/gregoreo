@@ -8,6 +8,7 @@ cluster exactly as the live store did.
 """
 
 import dataclasses
+import functools
 import struct
 
 import pytest
@@ -35,7 +36,7 @@ from gregoreo.infrastructure.remote_write import TimeSeries
 from gregoreo.infrastructure.tenant_log import TenantLog
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import open_disk_store
+from tests.stores import delete_oldest, open_disk_store
 
 CPU = {"__name__": "cpu"}
 HA = HaConfig()  # the defaults: gregoreo_cluster, __replica__, 30 s
@@ -71,7 +72,7 @@ def _open(
 
 
 def _logged(store: TimeSeriesStore, kind: type) -> list:
-    return [r.event for r in store._log.read() if isinstance(r.event, kind)]
+    return [r.event for r in store._log.replay(0) if isinstance(r.event, kind)]
 
 
 # --- the write path ----------------------------------------------------------------
@@ -306,8 +307,15 @@ def test_a_snapshot_holds_the_leaders_and_the_config():
             HA,
         )
     )
-    for name in older:
-        m.delete(name)
+    # Deleted as retention deletes them, each a fact first: a segment gone
+    # without one is a log recovery refuses.
+    log = TenantLog(m, 32, new_log_id=lambda: LOG_ID)
+    list(log.recover()[1])
+    log.finish_recovery()
+    while len(log.segments()) > 1:
+        delete_oldest(log)
+    log.close()
+    assert snap._segments(m) == [newest]
     with _open(m, segment_size=32) as s:
         assert (s._ha.table(), s._ha.config) == (table, config)
         assert _logged(s, HaLeaderChanged) == []  # nothing left to replay them from
@@ -437,7 +445,7 @@ def test_the_audit_caught_up_after_any_crash_equals_the_live_one():
 
     def check(m: MemoryMedium) -> None:
         with _open(m, ha=_FAST, segment_size=64) as s:
-            end = max(r.lsn for r in s._log.read())
+            end = max(r.lsn for r in s._log.replay(0))
             caught_up = _ha_entries(s)
         assert caught_up == [e for e in live if e[0] <= end]
         with _open(m.crash(), ha=_FAST, segment_size=64) as s:
@@ -471,7 +479,7 @@ def test_two_changes_in_one_record_are_caught_up_as_live():
 
     def check(m: MemoryMedium) -> None:
         with _open(m, ha=_FAST, segment_size=64) as s:
-            end = max(r.lsn for r in s._log.read())
+            end = max(r.lsn for r in s._log.replay(0))
             caught_up = _ha_entries(s)
         assert caught_up == [e for e in live if e[0] <= end]
 
@@ -615,12 +623,16 @@ def test_snapshot_ha_config_disagrees_with_replay():
     snap._refuses(m, "HA config .* disagrees", opener=_open, segment_size=32)
 
 
-def test_the_first_snapshot_is_the_oldest_retained_segment_s():
+@pytest.mark.parametrize("full_read", [True, False])
+def test_the_first_snapshot_is_the_first_replayed_segment_s(full_read):
+    # The oldest retained segment's with the full read; the newest closed
+    # one's (the hot tail's first) in a local start.
     m = _rolled()
-    first, *_ = snap._segments(m)
-    log = TenantLog(m, 32, new_log_id=lambda: LOG_ID)
+    names = snap._segments(m)
+    assert len(names) > 2
+    log = TenantLog(m, 32, new_log_id=lambda: LOG_ID, full_read=full_read)
     log.recover()
-    assert log.first_snapshot() == snap._snapshot_of(m, first)
+    assert log.first_snapshot() == snap._snapshot_of(m, names[0] if full_read else names[-2])
     log.close()
 
 
@@ -653,12 +665,17 @@ def test_the_bench_log_takes_an_ha_config():
         ).not_leader == (1,)
 
 
-def test_an_oldest_segment_without_a_whole_snapshot_is_refused_before_seeding():
-    # The leaders are seeded from it, so it is read before any event.
+@pytest.mark.parametrize("full_read", [True, False])
+def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_seeding(full_read):
+    # The leaders are seeded from it, so it is read before any event: the
+    # oldest with the full read, the newest closed one in a local start.
     m = _rolled()
-    first, *_ = snap._segments(m)
+    names = snap._segments(m)
+    first = names[0] if full_read else names[-2]
     del m._files[first].entries[1:]  # the header alone
-    snap._refuses(m, f"segment {snap._start(first)} has no complete snapshot", opener=_open)
+    log = functools.partial(TenantLog, full_read=full_read)
+    match = f"segment {snap._start(first)} has no complete snapshot"
+    snap._refuses(m, match, opener=functools.partial(_open, log=log))
 
 
 def test_the_first_snapshot_is_known_only_once_recovered():

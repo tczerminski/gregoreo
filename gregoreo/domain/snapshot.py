@@ -6,7 +6,52 @@ from gregoreo.domain.checks.base import Notification
 from gregoreo.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailing, Recorded
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.series import SeriesId
+from gregoreo.domain.series import Sample, SeriesId
+
+
+@dataclass(frozen=True)
+class ManifestEntry:
+    """A closed segment as the snapshot names it, so a start can check its
+    file without reading it (local recovery, "Settled after the builder
+    check" 2).
+
+    `start`/`end`: its LSNs, END exclusive. `chain_hash`: the segment's own
+    chain hash (docs/adr/0027), the same in either form. `compacted`: in
+    which form it lives, a `.seg` (False) or the `.col` it became
+    (docs/adr/0040). `physical_hash`: the `.col` file's physical hash, as
+    SegmentCompacted records it; a `.seg` has none, its chain hash covers
+    its bytes. `newest_timestamp`: its newest sample's time, which TTL
+    retention deletes it by (None: no sample in it). `size`: the file's
+    bytes on its medium, so a start sees a file cut or replaced without
+    reading it.
+
+    Validated here, not only in the codec: an entry that names no segment
+    (an empty range, a hash of the wrong length, a form and a physical hash
+    that disagree) must never reach the manifest a roll writes, whoever
+    built it. What depends on the medium (a `.seg`'s size is END - START,
+    tenant_log.base_of) is the codec's check, because the domain does not
+    know how a medium stores a segment.
+    """
+
+    start: int
+    end: int
+    chain_hash: bytes
+    compacted: bool
+    physical_hash: bytes | None
+    newest_timestamp: int | None
+    size: int
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.start < self.end:
+            raise ValueError(f"segment start {self.start} not in [0, end {self.end})")
+        if len(self.chain_hash) != 32:
+            raise ValueError(f"chain hash of {len(self.chain_hash)} bytes, not 32")
+        if self.compacted != (self.physical_hash is not None) or (
+            self.physical_hash is not None and len(self.physical_hash) != 32
+        ):
+            raise ValueError("a .col has a 32-byte physical hash and a .seg has none")
+        if self.size <= 0:
+            raise ValueError(f"segment size {self.size}, not positive")
 
 
 @dataclass(frozen=True)
@@ -38,6 +83,31 @@ class Snapshot:
     must not quarantine again what it no longer knows was quarantined, nor
     write a second DeliveryFailing (problems as facts, "Where the open
     problems live"). Its default, none, is what a store without problems holds.
+
+    `newest_samples`: per series, its newest sample still held and the LSN
+    it was written at (local recovery, "Settled after the builder check"
+    1). Why: a start that replays only the hot tail must still answer
+    `latest` for a series whose newest sample lies in an older segment, as
+    live does, without reading that segment. Invariants (the codec refuses
+    anything else): each series is in `last_timestamps`, its sample is at
+    that series' time there (the registry's newest held sample always is),
+    and its LSN is below `lsn`. A series whose samples all left with their
+    segments has no entry here but keeps its time in `last_timestamps`, for
+    the out-of-order guard. Values are kept as written, NaN payloads
+    included, so compare them by their bits: NaN != NaN.
+
+    `manifest`: the closed segments retained at `lsn`, oldest first, each
+    as a ManifestEntry (range, chain hash, form, physical hash of a `.col`,
+    newest sample time, size on its medium); "Settled after the builder
+    check" 2 and 3. Why: a start checks every segment older than the hot
+    tail for presence, form and size against it instead of reading it, and
+    TTL retention picks what to delete by its newest sample times.
+    Invariants: contiguous (one entry's `end` is the next's `start`, as
+    retention only ever deletes the oldest), and the last ends at or below
+    `lsn` (a roll's snapshot names the segment just closed, ending at `lsn`).
+
+    Both default to empty, what a store with no held sample and no closed
+    segment holds; the store fills them at each roll.
     """
 
     lsn: int
@@ -50,3 +120,5 @@ class Snapshot:
     ha_config: HaConfig | None = None
     ha_leaders: dict[str, tuple[str, int]] = field(default_factory=dict)
     problems: tuple[Recorded[CheckQuarantined] | Recorded[DeliveryFailing], ...] = ()
+    newest_samples: dict[SeriesId, tuple[Sample, int]] = field(default_factory=dict)
+    manifest: tuple[ManifestEntry, ...] = ()

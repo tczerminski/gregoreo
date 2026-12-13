@@ -64,6 +64,7 @@ from gregoreo.infrastructure.audit_log import (
     CHUNK,
     DATA_EVENTS,
     AuditKind,
+    _Scanner,
     decode_body,
     decode_write,
     encode_audit_header,
@@ -79,6 +80,7 @@ from gregoreo.infrastructure.tenant_log import TenantLog
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
+from tests.stores import events_from, forget
 from tests.test_drop_series import _store, host
 from tests.test_event_log import FAILING, QUARANTINED, RESTORED
 from tests.test_retention import Clock
@@ -184,7 +186,7 @@ def test_a_ttl_drop_is_audited_as_a_count_and_id_range():
         clock.now = 100
         s.append(host("d"), 100, 1.0)  # rolls; a, b and c are past the TTL
         [entry] = _of(s, TtlDropEntry)
-        [record] = [r for r in s._log.read() if isinstance(r.event, SeriesDropped)]
+        [record] = [r for r in s._log.replay(0) if isinstance(r.event, SeriesDropped)]
     assert entry == TtlDropEntry(record.lsn, 100, 3, SeriesId(1), SeriesId(3))
 
 
@@ -227,7 +229,11 @@ def test_config_check_removed_retention_forced_and_delivered_are_audited():
     assert [(r.check, r.version) for r in removed] == [("hot", _hot().version)]
     assert removed[0].lsn == configs[1].lsn
     assert configs[1].config.identities == ()
-    assert forced and all(f.forced.reason == "max_disk_bytes" for f in forced)
+    # Every deletion audited: the limit of one byte forces out every closed
+    # segment but the newest. (A restart rolls nothing, so its config and
+    # closings wait in the active segment for the append's roll: no segment
+    # of them alone, with no sample, for the TTL to take first.)
+    assert [f.forced.reason for f in forced] == ["max_disk_bytes"] * 2
 
 
 def test_a_config_announcement_is_audited_without_a_sample():
@@ -285,7 +291,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries():
         # The drop's segment is gone, and with it the definition of a.
         assert not [
             r
-            for r in s._log.read()
+            for r in s._log.replay(0)
             if isinstance(r.event, SeriesDropped) and r.event.reason is DropReason.OPERATOR
         ]
         assert Labels.of(host("a")) not in s._registry.labels().values()
@@ -388,7 +394,7 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once():
         config, end = _config_in_force(m), _wal_end(m)
         with _store(m, Clock(1_000), config(), snap._down()) as s:
             audit = list(s.audit())
-            written = list(s._log.read(end))
+            written = list(events_from(s._log, end))
         assert [e for e in audit if e.lsn < end] == [e for e in every if e.lsn < end]
         tail = [e for e in audit if e.lsn >= end]
         assert len(tail) <= 1
@@ -437,17 +443,27 @@ def test_a_drop_closing_owed_past_its_segment_restarts():
     # snapshot still owed its closing, and the catch-up took entries at
     # that LSN too: the closing, whose drop had gone with its segment, so
     # it couldn't be encoded and no start succeeded again.
+    #
+    # Every deletion is now a fact, audited before its segment goes, so the
+    # deletion that takes the drop's segment is audited after the drop: the
+    # audit can no longer end at the drop once its segment is gone. The
+    # restart is still held to the rest: it starts, and starts again alike.
     m = MemoryMedium()
     _owed_closing(m)
     m = m.crash()
     end = _wal_end(m)
     first = _restart_owed(m)
     drop = next(e for e in first if isinstance(e, OperatorDropEntry))
-    # Nothing audited after it. The restart writes no DeliveryFailing of
-    # its own though its notifier is down: the old one's segment is gone,
-    # but the snapshot's problems say delivery's problem is open.
-    assert [e for e in first if e.lsn < end][-1].lsn == drop.lsn
-    assert [e for e in first if e.lsn >= end] == []
+    # Nothing audited after it but the deletions' facts. The restart writes
+    # no DeliveryFailing of its own though its notifier is down: the old
+    # one's segment is gone, but the snapshot's problems say delivery's
+    # problem is open.
+    after = [e for e in first if drop.lsn < e.lsn < end]
+    assert after and all(isinstance(e, RetentionEntry) for e in after)
+    assert {e.forced.reason for e in after} == {"ttl"}
+    # The restart's own writes: only deletions, the TTL's (its delivery
+    # rolls the segment the facts filled, and retention runs at the roll).
+    assert all(isinstance(e, RetentionEntry) for e in first if e.lsn >= end)
     assert not [
         n for n in TenantLog(m, 64).recover()[1] if isinstance(n.event, SeriesDropped)
     ]  # its segment is gone
@@ -465,6 +481,41 @@ def test_a_crash_with_a_drop_closing_owed_is_caught_up_once():
         end = _wal_end(m)
         caught_up = [e for e in _restart_owed(m) if e.lsn < end]
         assert caught_up == [e for e in every if e.lsn < end]
+
+    assert for_each_failure(_owed_closing, check, deletes=True) > 50
+
+
+def _audited_as_found(m: MemoryMedium) -> list:
+    """The audit's whole writes on a medium as a crash left it, read without a
+    start: what a reader of audit.log alone (the audit dashboard) sees."""
+    if AUDIT not in m.names():
+        return []
+    records = m.open(AUDIT).recover(cut=False)
+    next(records, None)  # the header
+    scanner = _Scanner()
+    return [e for lsn, rtype, payload in records for e in scanner.feed(lsn, rtype, payload)]
+
+
+def test_every_segment_retention_deleted_is_in_the_audit_at_every_crash():
+    # Retention writes its fact, audits it, then deletes the file
+    # (TimeSeriesStore._forget). At every crash point, before any start
+    # could catch the audit up: every segment gone from the medium is
+    # explained by a RetentionEntry already in audit.log, so the audit,
+    # read alone, never holds less than the medium lost. A delete before
+    # the audit would leave a crash with the file gone and the audit silent
+    # until the next start.
+    def check(m: MemoryMedium) -> None:
+        starts = sorted(int(n[4:-4]) for n in m.names() if n.startswith("wal/"))
+        if not starts:
+            return
+        covered = 0
+        for forced in sorted(
+            (e.forced for e in _audited_as_found(m) if isinstance(e, RetentionEntry)),
+            key=lambda f: f.start,
+        ):
+            assert forced.start == covered, (forced, covered)
+            covered = forced.end
+        assert covered >= starts[0], f"segments below {starts[0]} gone, audited to {covered}"
 
     assert for_each_failure(_owed_closing, check, deletes=True) > 50
 
@@ -597,8 +648,14 @@ def test_a_retention_pass_is_one_audit_write():
             s.append(host(name), 1, 99.0)
         clock.now = 100
         before = len(_audit_records(m))
+        deleted = len(_of(s, RetentionEntry))
         s.append(host("d"), 100, 1.0)  # rolls: a TTL drop closing three alerts
-        assert len(_audit_records(m)) == before + 1  # the batch decided nothing
+        # The batch decided nothing; each segment the TTL deleted is a fact
+        # audited before its delete, one write each; then the drop and its
+        # three closings, one write.
+        deleted = len(_of(s, RetentionEntry)) - deleted
+        assert deleted > 0
+        assert len(_audit_records(m)) == before + deleted + 1
         [drop] = _of(s, TtlDropEntry)
         closings = [e for e in _of(s, TransitionEntry) if e.lsn == drop.lsn]
     assert len(closings) == 3
@@ -617,6 +674,7 @@ def test_a_segment_the_audit_has_not_reached_is_not_deleted():
         list(log.append_encoded([log.encode([*_defined(t), *_sampled(t)])]))
         log.roll(lambda lsn: snap.empty_snapshot(lsn))
     first = log.segments()[0].start
+    forget(log, first)  # its fact durable, as retention writes it
     with pytest.raises(RuntimeError, match="audit"):
         log.delete_segment(first)
     log.audit([])  # nothing to audit in those writes: the audit has reached them
@@ -1283,7 +1341,7 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries():
 def test_a_segment_compacted_is_audited_whole_and_read_back():
     from gregoreo.domain import SegmentCompacted
 
-    fact = SegmentCompacted(0, 10, bytes(range(32)))
+    fact = SegmentCompacted(0, 10, bytes(range(32)), 4321)
     entry = encode_entry(Audited(4096, fact))
     assert entry == SegmentCompactedEntry(4096, fact)
     # Stored code 12: changing it would change what an existing audit means.

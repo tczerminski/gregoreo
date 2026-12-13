@@ -62,7 +62,8 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   repairable.
 - **A drop whose segment is gone is no event at all.** Its series'
   definition came before it, so it was deleted too: at the first retained
-  LSN the series doesn't exist. Recovery and `read()` replay neither its
+  LSN the series doesn't exist. Recovery and `read()` (now `replay(start)`,
+  ADR 0042) replay neither its
   catalog definition nor its drop, so the registry, the checks and every
   projection never hear of it, which is the truth of the log from there
   on. The `SERIES_DROPPED` record aged out with its segment, as a
@@ -130,9 +131,9 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
 - **The drop is decided on the live path only.** It reads the wall clock,
   which a replay must not: recovery applies the `SeriesDropped` records
   the log holds and decides nothing, so a store restarted after a long
-  pause drops at the first roll after the start (which may be at the start
-  itself, its last step being a delivery that may roll), and a restart from a
-  snapshot and a full replay cannot disagree. The decision is a fact in
+  pause drops at the first roll after the start (never at the start
+  itself: its last step is a delivery round, and a start never rolls, ADR
+  0042), and a restart from a snapshot and a full replay cannot disagree. The decision is a fact in
   the log from then on. Options were deciding again at the end of a
   recovery (a start would then write, and the same log would give
   different states on different days), a timer or a scan per append (a

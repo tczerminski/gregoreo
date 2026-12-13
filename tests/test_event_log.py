@@ -254,7 +254,7 @@ def test_a_delivery_that_cannot_be_written_is_refused_before_anything_is():
         log.append(Delivered(5, (_delivery(target="x" * 0x10000),)))
     with pytest.raises(ValueError, match="exceeds a record"):
         log.append(Delivered(5, (_delivery(target="x" * 0xFFFF),)))
-    assert list(log.read()) == []
+    assert list(log.replay(0)) == []
 
 
 # --- SERIES_DROPPED (docs/adr/0030) -------------------------------------------
@@ -274,7 +274,7 @@ def test_series_dropped_round_trips():
         # Through the log too: written as a record, read back with its LSN.
         log = _events_log()
         [recorded] = log.append(event)
-        assert [r.event for r in log.read()] == [event]
+        assert [r.event for r in log.replay(0)] == [event]
         assert recorded.event == event
 
 
@@ -300,7 +300,7 @@ def test_a_drop_too_big_for_one_record_is_split_in_order():
     log = _events_log()
     written = log.append(event)
     assert [r.event for r in written] == parts
-    assert [r.event for r in log.read()] == parts
+    assert [r.event for r in log.replay(0)] == parts
 
 
 def test_a_note_that_cannot_fit_is_refused():
@@ -311,7 +311,7 @@ def test_a_note_that_cannot_fit_is_refused():
     log = _events_log()
     with pytest.raises(ValueError):
         log.append(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0xFFFF, 0))
-    assert list(log.read()) == []
+    assert list(log.replay(0)) == []
 
 
 def _drop_payload(
@@ -916,15 +916,15 @@ _DIGEST = bytes(range(32))
 
 
 def test_a_segment_compacted_record_round_trips():
-    event = SegmentCompacted(4096, 8192, _DIGEST)
+    event = SegmentCompacted(4096, 8192, _DIGEST, 1234)
     payload = encode_segment_compacted(event)
     assert decode_segment_compacted(payload) == event
     assert list(decode_record(64, RecordType.SEGMENT_COMPACTED, payload)) == [Recorded(64, event)]
 
 
 def test_a_segment_compacted_record_is_laid_out_as_documented():
-    payload = encode_segment_compacted(SegmentCompacted(1, 2, _DIGEST))
-    assert payload == struct.pack("<QQ", 1, 2) + _DIGEST
+    payload = encode_segment_compacted(SegmentCompacted(1, 2, _DIGEST, 3))
+    assert payload == struct.pack("<QQQ", 1, 2, 3) + _DIGEST
 
 
 def test_a_physical_hash_is_the_size_of_the_logs_chain_hashes():
@@ -932,16 +932,20 @@ def test_a_physical_hash_is_the_size_of_the_logs_chain_hashes():
     assert HASH_SIZE == 32
 
 
-def test_a_segment_compacted_range_and_hash_are_never_malformed():
+def test_a_segment_compacted_range_hash_and_size_are_never_malformed():
     with pytest.raises(ValueError):
-        SegmentCompacted(10, 10, _DIGEST)
+        SegmentCompacted(10, 10, _DIGEST, 1)
     with pytest.raises(ValueError):
-        SegmentCompacted(-1, 10, _DIGEST)
+        SegmentCompacted(-1, 10, _DIGEST, 1)
     with pytest.raises(ValueError):
-        SegmentCompacted(0, 10, _DIGEST[:-1])
+        SegmentCompacted(0, 10, _DIGEST[:-1], 1)
+    with pytest.raises(ValueError, match="bytes"):
+        SegmentCompacted(0, 10, _DIGEST, 0)
+    with pytest.raises(ValueError, match="bytes"):
+        SegmentCompacted(0, 10, _DIGEST, -1)
 
 
-_COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST))
+_COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST, 1))
 
 
 @pytest.mark.parametrize(
@@ -950,8 +954,9 @@ _COMPACTED = encode_segment_compacted(SegmentCompacted(0, 10, _DIGEST))
         (b"", "wrong size"),
         (_COMPACTED[:-1], "wrong size"),
         (_COMPACTED + b"\x00", "wrong size"),
-        (struct.pack("<QQ", 5, 5) + _DIGEST, "empty range"),
-        (struct.pack("<QQ", 9, 5) + _DIGEST, "empty range"),
+        (struct.pack("<QQQ", 5, 5, 1) + _DIGEST, "empty .*range"),
+        (struct.pack("<QQQ", 9, 5, 1) + _DIGEST, "empty .*range"),
+        (struct.pack("<QQQ", 0, 5, 0) + _DIGEST, "0 bytes"),
     ],
 )
 def test_a_damaged_segment_compacted_record_is_corruption(payload, match):

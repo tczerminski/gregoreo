@@ -189,8 +189,8 @@ def chart_rss(totals, meta, fmt):
     )
     subtitle = (
         "Median resident memory (RSS) over the run, summed over the stack's processes. "
-        "gregoreo keeps every sample in memory; VictoriaMetrics keeps them on disk, "
-        "compressed, and caches."
+        "gregoreo's registry holds the hot tail (the newest closed segment and the active "
+        "one) in memory; VictoriaMetrics keeps samples on disk, compressed, and caches."
     )
     fig, ax = _bars(totals, "rss_mib", lambda v: f"{v:.3g} MiB", title, subtitle, meta, fmt)
     ax.set_xlabel("memory of the whole stack (MiB)")
@@ -300,9 +300,10 @@ def write_report(results: Path, rows, totals, meta, rendered) -> None:
         "Storage alone (K=0) is mostly that difference: decoding the requests and "
         "appending in Python against Go. A faster language would shrink gregoreo's side, "
         "not the other.",
-        "- **gregoreo keeps every sample in memory** (the registry; no eviction, no "
-        "compression yet), so its RSS grows with the run; VictoriaMetrics keeps samples "
-        "on disk, compressed. Longer runs would widen that gap.",
+        "- **gregoreo holds the hot tail in memory** (the registry: the newest closed "
+        "segment and the active one, plus each series' newest sample; ADR 0042), so the "
+        "samples it holds are bounded by the segment size, not the TTL; VictoriaMetrics "
+        "keeps samples on disk, compressed.",
         "- **Disk** is measured after a clean shutdown: gregoreo's WAL is uncompressed, "
         "VictoriaMetrics' storage compressed.",
         "- **vmalert defaults.** VictoriaMetrics hides samples newer than "

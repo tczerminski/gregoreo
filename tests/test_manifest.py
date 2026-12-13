@@ -1,0 +1,568 @@
+"""Every deletion is a fact first; the manifest of closed segments is derivable at every LSN.
+
+The local recovery spec, "Settled after the builder check" 2 and 3: each
+segment's snapshot names the closed segments retained when it was written
+(the manifest), and every deletion of a segment (TTL, a disk limit, the
+retire of a compacted `.seg`) is a durable fact before the file goes. So
+at any LSN the manifest is the newest snapshot's, advanced by the facts
+after it, and it matches the files on the medium. A start can then check
+the files against it instead of reading them; recovery here still reads
+everything, and refuses a log whose manifest, facts and files disagree.
+"""
+
+import dataclasses
+import hashlib
+
+import pytest
+from hypothesis import settings
+from hypothesis import strategies as st
+from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+
+from gregoreo.application import TimeSeriesStore
+from gregoreo.config import Retention
+from gregoreo.domain import RetentionForced, SegmentCompacted, SeriesId
+from gregoreo.domain.audit import RetentionEntry
+from gregoreo.domain.series import Sample
+from gregoreo.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure.event_log import (
+    RecordType,
+    SegmentHeader,
+    decode_record,
+    encode_retention_forced,
+    encode_segment_compacted,
+    hash_record,
+)
+from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.tenant_log import (
+    SegmentReader,
+    TenantLog,
+    compacted_name,
+    segment_name,
+)
+from gregoreo.infrastructure.wal import WalCorrupted
+from tests.stores import compact_inline, events_from
+from tests.test_quarantine import _copy
+from tests.test_snapshots import _files
+from tests.test_tenant_log import _rolled
+
+CPU = {"__name__": "cpu"}
+LOG = bytes(16)
+TTL = 100
+
+
+class Clock:
+    """Wall time the test moves by hand, in ms."""
+
+    def __init__(self, now: int = 0) -> None:
+        self.now = now
+
+    def __call__(self) -> int:
+        return self.now
+
+
+def _store(m: MemoryMedium, clock=None, retention=None, *, segment_size=64) -> TimeSeriesStore:
+    log = TenantLog(m, segment_size, new_log_id=lambda: LOG)
+    try:
+        return TimeSeriesStore(log, (), None, clock=clock or (lambda: 0), retention=retention)
+    except BaseException:
+        log.close()
+        raise
+
+
+def _recovered(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
+    log = TenantLog(m, 64, new_log_id=lambda: LOG, full_read=full_read)
+    list(log.recover()[1])
+    log.finish_recovery()
+    return log
+
+
+def _head(m: MemoryMedium, start: int) -> tuple[SegmentHeader, Snapshot]:
+    """A `.seg`'s header and snapshot, read by name from the medium."""
+    reader = SegmentReader(m.open(segment_name(start), start).recover(cut=False))
+    assert reader.read_head()
+    assert reader.header is not None and reader.snapshot is not None
+    return reader.header, snapshot_codec.decode(reader.snapshot)
+
+
+def derive(
+    manifest: tuple[ManifestEntry, ...], facts: list[RetentionForced | SegmentCompacted]
+) -> tuple[ManifestEntry, ...]:
+    """A manifest advanced by the facts after it: what the log's must equal.
+
+    Written here again, apart from TenantLog's, so the two are compared:
+    a RetentionForced removes the oldest entry (it must name exactly that
+    one), a SegmentCompacted turns its entry into the `.col` it names.
+    """
+    entries = list(manifest)
+    for fact in facts:
+        if isinstance(fact, RetentionForced):
+            assert (entries[0].start, entries[0].end) == (fact.start, fact.end), fact
+            entries.pop(0)
+            continue
+        (i,) = [i for i, e in enumerate(entries) if e.start == fact.start]
+        entries[i] = dataclasses.replace(
+            entries[i], compacted=True, physical_hash=fact.physical_hash, size=fact.size
+        )
+    return tuple(entries)
+
+
+def _chain(log: TenantLog, start: int) -> bytes:
+    """A segment's chain hash, recomputed over its logical records."""
+    h = hashlib.sha256()
+    for record in log._logical(start):
+        hash_record(h, *record)
+    return h.digest()
+
+
+def _agrees(log: TenantLog, m: MemoryMedium) -> None:
+    """`log.manifest()` is the head's advanced by the facts, the files, and the chain."""
+    manifest = log.manifest()
+    active = log.segments()[-1].start
+    _, head = _head(m, active)
+    facts = [
+        r.event
+        for r in events_from(log, active)
+        if isinstance(r.event, RetentionForced | SegmentCompacted)
+    ]
+    assert manifest == derive(head.manifest, facts)
+    expected = {log._expected_file(e) for e in manifest}
+    for name, size in expected:
+        assert m.size(name) == size, name
+    job = log._compaction
+    others = {segment_name(active)} | ({compacted_name(job.start)} if job else set())
+    held = {n for n in m.names() if n.startswith("wal/")}
+    assert held == {name for name, _ in expected} | others
+    for e in manifest:
+        assert _chain(log, e.start) == e.chain_hash, e.start
+
+
+# --- a roll writes the manifest -------------------------------------------------------
+
+
+def test_a_roll_writes_the_closed_segments_into_the_snapshot():
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    _, head = _head(m, rolled.active)
+    closed = (rolled.first, rolled.second, rolled.hot)
+    assert [e.start for e in head.manifest] == list(closed)
+    assert [e.end for e in head.manifest] == [rolled.second, rolled.hot, rolled.active]
+    following = [_head(m, s)[0].prev_hash for s in (rolled.second, rolled.hot, rolled.active)]
+    assert [e.chain_hash for e in head.manifest] == following
+    assert [e.size for e in head.manifest] == [m.size(segment_name(s)) for s in closed]
+    assert not any(e.compacted for e in head.manifest)
+    # Each closed segment's snapshot too: the manifest at its own start.
+    assert _head(m, rolled.hot)[1].manifest == head.manifest[:2]
+    assert _head(m, rolled.first)[1].manifest == ()
+
+
+def test_the_log_s_manifest_is_the_head_s_after_a_restart():
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    log = _recovered(m)
+    assert log.manifest() == _head(m, rolled.active)[1].manifest
+    _agrees(log, m)
+    log.close()
+
+
+# --- every deletion is a fact first ---------------------------------------------------
+
+
+class Spy(MemoryMedium):
+    """Notes every append (file, index of the record) and delete, in order."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ops: list[tuple[str, str, int]] = []
+
+    def _maybe_fail(self, file) -> None:
+        super()._maybe_fail(file)
+        name = next(n for n, f in self._files.items() if f is file)
+        self.ops.append(("append", name, len(file.entries)))
+
+    def delete(self, name: str) -> None:
+        self.ops.append(("delete", name, -1))
+        super().delete(name)
+
+
+def test_ttl_deletion_is_a_fact_first():
+    m, clock = Spy(), Clock(1000)
+    with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
+        s.append(CPU, 1000, 1.0)
+        s.append(CPU, 1001, 1.0)
+        first, second, *_ = s._log.segments()
+        clock.now = 1200
+        m.ops.clear()
+        s.append(CPU, 1200, 1.0)  # rolls: the two oldest are past the TTL
+        assert [x.start for x in s._log.segments()][0] == second.end
+        facts = []
+        for op, name, index in m.ops:
+            if op == "append" and name.endswith(".seg"):
+                lsn, rtype, payload = m._files[name].entries[index]
+                if rtype == RecordType.RETENTION_FORCED:
+                    (r,) = decode_record(lsn, rtype, payload)
+                    facts.append(("fact", r.event))
+            elif op == "delete":
+                facts.append(("delete", name))
+        assert facts == [
+            ("fact", RetentionForced(first.start, first.end, "ttl", 1200)),
+            ("delete", segment_name(first.start)),
+            ("fact", RetentionForced(second.start, second.end, "ttl", 1200)),
+            ("delete", segment_name(second.start)),
+        ]
+        audited = [e.forced for e in s._log.read_audit() if isinstance(e, RetentionEntry)]
+        assert audited == [f[1] for f in facts if f[0] == "fact"]
+        _agrees(s._log, m)
+
+
+def test_delete_without_a_fact_is_refused():
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    log = _recovered(m)
+    before = _files(m)
+    with pytest.raises(RuntimeError, match="manifest"):
+        log.delete_segment(rolled.first)
+    assert _files(m) == before
+    log.close()
+
+
+def test_retention_forced_must_name_the_oldest():
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    log = _recovered(m)
+    before = _files(m)
+    for start, end in (
+        (rolled.second, rolled.hot),  # the second segment
+        (rolled.first, rolled.second + 1),  # off by one
+        (rolled.first + 1, rolled.second),
+    ):
+        with pytest.raises(ValueError, match="oldest"):
+            log.append(RetentionForced(start, end, "ttl", 0))
+    assert _files(m) == before
+    log.close()
+
+
+def test_retention_forced_with_no_closed_segment_is_refused():
+    m = MemoryMedium()
+    log = _recovered(m)
+    before = _files(m)
+    with pytest.raises(ValueError, match="oldest"):
+        log.append(RetentionForced(0, 10, "ttl", 0))
+    assert _files(m) == before
+    log.close()
+
+
+def test_segment_compacted_carries_the_col_size():
+    m = MemoryMedium()
+    _rolled(m)
+    with _store(m) as s:
+        start = compact_inline(s)
+        assert start is not None
+        (fact,) = [r.event for r in s._log.replay(0) if isinstance(r.event, SegmentCompacted)]
+        assert fact.size == m.size(compacted_name(start))
+        (entry,) = [e for e in s._log.manifest() if e.start == start]
+        assert entry.compacted
+        assert (entry.physical_hash, entry.size) == (fact.physical_hash, fact.size)
+        _agrees(s._log, m)
+
+
+def test_segment_compacted_of_another_size_is_refused():
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    log = _recovered(m)
+    from tests.test_tenant_log import _seal
+
+    digest, size = _seal(log, m, rolled.first)
+    before = _files(m)
+    with pytest.raises(ValueError, match="size"):
+        log.append(SegmentCompacted(rolled.first, rolled.second, digest, size + 1))
+    assert _files(m) == before
+    log.close()
+
+
+def test_segment_compacted_of_a_segment_retention_took_is_refused():
+    # The fact that deletes it first, then the compaction's commit: the
+    # segment is no longer in the manifest, so nothing may compact it.
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    log = _recovered(m)
+    from tests.test_tenant_log import _seal
+
+    digest, size = _seal(log, m, rolled.first)
+    log.append(RetentionForced(rolled.first, rolled.second, "ttl", 0))
+    before = _files(m)
+    with pytest.raises(ValueError, match="manifest"):
+        log.append(SegmentCompacted(rolled.first, rolled.second, digest, size))
+    assert _files(m) == before
+    log.close()
+
+
+# --- recovery: the manifest against the files --------------------------------------
+
+
+def _refused(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
+    before = _files(m)
+    with pytest.raises(WalCorrupted, match=match):
+        _recovered(m, full_read=full_read)
+    assert _files(m) == before
+
+
+def test_recovery_refuses_a_missing_segment():
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    del m._files[segment_name(rolled.second)]
+    # The full read: the chain's check, not the manifest's: the segment
+    # before ends short of the next one on the medium. A missing `.col` in
+    # the middle is the same. What only the manifest sees is a missing file
+    # with no segment before it to end short: the front cuts below.
+    _refused(m, f"segment {rolled.first} ends at {rolled.second}", full_read=True)
+    # A local start doesn't read the segment before it: the manifest alone
+    # misses it.
+    _refused(m, f"segment {rolled.second}: the manifest lists {segment_name(rolled.second)}")
+
+
+def _fact_with_size(m: MemoryMedium, start: int, size: int) -> None:
+    """The SegmentCompacted naming `start` rewritten in place with another size, the
+    record's length kept: as the log would have written it had the fact said so."""
+    for name in m.names():
+        entries = m._files[name].entries if name.endswith(".seg") else []
+        for i, (lsn, rtype, payload) in enumerate(entries):
+            if rtype != RecordType.SEGMENT_COMPACTED:
+                continue
+            (r,) = decode_record(lsn, rtype, payload)
+            if r.event.start == start:
+                forged = dataclasses.replace(r.event, size=size)
+                new = encode_segment_compacted(forged)
+                assert len(new) == len(payload)
+                entries[i] = (lsn, rtype, new)
+                return
+    raise AssertionError(f"no SegmentCompacted of {start}")
+
+
+def test_recovery_refuses_a_col_of_another_size_than_its_fact():
+    # The `.col` whole and its hash right, but its fact says one byte more:
+    # the files check, not the read, refuses it. The fact is in the active
+    # segment, so no later snapshot's manifest disagrees first: only the
+    # size half of the files check is left to catch it (a local start would
+    # have that check alone).
+    m = MemoryMedium()
+    _rolled(m)
+    with _store(m) as s:
+        start = compact_inline(s)
+        active = s._log.segments()[-1].start
+    size = m.size(compacted_name(start))
+    _fact_with_size(m, start, size + 1)
+    assert any(
+        rtype == RecordType.SEGMENT_COMPACTED
+        for _, rtype, _ in m._files[segment_name(active)].entries
+    )
+    _refused(
+        m,
+        f"segment {start}: the manifest lists {compacted_name(start)} of {size + 1} bytes",
+    )
+
+
+def test_recovery_refuses_a_front_cut():
+    # The oldest segment deleted with no fact: every segment left still
+    # chains and every snapshot still decodes, so only the manifest knows.
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    del m._files[segment_name(rolled.first)]
+    _refused(m, f"segment {rolled.first}: the manifest lists {segment_name(rolled.first)} of")
+
+
+def test_recovery_refuses_a_front_cut_down_to_the_active_segment():
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    for start in (rolled.first, rolled.second, rolled.hot):
+        del m._files[segment_name(start)]
+    _refused(m, f"segment {rolled.first}: the manifest lists {segment_name(rolled.first)} of")
+
+
+def _ttl_log() -> tuple[MemoryMedium, MemoryMedium, int]:
+    """A log whose oldest segment a TTL deleted, its fact now in a closed segment;
+    and a twin of it, same id, copied just before, that still has the segment."""
+    m, clock = MemoryMedium(), Clock(1000)
+    with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
+        s.append(CPU, 1000, 1.0)
+        s.append(CPU, 1001, 1.0)
+        first = s._log.segments()[0].start
+        twin = _copy(m)
+        clock.now = 1200
+        s.append(CPU, 1200, 1.0)  # deletes the first two
+        s.append(CPU, 1201, 1.0)  # rolls past the facts' segment
+        s.append(CPU, 1202, 1.0)
+        assert segment_name(first) not in m.names()
+    return m, twin, first
+
+
+def test_recovery_refuses_an_extra_segment():
+    # The twin's two oldest segments put back: they chain into the log (same
+    # id, same records), so only the manifest knows retention deleted them.
+    m, twin, first = _ttl_log()
+    for name in set(twin.names()) - set(m.names()):
+        if name.endswith(".seg"):
+            m._files[name] = twin._files[name]
+    _refused(m, f"segment {first} is on the medium.*manifest")
+
+
+def test_recovery_refuses_a_snapshot_manifest_that_disagrees():
+    # The active segment's head, rewritten with one chain hash flipped: it
+    # has no successor, so no PREV_HASH tells; only the manifest's check,
+    # against the one the log derives from the segment before, does.
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    _, head = _head(m, rolled.active)
+    entry = head.manifest[0]
+    flipped = bytes([entry.chain_hash[0] ^ 1]) + entry.chain_hash[1:]
+    forged = dataclasses.replace(
+        head, manifest=(dataclasses.replace(entry, chain_hash=flipped), *head.manifest[1:])
+    )
+    payloads = iter(snapshot_codec.encode(forged))
+    entries = m._files[segment_name(rolled.active)].entries
+    for i, (lsn, rtype, payload) in enumerate(entries):
+        if rtype == RecordType.SNAPSHOT:
+            new = next(payloads)
+            assert len(new) == len(payload)
+            entries[i] = (lsn, rtype, new)
+    _refused(m, f"manifest in segment {rolled.active}'s snapshot")
+
+
+def _append_raw(m: MemoryMedium, start: int, rtype: int, payload: bytes) -> None:
+    """A record appended to a `.seg` behind the log's back, its guards bypassed."""
+    file = m.open(segment_name(start), start)
+    list(file.recover())
+    file.append(rtype, payload)
+    file.close()
+
+
+def test_recovery_refuses_a_retention_fact_that_names_not_the_oldest():
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    fact = RetentionForced(rolled.second, rolled.hot, "ttl", 0)
+    _append_raw(m, rolled.active, RecordType.RETENTION_FORCED, encode_retention_forced(fact))
+    _refused(m, f"RetentionForced.*{rolled.second}.*oldest")
+
+
+def test_recovery_refuses_a_compaction_fact_of_a_segment_not_in_the_manifest():
+    m = MemoryMedium()
+    rolled = _rolled(m)
+    fact = SegmentCompacted(rolled.active, rolled.active + 10, bytes(32), 10)
+    _append_raw(m, rolled.active, RecordType.SEGMENT_COMPACTED, encode_segment_compacted(fact))
+    _refused(m, f"segment {rolled.active}.*manifest")
+
+
+def test_recovery_completes_a_deletion_whose_file_remained():
+    m, clock = MemoryMedium(), Clock(1000)
+    with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
+        s.append(CPU, 1000, 1.0)
+        s.append(CPU, 1001, 1.0)
+        oldest = s._log.segments()[0]
+        # The fact durable, then a crash before the delete.
+        s._log.append(RetentionForced(oldest.start, oldest.end, "ttl", 1000))
+        s._log.audit([])
+    m = m.crash()
+    assert segment_name(oldest.start) in m.names()
+    with _store(m, clock, Retention(ttl_ms=TTL), segment_size=32) as s:
+        assert segment_name(oldest.start) not in m.names()
+        assert oldest.start not in [e.start for e in s._log.manifest()]
+        _agrees(s._log, m)
+
+
+# --- a roll whose snapshot can't be encoded ------------------------------------------
+
+
+class _BadSnapshot(TimeSeriesStore):
+    """A store whose snapshot the codec refuses: a newest sample of no series."""
+
+    def _snapshot(self, lsn: int) -> Snapshot:
+        bad = {SeriesId(999): (Sample(0, 0.0), 0)}
+        return dataclasses.replace(super()._snapshot(lsn), newest_samples=bad)
+
+
+def test_a_roll_whose_snapshot_encode_raises_writes_nothing():
+    m = MemoryMedium()
+    log = TenantLog(m, 32, new_log_id=lambda: LOG)
+    s = _BadSnapshot(log, (), None, clock=lambda: 0)
+    before = _files(m)
+    manifest = log.manifest()
+    with pytest.raises(ValueError):
+        s.append(CPU, 1, 1.0)  # durable, then the roll refuses
+    # The batch is durable; the roll wrote nothing: no new segment, no
+    # manifest entry for a segment that never closed.
+    assert set(m.names()) == set(before)
+    assert log.manifest() == manifest
+    assert len(log.segments()) == 1
+    s.close()
+    with _store(m.crash()) as again:
+        assert [x[2].timestamp for x in again.latest({})] == [1]
+        _agrees(again._log, again._log._medium)
+
+
+# --- the manifest is derivable at every LSN -------------------------------------------
+
+
+class Manifests(RuleBasedStateMachine):
+    """Writes, rolls, compactions, TTL and forced deletions, and restarts; after each
+    batch, and after each step, the log's manifest is the head's advanced by the
+    facts, the files, and the chain (_agrees).
+
+    After each batch, not only each rule: a rule writes several, and each
+    can roll and delete. A batch is the store's unit of change (one append,
+    then at most one roll and its retention), so checking after each one
+    checks every state a live store rests in between calls."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.m = MemoryMedium()
+        self.clock = Clock(1000)
+        self.t = 1000
+        self.store = _store(self.m, self.clock, Retention(ttl_ms=TTL))
+
+    def _write(self, n: int) -> None:
+        for _ in range(n):
+            self.t += 1
+            self.clock.now = self.t
+            self.store.append_batch(
+                [({**CPU, "host": h}, self.t, float(self.t)) for h in ("a", "b")]
+            )
+            _agrees(self.store._log, self.m)
+
+    @rule(n=st.integers(1, 4))
+    def write(self, n):
+        self._write(n)
+
+    @rule()
+    def compact(self):
+        compact_inline(self.store)
+
+    @rule()
+    def expire(self):
+        # Past the TTL: the next rolls delete what is older (with a fact each).
+        self.t += TTL + 1
+        self._write(2)
+
+    @rule()
+    def force(self):
+        # A disk limit just below the log's size: the next roll deletes the
+        # oldest closed segments within their TTL (a fact each).
+        self.store._retention = Retention(ttl_ms=TTL, max_disk_bytes=self.store._log.size() - 1)
+        self._write(2)
+        self.store._retention = Retention(ttl_ms=TTL)
+
+    @rule()
+    def restart(self):
+        self.store.close()
+        self.m = self.m.crash()
+        self.store = _store(self.m, self.clock, Retention(ttl_ms=TTL))
+
+    @invariant()
+    def agrees(self):
+        _agrees(self.store._log, self.m)
+
+    def teardown(self) -> None:
+        self.store.close()
+
+
+Manifests.TestCase.settings = settings(max_examples=40, stateful_step_count=30, deadline=None)
+test_the_manifest_is_derivable_at_every_lsn = Manifests.TestCase

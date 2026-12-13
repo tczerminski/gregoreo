@@ -2,7 +2,10 @@
 
 - Status: Accepted; refined by [0031](0031-audit-log.md) (the disk limit
   leaves out the audit log, which retention never deletes) and
-  [0040](0040-compacted-segments.md) (checks warm up from the hot tail)
+  [0040](0040-compacted-segments.md) (checks warm up from the hot tail);
+  amended 2026-12-12 by [0042](0042-local-recovery.md) (every deletion is
+  a fact; live equals restart covers resends at the hot tail's boundary;
+  a start never rolls)
 - Date: 2026-12-10
 - Refines: [0019](0019-retention-wal-truth-within-retention-history-to-plugins.md)
   (the window it speaks of, made concrete; plugins are still to come)
@@ -191,3 +194,56 @@ drops, HA changes and quarantine facts still come from the whole log.
 at least a segment long, so it is unchanged. Retention deletes a `.col`
 exactly as it deletes a `.seg`, by its newest sample time (from its
 index), and a deletion cancels a compaction open on that segment.
+
+## Amendment (2026-12-12): local recovery
+
+ADR [0042](0042-local-recovery.md). Three things change in this ADR.
+
+**Every deletion is a fact.** A TTL deletion now writes a
+`RetentionForced(reason="ttl")` before its file goes, as the disk limit's
+`"max_disk_bytes"` always did: the manifest each snapshot carries must be
+derivable from a snapshot plus the facts after it. One fact names exactly
+one segment, the oldest, and the store writes, dispatches and audits it
+before the delete (`TimeSeriesStore._forget`). So "Forced records age too"
+now holds for every deletion, and the audit has one `RetentionForced` per
+deleted segment, TTL or not.
+
+**The live store answers what a restart would, at the hot tail's boundary
+too.** A restart now replays only the hot tail (the newest closed segment
+and the active one) and holds each series' newest sample from the
+snapshot, so the live registry holds the same: at every roll it drops each
+series' samples older than the new hot tail's start, keeping the newest
+(eviction by position). The "disk limit" case above changes with it: the
+log's delete no longer returns each series' newest time, and the store no
+longer trims by time. The `RetentionForced`'s dispatch trims every held
+sample written below the deleted segment's end, by LSN, live and on
+replay alike, and a segment's delete reads it only for the catalog check
+(a segment this process never read, not even that). What follows for
+resends: a resend older than the hot tail's start, other than its
+series' newest, is refused as late (`OutOfOrderSample`, a 400 on remote
+write), where it was a duplicate (204). Live and a restart refuse it alike.
+The equivalence machine compares a drawn resend's decision, the hot
+tail's boundary included, at every step.
+
+**A start never rolls.** A start ends with a delivery round and no roll.
+Live, a roll's retention and a compaction's commit write facts into the
+segment that roll just began and may fill it; live rolls it at the next
+batch. A start that rolled at once would differ from live until that
+batch: durable LSN, manifest, hot tail (so resend decisions) and a
+deletion the disk limit forced. Options were looping rolls until the
+active segment is under its size (a new live cadence, and a loop that
+must be shown to end), one live roll right after such facts (a second
+retention trigger, which ends only if its own facts don't fill the
+segment again), documenting the window (where a recovery bug would hide)
+or no roll at start (chosen). What it gives up: an idle tenant's TTL pass
+waits for its next batch after a restart, as it does live; reads are
+bounded by the clock either way. A start still evicts samples past the
+TTL from memory (`evict_before`), "once at a restart, for RAM" above; it
+deletes only what durable facts already name, and starts no retention
+pass until the next batch's roll.
+
+In "checks warm up from the hot tail" above, "definitions, drops, HA
+changes and quarantine facts still come from the whole log" now reads:
+definitions and drops from the catalog below the hot tail and the events
+in it; HA leaders from the hot tail's snapshot, then its changes;
+quarantine facts from the snapshot's `problems` and the hot tail.

@@ -63,7 +63,7 @@ from gregoreo.infrastructure.tenant_log import (
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.faults import for_each_failure
-from tests.stores import KeepingLog, read_segment
+from tests.stores import KeepingLog, delete_oldest, read_segment
 from tests.test_quarantine import _copy
 
 # The first catalog generation (docs/adr/0030): every log here keeps it, since
@@ -107,6 +107,17 @@ def _down() -> Notifier:
     return n
 
 
+def FullRead(*args, **kwargs) -> TenantLog:
+    """A TenantLog that reads every retained segment at its start: the full read,
+    the local start's oracle and `verify`'s read (local recovery, "Recovery").
+
+    For the refusals of damage in a closed segment older than the hot tail,
+    which a local start doesn't read: they are the full read's (and so
+    `verify`'s) to make. A local start checks those segments against the
+    manifest by name, form and size (tests/test_local_recovery.py)."""
+    return TenantLog(*args, **kwargs, full_read=True)
+
+
 class FullReplay(TenantLog):
     """A TenantLog whose recovery ignores the snapshot: the store replays everything,
     into every check too.
@@ -122,6 +133,11 @@ class FullReplay(TenantLog):
     would pass). The rule itself is tested against the real log
     (tests/test_store_checks.py) and in the subject of every equivalence.
     """
+
+    def __init__(self, *args, **kwargs) -> None:
+        # The whole log, read and replayed: a local start would replay the
+        # hot tail alone, from its snapshot, which this log hides.
+        super().__init__(*args, **kwargs, full_read=True)
 
     def recover(self):
         _, events = super().recover()
@@ -347,7 +363,7 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed):
     list(log.recover()[1])
     log.finish_recovery()
     while len(log.segments()) > 1:
-        log.delete_segment(log.segments()[0].start)
+        delete_oldest(log)
     log.close()
     assert reopened(b, 512) == expected
 
@@ -362,9 +378,10 @@ def test_new_segment_begins_with_a_complete_snapshot():
     with _open(m, checks, notifier=_down()) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
         identities = sorted(c.identity for c in s._checks)
-    # The config's record already filled the first segment; the sample's
-    # batch filled the next.
-    first_name, *_, before, second_name = _segments(m)
+    # The config's record and the sample's batch filled the first segment
+    # (a start rolls nothing: the config waits for the batch's roll).
+    names = _segments(m)
+    first_name, before, second_name = names[0], names[-2], names[-1]
     records = list(m.open(second_name, _start(second_name)).recover())
     assert [rtype for _, rtype, _ in records] == [
         RecordType.SEGMENT_HEADER,
@@ -433,8 +450,11 @@ def test_crash_inside_a_snapshot_drops_the_new_segment():
             assert newest in m.names()  # a header and part of the snapshot
             with _open(m, [], segment_size=1 << 16) as s:
                 assert len(s.latest(CPU)) == 5_000
-            # Dropped, and the segment before it active again; still full, it
-            # rolled at once, into a segment of the same name, now whole.
+                # Dropped, and the segment before it active again. Still
+                # full, it rolls at the next delivery (a start rolls
+                # nothing), into a segment of the same name, now whole.
+                assert newest not in m.names()
+                s.deliver()
             assert len(_snapshot_of(m, newest).last_timestamps) == 5_000
 
 
@@ -453,6 +473,8 @@ def test_empty_newest_segment_is_dropped():
         assert m._files[newest].entries in ([], [_TORN])
         with _open(m, [], segment_size=1 << 16) as s:
             assert len(s.latest(CPU)) == 5_000
+            assert newest not in m.names()
+            s.deliver()  # a start rolls nothing: the next delivery does
         assert len(_snapshot_of(m, newest).last_timestamps) == 5_000
 
 
@@ -528,20 +550,22 @@ def test_a_check_without_a_codec_warms_up():
         def alerts(self):
             return []
 
-    # It replays everything but the samples before the hot tail: a check
-    # warms up from the last two segments (segment compaction spec,
-    # "Settled after the revisit's builder check", first bullet). Before,
-    # it saw every event the live check had seen.
+    # It replays the hot tail: a check warms up from the last two segments
+    # (segment compaction spec, "Settled after the revisit's builder
+    # check", first bullet), and a start reads nothing older (local
+    # recovery, "Recovery"), but the definitions of the series alive below
+    # it, from the catalog. Before, it saw every event the live check had
+    # seen, then everything but the samples before the hot tail.
     m = MemoryMedium()
     with _open(m, [Plain()]) as s:
         s.append(CPU, 1, 1.0)
         s.append(CPU, 2, 1.0)
         seen = list(s._checks[0].seen)
-        samples = {r.lsn for r in s._log.read() if isinstance(r.event, SampleAppended)}
+        defined = {r.lsn for r in s._log.replay(0) if isinstance(r.event, SeriesDefined)}
     plain = Plain()
     with _open(m.crash(), [plain]) as s:
         hot = s._log.hot_tail_start()
-        expected = [lsn for lsn in seen if lsn >= hot or lsn not in samples]
+        expected = [lsn for lsn in seen if lsn >= hot or lsn in defined]
         assert expected != seen  # a sample before the hot tail was held back
         assert plain.seen[: len(expected)] == expected
 
@@ -556,7 +580,7 @@ def test_out_of_order_guard_survives_deleted_samples():
     list(log.recover()[1])
     log.finish_recovery()
     while len(log.segments()) > 1:
-        log.delete_segment(log.segments()[0].start)
+        delete_oldest(log)
     log.close()
     with _open(log._medium, []) as s:
         assert s.latest(CPU) == []  # every sample of the series is gone...
@@ -622,6 +646,7 @@ def test_a_snapshot_naming_an_undefined_series_is_refused():
     m = MemoryMedium()
     with _open(m, []) as s:
         s._registry.last_timestamps = lambda: {SeriesId(99): 1}
+        s._registry.newest_samples = dict  # none, as the codec requires of those times
         s.append(CPU, 1, 1.0)
     m = m.crash()
     # Damage in the snapshot, like a check section that isn't its type's...
@@ -649,6 +674,7 @@ def _undefined_series() -> MemoryMedium:
     m = MemoryMedium()
     with _open(m, []) as s:
         s._registry.last_timestamps = lambda: {SeriesId(99): 1}
+        s._registry.newest_samples = dict  # none, as the codec requires of those times
         s.append(CPU, 1, 1.0)
     return m.crash()
 
@@ -702,7 +728,7 @@ def test_registry_restores_newest_times_forward_only():
     with pytest.raises(UnknownSeries):
         registry.restore_last_timestamps({SeriesId(1): 5})
     for event in registry.record(Labels.of(CPU), Sample(7, 1.0)):
-        registry.apply(event)
+        registry.apply(event, 0)
     registry.restore_last_timestamps({SeriesId(1): 5})
     assert registry.last_timestamps() == {SeriesId(1): 7}
     registry.restore_last_timestamps({SeriesId(1): 9})
@@ -718,14 +744,14 @@ def test_a_damaged_record_is_corruption():
     for name in (lambda m: _segments(m)[0], lambda m: _segments(m)[-1]):
         m = _rolled()
         m._files[name(m)].entries.insert(1, _TORN)  # bad CRC, valid records after it
-        _refuses(m, "corrupted", checks=[])
+        _refuses(m, "corrupted", checks=[], log=FullRead)
 
 
 def test_segment_from_another_log_is_corruption():
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     assert _segments(a) == _segments(b)  # same records, same boundaries
     _copy_file(b, a, _segments(a)[1])
-    _refuses(a, "another log", checks=[])
+    _refuses(a, "another log", checks=[], log=FullRead)
 
 
 def test_catalog_from_another_log_is_corruption():
@@ -737,7 +763,7 @@ def test_catalog_from_another_log_is_corruption():
 def test_closed_segment_cut_short_is_corruption():
     m = _rolled()
     m._files[_segments(m)[1]].entries.pop()  # its sample record
-    _refuses(m, "ends at", checks=[])
+    _refuses(m, "ends at", checks=[], log=FullRead)
 
 
 def test_a_header_naming_another_start_is_corruption():
@@ -747,7 +773,7 @@ def test_a_header_naming_another_start_is_corruption():
     header = decode_segment_header(rtype, payload)
     wrong = dataclasses.replace(header, start=header.start + 1)
     m._files[name].entries[0] = (lsn, rtype, encode_segment_header(wrong))
-    _refuses(m, "says it starts", checks=[])
+    _refuses(m, "says it starts", checks=[], log=FullRead)
 
 
 def test_a_replaced_segment_breaks_the_hash_chain():
@@ -755,7 +781,7 @@ def test_a_replaced_segment_breaks_the_hash_chain():
     # Same layout, the middle sample differs: the copied segment is whole and
     # of this log, but not the one the next segment's header hashed.
     _copy_file(other, m, _segments(m)[1])
-    _refuses(m, "does not follow", checks=[])
+    _refuses(m, "does not follow", checks=[], log=FullRead)
 
 
 def test_segments_from_two_forks_are_corruption():
@@ -790,7 +816,7 @@ def test_catalog_disagreeing_with_a_segment_is_corruption():
     lsn, rtype, payload = entries[2]  # after the header and the end of an empty base
     assert rtype == RecordType.DEFINITIONS
     entries[2] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
-    _refuses(m, "disagree", checks=[])
+    _refuses(m, "disagree", checks=[], log=FullRead)
 
 
 def test_segments_without_a_catalog_are_corruption():
@@ -815,7 +841,7 @@ def test_a_closed_segment_without_a_whole_snapshot_is_corruption():
         m._files[name].entries[keep:] = []
         # The segment before the end no longer meets the next one, but the
         # frame is checked first.
-        _refuses(m, "complete snapshot", checks=[])
+        _refuses(m, "complete snapshot", checks=[], log=FullRead)
 
 
 def test_a_snapshot_of_another_lsn_is_corruption():
@@ -859,7 +885,7 @@ def test_a_refused_log_keeps_its_torn_catalog_tail():
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     _copy_file(b, a, _segments(a)[1])
     a.tear(CATALOG)
-    _refuses(a, "another log", checks=[])
+    _refuses(a, "another log", checks=[], log=FullRead)
 
 
 def test_a_refused_log_keeps_its_torn_newest_segment_tail():
@@ -914,7 +940,7 @@ def test_a_refused_log_keeps_every_catalog_generation():
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     _stale_and_partial(a)
     _copy_file(b, a, _segments(a)[1])
-    _refuses(a, "another log", checks=[])
+    _refuses(a, "another log", checks=[], log=FullRead)
 
 
 def test_a_partial_generation_of_another_log_is_not_deleted():
@@ -1042,10 +1068,10 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers():
         checks, full = _checks(), _checks()
         with _open(a, checks, _down()) as subject, _open(b, full, _down(), log=FullReplay) as ref:
             assert _state(subject, checks) == _state(ref, full)
-            durable = {r.lsn for r in subject._log.read()}
+            durable = {r.lsn for r in subject._log.replay(0)}
             delivered = {
                 _key(d)
-                for r in subject._log.read()
+                for r in subject._log.replay(0)
                 if isinstance(r.event, Delivered)
                 for d in r.event.deliveries
             }
@@ -1169,7 +1195,7 @@ def test_a_refusal_keeps_the_partial_newest_segment():
     partial = m.open(f"wal/{end:020d}.seg", end)
     list(partial.recover())
     partial.append(rtype, encode_segment_header(SegmentHeader(LOG_A, end, bytes(32))))
-    _refuses(m, "does not follow", checks=[])
+    _refuses(m, "does not follow", checks=[], log=FullRead)
 
 
 # --- the equivalence, as a state machine -------------------------------------
@@ -1296,7 +1322,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.running: set[str] = set()
         # Identity -> each check object of it the stores began, at a start
         # or a subscribe: (the log's end then, where its memory begins). A
-        # snapshot section was written by the last one begun before it.
+        # snapshot section was written by the last one begun at or before
+        # its LSN.
         self.incarnations: dict[str, list[tuple[int, int]]] = {}
         # The compaction open on both stores, begun and not yet committed,
         # aborted or cancelled: None between jobs, and after every start
@@ -1313,7 +1340,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         - a check the newest snapshot has a section for, whose identity no
           ConfigApplied after the snapshot left out, is restored from it: its
           memory is that of the check object that wrote the section (the
-          last one begun before the snapshot). That is not always the
+          last one begun at or before the snapshot's LSN). That is not always the
           newest: a check subscribed, gone at a restart that wrote no
           ConfigApplied, and subscribed again, with no roll since, comes
           back to its first run's section. Subscribe writes nothing to the
@@ -1348,16 +1375,17 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         for check in subject:
             lives = self.incarnations.setdefault(check.identity, [])
             if check.identity in snapshot.checks and check.identity not in removed:
-                # Strictly before. Equality happens in one case only: a
-                # start that rolls before writing anything (its last batch
-                # filled the segment, then a crash before the roll), so the
-                # snapshot sits at that start's own beginning. Such a start
-                # takes over every check unchanged (no config change: no
-                # ConfigApplied to write), so the object before it has the
-                # same memory, and `<` picks that one. After an ordinary roll
-                # the log end already counts the header and snapshot
-                # records, so it is past the snapshot's LSN.
-                froms[check.identity] = [h for at, h in lives if at < snapshot.lsn][-1]
+                # Begun at or before the snapshot's LSN: the last such
+                # object wrote the section. Equality is an object begun at
+                # the log's end with nothing written after it before the
+                # roll that took the snapshot (a subscribe, then a delivery
+                # that rolls a segment this start's own records filled: a
+                # start never rolls, so the next delivery does). That
+                # object was running when the snapshot was taken, so its
+                # memory is the section's. An object begun after a roll is
+                # past the snapshot's LSN: the log end counts the new
+                # segment's header and snapshot records.
+                froms[check.identity] = [h for at, h in lives if at <= snapshot.lsn][-1]
             elif check.identity in self.running:
                 froms[check.identity] = lives[-1][1]
             else:
@@ -1731,7 +1759,7 @@ def test_snapshot_and_full_replay_agree_on_leaders():
     machine.the_same()
     for store in machine.stores:
         assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
-        changes = [r.event for r in store._log.read() if isinstance(r.event, HaLeaderChanged)]
+        changes = [r.event for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)]
         assert [(c.cluster, c.previous, c.leader) for c in changes] == [
             ("c1", None, "a"),
             ("c2", None, "b"),

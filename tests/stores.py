@@ -8,17 +8,25 @@ test's directory.
 import fcntl
 import os
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 
 from gregoreo import _open
 from gregoreo.application import Notifier, TimeSeriesStore
 from gregoreo.config import Config, Retention
-from gregoreo.domain import DomainEvent, Projection, Recorded, SegmentCompacted
+from gregoreo.domain import (
+    DomainEvent,
+    Projection,
+    Recorded,
+    RetentionForced,
+    SegmentCompacted,
+)
+from gregoreo.domain.checks.base import MalformedState
 from gregoreo.domain.ha import HaConfig
+from gregoreo.domain.snapshot import ManifestEntry
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.event_log import RecordType, hash_record
-from gregoreo.infrastructure.medium import Medium, MemoryMedium
+from gregoreo.infrastructure.medium import Medium, MemoryMedium, _File
 from gregoreo.infrastructure.tenant_log import (
     ColFound,
     TenantLog,
@@ -26,7 +34,7 @@ from gregoreo.infrastructure.tenant_log import (
     base_of,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE
+from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 
 
 def open_disk_store(
@@ -98,11 +106,20 @@ def memory_events(medium: MemoryMedium) -> list[Recorded[DomainEvent]]:
 
 
 def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:
-    log = TenantLog(medium)
+    # The full read: every retained event, not the hot tail a local start
+    # replays.
+    log = TenantLog(medium, full_read=True)
     try:
         return list(log.recover()[1])
     finally:
         log.close()
+
+
+def events_from(log, lsn: int = 0) -> Iterator[Recorded[DomainEvent]]:
+    """Every retained event at or after `lsn`, as the log replays its whole
+    retained history (`replay(0)`): the catalog's definitions and drops of
+    deleted segments, then every segment's events."""
+    return (r for r in log.replay(0) if r.lsn >= lsn)
 
 
 def log_bytes(directory: str | os.PathLike) -> int:
@@ -144,11 +161,14 @@ class KeepingLog(TenantLog):
 
     `begin_compaction` takes the same segments (the compactable one) and
     creates no file; `write_compaction` only feeds the physical hash, at the
-    offsets the `.col` would have given; `seal_compaction` is TenantLog's,
-    so it returns that hash or refuses as it would; the SegmentCompacted
-    fact is checked and appended as TenantLog does; `retire_segment` keeps
-    the `.seg`; and recovery (`_resolve_compacted`) keeps the `.seg` a fact
-    names, with no `.col` beside it.
+    offsets the `.col` would have given, and keeps the first record (the
+    header, whose chain hash the seal checks); `seal_compaction` is TenantLog's,
+    so it returns that hash (and the `.col`'s size) or refuses as it would;
+    the SegmentCompacted fact is checked and appended as TenantLog does, so
+    the manifest says `.col` and its size as the subject's does;
+    `retire_segment` keeps the `.seg`; and recovery (`_resolve_compacted`)
+    keeps the `.seg` a fact names, with no `.col` beside it, and checks a
+    compacted entry against that `.seg` (`_expected_file`).
 
     `size()` counts each compacted segment at the size its `.col` would
     have, so a disk limit (Retention.max_disk_bytes) forces the same
@@ -185,7 +205,11 @@ class KeepingLog(TenantLog):
             raise ValueError(f"records after the end of segment {c.start}'s .col")
         for rtype, payload in records:
             offset = self._col_sizes[c.start]
-            self._col_sizes[c.start] = offset + HEADER_SIZE + len(payload)
+            # The size the `.col` would have, kept where TenantLog keeps it:
+            # its seal returns it, and the fact carries it.
+            c.size = self._col_sizes[c.start] = offset + HEADER_SIZE + len(payload)
+            if c.first is None:  # the header its seal checks, as TenantLog keeps it
+                c.first = (offset, rtype, payload)
             if rtype == RecordType.COL_END:
                 c.end = payload
             else:
@@ -223,6 +247,13 @@ class KeepingLog(TenantLog):
             return "seg"
         return super()._resolve_compacted(start, has_seg, col, fact)
 
+    def _expected_file(self, entry: ManifestEntry) -> tuple[str, int]:
+        # A compacted entry is still its `.seg` here, at the `.seg`'s size;
+        # the entry keeps the `.col`'s, as the subject's does.
+        if entry.compacted:
+            return segment_name(entry.start), entry.end - entry.start
+        return super()._expected_file(entry)
+
     def size(self) -> int:
         total = super().size()
         for start in self._facts:  # the retained compacted segments
@@ -231,6 +262,23 @@ class KeepingLog(TenantLog):
                 self._col_sizes[start] = sum(HEADER_SIZE + len(p) for _, p in built.records)
             total += self._col_sizes[start] - self._medium.size(segment_name(start))
         return total
+
+
+def forget(log: TenantLog, start: int, reason: str = "ttl") -> RetentionForced:
+    """The fact retention writes before it deletes the oldest closed segment `start`
+    (TimeSeriesStore._forget): the log refuses the delete without it."""
+    end = next(s.end for s in log.segments() if s.start == start)
+    fact = RetentionForced(start, end, reason, 0)
+    log.append(fact)
+    return fact
+
+
+def delete_oldest(log: TenantLog) -> None:
+    """Retention's deletion of the oldest closed segment, through the log alone:
+    its fact, then the delete."""
+    start = log.segments()[0].start
+    forget(log, start)
+    log.delete_segment(start)
 
 
 def read_segment(medium: Medium, start: int) -> list[tuple[int, int, bytes]]:
@@ -288,6 +336,54 @@ def open_keeping_store(
         return TimeSeriesStore(
             log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
         )
+    except BaseException:
+        log.close()
+        raise
+
+
+# --- local recovery: the full read kept as the oracle ---------------------------------
+
+
+def copied(m: MemoryMedium) -> MemoryMedium:
+    """What a restart of `m` would see, as `crash()` copies it, but `m` stays alive.
+
+    For a twin opened beside the live store at the same moment: the local
+    start and its full-read oracle each on a copy of their own, since a
+    start repairs its medium (finish_recovery) and the live store goes on.
+    """
+    after = MemoryMedium()
+    for name, file in m._files.items():
+        copy = _File(file.base)
+        copy.entries = list(file.entries)
+        after._files[name] = copy
+    return after
+
+
+def open_full_read_store(
+    medium: Medium,
+    config: Config,
+    notifier: Notifier,
+    clock: Callable[[], int],
+    log_id: bytes,
+) -> TimeSeriesStore:
+    """`open_tenant_store`'s store on a full-read TenantLog: the local start's oracle.
+
+    The twin of `open_keeping_store`: the same settings, on `TenantLog(...,
+    full_read=True)`, which reads every retained segment, checks the chain
+    from the oldest, and replays the store from there (local recovery,
+    "Settled after the builder check" 8). A snapshot section the store
+    refuses is WalCorrupted, as the root reports it (`gregoreo._open`), so
+    the two starts are compared by exception type too. `log_id`: for a new
+    log, as for `open_keeping_store`.
+    """
+    log = TenantLog(medium, config.segment_size, new_log_id=lambda: log_id, full_read=True)
+    try:
+        return TimeSeriesStore(
+            log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
+        )
+    except MalformedState as error:
+        log.close()
+        raise WalCorrupted(f"snapshot: {error}") from error
     except BaseException:
         log.close()
         raise

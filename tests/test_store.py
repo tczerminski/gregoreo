@@ -224,9 +224,11 @@ def test_resend_after_crash_writes_each_sample_once():
     # The retry adds no write to the first send's: it wrote nothing at all.
     writes = for_each_failure(scenario, check)
     assert writes > 5 and writes == for_each_failure(send, check)
-    # Every check restored from a rolled segment's snapshot, not segment 0's
-    # empty one: the path the comment above describes was the one taken.
-    assert snapshots and all(lsn > 0 for lsn in snapshots)
+    # Restored from a rolled segment's snapshot, not segment 0's empty one:
+    # the path the comment above describes was taken. Not at every crash
+    # point: one after the first send's record, before its roll, restarts
+    # from segment 0, as a restart rolls nothing (docs/adr/0029).
+    assert snapshots and any(lsn > 0 for lsn in snapshots)
 
 
 # --- the guard: no empty label value reaches the log (docs/adr/0037) -------------

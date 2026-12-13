@@ -21,14 +21,16 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_tenant_store
+from gregoreo import LogKeptMoving, open_tenant_store
 from gregoreo.__main__ import main
 from gregoreo.application.delivery import Refusing
 from gregoreo.config import load_config
 from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, parse_records
 from tests.serve_process import ServeProcess, run_serve, series, status, write
+from tests.stores import open_disk_store
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 
@@ -281,12 +283,233 @@ def test_a_corrupted_log_exits_65_with_one_line(monkeypatch, capsys, config, dat
         pass
 
 
+def test_serve_lets_an_unexpected_error_through(monkeypatch, config, data):
+    # Not an OSError, not the log's: a bug, with its traceback, which Python
+    # turns into exit 1 (the module docstring's "anything else"). The medium
+    # is closed on the way out: the directory's lock is free again.
+    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(RuntimeError("a bug")))
+    with pytest.raises(RuntimeError, match="a bug"):
+        main(serve_argv(config, data))
+    with DiskMedium(data, base_of):
+        pass
+
+
 def test_a_real_corrupted_data_directory_exits_65(capsys, config, data):
     # No mock: recovery itself meets a segment it can't trust.
     (data / "wal").mkdir()
     (data / "wal" / f"{0:020d}.seg").write_bytes(b"not a log" * 8)
     err = refused(capsys, serve_argv(config, data), code=65)
     assert err.startswith(f"data directory {data}: corrupted log: ")
+
+
+def contents(path: Path) -> dict[str, bytes]:
+    """Every file under `path`, by name, with its bytes."""
+    return {str(p.relative_to(path)): p.read_bytes() for p in path.rglob("*") if p.is_file()}
+
+
+def test_serve_exits_65_on_a_missing_middle_segment_and_changes_nothing(capsys, config, data):
+    # A start reads the hot tail alone (local recovery), yet checks every
+    # older segment against the manifest without reading it: one gone from
+    # the middle is refused, and the directory left as found.
+    store = open_disk_store(data, segment_size=256)
+    t = 1
+    while len(store._log.segments()) < 5:
+        store.append({"__name__": "temp"}, t, 0.1)
+        t += 1
+    *older, hot, _ = (s.start for s in store._log.segments())
+    store.close()
+    middle = older[1]
+    assert middle < hot and len(older) > 2
+    (data / "wal" / f"{middle:020d}.seg").unlink()
+    before = contents(data)
+    err = refused(capsys, serve_argv(config, data), code=65)
+    assert err.startswith(f"data directory {data}: corrupted log: segment {middle}: ")
+    assert contents(data) == before
+
+
+# --- `verify`: the full read, read-only (local recovery, "verify") ------------------------
+
+
+def _written(data: Path, segments: int = 5) -> list[int]:
+    """A closed log of `segments` segments in `data`; their starts."""
+    store = open_disk_store(data, segment_size=256)
+    t = 1
+    while len(store._log.segments()) < segments:
+        store.append({"__name__": "temp"}, t, 0.1)
+        t += 1
+    starts = [s.start for s in store._log.segments()]
+    store.close()
+    return starts
+
+
+def test_verify_exits_0_and_prints_the_range(capsys, config, data):
+    starts = _written(data)
+    before = contents(data)
+    end = starts[-1] + (data / "wal" / f"{starts[-1]:020d}.seg").stat().st_size
+    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    out, err = capsys.readouterr()
+    line = f"verified {len(starts)} segments, LSN [{starts[0]}, {end})"
+    assert (out, err) == (f"{line}\n", "")
+    # The config is optional, and its absence said: no check decoded its
+    # section, so the sections were checked by the codec alone. Still one line.
+    assert main(["verify", "--data", str(data)]) == 0
+    out, err = capsys.readouterr()
+    note = "; check sections checked at the codec level only (no --config)"
+    assert (out, err) == (f"{line}{note}\n", "")
+    assert contents(data) == before
+
+
+def test_verify_exits_65_naming_the_segment(capsys, config, data):
+    # A byte flipped in an older segment: a start passes it (name, form and
+    # size are right), verify reads it.
+    starts = _written(data)
+    path = data / "wal" / f"{starts[1]:020d}.seg"
+    damaged = bytearray(path.read_bytes())
+    damaged[len(damaged) // 2] ^= 0xFF
+    path.write_bytes(damaged)
+    before = contents(data)
+    err = refused(capsys, ["verify", "--data", str(data)], code=65)
+    assert err.startswith(f"data directory {data}: corrupted log: segment {starts[1]}: ")
+    assert contents(data) == before
+
+
+def test_verify_missing_data_exits_2_and_creates_nothing(capsys, tmp_path):
+    before = tree(tmp_path)
+    err = refused(capsys, ["verify", "--data", str(tmp_path / "nowhere")])
+    nowhere = tmp_path / "nowhere"
+    assert err == f"data directory {nowhere}: No such file or directory: {nowhere}\n"
+    assert tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("what", ["file", "empty"])
+def test_verify_of_data_with_no_log_exits_2(capsys, tmp_path, what):
+    data = tmp_path / "data"
+    data.write_text("x") if what == "file" else data.mkdir()
+    before = tree(tmp_path)
+    err = refused(capsys, ["verify", "--data", str(data)])
+    assert err.startswith(f"data directory {data}: ")
+    assert tree(tmp_path) == before
+
+
+def test_verify_of_a_log_caught_mid_creation_exits_2_and_changes_nothing(capsys, tmp_path, data):
+    # Segment 0 cut to its header, as a crash before the first snapshot was
+    # whole leaves it: no acknowledged record, which the next start rewrites.
+    open_disk_store(data).close()
+    path = data / "wal" / f"{0:020d}.seg"
+    header = parse_records(path.read_bytes(), 0)[0]
+    path.write_bytes(path.read_bytes()[: HEADER_SIZE + len(header[2])])
+    before = contents(data)
+    err = refused(capsys, ["verify", "--data", str(data)])
+    assert err.startswith(f"data directory {data}: the log is not created yet: ")
+    assert contents(data) == before
+
+
+def test_verify_of_a_log_that_lost_every_segment_exits_65_as_serve_does(capsys, config, data):
+    # wal/ emptied (or not mounted), the catalog and the audit log still
+    # there: everything acknowledged is gone. Not "no log" (2), which a
+    # wrapper may tolerate for a tenant not created yet: corruption, in the
+    # words a start uses, and the directory left as found.
+    _written(data)
+    for segment in (data / "wal").iterdir():
+        segment.unlink()
+    before = contents(data)
+    err = refused(capsys, ["verify", "--data", str(data)], code=65)
+    corrupted = f"data directory {data}: corrupted log: catalog holds definitions the log doesn't"
+    assert err.startswith(corrupted)
+    assert refused(capsys, serve_argv(config, data), code=65).startswith(corrupted)
+    assert contents(data) == before
+
+
+def test_a_data_directory_of_an_older_snapshot_format_exits_65_and_is_left_as_found(
+    capsys, config, data
+):
+    # A directory written by an older gregoreo: its newest snapshot of
+    # codec version 3 (no reader of an older version is kept). Both commands
+    # refuse it as corrupted, and neither changes a byte of it.
+    starts = _written(data)
+    name = f"wal/{starts[-1]:020d}.seg"
+    with DiskMedium(data, base_of) as medium:
+        file = medium.open(name, starts[-1])
+        records = list(file.recover())
+        file.close()
+        medium.delete(name)
+        file = medium.open(name, starts[-1])
+        list(file.recover())
+        first = True
+        for _, rtype, payload in records:
+            if rtype == RecordType.SNAPSHOT and first:
+                payload, first = bytes([3]) + payload[1:], False
+            file.append(rtype, payload)
+        file.close()
+    before = contents(data)
+    older = f"data directory {data}: corrupted log: "
+    err = refused(capsys, serve_argv(config, data), code=65)
+    assert err.startswith(older) and "unknown snapshot version 3" in err
+    assert contents(data) == before
+    err = refused(capsys, ["verify", "--data", str(data)], code=65)
+    assert err.startswith(older) and "unknown snapshot version 3" in err
+    assert contents(data) == before
+
+
+def test_verify_lets_an_unexpected_error_through(monkeypatch, data):
+    # Not an OSError, not the log's: a bug, with its traceback (Python's 1),
+    # as for serve.
+    _written(data)
+    monkeypatch.setattr("gregoreo.__main__.verify_log", _raises(RuntimeError("a bug")))
+    with pytest.raises(RuntimeError, match="a bug"):
+        main(["verify", "--data", str(data)])
+
+
+def test_verify_with_a_bad_config_exits_2(capsys, tmp_path, config, data):
+    _written(data)
+    (config / "checks" / "bad.json").write_text("{")
+    before = tree(tmp_path)
+    err = refused(capsys, ["verify", "--data", str(data), "--config", str(config)])
+    assert err.startswith(f"config directory {config}: ")
+    err = refused(capsys, ["verify", "--data", str(data), "--config", str(tmp_path / "nowhere")])
+    assert str(tmp_path / "nowhere") in err
+    assert tree(tmp_path) == before
+
+
+def test_verify_runs_beside_serve(capsys, config, data):
+    _written(data)
+    with DiskMedium(data, base_of):  # serve's lock
+        assert main(["verify", "--data", str(data)]) == 0
+    assert capsys.readouterr().out.startswith("verified 5 segments")
+
+
+def test_verify_exits_75_when_the_log_kept_changing_under_it(capsys, monkeypatch, data):
+    # EX_TEMPFAIL: nothing found damaged, the log moved under every pass; a
+    # supervisor runs it again later, and pages for 65 only.
+    _written(data)
+    moving = LogKeptMoving("the log changed under verify 3 times; run it again (the last pass: x)")
+    monkeypatch.setattr("gregoreo.__main__.verify_log", _raises(moving))
+    before = contents(data)
+    err = refused(capsys, ["verify", "--data", str(data)], code=75)
+    assert err == (
+        f"data directory {data}: the log changed under verify 3 times; "
+        "run it again (the last pass: x)\n"
+    )
+    assert contents(data) == before
+
+
+def test_an_io_error_while_verify_reads_exits_70(capsys, monkeypatch, data):
+    _written(data)
+    monkeypatch.setattr("gregoreo.__main__.verify_log", _raises(OSError(errno.EIO, "I/O error")))
+    err = refused(capsys, ["verify", "--data", str(data)], code=70)
+    assert err == f"data directory {data}: I/O error\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads anywhere")
+def test_verify_of_an_unreadable_segment_exits_2(capsys, data):
+    starts = _written(data)
+    path = data / "wal" / f"{starts[0]:020d}.seg"
+    path.chmod(0o000)
+    try:
+        err = refused(capsys, ["verify", "--data", str(data)])
+    finally:
+        path.chmod(0o644)
+    assert str(path) in err
 
 
 def test_a_port_in_use_exits_2(capsys, config, data):

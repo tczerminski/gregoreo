@@ -1,7 +1,9 @@
 # 27. Every segment begins with a header and a snapshot; recovery starts from the newest
 
 - Status: Accepted; refined by [0038](0038-problems-are-facts.md) and
-  [0040](0040-compacted-segments.md) (head and chain kept through compaction)
+  [0040](0040-compacted-segments.md) (head and chain kept through
+  compaction); amended 2026-12-12 by [0042](0042-local-recovery.md) (a
+  start reads the hot tail; the oldest replayed `PREV_HASH` is checked)
 - Date: 2026-12-10
 - Refines: [0025](0025-segments-and-series-catalog.md) (what a segment
   holds, when it rolls, how recovery reads it)
@@ -188,3 +190,42 @@ next segment's `PREV_HASH` still chains to it, and the chain check at
 recovery runs over the expanded records as before. Recovery still starts
 from the newest snapshot, which is always in a `.seg` (the hot tail is
 never compacted).
+
+## Amendment (2026-12-12): local recovery
+
+ADR [0042](0042-local-recovery.md). Recovery step 3 above ("every retained
+event is still replayed, oldest first: the registry needs the samples") no
+longer holds. A start reads the hot tail, the newest closed segment H and
+the active one A, and no older segment:
+
+1. The catalog, as before; it supplies every definition and drop below H.
+2. A newest segment without a whole snapshot is set aside, as before.
+3. H and A are read whole and chained to each other. Every older segment
+   is checked against the **manifest** in A's snapshot, advanced by the hot
+   tail's facts (ADR 0042): its name (and so its form) and its size,
+   without reading it. Missing, extra, the other form or another size is
+   corruption (exit 65).
+4. The replay starts at H: the catalog's definitions and drops below it,
+   then H's and A's events. The registry no longer needs older samples: it
+   holds the hot tail plus each series' newest sample, which the snapshot
+   now carries (`Snapshot.newest_samples`, codec version 4), so H's
+   snapshot seeds it. Step 4's check restores are unchanged.
+5. Repairs wait for `finish_recovery`, as before. The start then delivers,
+   but no longer rolls (ADR 0029's note; the "once at the end of every
+   start" of "Rolling" above is gone).
+
+**The oldest replayed `PREV_HASH` is anchored.** "The oldest retained
+segment's own `PREV_HASH` isn't checked: its predecessor is gone" is no
+longer true. Each snapshot's manifest lists the segments closed before it,
+the last with its chain hash, so the first replayed segment's `PREV_HASH`
+must equal the chain hash its own snapshot's manifest lists last
+(`TenantLog._predecessor`; no hash for the log's first segment). H's in a
+local start, the oldest retained segment's in a full read. A segment cut
+from the front of the log no longer looks like retention either: the
+manifest still lists it, and its file is gone.
+
+The full read (every retained segment, the chain and every older snapshot
+checked as above) is kept as `TenantLog(full_read=True)`: the tests'
+oracle, and `gregoreo verify`'s read. "Known limits" above: older
+segments' snapshots are now decoded only by the full read, which compares
+each one's HA section and manifest with its replay.
