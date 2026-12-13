@@ -1784,7 +1784,7 @@ class TimeSeriesStore:
         # closed one, whatever form the older ones are in, as recovery feeds
         # a check without a snapshot section (see __init__). By position,
         # not by form: skipping only `.col` segments would make a check's
-        # decisions depend on how far compaction had got. The user's call:
+        # decisions depend on how far compaction had got. Decided:
         # checks work on fresh data, so a store of more than two segments
         # warms a check up from less than it retains, compacted or not.
         #
