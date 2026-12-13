@@ -517,7 +517,8 @@ def test_a_restart_does_not_bring_evicted_samples_back():
     with _store(m.crash(), clock, Retention(ttl_ms=10), segment_size=400) as s:
         assert min(x.timestamp for x in s._registry.get(Labels.of(A)).samples) >= 85
     with _store(m.crash(), clock, None, segment_size=400) as s:
-        # without retention, nothing is evicted
+        # without retention, nothing is evicted by time (by position it
+        # still is: memory is the hot tail, which here starts before 85)
         assert s._registry.get(Labels.of(A)).samples[0].timestamp < 85
 
 

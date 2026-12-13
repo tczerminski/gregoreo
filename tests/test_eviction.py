@@ -186,6 +186,24 @@ def test_restore_newest_seeds_each_series_and_refuses_an_undefined_one():
     assert registry.held() == 0
 
 
+def test_restore_newest_after_a_sample_or_a_roll_is_refused():
+    # Its rule, "before any sample is applied", guarded: a seed would
+    # silently replace what a series holds, and the marks would count from
+    # a hot tail that already moved. A caller's bug, not damage in the log.
+    registry = SeriesRegistry()
+    _define(registry, 1, 0)
+    _sample(registry, 1, 1, 1)
+    with pytest.raises(RuntimeError, match="before any sample"):
+        registry.restore_newest({SeriesId(1): (Sample(5, 1.0), 3)}, 100)
+    assert _times(registry, 1) == [1]
+    rolled = SeriesRegistry()
+    _define(rolled, 1, 0)
+    rolled.roll(100)
+    with pytest.raises(RuntimeError, match="before any sample"):
+        rolled.restore_newest({SeriesId(1): (Sample(5, 1.0), 3)}, 200)
+    assert rolled.held() == 0
+
+
 # --- live equals replay, over any interleaving ----------------------------------------
 
 
@@ -442,9 +460,12 @@ class _Counting(MemoryMedium):
         return file
 
 
-def test_a_roll_reads_no_segment():
+@pytest.mark.parametrize("retention", [None, Retention(ttl_ms=10**9)])
+def test_a_roll_reads_no_segment(retention):
+    # With retention too, as in production: a pass with nothing to delete
+    # reads nothing either.
     m = _Counting()
-    store = _store(m, segment_size=64)
+    store = _store(m, segment_size=64, retention=retention, clock=Clock(10))
     for t in range(1, 4):
         store.append(CPU, t, 1.0)
     count = len(store._log.segments())
@@ -454,11 +475,14 @@ def test_a_roll_reads_no_segment():
     while len(store._log.segments()) == count:
         store.append(CPU, t, 1.0)
         t += 1
-    # Rolled, nothing to delete (no retention): no segment that was there
-    # before the roll was read. The new one is, once: its `recover` on
-    # creation, which reads an empty file to learn its end.
+    # Rolled, nothing to delete: no segment that was there before the roll
+    # was read. The new one is, once: its `recover` on creation, which reads
+    # an empty file to learn its end.
     assert existing and not existing & set(m.reads), m.reads
-    assert [name for name in m.reads if name.startswith("wal/")] == [store._log.segments()[-1].name]
+    assert len(store._log.segments()) == count + 1  # nothing was deleted
+    assert {n: c for n, c in m.reads.items() if n.startswith("wal/")} == {
+        store._log.segments()[-1].name: 1
+    }
     store.close()
 
 

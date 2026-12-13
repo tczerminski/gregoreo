@@ -29,7 +29,13 @@ from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
 from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.series import OutOfOrderSample, Sample, SampleConflict
+from gregoreo.domain.series import (
+    OutOfOrderSample,
+    Sample,
+    SampleConflict,
+    TooFarInFuture,
+    TooOld,
+)
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -133,6 +139,12 @@ class Scenario:
     resends: tuple[Resend, ...] = ()
 
 
+def _every_sample_of(host: str, times) -> tuple[Resend, ...]:
+    """Resends of a host's samples at `times`, as they were written: where the
+    deletion facts' trim and the resend decision meet, at every crash point."""
+    return tuple(({**CPU, "host": host}, t, _value(t)) for t in times)
+
+
 def _eviction() -> Scenario:
     """Rolls over several series, one written once: the hot tail moves past
     host c's only sample and past host a's oldest. Resends of every sample a
@@ -147,12 +159,16 @@ SCENARIOS: dict[str, Scenario] = {
     "roll": Scenario(_writes(1000, 1004)),
     # Past the TTL, then a roll: the oldest go, each a fact first.
     "ttl_delete": Scenario(
-        (*_writes(1000, 1003), _clock(1200), _write(1200)), Retention(ttl_ms=_TTL)
+        (*_writes(1000, 1003), _clock(1200), _write(1200)),
+        Retention(ttl_ms=_TTL),
+        resends=_every_sample_of("a", (*range(1000, 1004), 1200)),
     ),
     # A disk limit below the log's size: every roll deletes the oldest
     # closed segments within their TTL, each a fact first.
     "forced_delete": Scenario(
-        _writes(1000, 1005), Retention(ttl_ms=10 * _TTL, max_disk_bytes=1100)
+        _writes(1000, 1005),
+        Retention(ttl_ms=10 * _TTL, max_disk_bytes=1100),
+        resends=_every_sample_of("a", range(1000, 1006)),
     ),
     # Compaction, through its commit and the `.seg`'s retire.
     "compaction_commit": Scenario((*_writes(1000, 1004), _compact)),
@@ -197,7 +213,7 @@ def _resend(store: TimeSeriesStore, labels: dict[str, str], t: int, value: float
     at every boundary of a run, and writing would change the run."""
     try:
         events = store._registry.batch(*store._bounds()).record(Labels.of(labels), Sample(t, value))
-    except (OutOfOrderSample, SampleConflict) as error:
+    except (OutOfOrderSample, SampleConflict, TooOld, TooFarInFuture) as error:
         return type(error).__name__
     return "duplicate" if not events else "new"
 
@@ -295,6 +311,11 @@ def _models(name: str) -> Models:
         assert reasons == {"ttl" if name == "ttl_delete" else "max_disk_bytes"}, reasons
     if name == "compaction_commit":
         assert any(isinstance(e, SegmentCompacted) for e in facts)
+    if name in ("ttl_delete", "forced_delete"):
+        # The deletions reached the resent host's samples: some are refused
+        # at the end, where at some boundary before they were duplicates.
+        assert set(models.answers[-1][3]) - {"duplicate"}, models.answers[-1][3]
+        assert any("duplicate" in answers[3] for answers in models.answers)
     if name == "eviction":
         # Late (older than the hot tail), duplicates (in it, and c's newest).
         assert set(models.answers[-1][3]) == {"OutOfOrderSample", "duplicate"}

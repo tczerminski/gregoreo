@@ -701,9 +701,10 @@ class TimeSeriesStore:
         # the retention configured today, since the record says they went.
         if forced >= 0:
             self._delete_up_to(forced)
-        # Replay brought back every retained sample, and the newest closed
-        # segment is kept whatever its age: evict as the last pass did, or
-        # a restart would answer reads with data past the TTL.
+        # Replay brought back the hot tail and each series' newest sample,
+        # and the newest closed segment is kept whatever its age: evict by
+        # time as the last pass did, or a restart would answer reads with
+        # data past the TTL.
         if self._retention is not None:
             self._registry.evict_before(self._clock() - self._retention.ttl_ms)
 

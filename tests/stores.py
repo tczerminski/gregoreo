@@ -265,7 +265,7 @@ def delete_oldest(log: TenantLog) -> None:
     its fact, then the delete."""
     start = log.segments()[0].start
     forget(log, start)
-    return log.delete_segment(start)
+    log.delete_segment(start)
 
 
 def read_segment(medium: Medium, start: int) -> list[tuple[int, int, bytes]]:

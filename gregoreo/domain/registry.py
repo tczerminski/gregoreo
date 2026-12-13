@@ -188,7 +188,8 @@ class SeriesRegistry:
 
         Called live right after the log rolls, before retention runs, and on
         replay before the first entry at or past each segment's start but
-        the first (`restore_newest`)."""
+        the first (`restore_newest`), or after the last entry for a start no
+        entry reached (a segment with no event yet, right after a roll)."""
         for series in self._by_id.values():
             series.roll()
         self._hot, self._active = self._active, at
@@ -200,11 +201,19 @@ class SeriesRegistry:
         tail starts at `at`. UnknownSeries, before anything changes, for a
         series not defined.
 
-        Before any sample is applied: what the replay brings later lies at or
-        after `at`. The segments before `at` are gone or not replayed, and of
-        them a live registry holds only each series' newest (a roll keeps
-        nothing else of them), so a restart holds the same.
+        Before any sample or roll is applied (RuntimeError otherwise): what
+        the replay brings later lies at or after `at`. The segments before
+        `at` are gone or not replayed, and of them a live registry holds only
+        each series' newest (a roll keeps nothing else of them), so a restart
+        holds the same.
         """
+        # A raise, not an assert, so it holds under `python -O` too; a
+        # RuntimeError because the caller, not the log, is wrong. Options were
+        # documenting the rule alone (a seed made later in a replay would
+        # silently replace what a series holds, and its marks would count
+        # from a hot tail that already moved) or this.
+        if self._active or any(series.samples for series in self._by_id.values()):
+            raise RuntimeError("restore_newest must come before any sample or roll is applied")
         for series_id in newest:
             if series_id not in self._by_id:
                 raise UnknownSeries(f"newest sample for undefined series {series_id}")

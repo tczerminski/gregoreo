@@ -988,10 +988,19 @@ class TenantLog:
         # physical hash still catches damage anywhere in the file, and a
         # block that is forged past it is deleted here anyway (see
         # compacted.skim for what that leaves).
+        #
+        # A `.seg` is streamed, and only its events other than samples are
+        # kept: a list of every decoded sample would take some 264 bytes
+        # each on the writer thread (hundreds of MB for a 64 MiB segment),
+        # only for the check to look past them.
         if start in self._cols:
             events = compacted.skim(self._files[start].read()).events
         else:
-            events = list(_decode_all(self._files[start].read(start)))
+            events = [
+                r
+                for r in _decode_all(self._files[start].read(start))
+                if not isinstance(r.event, SampleAppended)
+            ]
         uncataloged = [
             r.lsn
             for r in events

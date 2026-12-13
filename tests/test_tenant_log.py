@@ -2,6 +2,7 @@
 
 import hashlib
 import struct
+import tracemalloc
 from dataclasses import replace
 from typing import NamedTuple
 
@@ -646,7 +647,7 @@ _forget = forget
 def _delete(log: TenantLog, start: int) -> None:
     """Retention's deletion of the oldest closed segment `start`: its fact, then the delete."""
     forget(log, start)
-    return log.delete_segment(start)
+    log.delete_segment(start)
 
 
 def _compact(log: TenantLog, m: MemoryMedium, start: int) -> None:
@@ -1083,6 +1084,35 @@ def test_delete_leaves_the_same_log_from_either_form(monkeypatch):
     assert [n for n in seg_m.names() if n.startswith("wal/")] == [
         n for n in col_m.names() if n.startswith("wal/")
     ]
+
+
+def test_delete_of_a_seg_holds_none_of_its_samples():
+    # The `.col`'s counterpart below decodes no block; a `.seg` has no index
+    # to skim, so its records are decoded, but streamed: the catalog check
+    # keeps only definitions and drops, never the samples, which would cost
+    # some 264 bytes each on the writer thread (hundreds of MB for a 64 MiB
+    # segment) for nothing. Peak memory of the delete, against what holding
+    # the segment's samples would take.
+    m = MemoryMedium()
+    samples = 30_000
+    with open_memory_store(m, segment_size=1 << 22) as s:
+        for t in range(samples // 10):
+            s.append_batch([({"__name__": "m", "i": str(i)}, t, float(t)) for i in range(10)])
+        s._log._segment_size = 1  # the next batch's round rolls
+        s.append_batch([({"__name__": "m", "i": "0"}, samples, 0.0)])
+    log = _recovered(m.crash())
+    log.audit([])
+    forget(log, 0)
+    tracemalloc.start()
+    try:
+        log.delete_segment(0)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert log.segments()[0].start > 0  # it went
+    # Holding them: about 264 B a sample, 7.9 MB here. Streaming: a record's.
+    assert peak < samples * 264 // 10, peak
+    log.close()
 
 
 def test_delete_of_a_col_decodes_no_block(monkeypatch):
