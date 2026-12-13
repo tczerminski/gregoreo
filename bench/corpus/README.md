@@ -19,8 +19,8 @@ The nightly CI job replays both (`tests/containers/test_codec_corpus.py`).
 
 | file | scrape interval | series | samples | samples per series | span | gaps | size on disk |
 |---|---|---|---|---|---|---|---|
-| `node-15s.jsonl.zst` | 15 s | 641 | 2,692,200 | 4,200 each | 66,204 s (18 h 23 min) | 2 per series | 2,975,714 B |
-| `node-1s.jsonl.zst` | 1 s | 641 | 2,881,936 | 4,496 each | 4,495 s (75 min) | none | 2,641,858 B |
+| `node-15s.jsonl.zst` | 15 s | 641 | 2,692,200 | 4,200 each | 66,204 s (18 h 23 min) | 2 per series | 2,996,418 B |
+| `node-1s.jsonl.zst` | 1 s | 641 | 2,881,936 | 4,496 each | 4,495 s (75 min) | none | 2,624,671 B |
 
 Both: 0 duplicates, 0 NaN, 0 stale markers, every series from the first
 scrape to the last (none starts late or ends early).
@@ -32,12 +32,24 @@ separate recording, long enough for every series to pass 4,096 samples
 
 ## How they were collected (`meta`)
 
-On a Mac under Podman, then anonymized:
+On an ARM64 laptop (Apple Silicon) running the containers in a Podman VM,
+then anonymized, then repaired (below):
 
     uv run python -m bench corpus collect --interval 15 --duration 1050m --out node-15s.raw.jsonl.zst
     uv run python -m bench corpus collect --interval 1 --duration 75m --out node-1s.raw.jsonl.zst
-    uv run python -m bench corpus anonymize node-15s.raw.jsonl.zst bench/corpus/node-15s.jsonl.zst
-    uv run python -m bench corpus anonymize node-1s.raw.jsonl.zst bench/corpus/node-1s.jsonl.zst
+    uv run python -m bench corpus anonymize node-15s.raw.jsonl.zst node-15s.anon.jsonl.zst
+    uv run python -m bench corpus anonymize node-1s.raw.jsonl.zst node-1s.anon.jsonl.zst
+    uv run python -m bench corpus round node-15s.anon.jsonl.zst bench/corpus/node-15s.jsonl.zst --metric process_start_time_seconds --decimals 3
+    uv run python -m bench corpus round node-1s.anon.jsonl.zst bench/corpus/node-1s.jsonl.zst --metric process_start_time_seconds --decimals 3
+
+While `collect` runs, its recorder (the endpoint Prometheus remote-writes
+to) listens on every interface, unauthenticated, on an ephemeral port:
+containers reach the host by a different address on each runtime, so it
+cannot bind to just that one portably. Anyone who can reach the machine on
+that port during the hours of a collection can POST into the recording.
+Collect on a trusted network or behind a host firewall, and check the
+counts (series, `duplicates`) before committing a corpus
+(`serve_recorder` in `bench/corpus_collect.py`).
 
 Each file's header line carries:
 
@@ -55,14 +67,20 @@ Each file's header line carries:
       1767269145004,
       1767271439534
     ]
+  ],
+  "rounded": [
+    {
+      "metric": "process_start_time_seconds",
+      "decimals": 3
+    }
   ]
 }
 ```
 
 (`gaps` shortened to its first entry; `node-1s` has `"interval_s": 1` and
 `"gaps": []`.) `collected_at` is the anonymized epoch, not the real date.
-These two were recorded before the collector wrote `duration_s` and
-`ragged_edges` into `meta`; a corpus collected today has both.
+`rounded` is the repair below. A corpus collected with the current
+collector also has `duration_s` and `ragged_edges`.
 
 ### The gaps in `node-15s`
 
@@ -86,7 +104,7 @@ the host name, the kernel build, the firmware and hardware vendor strings,
 MAC addresses, an ephemeral port in `instance`, and, through every
 timestamp and the sleep gaps' positions, when the machine was awake.
 `python -m bench corpus anonymize` (`bench/corpus_anonymize.py`) removed
-that before the files were committed:
+the identifiers and the absolute times before the files were committed:
 
 - `instance` is `node-exporter:9100` on every series;
 - `node_uname_info`'s `nodename` is `node`, its `release` and `version`
@@ -98,18 +116,53 @@ that before the files were committed:
 - the values of the four wall-clock series (`node_time_seconds`,
   `node_boot_time_seconds`, `process_start_time_seconds`,
   `go_memstats_last_gc_time_seconds`) moved by the same offset in seconds,
-  as a binary float add. That gave `process_start_time_seconds` values
-  such as 1767225592.5640001 where the raw value had three decimals; the
-  anonymizer now adds in decimal, but these files were made before that
-  and cannot be redone, since the raw captures are gone (docs/gotchas.md).
+  as a binary float add. That left `process_start_time_seconds` one ulp
+  off its three decimals (1767225592.5640001 for 1767225592.564), repaired
+  below. The anonymizer now adds in decimal; the raw captures are gone, so
+  the shift itself cannot be redone (docs/gotchas.md).
 
 What stays exact: every sample count, every delta between timestamps (so
-the gaps' lengths too), and every other value, bit for bit. The four
-shifted series compress a little differently from a raw capture; both
-databases get the same shifted values, so the comparison stays fair
-(docs/gotchas.md). What remains: the recording's length, the exporter
-and Go versions (public), and that it ran on Linux on aarch64 (a Podman
-VM).
+the gaps' lengths too), and every other value, bit for bit. The shifted
+series compress a little differently from a raw capture; both databases
+get the same shifted values, so the comparison stays fair
+(docs/gotchas.md). What remains in the files: the recording's length, the
+exporter and Go versions (public), and that it ran on Linux on aarch64 (a
+Podman VM).
+
+What the files do not hide: the repository's commit history dates the
+recording. The commit that added a file was made after its recording
+ended, and the span and the gaps' offsets from the first sample are in the
+file, so the wall-clock times of the gaps can be bounded from the history.
+The files carry no identifier and no absolute time; the history carries a
+date.
+
+## Repaired
+
+`process_start_time_seconds` was rounded back to three decimals in both
+files, once, after anonymizing:
+
+    uv run python -m bench corpus round IN OUT --metric process_start_time_seconds --decimals 3
+
+Why: the binary float shift had put a seventeenth significant digit into
+every one of its values (4,200 in `node-15s`, 4,496 in `node-1s`), digits
+no exporter wrote, and the read-back then blamed VictoriaMetrics for
+dropping them. Its raw value has at most three decimals (the boot time in
+milliseconds plus jiffies), and every value was within one ulp of a
+three-decimal number. `round` (`round_series` in
+`bench/corpus_anonymize.py`) refuses any value more than 2 ulp from its
+rounded decimal, so it can only undo a rounding error, never change real
+data; it changed nothing else in either file (checked series by series)
+and records itself in `meta.rounded`.
+
+Measured after the repair: VictoriaMetrics gives every value of the
+repaired series back bit for bit, 0 differences in either corpus, where
+it changed every one of them before (4,200 and 4,496). What still
+differs: 43,660 and 43,232 values outside the shifted series (1.62% and
+1.50% of all samples), VictoriaMetrics' own, and 6,377 and 6,763 in
+`node_time_seconds` and `go_memstats_last_gc_time_seconds`, which keep
+the binary shift's bits and are counted apart
+([reports](../../docs/bench/codec-corpus/2026-12-13/), ADR 0041
+"Measurements").
 
 ## Digests
 
@@ -119,8 +172,9 @@ Rust port) shows it read the same corpus by computing the same digest.
 
 | file | `corpus_digest` |
 |---|---|
-| `node-15s.jsonl.zst` | `9f058b5bcbee5dcc3fa67a924ff7c697e0fe1b9be75083fbe13e67709101bd31` |
-| `node-1s.jsonl.zst` | `b072feea2ebc0e1a9e378248d36187dc2497026c4cbf47621b7d48bc63acda08` |
+| `node-15s.jsonl.zst` | `f0c402256023a650d3200222258f19814230c27885b15215e71c233d7211353e` |
+| `node-1s.jsonl.zst` | `8064f4e652af555bf114a129614595fab0e0ee61dd0da4d5fb0729e8e2812dda` |
 
-These are the anonymized files' digests; a raw capture of the same run
-has another.
+These are the anonymized and repaired files' digests; a raw capture of the
+same run has another, and so had the files before the repair
+(`9f058b5b…` and `b072feea…`).

@@ -22,6 +22,8 @@ from bench.corpus_anonymize import (
     _shift_value,
     anonymize,
     anonymize_file,
+    round_file,
+    round_series,
 )
 from bench.corpus_collect import series_key
 
@@ -307,3 +309,138 @@ def test_cli(tmp_path: Path):
         text=True,
     )
     assert bad.returncode == 2
+
+
+# --- The repair: a named series rounded back to the decimals its exporter wrote ---------
+
+
+def start_corpus(values: list[float]) -> Corpus:
+    t = [START + 15_000 * i for i in range(len(values))]
+    return Corpus(
+        {"interval_s": 15},
+        (
+            make("process_start_time_seconds", t, values),
+            make("up", t, [1.0] * len(values)),
+        ),
+    )
+
+
+def test_round_series_takes_a_binary_shifted_value_back_to_its_decimals():
+    # 1767225592.5640001 is what the committed corpora hold: one ulp above .564.
+    damaged = 1767225592.5640001
+    assert damaged == value_of(bits_of(1767225592.564) + 1)
+    repaired = round_series(
+        start_corpus([damaged, 1767225592.564]), "process_start_time_seconds", 3
+    )
+    (s,) = by_name(repaired, "process_start_time_seconds")
+    assert [repr(value_of(b)) for b in s.bits] == ["1767225592.564", "1767225592.564"]
+
+
+def test_round_series_changes_nothing_but_the_named_series():
+    before = start_corpus([1767225592.5640001, 1767225593.7450001])
+    after = round_series(before, "process_start_time_seconds", 3)
+    assert by_name(after, "up") == by_name(before, "up")
+    (a,), (b,) = (
+        by_name(after, "process_start_time_seconds"),
+        by_name(before, "process_start_time_seconds"),
+    )
+    assert (a.labels, a.timestamps) == (b.labels, b.timestamps)
+
+
+def test_round_series_records_what_it_did_in_meta_once():
+    once = round_series(start_corpus([1767225592.5640001]), "process_start_time_seconds", 3)
+    assert once.meta["rounded"] == [{"metric": "process_start_time_seconds", "decimals": 3}]
+    assert once.meta["interval_s"] == 15
+    # Idempotent: a second run finds every value already short and the entry already there.
+    assert round_series(once, "process_start_time_seconds", 3) == once
+
+
+def test_round_series_refuses_a_value_further_than_two_ulp_from_its_rounded_decimal():
+    # 1767225592.5641 is 0.0001 from .564: a real value, not a shift's error.
+    with pytest.raises(ValueError, match=r"1767225592\.5641.*ulp"):
+        round_series(start_corpus([1767225592.5641]), "process_start_time_seconds", 3)
+
+
+def test_round_series_accepts_two_ulp_and_refuses_three():
+    base = bits_of(1767225592.564)
+    two, three = value_of(base + 2), value_of(base + 3)
+    (s,) = by_name(
+        round_series(start_corpus([two]), "process_start_time_seconds", 3),
+        "process_start_time_seconds",
+    )
+    assert value_of(s.bits[0]) == 1767225592.564
+    with pytest.raises(ValueError, match="3 ulp"):
+        round_series(start_corpus([three]), "process_start_time_seconds", 3)
+
+
+def test_round_series_measures_ulps_below_zero_and_across_it():
+    # Negative values order their bits the other way round; the distance is still in ulps.
+    below = value_of(bits_of(-0.001) + 1)  # one ulp further from zero than -0.001
+    (s,) = by_name(
+        round_series(start_corpus([below]), "process_start_time_seconds", 3),
+        "process_start_time_seconds",
+    )
+    assert value_of(s.bits[0]) == -0.001
+    # The smallest subnormal rounds to 0.0: one ulp away, across nothing.
+    tiny = value_of(1)
+    (s,) = by_name(
+        round_series(start_corpus([tiny, -tiny]), "process_start_time_seconds", 3),
+        "process_start_time_seconds",
+    )
+    assert [value_of(b) for b in s.bits] == [0.0, 0.0]
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, 0.0, -0.0])
+def test_round_series_leaves_nan_infinities_and_zeros_alone(value):
+    (s,) = by_name(
+        round_series(start_corpus([value]), "process_start_time_seconds", 3),
+        "process_start_time_seconds",
+    )
+    assert s.bits == (bits_of(value),)
+    (s,) = by_name(
+        round_series(
+            Corpus({}, (CorpusSeries(labels("process_start_time_seconds"), (START,), (STALE,)),)),
+            "process_start_time_seconds",
+            3,
+        ),
+        "process_start_time_seconds",
+    )
+    assert s.bits == (STALE,)
+
+
+def test_round_series_refuses_a_metric_the_corpus_does_not_hold():
+    # A typo would otherwise "repair" nothing and say nothing.
+    with pytest.raises(ValueError, match="no series named process_start_time"):
+        round_series(start_corpus([1.5]), "process_start_time", 3)
+
+
+@pytest.mark.parametrize("decimals", [-1, 16])
+def test_round_series_refuses_decimals_outside_what_a_double_can_hold(decimals):
+    with pytest.raises(ValueError, match="decimals"):
+        round_series(start_corpus([1.5]), "process_start_time_seconds", decimals)
+
+
+def test_round_file_refuses_to_overwrite_its_input(tmp_path: Path):
+    path = tmp_path / "in"
+    write_corpus(path, start_corpus([1.5]))
+    with pytest.raises(ValueError, match="overwrite"):
+        round_file(path, path, "process_start_time_seconds", 3)
+
+
+def test_round_cli(tmp_path: Path):
+    source, target = tmp_path / "in", tmp_path / "out"
+    write_corpus(source, start_corpus([1767225592.5640001]))
+    argv = [sys.executable, "-m", "bench", "corpus", "round", str(source), str(target)]
+    run = subprocess.run(
+        [*argv, "--metric", "process_start_time_seconds", "--decimals", "3"],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, run.stderr
+    assert "1 values of process_start_time_seconds changed" in run.stdout
+    expected = round_series(start_corpus([1767225592.5640001]), "process_start_time_seconds", 3)
+    assert read_corpus(target) == expected
+    bad = subprocess.run(
+        [*argv, "--metric", "no_such_metric", "--decimals", "3"], capture_output=True, text=True
+    )
+    assert bad.returncode == 2 and "no series named no_such_metric" in bad.stderr

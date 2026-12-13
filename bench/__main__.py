@@ -82,6 +82,15 @@ def main() -> None:
     )
     anonymize_p.add_argument("source", metavar="IN", type=Path, help="the corpus to read")
     anonymize_p.add_argument("target", metavar="OUT", type=Path, help="the corpus file to write")
+    round_p = corpus_sub.add_parser(
+        "round",
+        help="write a copy of a corpus with one series rounded to N decimals (a repair; "
+        "refuses a value more than 2 ulp from its rounded decimal)",
+    )
+    round_p.add_argument("source", metavar="IN", type=Path, help="the corpus to read")
+    round_p.add_argument("target", metavar="OUT", type=Path, help="the corpus file to write")
+    round_p.add_argument("--metric", required=True, help="the series' __name__")
+    round_p.add_argument("--decimals", type=int, required=True, help="places after the point")
     args = parser.parse_args()
 
     if args.command == "run":
@@ -143,6 +152,15 @@ def main() -> None:
         except (OSError, CorpusError, ValueError) as error:
             parser.error(f"{args.source}: {error}")
         print(f"{args.target}: {len(anonymized.series)} series, {anonymized.samples()} samples")
+    elif args.command == "corpus" and args.action == "round":
+        from bench.corpus import CorpusError
+        from bench.corpus_anonymize import round_file
+
+        try:
+            _, changed = round_file(args.source, args.target, args.metric, args.decimals)
+        except (OSError, CorpusError, ValueError) as error:
+            parser.error(f"{args.source}: {error}")
+        print(f"{args.target}: {changed} values of {args.metric} changed")
     elif args.command == "corpus":
         from bench.corpus_collect import collect, parse_duration
 
