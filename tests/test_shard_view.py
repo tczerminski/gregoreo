@@ -8,7 +8,10 @@ then its announcements) and read back what it says.
 """
 
 import ast
+from collections.abc import Sequence
 from pathlib import Path
+
+import pytest
 
 from gregoreo.domain import (
     CheckQuarantined,
@@ -48,6 +51,8 @@ from gregoreo.domain.audit import (
 from gregoreo.domain.checks.base import Cause, CheckState
 from gregoreo.domain.problems import Problem
 from gregoreo.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
+from gregoreo.infrastructure.audit_log import AuditScanner
+from gregoreo.infrastructure.wal import WalCorrupted
 
 WEB = Labels.of({"instance": "web-1"})
 DB = Labels.of({"instance": "db-1"})
@@ -114,12 +119,50 @@ def leader(lsn: int, new: str = "b", previous: str | None = "a") -> HaLeaderEntr
     return HaLeaderEntry(lsn, change, DecidingSample(Labels.of({"gregoreo_cluster": "eu"}), 1.0))
 
 
+class CheckedView(ShardView):
+    """A ShardView fed only what a real audit can hold: every entry goes through
+    AuditScanner's own ordering rule first (SOURCE_LSN never goes down, at one
+    LSN at most one fact, then only the decisions it caused, closings before
+    announcements, by identity, then group), and one SOURCE_LSN never spans two
+    writes (AuditLog.append: no two writes share one). So a shape the store
+    can't write fails the test that builds it, at once.
+
+    `_order` is the scanner's private rule, called directly: the public path
+    (`feed`) takes encoded records, and the rule is what this guards, not the
+    codec, which tests/test_audit_log.py covers.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._scanner = AuditScanner()
+        self._write_of: dict[int, int] = {}
+
+    def apply(self, entry: AuditEntry, offset: int) -> None:
+        self._scanner._order(entry)
+        assert offset >= self.offset, "writes come in file order"
+        assert self._write_of.setdefault(entry.lsn, offset) == offset, (
+            f"SOURCE_LSN {entry.lsn} split over two writes"
+        )
+        super().apply(entry, offset)
+
+
+def writes(entries: Sequence[AuditEntry], first: int = 100) -> list[tuple[int, AuditEntry]]:
+    """Each entry with the offset of its write: one write per SOURCE_LSN, as the
+    store writes one per store write and never splits an LSN. Offsets count up
+    from `first`; their values only need to be distinct and increasing."""
+    placed: list[tuple[int, AuditEntry]] = []
+    offset = first - 1
+    for entry in entries:
+        if not placed or placed[-1][1].lsn != entry.lsn:
+            offset += 1
+        placed.append((offset, entry))
+    return placed
+
+
 def fold(*entries: AuditEntry) -> ShardView:
-    """Each entry its own write, at an offset of its own (the follower's offsets
-    grow; their values here only need to be distinct and increasing)."""
-    view = ShardView()
-    for offset, entry in enumerate(entries):
-        view.apply(entry, 100 + offset)
+    view = CheckedView()
+    for offset, entry in writes(entries):
+        view.apply(entry, offset)
     return view
 
 
@@ -158,7 +201,7 @@ def test_an_empty_view_holds_nothing_and_is_before_the_first_lsn():
 
 
 def test_lsn_and_offset_are_the_last_entry_applied():
-    view = ShardView()
+    view = CheckedView()
     view.apply(config(3, "cpu@v1"), 40)
     view.apply(firing(7), 41)
     assert (view.lsn, view.offset) == (7, 41)
@@ -358,7 +401,8 @@ def test_a_config_announcing_ok_with_no_episode_open_is_on_the_check():
     view = fold(config(3, "cpu@v1"), told, config(9, "cpu@v1", "probe@v1"), announced)
     assert view.episodes("probe") == []
     assert view.check_facts("probe")[-1] == announced
-    assert view.check_positions("probe")[-1] == Position(103, 0)
+    # The config and its announcement: one write, the announcement second.
+    assert view.check_positions("probe")[-1] == Position(102, 1)
 
 
 def test_a_removal_closes_only_its_own_identitys_episodes():
@@ -419,7 +463,7 @@ def test_a_refire_of_an_alert_held_open_continues_its_episode():
     assert episode.deliveries == (delivered(21, delivery(20), up_to=20),)
     # Still held under its identity: its removal closes it.
     view.apply(config(30), 300)
-    view.apply(removed(30), 301)
+    view.apply(removed(30), 300)
     assert view.episodes("cpu")[0].closed_by == "removed"
 
 
@@ -450,14 +494,15 @@ def test_a_version_change_continues_the_episode():
             removed(12),
             firing(12, version="v2", cause=Cause.CONFIG),
         ),
-        (Position(101, 0), Position(102, 0), Position(103, 0), Position(104, 0)),
+        # The config, its closing and its announcement: one write.
+        (Position(101, 0), Position(102, 0), Position(102, 1), Position(102, 2)),
         (),
         (),
     )
     assert view.open_alerts() == [episode]
     # And it closes under its new identity.
     view.apply(config(20, "cpu@v3"), 300)
-    view.apply(removed(20, version="v2"), 301)
+    view.apply(removed(20, version="v2"), 300)
     assert view.episodes("cpu")[0].closed_by == "removed"
 
 
@@ -630,7 +675,7 @@ def test_the_timeline_pages_newest_first_by_lsn():
 def test_the_timeline_keeps_each_entrys_place_in_the_audit():
     # (offset, index): the write's offset and the entry's place in it, so a
     # page can be read back from the file instead of held.
-    view = ShardView()
+    view = CheckedView()
     view.apply(RetentionEntry(1, RetentionForced(0, 1, "ttl", 1)), 40)
     view.apply(config(2, "cpu@v1"), 41)  # same write as the next: not on the timeline
     view.apply(SegmentCompactedEntry(3, SegmentCompacted(1, 2, b"\x01" * 32, 9)), 41)
@@ -676,13 +721,21 @@ def test_applying_in_any_split_gives_the_same_view():
         resolved(14, version="v2"),
         RetentionEntry(15, RetentionForced(0, 5, "ttl", 1)),
     )
+    placed = writes(entries)
     whole = fold(*entries)
-    for cut in range(len(entries) + 1):
+    # Cut only between writes: the follower hands out whole writes.
+    cuts = [
+        i
+        for i in range(len(placed) + 1)
+        if i in (0, len(placed)) or placed[i - 1][0] != placed[i][0]
+    ]
+    assert len(cuts) == 10  # 9 writes (the config's LSN 12 is one of 4 entries), 10 cuts
+    for cut in cuts:
         live = fold(*entries[:cut])
         restarted = fold(*entries[:cut])
         assert everything(live) == everything(restarted)
-        for offset, entry in enumerate(entries[cut:], start=cut):
-            live.apply(entry, 100 + offset)
+        for offset, entry in placed[cut:]:
+            live.apply(entry, offset)
         assert everything(live) == everything(whole)
 
 
@@ -736,22 +789,27 @@ def test_a_quarantine_is_in_every_episode_of_its_identity_open_then():
 
 
 def test_delivery_failing_and_restored_are_in_the_episode_whose_delivery_failed():
+    # Two outages, as the store's two states write them: failing, restored,
+    # failing, restored. Each restored ends only the failing before it.
     failing = DeliveryFailingEntry(8, DeliveryFailing("cpu", "v1", WEB, 7, DOWN, 3_000))
     restored = DeliveryRestoredEntry(10, DeliveryRestored(4_000))
+    failing_again = DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", DB, 9, DOWN, 5_000))
+    restored_again = DeliveryRestoredEntry(12, DeliveryRestored(6_000))
     view = fold(
         config(3, "cpu@v1"),
         firing(7),
         failing,
         firing(9, group=DB),
         restored,
-        DeliveryRestoredEntry(12, DeliveryRestored(5_000)),
+        failing_again,
+        restored_again,
     )
     web, db = view.episodes("cpu")
     assert web.facts == (firing(7), failing, restored)
     assert web.positions == (Position(101, 0), Position(102, 0), Position(104, 0))
-    # Not the episode of another alert: its delivery never failed.
-    assert db.facts == (firing(9, group=DB),)
-    assert view.timeline(None, 10)[1:] == [restored, failing]
+    assert db.facts == (firing(9, group=DB), failing_again, restored_again)
+    assert view.timeline(None, 10) == [restored_again, failing_again, restored, failing]
+    assert view.problems() == ()
 
 
 def test_a_failing_removal_delivery_is_in_every_episode_the_removal_closed():
@@ -772,16 +830,60 @@ def test_a_failing_delivery_of_no_audited_decision_is_on_the_timeline_only():
 def test_every_check_fact_and_delivery_carries_its_place_in_the_audit():
     # Entries are held in RAM; their (offset, index) lets a page of them be
     # read back from audit.log instead.
-    view = ShardView()
+    view = CheckedView()
     view.apply(config(3, "cpu@v1"), 40)
-    view.apply(firing(7), 41)
+    # One sample, two groups: decisions at one LSN go by group (AuditScanner).
     view.apply(firing(7, group=DB), 41)
+    view.apply(firing(7), 41)
     view.apply(delivered(8, delivery(7), delivery(7, group=DB)), 45)
     view.apply(config(9), 46)
     view.apply(removed(9), 46)
     assert view.check_positions("cpu") == (Position(40, 0), Position(46, 0), Position(46, 1))
-    web, db = view.episodes("cpu")
-    assert web.positions == (Position(41, 0), Position(46, 1))
-    assert db.positions == (Position(41, 1), Position(46, 1))
+    db, web = view.episodes("cpu")
+    assert db.positions == (Position(41, 0), Position(46, 1))
+    assert web.positions == (Position(41, 1), Position(46, 1))
     # Each delivery is one of its round's entry: the round's place.
     assert web.delivery_positions == db.delivery_positions == (Position(45, 0),)
+
+
+def test_a_version_change_in_a_write_of_several_lsns_keeps_each_place():
+    # A store write can hold several LSNs (a batch: a sample, then the config
+    # applied after it); the config, its closing and its announcement are
+    # one LSN and so always one write, whose places the episode keeps.
+    view = CheckedView()
+    view.apply(config(3, "cpu@v1"), 50)
+    view.apply(firing(7), 51)
+    view.apply(leader(11), 60)
+    view.apply(config(12, "cpu@v2"), 60)
+    view.apply(removed(12), 60)
+    view.apply(firing(12, version="v2", cause=Cause.CONFIG), 60)
+    view.apply(delivered(13, delivery(12, group=None, state=CheckState.OK)), 64)
+    (episode,) = view.episodes("cpu")
+    assert episode.facts == (
+        firing(7),
+        leader(11),
+        config(12, "cpu@v2"),
+        removed(12),
+        firing(12, version="v2", cause=Cause.CONFIG),
+    )
+    assert episode.positions == (
+        Position(51, 0),
+        Position(60, 0),
+        Position(60, 1),
+        Position(60, 2),
+        Position(60, 3),
+    )
+    assert episode.delivery_positions == (Position(64, 0),)
+
+
+def test_the_guard_refuses_what_the_scanner_refuses():
+    # Decisions of one LSN out of group order, a fact twice at one LSN, and
+    # an LSN over two writes: shapes no audit holds, so no test may build one.
+    with pytest.raises(WalCorrupted):
+        fold(config(3, "cpu@v1"), firing(7), firing(7, group=DB))
+    with pytest.raises(WalCorrupted):
+        fold(leader(4), RetentionEntry(4, RetentionForced(0, 1, "ttl", 1)))
+    view = CheckedView()
+    view.apply(config(3, "cpu@v1"), 40)
+    with pytest.raises(AssertionError, match="split over two writes"):
+        view.apply(removed(3, check="probe"), 41)
