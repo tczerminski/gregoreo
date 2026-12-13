@@ -142,7 +142,7 @@ Requests are served in parallel and merged by one writer thread into
 |---|---|
 | 204 | written (or accepted as already written: a resent request is a duplicate, so a sender's retry is idempotent) |
 | 400 | some samples were rejected; the body lists them, and the rest is written |
-| 413 | the body is over 32 MiB |
+| 413 | the body is over 32 MiB, or it declares more than 64 MiB once decompressed |
 | 415 | remote write 2.0 |
 | 503 | resend later: the queue is full, or the log failed, after which the process exits |
 
@@ -297,7 +297,10 @@ rejected, both at construction and in `subscribe()`.
 ### Notifications, at least once
 
 Decisions are derived data and are not written to the log, but their
-delivery is. Alert decisions wait in `store.pending`, in LSN order, until
+delivery is: replay derives them again, and the audit log keeps each one
+with the sample that caused it. Recording decisions as WAL events is
+planned ([ADR 0031's amendment](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
+Alert decisions wait in `store.pending`, in LSN order, until
 the notifier accepts them. The notifier returns a `Receipt` for each
 notification it sent: to whom, how (channel), where (target) and the
 receiving system's reference. After each round the store appends a
@@ -375,7 +378,9 @@ unknown check type refuses the whole config and names the file.
 object of label names to values) are required. A `threshold` check takes
 `threshold`, and optionally `for_duration`, `resolve_for` and `max_gap`
 (integers, in the samples' time unit: milliseconds for remote write) and
-`independent_by` (a list of label names). See `gregoreo/config.py`.
+`independent_by` (a list of label names). An `n_of_m` check takes
+`threshold`, `n` and `m` (integers), and optionally `independent_by`. See
+`gregoreo/config.py`.
 
 ### Running `ingest`
 
@@ -395,13 +400,14 @@ uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0
   refused (an `flock` on the directory, no lock file).
 - **Output.** One line on stderr once bound, `gregoreo listening on
   HOST:PORT` (`--port 0` picks a free port and names it), plus a WARNING
-  when delivery starts failing, and one when a compaction fails (it names
+  with its traceback when delivery starts failing (with no notifier, at
+  the first decision), and one when a compaction fails (it names
   the segment and the backlog behind it). From its first compaction on,
   `ingest` has a child process that builds compacted segments; it exits
   with `ingest`.
 - **No notifier yet, on purpose.** `ingest` runs with a notifier that
-  refuses every delivery. Alerts are decided, written to the log and the
-  audit, and stay pending; `/status` answers 503 with `delivery_failing`.
+  refuses every delivery. Alerts are decided and written to the audit with
+  their deciding samples, and stay pending; `/status` answers 503 with `delivery_failing`.
   Nothing is marked delivered to nobody, so once a real notifier exists,
   everything still owed goes out (ADR 0039).
 
@@ -504,8 +510,9 @@ with (
 
 Absence-of-data alerts (a wall-clock based system alert, not a check), a
 gap rule for `NOfMCheck`, a real notifier, archive plugins, cold storage
-for compacted segments and the audit log, the `query`, `compact` and
-`downsample` processes (ADR
+for compacted segments and the audit log, decisions recorded as WAL
+events (ADR [0031](adr/0031-audit-log.md)), the `query`, `compact`,
+`downsample` and `audit` processes (ADR
 [0032](adr/0032-serve-and-query-are-separate-processes.md)), sharding.
 
 ## Layout

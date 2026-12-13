@@ -26,9 +26,12 @@ it did or didn't fire.
 gregoreo is a time-series database in Python that runs the checks inside
 the write path instead. Every check is a materialized view over the stream
 of samples, updated the moment a sample arrives: no timer, no polling. Every
-decision is a fact in the log, with the sample that caused it, the version
-of the check, its position in the log, and when and to whom it was
-delivered. Replaying the log rebuilds every decision exactly.
+decision is recorded with the sample that caused it, the version of the
+check and its position in the log; when and to whom it was delivered is a
+fact in the log. Replaying the log rebuilds every decision exactly, and an
+audit log derived from it keeps each one past retention. Recording the
+decisions in the log itself is planned
+([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
 
 > An alert is a materialized view over metrics, so let the database compute it.
 
@@ -42,6 +45,17 @@ The name comes from the Greek γρηγορέω, "to keep watch". This is an
 experiment and a showcase, not a product: the goal is to measure the idea
 honestly and to name the places where it breaks.
 
+## Two versions: Python for people, Rust for production
+
+This repository is the Python version: the reference model and the
+oracle. It is the best-tested and best-commented version, deliberately not
+optimized, and not meant for production use
+([ADR 0022](docs/adr/0022-python-prototype-correctness-first-rust-later.md)).
+The production version is planned in Rust: data-oriented, fast, and tested
+against the Python version as its oracle
+([ADR 0036](docs/adr/0036-target-language-rust.md)). So the numbers below
+measure the idea in its slowest form.
+
 ## Proof in numbers
 
 Measured, not estimated. Each row links its report; the reports carry the
@@ -49,12 +63,12 @@ machine, the caveats and every configuration.
 
 | What | gregoreo | Compared with | Source |
 |---|---|---|---|
-| Detection latency, median (p99), 10,000 series, 100 checks | 164 ms (302 ms) | VictoriaMetrics + vmalert every 15 s: 39.6 s (44.7 s) | [STACK.md](docs/bench/stack/STACK.md), `b8cd80e` |
-| Anomalies alerted, same run | 466 of 466 | vmalert every 60 s: 305 of 466 | [STACK.md](docs/bench/stack/STACK.md), `b8cd80e` |
-| Whole-stack CPU and RSS, 10,000 series, 100 checks | 28.4 millicores, 88.2 MiB | VictoriaMetrics + vmalert every 15 s: 12.6 millicores, 111 MiB | [STACK.md](docs/bench/stack/STACK.md), `b8cd80e` |
-| Whole-stack CPU and RSS, 100,000 series, 100 checks | 315 millicores, 568 MiB | VictoriaMetrics + vmalert every 15 s: 90.8 millicores, 224 MiB | [STACK.md](docs/bench/stack/STACK.md), `b8cd80e` |
-| Anomalies shorter than 60 s that never fire | 0 of 120 | a poller every 60 s: 91% | [push vs poll](docs/bench/push-poll/SUMMARY.md), `b8cd80e` |
-| WAL append per sample, one sync per scrape instead of per sample (N=100) | 14.3 µs | 336 µs | [push vs poll](docs/bench/push-poll/SUMMARY.md), `b8cd80e` |
+| Detection latency, median (p99), 10,000 series, 100 checks | 164 ms (302 ms) | VictoriaMetrics + vmalert every 15 s: 39.6 s (44.7 s) | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
+| Anomalies alerted, same run | 466 of 466 | vmalert every 60 s: 305 of 466 | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
+| Whole-stack CPU and RSS, 10,000 series, 100 checks | 28.4 millicores, 88.2 MiB | VictoriaMetrics + vmalert every 15 s: 12.6 millicores, 111 MiB | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
+| Whole-stack CPU and RSS, 100,000 series, 100 checks | 315 millicores, 568 MiB | VictoriaMetrics + vmalert every 15 s: 90.8 millicores, 224 MiB | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
+| Anomalies shorter than 60 s that never fire | 0 of 120 (all anomalies) | a poller every 60 s: 91% | [push vs poll at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/push-poll/SUMMARY.md) |
+| WAL append per sample, one sync per scrape instead of per sample (N=100) | 14.3 µs | 336 µs | [push vs poll at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/push-poll/SUMMARY.md) |
 | Start with 40 closed segments: time, peak RSS, bytes read | 0.172 s, 35.9 MiB, 2.2 MB | the full read before: 5.98 s, 265.9 MiB, 84.6 MB | [ADR 0042](docs/adr/0042-local-recovery.md#measurements), [raw runs](docs/bench/recovery/2026-12-13.txt), 2026-12-13 |
 | Bytes per sample, real node_exporter data, 8 MiB segments | 1.135 in a `.col` | 25.11 in the WAL | [ADR 0040](docs/adr/0040-compacted-segments.md#measurements), 2026-12-12 |
 
@@ -63,13 +77,17 @@ What the numbers say, plainly:
 - **Latency is the point.** gregoreo alerts within the write; vmalert waits
   for its next evaluation, and by default looks 30 s into the past to
   avoid incomplete data.
-- **It costs more CPU.** gregoreo is Python against Go, and storage alone
-  is most of the difference (see the K=0 rows in STACK.md). A Rust version
-  is planned, tested against the Python one as its oracle
-  ([ADR 0036](docs/adr/0036-target-language-rust.md)).
-- **The stack run predates two changes**: compaction to `.col` and memory
-  bounded to the hot tail ([ADR 0042](docs/adr/0042-local-recovery.md)).
-  CI on master regenerates the report; the link always shows the latest.
+- **It costs more CPU, and not for alerting.** At 100,000 series and 100
+  checks, alerting adds 64.7 millicores to gregoreo against vmalert's 79.7.
+  The gap is ingest: 251 millicores with no checks, against 11.2 for
+  VictoriaMetrics alone. About two thirds of ingest's CPU is decoding
+  remote write, nearly all of it the protobuf decoded by hand in Python
+  ([ADR 0014](docs/adr/0014-alerting-cost-against-a-real-stack.md#where-ingests-cpu-goes-2026-12-13)).
+- **The stack run is from `b8cd80e`.** It already had the compactor but
+  closed too few segments to compact any, and its memory predates the
+  bound to the hot tail ([ADR 0042](docs/adr/0042-local-recovery.md)).
+  CI on master regenerates the reports, so the rows above link the run
+  they quote; the [latest report](docs/bench/stack/STACK.md) may differ.
 
 ## Why write-path alerting
 
@@ -82,9 +100,9 @@ and neither is fixed by tuning:
   checks in the write path see every sample, and missed none
   ([report](docs/bench/push-poll/SUMMARY.md)).
 - **It can't say why.** A poller's decision is a query over data that has
-  since changed. gregoreo's decisions are facts in the log, each naming the
-  sample that caused it, so "why did it fire, or not fire?" is answered by
-  reading the log, not by re-running a query
+  since changed. gregoreo records each decision with the sample that
+  caused it, in an audit log derived from the log, so "why did it fire, or
+  not fire?" is answered by reading a record, not by re-running a query
   ([ADR 0001](docs/adr/0001-wal-is-the-source-of-truth.md),
   [ADR 0031](docs/adr/0031-audit-log.md)).
 
@@ -109,10 +127,13 @@ curl --data-binary "cpu{host=\"a\"} 0.95 $(date +%s)000" http://127.0.0.1:8428/a
 curl http://127.0.0.1:8428/status
 ```
 
-The check fired. `ingest` has no notifier yet, on purpose, so the alert is
-written to the log and to `data/audit.log` and stays owed: `/status`
-answers 503 with `delivery_failing` and `"impact": "1 notification
-pending"`. Nothing is marked delivered to nobody.
+The check fired. `ingest` has no notifier yet, on purpose: the sample is
+in the log, the decision in `data/audit.log` with that sample, and the
+notification stays owed. `/status` answers 503 with `delivery_failing` and
+an `impact` of `1 notification pending, oldest from LSN …`. Nothing is
+marked delivered to nobody. The first terminal shows a WARNING, "notifier
+failed; 1 transition(s) stay pending", with a traceback: that is the
+refused delivery, as expected.
 
 To feed it real metrics, point Prometheus at it with remote write:
 
@@ -145,8 +166,8 @@ rebuilt.
 | `audit` | copies the WAL's events (no samples) into hash-linked audit chunks | `ingest` writes `audit.log` today; its own process is planned ([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)) |
 
 The split goes down to the data structures: the planned writer holds only
-what deciding a sample needs (series and check state, the hot tail of the
-WAL), and the read side builds its own indexes from the WAL, the `.col`
+what deciding a sample needs (series and check state; the hot tail of the
+WAL stays on disk), and the read side builds its own indexes from the WAL, the `.col`
 files and cold storage
 ([ADR 0032, amendment of 2026-12-13](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-serve-is-now-ingest-and-the-split-goes-down-to-the-data-structures)).
 A heavy dashboard query can never delay an alert. A dashed border is
