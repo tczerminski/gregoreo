@@ -9,7 +9,7 @@ from gregoreo.domain.checks.base import (
     SeriesCheck,
     finite_threshold,
 )
-from gregoreo.domain.checks.debounce import Debounce, Duration
+from gregoreo.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration
 from gregoreo.domain.series import Sample
 
 
@@ -78,13 +78,14 @@ _CODE_PHASE = {code: phase for phase, code in _PHASE_CODE.items()}
 # optional extras, which this one isn't) or a flag of its own (redundant:
 # HAS_SINCE already says whether there is a window).
 _STATE = struct.Struct("<BBQIBQ")
-# The most samples a window counts. A Samples(n) window never passes n (it
-# fires at n), but a Duration window keeps counting for as long as the value
-# holds, so its count saturates here instead of overflowing COUNT. Options
-# were a u64 (4 more bytes per series for windows of 4 billion samples, over
-# a century at a 1 s scrape) or saturating: a count this high is only ever
-# compared with an n below it.
-_COUNT_MAX = 2**32 - 1
+# The most samples a window counts, the largest u32 COUNT holds. A Samples(n)
+# window never passes n (it fires at n), but a Duration window keeps counting
+# for as long as the value holds, so its count saturates here instead of
+# overflowing COUNT. The ceiling is debounce.MAX_SAMPLES, which Samples and
+# the config loader use too; the trade-off is written there.
+_COUNT_MAX = MAX_SAMPLES
+# The phases that wait out a debounce, and so the only ones with a window.
+_WINDOWED = frozenset({ThresholdPhase.PENDING, ThresholdPhase.RESOLVING})
 
 
 def _held(debounce: Debounce | None, since: int, count: int, now: int) -> bool:
@@ -213,8 +214,18 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         # fire or resolve on a count nobody counted.
         if bool(has_since) != (count > 0):
             raise MalformedState("threshold state's count and since disagree")
+        # And a window belongs to a waiting phase: PENDING and RESOLVING have
+        # one, OK and FIRING never. A PENDING state without a window would
+        # decode, then crash the next sample under a Duration debounce
+        # (now - None); an OK state with one is a second encoding of OK.
+        # Options were letting evaluate repair such a state (it would hide a
+        # bad snapshot instead of refusing it, and the repair is a guess) or
+        # refusing it here (chosen): one encoding per state, as for the flags.
+        phase = _CODE_PHASE[code]
+        if bool(has_since) != (phase in _WINDOWED):
+            raise MalformedState(f"threshold state's window does not fit phase {phase.name}")
         return ThresholdState(
-            _CODE_PHASE[code],
+            phase,
             since if has_since else None,
             count,
             last_seen if has_last else None,

@@ -20,16 +20,30 @@ makes the absence explicit and keeps both values strictly positive.
 
 from dataclasses import dataclass
 
+# The most samples a debounce window counts, and so the largest n a Samples
+# debounce can ask for. A window's count is a u32 in a check's snapshot
+# state (threshold.py): a Duration window keeps counting for as long as the
+# value holds, so its count saturates here, and an n above it could never be
+# reached, so a check with it could never fire. One constant for the type,
+# the state codec and the config loader, so the three cannot drift apart.
+# Options were a u64 count (4 more bytes per series in every snapshot, for
+# windows of over 4 billion samples: over a century at a 1 s scrape) or a
+# u32 that saturates (chosen): a count this high is only ever compared with
+# an n at or below it, so saturating changes no decision.
+MAX_SAMPLES = 2**32 - 1
+
 
 @dataclass(frozen=True, slots=True)
 class Samples:
-    """Wait for `n` samples in a row."""
+    """Wait for `n` samples in a row, 1 <= n <= MAX_SAMPLES."""
 
     n: int
 
     def __post_init__(self) -> None:
         if self.n < 1:
             raise ValueError("a sample count must be at least 1")
+        if self.n > MAX_SAMPLES:
+            raise ValueError(f"a sample count can be at most {MAX_SAMPLES}")
 
 
 @dataclass(frozen=True, slots=True)

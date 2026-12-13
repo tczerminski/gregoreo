@@ -64,7 +64,9 @@ from gregoreo.domain.checks import (
     Cause,
     CheckRemoved,
     CheckState,
+    Duration,
     MalformedState,
+    Samples,
     ThresholdCheck,
 )
 from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
@@ -932,13 +934,33 @@ def test_any_catalog_drops_record_decodes_exactly_or_is_corruption(payload, rtyp
 # --- check state and snapshots (docs/adr/0026) --------------------------------
 
 
-@given(st.binary(max_size=40))
-def test_any_threshold_state_decodes_exactly_or_is_refused(data):
+# One check per debounce form: a decoded state must be one the machine can
+# carry on from, whichever form the check that restores it uses. Decoding
+# exactly is not enough: a PENDING state without a window round-trips, and
+# only the next sample under a Duration debounce finds out it has no start.
+_ONE_OF_EACH_DEBOUNCE = [
+    ThresholdCheck("c", {}, 1.0, debounce=d, resolve_debounce=d, max_gap=60)
+    for d in (Samples(3), Duration(30))
+]
+
+
+def _threshold_state_holds(data, timestamp, value):
     try:
         state = ThresholdCheck.decode_state(data)
     except MalformedState:
         return
     assert ThresholdCheck.encode_state(state) == data
+    for check in _ONE_OF_EACH_DEBOUNCE:
+        after = check.evaluate(state, Sample(timestamp, value))
+        assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(after)) == after
+
+
+_NEXT_VALUE = st.sampled_from([0.5, 1.0, 2.0])  # below, at and above the threshold
+
+
+@given(st.binary(max_size=40), _U64, _NEXT_VALUE)
+def test_any_threshold_state_decodes_exactly_or_is_refused(data, timestamp, value):
+    _threshold_state_holds(data, timestamp, value)
 
 
 @st.composite
@@ -960,9 +982,9 @@ def _threshold_state_bytes(draw):
     )
 
 
-@given(_threshold_state_bytes())
-def test_threshold_shaped_state_decodes_exactly_or_is_refused(data):
-    test_any_threshold_state_decodes_exactly_or_is_refused.hypothesis.inner_test(data)
+@given(_threshold_state_bytes(), st.sampled_from([0, 1, 100, 2**64 - 1]) | _U64, _NEXT_VALUE)
+def test_threshold_shaped_state_decodes_exactly_or_is_refused(data, timestamp, value):
+    _threshold_state_holds(data, timestamp, value)
 
 
 class _AllLabels(dict):

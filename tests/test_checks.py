@@ -216,6 +216,8 @@ def test_threshold_gap_is_per_series():
 # `count` is the number of samples in the running window, this one included.
 P = ThresholdPhase
 S3, S2 = {"debounce": Samples(3)}, {"resolve_debounce": Samples(2)}
+LONG = {"debounce": Duration(10**9)}  # a window that never holds long enough
+MAX = 2**32 - 1  # the most samples a window counts (COUNT is a u32)
 # A table: keep the columns lined up.
 # fmt: off
 EDGES = [
@@ -244,6 +246,9 @@ EDGES = [
     (P.RESOLVING, 100,  1, 110, 0.1, P.OK,         None, 0, S2,                  "sample 2 >= 2"),
     (P.RESOLVING, 0,    1, 200, 0.1, P.RESOLVING,  200,  1, S2,                  "gap restarts the dip count"),
     (P.RESOLVING, 100,  1, 110, 1.0, P.FIRING,     None, 0, S2,                  "above forgets the dip count"),
+    # Boundaries.
+    (P.PENDING,   0,    1, 160, 1.0, P.PENDING,    0,    2, S3,                  "a silence of exactly max_gap is no gap"),
+    (P.PENDING,   0,  MAX, 110, 1.0, P.PENDING,    0,  MAX, LONG,                "count saturates under a duration"),
 ]
 # fmt: on
 
@@ -266,6 +271,8 @@ def test_threshold_automaton_edge(
     before = ThresholdState(from_phase, since, count, last_seen=100)
     after = check.evaluate(before, Sample(ts, value))
     assert after == ThresholdState(to_phase, to_since, to_count, ts)
+    # Every state evaluate makes is one the snapshot codec keeps exactly.
+    assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(after)) == after
 
 
 def test_threshold_resolving_is_still_firing_from_outside():
@@ -416,8 +423,8 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule():
         lambda: ThresholdCheck("c", CPU, threshold=-math.inf),
     ],
     ids=[
-        "negative for",
-        "negative resolve_for",
+        "negative debounce",
+        "negative resolve_debounce",
         "zero max_gap",
         # Built in code, not only from config (which refuses them too): a NaN
         # threshold never fires, an infinite one never or always does.
@@ -571,8 +578,15 @@ def test_debounce_values_refuse_non_positive(make):
         make()
 
 
-def test_threshold_duration_debounce_matches_old_for_duration():
-    # The old `for_duration=30, resolve_for=20` scenario, spelled with Duration.
+def test_a_sample_count_a_window_could_never_reach_is_refused():
+    # A window's count saturates at the largest u32: a larger n never fires.
+    assert Samples(2**32 - 1).n == 2**32 - 1
+    with pytest.raises(ValueError, match="at most"):
+        Samples(2**32)
+
+
+def test_a_duration_debounce_waits_in_data_time_to_fire_and_to_resolve():
+    # 30 ms above to fire, 20 ms below to resolve, measured between sample timestamps.
     check = ThresholdCheck(
         "cpu_high", CPU, threshold=0.9, debounce=Duration(30), resolve_debounce=Duration(20)
     )

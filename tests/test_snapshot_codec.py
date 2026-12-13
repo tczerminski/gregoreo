@@ -93,11 +93,44 @@ def test_state_decoder_refuses_inconsistent_count(has_since, count):
         ThresholdCheck.decode_state(data)
 
 
+@pytest.mark.parametrize(
+    "phase, has_since, count",
+    [
+        (ThresholdPhase.PENDING, 0, 0),
+        (ThresholdPhase.RESOLVING, 0, 0),
+        (ThresholdPhase.OK, 1, 1),
+        (ThresholdPhase.FIRING, 1, 1),
+    ],
+    ids=[
+        "PENDING without a window",
+        "RESOLVING without a window",
+        "OK with a window",
+        "FIRING with a window",
+    ],
+)
+def test_state_decoder_refuses_a_window_its_phase_does_not_have(phase, has_since, count):
+    # PENDING and RESOLVING wait out a debounce, so they always carry a
+    # window; OK and FIRING never do. A PENDING state without a window would
+    # crash the next Duration evaluate (now - None), and an OK state with one
+    # would be a second encoding of OK.
+    code = {
+        ThresholdPhase.OK: 0,
+        ThresholdPhase.PENDING: 1,
+        ThresholdPhase.FIRING: 2,
+        ThresholdPhase.RESOLVING: 3,
+    }[phase]
+    data = struct.pack("<BBQIBQ", code, has_since, 0, count, 1, 5)
+    with pytest.raises(MalformedState, match="window"):
+        ThresholdCheck.decode_state(data)
+
+
 def test_none_and_zero_are_different_states():
-    # None is encoded explicitly: a clock that started at 0 is not no clock.
-    none = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.PENDING, None, 0, None))
-    zero = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.PENDING, 0, 1, 0))
+    # None is encoded explicitly: a sample last seen at 0 is not no sample seen.
+    none = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.OK, None, 0, None))
+    zero = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.OK, None, 0, 0))
     assert none != zero
+    for data in (none, zero):  # both are states evaluate can make, so both decode
+        ThresholdCheck.decode_state(data)
 
 
 @pytest.mark.parametrize(

@@ -89,7 +89,9 @@ def test_every_transition_can_be_replayed_from_its_lsn(path):
     notifier = RecordingNotifier()
     with open_disk_store(path, projections=make_checks(), notifier=notifier) as store:
         write_history(store)
-    assert len(notifier.sent) >= 2  # cpu_flapping, once per host
+    # cpu_flapping fires and resolves for each host; cpu_high's 30 ms is
+    # never held (10 ms apart, 3 samples above), so it sends nothing.
+    assert len(notifier.sent) >= 2
 
     entries = disk_events(path)
     for transition in notifier.sent:

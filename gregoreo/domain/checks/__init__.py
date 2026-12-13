@@ -9,10 +9,11 @@ from gregoreo.domain.checks.base import (
     Notification,
     SeriesCheck,
 )
-from gregoreo.domain.checks.debounce import Debounce, Duration, Samples
+from gregoreo.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
 from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
 
 __all__ = [
+    "MAX_SAMPLES",
     "AlertState",
     "AlertTransition",
     "Cause",
