@@ -77,7 +77,7 @@ from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.run import cpu_model
 from bench.tools import VERSION, binary
 from bench.workload import Workload
-from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Debounce, Duration, Samples, ThresholdCheck
 from gregoreo.infrastructure.remote_write import TimeSeries
 
 METRIC = "bench_value"
@@ -183,20 +183,32 @@ def _selector(matcher) -> str:
     return f"{METRIC}{{{pairs}}}"
 
 
+def _wait_seconds(debounce: Debounce | None, scrape_s: int) -> int | None:
+    """The seconds vmalert waits for a debounce, or None for no `for` at all."""
+    match debounce:
+        case None:
+            return None
+        case Duration(ms):
+            # In the rules, a Duration holds scrapes, not ms (see bench/rules.py).
+            return ms * scrape_s
+        case Samples(n):
+            # n - 1, not n: the sample that starts the wait counts as the first,
+            # while vmalert's `for` measures the time after the first true
+            # evaluation, so the n-th sample is n - 1 scrapes later. With n == 1
+            # there is nothing to wait for and `for` is left out.
+            return (n - 1) * scrape_s or None
+
+
 def promql_rule(rule: Rule, scrape_s: int = SCRAPE_S) -> dict[str, str]:
     """One gregoreo check as a vmalert alerting rule."""
     check, sel = rule.check, _selector(rule.matcher)
     out = {"alert": check.name}
-    if isinstance(check, NOfMCheck):
-        window = check.m * scrape_s
-        out["expr"] = f"count_gt_over_time({sel}[{window}s], {check.threshold}) >= {check.n}"
-    elif isinstance(check, ThresholdCheck):
+    if isinstance(check, ThresholdCheck):
         out["expr"] = f"{sel} > {check.threshold}"
-        # In the rules, a Duration holds scrapes, not ms (see bench/rules.py).
-        if check.debounce:
-            out["for"] = f"{check.debounce.ms * scrape_s}s"
-        if check.resolve_debounce:
-            out["keep_firing_for"] = f"{check.resolve_debounce.ms * scrape_s}s"
+        if (wait := _wait_seconds(check.debounce, scrape_s)) is not None:
+            out["for"] = f"{wait}s"
+        if (wait := _wait_seconds(check.resolve_debounce, scrape_s)) is not None:
+            out["keep_firing_for"] = f"{wait}s"
     else:
         raise TypeError(f"no PromQL for {type(check).__name__}")
     return out

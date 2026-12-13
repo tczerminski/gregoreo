@@ -26,7 +26,7 @@ from gregoreo.domain import (
     SeriesDefined,
 )
 from gregoreo.domain.audit import HaConfigEntry, HaLeaderEntry
-from gregoreo.domain.checks import CheckState, NOfMCheck
+from gregoreo.domain.checks import CheckState, Samples, ThresholdCheck
 from gregoreo.domain.ha import HaConfig, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType, decode_record
@@ -83,7 +83,7 @@ def test_ha_pair_gives_one_series_and_one_stream():
     # a check counting 3 samples would fire on a@0, b@3, a@15, from two
     # sources; with it, it fires on the leader's third scrape, at 30 s.
     notifier = snap.Notifier()
-    hot = NOfMCheck("hot", CPU, 50.0, n=3, m=3)
+    hot = ThresholdCheck("hot", CPU, 50.0, debounce=Samples(3))
     scrapes = sorted([(t, "a") for t in (0, 15, 30, 45)] + [(t + 3, "b") for t in (0, 15, 30)])
     with _open(MemoryMedium(), checks=[hot], notifier=notifier) as s:
         results = [

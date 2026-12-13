@@ -65,7 +65,6 @@ from gregoreo.domain.checks import (
     CheckRemoved,
     CheckState,
     MalformedState,
-    NOfMCheck,
     ThresholdCheck,
 )
 from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
@@ -964,27 +963,6 @@ def _threshold_state_bytes(draw):
 @given(_threshold_state_bytes())
 def test_threshold_shaped_state_decodes_exactly_or_is_refused(data):
     test_any_threshold_state_decodes_exactly_or_is_refused.hypothesis.inner_test(data)
-
-
-@given(st.binary(max_size=24))
-def test_any_n_of_m_state_decodes_exactly_or_is_refused(data):
-    try:
-        state = NOfMCheck.decode_state(data)
-    except MalformedState:
-        return
-    assert NOfMCheck.encode_state(state) == data
-
-
-@st.composite
-def _n_of_m_state_bytes(draw):
-    body = draw(st.lists(st.integers(0, 2), max_size=6))
-    count = draw(st.integers(0, 7) | st.just(len(body)))
-    return struct.pack("<BI", draw(st.integers(0, 3)), count) + bytes(body)
-
-
-@given(_n_of_m_state_bytes())
-def test_n_of_m_shaped_state_decodes_exactly_or_is_refused(data):
-    test_any_n_of_m_state_decodes_exactly_or_is_refused.hypothesis.inner_test(data)
 
 
 class _AllLabels(dict):

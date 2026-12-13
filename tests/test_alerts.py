@@ -30,7 +30,6 @@ from gregoreo.domain.checks import (
     CheckRemoved,
     CheckState,
     Duration,
-    NOfMCheck,
     ThresholdCheck,
 )
 from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
@@ -271,8 +270,6 @@ def test_empty_independent_by_keeps_the_old_version():
     assert "independent_by" not in cpu_high().definition()
     assert cpu_high().version == "668b82f2abe80a8d"
     assert cpu_high(independent_by=[]).version == "668b82f2abe80a8d"
-    assert NOfMCheck("flap", API, 90, 2, 3).version == "31d1796232eb15c3"
-    assert NOfMCheck("flap", API, 90, 2, 3, independent_by=["x"]).version != "31d1796232eb15c3"
 
 
 def test_changing_independent_by_is_a_new_identity():
@@ -458,9 +455,6 @@ def test_config_reads_independent_by(tmp_path):
     assert (
         check.version == ThresholdCheck("cpu", API, 90, independent_by=["cluster", "host"]).version
     )
-    _check_file(tmp_path, type="n_of_m", n=1, m=2, independent_by=["host"])
-    [check] = load_config(tmp_path).checks
-    assert check.definition()["independent_by"] == ["host"]
 
 
 # --- a failure at every write --------------------------------------------------------

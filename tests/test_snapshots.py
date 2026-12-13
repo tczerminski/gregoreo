@@ -40,7 +40,6 @@ from gregoreo.domain.checks import (
     CheckState,
     Duration,
     MalformedState,
-    NOfMCheck,
     Samples,
     ThresholdCheck,
 )
@@ -82,7 +81,7 @@ def _checks() -> list:
         ThresholdCheck(
             "hot", CPU, threshold=50.0, debounce=Duration(2), resolve_debounce=Duration(2)
         ),
-        NOfMCheck("flappy", CPU, threshold=50.0, n=2, m=3),
+        ThresholdCheck("flappy", CPU, threshold=50.0, debounce=Samples(2)),
     ]
 
 
@@ -327,7 +326,7 @@ def _per_host() -> list:
             resolve_debounce=Duration(2),
             independent_by=["host"],
         ),
-        NOfMCheck("flappy", CPU, threshold=50.0, n=2, m=3, independent_by=["host"]),
+        ThresholdCheck("flappy", CPU, threshold=50.0, debounce=Samples(2), independent_by=["host"]),
     ]
 
 
@@ -424,7 +423,10 @@ def test_restart_mid_count_window_equals_live():
 def test_new_segment_begins_with_a_complete_snapshot():
     m = MemoryMedium()
     # Checks that fire at once, so the sample's decisions are owed in the snapshot.
-    checks = [ThresholdCheck("hot", CPU, 50.0), NOfMCheck("flappy", CPU, 50.0, n=1, m=1)]
+    checks = [
+        ThresholdCheck("hot", CPU, 50.0),
+        ThresholdCheck("flappy", CPU, 50.0, debounce=Samples(1)),
+    ]
     with _open(m, checks, notifier=_down()) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
         identities = sorted(c.identity for c in s._checks)
@@ -1253,10 +1255,16 @@ CONFIGS = [
     lambda: [ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1))],
     lambda: [
         ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1)),
-        NOfMCheck("flap", CPU, 50.0, 2, 3),
+        ThresholdCheck("flap", CPU, 50.0, debounce=Samples(2)),
     ],
-    lambda: [ThresholdCheck("hot", CPU, 70.0), NOfMCheck("flap", CPU, 50.0, 2, 3)],
-    lambda: [ThresholdCheck("hot", CPU, 70.0), NOfMCheck("late", CPU, 50.0, 1, 2)],
+    lambda: [
+        ThresholdCheck("hot", CPU, 70.0),
+        ThresholdCheck("flap", CPU, 50.0, debounce=Samples(2)),
+    ],
+    lambda: [
+        ThresholdCheck("hot", CPU, 70.0),
+        ThresholdCheck("late", CPU, 50.0, debounce=Samples(1)),
+    ],
     lambda: [],
     # One alert per host (docs/adr/0028), and the subscribed check configured.
     lambda: [

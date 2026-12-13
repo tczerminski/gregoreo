@@ -27,7 +27,7 @@ from hypothesis import strategies as st
 from gregoreo import open_memory_store, open_tenant_store, verify_log
 from gregoreo.config import Config, Retention
 from gregoreo.domain import RetentionForced, SampleAppended, SegmentCompacted
-from gregoreo.domain.checks import Debounce, Duration, NOfMCheck, Samples, ThresholdCheck
+from gregoreo.domain.checks import Debounce, Duration, Samples, ThresholdCheck
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import (
     AUDIT,
@@ -663,7 +663,7 @@ def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES):
 def _flap():
     # The check added mid-run: it warms up from the hot tail, with every
     # older segment compacted.
-    return NOfMCheck("flap", CPU, 115.0, n=2, m=3, independent_by=["host"])
+    return ThresholdCheck("flap", CPU, 115.0, debounce=Samples(2), independent_by=["host"])
 
 
 class Forced:

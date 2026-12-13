@@ -10,7 +10,6 @@ from gregoreo.domain.checks import (
     Cause,
     CheckState,
     Duration,
-    NOfMCheck,
     Samples,
     ThresholdCheck,
 )
@@ -40,7 +39,9 @@ def make_checks():
         ThresholdCheck(
             "cpu_high", CPU, threshold=0.9, debounce=Duration(30), independent_by=["host"]
         ),
-        NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3, independent_by=["host"]),
+        ThresholdCheck(
+            "cpu_flapping", CPU, threshold=0.9, debounce=Samples(3), independent_by=["host"]
+        ),
     ]
 
 
@@ -473,7 +474,13 @@ def _twins(checkpoint: int) -> list:
             resolve_debounce=Samples(4 - checkpoint % 4),
             independent_by=["host"],
         ),
-        NOfMCheck(f"cpu_often_{checkpoint}", CPU, threshold=0.9, n=3, m=5, independent_by=["host"]),
+        ThresholdCheck(
+            f"cpu_often_{checkpoint}",
+            CPU,
+            threshold=0.9,
+            debounce=Samples(3),
+            independent_by=["host"],
+        ),
     ]
 
 

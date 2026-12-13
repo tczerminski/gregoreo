@@ -27,8 +27,7 @@ from gregoreo.domain.checks import (
     CheckRemoved,
     CheckState,
     Duration,
-    NOfMCheck,
-    NOfMState,
+    Samples,
     ThresholdCheck,
     ThresholdPhase,
     ThresholdState,
@@ -71,18 +70,6 @@ def test_threshold_state_round_trips(state):
     assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(state)) == state
 
 
-@pytest.mark.parametrize(
-    "state",
-    [
-        NOfMState(),
-        NOfMState(FIRING, (True, False, True)),
-        NOfMState(PENDING, (False,) * 40),
-    ],
-)
-def test_n_of_m_state_round_trips(state):
-    assert NOfMCheck.decode_state(NOfMCheck.encode_state(state)) == state
-
-
 @pytest.mark.parametrize("count", [1, 2, 2**32 - 1])
 def test_state_codec_round_trips_count(count):
     # The count goes with its window's start: both of a PENDING or RESOLVING
@@ -122,11 +109,6 @@ def test_none_and_zero_are_different_states():
         (ThresholdCheck.decode_state, b"\x09" + bytes(22)),  # unknown phase
         (ThresholdCheck.decode_state, b"\x00\x02" + bytes(21)),  # a flag that is neither 0 nor 1
         (ThresholdCheck.decode_state, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value
-        (NOfMCheck.decode_state, b""),
-        (NOfMCheck.decode_state, b"\x07" + struct.pack("<I", 0)),  # unknown state
-        (NOfMCheck.decode_state, b"\x00" + struct.pack("<I", 3) + b"\x01"),  # cut short
-        (NOfMCheck.decode_state, b"\x00" + struct.pack("<I", 1) + b"\x02"),  # not a bool
-        (NOfMCheck.decode_state, b"\x00" + struct.pack("<I", 0) + b"x"),  # trailing
     ],
 )
 def test_malformed_check_state_is_refused(decode, data):
@@ -160,7 +142,7 @@ def _events(rng: random.Random, series=(1, 2, 3), count=120):
         lambda: ThresholdCheck(
             "hot", {"__name__": "cpu"}, 5.0, Duration(40), Duration(25), max_gap=20
         ),
-        lambda: NOfMCheck("hot", {"__name__": "cpu"}, 5.0, n=3, m=5),
+        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, Samples(3)),
         lambda: ThresholdCheck(
             "hot", {"__name__": "cpu"}, 5.0, Duration(40), independent_by=["id"]
         ),

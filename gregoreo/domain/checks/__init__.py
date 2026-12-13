@@ -10,7 +10,6 @@ from gregoreo.domain.checks.base import (
     SeriesCheck,
 )
 from gregoreo.domain.checks.debounce import Debounce, Duration, Samples
-from gregoreo.domain.checks.n_of_m import NOfMCheck, NOfMState
 from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
 
 __all__ = [
@@ -23,8 +22,6 @@ __all__ = [
     "Debounce",
     "Duration",
     "MalformedState",
-    "NOfMCheck",
-    "NOfMState",
     "Notification",
     "Samples",
     "SeriesCheck",

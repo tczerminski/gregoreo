@@ -18,7 +18,6 @@ from gregoreo.domain.checks import (
     Cause,
     CheckState,
     Duration,
-    NOfMCheck,
     Samples,
     SeriesCheck,
     ThresholdCheck,
@@ -274,28 +273,6 @@ def test_threshold_resolving_is_still_firing_from_outside():
     assert {ThresholdState(p).state for p in ThresholdPhase} == {OK, PENDING, FIRING}
 
 
-# --- NOfMCheck --------------------------------------------------------------
-
-
-def test_n_of_m_fires_and_resolves_at_the_right_samples():
-    log = Log()
-    check = NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3)
-    feed(check, log.define(1, __name__="cpu"))
-
-    above, below = 1.0, 0.1
-    expected = [
-        (above, []),  # [T]      1 of 3
-        (below, []),  # [T F]    1 of 3
-        (above, [(OK, FIRING)]),  # [T F T]  2 of 3
-        (above, []),  # [F T T]  2 of 3
-        (below, []),  # [T T F]  2 of 3
-        (below, [(FIRING, OK)]),  # [T F F]  1 of 3
-    ]
-    for ts, (value, transitions) in enumerate(expected):
-        assert moves(feed(check, log.sample(1, ts, value))) == transitions, f"sample {ts}"
-    assert check.state(SeriesId(1)).recent == (True, False, False)
-
-
 # --- What every check gets from SeriesCheck ---------------------------------
 
 
@@ -319,7 +296,7 @@ def test_two_checks_on_the_same_data_are_independent():
     log = Log()
     high = ThresholdCheck("cpu_high", CPU, threshold=0.9)
     very_high = ThresholdCheck("cpu_very_high", CPU, threshold=0.99)
-    flapping = NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3)
+    flapping = ThresholdCheck("cpu_flapping", CPU, threshold=0.9, debounce=Samples(2))
     entries = [log.define(1, __name__="cpu"), log.sample(1, 1, 0.95), log.sample(1, 2, 0.95)]
     for entry in entries:
         for check in (high, very_high, flapping):
@@ -425,15 +402,6 @@ def test_long_nan_stretch_counts_as_silence_for_the_gap_rule():
     assert check.state(SeriesId(1)) == ThresholdState(ThresholdPhase.PENDING, 160, 1, 160)
 
 
-def test_n_of_m_window_does_not_move_on_nan():
-    log = Log()
-    check = NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3)
-    feed(check, log.define(1, __name__="cpu"), log.sample(1, 0, 1.0))
-    assert feed(check, log.sample(1, 1, NAN), log.sample(1, 2, NAN)) == []
-    assert check.state(SeriesId(1)).recent == (True,)
-    assert moves(feed(check, log.sample(1, 3, 1.0))) == [(OK, FIRING)]
-
-
 # --- Configuration --------------------------------------------------------
 
 
@@ -443,27 +411,19 @@ def test_n_of_m_window_does_not_move_on_nan():
         lambda: ThresholdCheck("c", CPU, threshold=0.9, debounce=Duration(-1)),
         lambda: ThresholdCheck("c", CPU, threshold=0.9, resolve_debounce=Duration(-1)),
         lambda: ThresholdCheck("c", CPU, threshold=0.9, max_gap=0),
-        lambda: NOfMCheck("c", CPU, threshold=0.9, n=0, m=3),
-        lambda: NOfMCheck("c", CPU, threshold=0.9, n=4, m=3),
         lambda: ThresholdCheck("c", CPU, threshold=math.nan),
         lambda: ThresholdCheck("c", CPU, threshold=math.inf),
         lambda: ThresholdCheck("c", CPU, threshold=-math.inf),
-        lambda: NOfMCheck("c", CPU, threshold=math.nan, n=1, m=1),
-        lambda: NOfMCheck("c", CPU, threshold=math.inf, n=1, m=1),
     ],
     ids=[
         "negative for",
         "negative resolve_for",
         "zero max_gap",
-        "n of 0",
-        "n above m",
         # Built in code, not only from config (which refuses them too): a NaN
         # threshold never fires, an infinite one never or always does.
         "threshold NaN",
         "threshold inf",
         "threshold -inf",
-        "n-of-m NaN",
-        "n-of-m inf",
     ],
 )
 def test_a_check_that_could_never_behave_is_refused_when_configured(make):
@@ -473,7 +433,7 @@ def test_a_check_that_could_never_behave_is_refused_when_configured(make):
 
 def test_a_finite_threshold_of_any_number_type_is_accepted():
     assert ThresholdCheck("c", CPU, threshold=1).threshold == 1
-    assert NOfMCheck("c", CPU, threshold=-0.5, n=1, m=1).threshold == -0.5
+    assert ThresholdCheck("c", CPU, threshold=-0.5).threshold == -0.5
 
 
 # --- Dropping series (docs/adr/0030) ------------------------------------------

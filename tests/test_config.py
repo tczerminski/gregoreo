@@ -7,7 +7,7 @@ import pytest
 from gregoreo import open_memory_store
 from gregoreo.config import Config, Retention, load_config
 from gregoreo.domain import Delivered
-from gregoreo.domain.checks import Duration, NOfMCheck, Samples, ThresholdCheck
+from gregoreo.domain.checks import Duration, Samples, ThresholdCheck
 from gregoreo.domain.delivery import Receipt
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -29,12 +29,10 @@ def test_version_ignores_how_the_check_was_written():
     assert a.version == b.version and a.identity == f"cpu@{a.version}"
     assert len(a.version) == 16
     assert ThresholdCheck("c", CPU, 1).version == ThresholdCheck("c", CPU, 1.0).version
-    assert NOfMCheck("c", CPU, 1, 1, 1).version == NOfMCheck("c", CPU, 1.0, 1, 1).version
 
 
 def test_any_parameter_change_is_a_new_version():
     assert ThresholdCheck("cpu", CPU, 0.9).version != ThresholdCheck("cpu", CPU, 0.95).version
-    assert ThresholdCheck("cpu", CPU, 0.9).version != NOfMCheck("cpu", CPU, 0.9, 1, 1).version
     base = ThresholdCheck("cpu", CPU, 0.9)
     for changed in (
         ThresholdCheck("cpu2", CPU, 0.9),
@@ -42,6 +40,7 @@ def test_any_parameter_change_is_a_new_version():
         ThresholdCheck("cpu", CPU, 0.9, debounce=Duration(1)),
         ThresholdCheck("cpu", CPU, 0.9, resolve_debounce=Duration(1)),
         ThresholdCheck("cpu", CPU, 0.9, max_gap=1),
+        ThresholdCheck("cpu", CPU, 0.9, debounce=Samples(3)),
     ):
         assert changed.version != base.version
 
@@ -62,7 +61,7 @@ def test_loaded_check_has_the_version_of_the_same_check_built_in_code(tmp_path):
     write(
         tmp_path,
         "checks/flap.json",
-        '{"type": "n_of_m", "name": "flap", "matcher": {}, "threshold": 1, "n": 2, "m": 3}',
+        '{"type": "threshold", "name": "flap", "matcher": {}, "threshold": 1, "debounce": 3}',
     )
     config = load_config(tmp_path)
     cpu, flap = config.checks
@@ -70,7 +69,7 @@ def test_loaded_check_has_the_version_of_the_same_check_built_in_code(tmp_path):
         "cpu", {"__name__": "cpu", "host": "a"}, 0.9, debounce=Duration(30), max_gap=60
     )
     assert cpu.version == built.version
-    assert flap.version == NOfMCheck("flap", {}, 1.0, 2, 3).version
+    assert flap.version == ThresholdCheck("flap", {}, 1.0, debounce=Samples(3)).version
 
 
 def test_tenant_defaults(tmp_path):
@@ -222,8 +221,12 @@ def test_missing_parameter_is_rejected(tmp_path):
 
 
 def test_a_check_that_refuses_its_parameters_is_rejected_with_the_file_name(tmp_path):
-    rejected(tmp_path, {**GOOD, "type": "n_of_m", "n": 4, "m": 3})
     rejected(tmp_path, GOOD | {"debounce": -1})
+
+
+def test_n_of_m_type_is_refused_with_a_hint(tmp_path):
+    old = {**GOOD, "type": "n_of_m", "n": 3, "m": 5}
+    rejected(tmp_path, old, match=r'cpu\.json.*n_of_m.*removed.*"threshold".*"debounce": <count>')
 
 
 def test_two_files_with_one_check_name_are_rejected(tmp_path):

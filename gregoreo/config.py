@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from gregoreo.domain.checks import Check, Debounce, Duration, NOfMCheck, Samples, ThresholdCheck
+from gregoreo.domain.checks import Check, Debounce, Duration, Samples, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
 
 DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
@@ -223,6 +223,14 @@ def _build_check(path: Path) -> Check:
     values = _read_object(path)
     kind = values.get("type")
     spec = _CHECK_TYPES.get(kind) if isinstance(kind, str) else None
+    if kind == "n_of_m":
+        # Options: refuse as any unknown type (the list of types alone does not
+        # say where "3 of 5" went), or name the way out (chosen): an old file
+        # is a silent upgrade trap otherwise.
+        raise ValueError(
+            f'{path}: check type "n_of_m" was removed, use "threshold" '
+            'with "debounce": <count> (consecutive samples above the threshold)'
+        )
     if spec is None:
         raise ValueError(f"{path}: unknown check type {kind!r} (one of {', '.join(_CHECK_TYPES)})")
     build, required, optional = spec
@@ -309,10 +317,5 @@ _CHECK_TYPES: dict[str, tuple[Callable[..., Check], dict, dict]] = {
             "max_gap": _anything,
             "independent_by": _is_label_names,
         },
-    ),
-    "n_of_m": (
-        NOfMCheck,
-        {"threshold": _is_number, "n": _is_int, "m": _is_int},
-        {"independent_by": _is_label_names},
     ),
 }
