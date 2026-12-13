@@ -186,6 +186,46 @@ the first sample, vmalert's `for` measures the time after the first true
 evaluation. `Samples(1)` sets no `for`. The charts from before and after
 this change are not directly comparable (ADR 0014's note of 2026-12-13).
 
+### The phase machine is drawn as marble diagrams, and a test runs them
+
+The one phase machine is explained in [docs/checks.md](../checks.md) by
+pictures, not prose, and each picture is executed. A diagram is a fenced
+block with the language `marble`: one row per line, one column per sample.
+
+```marble
+check:   threshold 0.9, debounce 2
+value:   0.1  0.95  0.95  0.1
+count:   .    1     .     .
+phase:   OK   PEND  FIRE  OK
+notify:  .    .     ▲     ▼
+```
+
+The format is a contract, not a drawing convention:
+
+- `check:` is required, in the words of a check file (`threshold 0.9,
+  debounce 3, resolve_debounce 2, max_gap 30s`; an integer is a count, a
+  string with a unit a duration), parsed by the config's own parsers.
+- `value:` is required (`NaN` is a NaN); `series:` and `t:` (seconds) are
+  optional inputs, a series per column and a data time per column (15 s a
+  column when absent).
+- `count:`, `phase:` (`OK`, `PEND`, `FIRE`, `RESOLV`) and `notify:` (`▲` the
+  alert went FIRING, `▼` it resolved, `.` nothing) are expected rows,
+  compared only when present. With `series:`, `count` and `phase` are the
+  column's own series; `notify` is the alert's, one per check.
+- Columns are aligned in the canonical layout `render` draws; a misaligned
+  block fails.
+
+`tests/test_marble_docs.py` collects every `marble` block of `docs/**/*.md`
+and feeds its `value:` row to a real `ThresholdCheck` through
+`SeriesCheck.apply`, so NaN filtering and the alert rule are the code's own.
+A wrong diagram fails naming the file, the line of its row and the first
+column that differs; a malformed one names the line that is malformed. The
+parser and runner are a test helper (`tests/marble.py`), with no footprint
+in `gregoreo/`. Options were prose with a table of transitions (cannot be
+run, drifts), diagrams as images (the source is not what the test runs) and
+plain code blocks (nothing can tell them from any other); the reasons are in
+the helper's docstring.
+
 ## The known gap: one type is not enough on its own
 
 One type keeps the phase machine (PENDING, RESOLVING, debounce) in one

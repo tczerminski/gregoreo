@@ -60,6 +60,183 @@ is a duration that depends on the scrape interval
 A NaN sample neither counts nor breaks a wait, and with `max_gap` a sample
 after a longer silence starts the wait again at 1.
 
+## The phase machine, drawn
+
+Under the per-series state of the diagrams above, a `threshold` series is
+in one of four phases: `OK`, `PENDING` (above the threshold, waiting to
+fire), `FIRING`, and `RESOLVING` (at or below it, waiting to resolve; to
+everything outside the check it is still firing). The diagrams in this
+section are marble diagrams that a test runs: it feeds the `value:` row to
+a real `ThresholdCheck`, through the same entry point the store uses
+(`SeriesCheck.apply`), and compares what the diagram claims with what the
+check does. A diagram that no longer matches the code fails the build
+(`tests/test_marble_docs.py`, [ADR 0043](adr/0043-one-check-type.md)).
+
+### Reading the marble diagrams
+
+One line is one row, one column is one sample. The check is written in
+the words of a check file: an integer debounce is a count of samples, a
+string with a unit (`30s`) is a duration.
+
+| Row | Meaning |
+|---|---|
+| `check:` | the check: `threshold 0.9, debounce 3, resolve_debounce 2, max_gap 30s`; only `threshold` is required |
+| `series:` | optional: the series of each column (`a b a b`); without it every column is one series |
+| `t:` | optional: the data time of each column in seconds; without it, column number times 15 s |
+| `value:` | the sample of each column; `NaN` is a NaN |
+| `count:` | expected: samples in the series' running window after this sample, or `.` for no window |
+| `phase:` | expected: the series' phase after this sample: `OK`, `PEND`, `FIRE` or `RESOLV` |
+| `notify:` | expected: `▲` the alert went FIRING (one notification), `▼` it resolved (one notification), `.` nothing |
+
+A row of the expected kind that is absent is not compared, so a diagram
+shows only what it is about. `count` and `phase` are the state of the
+column's own series. `notify` is about the alert, which is one per check
+(see below), so with several series only the first to fire and the last to
+resolve send anything. Note that `▲` here is a notification, not a sample
+above the threshold as in the diagrams above: the `value:` row says that.
+
+A window is a count of samples that exists only while a series waits: in
+`PEND` and `RESOLV`. In `OK` and `FIRE` there is no window, so `count:`
+shows `.`, including on the sample that fires.
+
+### A dip resets the count
+
+`debounce 3` fires on the third sample in a row above 0.9. A sample at or
+below it ends the wait, and the next one starts again at 1:
+
+```marble
+check:   threshold 0.9, debounce 3
+value:   0.95  0.95  0.2  0.95  0.95  0.95  0.2
+count:   1     2     .    1     2     .     .
+phase:   PEND  PEND  OK   PEND  PEND  FIRE  OK
+notify:  .     .     .    .     .     ▲     ▼
+```
+
+Columns 1 and 2 reach a count of 2; column 3 resets it, and the wait starts
+over at column 4. Column 6 is the third in a row: the series fires and the
+notification goes out. Column 7 is below: with no `resolve_debounce` the
+series is `OK` again at once, and the alert resolves.
+
+### A duration debounce counts time, not samples
+
+`debounce 30s` fires on the first sample at least 30 s of data time after
+the one that opened the wait. The `t:` row gives each sample's time:
+
+```marble
+check:   threshold 0.9, debounce 30s
+t:       0    5     12    20    33    40    55
+value:   0.2  0.95  0.95  0.95  0.95  0.95  0.2
+count:   .    1     2     3     4     .     .
+phase:   OK   PEND  PEND  PEND  PEND  FIRE  OK
+notify:  .    .     .     .     .     ▲     ▼
+```
+
+The wait opens at t=5. Column 5 (t=33) is the fourth sample in a row but
+only 28 s after the first, so it keeps waiting; column 6 (t=40) is 35 s
+after it and fires. A count of 4 would have fired a column earlier: a
+count follows the scrapes, a duration follows the clock
+([gotchas](gotchas.md#a-count-debounce-is-a-duration-that-depends-on-the-scrape-interval)).
+
+### `resolve_debounce`: a blip is not a recovery
+
+`resolve_debounce 2` makes a firing series wait for its second sample at or
+below the threshold. In between it is `RESOLV`, which the alert still counts
+as firing, and a sample above sends it straight back to `FIRE`:
+
+```marble
+check:   threshold 0.9, resolve_debounce 2
+value:   0.95  0.2     0.95  0.2     0.2  0.95
+count:   .     1       .     1       .    .
+phase:   FIRE  RESOLV  FIRE  RESOLV  OK   FIRE
+notify:  ▲     .       .     .       ▼    ▲
+```
+
+Column 2 is the first sample below: `RESOLV`, count 1, nothing sent.
+Column 3 is above again: back in `FIRE`, still nothing sent, the alert never
+closed. Columns 4 and 5 are two in a row below: `OK`, and the alert resolves.
+
+### `max_gap`: after a silence the count restarts at 1
+
+With `max_gap 30s`, a sample that arrives more than 30 s after the previous
+one of its series restarts a running wait at that sample. Nobody knows what
+the value did during the silence, so the samples before it can't vouch for
+the ones after:
+
+```marble
+check:   threshold 0.9, debounce 3, max_gap 30s
+t:       0     15    100   115   130
+value:   0.95  0.95  0.95  0.95  0.95
+count:   1     2     1     2     .
+phase:   PEND  PEND  PEND  PEND  FIRE
+notify:  .     .     .     .     ▲
+```
+
+Columns 1 and 2 count to 2. Column 3 comes 85 s after column 2, so the count
+restarts at 1 instead of reaching 3 and firing; the series fires on column
+5. A gap never changes the phase by itself: it only starts a wait again.
+
+### NaN is no sample
+
+A NaN says nothing about the threshold (Prometheus uses it as a staleness
+marker), so it is dropped before the check sees it: it does not count and
+it does not break the wait. The columns with NaN repeat the state of the
+column before:
+
+```marble
+check:   threshold 0.9, debounce 3
+value:   0.95  NaN   0.95  NaN   0.95  0.2
+count:   1     1     2     2     .     .
+phase:   PEND  PEND  PEND  PEND  FIRE  OK
+notify:  .     .     .     .     ▲     ▼
+```
+
+Three samples above, with two NaNs between them: the series fires on the
+fifth column, the third sample above.
+
+### Two series, two counts
+
+Each series has its own window. These samples alternate between `a` and `b`
+(`debounce 2`); if the check kept one count for both, column 2 would fire:
+
+```marble
+check:   threshold 0.9, debounce 2
+series:  a     b     a    b     a     b     a
+value:   0.95  0.95  0.2  0.95  0.95  0.95  0.95
+count:   1     1     .    .     1     .     .
+phase:   PEND  PEND  OK   FIRE  PEND  FIRE  FIRE
+notify:  .     .     .    ▲     .     .     .
+```
+
+Column 4 is `b`'s second sample in a row above: `b` fires and the alert
+goes FIRING. `a` was reset at column 3, so it is at 1 after column 5. At
+column 7 `a` fires too, but the alert is already firing: nothing is sent.
+
+### `debounce 1` is no debounce
+
+The sample that opens a wait counts as the first, so `debounce 1` is held at
+once: the same decisions as a check with no `debounce` at all (it is a
+different definition, so a different identity,
+[gotchas](gotchas.md#a-count-debounce-is-a-duration-that-depends-on-the-scrape-interval)).
+
+```marble
+check:   threshold 0.9, debounce 1
+value:   0.2  0.95  0.95  0.2  0.95
+count:   .    .     .     .    .
+phase:   OK   FIRE  FIRE  OK   FIRE
+notify:  .    ▲     .     ▼    ▲
+```
+
+The same samples, no `debounce`:
+
+```marble
+check:   threshold 0.9
+value:   0.2  0.95  0.95  0.2  0.95
+count:   .    .     .     .    .
+phase:   OK   FIRE  FIRE  OK   FIRE
+notify:  .    ▲     .     ▼    ▲
+```
+
+
 ## One alert per check (the default)
 
 ```

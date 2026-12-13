@@ -498,6 +498,17 @@ the facts after it (`_advance`: `SegmentCompacted` changes a form,
 refused (`_manifest_refusal`). A local start checks the older segments'
 files against it. → [ADR 0042](adr/0042-local-recovery.md), "The manifest"
 
+**Marble diagram (`marble` block).** A picture of a check's phase machine
+in a Markdown file: a fenced block with the language `marble`, one row per
+line (`check:`, `series:`, `t:`, `value:`, then the expected `count:`,
+`phase:`, `notify:`), one column per sample. A test feeds the `value:` row
+to a real `ThresholdCheck` and fails, naming file, line and column, when
+the diagram claims something the check does not do. →
+[checks.md](checks.md#the-phase-machine-drawn),
+[ADR 0043](adr/0043-one-check-type.md),
+[`tests/marble.py`](../tests/marble.py),
+[`tests/test_marble_docs.py`](../tests/test_marble_docs.py)
+
 **`MAX_BLOCK_SAMPLES`.** At most 4096 samples per block; a block that would
 still be over `COL_RECORD_TARGET` is halved until it fits. A format bound,
 which also bounds what a `.col` block may inflate to (about 82 KiB,

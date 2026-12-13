@@ -93,6 +93,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What to do:** use a duration (`"debounce": "30s"`) when wall time
   matters; a count when "this many observations" is the point, whatever
   their spacing.
+- **See it:** the marble diagrams of
+  [the phase machine](checks.md#the-phase-machine-drawn) show the dip, the
+  NaN, the gap and `debounce 1`; a test runs each of them.
 - **Where:** `Samples` and `Duration` in
   [`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
   [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py) (`_held`),
