@@ -243,25 +243,34 @@ Where the wall clock may decide, in three layers:
 - **Principle.** The wall clock may decide only *which facts are written
   to the log*: admitting a sample at the gate (the admission window: too
   old for retention or too far in the future, ADR 0029), a TTL
-  `SeriesDropped`, a wall-clock tick from `deliver`. Everything computed
-  from the log, checks included, reads no clock. A check may see wall
-  time only as the content of a fact (a tick's T, a drop's `at`), never
-  as a clock reading. What was written is in the WAL, so replay sees
-  exactly the same input and decides the same.
+  `SeriesDropped`, a wall-clock tick from `deliver`. Every *decision*
+  computed from the log (check phases, alerts, notifications) reads no
+  clock. A check may see wall time only as the content of a fact (a
+  tick's T, the `at` of a `SeriesDropped`), never as a clock reading.
+  What was written is in the WAL, so replay sees exactly the same input
+  and decides the same. Storage is not decision: the read-side retention
+  bound (`latest` and `read_series` cut at wall clock minus the TTL, so a
+  live store answers as a restarted one does, ADR 0029) and RAM eviction
+  read the clock, and change no decision.
 - **Today.** `ingest` itself decides the TTL series drop at a roll
   (`_retain` in `application/store.py`): it drops series whose newest
   sample is older than wall clock minus the TTL and records
   `SeriesDropped`, and a check resolves a firing alert on that fact
-  (`Cause.SERIES_DROPPED`), stamped with the fact's wall-clock `at`. This
-  follows the principle (the clock decided a fact), but it is a
-  temporary exception to the target below: a wall-clock decision inside
-  the writer other than its gate.
-- **Target (planned, 2026-12-13).** `compact` decides TTL drops by the
-  wall clock and reports them to `ingest`, the single writer (ADR 0032),
-  which records `SeriesDropped` as a fact: the same pattern as
-  `deliver`'s ticks. The admission gate is then `ingest`'s only own
-  wall-clock use. The wall clock lives only in the edge processes:
-  `deliver` for human time, `compact` for storage time.
+  (`Cause.SERIES_DROPPED`), stamped with the fact's wall-clock `at`. The
+  same pass deletes segments by the TTL, and `ingest` evicts samples from
+  RAM by the clock. The drop follows the principle (the clock decided a
+  fact), but all three are a temporary exception to the target below:
+  wall-clock work inside the writer other than its gate.
+- **Target (planned, 2026-12-13).** TTL series drops, segment deletion
+  by the TTL and RAM eviction leave `ingest` for `compact`, which decides
+  them by the wall clock and reports the drops to `ingest`, the single
+  writer (ADR 0032), which records `SeriesDropped` as a fact: the same
+  pattern as `deliver`'s ticks. The read-side bound belongs to whoever
+  serves reads, `query`. What stays in `ingest` is the admission gate and
+  the `at` stamp on the facts it writes; the stamp keeps to the
+  principle, since there the clock decides only the content of a fact
+  being written. Otherwise the wall clock lives only in the edge
+  processes: `deliver` for human time, `compact` for storage time.
 
 Options:
 
@@ -408,12 +417,19 @@ How it is held. Options:
   passes.
 - **An allowlist of imports, enforced by a test (chosen).**
   `tests/test_check_purity.py` scans every module under
-  `gregoreo/domain/checks/` with `ast`, follows the `gregoreo.domain`
-  modules they import, and fails naming the module, the import and this
-  ADR when an import is not on the list. It also refuses dynamic
-  imports (`__import__`, `importlib`). An AST scan, not import-linter:
-  the same rule without a dependency, and it sees imports inside
-  functions and under `if TYPE_CHECKING:` too.
+  `gregoreo/domain/checks/`, recursively, with `ast`. It follows every
+  gregoreo module they reach (`from X import Y` follows X, and X.Y when Y
+  is a module), and the `__init__.py` of every ancestor package down
+  from `gregoreo/domain/`, since Python runs those on import. It fails
+  naming the module, the import and this ADR when an import is not on
+  the list. It also refuses, as a name or an attribute, what loads or
+  runs code past an import statement, or reads a file: `__import__`,
+  `importlib`, `__builtins__`, `builtins`, `eval`, `exec`, `compile` and
+  `open`. An AST scan, not import-linter: the same rule without a
+  dependency, and it sees imports inside functions and under
+  `if TYPE_CHECKING:` too. `gregoreo/__init__.py`, the library's facade,
+  is not scanned: it imports the store, and nothing a check calls goes
+  through it.
 
 The allowlist today: `abc`, `bisect`, `collections.abc`, `dataclasses`,
 `enum`, `hashlib`, `json`, `math`, `struct`, `typing` and
@@ -442,11 +458,13 @@ can still keep a global), but it is the part a test can hold cheaply.
   in the log, and replays the same.
 - Escalation becomes a check over delivery facts, timed by the
   wall-clock ticks `deliver` reports (Decision 5); `deliver` still sends.
-  The wall clock decides only which facts are written to the log; a
-  check sees wall time only as a fact's content (ADR 0032's amendment of
-  2026-12-13, with its note of the same day). TTL drops leave `ingest`
-  for `compact` (planned), so the gate stays `ingest`'s only own
-  wall-clock use.
+  The wall clock decides only which facts are written to the log, and no
+  decision computed from the log reads it; a check sees wall time only as
+  a fact's content (ADR 0032's amendment of 2026-12-13, with its note of
+  the same day). TTL drops, segment deletion and RAM eviction leave
+  `ingest` for `compact` and the read-side bound goes to `query`
+  (planned), so the gate and the `at` stamp stay `ingest`'s own
+  wall-clock uses.
 - Every check obeys the check contract (Decision 8), held by
   `tests/test_check_purity.py`; so will Wasm plugins and the Rust port.
 - Definitions, like samples, enter through the one ingest port

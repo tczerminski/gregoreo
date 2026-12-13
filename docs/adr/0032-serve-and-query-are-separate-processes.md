@@ -255,16 +255,23 @@ a check over delivery facts timed by those ticks, not a timer in
 
 - **Principle:** the wall clock may decide only which facts are written
   to the log: admitting a sample at the gate (ADR 0029), a TTL
-  `SeriesDropped`, a wall-clock tick from `deliver`. Everything computed
-  from the log, checks included, reads no clock; a check sees wall time
-  only as the content of a fact, never as a clock reading.
+  `SeriesDropped`, a wall-clock tick from `deliver`. Every decision
+  computed from the log (check phases, alerts, notifications) reads no
+  clock; a check sees wall time only as the content of a fact, such as
+  the `at` of a `SeriesDropped`, never as a clock reading. The read-side
+  retention bound and RAM eviction read the clock too, but they are
+  storage, not decisions.
 - **Today:** the TTL series drop is still decided inside `ingest` at a
-  roll, by the wall clock; a temporary exception.
-- **Target (planned, 2026-12-13):** `compact` decides TTL drops by the
-  wall clock and reports them to `ingest`, which records `SeriesDropped`,
-  as with `deliver`'s ticks. The admission gate is then `ingest`'s only
-  own wall-clock use; the wall clock lives only in the edge processes,
-  `deliver` for human time and `compact` for storage time.
+  roll, by the wall clock, and it can resolve a firing alert
+  (`Cause.SERIES_DROPPED`); the same pass deletes segments by the TTL,
+  and `ingest` evicts RAM by the clock. A temporary exception.
+- **Target (planned, 2026-12-13):** TTL series drops, segment deletion
+  and RAM eviction move to `compact`, which reports the drops to
+  `ingest` to record as `SeriesDropped`, as with `deliver`'s ticks; the
+  read-side bound goes to `query`. `ingest` keeps the admission gate and
+  the `at` stamp on the facts it writes; otherwise the wall clock lives
+  only in the edge processes, `deliver` for human time and `compact` for
+  storage time (ADR 0044, "Decision 5").
 
 Replay and backtest of escalation stay deterministic. The principle:
 anything that influences a decision is a fact in the log, the wall clock

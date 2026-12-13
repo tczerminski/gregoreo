@@ -843,10 +843,12 @@ ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 read T", reported to `ingest` by `deliver`, for example every 10 s per
 tenant. The wall clock may decide only which facts are written to the
 log (a sample admitted at the gate, a TTL `SeriesDropped`, a tick); no
-check reads a clock, and a check sees wall time only as a fact's content.
-Today `ingest` still decides TTL drops itself at a roll, a temporary
-exception; the target is `compact` deciding them and reporting them, so
-the wall clock lives only in the edge processes. Escalation ("nobody
+decision computed from the log reads a clock, and a check sees wall time
+only as a fact's content. Today `ingest` still decides TTL drops itself
+at a roll, and such a drop can resolve a firing alert
+(`Cause.SERIES_DROPPED`): a temporary exception. The target is `compact`
+deciding them and reporting them, so the wall clock lives only in the
+edge processes. Escalation ("nobody
 acknowledged in 15 min") is a check over delivery facts timed by these
 ticks, never by a timer, so it replays and backtests like any decision.
 Not the *watermark*: a tick measures how much time has passed for people,
