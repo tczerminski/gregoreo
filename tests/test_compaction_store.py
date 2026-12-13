@@ -138,10 +138,11 @@ def test_backlog_drains_oldest_first():
     store = _store(m)
     assert compact_inline(store) == starts[2]
     assert compact_inline(store) == starts[3]
-    # The two facts filled the active segment of these tiny segments, so the
-    # restart rolled once: what was the newest closed (starts[4]) is
-    # compactable now, and is the last. A store of real segment sizes rolls
-    # on samples; here the facts alone are enough, and the rule holds as is.
+    # The two facts filled the active segment of these tiny segments, but a
+    # start never rolls (docs/adr/0029), and compaction's own facts roll
+    # nothing either: the newest closed (starts[4]) and the active one stay
+    # out of compaction, and the loop below finds nothing more. The next
+    # batch would roll; the rule is the same then, one segment further.
     while compact_inline(store) is not None:
         pass
     segments = store._log.segments()
@@ -1035,11 +1036,11 @@ class TimeLapse:
         # restart, ADR 0029): the subject's log copied and opened at the
         # same time, so nothing of
         # the run moves. No tolerance: a sample past the TTL, or in a
-        # segment retention deleted, is in neither. With the same config:
-        # another one writes a ConfigApplied at the start, which may roll,
-        # and a roll runs retention (a disk limit then deletes what the live
-        # store has not). A notifier that is up, so the copy's start
-        # delivers what it owes quietly, to nobody.
+        # segment retention deleted, is in neither. With the same config, so
+        # the copy's start writes no ConfigApplied of its own (it never
+        # rolls either way: retention runs at the next batch's roll, as
+        # live). A notifier that is up, so the copy's start delivers what it
+        # owes quietly, to nobody.
         if self.checkpoints % self.reopen_every == 0:
             reopened = open_tenant_store(
                 _copy_medium(self.media[0]), self._config(), snap.Notifier(), Clock(now)
