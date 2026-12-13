@@ -197,6 +197,12 @@ shared with the text endpoint since [0037](0037-labels-normalized-at-ingest.md))
   several times of one series. Checking only the newest would refuse all but
   one, with a 400.
 - A time that retention evicted is out of order, as before.
+- Since ADR 0042 "retained" means held in memory: the hot tail and each
+  series' newest sample. A resend older than the hot tail's start, other
+  than its series' newest, is refused as late. ADR 0032's amendment of
+  2026-12-13 plans a writer that holds only each series' newest sample;
+  whether a resent batch of several scrapes stays idempotent there, and
+  how, is open.
 
 **vmagent's protocol is zstd.** In VictoriaMetrics'
 `app/vmagent/remotewrite/client.go`:

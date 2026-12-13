@@ -11,6 +11,10 @@
   an optional disk limit; plugins and their positions are not implemented
   yet, and neither is downsampling, which is derived data on the read
   side and holds nothing back (amendment 2026-12-13 below)
+- Amended 2026-12-13 (planned): downsampling is derived data on the read
+  side; cold storage is read back by `query` and `downsample`, so "never
+  reads it back" holds for archive plugins only; retention waits for every
+  consumer's recorded progress, not only plugins'
 
 ## Context
 
@@ -71,15 +75,35 @@ retention back, with blocks that outlive the raw segments and so become a
 source of truth of their own. That plan is replaced. Nothing here is built
 yet.
 
+How this refines the Decision above:
+
+- **"Data past the window is no longer gregoreo's to keep"** stands, with
+  the window as ADR 0029 made it: the TTL. Raw data lives as long as
+  retention keeps it, locally or, with a cold-storage adapter, in cold
+  storage. The TTL bounds it wherever it is.
+- **"gregoreo never reads it back"** holds for archive plugins only. Cold
+  storage is not an archive plugin: it is where closed segments live
+  within the TTL when an adapter is configured, and `query` and
+  `downsample` read them back from there. An archive plugin's destination
+  stays outside gregoreo.
+- **"Retention never drops what a plugin hasn't archived"** widens to every
+  consumer of closed segments whose progress is recorded in the WAL:
+  `compact`, `downsample`, the `audit` process (ADR 0031's amendment of
+  2026-12-13) and the cold-storage upload, as well as archive plugins.
+
 **Downsampling is derived data, built by its own process.** A separate
-`downsample` process, beside `ingest`, `query`, `compact` and `verify`
-(ADR 0032), reads closed segments' `.col` files, locally or in cold storage.
+`downsample` process, beside `ingest`, `verify`, `query`, `compact` and
+`audit` (ADR 0032), reads closed segments' `.col` files, locally or in cold storage.
 It writes tiers of aggregates, for example 5 min and 1 h. Each window holds
 min, max, sum, count and last, plus a counter-aware form for `rate()` over
 counters. `query` reads the tiers. `ingest` never knows they exist. The tiers
 are a derived file in the sense of ADR 0018: rebuilt from the raw segments
-at any time, so the process can be stopped, restarted or replaced with no
-fact in the WAL. The tiers live in their own files, not inside `.col`. A
+at any time while those exist, so the process can be stopped, restarted or
+replaced with no fact in the WAL. By default the tiers go with the raw
+data they came from, so they can always be rebuilt. Under tiered retention
+(below) a tier outlives its raw data: past the replay window it can no
+longer be rebuilt and needs the durability the audit has. How it gets it
+is decided with tiered retention. The tiers live in their own files, not inside `.col`. A
 `.col` is optimized for its size alone. Its index already holds a
 block's count, min and max (up to 4096 samples, about 17 hours at 15 s),
 which serves the longest ranges at no cost.
@@ -95,29 +119,36 @@ Options for where downsampling runs were:
   process optimized for its one job, with its own SLA. A downsampler that
   lags slows long-range dashboards and nothing else.
 
-**Raw data is kept by default.** Closed segments go to cold storage, and
-at the measured 1.135 bytes per sample a year of 10,000 series scraped
-every 15 s is about 24 GB. Downsampling is for reading speed: a year at
-15 s is 2.1 million points per series for a chart a thousand pixels wide.
-It is not for saving storage.
+**Downsampling never deletes raw data.** Raw data lives as long as
+retention keeps it: the TTL, 15 days by default (ADR 0029), in cold
+storage when an adapter is configured, locally otherwise. A long TTL is
+affordable: at the measured 1.135 bytes per sample a year of 10,000 series
+scraped every 15 s is about 24 GB. Downsampling is for reading speed: a
+year at 15 s is 2.1 million points per series for a chart a thousand
+pixels wide. It is not for saving storage.
 
-**Tiered retention is an option, per tenant, not the default.** If raw
-data is kept for a replay window of N days and only aggregates after that,
+**Tiered retention is an option, per tenant, not the default.** It keeps
+raw data shorter than the aggregates. If raw data is kept for a replay
+window of N days and only aggregates after that,
 what is lost past N days is the counterfactual replay: running checks with
 other rules over the old samples. The record of past decisions is not lost,
 because the audit log keeps it:
 
-- each alert transition already carries the sample that decided it
-  (ADR 0031);
+- each alert transition's entry already carries the sample that decided
+  it, as labels, value and time (ADR 0031); with decisions as WAL events
+  the `audit` process resolves each decision's reference to that sample
+  when it copies the event, so the entries still read on their own
+  (ADR 0031's amendment of 2026-12-13);
 - the samples that open and abandon a debounce window are planned to join
   it, so that "why now", "why it resolved" and "why it did not fire" can be
   answered without raw data.
 
-Once raw segments can be deleted, two things change, and both are decided
-with tiered retention:
+With tiered retention, two things change, and both are decided with it:
 
-- The audit log is no longer rebuildable from the WAL, so it has to go to
-  cold storage as durably as the segments do.
+- The audit log is already the only copy of *why* past the TTL, since TTL
+  retention deletes segments today. With tiered retention it is so past
+  the replay window, while the aggregates live on, so it has to go to cold
+  storage as durably as the segments do.
 - A segment can be deleted only after the downsampler has consumed it.
   That progress then has to be a fact recorded through `ingest`, the single
   WAL writer, as `SegmentCompacted` is.

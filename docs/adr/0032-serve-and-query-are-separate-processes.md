@@ -2,7 +2,8 @@
 
 - Status: Accepted (direction; the query process is not built yet);
   refined by [0040](0040-compacted-segments.md) (the format and read API
-  it will read)
+  it will read); amended 2026-12-13: `serve` is now `ingest`, and the
+  split goes down to the data structures (planned)
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -113,8 +114,8 @@ gives for queries.
 ## Amendment (2026-12-13): `serve` is now `ingest`, and the split goes down to the data structures
 
 **The rename.** The write process's command and role, `serve`, is now
-`ingest`: the roles are `ingest` (write + alerting), `query`, `compact` and
-`verify`. There is no `serve` alias; the project has no users and keeps no
+`ingest`: the roles are `ingest` (write + alerting), `verify`, and the
+planned `query`, `compact`, `downsample` and `audit` (below). There is no `serve` alias; the project has no users and keeps no
 legacy names, so `python -m gregoreo serve` is an unknown command (argparse,
 exit 2). This ADR's filename keeps `serve` so that links to it keep working.
 
@@ -138,15 +139,22 @@ function it calls to answer requests is still `serve`.
 into processes but into separate data structures:
 
 - The writer's RAM is O(series + checks), with no historical samples. It
-  keeps what deciding a sample needs (series state, check state, the hot
-  tail of the WAL) and nothing for answering range reads.
+  keeps what deciding a sample needs (series state, check state) and
+  nothing for answering range reads. The hot tail of the WAL stays on disk
+  (and in the page cache), not in `ingest`'s memory.
 - The query side is a separate, read-optimized application. Its indexes are
   derived: built from the WAL, the `.col` files and cold storage, and
   rebuilt from them, so the WAL stays the one source of truth.
 - Compaction becomes its own process (`compact`). `ingest` stays the single
   WAL writer: it records `SegmentCompacted`, so every change to the set of
   segments is still a fact in the one log. From then on `ingest` knows
-  segments and the facts about them, never the `.col` format.
+  segments and the facts about them, not how a `.col` encodes samples.
+  Two things it does with a `.col` today stay to be placed. The check at
+  start of each segment's form and size needs only the manifest (ADR
+  0042), not the format. Deleting a `.col` by retention reads its
+  definitions and drops first (`compacted.skim`, for the catalog check,
+  ADR 0040): whether `ingest` keeps that much of the format, or `compact`
+  hands it over, is open.
 - Downsampling is its own process too (`downsample`, ADR 0019's amendment
   of 2026-12-13). It reads `.col` and writes derived tiers that `query`
   reads.
@@ -164,7 +172,7 @@ next sample needs, and no samples:
 | firing count per alert group | the first series in and the last out move the alert | per group |
 | the registry: labels to `series_id` | map an incoming sample to its series; a new one is `SeriesDefined` | per series, the largest item (the labels) |
 | routing: series to the checks that observe it | not every check for every sample | per series and match |
-| each series' newest sample (time and value) | refuse an older one; an exact resend is already written | about 17 bytes per series |
+| each series' newest sample (time and value) | refuse an older one; a resend of the newest is a duplicate, not a conflict | about 17 bytes per series |
 | HA: leader per cluster, newest sample per replica | leader election (ADR 0034) | per cluster and replica |
 | pending notifications | delivery in LSN order | what is not delivered yet |
 | WAL position and the running hash of the active segment | append, and the hash chain | constant |
@@ -180,9 +188,23 @@ the same idea as state in stream processing. The snapshot at a segment's
 start is built from this list too.
 
 Today the registry also keeps the hot tail's samples (about 410 MiB at
-64 MiB segments, ADR 0042). Only `read_series` needs them, which is the read
-path still living in this process. They leave memory when that path moves
-to `query`. The largest remaining item is then the labels. A Rust version
+64 MiB segments, ADR 0042). Two things use them. `read_series` is the read
+path still living in this process; it moves to `query`. The other is
+writing: a resent batch is accepted as duplicates because the registry
+finds each resent sample, at any time it holds, with the same value
+(`SeriesRegistry._is_duplicate`; ADR 0033, "Idempotent retries"). With
+only each series' newest sample in memory, a resend of a sample older than
+its series' newest is refused as late: `OutOfOrderSample`, a 400 for the
+whole request. A sender whose queue fell behind resends batches that span
+several scrapes, so this would refuse retries that are accepted today, as
+a resend older than the hot tail's start already is (ADR 0042, "The
+behaviour that changes for users"). Whether a resent batch of several
+scrapes must stay idempotent, and how, is open, and is decided in the
+writer's own project. The options known now are the hot tail's
+`(series, time) -> value` kept in memory (what costs the 410 MiB, without
+the read path), or a read of the hot tail on disk for a sample at or below
+its series' newest time (a read on the write path, only for resends).
+Once the samples leave memory, the largest remaining item is the labels. A Rust version
 could keep only a 16-byte hash of the labels to `series_id` in memory, with
 the labels on disk in the definitions index, read back only to rule out a
 collision. The Python version keeps the plain map, for readability

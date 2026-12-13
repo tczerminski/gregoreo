@@ -1,7 +1,9 @@
 # 31. The audit log: every domain fact but raw data, kept past retention
 
 - Status: Accepted; one more audited fact, `SegmentCompacted` (kind 12),
-  by [0040](0040-compacted-segments.md)
+  by [0040](0040-compacted-segments.md); amended 2026-12-13 (planned):
+  the audit becomes hash-linked chunks, and every event, decisions
+  included, goes into the WAL, the audit built from it by its own process
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),
@@ -237,11 +239,12 @@ Why chunks: three things need a closed, immutable piece of the audit.
 - **Cold storage** can take only a file that no longer changes. A file
   that grows forever can never be shipped whole.
 - **Start** reads and checks the whole audit today, and that grows without
-  bound (Consequences above). With chunks, a start reads only the open one
-  and the closed ones' headers.
-- **Tiered retention** (ADR 0019's amendment of 2026-12-13) makes the audit
-  the only copy of past decisions once raw segments are gone. Each piece
-  then has to be verifiable on its own.
+  bound (Consequences above). With chunks, the process that writes the
+  audit reads at its start only the open one and the closed ones' headers.
+- **Past the TTL** the audit is already the only copy of past decisions,
+  and tiered retention (ADR 0019's amendment of 2026-12-13) would make that
+  so for every decision older than its replay window. Each piece then has
+  to be verifiable on its own.
 
 Why hashes: a CRC catches a torn write or a bad sector. It does not catch a
 chunk that was dropped, reordered, or taken from another copy of the log.
@@ -266,8 +269,9 @@ Open, for the design:
 Decided with the above: **encryption is not the integrity mechanism.**
 Encryption gives confidentiality. Authenticated encryption, such as
 AES-GCM, also detects changed bytes, but only against someone without the
-key. `ingest` must hold the key to write, so whoever takes over that process
-or its disk can encrypt a forged chunk correctly. That is the same limit a
+key. The process that writes the audit must hold the key to write, so
+whoever takes over that process or its disk can encrypt a forged chunk
+correctly. That is the same limit a
 hash chain has, and it is solved only by the anchor above. Signing chunks
 (Ed25519, HMAC) has the same limit unless the key lives outside the
 writing process. Options were:
@@ -293,9 +297,20 @@ writing process. Options were:
 Decided: the WAL holds every event plus the samples. That includes the
 decisions, `AlertTransition` with a reference to its deciding sample, which
 today are derived again on replay and written only to the audit. The audit
-log holds the events and no samples. A separate `audit` process builds it
-by reading closed WAL segments and copying the events into its
+log holds the events and no raw samples. A separate `audit` process builds
+it by reading closed WAL segments and copying the events into its
 hash-linked chunks (the amendment above). Nothing here is built yet.
+
+**Entries still read on their own** (the Decision above). When the audit
+process copies a decision, it resolves the reference to its sample: the
+value and the timestamp from the same WAL record, which holds the sample
+(the decision is written in its batch's record), and the series' labels
+from its definition. It reads segments in log order, so it has read every
+definition before a sample that uses it, or finds an older one in the
+series catalog. The audit entry then carries labels, value and time, never
+a bare series id or an LSN that retention will make dangle. This is done
+before the segment may be deleted, which the cost "Retention waits for the
+audit process" below already requires.
 
 Why: replay rebuilds every decision exactly only with the same code. If a
 later version fixes a check, replaying an old WAL gives decisions that
@@ -303,7 +318,9 @@ differ from what was sent at the time. A decision recorded as an event is
 what happened, whatever code reads it later. On replay, `ingest` still
 recomputes the checks from the samples and compares each result with the
 recorded event. A mismatch is a determinism bug, or a change of behaviour
-between versions, and it shows up instead of passing silently.
+between versions, and it shows up instead of passing silently. What
+`ingest` does on a mismatch (refuse to start, quarantine the check as a
+fact, or log it and carry on) is open, for the design.
 
 Options were:
 
@@ -316,15 +333,17 @@ Options were:
   and it records what its own code would decide, not what was sent.
 - **Decisions as WAL events, and an `audit` process that copies the
   events** (chosen). A decision is written in the same record as its batch,
-  so it costs no extra sync. The audit process is a cheap filter, one more
-  consumer of closed segments beside `compact` and `downsample`.
+  so it costs no extra sync. The audit process is a cheap pass: it copies
+  the events and, per decision, looks up one sample and one series'
+  labels. It is one more consumer of closed segments beside `compact` and
+  `downsample`.
 
 Costs:
 
 - **The WAL grows by the decisions.** They are rare: a handful of
   transitions against millions of samples. The deciding sample is a
   reference (its LSN and its place in the record), since the sample itself
-  is already in the WAL.
+  is already in the WAL; the audit process resolves it, as above.
 - **Retention waits for the audit process.** Today it waits for
   `audited_to` inside one process. With a separate process, its progress
   has to come back to `ingest` as a fact, as `SegmentCompacted` does, before
