@@ -15,6 +15,7 @@ drops, a check added mid-run and restarts together under a fake clock,
 checking at every simulated hour against a plain list of samples.
 """
 
+import copy
 import functools
 import random
 from dataclasses import dataclass, replace
@@ -23,7 +24,7 @@ import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_memory_store, open_tenant_store
+from gregoreo import open_memory_store, open_tenant_store, verify_log
 from gregoreo.config import Config, Retention
 from gregoreo.domain import RetentionForced, SampleAppended, SegmentCompacted
 from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
@@ -42,8 +43,10 @@ from tests.faults import for_each_failure
 from tests.stores import (
     KeepingLog,
     compact_inline,
+    copied,
     events_from,
     memory_events,
+    open_full_read_store,
     open_keeping_store,
     read_segment,
 )
@@ -712,6 +715,12 @@ class TimeLapse:
         self.reopens = 0
         self.forced = Forced()
         self.compared = 0  # notifications sent, already compared between the twins
+        # The last hourly window read (checkpoint), read again at each restart;
+        # the whole log until the first checkpoint (no restart comes before
+        # one, _run).
+        self.window = (0, 2**63)
+        self.full_reads = 0  # restarts compared with a full-read start
+        self.held_checked = 0  # checkpoints whose memory bound held
         self._open()
 
     # The stores -------------------------------------------------------------------
@@ -720,24 +729,68 @@ class TimeLapse:
         return Config(self.retention, self.segment_size, tuple(c() for c in self.checks))
 
     def _open(self) -> None:
+        # Every start of the subject is a local one (it reads the hot tail and
+        # checks every older segment by name, form and size), so each is held
+        # to the full read, its oracle, on a copy of what it starts from:
+        # copied before the start, which repairs its medium. The oracle's
+        # notifier is a copy of the subject's too, so a start that delivers
+        # meets the same failures on both.
+        oracle = None
+        if any(n.startswith("wal/") for n in self.media[0].names()):
+            oracle = (copied(self.media[0]), copy.deepcopy(self.notifiers[0]))
         subject = open_tenant_store(
             self.media[0], self._config(), self.notifiers[0], self.clock, projections=[self.forced]
         )
+        if oracle is not None:
+            self._against_full_read(subject, *oracle)
         twin = open_keeping_store(
             self.media[1], self._config(), self.notifiers[1], self.clock, subject._log.log_id
         )
         self.stores = [subject, twin]
-        # A start may roll (it delivers, like any write), and retention runs
-        # at that roll with the start's clock: its cutoff is the one the
-        # checkpoint must hold deletions to, as for a roll in _do.
+        # A start never rolls, even when the facts after the last roll filled
+        # the active segment: the next batch rolls, as live does, so no
+        # retention runs here and the cutoff stays the last roll's.
+        # Asserted, where this once noted a start's roll and its cutoff.
         last = max(self.seen, default=None)
         self._noted()
-        if last is not None and max(self.seen) != last:
-            self.cutoff = self.clock() - self.ttl
+        assert last is None or max(self.seen) == last
+
+    def _against_full_read(self, subject, medium: MemoryMedium, notifier) -> None:
+        """The local start `subject` answers as a full-read start of the same log."""
+        full = open_full_read_store(
+            medium, self._config(), notifier, self.clock, subject._log.log_id
+        )
+        try:
+            # What _observed compares across a restart, and the last hourly
+            # window (checkpoint), which falls anywhere within what
+            # retention keeps, so in segments a local start never read.
+            # The oracle on a copy of the subject's notifier, not a quiet
+            # one: a start owes nothing here (_settle), but were it to
+            # deliver, a quiet notifier would leave `pending` differing for
+            # no fault of the start's. Options were a quiet notifier (what
+            # the checkpoint's reopened copy uses: it compares reads only)
+            # or this.
+            assert self._observed(subject) == self._observed(full)
+            a, b = self.window
+            assert self._plain(subject.read_series({}, a, b)) == self._plain(
+                full.read_series({}, a, b)
+            )
+            # And the same memory: a local start holds what the full read
+            # holds once it evicted below the hot tail.
+            assert subject._registry.held() == full._registry.held()
+            self.full_reads += 1
+        finally:
+            full.close()
 
     def close(self) -> None:
         for store in self.stores:
             store.close()
+
+    def verify(self) -> None:
+        """`gregoreo verify`'s read of the subject's medium accepts it, whole."""
+        report = verify_log(self.media[0], self._config())
+        segments = self.stores[0]._log.segments()
+        assert (report.segments, report.start) == (len(segments), segments[0].start)
 
     def _do(self, call):
         """`call` on both stores; notes a roll (and so retention's cutoff) if any."""
@@ -793,7 +846,7 @@ class TimeLapse:
 
     def _settle(self) -> None:
         """Deliver until nothing is owed and nothing rolls: a restart then writes
-        nothing (it delivers and may roll, like any start)."""
+        nothing (it delivers, like any start, and never rolls)."""
         rate = [n.rate for n in self.notifiers]
         for n in self.notifiers:
             n.rate = 0.0
@@ -1006,8 +1059,10 @@ class TimeLapse:
                 reopened.close()
             self.latest_compared += 1
         self.checkpoints += 1
+        self._held_bounded(subject)
         a = self.rng.randrange(self._kept_from(), now + 1)
         b = a + self.rng.randrange(1, 2 * _HOUR)
+        self.window = (a, b)
         expected = self._modelled(a, b)
         read = [self._plain(store.read_series({}, a, b)) for store in self.stores]
         # The read API's own answer, order and IDs included, is the twin's:
@@ -1017,6 +1072,26 @@ class TimeLapse:
         for store in self.stores:
             assert self._scanned(store, a, b) == expected
         self.sizes.append((now, subject._log.size()))
+
+    def _held_bounded(self, subject) -> None:
+        """The registry's memory is bounded by the hot tail, not the TTL: at most
+        the samples in the log at or after `hot_tail_start()`, plus one per
+        live series (its newest, kept below the hot tail for the order
+        check). The first term counted here by a scan of the hot tail.
+
+        By `replay(hot)`: the catalog's definitions below the hot tail (no
+        samples among them), then the hot tail's events. Options were
+        `events_from(log, hot)`, which reads the whole retained log
+        (`replay(0)`) every hour, a `.col` expanded each time, or this."""
+        hot = subject._log.hot_tail_start()
+        in_hot_tail = sum(
+            1
+            for r in subject._log.replay(hot)
+            if r.lsn >= hot and isinstance(r.event, SampleAppended)
+        )
+        live = len(subject._registry.labels())
+        assert subject._registry.held() <= in_hot_tail + live
+        self.held_checked += 1
 
 
 def _answered(result) -> tuple:
@@ -1185,6 +1260,11 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     assert _wal_bytes(lapse.media[0]) < _wal_bytes(lapse.media[1]) / 2
     # The whole log reads the same in both forms, record for record.
     assert list(subject._log.replay(0)) == list(twin._log.replay(0))
+    # Every restart was a local one held to the full read, and every hour
+    # held the memory bound.
+    assert lapse.full_reads == days + 1  # a restart a day, and the check added
+    assert lapse.held_checked == hours
+    lapse.verify()
     lapse.close()
     return lapse
 
@@ -1254,6 +1334,10 @@ def _drawn(hours: list[Hour], limit: int | None, lapse_type: type[TimeLapse] = T
         subject, twin = lapse.stores
         assert list(subject.audit()) == list(twin.audit())
         assert list(subject._log.replay(0)) == list(twin._log.replay(0))
+        restarts = sum(h.reopen for h in hours) + any(h.add_check for h in hours)
+        assert lapse.full_reads == restarts
+        assert lapse.held_checked == len(hours)
+        lapse.verify()
     finally:
         lapse.close()
     return lapse
