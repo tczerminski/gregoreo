@@ -21,10 +21,26 @@ Why an allowlist and why an AST scan. Options were:
   `if TYPE_CHECKING:`, which a scan of `sys.modules` after importing would
   miss.
 
-The scan follows the gregoreo modules a check module imports, so a pure
-check can't reach the clock through a helper in gregoreo.domain. It also
-refuses the dynamic ways to import: calling `__import__`, and any use of
-`importlib`, which would hide a module from an import statement.
+What is enforced, exactly:
+
+- Every module under gregoreo/domain/checks/, recursively, is scanned.
+- The scan follows every gregoreo module those reach: the X of `import X`
+  and `from X import Y`, and X.Y when Y is itself a module (`from
+  gregoreo.domain import series`, `from .. import series`). So a check
+  can't reach the clock through a helper in gregoreo.domain.
+- It scans the `__init__.py` of every ancestor package of a scanned
+  module, up to and including gregoreo/domain/, since Python runs them on
+  import. Not gregoreo/__init__.py: the library's facade, which imports
+  the store; see `_ANCESTORS_FROM`.
+- Every import must be on the allowlist below or under gregoreo.domain.
+- The names that load or run code without an import statement, or read
+  a file, are refused wherever they appear as a name or an attribute:
+  `__import__`, `importlib`, `__builtins__`, `builtins`, `eval`, `exec`,
+  `compile` and `open`.
+
+Not enforced: what a module does with what it may import (a pure module
+can still keep a global, or start nothing but loop forever). The import
+list is the part of the contract a test can hold cheaply.
 """
 
 import ast
@@ -56,8 +72,20 @@ ALLOWED = frozenset(
 # gregoreo's own modules a check may import: the domain, which is held to
 # the same rule by following its imports (below).
 ALLOWED_PREFIX = "gregoreo.domain"
-# Names that import a module at run time without an import statement.
-DYNAMIC = frozenset({"__import__", "importlib"})
+# Names that load or run code without an import statement, or reach the
+# builtins that do, or read a file. Refused as a name or an attribute
+# (`builtins.open`, `x.__import__`), so an alias can't hide them.
+ESCAPES = frozenset(
+    {"__import__", "importlib", "__builtins__", "builtins", "eval", "exec", "compile", "open"}
+)
+# The highest package whose __init__.py the scan runs. Python runs every
+# ancestor's __init__ on import, so gregoreo/__init__.py runs too; but it
+# is the library's facade (it imports the store, which reads the clock
+# and does I/O), and nothing a check calls goes through it. Options were
+# scanning it (the test then fails on the facade, not on a check) or
+# moving the facade out of the package root (a larger change, not made
+# here). Stopping at gregoreo.domain keeps every domain __init__ held.
+_ANCESTORS_FROM = "gregoreo.domain"
 
 
 def _module_name(path: Path) -> str:
@@ -78,7 +106,7 @@ def _absolute(module: str | None, level: int, importer: str, is_package: bool) -
 
 
 def imports(source: str, importer: str, is_package: bool = False) -> list[str]:
-    """Every module `source` imports, absolute, in order; dynamic imports as their name."""
+    """Every module `source` imports, absolute, in order; escapes as their name."""
     found = []
     for node in ast.walk(ast.parse(source)):
         match node:
@@ -86,8 +114,25 @@ def imports(source: str, importer: str, is_package: bool = False) -> list[str]:
                 found += [alias.name for alias in names]
             case ast.ImportFrom(module=module, level=level):
                 found.append(_absolute(module, level, importer, is_package))
-            case ast.Name(id=name) | ast.Attribute(attr=name) if name in DYNAMIC:
+            case ast.Name(id=name) | ast.Attribute(attr=name) if name in ESCAPES:
                 found.append(name)
+    return found
+
+
+def followed(source: str, importer: str, is_package: bool = False) -> list[str]:
+    """The modules `source` may load: what `imports` names, and X.Y for `from X import Y`.
+
+    X.Y is only a candidate: Y may be a name defined in X, not a module;
+    the scan follows it only if a file for it exists.
+    """
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        match node:
+            case ast.Import(names=names):
+                found += [alias.name for alias in names]
+            case ast.ImportFrom(module=module, level=level, names=names):
+                base = _absolute(module, level, importer, is_package)
+                found += [base, *(f"{base}.{alias.name}" for alias in names)]
     return found
 
 
@@ -95,8 +140,8 @@ def refusals(source: str, importer: str, is_package: bool = False) -> list[str]:
     """Why `source` breaks the check contract, one line per import; empty if it doesn't."""
     wrong = []
     for name in imports(source, importer, is_package):
-        if name in DYNAMIC or name.split(".")[0] == "importlib":
-            wrong.append(f"{importer}: dynamic import {name!r} hides what a check reads")
+        if name in ESCAPES or name.split(".")[0] in ESCAPES:
+            wrong.append(f"{importer}: {name!r} loads or runs code past the allowlist")
         elif name not in ALLOWED and not (
             name == ALLOWED_PREFIX or name.startswith(ALLOWED_PREFIX + ".")
         ):
@@ -112,9 +157,17 @@ def _path_of(module: str) -> Path | None:
     return None
 
 
+def _ancestors(name: str) -> list[str]:
+    """The packages whose __init__ Python runs to import `name`, from _ANCESTORS_FROM down."""
+    parts = name.split(".")
+    packages = [".".join(parts[:i]) for i in range(1, len(parts))]
+    return [p for p in packages if p == _ANCESTORS_FROM or p.startswith(_ANCESTORS_FROM + ".")]
+
+
 def _scanned() -> dict[str, Path]:
-    """Every module under checks/, and every gregoreo module they reach."""
-    todo = sorted(CHECKS.glob("*.py"))
+    """Every module under checks/ (recursively), every gregoreo module they
+    reach, and the __init__ of every ancestor package of those."""
+    todo = sorted(CHECKS.rglob("*.py"))
     seen: dict[str, Path] = {}
     while todo:
         path = todo.pop()
@@ -123,7 +176,8 @@ def _scanned() -> dict[str, Path]:
             continue
         seen[name] = path
         source = path.read_text(encoding="utf-8")
-        for target in imports(source, name, path.name == "__init__.py"):
+        targets = followed(source, name, path.name == "__init__.py") + _ancestors(name)
+        for target in targets:
             if target.startswith("gregoreo.") and (found := _path_of(target)) is not None:
                 todo.append(found)
     return seen
@@ -131,7 +185,7 @@ def _scanned() -> dict[str, Path]:
 
 def test_every_check_module_imports_only_pure_modules():
     scanned = _scanned()
-    assert {_module_name(p) for p in CHECKS.glob("*.py")} <= set(scanned)
+    assert {_module_name(p) for p in CHECKS.rglob("*.py")} <= set(scanned)
     wrong = [
         line
         for name, path in sorted(scanned.items())
@@ -180,7 +234,33 @@ def test_an_impure_import_is_refused_naming_module_and_import(source):
 )
 def test_a_dynamic_import_is_refused(source):
     lines = refusals(source, "gregoreo.domain.checks.fake")
-    assert lines and all("dynamic import" in line for line in lines)
+    assert lines and all("past the allowlist" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "f = __builtins__['open']",
+        "import builtins",
+        "x = builtins.open",
+        "eval('1')",
+        "exec('import time')",
+        "code = compile('x', 'f', 'exec')",
+        "with open('/etc/hosts') as f: pass",
+    ],
+    ids=[
+        "__builtins__",
+        "import builtins",
+        "builtins attribute",
+        "eval",
+        "exec",
+        "compile",
+        "open",
+    ],
+)
+def test_a_builtin_escape_is_refused(source):
+    lines = refusals(source, "gregoreo.domain.checks.fake")
+    assert lines and all("past the allowlist" in line for line in lines)
 
 
 @pytest.mark.parametrize(
@@ -206,11 +286,76 @@ def test_a_relative_import_resolves_against_its_package():
     assert imports("from .base import Check", "gregoreo.domain.checks", is_package=True) == [
         "gregoreo.domain.checks.base"
     ]
-    assert imports("from .. import series", "gregoreo.domain.checks.threshold") == [
-        "gregoreo.domain"
+    # The module named, and the name imported from it as a candidate module.
+    assert followed("from .. import series", "gregoreo.domain.checks.threshold") == [
+        "gregoreo.domain",
+        "gregoreo.domain.series",
     ]
     # Too many dots for the package climbs out of gregoreo: refused, not crashed.
     assert refusals("from .... import x", "gregoreo.domain.checks.fake") != []
+
+
+def _fake_tree(tmp_path, monkeypatch, files):
+    """A gregoreo tree in tmp_path holding `files` ({relative path: source}), scanned instead."""
+    for relative, source in files.items():
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+    this = sys.modules[__name__]
+    monkeypatch.setattr(this, "ROOT", tmp_path)
+    monkeypatch.setattr(this, "CHECKS", tmp_path / "gregoreo" / "domain" / "checks")
+
+
+def _failure(tmp_path, monkeypatch, files) -> str:
+    _fake_tree(tmp_path, monkeypatch, files)
+    with pytest.raises(AssertionError) as caught:
+        test_every_check_module_imports_only_pure_modules()
+    return str(caught.value)
+
+
+@pytest.mark.parametrize("line", ["from gregoreo.domain import clocky", "from .. import clocky"])
+def test_a_submodule_imported_by_name_from_its_package_is_followed(tmp_path, monkeypatch, line):
+    message = _failure(
+        tmp_path,
+        monkeypatch,
+        {
+            "gregoreo/domain/checks/fine.py": line + "\n",
+            "gregoreo/domain/clocky.py": "import time\n",
+        },
+    )
+    assert "gregoreo.domain.clocky: imports 'time'" in message
+
+
+def test_an_impure_package_init_fails(tmp_path, monkeypatch):
+    # Python runs gregoreo/domain/__init__.py to import any check module.
+    message = _failure(
+        tmp_path,
+        monkeypatch,
+        {
+            "gregoreo/domain/__init__.py": "import socket\n",
+            "gregoreo/domain/checks/fine.py": "import math\n",
+        },
+    )
+    assert "gregoreo.domain: imports 'socket'" in message
+
+
+def test_a_check_module_in_a_subpackage_is_scanned(tmp_path, monkeypatch):
+    message = _failure(
+        tmp_path,
+        monkeypatch,
+        {"gregoreo/domain/checks/deep/er/clocked.py": "import time\n"},
+    )
+    assert "gregoreo.domain.checks.deep.er.clocked: imports 'time'" in message
+
+
+def test_the_facade_above_the_domain_is_not_scanned(tmp_path, monkeypatch):
+    # gregoreo/__init__.py imports the store; see _ANCESTORS_FROM.
+    _fake_tree(
+        tmp_path,
+        monkeypatch,
+        {"gregoreo/__init__.py": "import time\n", "gregoreo/domain/checks/fine.py": ""},
+    )
+    test_every_check_module_imports_only_pure_modules()
 
 
 def test_the_failure_names_the_contract(tmp_path, monkeypatch):
