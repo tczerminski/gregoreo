@@ -287,3 +287,50 @@ writing process. Options were:
   way. Like every output adapter, it brings its dependencies only when it
   is enabled in config, isolated under its own directory, so the core stays
   dependency-free.
+
+## Amendment (2026-12-13): every event goes into the WAL; the audit is built by its own process (planned)
+
+Decided: the WAL holds every event plus the samples. That includes the
+decisions, `AlertTransition` with a reference to its deciding sample, which
+today are derived again on replay and written only to the audit. The audit
+log holds the events and no samples. A separate `audit` process builds it
+by reading closed WAL segments and copying the events into its
+hash-linked chunks (the amendment above). Nothing here is built yet.
+
+Why: replay rebuilds every decision exactly only with the same code. If a
+later version fixes a check, replaying an old WAL gives decisions that
+differ from what was sent at the time. A decision recorded as an event is
+what happened, whatever code reads it later. On replay, `ingest` still
+recomputes the checks from the samples and compares each result with the
+recorded event. A mismatch is a determinism bug, or a change of behaviour
+between versions, and it shows up instead of passing silently.
+
+Options were:
+
+- **The audit written by `ingest`, as today.** One more sync for every
+  write that decided something. `ingest` also carries the audit's file,
+  format and recovery, against ADR 0032's direction that `ingest` knows only
+  segments and facts.
+- **An `audit` process that recomputes the decisions from the WAL's
+  samples.** It needs no WAL change. It doubles the checks' CPU and memory,
+  and it records what its own code would decide, not what was sent.
+- **Decisions as WAL events, and an `audit` process that copies the
+  events** (chosen). A decision is written in the same record as its batch,
+  so it costs no extra sync. The audit process is a cheap filter, one more
+  consumer of closed segments beside `compact` and `downsample`.
+
+Costs:
+
+- **The WAL grows by the decisions.** They are rare: a handful of
+  transitions against millions of samples. The deciding sample is a
+  reference (its LSN and its place in the record), since the sample itself
+  is already in the WAL.
+- **Retention waits for the audit process.** Today it waits for
+  `audited_to` inside one process. With a separate process, its progress
+  has to come back to `ingest` as a fact, as `SegmentCompacted` does, before
+  a segment is deleted.
+- **The audit lags the WAL** by what the audit process has not consumed
+  yet. Readers such as MCP or the dashboard read the newest decisions from
+  the WAL's tail, or accept the lag.
+- **The debounce-window samples** (ADR 0019's amendment of 2026-12-13)
+  become WAL events too, not a new `audit.log` format.
