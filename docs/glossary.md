@@ -364,9 +364,12 @@ segments*). It never rolls. Its opposite is the *full read*, which
 `gregoreo verify` runs. → [ADR 0042](adr/0042-local-recovery.md), "The local start, step by step"
 
 **`LogNotCreated`.** What a read-only log raises where recovery would
-create or delete a file before a log exists: no segment, segment 0
-without a whole snapshot, a partial first catalog generation. Nothing was
-acknowledged there, so `gregoreo verify` exits 2 ("no log"), not 65.
+create or delete a file before a log exists: no segment with nothing
+cataloged, segment 0 without a whole snapshot, a partial first catalog
+generation; and what `verify_log` raises for a medium with none of the
+log's files. Nothing was acknowledged there, so `gregoreo verify` exits 2
+("no log"), not 65. A catalog of definitions with every segment gone is
+`WalCorrupted` (65), not this.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **LSN.** A record's log sequence number: its byte offset in the log
@@ -534,9 +537,11 @@ one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
 
 **Seal (`seal_compaction`).** A check before a compaction commits: the `.col`
-ends in `COL_END`, and the hash it carries matches what the log wrote and
-what the builder computed. A check only; the records were already synced
-as they were appended. → [ADR 0040](adr/0040-compacted-segments.md)
+ends in `COL_END`, the hash it carries matches what the log wrote and
+what the builder computed, and the chain hash in its header is the one the
+manifest lists for the segment (ADR 0042: the builder may be the first
+reader of a segment a start never read). A check only; the records were
+already synced as they were appended. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **`.seg`.** A segment as WAL records, `wal/<start:020d>.seg`. The hot tail
 is always `.seg`; older segments become `.col`.
@@ -646,7 +651,10 @@ a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
 reads every retained segment as a full read, read-only, beside `serve`.
 `verify_log(medium, config)` returns `VerifyReport(segments, start, end,
 sections_restored)` or raises `WalCorrupted` naming the segment and the
-check; a pass the log moved under is read again (at most 3). Without
+check. A segment that goes after the pass opened it (`TenantLog.gone`) is
+accepted when the manifest, read again, says a fact deleted or retired
+it, without reading again; a pass the log moved under in another way is
+read again (at most 3). Without
 `--config` the check sections are checked at the codec level only
 (`sections_restored` False), and its output line says so. Exits 0, 65 (a mismatch), 2 (bad
 arguments, an unreadable segment, no log), 70 (another disk error), 1 (a

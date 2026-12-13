@@ -293,8 +293,9 @@ The protocol (`gregoreo/infrastructure/compactor.py`):
    - **seals** the `.col`: a check only, no sync (each record was synced as
      it was appended). It checks the last record is `COL_END` and that the
      hash it carries equals the hash the log computed over what it wrote,
-     and that both equal the builder's. A mismatch aborts the job: the
-     `.col` is deleted, the `.seg` stays.
+     and that both equal the builder's (and, since ADR 0042, that its
+     header's chain hash is the manifest's for the segment). A mismatch
+     aborts the job: the `.col` is deleted, the `.seg` stays.
    - **appends the fact** `SegmentCompacted(start, end, physical_hash)`,
      synced, dispatched to projections and audited (audit kind 12; its body
      is the fact's WAL payload, `START u64 | END u64 | PHYSICAL_HASH 32s`,
@@ -722,6 +723,16 @@ SIZE` plus the physical hash: the sealed `.col`'s bytes, which `append`
 checks against the sealed file, so the manifest knows a `.col`'s size
 without opening it. A log with the old payload is refused by its length
 (exit 65).
+
+**The seal holds the `.col` to the segment the manifest lists.** A local
+start never reads a `.seg` older than the hot tail, so the builder's child
+is often its first reader, and a same-size replacement whose frames all
+read (another history's segment) built a `.col` that the seal took: its
+end hashed what the log wrote, and the builder agreed. The commit then made
+it the segment's only copy and deleted the `.seg`. The seal now also
+compares the chain hash in the `.col`'s header with the manifest entry's:
+another segment's is a `CompactionFailed`, so the job is aborted and the
+`.seg` stays, for `verify` to name.
 
 **Retention's delete no longer feeds memory.** "Retention deletes a `.col`
 without decoding a block" above gave the delete two jobs: each series'

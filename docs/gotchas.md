@@ -250,7 +250,10 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   missing, extra, of the other form or of another size is refused (exit
   65). What passes a start, and only `gregoreo verify` finds:
   - an older segment replaced by another of the same size and form (inside
-    the hot tail it is refused: the hot tail is read);
+    the hot tail it is refused: the hot tail is read; a `.seg` is refused
+    by compaction's seal too, whose `.col` carries another chain hash than
+    the manifest's, and the job fails at every retry until retention
+    deletes it);
   - a `.col` whose blocks don't hash to its fact, or that breaks the chain;
   - catalog entries for segments older than the hot tail that disagree with
     them;
@@ -293,11 +296,31 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What happens:** the start doesn't read it, so it starts. The compactor's
   child reads it and fails on every retry, a WARNING per retry delay naming
   the segment; every newer segment waits behind it (head-of-line) until
-  retention deletes it.
+  retention deletes it. The same for a `.seg` replaced by another of the
+  same size whose records all read: the build succeeds, the seal refuses
+  its `.col` (its chain hash is not the manifest's), and the job is aborted.
 - **What to do:** a WARNING that names the same segment again and again is a
   reason to run `gregoreo verify`.
 - **Where:** ADR [0042](adr/0042-local-recovery.md), [0040](adr/0040-compacted-segments.md)
   ("Who builds, who writes, who commits").
+
+### Every retained segment holds a file descriptor
+
+- **You might expect:** a local start reads two segments, so it holds two
+  files open.
+- **What happens:** it opens every retained segment, to check its name,
+  form and size, and keeps each open for the process's life; each roll
+  adds one. With `RLIMIT_NOFILE` below the segment count plus a few (the
+  catalog, the audit log, the lock), a start or the next roll fails with
+  `EMFILE` (exit 70). Linux's default soft limit, 1,024, is reached at
+  about 1,000 samples/s kept a month in 64 MiB segments.
+- **What to do:** raise the limit for `serve` (systemd: `LimitNOFILE=`)
+  above the segments the TTL retains, with room to spare.
+- **Why:** older segments are opened once and read on demand through the
+  open file; opening them on demand instead is a change of its own, due
+  before cold storage. On master too.
+- **Where:** `TenantLog.recover` (`self._files`), ADR
+  [0042](adr/0042-local-recovery.md) "Measurements".
 
 ### Memory holds the hot tail, even with no retention at all
 
@@ -603,22 +626,26 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   |---|---|
   | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
   | 65 | a mismatch, naming the segment and the check (`segment S: ...`) |
-  | 2 | unusable arguments, an unreadable segment (EACCES), or no log: none, or one caught mid-creation, which holds nothing acknowledged |
+  | 2 | unusable arguments, an unreadable segment (EACCES), or no log: none of the log's files, or one caught mid-creation, which holds nothing acknowledged. A catalog and audit log whose segments are all gone is 65, as for `serve` |
   | 70 | any other disk error (EIO) |
   | 1 | anything else, with a traceback: a bug |
 
 - **Beside `serve`, files go while it reads.** Retention deletes, a
   compaction retires a `.seg`, a restart of `serve` deletes an aborted
-  `.col` or a stale catalog generation. A failed pass is read again (up to
-  3 passes) when a fresh local read of the manifest shows the log moved, or
-  accepts the directory as it is now. A segment the manifest lists that
-  vanished with no fact saying so is still refused (65), as is an
-  operator's `rm` of one. On a real disk a file `verify` already opened
-  stays readable after `serve` unlinks it, so only a deletion between the
-  listing and the open reaches this rule, or the late open of a `.col`
-  listed beside its `.seg` (opened after the replay). "The log changed under verify 3
-  times" means a busy `serve` kept moving it: run it again (the message
-  names the last pass's refusal).
+  `.col` or a stale catalog generation. A pass opens every file before it
+  reads any, and a file it opened stays readable after `serve` unlinks it:
+  a segment that goes after that was read whole, and is accepted, without
+  reading anything again, when the manifest read afresh at the end says a
+  fact deleted or retired it. One no fact explains (an operator's `rm`) is
+  65 at once: `read, then gone, and no fact says it went`. A `.col`
+  committed during the pass is read late, as the pass meets its fact, not
+  trusted unread. A pass that failed while the log moved for another
+  reason (a file gone between the listing and its open, a late `.col`
+  deleted before it was opened) is read again, up to 3 passes, when a
+  fresh local read of the manifest shows the log moved or accepts the
+  directory as it is now. "The log changed under verify 3 times" means a
+  busy `serve` kept moving it that way: run it again (the message names
+  the last pass's refusal).
 - **Without `--config`** no check's snapshot section is decoded by its check
   type (the snapshot codec still frames it as bytes), so a section only its
   check would refuse passes. The output says so: the success line ends

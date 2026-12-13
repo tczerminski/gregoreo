@@ -339,7 +339,15 @@ every start), and the delete's check was a second net for it.
 A damaged unread `.seg` blocks compaction instead: the child's build fails
 on every retry, with a WARNING per retry delay, and the segments behind it
 wait (head-of-line, ADR 0040) until retention reaches it. It is not
-refused at start.
+refused at start. So does one replaced by another of the same size (an
+earlier history's, say), whose frames all read: the builder is its first
+reader, and the `.col` it makes carries that segment's chain hash, which
+the seal (`seal_compaction`) holds to the one the manifest lists, so the
+job is aborted and the `.seg` stays, for `verify` to name. Options were
+checking at the fact's append (a caller's bug there, a `ValueError`, where
+this is the data's) or leaving it to `verify` (a commit then made the
+replacement the segment's only copy and deleted the `.seg`) or this, with
+both hashes at hand.
 
 ### A start never rolls
 
@@ -384,8 +392,10 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   segment's records and chain hash, each `.col`'s physical hash, the
   catalog against the segments, the lineage, every snapshot's HA section
   and manifest against the replay, the audit not leading the log, and,
-  with `--config`, each check's snapshot section as its check type decodes
-  it. It accepts exactly what a full-read start accepts (a differential
+  with `--config`, each check's section of the newest snapshot as its
+  check type decodes it (an older snapshot's sections are held to the
+  codec's framing and the chain hash: no start restores them). It
+  accepts exactly what a full-read start accepts (a differential
   test holds it to that).
 - **Without `--config`, the check sections are checked at the codec level
   only, and the output says so.** No check, so a section is held only to
@@ -411,34 +421,64 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   read-only store never calls. The store refuses every write
   (`RuntimeError`). So `verify` writes nothing on any medium, the model's
   included, and runs beside `serve`.
-- **"No log" is exit 2.** A medium with no segment, or a log caught
-  mid-creation, holds nothing acknowledged, so nothing can be damaged.
-  Options were 65 (corruption: a supervisor would page for a state the
-  next start repairs), 70 (a disk failure: a retry loop for a state that
-  isn't one) or 2, as for any `--data` that holds no log (chosen).
-- **The retry rule, beside `serve`.** The log moves under the read:
-  retention deletes the oldest segment, a compaction retires a `.seg`, a
-  restart of `serve` deletes an aborted `.col` or a stale catalog
-  generation. A pass that fails (`WalCorrupted`, `FileNotFoundError`) is
-  read again when a local read of the manifest, made before the pass and
-  again after it, shows the log moved: the two differ, or a file went
-  while it was read again, or the pass missed a file and the second local
-  read accepts the directory as it is now (a local start would). A second
-  read that refuses is no evidence: the pass's refusal stands, so an
-  operator's `rm` of a segment the manifest lists is still refused. After
+- **"No log" is exit 2.** A medium that holds none of the log's files
+  (no catalog, no audit log, no segment), or a log caught mid-creation,
+  holds nothing acknowledged, so nothing can be damaged. Options were 65
+  (corruption: a supervisor would page for a state the next start
+  repairs), 70 (a disk failure: a retry loop for a state that isn't one)
+  or 2, as for any `--data` that holds no log (chosen). Only then: a
+  directory that still holds the catalog or the audit log but lost its
+  segments (an emptied or unmounted `wal/`) is read by read-only recovery,
+  as a start reads it, and a catalog of definitions with no segment to
+  hold them is corruption (65), the words `serve` uses too. An earlier
+  shortcut, "no segment, so no log", said 2 for it, where `serve` said 65:
+  a wrapper tolerating 2 for a tenant not created yet would have passed
+  over the worst loss there is.
+- **Beside `serve`: a segment that goes after the pass opened it.** The
+  log moves under the read: retention deletes the oldest segment, a
+  compaction retires a `.seg`, a restart of `serve` deletes an aborted
+  `.col` or a stale catalog generation. A pass opens every file before it
+  reads any, and checks the files against its manifest only after the last
+  record; on a real disk a file it opened stays readable after `serve`
+  unlinks it. So a segment deleted or retired in between was read whole,
+  and its fact is often past what the pass read (written to the active
+  segment after the pass read it, or to a segment the pass never listed).
+  Such a file is not refused by the pass (`TenantLog.gone`); the pass
+  stands if a local read of the manifest made now (the directory as it is)
+  no longer lists the segment, or lists it compacted where the pass read
+  its `.seg`: a durable fact says it went. Otherwise `WalCorrupted` at
+  once, naming the file (`read, then gone, and no fact says it went`): an
+  operator's `rm`. Not read again: the pass checked every record of it,
+  and a full read of a month's log takes longer than the hour between two
+  of `serve`'s deletions, so a rule that read again never finished. A
+  compaction committed during the pass, its `SegmentCompacted` read by the
+  pass, has a `.col` the listing didn't hold: it is read then, late, as one
+  beside its `.seg` is (`_read_beside`: whole, its physical hash against
+  the fact, its chain hash against the `.seg` just read), not taken on the
+  fact's word. A start never meets either: it holds the directory's lock,
+  so a file gone under it is a file lost, refused as before. Options were
+  refusing the pass and reading everything again (what this did first:
+  beside a busy `serve` every pass failed, and after three `verify` said
+  "corrupted log", exit 65), trusting any file that went (an `rm` would
+  pass), or this, the spec's rule ("Settled after the builder check" 4).
+- **The retry rule, for the rest.** A pass that fails (`WalCorrupted`,
+  `FileNotFoundError`) is read again when a local read of the manifest,
+  made before the pass and again after it, shows the log moved: the two
+  differ, or a file went while it was read again, or the pass missed a
+  file and the second local read accepts the directory as it is now (a
+  local start would). That is a file gone between the listing and its
+  open, a `.col` beside its `.seg` deleted before its late open (a restart
+  of `serve` deleting an aborted `.col`), a compaction's `.col` deleted
+  again before the late read. A second read that refuses is no evidence:
+  the pass's refusal stands, so an operator's `rm` of a segment the
+  manifest lists is still refused. The next pass is compared with the
+  manifest as the last read found it, so a pass that then fails on a log
+  that stood still is damage, raised by its own refusal at once. After
   `retries` (3) passes that each saw the log move, `WalCorrupted` says so
-  and names the last pass's refusal. Options were trusting any segment
-  that vanished (an `rm` would pass as retention), refusing every pass
-  that met a deletion (no `verify` could finish beside a busy `serve`),
-  comparing the manifest alone (a false 65 beside every restart of
-  `serve`), or this. The cost: an `rm` of a file no fact or manifest entry
-  needs is accepted, a file a writer would delete anyway. On a real disk a
-  file `verify` has opened stays readable after `serve` unlinks it, so
-  only a deletion between the listing and the open reaches the rule, or
-  the late open of a `.col` listed beside its `.seg`: that one is opened
-  after the replay (`_read_beside`), so a writer deleting it (a restart of
-  `serve` deleting an aborted `.col`) while the pass reads reaches the rule
-  too.
+  and names the last pass's refusal. Options were comparing the manifest
+  alone (a false 65 beside every restart of `serve`) or this. The cost:
+  an `rm` of a file no fact or manifest entry needs is accepted, a file a
+  writer would delete anyway.
 - **Each pass gets its own checks**, deep-copied from the config: a check
   is stateful, and a pass that failed half way has fed it.
 - **What the report says.** `segments` counts what the full read replays,
@@ -456,7 +496,7 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   |---|---|
   | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
   | 65 | a mismatch; stderr: `data directory D: corrupted log: ...`, naming the segment and the check |
-  | 2 | unusable arguments: `--data` missing, not a directory, not readable (a segment included), or holding no log; a bad `--config` |
+  | 2 | unusable arguments: `--data` missing, not a directory, not readable (a segment included), or holding no log (none of the log's files, or a log caught mid-creation); a bad `--config` |
   | 70 | any other `OSError` (EIO), as for `serve` |
   | 1 | anything else, with Python's traceback, as for `serve`: a bug |
 
@@ -565,7 +605,8 @@ that opens the store and writes one more scrape. Each cell is the median of
   closed segments, [0.1696, 0.1778] s around 0.1717 s (−1.2%, +3.6%).
 - **Held samples**, the bound under "Memory is the hot tail": the
   time-lapse asserts it every simulated hour of every run and it holds.
-  With the roll's eviction taken out, the first hourly check fails at
+  With the roll's eviction taken out, the first check after a segment
+  leaves the hot tail fails at
   8,640 held samples against a bound of 5,040 (5,028 samples in the hot
   tail plus 12 series), and the excess grows with every segment retained.
 - **Raw lines**, every run of the four points:
@@ -585,7 +626,22 @@ that opens the store and writes one more scrape. Each cell is the median of
     A cold start widens the gap, since "before" reads twice the log.
   - Opens are still O(N): a local start opens every older segment to check
     its name, form and size (19 to 127 opens). Cheap here, invisible in
-    the times, and the one per-segment cost left at start.
+    the times, and the one per-segment cost left at start. Each stays
+    open for the process's life, one descriptor per retained segment
+    (60 segments held 63 after a start: the segments, the catalog, the
+    audit and the directory's lock), so `RLIMIT_NOFILE` caps how many
+    segments a tenant can retain: Linux's default soft limit of 1,024 is
+    reached at about 1,000 samples/s kept a month in 64 MiB segments. On
+    master too; docs/gotchas.md says what to do, and a fix (opening older
+    segments on demand) belongs before cold storage.
+  - The bench's segments are 1 MiB; the default is 64 MiB, and the hot
+    tail's constant grows with it. Measured with `tracemalloc` on a
+    `DiskMedium` (bench/recovery.py's scrape of 200 series, 400,000
+    samples, 2026-12-13): the store's memory grows by about 80 bytes per
+    sample (the registry, nearly all of it) and the WAL by about 25, so two 64 MiB segments are about 5.3 million samples
+    and about 410 MiB of memory, and a start reads up to 128 MiB of WAL.
+    The 36 MiB above is the 1 MiB-segment figure: memory is flat in the
+    TTL, not small at every segment size.
   - The audit log is small in every run ("Not in scope" above).
 
 ## Consequences

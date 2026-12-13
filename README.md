@@ -366,8 +366,10 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
 - **`verify`: the full check a start skips.** A start reads only the hot
   tail ("Local recovery" above); `verify` reads every retained segment, its
   records, its chain hash, each `.col`'s physical hash, the catalog, every
-  snapshot, and with `--config` each check's saved state (without it, only
-  the snapshot codec frames those sections, and the output says so), and
+  snapshot, and with `--config` each check's saved state in the newest
+  snapshot (older snapshots' are framed by the codec and covered by the
+  chain hash; without `--config` the newest's are only framed too, and the
+  output says so), and
   changes nothing: no lock, no sync, no file created or deleted. Run it beside
   `serve`, after a disk incident or a restore, or on a timer:
 
@@ -380,10 +382,14 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
   level only (no --config)`.
   65 on any mismatch, one line on stderr naming the segment and the check.
   2 for unusable arguments: `--data` missing, not a directory, unreadable
-  (a segment included), or holding no log yet; a bad `--config`. 70 for
-  any other disk error. 1, with a traceback, for anything else. Beside a
-  busy `serve` a pass that saw the log move (a retention deletion, a
-  retired `.seg`) is read again, at most three times (ADR 0042).
+  (a segment included), or holding no log yet (none of its files, or one
+  caught mid-creation); a bad `--config`. A data directory that kept its
+  catalog but lost every segment is 65, as for `serve`. 70 for any other
+  disk error. 1, with a traceback, for anything else. Beside a busy
+  `serve`, a segment deleted or retired after `verify` opened it is
+  accepted when the log's facts say so, without reading again; a pass the
+  log moved under in another way is read again, at most three times
+  (ADR 0042).
 - **No notifier yet, on purpose.** `serve` runs with a notifier that
   refuses every delivery. Alerts are decided, written to the log and the
   audit, and stay pending; `/status` answers 503 with `delivery_failing`.
