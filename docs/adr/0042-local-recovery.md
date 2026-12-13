@@ -444,11 +444,18 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   and its fact is often past what the pass read (written to the active
   segment after the pass read it, or to a segment the pass never listed).
   Such a file is not refused by the pass (`TenantLog.gone`); the pass
-  stands if a local read of the manifest made now (the directory as it is)
-  no longer lists the segment, or lists it compacted where the pass read
-  its `.seg`: a durable fact says it went. Otherwise `WalCorrupted` at
+  stands if a local read of the log made now (the directory as it is)
+  says a durable fact made it go: the segment lies below every segment the
+  log retains now, active included (retention deletes the oldest), or the
+  manifest lists it compacted where the pass read its `.seg`. Below, not
+  merely unlisted: the active segment is in no manifest, and one removed
+  by hand leaves a log that ends before it, so "unlisted" would pass that
+  loss as retention. If that local read meets a file listed and then gone
+  (a deletion in progress, `_MOVING`), it has no answer yet, and the pass
+  is read again under the retry rule below. Otherwise `WalCorrupted` at
   once, naming the file (`read, then gone, and no fact says it went`): an
-  operator's `rm`. Not read again: the pass checked every record of it,
+  operator's `rm`, of the active segment too (checked for presence by a
+  read-only full read alone: a start holds the lock). Not read again: the pass checked every record of it,
   and a full read of a month's log takes longer than the hour between two
   of `serve`'s deletions, so a rule that read again never finished. A
   compaction committed during the pass, its `SegmentCompacted` read by the
@@ -473,10 +480,15 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   the pass's refusal stands, so an operator's `rm` of a segment the
   manifest lists is still refused. The next pass is compared with the
   manifest as the last read found it, so a pass that then fails on a log
-  that stood still is damage, raised by its own refusal at once. After
-  `retries` (3) passes that each saw the log move, `WalCorrupted` says so
-  and names the last pass's refusal. Options were comparing the manifest
-  alone (a false 65 beside every restart of `serve`) or this. The cost:
+  that stood still is damage, raised by its own refusal at once. After `retries` (3) passes that each saw the log move,
+  `LogKeptMoving` says so, tells the operator to run it again and names
+  the last pass's refusal; `gregoreo verify` exits 75 (sysexits'
+  `EX_TEMPFAIL`), not 65: nothing was found damaged, and a supervisor
+  that pages on 65 must not page for a busy `serve`. Options were 65 (what
+  this was), retrying until a pass finishes (a `verify` that may never
+  return) or 75, the retry left to whoever runs it. Options for the
+  comparison were the manifest alone (a false 65 beside every restart of
+  `serve`) or this. The cost:
   an `rm` of a file no fact or manifest entry needs is accepted, a file a
   writer would delete anyway.
 - **Each pass gets its own checks**, deep-copied from the config: a check
@@ -496,6 +508,7 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   |---|---|
   | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
   | 65 | a mismatch; stderr: `data directory D: corrupted log: ...`, naming the segment and the check |
+  | 75 | `EX_TEMPFAIL`: the log changed under every pass (a busy `serve`); stderr: `data directory D: the log changed under verify N times; run it again (the last pass: ...)`. Nothing found damaged: run it again later |
   | 2 | unusable arguments: `--data` missing, not a directory, not readable (a segment included), or holding no log (none of the log's files, or a log caught mid-creation); a bad `--config` |
   | 70 | any other `OSError` (EIO), as for `serve` |
   | 1 | anything else, with Python's traceback, as for `serve`: a bug |

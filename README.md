@@ -381,6 +381,8 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
   followed without `--config` by `; check sections checked at the codec
   level only (no --config)`.
   65 on any mismatch, one line on stderr naming the segment and the check.
+  75 (`EX_TEMPFAIL`) when a busy `serve` moved the log under every pass:
+  nothing was found damaged, run it again later.
   2 for unusable arguments: `--data` missing, not a directory, unreadable
   (a segment included), or holding no log yet (none of its files, or one
   caught mid-creation); a bad `--config`. A data directory that kept its
@@ -388,8 +390,8 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
   disk error. 1, with a traceback, for anything else. Beside a busy
   `serve`, a segment deleted or retired after `verify` opened it is
   accepted when the log's facts say so, without reading again; a pass the
-  log moved under in another way is read again, at most three times
-  (ADR 0042).
+  log moved under in another way is read again, at most three times,
+  then 75 (ADR 0042).
 - **No notifier yet, on purpose.** `serve` runs with a notifier that
   refuses every delivery. Alerts are decided, written to the log and the
   audit, and stay pending; `/status` answers 503 with `delivery_failing`.

@@ -136,6 +136,17 @@ def _open(
         raise
 
 
+class LogKeptMoving(Exception):
+    """`verify_log` gave up: the log moved under every pass it made, so none of
+    them could finish, and none found damage it could pin on the log as it
+    stood. The message says to run it again, and names the last pass's
+    refusal (a damage hiding behind the movement is still named).
+
+    Not a WalCorrupted: nothing is known to be damaged, and a caller that
+    treats WalCorrupted as "page a human" must not page for a busy `serve`.
+    """
+
+
 @dataclass(frozen=True)
 class VerifyReport:
     """What `verify_log` read: `segments` retained segments, LSN [start, end).
@@ -199,18 +210,23 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     - A segment the pass opened, so read whole (an open file stays readable
       after its name goes), and whose file is gone at the end (the log's
       `gone`): the pass stands if the manifest read again now (a local read
-      of the directory as it is) no longer lists it, or lists it compacted
-      where the pass read its `.seg`. A fact said it went: a
-      RetentionForced, a SegmentCompacted. Otherwise WalCorrupted at once:
-      no fact explains it (an operator's `rm`). Not read again: every pass
-      beside a busy `serve` meets this, retention and compaction run every
-      hour, and a full read of a month's log takes longer than that.
+      of the directory as it is) says a fact made it go: the segment lies
+      below every one the log retains now (a RetentionForced deletes the
+      oldest), or it is listed compacted where the pass read its `.seg` (a
+      SegmentCompacted). Not read again: every pass beside a busy `serve`
+      meets this, retention and compaction run every hour, and a full read
+      of a month's log takes longer than that. If that second read meets a
+      file listed and then gone (a deletion in progress, `_MOVING`), it has
+      no answer yet: the pass is read again, under the rule below.
+      Otherwise WalCorrupted at once: no fact explains it (an operator's
+      `rm`, the active segment's included: no fact deletes one).
     - A pass that fails with WalCorrupted or FileNotFoundError is read again
       only if the manifest, read locally before the pass and again after
       it, changed in presence or form, or a file went while it was read
       again, or the pass missed a file and the second local read accepts
       the directory as it is now (see the loop). After `retries` such
-      passes, WalCorrupted saying so, with the last pass's refusal.
+      passes, LogKeptMoving saying so and to run it again, with the last
+      pass's refusal (`gregoreo verify` exits 75 for it, not 65).
 
     Options were trusting any segment that vanished (an operator's `rm`
     would pass as retention), refusing every pass that met a deletion
@@ -243,7 +259,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
             after = _layout(medium)
             first = gone[min(gone)][0]
             if after is not _MOVING:
-                if after is not None and _went(gone, after):
+                if isinstance(after, _Layout) and _went(gone, after):
                     return report
                 raise WalCorrupted(f"{first}: read, then gone, and no fact says it went")
             # A deletion in progress as the manifest was read again: no
@@ -287,19 +303,26 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         raise failure
     # With the last refusal: beside a busy `serve` every pass may see the log
     # move, and a real damage must still be named.
-    raise WalCorrupted(
+    raise LogKeptMoving(
         f"the log changed under verify {retries} times; run it again (the last pass: {failure})"
     )
 
 
-def _went(gone: dict[int, tuple[str, bool]], layout: tuple[tuple[int, bool], ...]) -> bool:
-    """Whether the manifest as it is now (`layout`) explains every file a pass read
-    and then found gone: the segment left it (a RetentionForced), or the pass
-    read its `.seg` and it is compacted now (a SegmentCompacted, then the
-    retire)."""
-    listed = dict(layout)
+def _went(gone: dict[int, tuple[str, bool]], layout: _Layout) -> bool:
+    """Whether the log as it is now (`layout`) explains every file a pass read
+    and then found gone: the segment lies below every segment retained now
+    (retention deletes the oldest, by a RetentionForced), or the pass read
+    its `.seg` and it is listed compacted now (a SegmentCompacted, then the
+    retire).
+
+    Below, not merely unlisted: the active segment is in no manifest, and
+    one removed by hand leaves a log that ends before it, whose manifest
+    doesn't list it either. Options were "not listed" (what this was: such
+    a loss would pass as retention) or this."""
+    listed = dict(layout.entries)
+    oldest = min([*listed, layout.active])
     return all(
-        start not in listed or (listed[start] and not read_col)
+        start < oldest or (listed.get(start, False) and not read_col)
         for start, (_, read_col) in gone.items()
     )
 
@@ -309,9 +332,20 @@ def _went(gone: dict[int, tuple[str, bool]], layout: tuple[tuple[int, bool], ...
 _MOVING = object()
 
 
-def _layout(medium: Medium) -> tuple[tuple[int, bool], ...] | object | None:
-    """The manifest's segments (start, compacted) as a local start reads it now;
-    `_MOVING` if a file went while it read; None if it refuses the log.
+@dataclass(frozen=True)
+class _Layout:
+    """The log as a local start reads it now: the manifest's segments (start,
+    compacted), and where the active segment starts (what `_went` measures
+    "below every retained segment" against; a roll changes both, by the
+    entry it adds)."""
+
+    entries: tuple[tuple[int, bool], ...]
+    active: int
+
+
+def _layout(medium: Medium) -> _Layout | object | None:
+    """The log as a local start reads it now (`_Layout`); `_MOVING` if a file
+    went while it read; None if it refuses the log.
 
     A local read (the hot tail, every older segment checked by name, form
     and size), not a full one: it is what the facts in the hot tail say, and
@@ -321,7 +355,8 @@ def _layout(medium: Medium) -> tuple[tuple[int, bool], ...] | object | None:
     try:
         for _ in log.recover()[1]:
             pass
-        return tuple((e.start, e.compacted) for e in log.manifest())
+        entries = tuple((e.start, e.compacted) for e in log.manifest())
+        return _Layout(entries, log.replay_starts()[-1])
     except FileNotFoundError:
         return _MOVING
     except WalCorrupted:
@@ -356,6 +391,7 @@ def _verify_pass(
 
 
 __all__ = [
+    "LogKeptMoving",
     "LogNotCreated",
     "Notifier",
     "TimeSeriesStore",

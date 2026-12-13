@@ -42,6 +42,10 @@ the codec level only, and the line says so. Exit codes:
   level only (no --config)`.
 - 65 (EX_DATAERR) on any mismatch: one line on stderr, `data directory D:
   corrupted log: ...`, naming the segment and the check that failed.
+- 75 (EX_TEMPFAIL) when the log changed under every pass (beside a busy
+  `serve`): one line on stderr, `data directory D: the log changed under
+  verify N times; run it again (the last pass: ...)`. Nothing was found
+  damaged; run it again later.
 - 2 for unusable arguments: `--data` missing, not a directory, not ours to
   read (a segment included), or holding no log (none of its files, or one
   caught mid-creation, with nothing acknowledged); a bad `--config`. One
@@ -62,7 +66,7 @@ from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
-from gregoreo import LogNotCreated, open_tenant_store, verify_log
+from gregoreo import LogKeptMoving, LogNotCreated, open_tenant_store, verify_log
 from gregoreo.application.delivery import Refusing
 from gregoreo.config import Config, load_config
 from gregoreo.infrastructure.compactor import disk_compactor
@@ -74,6 +78,7 @@ from gregoreo.infrastructure.wal import WalCorrupted
 EXIT_USAGE = 2
 EXIT_LOG_FAILURE = 70  # writer.exit_process's code
 EXIT_CORRUPTED = 65  # sysexits.h EX_DATAERR: the input data was incorrect
+EXIT_TEMPFAIL = 75  # sysexits.h EX_TEMPFAIL: a temporary failure, try again later
 
 
 class _Refused(Exception):
@@ -136,6 +141,16 @@ def _verify(data: Path, config_dir: Path | None) -> str:
             # (a disk failure: a retry loop for a state that isn't one) or 2,
             # as for any --data that holds no log to verify (this).
             raise _Refused(f"data directory {data}: {error}") from None
+        except LogKeptMoving as error:
+            # Every pass saw `serve` move the log, none found damage on a log
+            # that stood still: not a verdict on the data. sysexits'
+            # EX_TEMPFAIL (75), "try again later", so a timer or supervisor
+            # can run it again and page only for 65. Options were 65 (what
+            # this was: a busy `serve` paged as corruption), retrying until a
+            # pass finishes (a `verify` that may never return beside a
+            # `serve` that never rests, holding its descriptors meanwhile),
+            # or 75 (this), the retry left to whoever runs it.
+            raise _Refused(f"data directory {data}: {error}", EXIT_TEMPFAIL) from None
         except OSError as error:
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
         except WalCorrupted as error:

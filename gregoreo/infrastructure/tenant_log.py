@@ -1745,7 +1745,18 @@ class TenantLog:
                     f"segment {entry.start}: the manifest lists {name} of {size} bytes, "
                     "which the medium doesn't hold"
                 )
-        *closed, _ = self._files
+        *closed, active = self._files
+        # The active segment is in no manifest, so the loop above never looks
+        # for it; a start holds the lock, and nothing removes it. `verify`
+        # read it whole and may find it gone: noted as any other segment it
+        # read, and held to the log as it is now by the caller, which no fact
+        # can satisfy while the log still ends there (_went). Options were
+        # not looking (what this did: the active segment rm'ed after the
+        # pass read it, its last records lost, and `verify` said all was
+        # well) or this.
+        name = segment_name(active)
+        if self._read_whole_beside_a_writer(active) and name not in names:
+            self._gone[active] = (name, False)
         for start in closed:
             if start not in self._manifest and start not in leftovers:
                 raise WalCorrupted(

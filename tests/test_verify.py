@@ -21,7 +21,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import LogNotCreated, VerifyReport, _verify_pass, verify_log
+from gregoreo import LogKeptMoving, LogNotCreated, VerifyReport, _verify_pass, verify_log
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Config, Retention
 from gregoreo.domain import Delivered, Labels, SeriesDefined
@@ -707,6 +707,37 @@ def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path, beside_serv
     assert beside_serve.passes == 1
 
 
+@pytest.mark.parametrize("rolled", [False, True], ids=["busy", "just rolled"])
+def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(tmp_path, beside_serve, rolled):
+    # The active segment, removed after the pass read it: no fact deletes an
+    # active segment (retention deletes the oldest closed one), and the log
+    # as it is now ends before it, so its last records are lost. Refused, as
+    # any segment read and then gone that no fact explains. Just rolled, the
+    # log without it is one a local start accepts (nothing else names its
+    # records yet), and its manifest doesn't list it: "unlisted" alone would
+    # pass that loss as retention, "below every retained segment" doesn't.
+    store, clock = _serve_beside(tmp_path)
+    log = store._log
+    before = log.segments()[-1].start
+    while rolled and log.segments()[-1].start == before:
+        store.append_batch([({**CPU, "host": h}, clock.now, 1.0) for h in "ab"])
+        clock.now += 1
+    active = segment_name(log.segments()[-1].start)
+    store.close()
+
+    def act(when: str) -> None:
+        if when == "read":
+            (tmp_path / active).unlink()
+
+    beside_serve.act = act
+    with (
+        DiskMedium(tmp_path, base_of, read_only=True) as medium,
+        pytest.raises(WalCorrupted, match=f"{active}: read, then gone, and no fact says it went"),
+    ):
+        verify_log(medium, _config())
+    assert beside_serve.passes == 1
+
+
 def test_verify_on_disk_reads_a_col_committed_under_it(tmp_path, beside_serve):
     # A compaction commits while the pass reads, its fact read by the pass:
     # the `.col` is read then, late, not taken on the fact's word. Damaged
@@ -902,14 +933,16 @@ def test_verify_gives_up_when_the_log_changes_under_every_pass(full_reads):
         if medium.full and name == store._log.segments()[0].name:
             _goes(store, clock)
 
-    # The last pass's refusal with it: beside a busy serve a real damage
-    # would otherwise hide behind "run it again".
+    # Not WalCorrupted: nothing was found damaged, the log kept moving. The
+    # last pass's refusal with it, so a damage behind the movement is still
+    # named.
     with pytest.raises(
-        WalCorrupted,
+        LogKeptMoving,
         match=r"the log changed under verify 2 times; run it again \(the last pass: "
         r".*wal/\d+\.(seg|col)",
-    ):
+    ) as gave_up:
         verify_log(_Shared(m._files, on_open=under), _config(), retries=2)
+    assert not isinstance(gave_up.value, WalCorrupted)
     store.close()
 
 

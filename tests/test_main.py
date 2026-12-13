@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo import open_tenant_store
+from gregoreo import LogKeptMoving, open_tenant_store
 from gregoreo.__main__ import main
 from gregoreo.application.delivery import Refusing
 from gregoreo.config import load_config
@@ -476,6 +476,21 @@ def test_verify_runs_beside_serve(capsys, config, data):
     with DiskMedium(data, base_of):  # serve's lock
         assert main(["verify", "--data", str(data)]) == 0
     assert capsys.readouterr().out.startswith("verified 5 segments")
+
+
+def test_verify_exits_75_when_the_log_kept_changing_under_it(capsys, monkeypatch, data):
+    # EX_TEMPFAIL: nothing found damaged, the log moved under every pass; a
+    # supervisor runs it again later, and pages for 65 only.
+    _written(data)
+    moving = LogKeptMoving("the log changed under verify 3 times; run it again (the last pass: x)")
+    monkeypatch.setattr("gregoreo.__main__.verify_log", _raises(moving))
+    before = contents(data)
+    err = refused(capsys, ["verify", "--data", str(data)], code=75)
+    assert err == (
+        f"data directory {data}: the log changed under verify 3 times; "
+        "run it again (the last pass: x)\n"
+    )
+    assert contents(data) == before
 
 
 def test_an_io_error_while_verify_reads_exits_70(capsys, monkeypatch, data):

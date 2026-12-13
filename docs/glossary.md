@@ -363,6 +363,12 @@ manifest by name, form and size without being read (they are *unread
 segments*). It never rolls. Its opposite is the *full read*, which
 `gregoreo verify` runs. → [ADR 0042](adr/0042-local-recovery.md), "The local start, step by step"
 
+**`LogKeptMoving`.** What `verify_log` raises when the log moved under every
+one of its passes (a busy `serve`), so none could finish: not a
+`WalCorrupted`, nothing was found damaged. Its message says to run it
+again and names the last pass's refusal; `gregoreo verify` exits 75
+(`EX_TEMPFAIL`). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
+
 **`LogNotCreated`.** What a read-only log raises where recovery would
 create or delete a file before a log exists: no segment with nothing
 cataloged, segment 0 without a whole snapshot, a partial first catalog
@@ -654,11 +660,11 @@ sections_restored)` or raises `WalCorrupted` naming the segment and the
 check. A segment that goes after the pass opened it (`TenantLog.gone`) is
 accepted when the manifest, read again, says a fact deleted or retired
 it, without reading again; a pass the log moved under in another way is
-read again (at most 3). Without
+read again (at most 3), and `LogKeptMoving` after that. Without
 `--config` the check sections are checked at the codec level only
-(`sections_restored` False), and its output line says so. Exits 0, 65 (a mismatch), 2 (bad
-arguments, an unreadable segment, no log), 70 (another disk error), 1 (a
-bug). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
+(`sections_restored` False), and its output line says so. Exits 0, 65 (a mismatch), 75 (the
+log kept changing under it: run it again), 2 (bad arguments, an
+unreadable segment, no log), 70 (another disk error), 1 (a bug). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **WAL (write-ahead log).** The log of every record, synced before anything
 is acknowledged: the single source of truth. Everything else (checks,

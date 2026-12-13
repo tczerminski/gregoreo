@@ -626,6 +626,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   |---|---|
   | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
   | 65 | a mismatch, naming the segment and the check (`segment S: ...`) |
+  | 75 | the log changed under every pass (a busy `serve`): nothing found damaged, run it again later |
   | 2 | unusable arguments, an unreadable segment (EACCES), or no log: none of the log's files, or one caught mid-creation, which holds nothing acknowledged. A catalog and audit log whose segments are all gone is 65, as for `serve` |
   | 70 | any other disk error (EIO) |
   | 1 | anything else, with a traceback: a bug |
@@ -636,16 +637,18 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   reads any, and a file it opened stays readable after `serve` unlinks it:
   a segment that goes after that was read whole, and is accepted, without
   reading anything again, when the manifest read afresh at the end says a
-  fact deleted or retired it. One no fact explains (an operator's `rm`) is
-  65 at once: `read, then gone, and no fact says it went`. A `.col`
-  committed during the pass is read late, as the pass meets its fact, not
-  trusted unread. A pass that failed while the log moved for another
-  reason (a file gone between the listing and its open, a late `.col`
-  deleted before it was opened) is read again, up to 3 passes, when a
-  fresh local read of the manifest shows the log moved or accepts the
-  directory as it is now. "The log changed under verify 3 times" means a
-  busy `serve` kept moving it that way: run it again (the message names
-  the last pass's refusal).
+  fact deleted or retired it. One no fact explains (an operator's `rm`,
+  of the active segment too) is 65 at once: `read, then gone, and no fact
+  says it went`. If that fresh read meets a deletion in progress, the pass
+  is read again. A `.col` committed during the pass (its fact read by the
+  pass) is read late, once the whole replay is done, not trusted unread.
+  A pass that failed while the log moved for another reason (a file gone
+  between the listing and its open, a late `.col` deleted before it was
+  opened) is read again, up to 3 passes, when a fresh local read of the
+  manifest shows the log moved or accepts the directory as it is now. "The
+  log changed under verify 3 times" means a busy `serve` kept moving it
+  that way: exit 75, not 65; run it again (the message names the last
+  pass's refusal).
 - **Without `--config`** no check's snapshot section is decoded by its check
   type (the snapshot codec still frames it as bytes), so a section only its
   check would refuse passes. The output says so: the success line ends
