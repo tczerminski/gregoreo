@@ -44,10 +44,12 @@ vmalert runs with VictoriaMetrics' defaults unless `tuned`: then
 defaults exist to avoid incomplete data and are what most installations run.
 
 PromQL for the rules: a threshold check is `bench_value{matcher} > t` with
-`for` and `keep_firing_for` set to its debounce / resolve_debounce; an n-of-m
-check is MetricsQL's `count_gt_over_time(bench_value{matcher}[m x scrape], t)
->= n`. The cost of evaluating them is what matters; their timing semantics
-match gregoreo's only roughly, and latency is read from c000 only.
+`for` and `keep_firing_for` set to its debounce / resolve_debounce. A
+duration (held in scrapes in the rules, see bench.rules) becomes as many
+scrapes; a count of n samples becomes n - 1 scrapes, because the sample that
+starts the wait counts as the first (`_wait_seconds`). The
+cost of evaluating them is what matters; their timing semantics match
+gregoreo's only roughly, and latency is read from c000 only.
 """
 
 import contextlib

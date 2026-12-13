@@ -202,7 +202,13 @@ Time is the samples' timestamps, so a restart leads exactly as the live
 store did. Turn it on in `tenant.json`:
 
 ```json
-"ha": {"cluster_label": "gregoreo_cluster", "replica_label": "__replica__", "failover_timeout": "30s"}
+{
+  "ha": {
+    "cluster_label": "gregoreo_cluster",
+    "replica_label": "__replica__",
+    "failover_timeout": "30s"
+  }
+}
 ```
 
 `{}` means on with these defaults; no `ha` key means off. Each member of a
@@ -252,39 +258,45 @@ per-series state of OK, PENDING or FIRING as plain data. Every state change
 is a transition that names the LSN of the sample that caused it, so any
 decision can be reproduced by replaying the log up to that point. A new
 check type only defines its initial state and how one sample moves it.
-Two types exist:
+One type exists (ADR [0043](adr/0043-one-check-type.md)):
 
 - `ThresholdCheck` (`"type": "threshold"`) fires once the value has stayed
-  above a threshold for `for_duration`, and resolves once it has stayed at
-  or below it for `resolve_for`. Durations are data time (sample
-  timestamps), never the wall clock (ADR
+  above a threshold for `debounce`, and resolves once it has stayed at or
+  below it for `resolve_debounce`. Each is a count of samples
+  (`Samples(n)`: the n-th sample in a row, the one that opens the wait
+  counted as the first, so `Samples(1)` is no debounce) or a duration
+  (`Duration(ms)`), and either is per series. Durations are data time
+  (sample timestamps), never the wall clock (ADR
   [0005](adr/0005-data-time-in-checks.md)). With `max_gap`, a sample
-  arriving after a longer silence restarts any running clock: the silence
-  can't count towards a duration. A gap never changes the state by itself.
-  Internally it is an explicit automaton with one extra phase, RESOLVING,
-  which is still FIRING from the outside:
+  arriving after a longer silence restarts any running wait at that
+  sample, its count at 1: the silence can't count towards a debounce. A
+  gap never changes the state by itself. Internally it is an explicit
+  automaton with one extra phase, RESOLVING, which is still FIRING from
+  the outside:
 
   ```mermaid
   stateDiagram-v2
       direction LR
       OK --> PENDING: above
-      PENDING --> FIRING: above, held ≥ for_duration
+      PENDING --> FIRING: above, held ≥ debounce
       PENDING --> OK: below
       FIRING --> RESOLVING: below
-      RESOLVING --> OK: below, held ≥ resolve_for
+      RESOLVING --> OK: below, held ≥ resolve_debounce
       RESOLVING --> FIRING: above
   ```
 
-- `NOfMCheck` fires while at least n of the last m samples are above a
-  threshold. It has no gap rule yet.
+Rates, aggregation across series, ratios and absence are not checks yet:
+they are planned as operators feeding this one type (ADR
+[0044](adr/0044-the-check-language-and-the-config-compiler.md)).
 
 **NaN means no data.** A NaN sample says nothing about any threshold, so
-every check skips it: state, clocks and `last_seen` stay as they were, and
-for the gap rule a stretch of NaNs is the same as silence. The registry
+every check skips it: state, windows (count and start) and `last_seen`
+stay as they were, so a NaN neither counts nor breaks a wait, and for the
+gap rule a stretch of NaNs is the same as silence. The registry
 still stores NaN samples; this only concerns checks.
 
 **One alert per check.** A check evaluates every series on its own (state,
-`for`/`resolve` clocks), but tells the world about one alert: it fires when
+`debounce`/`resolve_debounce` windows), but tells the world about one alert: it fires when
 its first series fires and resolves when its last firing series stops.
 `independent_by: ["cluster"]` makes it one alert per value of the listed
 labels. Explained with marble diagrams in [docs/checks.md](checks.md) (ADR
@@ -374,21 +386,62 @@ unknown check type refuses the whole config and names the file.
 | `future_margin` | `"10m"` | how far ahead of the wall clock a sample may be |
 | `ha` | off | [HA pairs of scrapers](#ha-pairs-of-scrapers) |
 
-`checks/*.json`, one check per file: `type`, `name` and `matcher` (an
-object of label names to values) are required. A `threshold` check takes
-`threshold`, and optionally `for_duration`, `resolve_for` and `max_gap`
-(integers, in the samples' time unit: milliseconds for remote write) and
-`independent_by` (a list of label names). An `n_of_m` check takes
-`threshold`, `n` and `m` (integers), and optionally `independent_by`. See
-`gregoreo/config.py`.
+`checks/*.json`, one check per file. `threshold` is the only type (ADR
+[0043](adr/0043-one-check-type.md)):
+
+```json
+{
+  "type": "threshold",
+  "name": "cpu_high",
+  "matcher": {
+    "job": "api"
+  },
+  "threshold": 0.9,
+  "debounce": 3,
+  "resolve_debounce": "30s",
+  "max_gap": "1m",
+  "independent_by": [
+    "cluster"
+  ]
+}
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `type` | yes | `"threshold"` |
+| `name` | yes | the check's name, unique in the config |
+| `matcher` | yes | an object of label names to values |
+| `threshold` | yes | a finite number; a sample above it is "above" |
+| `debounce` | no | the wait before firing: an integer >= 1, a count of samples per series (at most 2^32 - 1), or a duration string `<int><ms\|s\|m\|h>` such as `"30s"`; absent means fire on the first sample above |
+| `resolve_debounce` | no | the wait before resolving, in the same two forms; absent means resolve on the first sample at or below |
+| `max_gap` | no | a duration string only; a sample after a longer silence restarts a running wait |
+| `independent_by` | no | a list of label names: one alert per combination of their values |
+
+A duration is one number and one unit (`"90s"`, not `"1m30s"`; no days in
+a check: `"24h"`). `0`, `null` and a zero duration are refused with "omit
+it for no debounce". The old keys `for_duration` and `resolve_for`, and
+`"type": "n_of_m"`, are refused with a message naming the replacement (ADR
+[0043](adr/0043-one-check-type.md)). See `gregoreo/config.py`.
 
 ### Running `ingest`
 
 ```sh
 mkdir -p config/checks data
-echo '{"retention": "15d"}' > config/tenant.json
-echo '{"type": "threshold", "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9}' \
-  > config/checks/cpu_high.json
+cat > config/tenant.json <<'JSON'
+{
+  "retention": "15d"
+}
+JSON
+cat > config/checks/cpu_high.json <<'JSON'
+{
+  "type": "threshold",
+  "name": "cpu_high",
+  "matcher": {
+    "__name__": "cpu"
+  },
+  "threshold": 0.9
+}
+JSON
 uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0.1] [--port 8428]
 ```
 
@@ -434,18 +487,40 @@ an idle store keeps answering 503 until the next write: a known behaviour
 (ADR 0038).
 
 ```json
-{"status": "degraded", "durable_lsn": 918273, "as_of_lsn": 918273,
- "problems": [{"id": 917005, "kind": "check_quarantined",
-               "subject": "high_latency@3f9a1c",
-               "since": {"lsn": 917005, "at": "2026-12-11T14:02:11Z"},
-               "cause": {"lsn": 917004, "series": "latency{host=\"a\"}",
-                         "timestamp": 1765461731000, "value": 0.42},
-               "error": "ZeroDivisionError: float division by zero",
-               "impact": "the check is blind; 2 open alerts frozen",
-               "remedy": {"text": "fix the check and deploy a new definition, or re-arm it",
-                          "actions": [{"action": "rearm_check",
-                                       "check": "high_latency@3f9a1c",
-                                       "available": false}]}}]}
+{
+  "status": "degraded",
+  "durable_lsn": 918273,
+  "as_of_lsn": 918273,
+  "problems": [
+    {
+      "id": 917005,
+      "kind": "check_quarantined",
+      "subject": "high_latency@3f9a1c",
+      "since": {
+        "lsn": 917005,
+        "at": "2026-12-11T14:02:11Z"
+      },
+      "cause": {
+        "lsn": 917004,
+        "series": "latency{host=\"a\"}",
+        "timestamp": 1765461731000,
+        "value": 0.42
+      },
+      "error": "ZeroDivisionError: float division by zero",
+      "impact": "the check is blind; 2 open alerts frozen",
+      "remedy": {
+        "text": "fix the check and deploy a new definition, or re-arm it",
+        "actions": [
+          {
+            "action": "rearm_check",
+            "check": "high_latency@3f9a1c",
+            "available": false
+          }
+        ]
+      }
+    }
+  ]
+}
 ```
 
 ### `verify`: the full check a start skips
@@ -508,8 +583,10 @@ with (
 
 ## Not there yet
 
-Absence-of-data alerts (a wall-clock based system alert, not a check), a
-gap rule for `NOfMCheck`, a real notifier, archive plugins, cold storage
+Absence-of-data alerts, rates, aggregation across series and ratios (the
+check language and its watermark, ADR
+[0044](adr/0044-the-check-language-and-the-config-compiler.md)), a real
+notifier, archive plugins, cold storage
 for compacted segments and the audit log, decisions recorded as WAL
 events (ADR [0031](adr/0031-audit-log.md)), the `query`, `compact`,
 `downsample` and `audit` processes (ADR
@@ -520,7 +597,7 @@ events (ADR [0031](adr/0031-audit-log.md)), the `query`, `compact`,
 ```
 gregoreo/
 ├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
-│   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, AlertTransition
+│   └── checks/        # Check, SeriesCheck, ThresholdCheck, Samples/Duration, AlertTransition
 ├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), compaction (.col), HTTP ingestion, decoders
 ├── application/       # TimeSeriesStore (the write path), Notifier, Refusing
 └── __main__.py        # python -m gregoreo ingest | verify

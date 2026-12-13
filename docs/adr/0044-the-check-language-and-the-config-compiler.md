@@ -1,0 +1,277 @@
+# 44. The check language and the config compiler
+
+- Status: Accepted as direction; every part planned. Only the one check
+  type it builds on is implemented ([0043](0043-one-check-type.md)).
+- Date: 2026-12-13
+- Builds on: [0043](0043-one-check-type.md) (one check type, the phase
+  machine every check ends in)
+- Refines (planned): [0005](0005-data-time-in-checks.md) (absence becomes
+  decidable in data time, through the watermark),
+  [0032](0032-serve-and-query-are-separate-processes.md) (PromQL lives
+  only in `query`; the analyzer's data-aware level is a process of its own;
+  escalation timeouts become checks over delivery facts),
+  [0033](0033-remote-write-ingestion.md) and the strict order of samples
+  per series (late samples, through the watermark)
+- Related: 0045 (planned: explain and the shard explorer, which fixes the
+  evidence contract every operator meets)
+
+## Context
+
+An external review put it plainly: gregoreo's checks are too simple to
+prove its central claim, that an alert is a materialized view over the
+log. A threshold over one series' raw samples is the easy case. The real
+test is what alerting rules actually say:
+
+- **rate over a window**: "requests per second", "errors in the last 5
+  minutes", with counter resets;
+- **aggregation across series**: `sum by (service)`, and ratios such as an
+  SLO's error ratio (errors over requests, per key);
+- **absent()**: "this series stopped reporting".
+
+ADR 0043 made `threshold` the only check type. That keeps the phase
+machine (PENDING, RESOLVING, debounce) in one place, but it is not enough
+on its own: none of the three above can be written as a threshold over
+raw samples.
+
+Three problems gregoreo already has share one cause, time passing with no
+events:
+
+- late and out-of-order samples: today every series is kept in strict
+  order, so vmagent must run with `-remoteWrite.queues=1` (ADR 0033,
+  docs/gotchas.md);
+- absent(): ADR 0005 left absence out of checks, since data time does not
+  move without data;
+- escalation timeouts: "not acknowledged in 15 min" needs time to pass
+  while nothing arrives.
+
+And config validation is a list of checks that each raise on the first
+error (`gregoreo/config.py`). Once checks are programs (operators over
+events, with a graph between them), validating them is program analysis.
+
+## Decision 1: our own rule language, derived from gregoreo's model, not PromQL
+
+### PromQL lives in exactly one place: `query`
+
+The `query` process (the Grafana read path, the Prometheus query API; ADR
+0032) speaks PromQL: full PromQL as the target, a popular subset first. No
+other process parses PromQL. Checks have their own language.
+
+VictoriaMetrics and Prometheus are the differential oracle for `query`'s
+PromQL; the check language is tested against gregoreo's own reference
+(the Python version, ADR 0036) and its replay. So the two languages are
+tested independently, each against its own reference. A check's derived
+values may later be exposed to `query` as series, but that is optional,
+not required.
+
+Compatibility is kept where it pays: at ingest (remote write, ADR 0033)
+and on the read path (the Grafana query API in `query`). Not for checks.
+
+Options:
+
+- **PromQL for checks.** It gives migration for free (existing rule files
+  work) and VictoriaMetrics as a second oracle for checks too. But PromQL
+  is built for querying at a moment: a 5-minute lookback, staleness
+  markers, and `rate`'s extrapolation to the window's edges all assume an
+  evaluator that looks at stored data at a wall-clock instant. A check
+  here is evaluated as each event arrives, in data time, and has to say
+  what it remembers. Adopting PromQL would mean either evaluating it the
+  way vmalert does (the poll gregoreo exists to remove, ADR 0014) or
+  giving familiar syntax different semantics, which is worse than a new
+  syntax.
+- **Our own language (chosen).** Each rule of it follows from a property
+  of the model (below). Importing a subset of Prometheus rules through a
+  translator stays possible: a translator can refuse what has no
+  equivalent instead of approximating it silently.
+
+### A check is a pipeline of operators ending in the threshold phase machine
+
+A check is a pipeline of operators over log events, ending in a condition
+plus the threshold phase machine with its debounce (ADR 0043). That keeps
+one check type: new expressiveness comes from operators, not from new
+check types. And "alert = materialized view" becomes literal: the
+expression is the view, the condition is the predicate, the phase machine
+is the debounce.
+
+### Each rule of the language comes from a property of the model
+
+| property of gregoreo | rule of the language |
+|---|---|
+| evaluation on sample arrival | the language says what happens when an event arrives: closer to complex event processing (CEP) than to queries |
+| data time and deterministic replay (ADR 0005) | no wall-clock functions; time comes only from samples and the watermark |
+| decisions are facts with evidence | every operator produces evidence in the explain format (ADR 0045, planned) |
+| bounded writer memory | every operator declares its state per key, so a check's cost is known at load and a check over budget is refused |
+| identity = content hash (ADR 0026) | a canonical expression tree, whose normalized hash is the check's identity |
+| one writer per tenant | an expression cannot cross a tenant |
+| debounce as `Samples` or `Duration` (ADR 0043) | every window has the same two forms |
+
+### Form: a JSON expression tree first, text later
+
+The first form is a JSON expression tree: strict validation, fuzzing,
+versioning and hashing all come with it. A text syntax comes later as
+sugar that compiles to the same tree, so there is never a second
+semantics. Operators are designed before syntax, each with:
+
+- its data-time semantics (what an arriving event does, what time does);
+- its state bound (per key, declared);
+- its evidence shape (what it contributes to an explanation).
+
+The starting operator set:
+
+- `increase` / `rate`, with counter resets;
+- `ratio` with a key (the SLO error ratio);
+- `absent`.
+
+Options were a text syntax first (friendlier to write, but its grammar,
+its error messages and its formatting all come before a single operator
+is proven) or the tree first (chosen: the tree is the contract every
+later syntax targets, and it is what gets hashed, versioned and fuzzed).
+
+## Decision 2: WAL events are check inputs too, not only samples
+
+A check's input can be any event in the log, not only samples:
+
+- **decisions of other checks** give composite alerts and inhibition;
+- **delivery facts** give escalation: "not acknowledged in 15 min" becomes
+  a check, so escalation stops being a separate mechanism;
+- **problems** (`CheckQuarantined`, `DeliveryFailing`, ADR 0038) let
+  gregoreo alert on itself;
+- **`ConfigApplied` and `SeriesDropped`** give change audits.
+
+Consequences that come with it:
+
+- **The check graph must be a DAG**, and a cycle is refused at load.
+- **Within a batch, evaluation is stratified** in topological order, as in
+  Datalog: deterministic, and no loops.
+- **Every event type has a defined data time.** A decision inherits its
+  causing sample's time.
+- **Event schemas are a versioned public API**, since checks now read them.
+
+## Decision 3: continuous aggregation across series, with explicit staleness
+
+Options:
+
+- **A step grid, as in PromQL**, each step closed by the watermark.
+  Predictable, and comparable with PromQL's answers step by step. But it
+  adds at least one step of latency to every decision, and a second notion
+  of time (the grid) next to the samples'.
+- **Continuous, recomputed on every sample (chosen).** Natural for
+  evaluation on arrival, and it keeps detection at milliseconds.
+
+**Incremental.** An aggregating operator keeps each series' contribution;
+a new sample subtracts the series' old contribution and adds the new one,
+in O(1), whatever the number of series.
+
+**Staleness is explicit**, a per-check parameter in data time, for example:
+
+```json
+{
+  "stale_after": "2m"
+}
+```
+
+A series drops out of an aggregate when the tenant's data time minus its
+last sample exceeds it. The drop is processed when tenant time advances,
+so it is deterministic and replays the same. The evidence names it
+("series X left the sum at T, silent for 2m"). Options were PromQL's
+implicit 5-minute lookback (a constant nobody chose for this check) or a
+parameter the check states (chosen).
+
+**Event-time skew is shown, not hidden.** Contributions can come from
+different moments: one series' newest sample may be older than another's.
+The evidence lists each contribution with its timestamp, and debounce
+smooths transient spikes such skew can cause.
+
+## Decision 4: the watermark
+
+**Definition:** a fact in the log saying "the tenant's data time has
+reached T; no samples older than T minus the allowed lateness are
+expected".
+
+It answers the single question behind three problems, time passing
+without events:
+
+- late and out-of-order samples (today: strict order, vmagent with
+  `queues=1`);
+- absent();
+- escalation timeouts.
+
+Because the watermark is a fact in the WAL, replay stays deterministic:
+a replay sees time advance at exactly the records where live did. The
+precedent is Flink's and Beam's watermarks.
+
+Its own ADR and a benchmark are planned: vmagent with `queues>1` against
+503s, measuring refused samples, changed decisions, and latency against
+the allowed lateness.
+
+## Decision 5: the config compiler (analyzer) and its process
+
+Validation becomes program analysis: cycles, the state budget, staleness,
+checks that can never fire. That is a compiler's job.
+
+**A pure analyzer library** (no IO) returns *all* diagnostics at once,
+compiler-style. Each diagnostic has:
+
+- a stable code (for example `GRG0102`);
+- a severity (error, warning, info);
+- a location (the file plus a JSON pointer);
+- a message, a hint, and a link to the ADR behind the rule.
+
+This replaces today's raise-on-first-error config loading. Options were
+keeping the first error (simple, but a config with five mistakes takes
+five round trips through CI) or all diagnostics (chosen).
+
+**`ingest` still refuses an invalid config at load**, through the same
+library: the single writer never trusts validation done outside it. One
+implementation of the rules, used in two places.
+
+**Two levels:**
+
+- **Static, with no data:** syntax, types, cycles, the state budget. Fast
+  enough for CI on every pull request.
+- **Data-aware, as its own process reading only the logs** (ADR 0032: the
+  writer's log and the audit log in, nothing written): matchers that match
+  nothing, cardinality and cost estimates, and the backtest.
+
+**The backtest.** Replay the WAL with a *proposed* config and diff its
+decisions against the recorded ones: "this change would have added 12
+alerts and removed 3 over the last 7 days". Each differing episode is
+shown in the evidence format. Deterministic replay is what makes this
+possible; promtool only tests synthetic series. It is the project's
+differential testing turned toward operators.
+
+**GitOps output:**
+
+- SARIF, a standard format that GitHub shows as pull-request annotations,
+  with no dependency in the core;
+- CLI exit codes;
+- pull-request comments and issues through an output adapter, whose
+  dependencies are isolated under `gregoreo/adapters/` and explicit in
+  config.
+
+## Order
+
+1. The shard explorer and explain (ADR 0045, planned), which fixes the
+   evidence contract.
+2. The backtest, early: data, tests and quality are what the project
+   lives on.
+3. The watermark and late samples (their own ADR and a benchmark).
+4. Splitting `store.py` and `tenant_log.py`.
+5. The check language's operators, with the static analyzer.
+
+## Consequences
+
+- One check type stays (ADR 0043). New expressiveness comes from
+  operators, not from new check types.
+- Formats, event schemas, the expression tree and diagnostic codes are
+  versioned contracts.
+- The evidence format becomes the contract every operator meets.
+- ADR 0005's "a series stopped reporting is not a check" holds until the
+  watermark exists; with it, absence is decided in data time, from a fact
+  in the log, and replays the same.
+- Escalation, placed as a wall-clock timer in `deliver` by ADR 0032's
+  amendment of 2026-12-13, becomes a check over delivery facts timed by
+  the watermark; `deliver` still sends.
+- Strict order per series (ADR 0033, docs/gotchas.md) stays until the
+  watermark's own ADR decides allowed lateness.
+- Checks are not portable to or from Prometheus as written; a translator
+  for a subset of rules stays possible.

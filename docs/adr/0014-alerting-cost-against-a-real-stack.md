@@ -1,6 +1,7 @@
 # 14. Measured against a real VictoriaMetrics + vmalert, stack against stack
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-13: the mixed workload's 3-of-5 rules
+  became `threshold` with `Samples(3)` ([0043](0043-one-check-type.md))
 - Date: 2026-12-09
 - Supersedes: the push-vs-poll cost comparison of ADR 0012
 
@@ -365,3 +366,18 @@ the readable reference, not the fast one):
   gregoreo answers 2.0 with 415 today (ADR 0033).
 - **A decoder in Rust** (ADR 0036), where a varint is a few instructions,
   not a Python call.
+
+## The mixed workload's rules change (2026-12-13)
+
+`n_of_m` is gone (ADR [0043](0043-one-check-type.md)), so the 15% of the
+mixed workload's rules that were 3-of-5 checks (`bench/rules.py`) are now
+`threshold` checks with `debounce=Samples(3)`: they fire on the third
+sample in a row above the threshold and resolve on the first one at or
+below it. On the vmalert side they were MetricsQL's `count_gt_over_time`
+over 5 scrapes; they are now `expr > t` with `for` of 2 scrapes (`(n - 1)
+* scrape`, since gregoreo counts the sample that opens the wait,
+`bench/stack.py`). Both sides evaluate a different rule than before, and
+the plain range query is cheaper for VictoriaMetrics than
+`count_gt_over_time` was. So stack charts and numbers from before and
+after this change are not directly comparable; the numbers in this ADR
+were all measured before it.

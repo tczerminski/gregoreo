@@ -76,6 +76,13 @@ for a moment after a roll; growing means a build keeps failing (see
 *head-of-line blocking*). `TimeSeriesStore.compaction_backlog`.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Backtest (planned).** Replaying the WAL with a proposed config and
+diffing its decisions against the recorded ones ("this change would have
+added 12 alerts and removed 3 over the last 7 days"), with evidence for
+each differing alert. Possible because replay is deterministic. Run by the
+analyzer's data-aware level, a process that only reads the logs.
+→ [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+
 **Block (`COL_BLOCK`).** One series' samples, at most `MAX_BLOCK_SAMPLES`, as
 two columns (timestamps, values) encoded by the column codec. Blocks are
 packed into `COL_BLOCK` records, so a record holds many blocks; a block
@@ -121,10 +128,19 @@ parameter and it is a new identity, which starts fresh. Not the name alone:
 two versions of `cpu_high` are two identities.
 → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
-**Check type.** The rule a check follows: `threshold` (`ThresholdCheck`) or
-`n_of_m` (`NOfMCheck`), the `"type"` of a check's JSON file. A type defines
-its initial state, how one sample moves it, and a codec for its snapshot
-section. → [`config.py`](../gregoreo/config.py)
+**Check language (planned).** gregoreo's own rule language, not PromQL
+(PromQL lives only in the `query` process). A check is a pipeline of
+operators over log events (samples and other facts, such as other checks'
+decisions or deliveries) ending in the threshold phase machine with its
+debounce. Written as a JSON expression tree first; a text syntax later
+compiles to the same tree. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+
+**Check type.** The rule a check follows, the `"type"` of a check's JSON
+file. There is one: `threshold` (`ThresholdCheck`). A type defines its
+initial state, how one sample moves it, and a codec for its snapshot
+section. New expressiveness is planned as operators feeding this type, not
+as new types. → [ADR 0043](adr/0043-one-check-type.md),
+[`config.py`](../gregoreo/config.py)
 
 **`CheckRemoved`.** The notification that closes every alert of an identity
 a config no longer lists, at the LSN of that `ConfigApplied`. A receiver
@@ -195,6 +211,14 @@ and posts the slices and the commit to the writer thread. Enforces
 `TIMEOUT_S` and `RETRY_AFTER_S`. Not the builder; it writes nothing itself.
 → [ADR 0040](adr/0040-compacted-segments.md), [`compactor.py`](../gregoreo/infrastructure/compactor.py)
 
+**Config compiler, analyzer (planned).** The library that checks a config
+and its checks and returns every diagnostic at once, compiler-style, in
+place of today's raise-on-first-error loading. Static (syntax, types,
+cycles, the state budget; fast enough for CI) and data-aware (matchers
+that match nothing, cost estimates, the backtest; its own process reading
+the logs). `ingest` refuses an invalid config through the same library.
+→ [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+
 **`ConfigApplied`.** The fact that says which check identities the store
 runs from its LSN on (and the config repo's commit). Written when the set
 changes. Identities that left get a `CheckRemoved`; new ones announce
@@ -219,11 +243,21 @@ struct-of-arrays in an entity-component-system style, not a map of objects
 per series. Not how the Python version is written: that one is for human
 readers. → [ADR 0036](adr/0036-target-language-rust.md), amendment
 
-**Debounce (`for_duration`, `resolve_for`).** How long a `threshold` check's
-condition must hold, in data time, before it fires (`for_duration`) or
-resolves (`resolve_for`). Meanwhile the series is PENDING (or still FIRING,
-while resolving). `n_of_m` debounces by count instead (n of the last m
-samples). → [ADR 0005](adr/0005-data-time-in-checks.md),
+**Debounce (`debounce`, `resolve_debounce`; `Samples`, `Duration`).** How
+long a `threshold` check's condition must hold before the series fires
+(`debounce`) or resolves (`resolve_debounce`). Meanwhile the series is
+PENDING (or RESOLVING, still FIRING to the outside), with a window: its
+first sample's time and its count of samples. Each debounce is `None` (no
+wait), `Samples(n)` (the n-th sample in a row on the same side, the one
+that opened the window counted as the first, so `Samples(1)` is the same
+as no debounce) or `Duration(ms)` (a sample at least `ms` of data time
+after the window's first). In a check file, an integer is a count and a
+string like `"30s"` a duration. Counted **per series**: each series has
+its own window, so `debounce: 3` means three samples of that series. A
+NaN neither counts nor breaks a window; a gap past `max_gap` restarts it
+at 1. → [ADR 0043](adr/0043-one-check-type.md),
+[ADR 0005](adr/0005-data-time-in-checks.md),
+[`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
 [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py)
 
 **`Delivered`.** The domain fact a delivery round writes: each notification
@@ -241,6 +275,12 @@ that wall-clock timers stay out of `ingest`.
 when delivery starts failing (the first failed round after a good one) and
 when it works again; only the transitions, not every failed round. Shown
 at `/status`. → [ADR 0038](adr/0038-problems-are-facts.md)
+
+**Diagnostic (planned).** One finding of the config analyzer: a stable
+code (for example `GRG0102`), a severity (error, warning, info), a
+location (the file and a JSON pointer), a message, a hint and a link to
+the ADR behind the rule. Also written as SARIF for pull-request
+annotations. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
 **Disk limit (`max_disk_bytes`).** An optional cap on a tenant's bytes on
 disk. Over it, the oldest closed segment is deleted even within its TTL,
@@ -481,8 +521,8 @@ directory, every append synced. The core sees only the protocol.
 [ADR 0039](adr/0039-the-disk-medium.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
-sample and the LSN it was written at, in every snapshot (codec version 4,
-about 17 bytes per series), so `latest` answers after a start that read
+sample and the LSN it was written at, in every snapshot (since codec
+version 4, about 17 bytes per series), so `latest` answers after a start that read
 only the hot tail. A replay seeds the registry with it at its first
 segment (`SeriesRegistry.restore_newest`); live, a snapshot takes it from
 `SeriesRegistry.newest_samples()`. A series can have a newest time and no
@@ -498,10 +538,16 @@ resolved when its last stops. `independent_by: ["cluster"]` makes one
 alert per value of the listed labels (a *group*).
 → [ADR 0028](adr/0028-a-check-is-one-alert.md), [docs/checks.md](checks.md)
 
+**Operator (planned).** One step of a check's expression in the check
+language, for example `increase`/`rate`, `ratio` by a key, or `absent`.
+Each declares its data-time semantics, its state bound per key (so a
+check's cost is known at load, and one over budget is refused) and the
+evidence it contributes to an explanation. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+
 **Pending (`store.pending`).** Notifications decided but not yet accepted by
 the notifier, in LSN order. Kept in every snapshot, so a restart still owes
 them. Not the PENDING series state of a check (a series waiting out its
-`for_duration`). → [ADR 0006](adr/0006-at-least-once-delivery.md)
+`debounce`). → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
 **Physical hash.** The sha256 over a `.col`'s records as written, carried
 in `COL_END` and named by its `SegmentCompacted`. Integrity of the file,
@@ -674,6 +720,13 @@ process, started by spawn (a fresh Python interpreter, not a fork of
 `ingest`), so the build's CPU work doesn't hold the GIL against the writer.
 It exits with `ingest`. → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Staleness (`stale_after`, planned).** In continuous aggregation across
+series, the data-time silence after which a series drops out of an
+aggregate: when the tenant's data time minus the series' last sample
+exceeds it. A parameter each check states, not an implicit lookback; the
+drop is processed as tenant time advances, so it replays the same, and the
+evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+
 **Stream (`COL_RECORDS`, `COL_FRAME`).** The `.col`'s non-sample parts, each
 one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
 every record that isn't samples, FRAME says how to interleave them with
@@ -752,6 +805,15 @@ tail's samples to build its state. Decisions made during warm-up are
 discarded, not delivered; a config-added check then announces where it
 ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
+
+**Watermark (planned).** A fact in the log that says a tenant's data time
+has reached T, so no samples older than T minus the allowed lateness are
+expected. It is how gregoreo can tell that time passed with no events
+arriving, which `absent`, escalation timeouts and late samples all depend
+on. Deterministic, because it is in the WAL: a replay sees time advance at
+the same records live did. Today there is none: samples must arrive in
+strict order per series (vmagent with `-remoteWrite.queues=1`). Its own
+ADR is planned. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 4: the watermark"
 
 **Writer thread.** The one thread that calls the store: it merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between

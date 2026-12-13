@@ -2,7 +2,8 @@
 
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
   (the seed is the hot tail's snapshot; the check of every snapshot moves
-  to `verify`)
+  to `verify`); amended 2026-12-13 for [0043](0043-one-check-type.md) (the
+  debounce example, counted as a count debounce now counts)
 - Date: 2026-12-11
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (a second configuration recorded in the log),
@@ -20,6 +21,9 @@ Take replicas scraping 3 s apart every 15 s. Their samples interleave as A@0,
 B@3, A@15, B@18, and every one is strictly later than the last, so all are
 accepted. A check with `debounce: 3` would then fire after about 18 s instead
 of 45 s, on values from two different sources.
+(2026-12-13: counted as ADR [0043](0043-one-check-type.md) counts, with the
+sample that opens the wait as the first, that is 15 s (A@0, B@3, A@15)
+instead of 30 s; the point stands.)
 
 ## Terms
 
@@ -250,3 +254,14 @@ change:
 The recovery checks under "Consequences" keep their refusal tests, now run
 on the full read; the local start's own refusals have theirs
 (`tests/test_local_recovery.py`).
+
+## Amendment (2026-12-13): a count debounce, as ADR 0043 counts it
+
+ADR [0043](0043-one-check-type.md) made a check's debounce either a count
+of samples or a duration, with the sample that opens the wait counted as
+the first. The Context's example assumed the count started after the
+first sample: counted as now, `debounce: 3` over one replica every 15 s
+fires 30 s after the first sample, and over both replicas interleaved
+(A@0, B@3, A@15) after 15 s. A count is a duration that depends on how
+many samples arrive, which is why a leader per cluster matters to checks:
+with one stream per cluster, a count counts real scrapes (docs/gotchas.md).

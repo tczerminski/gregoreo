@@ -9,7 +9,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0002 | [WAL record format: LSN is the byte offset, CRC covers LSN and type](0002-wal-record-format.md) | Accepted |
 | 0003 | [Sync every record; a torn tail is cut off, anything else is corruption](0003-sync-every-record-and-torn-tail-recovery.md) | Accepted |
 | 0004 | [Series are defined once in the log; samples carry a numeric ID](0004-series-definitions-and-ids.md) | Accepted |
-| 0005 | [Checks measure time from sample timestamps; NaN is no data](0005-data-time-in-checks.md) | Accepted |
+| 0005 | [Checks measure time from sample timestamps; NaN is no data](0005-data-time-in-checks.md) | Accepted; amended 2026-12-13: debounce is a count or a duration, 0043; absence decidable through a watermark, 0044 (planned) |
 | 0006 | [Check decisions are delivered at least once](0006-at-least-once-delivery.md) | Accepted; a stuck delivery made visible by 0038 |
 | 0007 | [A projection whose apply raises is quarantined](0007-quarantine.md) | Accepted; refined by 0038 (a quarantine is a fact in the log) |
 | 0008 | [Delivery position in a cursor file next to the log](0008-delivery-cursor-file.md) | Superseded by 0009 |
@@ -18,7 +18,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0011 | [Route samples only to the projections that select their series](0011-route-samples-per-series.md) | Accepted |
 | 0012 | [Push vs poll benchmark on a virtual clock, validated in real time](0012-benchmark-methodology.md) | Accepted; cost comparison superseded by 0014 |
 | 0013 | [Group commit as one WAL record per batch](0013-group-commit-one-record-per-batch.md) | Accepted; refined 2026-12-11 |
-| 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted; rerun on the disk medium 2026-12-12 (0039); compacted bytes per sample, 0040; its memory numbers predate local recovery, 0042; where ingest's CPU goes, 2026-12-13 |
+| 0014 | [Measured against a real VictoriaMetrics + vmalert, stack against stack](0014-alerting-cost-against-a-real-stack.md) | Accepted; rerun on the disk medium 2026-12-12 (0039); compacted bytes per sample, 0040; its memory numbers predate local recovery, 0042; where ingest's CPU goes, 2026-12-13; the 3-of-5 rules became `threshold` with `Samples(3)`, 2026-12-13 (0043) |
 | 0015 | [HTTP ingestion: Prometheus' text format, one request per batch](0015-http-ingestion-prometheus-text.md) | Accepted; refined by 0033 |
 | 0016 | [Benchmarks run in CI; the README shows the latest master's charts](0016-benchmarks-in-ci-charts-in-the-readme.md) | Accepted |
 | 0017 | [Delivered is a domain event: what, to whom, how, where, when](0017-delivered-is-a-domain-event.md) | Accepted |
@@ -32,17 +32,19 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0025 | [The log is split into segments; series live on in a catalog](0025-segments-and-series-catalog.md) | Accepted; segment frame and rolling refined by 0027, drops in the catalog by 0030, a second form of a closed segment by 0040 |
 | 0026 | [Config comes from the repo; identity is name and content hash; ConfigApplied is in the log](0026-config-from-the-repo-identity-and-config-applied.md) | Accepted; closing of runtime-subscribed checks and alert level by 0028 |
 | 0027 | [Every segment begins with a header and a snapshot; recovery starts from the newest](0027-snapshot-at-the-start-of-each-segment.md) | Accepted; pending order and an announcement's missing value refined by 0028; repairs deferred to `finish_recovery` by 0038; head and chain kept through compaction, 0040; amended 2026-12-12: a start reads the hot tail, the oldest replayed `PREV_HASH` anchored by the manifest (0042) |
-| 0028 | [A check is one alert; `independent_by` splits it](0028-a-check-is-one-alert.md) | Accepted; closing by a dropped series refined by 0030 |
+| 0028 | [A check is one alert; `independent_by` splits it](0028-a-check-is-one-alert.md) | Accepted; closing by a dropped series refined by 0030; amended 2026-12-13: one check type, its debounce a count or a duration, 0043 |
 | 0029 | [Retention: a TTL per tenant, segments deleted at the roll](0029-retention-ttl-per-tenant.md) | Accepted; refined: the disk limit leaves out the audit log, 0031; checks warm up from the hot tail, 0040; amended 2026-12-12: the live store answers what a restart would; amended 2026-12-12: every deletion a fact, resends at the hot tail's boundary, a start never rolls (0042) |
 | 0030 | [Dropping series: a record in the log, and the alerts it closes say so](0030-dropping-series.md) | Accepted |
 | 0031 | [The audit log: every domain fact but raw data, kept past retention](0031-audit-log.md) | Accepted; `SegmentCompacted` audited, 0040; amended 2026-12-13: hash-linked chunks, and every event in the WAL with the audit built by its own process (planned) |
 | 0032 | [Writes and alerting, and queries, are separate processes with separate SLAs](0032-serve-and-query-are-separate-processes.md) | Accepted (direction); the format and read API it will read, 0040; amended 2026-12-13: `serve` renamed `ingest`, and the split goes down to the data structures (planned) |
 | 0033 | [Remote write ingestion: Prometheus remote write 1.0, decoded by hand](0033-remote-write-ingestion.md) | Accepted; refined: label rules shared, 0037 |
-| 0034 | [HA pairs: a leader per cluster, recorded in the log; label names](0034-ha-pairs-a-leader-per-cluster.md) | Accepted; amended 2026-12-12: the seed is the hot tail's snapshot, the check of every snapshot moves to `verify` (0042) |
+| 0034 | [HA pairs: a leader per cluster, recorded in the log; label names](0034-ha-pairs-a-leader-per-cluster.md) | Accepted; amended 2026-12-12: the seed is the hot tail's snapshot, the check of every snapshot moves to `verify` (0042); amended 2026-12-13: the debounce example counted as 0043 counts |
 | 0035 | [Label names: `gregoreo_` for ours that stay in the data, `__x__` for ones never stored](0035-label-names-gregoreo-prefix-and-dunder.md) | Accepted |
 | 0036 | [The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle](0036-target-language-rust.md) | Accepted; amended 2026-12-12: Python for readers, Rust data-oriented and fast |
 | 0037 | [Labels are normalized by one rule on every ingest path, and the store refuses an empty value](0037-labels-normalized-at-ingest.md) | Accepted |
 | 0038 | [Problems are facts: in the log, in the audit, and at `/status`](0038-problems-are-facts.md) | Accepted; amended 2026-12-12: the pre-pass reads the hot tail (0042) |
 | 0039 | [The disk medium: a directory of WAL files, one composition root, `python -m gregoreo ingest`](0039-the-disk-medium.md) | Accepted; supersedes the single-file mode; `WalCorrupted`'s exit code open |
-| 0040 | [Compacted segments: closed history as columns, built in a child, committed by a fact](0040-compacted-segments.md) | Accepted; amended 2026-12-12: a start expands no `.col`, `SegmentCompacted` carries the size, a range read frames its record (0042) |
+| 0040 | [Compacted segments: closed history as columns, built in a child, committed by a fact](0040-compacted-segments.md) | Accepted; amended 2026-12-12: a start expands no `.col`, `SegmentCompacted` carries the size, a range read frames its record (0042); amended 2026-12-13: `threshold` is the only check type (0043) |
 | 0042 | [Local recovery: a start reads the hot tail, memory is the hot tail, `gregoreo verify` reads the rest](0042-local-recovery.md) | Accepted |
+| 0043 | [One check type: `threshold`, debounced by a count of samples or a duration](0043-one-check-type.md) | Accepted; removes `n_of_m` |
+| 0044 | [The check language and the config compiler](0044-the-check-language-and-the-config-compiler.md) | Accepted as direction; every part planned |

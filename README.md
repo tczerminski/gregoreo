@@ -113,9 +113,21 @@ Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
 ```sh
 git clone https://github.com/tczerminski/gregoreo.git && cd gregoreo
 mkdir -p config/checks data
-echo '{"retention": "15d"}' > config/tenant.json
-echo '{"type": "threshold", "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9}' \
-  > config/checks/cpu_high.json
+cat > config/tenant.json <<'JSON'
+{
+  "retention": "15d"
+}
+JSON
+cat > config/checks/cpu_high.json <<'JSON'
+{
+  "type": "threshold",
+  "name": "cpu_high",
+  "matcher": {
+    "__name__": "cpu"
+  },
+  "threshold": 0.9
+}
+JSON
 uv run python -m gregoreo ingest --config config --data data
 ```
 
@@ -223,10 +235,14 @@ Each line in detail in [docs/features.md](docs/features.md).
 - **Remote write ingestion** from Prometheus and vmagent, decoded by hand
   with the standard library, plus the Prometheus text format
   ([ADR 0033](docs/adr/0033-remote-write-ingestion.md)).
-- **Threshold checks with debounce** (`"type": "threshold"`): `for_duration`
-  and `resolve_for` in data time, never the wall clock
-  ([ADR 0005](docs/adr/0005-data-time-in-checks.md),
-  [docs/checks.md](docs/checks.md)).
+- **One check type, threshold with debounce** (`"type": "threshold"`):
+  `debounce` and `resolve_debounce`, each a count of samples per series or
+  a duration in data time, never the wall clock
+  ([ADR 0043](docs/adr/0043-one-check-type.md),
+  [0005](docs/adr/0005-data-time-in-checks.md),
+  [docs/checks.md](docs/checks.md)). Rates, aggregation across series and
+  absence are planned as a check language
+  ([ADR 0044](docs/adr/0044-the-check-language-and-the-config-compiler.md)).
 - **HA pairs of scrapers**: one leader per cluster, failover in data time
   ([ADR 0034](docs/adr/0034-ha-pairs-a-leader-per-cluster.md)).
 - **Audit log**: every decision with the sample that caused it, never

@@ -2,7 +2,8 @@
 
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
   (a start expands no `.col`; `SegmentCompacted` carries the size; the
-  rule a range read holds a record to)
+  rule a range read holds a record to); noted 2026-12-13: `threshold` is
+  the only check type ([0043](0043-one-check-type.md))
 - Date: 2026-12-12
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
   forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
@@ -434,7 +435,9 @@ in.
   restart**: the samples that opened its alert may lie before the hot tail.
   No production type lacks a codec (`ThresholdCheck` and `NOfMCheck` both
   have one). Documented here, not guarded: a guard would refuse a check
-  type for a defect none has.
+  type for a defect none has. (2026-12-13: `NOfMCheck` is removed, and
+  `ThresholdCheck`, the only type, has a codec; ADR
+  [0043](0043-one-check-type.md).)
 
 ### The read API
 

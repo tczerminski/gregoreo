@@ -9,8 +9,8 @@ A check works on two levels, and keeping them apart is the point of this
 page:
 
 1. **Evaluation, per series.** Is *this* series breaking the rule? Every
-   series has its own state (`ok`, `pend`, `FIRE`), its own clock for
-   `for_duration` / `resolve_for`, its own warm-up.
+   series has its own state (`ok`, `pend`, `FIRE`), its own window for
+   `debounce` / `resolve_debounce`, its own warm-up.
 2. **The alert, per check.** What the check tells the world. By default a
    check is **one alert**: it fires once, when its first series fires, and
    resolves once, when its last firing series returns to `ok`. With
@@ -32,9 +32,33 @@ These are marble diagrams: time runs left to right, one column per scrape
 | `○` | the alert resolves: one notification, OK |
 | `✕` | the series is dropped (by an operator); its row ends |
 
-The check in every diagram: `cpu > 90`, `for_duration = 10 s` (a series
-fires on its second sample in a row above 90), `resolve_for = 0` (it
+The check in every diagram: `cpu > 90`, `debounce = "10s"` (a series
+fires on its second sample in a row above 90), no `resolve_debounce` (it
 returns to `ok` on its first sample at or below).
+
+## Debounce: a count of samples or a duration
+
+`threshold` is the only check type
+([ADR 0043](adr/0043-one-check-type.md)). It waits before firing
+(`debounce`) and before resolving (`resolve_debounce`), each in one of two
+forms, or not at all when the key is left out:
+
+- **A count of samples**, a JSON integer (`Samples(n)` in code): the n-th
+  sample in a row on the same side of the threshold. The sample that
+  opens the wait counts as the first, so `debounce = 2` fires on the
+  second sample above, and `debounce = 1` is the same as no debounce.
+- **A duration**, a string like `"500ms"`, `"10s"`, `"5m"` or `"1h"`
+  (`Duration(ms)`): a sample at least that long, in data time, after the
+  wait's first.
+
+Both are **per series**: each series counts its own samples and keeps its
+own window (see "Why evaluation stays per series" below). At the 10 s
+scrape of these diagrams, `debounce = 2` and `debounce = "10s"` decide the
+same. They stop being the same when the scrape interval changes: a count
+is a duration that depends on the scrape interval
+([gotchas](gotchas.md#a-count-debounce-is-a-duration-that-depends-on-the-scrape-interval)).
+A NaN sample neither counts nor breaks a wait, and with `max_gap` a sample
+after a longer silence starts the wait again at 1.
 
 ## One alert per check (the default)
 
@@ -88,15 +112,16 @@ sent there. An alert-level hold-off (wait a moment before resolving, in
 case another series fires) would hide the difference, at the price of
 delaying every resolve and of state that waits for data that may never
 come. It is not built.
-What closes the gap instead is the series' own `resolve_for`, next.
+What closes the gap instead is the series' own `resolve_debounce`, next.
 
-## Handing over between series: `resolve_for`
+## Handing over between series: `resolve_debounce`
 
-A series leaving `FIRE` waits `resolve_for` before it returns to `ok`;
+A series leaving `FIRE` waits `resolve_debounce` before it returns to `ok`;
 until then it still counts as firing (its state shows `FIRE`). That same
 wait lets the alert pass from one series to the next without resolving.
-The check here: `for_duration = 10 s`, `resolve_for = 20 s` (a series
-returns to `ok` once it has been at or below 90 for 20 s):
+The check here: `debounce = "10s"`, `resolve_debounce = "20s"` (a series
+returns to `ok` once it has been at or below 90 for 20 s; at this scrape,
+`resolve_debounce = 3` is the same):
 
 ```
 t (s)                     0     10    20    30    40    50    60    70
@@ -109,12 +134,12 @@ alert: firing             0     0     1     1     1     2     1     1
 ```
 
 - **t=40**: a drops to 90 or below, but stays firing while its
-  `resolve_for` runs. b goes `pend`.
+  `resolve_debounce` runs. b goes `pend`.
 - **t=50**: b fires. The alert is already firing: nothing is sent.
 - **t=60**: a's 20 s are up and it returns to `ok`. b is still firing, so
   the alert stays firing: nothing is sent.
 
-The same samples with `resolve_for = 0`: a returns to `ok` at t=40, before
+The same samples with no `resolve_debounce`: a returns to `ok` at t=40, before
 b fires, so the alert resolves and fires again:
 
 ```
@@ -131,24 +156,34 @@ The handover is seamless when the new series fires before the old one
 returns to `ok`:
 
 ```
-b's first sample above + b's for_duration  <  a's first sample below + a's resolve_for
+b's first sample above + b's debounce  <  a's first sample below + a's resolve_debounce
 ```
 
-Here 40 + 10 < 40 + 20. If both happen at the same timestamp, the order in
+Here 40 + 10 < 40 + 20 (both debounces as durations; a count stands for
+its samples' span). If both happen at the same timestamp, the order in
 which the samples are written decides (previous section). So to keep
-an alert open across a handover, set `resolve_for` to at least the time
-between the old series recovering and the new one breaking, plus
-`for_duration`. A longer `resolve_for` delays every resolve by as much,
+an alert open across a handover, set `resolve_debounce` to at least the
+time between the old series recovering and the new one breaking, plus
+`debounce`. A longer `resolve_debounce` delays every resolve by as much,
 and that is the trade-off you are choosing.
 
 ## One alert per label value: `independent_by`
 
 ```json
-{"type": "threshold", "name": "cpu_high", "matcher": {"job": "api"},
- "threshold": 90, "for_duration": 10000, "independent_by": ["cluster"]}
+{
+  "type": "threshold",
+  "name": "cpu_high",
+  "matcher": {
+    "job": "api"
+  },
+  "threshold": 90,
+  "debounce": "10s",
+  "independent_by": [
+    "cluster"
+  ]
+}
 ```
 
-(Durations in check files are in milliseconds, like sample timestamps.)
 Series are grouped by the values of the listed labels; each group is its
 own alert, firing and resolving independently of the others.
 
@@ -180,8 +215,8 @@ announced.
 
 ## Why evaluation stays per series
 
-The same check, but `for_duration = 20 s` (a series fires on its third
-sample in a row above 90):
+The same check, but `debounce = "20s"` (a series fires on its third
+sample in a row above 90; at this scrape, `debounce = 3` is the same):
 
 ```
 t (s)                     0     10    20    30    40    50    60    70
@@ -194,17 +229,18 @@ alert: firing             0     0     0     0     0     0     0     0
 ```
 
 Some host was above 90 from t=10 to t=40, but no host was above 90 for
-20 s. "Above for 20 s" is a fact about one series' history. If the check
+20 s, nor for three samples in a row. "Above for 20 s" and "above for 3
+samples" are facts about one series' history. If the check
 kept one shared state, a's two samples and b's two samples would add up to
 four in a row, and it would fire on something that never happened. So the
 alert is built *from* per-series evaluations; it never replaces them.
 
 A shared clock also gets weaker as the alert grows. With a thousand series,
 at almost any moment some series has a short spike, and the spikes overlap.
-So "some series above 90" holds all the time, and a shared `for_duration`
+So "some series above 90" holds all the time, and a shared `debounce`
 would let it through, although no host has a problem. Per series,
-`for_duration` filters spikes the same way for two series or for two
-thousand. That is also how Prometheus counts `for`: per alert instance,
+`debounce` filters spikes the same way for two series or for two
+thousand, whether it counts samples or measures time. That is also how Prometheus counts `for`: per alert instance,
 before Alertmanager groups the instances into one notification.
 
 ## A removed or changed check
