@@ -122,6 +122,16 @@ transitions. It judges each sample in the write path, as soon as the
 sample is durable. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [`checks/base.py`](../gregoreo/domain/checks/base.py)
 
+**Check contract.** What every check is: a pure in-memory function
+`(state, event) -> (new state, decisions)`, with no I/O, no clock, no
+randomness and no threads. Its time comes only from facts; its whole
+input is in the log, its whole output its state and decisions. Held by
+an import allowlist that `tests/test_check_purity.py` enforces; binds
+future Wasm plugins and the Rust port too. →
+[ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
+"Decision 8: the check contract",
+[`tests/test_check_purity.py`](../tests/test_check_purity.py)
+
 **Check identity (`name@version`).** What a running check is known by: its
 name and a 16-hex-char hash of its definition (`Check.identity`). Change any
 parameter and it is a new identity, which starts fresh. Not the name alone:
@@ -409,6 +419,15 @@ position (which segments), not by time.
 record offset, place within the record, count, time and value ranges. A
 range read finds its blocks here, from `COL_END`, without reading the
 others. `expand` checks it against the blocks. → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
+
+**Ingest port (planned).** `ingest`'s one inbound port: typed
+submissions (sample batches, check definitions, wall-clock ticks, TTL
+drops, later acknowledgements) that become facts in the WAL or a refusal
+with diagnostics, each kind validated its own way (the admission gate,
+the analyzer). Adapters translate protocols into submissions: remote
+write and the text import for samples today, files for definitions.
+→ [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
+"Decision 7: one ingest port"
 
 **Ingest (`python -m gregoreo ingest`; code name `_ingest` in `__main__.py`).** The process that ingests, writes,
 runs checks, delivers and compacts, for one tenant. The *write* side of
@@ -822,11 +841,12 @@ ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 
 **Wall-clock tick (planned).** A fact in the log that says "the wall clock
 read T", reported to `ingest` by `deliver`, for example every 10 s per
-tenant. The only wall time a check can see: no check reads a wall clock,
-and in `ingest` the wall clock decides only at the gate, whether a
-sample enters the log (the admission window, ADR 0029), never anything
-after the log; TTL eviction and the `at` stamps act on storage and
-metadata, not on check decisions. Escalation ("nobody
+tenant. The wall clock may decide only which facts are written to the
+log (a sample admitted at the gate, a TTL `SeriesDropped`, a tick); no
+check reads a clock, and a check sees wall time only as a fact's content.
+Today `ingest` still decides TTL drops itself at a roll, a temporary
+exception; the target is `compact` deciding them and reporting them, so
+the wall clock lives only in the edge processes. Escalation ("nobody
 acknowledged in 15 min") is a check over delivery facts timed by these
 ticks, never by a timer, so it replays and backtests like any decision.
 Not the *watermark*: a tick measures how much time has passed for people,

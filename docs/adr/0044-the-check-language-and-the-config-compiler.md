@@ -12,7 +12,9 @@
   escalation timeouts become checks over delivery facts, timed by
   wall-clock ticks that `deliver` reports),
   [0033](0033-remote-write-ingestion.md) and the strict order of samples
-  per series (late samples, through the watermark)
+  per series (late samples, through the watermark),
+  [0029](0029-retention-ttl-per-tenant.md) (TTL drops decided by
+  `compact` and reported to `ingest`)
 - Related: 0045 (planned: explain and the shard explorer, which fixes the
   evidence contract every operator meets)
 
@@ -230,21 +232,36 @@ about how much time has passed for people, which data time does not
 measure: a tenant whose senders stopped has no data time moving at all,
 and that is exactly when someone must be paged.
 
-**Definition:** a fact in the log saying "the wall clock read T". The
-wall clock that checks may see lives in `deliver` (ADR 0032's amendment
-of 2026-12-13). `ingest` reads one too, under one invariant: the wall
-clock may decide only at the gate, whether a sample enters the log (the
-admission window: too old for retention or too far in the future; ADR
-0029); it never decides anything after the log. What passed the gate is
-in the WAL, so replay sees exactly the same input. No check reads a wall
-clock; TTL eviction and the `at` stamps on facts act on storage and
-metadata, not on check decisions. Planned direction (2026-12-13):
-`ingest`'s remaining wall-clock uses are expected to leave it; retention
-deletion and eviction move to the `compact` process, and the gate is the
-only wall-clock use meant to stay. `deliver` reports a tick to `ingest`
-periodically, for example every 10 s per tenant, and `ingest` writes it
-like any reported event. Escalation is a check over delivery facts whose
-time comes from these ticks, never from a timer.
+**Definition:** a fact in the log saying "the wall clock read T".
+`deliver` reports a tick to `ingest` periodically, for example every
+10 s per tenant, and `ingest` writes it like any reported event.
+Escalation is a check over delivery facts whose time comes from these
+ticks, never from a timer.
+
+Where the wall clock may decide, in three layers:
+
+- **Principle.** The wall clock may decide only *which facts are written
+  to the log*: admitting a sample at the gate (the admission window: too
+  old for retention or too far in the future, ADR 0029), a TTL
+  `SeriesDropped`, a wall-clock tick from `deliver`. Everything computed
+  from the log, checks included, reads no clock. A check may see wall
+  time only as the content of a fact (a tick's T, a drop's `at`), never
+  as a clock reading. What was written is in the WAL, so replay sees
+  exactly the same input and decides the same.
+- **Today.** `ingest` itself decides the TTL series drop at a roll
+  (`_retain` in `application/store.py`): it drops series whose newest
+  sample is older than wall clock minus the TTL and records
+  `SeriesDropped`, and a check resolves a firing alert on that fact
+  (`Cause.SERIES_DROPPED`), stamped with the fact's wall-clock `at`. This
+  follows the principle (the clock decided a fact), but it is a
+  temporary exception to the target below: a wall-clock decision inside
+  the writer other than its gate.
+- **Target (planned, 2026-12-13).** `compact` decides TTL drops by the
+  wall clock and reports them to `ingest`, the single writer (ADR 0032),
+  which records `SeriesDropped` as a fact: the same pattern as
+  `deliver`'s ticks. The admission gate is then `ingest`'s only own
+  wall-clock use. The wall clock lives only in the edge processes:
+  `deliver` for human time, `compact` for storage time.
 
 Options:
 
@@ -255,13 +272,13 @@ Options:
 - **Escalation timed by the data-time watermark.** One fact kind fewer,
   but the wrong clock: no samples is not the same as no time. A silent
   tenant would never escalate.
-- **Wall-clock ticks as facts (chosen).** No check reads a wall clock,
-  and the wall clock decides nothing after the log, only at the gate
-  (ADR 0032 holds): the ticks are the only wall time a check can see; escalation is a check with phases and evidence
-  (Decision 2 holds); replay and backtest of escalation are deterministic,
-  because the ticks are in the WAL. The cost is small extra WAL records,
-  about one per 10 s per tenant, and an escalation's precision is one
-  tick interval.
+- **Wall-clock ticks as facts (chosen).** No check reads a wall clock:
+  the clock decides only which facts are written, and a check sees a
+  tick's time as the content of a fact (ADR 0032 holds). Escalation is a
+  check with phases and evidence (Decision 2 holds); replay and backtest
+  of escalation are deterministic, because the ticks are in the WAL. The
+  cost is small extra WAL records, about one per 10 s per tenant, and an
+  escalation's precision is one tick interval.
 
 So there are two distinct facts about time:
 
@@ -318,6 +335,91 @@ differential testing turned toward operators.
   dependencies are isolated under `gregoreo/adapters/` and explicit in
   config.
 
+## Decision 7: one ingest port (planned)
+
+`ingest` is the log's single writer (ADR 0032). It gets **one inbound
+port**, in the hexagonal sense: a typed submission goes in, and either
+facts in the WAL or a refusal with diagnostics come out. The kinds of
+submission:
+
+- sample batches;
+- check definitions;
+- wall-clock ticks from `deliver` (Decision 5);
+- TTL drops from `compact` (planned, Decision 5);
+- later, acknowledgements.
+
+Each kind has its own validation: the admission gate for samples, the
+analyzer (Decision 6) for definitions. Nothing reaches a check except
+through this port and the log.
+
+**Inbound adapters translate a protocol into submissions.**
+
+- Samples: Prometheus remote write 1.0 (`POST /api/v1/write`, exists),
+  the Prometheus text format (`POST /api/v1/import/prometheus`, the path
+  VictoriaMetrics uses, exists), and the in-process Python API
+  (`store.append`, exists); gRPC, OTLP metrics, Kafka or files are
+  planned.
+- Definitions: files in a repository, i.e. GitOps (the config directory
+  read at start, exists); a CLI, an HTTP API and gRPC are planned.
+
+Adapters with dependencies (gRPC, Kafka) live isolated under
+`gregoreo/adapters/<kind>/<name>/` and are enabled explicitly in config,
+like the output adapters; the core stays free of dependencies.
+
+**A definition takes effect from its fact.** An accepted definition is a
+fact in the WAL, written through the single writer; the check applies
+from that fact's LSN, so a replay switches it on at exactly the same
+record. A refused one returns the analyzer's diagnostics and writes
+nothing. Whether a newly loaded check also evaluates history before its
+LSN is open: that is the backtest's job (Decision 6), and how its result
+would reach live state is not decided.
+
+Options:
+
+- **An entry point per protocol, each writing on its own.** Rejected:
+  every entry point repeats the validation, and one that forgets a rule
+  bypasses the gate.
+- **Two ports, one for samples and one for definitions.** Rejected: the
+  same single writer and the same outcome (facts or diagnostics), so a
+  second port only splits the gate in two.
+- **One port with typed submissions (chosen).** One gate, one outcome
+  shape, and a new protocol is an adapter, not a new path into the log.
+
+## Decision 8: the check contract
+
+A check is a pure, in-memory function: `(state, event) -> (new state,
+decisions)`. No I/O, no clock, no randomness, no threads. Its time comes
+only from facts (sample timestamps, the watermark, wall-clock ticks).
+Its whole input is in the log; its whole output is its state and its
+decisions. That is what makes replay, backtest and explain give the same
+answer as the live run.
+
+The same contract binds future Wasm plugins at decision points and the
+Rust port: there it is the boundary for differential testing, where the
+Python checks are the oracle fed the same events.
+
+How it is held. Options:
+
+- **Review only.** Rejected: a contract that holds until the first busy
+  review.
+- **A denylist of imports (`time`, `random`, `os`, ...).** Rejected: a
+  denylist is always incomplete. `uuid` reads the clock and randomness,
+  `secrets` randomness, `logging` the clock; a module nobody listed
+  passes.
+- **An allowlist of imports, enforced by a test (chosen).**
+  `tests/test_check_purity.py` scans every module under
+  `gregoreo/domain/checks/` with `ast`, follows the `gregoreo.domain`
+  modules they import, and fails naming the module, the import and this
+  ADR when an import is not on the list. It also refuses dynamic
+  imports (`__import__`, `importlib`). An AST scan, not import-linter:
+  the same rule without a dependency, and it sees imports inside
+  functions and under `if TYPE_CHECKING:` too.
+
+The allowlist today: `abc`, `bisect`, `collections.abc`, `dataclasses`,
+`enum`, `hashlib`, `json`, `math`, `struct`, `typing` and
+`gregoreo.domain.*`. An import is not the whole contract (a pure module
+can still keep a global), but it is the part a test can hold cheaply.
+
 ## Order
 
 1. The shard explorer and explain (ADR 0045, planned), which fixes the
@@ -339,10 +441,16 @@ differential testing turned toward operators.
   watermark exists; with it, absence is decided in data time, from a fact
   in the log, and replays the same.
 - Escalation becomes a check over delivery facts, timed by the
-  wall-clock ticks `deliver` reports (Decision 5); `deliver` still sends,
-  and its ticks stay the only wall time a check can see. The wall clock
-  decides only at the gate, whether a sample enters the log, never after
-  it (ADR 0032's amendment of 2026-12-13, with its note of the same day).
+  wall-clock ticks `deliver` reports (Decision 5); `deliver` still sends.
+  The wall clock decides only which facts are written to the log; a
+  check sees wall time only as a fact's content (ADR 0032's amendment of
+  2026-12-13, with its note of the same day). TTL drops leave `ingest`
+  for `compact` (planned), so the gate stays `ingest`'s only own
+  wall-clock use.
+- Every check obeys the check contract (Decision 8), held by
+  `tests/test_check_purity.py`; so will Wasm plugins and the Rust port.
+- Definitions, like samples, enter through the one ingest port
+  (Decision 7) and take effect from the LSN of their fact.
 - Strict order per series (ADR 0033, docs/gotchas.md) stays until the
   watermark's own ADR decides allowed lateness.
 - Checks are not portable to or from Prometheus as written; a translator
