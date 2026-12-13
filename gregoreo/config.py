@@ -23,11 +23,12 @@ check (SeriesCheck.version), so reformatting a file is not a new version.
 
 import json
 import math
-from collections.abc import Callable, Mapping
+import re
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from gregoreo.domain.checks import Check, Duration, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Check, Debounce, Duration, NOfMCheck, Samples, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
 
 DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
@@ -143,6 +144,57 @@ def _duration(value: object, path: Path) -> int:
     raise ValueError(f"{path}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
 
 
+# Why one strict grammar for a check's durations, `<int><ms|s|m|h>`.
+# Options considered:
+# - ISO 8601 ("PT30S"): a standard, but unreadable to most people on call
+#   and with calendar units (months, years) that data time has no use for.
+# - Combined units ("1m30s", as Go and Prometheus write them): flexible, but
+#   one value then has several spellings ("90s" and "1m30s"), and the parser
+#   is a loop instead of one pattern.
+# - A plain int of milliseconds (what the files held before): shortest to
+#   parse, but `30` says nothing about its unit, and it can't be told apart
+#   from a sample count, which is now also written as an int.
+# - One number and one unit (chosen): "90s" is the only spelling of 90
+#   seconds, and a string can never be mistaken for a count. The price: a
+#   duration that isn't a whole number of one unit is written in the smaller
+#   unit ("90s", not "1m30s"), and days are not offered (use "24h").
+_DURATION = re.compile(r"([1-9][0-9]*)(ms|s|m|h)")
+_DURATION_MS_MAX = 2**63 - 1  # timestamps are u64/i64 ms
+# threshold.py keeps a count in a u32 and saturates it: a larger target would
+# never be reached, so a check with it could never fire.
+_SAMPLE_COUNT_MAX = 2**32 - 1
+
+
+def _parse_duration(value: object, key: str, path: Path) -> int:
+    """`"<int><ms|s|m|h>"` as milliseconds, for `max_gap` and the debounces."""
+    found = _DURATION.fullmatch(value) if isinstance(value, str) else None
+    if found is None:
+        raise ValueError(
+            f'{path}: {key!r} must be a duration string like "500ms", "60s", "5m" or '
+            f'"1h" (one number, one unit), not {value!r}'
+        )
+    ms = int(found[1]) * _UNITS_MS[found[2]]
+    if ms > _DURATION_MS_MAX:
+        raise ValueError(f"{path}: {key!r} is too large, the most is {_DURATION_MS_MAX} ms")
+    return ms
+
+
+def _parse_debounce(value: object, key: str, path: Path) -> Debounce:
+    """A JSON integer >= 1 is a sample count, a duration string a data-time wait."""
+    if value == 0 and not isinstance(value, float | bool) or value == "0s":
+        raise ValueError(f"{path}: {key!r} is zero, omit it for no debounce")
+    if isinstance(value, str):
+        return Duration(_parse_duration(value, key, path))
+    if not _is_int(value) or value < 1:  # type: ignore[operator]
+        raise ValueError(
+            f"{path}: {key!r} must be a whole number of samples (>= 1) or a duration "
+            f'string like "30s", not {value!r}'
+        )
+    if value > _SAMPLE_COUNT_MAX:  # type: ignore[operator]
+        raise ValueError(f"{path}: {key!r} count is too large, the most is {_SAMPLE_COUNT_MAX}")
+    return Samples(value)  # type: ignore[arg-type]
+
+
 def _optional_positive_int(values: Mapping[str, object], key: str, path: Path) -> int | None:
     value = values.get(key)
     if value is None:
@@ -159,6 +211,9 @@ def _build_check(path: Path) -> Check:
     if spec is None:
         raise ValueError(f"{path}: unknown check type {kind!r} (one of {', '.join(_CHECK_TYPES)})")
     build, required, optional = spec
+    for old, new in _RENAMED_KEYS.items():
+        if old in values:
+            raise ValueError(f'{path}: {old!r} was renamed, use {new!r} (a count or e.g. "30s")')
     _only(values, {"type", "name", "matcher", *required, *optional}, path)
     for key in ("name", "matcher", *required):
         if key not in values:
@@ -175,7 +230,7 @@ def _build_check(path: Path) -> Check:
         if key in values:
             if not ok(values[key]):
                 raise ValueError(f"{path}: {key!r} has the wrong type")
-            params[key] = values[key]
+            params[key] = _PARSERS[key](values[key], key, path) if key in _PARSERS else values[key]
     try:
         return build(name, matcher, **params)
     except ValueError as e:  # the check's own rules, e.g. 1 <= n <= m
@@ -188,6 +243,11 @@ def _is_number(value: object) -> bool:
     return _is_int(value) or (isinstance(value, float) and math.isfinite(value))
 
 
+def _anything(value: object) -> bool:
+    # Stands in for a type test where the parser (_PARSERS) gives a better message.
+    return True
+
+
 def _is_label_names(value: object) -> bool:
     # A list of strings; a label listed twice is refused by the check itself
     # (SeriesCheck), with a message saying so rather than "wrong type".
@@ -195,19 +255,33 @@ def _is_label_names(value: object) -> bool:
 
 
 def _threshold_check(
-    name: str, matcher: dict[str, str], for_duration: int = 0, resolve_for: int = 0, **rest: object
+    name: str,
+    matcher: dict[str, str],
+    threshold: float,
+    debounce: Debounce | None = None,
+    resolve_debounce: Debounce | None = None,
+    max_gap: int | None = None,
+    independent_by: Sequence[str] = (),
 ) -> ThresholdCheck:
-    # The file keeps plain milliseconds, 0 for "no wait"; the check takes a
-    # Duration, or None for no wait. A negative number reaches Duration, which
-    # refuses it, so config and code share one rule.
+    # Parameters are declared, not passed as **rest, so the types stay checked.
     return ThresholdCheck(
         name,
         matcher,
-        debounce=Duration(for_duration) if for_duration else None,
-        resolve_debounce=Duration(resolve_for) if resolve_for else None,
-        **rest,  # type: ignore[arg-type]
+        threshold,
+        debounce=debounce,
+        resolve_debounce=resolve_debounce,
+        max_gap=max_gap,
+        independent_by=independent_by,
     )
 
+
+# Keys read by a parser that names the key and file, in place of a type test.
+_PARSERS: dict[str, Callable[[object, str, Path], object]] = {
+    "debounce": _parse_debounce,
+    "resolve_debounce": _parse_debounce,
+    "max_gap": _parse_duration,
+}
+_RENAMED_KEYS = {"for_duration": "debounce", "resolve_for": "resolve_debounce"}
 
 # type -> (constructor, required parameters, optional ones), each with its type test.
 _CHECK_TYPES: dict[str, tuple[Callable[..., Check], dict, dict]] = {
@@ -215,9 +289,9 @@ _CHECK_TYPES: dict[str, tuple[Callable[..., Check], dict, dict]] = {
         _threshold_check,
         {"threshold": _is_number},
         {
-            "for_duration": _is_int,
-            "resolve_for": _is_int,
-            "max_gap": _is_int,
+            "debounce": _anything,
+            "resolve_debounce": _anything,
+            "max_gap": _anything,
             "independent_by": _is_label_names,
         },
     ),
