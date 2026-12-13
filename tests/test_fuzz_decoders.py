@@ -69,11 +69,12 @@ from gregoreo.domain.checks import (
     Samples,
     ThresholdCheck,
 )
+from gregoreo.domain.episodes import group_key
 from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.explain_cli import parse_group_key
+from gregoreo.explain_cli import parse_group
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.audit_log import (
     AuditKind,
@@ -134,6 +135,7 @@ from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
 from gregoreo.infrastructure.remote_write import decode as decode_write_request
 from gregoreo.infrastructure.snappy import SnappyError, decompress
+from gregoreo.infrastructure.status import series_text
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
     CatalogHeader,
@@ -2162,22 +2164,41 @@ def test_a_col_reads_selectively_as_it_expands(col, ids, read_range):
 
 # `gregoreo explain --group`: the one argument the command parses itself.
 
+_HEX = set("0123456789abcdef")
+_LABEL_NAMES = st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,6}", fullmatch=True)
+
 
 @given(
     st.one_of(
         st.text(),
         st.text(alphabet="0123456789abcdefABCDEF \n_+-xX٠", min_size=14, max_size=18),
+        st.text(alphabet='{}=,"\\ \nahost_1', max_size=24),
     )
 )
 @example("0" * 16)
-def test_a_group_argument_is_a_group_key_exactly_or_refused(text):
-    """Any text: returned as it is when it is 16 lowercase ASCII hex characters,
-    else ValueError naming it, never another exception or a key reshaped."""
+@example('{a="\\q"}')
+@example("{")
+@example("}")
+@example('{a="b"}}')
+def test_a_group_argument_parses_exactly_or_is_refused(text):
+    """Any text: a key exactly when it is 16 lowercase ASCII hex characters, a
+    label set whose key is that set's, or ValueError naming the text; never
+    another exception."""
     try:
-        key = parse_group_key(text)
+        key, labels = parse_group(text)
     except ValueError as error:
         assert repr(text) in str(error)
-        assert not (len(text) == 16 and all(c in "0123456789abcdef" for c in text))
+        assert not (len(text) == 16 and set(text) <= _HEX)
     else:
-        assert key == text
-        assert len(key) == 16 and all(c in "0123456789abcdef" for c in key)
+        if labels is None:
+            assert key == text and len(key) == 16 and set(key) <= _HEX
+        else:
+            assert key == group_key(labels)
+
+
+@given(st.dictionaries(_LABEL_NAMES, st.text(), max_size=4))
+def test_a_group_written_as_prometheus_writes_it_parses_back(pairs):
+    """The braces form round-trips: any labels, any values (quotes, backslashes,
+    newlines, commas, braces), written as /status writes a series."""
+    labels = Labels.of(pairs)
+    assert parse_group(series_text(labels)) == (group_key(labels), labels)

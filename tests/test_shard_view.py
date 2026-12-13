@@ -279,7 +279,8 @@ def test_an_episode_closed_by_its_check_being_removed():
         (WEB, 12, "removed"),
         (DB, 12, "removed"),
     ]
-    assert all(e.facts[-1] == removed(12) for e in episodes)
+    # The config that removed it explains the closing: in each, before its removal.
+    assert all(e.facts[-2:] == (config(12), removed(12)) for e in episodes)
     assert view.open_alerts() == []
 
 
@@ -393,7 +394,11 @@ def test_a_version_change_continues_the_episode():
     # And it closes under its new identity.
     view.apply(config(20, "cpu@v3"), 300)
     view.apply(removed(20, version="v2"), 300)
-    assert view.episodes("cpu")[0].closed_by == "removed"
+    [closed] = view.episodes("cpu")
+    assert closed.closed_by == "removed"
+    # Each config that changed it is in it once, where the audit has it.
+    assert closed.facts[-2:] == (config(20, "cpu@v3"), removed(20, version="v2"))
+    assert closed.facts.count(config(12, "cpu@v2")) == 1
 
 
 def test_a_firing_at_another_lsn_than_the_removal_is_a_new_episode():
@@ -456,15 +461,29 @@ def test_duplicate_deliveries_are_folded_by_their_identity():
     view = fold(config(3, "cpu@v1"), firing(7), delivered(8, first), delivered(9, again))
     (episode,) = view.episodes("cpu")
     assert episode.deliveries == (delivered(8, first, up_to=7),)
-    # Folded, not dropped: the repeat's LSN stays, so "paged twice" shows.
-    assert episode.delivery_positions == (Position(102, 0, also_at=(9,)),)
+    # Folded, not dropped: where the repeat is in the file stays, so "paged
+    # twice" shows, and the repeat can be read back (its write, its index).
+    assert episode.delivery_positions == (Position(102, 0, also_at=((103, 0),)),)
 
 
 def test_a_duplicate_of_a_delivery_held_on_its_check_is_kept_there_too():
     orphan = delivery(7, check="probe")
     view = fold(delivered(8, orphan), delivered(12, orphan), delivered(15, orphan))
     assert view.check_facts("probe") == (delivered(8, orphan, up_to=7),)
-    assert view.check_positions("probe") == (Position(100, 0, also_at=(12, 15)),)
+    assert view.check_positions("probe") == (Position(100, 0, also_at=((101, 0), (102, 0))),)
+
+
+def test_a_repeat_inside_a_write_of_many_is_found_by_its_index():
+    # The repeat is the second entry of its write: (offset, 1), not (offset, 0).
+    # A round too big for one record is several Delivered records, one write.
+    view = CheckedView()
+    view.apply(config(3, "cpu@v1"), 100)
+    view.apply(firing(7), 101)
+    view.apply(delivered(8, delivery(7)), 102)
+    view.apply(delivered(9, delivery(5, check="probe")), 103)
+    view.apply(delivered(10, delivery(7)), 103)
+    [episode] = view.episodes("cpu")
+    assert episode.delivery_positions == (Position(102, 0, also_at=((103, 1),)),)
 
 
 def test_deliveries_differing_in_any_part_of_their_identity_are_kept():
@@ -730,8 +749,9 @@ def test_every_check_fact_and_delivery_carries_its_place_in_the_audit():
     view.apply(removed(9), 46)
     assert view.check_positions("cpu") == (Position(40, 0), Position(46, 0), Position(46, 1))
     db, web = view.episodes("cpu")
-    assert db.positions == (Position(41, 0), Position(46, 1))
-    assert web.positions == (Position(41, 1), Position(46, 1))
+    # The removing config, then its removal: one write, indexes 0 and 1.
+    assert db.positions == (Position(41, 0), Position(46, 0), Position(46, 1))
+    assert web.positions == (Position(41, 1), Position(46, 0), Position(46, 1))
     # Each delivery is one of its round's entry: the round's place.
     assert web.delivery_positions == db.delivery_positions == (Position(45, 0),)
 

@@ -59,20 +59,22 @@ the codec level only, and the line says so. Exit codes:
 - 1, with Python's traceback, for anything else, as for `ingest`: a bug,
   whose traceback is what a fix needs.
 
-`explain CHECK --data DIR [--group KEY [--opened LSN]] [--config DIR] [--json]`
+`explain CHECK --data DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`
 explains a check's alerts from the audit in `--data` (Explorer, the evidence
 contract in gregoreo/application/evidence.py), read-only and without a
 lock, as `verify` reads: it runs beside `ingest`. Without `--group` it lists
 the check's episodes, newest first, one line each with its group key; with
 `--group` it explains that group's newest episode, or the one that opened
-at `--opened`. `--json` prints the answer the query API serves (the check,
+at `--opened`; GROUP is the key the listing shows or the group's labels
+(`host=a,job=api`, `{host="a"}`). `--json` prints the answer the query API serves (the check,
 or the episode's evidence) instead of text. `--config` gives the definition
 of what runs, when its identity is what the newest config names. Exit codes:
 - 0, and the answer on stdout.
-- 1 for a check no fact names, or a group or opening LSN with no episode:
+- 1 for a check no fact names, or a group or opening LSN with no episode,
+  or an audit with no facts yet (no audit.log at all, or only its header):
   one line on stderr. Not 2: the arguments are well formed, the audit
   just holds no such thing (yet).
-- 2 for unusable arguments: a `--group` that is no group key, `--opened`
+- 2 for unusable arguments: a `--group` that is neither a key nor a label set, `--opened`
   without `--group`, a `--data` that is missing or not a directory, a bad
   `--config`. One line on stderr.
 - 65 when audit.log can't be followed (damage, another log, a file that
@@ -98,9 +100,12 @@ from gregoreo.application.evidence import check as check_answer
 from gregoreo.application.evidence import evidence
 from gregoreo.application.explorer import Explorer
 from gregoreo.config import Config, load_config
+from gregoreo.domain.labels import Labels
+from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.infrastructure.http_ingest import serve
+from gregoreo.infrastructure.status import series_text
 from gregoreo.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.wal import WalCorrupted
 
@@ -141,7 +146,9 @@ def main(
     check.add_argument("--config", help="the tenant's config: its checks' sections are checked")
     why = commands.add_parser("explain", help="explain a check's alerts from the audit, read-only")
     why.add_argument("check", help="the check's name")
-    why.add_argument("--group", help="an episode's group key, as the listing shows it")
+    why.add_argument(
+        "--group", help='a group: its key, as the listing shows, or labels (host=a or {host="a"})'
+    )
     why.add_argument("--opened", type=int, help="with --group: the LSN the episode opened at")
     why.add_argument("--data", required=True, help="the data directory")
     why.add_argument("--config", help="the tenant's config: definitions of what runs")
@@ -215,10 +222,10 @@ def _explain(args: argparse.Namespace) -> str:
     any other OSError opening the data."""
     if args.opened is not None and args.group is None:
         raise _Refused("--opened needs --group: it picks one of a group's episodes")
-    key = None
+    group: tuple[str, Labels | None] | None = None
     if args.group is not None:
         try:
-            key = explain_text.parse_group_key(args.group)
+            group = explain_text.parse_group(args.group)
         except ValueError as error:
             raise _Refused(str(error)) from None
     config = None if args.config is None else _config(Path(args.config))
@@ -239,7 +246,14 @@ def _explain(args: argparse.Namespace) -> str:
                     f"data directory {data}: audit.log can't be followed: {explorer.problem}",
                     EXIT_CORRUPTED,
                 )
-            return _answer(explorer, data, args.check, key, args.opened, args.json)
+            if explorer.view.lsn == -1:
+                # Nothing to explain anywhere, which "no check named ..." would
+                # hide: a data directory `ingest` hasn't started in yet, or one
+                # whose audit holds its header and nothing after it.
+                held = "holds none" if (data / AUDIT).exists() else None
+                where = f"audit.log in {data} {held}" if held else f"no audit.log in {data}"
+                raise _Refused(f"the audit holds no facts yet ({where})", 1)
+            return _answer(explorer, data, args.check, group, args.opened, args.json)
     except OSError as error:
         # Opening the medium (missing, not a directory, EACCES: 2), or a
         # read failing under it (EIO: 70). The follower turns its own read
@@ -248,7 +262,12 @@ def _explain(args: argparse.Namespace) -> str:
 
 
 def _answer(
-    explorer: Explorer, data: Path, name: str, key: str | None, opened: int | None, as_json: bool
+    explorer: Explorer,
+    data: Path,
+    name: str,
+    group: tuple[str, Labels | None] | None,
+    opened: int | None,
+    as_json: bool,
 ) -> str:
     view = explorer.view
     found = check_answer(view, name, explorer.definition)
@@ -256,17 +275,20 @@ def _answer(
         raise _Refused(
             f"no check named {name!r} in the audit of {data} (read to LSN {view.lsn})", 1
         )
-    if key is None:
+    if group is None:
         return explain_text.as_json(found) if as_json else explain_text.listing(found)
+    key, labels = group
+    # Named as it was given: the labels when given as labels, else the key.
+    shown = key if labels is None else series_text(labels)
     # The newest episode of the group, or the one that opened at --opened.
     lsns = [e.opening_lsn for e in view.episodes(name) if e.group_key == key]
     if not lsns:
-        raise _Refused(f"check {name!r} has no episode of group {key} in the audit of {data}", 1)
+        raise _Refused(f"check {name!r} has no episode of group {shown} in the audit of {data}", 1)
     lsn = lsns[-1] if opened is None else opened
     answer = evidence(view, name, key, lsn, explorer.definition)
     if answer is None:
         raise _Refused(
-            f"check {name!r} has no episode of group {key} opened at LSN {opened}"
+            f"check {name!r} has no episode of group {shown} opened at LSN {opened}"
             f" in the audit of {data}",
             1,
         )

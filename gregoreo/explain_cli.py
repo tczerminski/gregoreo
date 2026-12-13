@@ -1,6 +1,6 @@
 """`gregoreo explain` as text: the evidence and check answers
 (gregoreo/application/evidence.py) rendered for a terminal, and the command's
-one argument parser of its own, the group key.
+one argument parser of its own, the group (a key or its labels).
 
 Rendered from the answers' dicts, never from the view: the text can then say
 nothing the JSON (`--json`) doesn't, and a fact kind added to the contract
@@ -15,6 +15,7 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 
+from gregoreo.domain.episodes import group_key
 from gregoreo.domain.labels import Labels
 from gregoreo.infrastructure.status import series_text
 
@@ -24,22 +25,82 @@ _GROUP_KEY = re.compile(r"[0-9a-f]{16}")
 _HEADER = ("kind", "lsn", "at", "clock", "role", "position")
 
 
-def parse_group_key(text: str) -> str:
-    """`text` if it is a group key (16 lowercase hex characters, as
-    `group_key` makes them and the listing shows), else ValueError.
+def parse_group(text: str) -> tuple[str, Labels | None]:
+    """The group `--group` names: (its key, its labels or None when given as a key).
 
-    Checked before anything is read: a key that can't exist is a typo, and a
-    usage error (2) says so, where "no such episode" (1) would send the
-    reader looking for an alert. `fullmatch` with an explicit class, not
-    `str.isalnum` or `int(text, 16)`: those accept non-ASCII digits, signs,
-    underscores and surrounding whitespace.
+    Either a group key, 16 lowercase hex characters as the listing shows, or
+    the group's labels: `host=a`, `host=a,job=api`, or Prometheus' braces,
+    `{host="a", job="api"}` (values quoted; a backslash, a quote and a
+    newline escaped with a backslash, as the text format writes them).
+    Labels name the group exactly as the check groups (its `independent_by`
+    labels, a missing one as ""), so `host=` is the group
+    whose host is "". Text with an `=` or starting with `{` is a label set,
+    since a key has neither; anything else is a key.
+
+    Refused with ValueError, saying why, before anything is read: a group
+    that can't exist is a typo, and a usage error (2) says so, where "no such
+    episode" (1) would send the reader looking for an alert. Options for the
+    labels were braces only (exact, and a shell needs quotes around it),
+    the bare form only (no commas in values) or both (this), the bare form
+    refusing quotes and braces in a value, which only a half-typed brace
+    form would put there.
     """
-    if not _GROUP_KEY.fullmatch(text):
-        raise ValueError(
-            f"--group {text!r} is not a group key: 16 lowercase hex characters, "
-            "as the listing shows"
-        )
-    return text
+    if "=" not in text and not text.startswith("{"):
+        if not _GROUP_KEY.fullmatch(text):
+            raise ValueError(
+                f"--group {text!r} is neither a group key (16 lowercase hex characters, as the"
+                ' listing shows) nor a label set (host=a,job=api or {host="a"})'
+            )
+        return text, None
+    try:
+        pairs = _braced(text) if text.startswith("{") else _bare(text)
+    except ValueError as error:
+        raise ValueError(f"--group {text!r} is not a label set: {error}") from None
+    seen: dict[str, str] = {}
+    for name, value in pairs:
+        if name in seen:
+            raise ValueError(f"--group {text!r} is not a label set: label {name!r} is given twice")
+        seen[name] = value
+    labels = Labels.of(seen)
+    return group_key(labels), labels
+
+
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PAIR = re.compile(r'\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"\s*(?:,|\Z)', re.DOTALL)
+_ESCAPES = {"\\": "\\", '"': '"', "n": "\n"}
+
+
+def _bare(text: str) -> list[tuple[str, str]]:
+    pairs = []
+    for part in text.split(","):
+        if "=" not in part:
+            raise ValueError(f"{part!r} is not name=value")
+        name, _, value = part.partition("=")
+        if not _NAME.fullmatch(name):
+            raise ValueError(f"{name!r} is not a label name")
+        if any(c in value for c in '"{}'):
+            raise ValueError(f'a bare value has no quotes or braces; write {{{name}="..."}}')
+        pairs.append((name, value))
+    return pairs
+
+
+def _braced(text: str) -> list[tuple[str, str]]:
+    if not text.endswith("}") or len(text) < 2:
+        raise ValueError('expected name="value" pairs between { and }')
+    body, pos, pairs = text[1:-1], 0, []
+    while body[pos:].strip():
+        match = _PAIR.match(body, pos)
+        if match is None:
+            raise ValueError('expected name="value" pairs between { and }')
+        pairs.append((match[1], re.sub(r"\\(.)", _unescape, match[2], flags=re.DOTALL)))
+        pos = match.end()
+    return pairs
+
+
+def _unescape(match: re.Match[str]) -> str:
+    if match[1] not in _ESCAPES:
+        raise ValueError(f"unknown escape \\{match[1]}")
+    return _ESCAPES[match[1]]
 
 
 def as_json(answer: dict) -> str:
@@ -77,22 +138,29 @@ def episode(answer: dict) -> str:
         _field("group key", answer["group_key"]),
         _field("audit", f"read to LSN {answer['lsn']}"),
     ]
-    definition = answer["definition"]
-    if definition is None:
-        note = answer["definition_note"].removeprefix("definition ")
-        lines.append(_field("definition", note))
-    else:
-        lines.append(_field("definition", _inline(definition)))
+    definitions = answer["definitions"]
+    # Each decision with the definition that made it, right under it.
     lines.append(_field("opened", _decision(opened)))
-    lines.append(_field("closed", "not yet" if closed is None else _decision(closed)))
+    lines.append(_under(opened["identity"], definitions))
+    if closed is None:
+        lines.append(_field("closed", "not yet"))
+    else:
+        lines.append(_field("closed", _decision(closed)))
+        lines.append(_under(closed["identity"], definitions))
     if (frozen := answer["frozen_since"]) is not None:
-        lines.append(_field("frozen", f"since LSN {frozen['lsn']}{_derived(frozen)}"))
+        if frozen["until"] is None:
+            text = f"since LSN {frozen['failed_lsn']}"
+        else:
+            text = f"was frozen from LSN {frozen['failed_lsn']} to LSN {frozen['until']}"
+        lines.append(_field("frozen", text + _derived(frozen)))
     if (blocked := answer["blocked_by"]) is not None:
         decisions = ", ".join(str(lsn) for lsn in blocked["decisions"])
-        text = f"decisions at LSN {decisions} wait behind problem {blocked['problem']}"
+        text = f"decisions at LSN {decisions} wait behind the failing delivery"
         lines.append(_field("blocked", text + _derived(blocked)))
+    lines.append("definitions")
+    lines += [f"  {identity}  {_definition_text(entry)}" for identity, entry in definitions.items()]
     lines.append("facts")
-    lines += [_fact_line(row) for row in answer["facts"]]
+    lines += [changed_line(row) if "change" in row else _fact_line(row) for row in answer["facts"]]
     if answer["deliveries"]:
         lines.append("deliveries")
         lines += [delivery_line(row) for row in answer["deliveries"]]
@@ -111,7 +179,29 @@ def delivery_line(row: dict) -> str:
         f" for the decision at LSN {row['decision_lsn']} ({row['state']})"
     )
     if row["also_at"]:
-        line += "; also at LSN " + ", ".join(str(lsn) for lsn in row["also_at"])
+        places = (f"offset {p['offset']} entry {p['index']}" for p in row["also_at"])
+        line += "; also at " + ", ".join(places)
+    return line
+
+
+def changed_line(row: dict) -> str:
+    """A config that moved the episode to another identity, or removed it: a step
+    of the chronology, with what changed (or which definition isn't known).
+    Rows above it read under its `from`, rows below it under its `to`."""
+    change = row["change"]
+    if change["to"] is None:
+        step = f"config removed {change['from']}"
+    else:
+        step = f"config changed {change['from']} -> {change['to']}"
+    line = f"  LSN {row['lsn']}  {step} ({row['role']})  {_time(row['at'], row['clock'])}"
+    if change["difference"]:
+        moves = (
+            f"{d['key']} {_inline(d['before'])} -> {_inline(d['after'])}"
+            for d in change["difference"]
+        )
+        line += "  " + ", ".join(moves)
+    elif change["note"] is not None:
+        line += "  " + change["note"]
     return line
 
 
@@ -123,14 +213,21 @@ def _fact_line(row: dict) -> str:
 
 def _decision(side: dict) -> str:
     """How an episode opened or closed: LSN, time, and what decided."""
-    text = f"LSN {side['lsn']}, {_time(side['at'], side['clock'])}, by "
-    text += side.get("by", side.get("cause"))
-    if (sample := side["deciding_sample"]) is not None:
-        labels = Labels.of(sample["labels"])
-        text += f" {series_text(labels)} = {sample['value']}"
+    text = f"LSN {side['lsn']}, {_time(side['at'], side['clock'])}, by {side['cause']}"
+    samples = (f"{series_text(Labels.of(s['labels']))} = {s['value']}" for s in side["inputs"])
+    if side["inputs"]:
+        text += " " + ", ".join(samples)
     if (drop := side.get("drop")) is not None:
         text += f" ({drop['reason']}: {_inline(drop['note'])})"
     return text
+
+
+def _under(identity: str, definitions: dict) -> str:
+    return _field("", f"under {identity}: {_definition_text(definitions[identity])}")
+
+
+def _definition_text(entry: dict) -> str:
+    return entry["note"] if entry["definition"] is None else _inline(entry["definition"])
 
 
 def _derived(claim: dict) -> str:
@@ -138,7 +235,7 @@ def _derived(claim: dict) -> str:
 
 
 def _state(closed: dict | None) -> str:
-    return "open" if closed is None else f"closed at LSN {closed['lsn']} by {closed['by']}"
+    return "open" if closed is None else f"closed at LSN {closed['lsn']} by {closed['cause']}"
 
 
 def _group(group: dict) -> str:

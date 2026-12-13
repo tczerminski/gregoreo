@@ -21,8 +21,9 @@ from gregoreo.config import load_config
 from gregoreo.domain import Labels
 from gregoreo.domain.episodes import group_key
 from gregoreo.domain.ha import HaConfig
-from gregoreo.explain_cli import delivery_line, parse_group_key
-from gregoreo.infrastructure.audit_log import AUDIT
+from gregoreo.explain_cli import changed_line, delivery_line, parse_group
+from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
+from gregoreo.infrastructure.disk_medium import DiskMedium
 from tests.explain_store import WALL, A, NanBuggy, Receipts, Switch, hot
 from tests.stores import open_disk_store
 
@@ -110,7 +111,8 @@ def test_the_listing_as_json_is_the_check_answer(capsys, data, config):
         explorer.refresh()
         expected = check(explorer.view, "hot", explorer.definition)
     assert json.loads(out) == expected
-    assert expected is not None and expected["definition"] == hot().definition()
+    assert expected is not None
+    assert expected["definitions"][f"hot@{hot().version}"]["definition"] == hot().definition()
 
 
 # One episode.
@@ -126,16 +128,19 @@ def test_with_group_it_explains_the_newest_episode_of_that_group_as_text(capsys,
     assert lines[0] == f'alert hot{{host="a"}}, opened at LSN {second.opening_lsn}, open'
     assert f"identity    hot@{hot().version}" in lines
     assert f"group key   {KEY_A}" in lines
-    assert any(line.startswith('definition  {"type": "threshold"') for line in lines)
-    assert (
+    opened = lines.index(
         f"opened      LSN {second.opening_lsn}, data time 1970-01-01T00:00:03.000Z,"
         f' by sample temp{{host="a"}} = +Inf'
-    ) in lines
+    )
+    # The definition right under the decision it explains.
+    assert lines[opened + 1].startswith(
+        f'            under hot@{hot().version}: {{"type": "threshold"'
+    )
     assert "closed      not yet" in lines
     assert "facts" in lines
     assert any(
         line.startswith(f"  LSN {second.opening_lsn}  transition (cause)  data time ")
-        and "deciding_sample=" in line
+        and "inputs=[" in line
         and '"value": "+Inf"' in line
         for line in lines
     )
@@ -160,7 +165,10 @@ def test_opened_picks_an_older_episode_of_the_group(capsys, data):
         f"closed      LSN {first.closing_lsn}, data time 1970-01-01T00:00:02.000Z,"
         ' by sample temp{host="a"} = 0.1'
     ) in out.splitlines()
-    assert any(line.startswith("definition  not recorded: ") for line in out.splitlines())
+    assert (
+        f"            under hot@{hot().version}: definition not recorded: no config given here"
+        in out
+    )
 
 
 def test_the_json_round_trips_to_the_evidence(capsys, data, config):
@@ -199,7 +207,7 @@ def test_the_text_marks_derived_claims_and_context(capsys, tmp_path):
         f"frozen      since LSN {failed} (derived from the fact at LSN {frozen['fact']})" in lines
     )
     assert (
-        f"blocked     decisions at LSN {opened} wait behind problem {blocked['problem']}"
+        f"blocked     decisions at LSN {opened} wait behind the failing delivery"
         f" (derived from the fact at LSN {blocked['fact']})"
     ) in lines
     assert any(" ha_leader_changed (context) " in line and '"NaN"' in line for line in lines)
@@ -213,9 +221,9 @@ def test_a_repeated_delivery_shows_where_it_was_repeated():
         "at": WALL,
         "clock": "wall",
         "position": {"offset": 1, "index": 0},
-        "also_at": [9, 12],
+        "also_at": [{"offset": 900, "index": 0}, {"offset": 1200, "index": 2}],
         "decision_lsn": 5,
-        "version": "v",
+        "identity": "hot@v",
         "state": "firing",
         "recipient": "alice",
         "channel": "slack",
@@ -225,7 +233,7 @@ def test_a_repeated_delivery_shows_where_it_was_repeated():
     line = delivery_line(row)
     assert line == (
         "  LSN 7  wall time 2025-12-06T05:46:40.000Z  alice via slack to #ops"
-        " for the decision at LSN 5 (firing); also at LSN 9, 12"
+        " for the decision at LSN 5 (firing); also at offset 900 entry 0, offset 1200 entry 2"
     )
 
 
@@ -260,7 +268,8 @@ def test_a_malformed_group_key_exits_2(capsys, data, key):
     code, out, err = run(capsys, "hot", "--group", key, "--data", str(data))
     assert (code, out) == (2, "")
     assert err == (
-        f"--group {key!r} is not a group key: 16 lowercase hex characters, as the listing shows\n"
+        f"--group {key!r} is neither a group key (16 lowercase hex characters, as the listing"
+        ' shows) nor a label set (host=a,job=api or {host="a"})\n'
     )
 
 
@@ -320,12 +329,27 @@ def test_an_audit_that_cannot_be_followed_exits_65(capsys, data):
     assert err.count("\n") == 1
 
 
-def test_an_empty_data_directory_knows_no_check(capsys, tmp_path):
+def test_a_data_directory_with_no_audit_says_it_has_no_facts_yet(capsys, tmp_path):
     data = tmp_path / "data"
     data.mkdir()
-    code, _, err = run(capsys, "hot", "--data", str(data))
-    assert code == 1
-    assert err == f"no check named 'hot' in the audit of {data} (read to LSN -1)\n"
+    code, out, err = run(capsys, "hot", "--data", str(data))
+    assert (code, out) == (1, "")
+    assert err == f"the audit holds no facts yet (no audit.log in {data})\n"
+
+
+def test_an_audit_with_no_facts_yet_says_so(capsys, tmp_path):
+    """audit.log is there with its header and nothing after it: a log created,
+    nothing decided."""
+    data = tmp_path / "data"
+    data.mkdir()
+    with DiskMedium(data) as medium:
+        audit = AuditLog(medium.open(AUDIT))
+        audit.recover(bytes(16))
+        audit.finish(bytes(16))
+        audit.close()
+    code, out, err = run(capsys, "hot", "--data", str(data))
+    assert (code, out) == (1, "")
+    assert err == f"the audit holds no facts yet (audit.log in {data} holds none)\n"
 
 
 # Read-only: no byte written, no lock taken.
@@ -350,14 +374,86 @@ def test_explain_writes_nothing_and_runs_beside_a_writer_holding_the_lock(capsys
     assert os.listdir(data)
 
 
-# The group key argument.
+# The group argument: a key, or the group's labels.
 
 
 def test_a_group_key_is_16_lowercase_hex_characters():
-    assert parse_group_key(KEY_A) == KEY_A
+    assert parse_group(KEY_A) == (KEY_A, None)
     for bad in ("", "x" * 16, KEY_A.upper(), KEY_A + "0", "０" * 16):
-        with pytest.raises(ValueError, match="is not a group key"):
-            parse_group_key(bad)
+        with pytest.raises(ValueError, match="is neither a group key"):
+            parse_group(bad)
+
+
+HOST_A = Labels.of({"host": "a"})
+
+
+@pytest.mark.parametrize(
+    ("text", "labels"),
+    [
+        ("host=a", {"host": "a"}),
+        ("host=a,job=api", {"host": "a", "job": "api"}),
+        ("job=api,host=a", {"host": "a", "job": "api"}),
+        ('{host="a"}', {"host": "a"}),
+        ('{host="a", job="api"}', {"host": "a", "job": "api"}),
+        ('{ host = "a" , }', {"host": "a"}),
+        ("{}", {}),
+        ("{ }", {}),
+        ("host=", {"host": ""}),
+        ('{host=""}', {"host": ""}),
+        ("path=/a?b=c", {"path": "/a?b=c"}),
+        ('{path="a,b"}', {"path": "a,b"}),
+        ('{q="say \\"hi\\"\\n\\\\"}', {"q": 'say "hi"\n\\'}),
+        ("host=žółw", {"host": "žółw"}),
+    ],
+)
+def test_a_label_set_names_its_group(text, labels):
+    expected = Labels.of(labels)
+    assert parse_group(text) == (group_key(expected), expected)
+
+
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("host", "neither a group key"),
+        ("=a", "'' is not a label name"),
+        ("1host=a", "'1host' is not a label name"),
+        ("host=a,,job=b", "'' is not name=value"),
+        ("host=a,", "'' is not name=value"),
+        ("host=a,host=b", "label 'host' is given twice"),
+        ("{host=a}", 'expected name="value"'),
+        ('{host="a"', 'expected name="value"'),
+        ('{host="a}', 'expected name="value"'),
+        ('{host="a" job="b"}', 'expected name="value"'),
+        ('{host="a\\x"}', "unknown escape \\x"),
+        ('{host="a",host="b"}', "label 'host' is given twice"),
+        ('host="a"}', "'host=\"a\"}' is not a label set"),
+    ],
+)
+def test_a_malformed_label_set_is_refused_saying_why(text, reason):
+    with pytest.raises(ValueError) as refused:
+        parse_group(text)
+    assert reason in str(refused.value)
+    assert repr(text) in str(refused.value)
+
+
+def test_group_by_labels_explains_that_groups_newest_episode(capsys, data):
+    _, second = episodes(data)
+    for text in ("host=a", '{host="a"}'):
+        code, out, _ = run(capsys, "hot", "--group", text, "--data", str(data), "--json")
+        assert code == 0
+        assert json.loads(out)["opened"]["lsn"] == second.opening_lsn
+
+
+def test_a_label_set_with_no_episode_exits_1(capsys, data):
+    code, out, err = run(capsys, "hot", "--group", "host=b", "--data", str(data))
+    assert (code, out) == (1, "")
+    assert err == f"check 'hot' has no episode of group {{host=\"b\"}} in the audit of {data}\n"
+
+
+def test_a_malformed_label_set_exits_2(capsys, data):
+    code, out, err = run(capsys, "hot", "--group", "host=a,host=b", "--data", str(data))
+    assert (code, out) == (2, "")
+    assert err == "--group 'host=a,host=b' is not a label set: label 'host' is given twice\n"
 
 
 # The text of the rarer shapes.
@@ -372,7 +468,7 @@ def test_a_drop_closing_reads_with_its_reason_and_note(capsys, tmp_path):
     assert code == 0
     [closed] = [line for line in out.splitlines() if line.startswith("closed ")]
     assert closed.endswith(
-        ', wall time 2025-12-06T05:46:40.000Z, by drop (operator: "decommissioned")'
+        ', wall time 2025-12-06T05:46:40.000Z, by series_dropped (operator: "decommissioned")'
     )
 
 
@@ -434,4 +530,110 @@ def test_a_removal_row_has_no_time_of_its_own(capsys, tmp_path):
     code, out, _ = run(capsys, "hot", "--group", KEY_A, "--data", str(data))
     assert code == 0
     [removal] = [line for line in out.splitlines() if " check_removed " in line]
-    assert removal.endswith(f'check_removed (cause)  no time  version="{hot().version}"')
+    assert removal.endswith(
+        f'check_removed (cause)  no time  identity="hot@{hot().version}" cause="removed"'
+    )
+
+
+def test_a_config_change_is_a_step_between_the_rows_it_separates(capsys, tmp_path):
+    """hot(0.5) fires on 0.6; a config moves hot to 0.9, under which 0.6 fires
+    nothing. The text reads in order: the opening under hot@old, the change
+    (saying the old definition is not recorded), then the removal it made.
+    The 0.9 definition shows only under hot@new, in the change's line."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot(0.5)], Receipts(), lambda: WALL) as store:
+        opened = store.append(A, 1_000, 0.6)
+    with open_disk_store(data, [hot(0.9)], Receipts(), lambda: WALL):
+        pass
+    config = tmp_path / "config"
+    (config / "checks").mkdir(parents=True)
+    (config / "checks" / "hot.json").write_text(json.dumps(CHECK))  # threshold 0.9
+    old, new = f"hot@{hot(0.5).version}", f"hot@{hot(0.9).version}"
+    code, out, _ = run(
+        capsys, "hot", "--group", "host=a", "--data", str(data), "--config", str(config)
+    )
+    assert code == 0
+    lines = out.splitlines()
+    rows = lines[lines.index("facts") + 1 : lines.index("deliveries")]
+    assert [row.split("  ")[2] for row in rows] == [
+        "transition (cause)",
+        f"config changed {old} -> {new} (cause)",
+        "check_removed (cause)",
+    ]
+    assert rows[0].startswith(f"  LSN {opened}  ") and f'identity="{old}"' in rows[0]
+    assert rows[1].endswith(f"definition before: not recorded ({old})")
+    assert f'identity="{old}"' in rows[2]
+    under = [line for line in lines if line.startswith("            under ")]
+    assert under == [
+        f"            under {old}: definition not recorded: no config given here defines {old}"
+        " (none was given, or it has drifted)",
+        f"            under {old}: definition not recorded: no config given here defines {old}"
+        " (none was given, or it has drifted)",
+    ]
+    # Every identity of the episode with its definition, once, in its own block.
+    block = lines[lines.index("definitions") + 1 : lines.index("facts")]
+    assert block == [
+        f"  {old}  definition not recorded: no config given here defines {old}"
+        " (none was given, or it has drifted)",
+        f"  {new}  " + json.dumps(hot(0.9).definition(), separators=(", ", ": ")),
+    ]
+    assert "0.9" not in "\n".join(line for line in lines if old in line and "->" not in line)
+
+
+def test_the_text_of_a_change_says_what_changed_and_of_a_removal_to_nothing():
+    from_text = changed_line(
+        {
+            "kind": "config_applied",
+            "lsn": 300,
+            "at": WALL,
+            "clock": "wall",
+            "role": "cause",
+            "change": {
+                "from": "hot@a",
+                "to": "hot@b",
+                "difference": [
+                    {"key": "threshold", "before": 0.5, "after": 0.9},
+                    {"key": "max_gap", "before": None, "after": 60_000},
+                ],
+                "note": None,
+            },
+        }
+    )
+    assert from_text == (
+        "  LSN 300  config changed hot@a -> hot@b (cause)  wall time 2025-12-06T05:46:40.000Z"
+        "  threshold 0.5 -> 0.9, max_gap null -> 60000"
+    )
+    gone = changed_line(
+        {
+            "kind": "config_applied",
+            "lsn": 300,
+            "at": WALL,
+            "clock": "wall",
+            "role": "cause",
+            "change": {"from": "hot@a", "to": None, "difference": None, "note": None},
+        }
+    )
+    assert gone == "  LSN 300  config removed hot@a (cause)  wall time 2025-12-06T05:46:40.000Z"
+
+
+def test_a_frozen_alert_that_closed_reads_as_was_frozen(capsys, tmp_path):
+    data = tmp_path / "data"
+    with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        failed = store.append(A, 2_000, math.nan)
+    with open_disk_store(data, [], Receipts(), lambda: WALL):
+        pass
+    with open_explorer(data, None) as explorer:
+        explorer.refresh()
+        [episode] = explorer.view.episodes("nanny")
+        found = evidence(
+            explorer.view, "nanny", episode.group_key, episode.opening_lsn, explorer.definition
+        )
+    assert found is not None
+    code, out, _ = run(capsys, "nanny", "--group", "host=a", "--data", str(data))
+    assert code == 0
+    frozen = found["frozen_since"]
+    assert (
+        f"frozen      was frozen from LSN {failed} to LSN {episode.closing_lsn}"
+        f" (derived from the fact at LSN {frozen['fact']})"
+    ) in out.splitlines()

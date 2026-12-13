@@ -48,8 +48,10 @@ class Position:
     """Where an entry held by the view is in audit.log: `offset`, the offset of
     the write it came in (AuditFollower.last_offsets), and `index`, its place
     in that write (entries of one write share an offset). `also_at`: for a
-    delivery, the SOURCE_LSNs of the Delivered entries that repeated it
+    delivery, the (offset, index) of each Delivered entry that repeated it
     (at least once: it was sent again), oldest first; empty otherwise.
+    Places, not LSNs, as for the entry itself: a reader can read each repeat
+    back from the file, and its LSN with it.
 
     Why positions while the entries themselves are held: the view keeps
     every entry it shows in RAM for now, which keeps the fold readable and
@@ -63,7 +65,7 @@ class Position:
 
     offset: int
     index: int
-    also_at: tuple[int, ...] = ()
+    also_at: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(slots=True)
@@ -73,7 +75,7 @@ class Held:
     entry: AuditEntry
     offset: int
     index: int
-    also_at: list[int] = field(default_factory=list)
+    also_at: list[tuple[int, int]] = field(default_factory=list)
 
     def position(self) -> Position:
         return Position(self.offset, self.index, tuple(self.also_at))

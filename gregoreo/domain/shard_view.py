@@ -27,7 +27,7 @@ What it holds, and the rule for each:
   decision; a removal's (group None) joins every episode that removal
   closed. Duplicates (delivery is at least once) are folded by (check,
   version, group, lsn, recipient, channel, target) into the first, whose
-  `Position.also_at` keeps the LSN of each repeat ("paged twice"). One that
+  `Position.also_at` keeps where each repeat is ("paged twice"). One that
   matches no decision (a subscribed check's, whose decisions the audit never
   holds) is on its check.
 - **Problems, through `Problems` itself** (see `_problem_fact`).
@@ -35,7 +35,7 @@ What it holds, and the rule for each:
   the facts that explain it: the HA leader changes while it was open (often
   why it closed), a quarantine of its identity while it was open (it froze
   there: the check is blind), the DeliveryFailing that names one of its
-  decisions and the DeliveryRestored that ended it, and, for a version change,
+  decisions and the DeliveryRestored that ended it, and, for a removal or a version change,
   the config that made it.
 - **The timeline**: the facts that belong to no check and no alert, and the
   shard-wide ones an episode also shows (HA leader changes, the notifier's
@@ -310,13 +310,8 @@ class ShardView:
                     check.episodes.append(episode)
                     self._newest[(name, group)] = episode
                     self._by_address[(name, episode.key, episode.opening_lsn)] = episode
-                else:
-                    # The config that made the change explains it: in the
-                    # episode, before the removal (its last fact), where the
-                    # audit has it. The config is the newest one: a removal
-                    # comes only from the config at its LSN.
-                    assert self._last_config is not None
-                    episode.facts.insert(len(episode.facts) - 1, self._last_config)
+                # A version change's episode already holds the config that
+                # made it, before the removal (_removed).
                 episode.closing_lsn = episode.closed_by = None
                 self._open[(name, group)] = episode
             else:
@@ -351,9 +346,18 @@ class ShardView:
         held = self._held(entry)
         self._check(entry.check, identity).facts.append(held)
         closed = list(self._open_by_identity.pop(identity, {}).values())
+        # The config that made the removal explains it, in the episode before
+        # the removal, where the audit has it: whether it closed the alert or
+        # changed its version (a FIRING of the new one then continues it). The
+        # newest config: a removal comes only from the config at its LSN.
+        # Options were the config only on a version change (an alert closed
+        # by a config would show a removal and not the change that made it)
+        # or every closing (this).
+        assert self._last_config is not None and self._last_config.entry.lsn == entry.lsn
         for episode in closed:
             del self._open[(episode.check, episode.group)]
             episode.closing_lsn, episode.closed_by = entry.lsn, "removed"
+            episode.facts.append(self._last_config)
             episode.facts.append(held)
         self._removals[(entry.check, entry.version, entry.lsn)] = closed
 
@@ -377,7 +381,7 @@ class ShardView:
                 # dropping it (a page that went out twice would read as once)
                 # or a row per copy (the same delivery listed twice).
                 for held in kept:
-                    held.also_at.append(entry.lsn)
+                    held.also_at.append((self._offset, self._index))
 
     def _deliver(self, entry: DeliveredEntry, delivery: Delivery) -> list[Held]:
         """Hold one delivery where it belongs; returns where it is held."""

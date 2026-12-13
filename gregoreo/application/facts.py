@@ -43,12 +43,53 @@ from gregoreo.domain.audit import (
     TransitionEntry,
     TtlDropEntry,
 )
+from gregoreo.domain.checks.base import Cause
 from gregoreo.domain.delivery import Delivery
-from gregoreo.domain.episodes import Position
+from gregoreo.domain.episodes import ClosedBy, Position
 from gregoreo.domain.events import ErrorValue
 from gregoreo.domain.labels import Labels
 
 type Json = dict[str, object]
+
+CAUSES = ("sample", "config", "series_dropped", "removed")
+"""What decided a decision, the one vocabulary of every `cause` the answers
+show: a sample moved a series, a config announced where a new identity
+stands, the group's last firing series was dropped, or the check (that
+identity) was removed. A transition's `Cause` and an episode's `ClosedBy`
+both map into it, here and only here (`cause_of`, `cause_of_closing`).
+
+Options were the fold's own words in each place (a transition's cause
+"series_dropped", the episode's `closed_by` "drop" for the same thing: two
+names a reader must learn are one) or one closed set (this), which a new
+cause joins on purpose, with its test."""
+
+_TRANSITION_CAUSES: dict[Cause, str] = {
+    Cause.SAMPLE: "sample",
+    Cause.CONFIG: "config",
+    Cause.SERIES_DROPPED: "series_dropped",
+}
+_CLOSINGS: dict[ClosedBy, str] = {
+    "sample": "sample",
+    "drop": "series_dropped",
+    "removed": "removed",
+}
+
+
+def cause_of(entry: TransitionEntry | CheckRemovedEntry) -> str:
+    """The cause of a decision: a transition's, or "removed" for a removal."""
+    if isinstance(entry, CheckRemovedEntry):
+        return "removed"
+    return _TRANSITION_CAUSES[entry.cause]
+
+
+def cause_of_closing(closed_by: ClosedBy) -> str:
+    """What closed an episode, in the same vocabulary as a transition's cause."""
+    return _CLOSINGS[closed_by]
+
+
+def identity(check: str, version: str) -> str:
+    """name@version: which definition decided (Check.identity)."""
+    return f"{check}@{version}"
 
 
 def number(value: float) -> float | str:
@@ -116,7 +157,8 @@ def _fields(entry: AuditEntry) -> tuple[int | None, str | None, Json]:
         case TransitionEntry():
             return entry.timestamp, transition_clock(entry), _transition(entry)
         case CheckRemovedEntry():
-            return None, None, {"version": entry.version}
+            fields = {"identity": identity(entry.check, entry.version), "cause": cause_of(entry)}
+            return None, None, fields
         case ConfigEntry(config=applied):
             return applied.at, "wall", {"sha": applied.sha, "identities": list(applied.identities)}
         case OperatorDropEntry():
@@ -194,8 +236,7 @@ def _fields(entry: AuditEntry) -> tuple[int | None, str | None, Json]:
                 "wall",
                 {
                     "notification": {
-                        "check": failing.check,
-                        "version": failing.version,
+                        "identity": identity(failing.check, failing.version),
                         "group": group,
                         "lsn": failing.lsn,
                     },
@@ -217,17 +258,27 @@ def transition_clock(entry: TransitionEntry) -> str:
 
 def _transition(entry: TransitionEntry) -> Json:
     return {
-        "version": entry.version,
+        "identity": identity(entry.check, entry.version),
         "from": entry.from_state.value,
         "to": entry.to_state.value,
-        "cause": entry.cause.value,
-        "deciding_sample": deciding_sample(entry),
+        "cause": cause_of(entry),
+        "inputs": inputs(entry),
         "drop": drop_object(entry.drop),
     }
 
 
-def deciding_sample(entry: TransitionEntry) -> Json | None:
-    return None if entry.sample is None else _sample(entry.sample, entry.timestamp)
+def inputs(entry: TransitionEntry) -> list[Json]:
+    """The samples that decided, each {labels, value, timestamp}.
+
+    A list though today it holds one sample for a sample's decision and none
+    otherwise (a config's announcement, a drop's closing): an aggregate
+    operator decides from several series, and a debounce window from several
+    samples, and their evidence will list them here without a new key or a
+    second shape. Options were one `deciding_sample` (null or one: a
+    contract every such operator would break) or the list (this). It never
+    holds a sample that did not decide: no context, no neighbours.
+    """
+    return [] if entry.sample is None else [_sample(entry.sample, entry.timestamp)]
 
 
 def _sample(sample: DecidingSample, timestamp: int) -> Json:
@@ -252,7 +303,7 @@ def _delivered_row(delivery: Delivery) -> Json:
     """One Delivery inside a `delivered` fact (a check's or the timeline's)."""
     return {
         "decision_lsn": delivery.lsn,
-        "version": delivery.version,
+        "identity": identity(delivery.check, delivery.version),
         "group": None if delivery.group is None else labels_object(delivery.group),
         "state": delivery.state.value,
         "recipient": delivery.recipient,

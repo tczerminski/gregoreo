@@ -15,59 +15,125 @@ computed from facts (`frozen_since`, `blocked_by`) is an object with
 `"derived": true` and `"fact"`, the LSN of the fact it rests on, so a reader
 can check it.
 
-An episode's evidence, for an alert a sample opened and closed (values cut):
+An episode's evidence, from a real store's audit: `hot` fired at 0.95 under
+threshold 0.9, a config moved it to 0.8 (the alert went on, under the new
+identity), and 0.5 resolved it; read with a config of the 0.8 version. Cut
+to the first two facts and the first delivery, the definition to two keys
+and the note to its start:
 
     {
-      "lsn": 487,
+      "lsn": 685,
       "check": "hot",
-      "version": "7f64dff54d058d02",
-      "identity": "hot@7f64dff54d058d02",
-      "definition": {
-        "type": "threshold",
-        "threshold": 0.9
+      "version": "a55873965d14cdb5",
+      "identity": "hot@a55873965d14cdb5",
+      "definitions": {
+        "hot@7f64dff54d058d02": {
+          "definition": null,
+          "source": null,
+          "note": "definition not recorded: no config given here defines ..."
+        },
+        "hot@a55873965d14cdb5": {
+          "definition": {
+            "type": "threshold",
+            "threshold": 0.8
+          },
+          "source": "config",
+          "note": null
+        }
       },
-      "definition_note": null,
       "group": {
         "host": "a"
       },
-      "group_key": "1a2b3c4d5e6f7a8b",
+      "group_key": "a636c0d9d02440df",
       "opened": {
-        "lsn": 313,
-        "at": 2000,
+        "lsn": 271,
+        "at": 1765000000000,
         "clock": "data",
         "cause": "sample",
-        "deciding_sample": {
-          "labels": {
-            "__name__": "temp",
-            "host": "a"
-          },
-          "value": 0.95,
-          "timestamp": 2000
-        }
+        "identity": "hot@7f64dff54d058d02",
+        "inputs": [
+          {
+            "labels": {
+              "__name__": "temp",
+              "host": "a"
+            },
+            "value": 0.95,
+            "timestamp": 1765000000000
+          }
+        ]
       },
-      "closed": null,
+      "closed": {
+        "lsn": 660,
+        "at": 1765000120000,
+        "clock": "data",
+        "cause": "sample",
+        "identity": "hot@a55873965d14cdb5",
+        "inputs": [
+          {
+            "labels": {
+              "__name__": "temp",
+              "host": "a"
+            },
+            "value": 0.5,
+            "timestamp": 1765000120000
+          }
+        ],
+        "drop": null
+      },
       "frozen_since": null,
       "blocked_by": null,
       "facts": [
         {
           "kind": "transition",
-          "lsn": 313,
-          "at": 2000,
+          "lsn": 271,
+          "at": 1765000000000,
           "clock": "data",
           "role": "cause",
           "position": {
             "offset": 100,
             "index": 0
           },
-          "version": "7f64dff54d058d02",
+          "identity": "hot@7f64dff54d058d02",
           "from": "ok",
           "to": "firing",
-          "cause": "sample"
+          "cause": "sample",
+          "inputs": [
+            {
+              "labels": {
+                "__name__": "temp",
+                "host": "a"
+              },
+              "value": 0.95,
+              "timestamp": 1765000000000
+            }
+          ],
+          "drop": null
+        },
+        {
+          "kind": "config_applied",
+          "lsn": 408,
+          "at": 1765000060000,
+          "clock": "wall",
+          "role": "cause",
+          "position": {
+            "offset": 341,
+            "index": 0
+          },
+          "sha": "",
+          "identities": [
+            "hot@a55873965d14cdb5"
+          ],
+          "change": {
+            "from": "hot@7f64dff54d058d02",
+            "to": "hot@a55873965d14cdb5",
+            "difference": null,
+            "note": "definition before: not recorded (hot@7f64dff54d058d02)"
+          }
         }
       ],
       "deliveries": [
         {
-          "lsn": 338,
+          "lsn": 296,
           "at": 1765000000000,
           "clock": "wall",
           "position": {
@@ -75,13 +141,13 @@ An episode's evidence, for an alert a sample opened and closed (values cut):
             "index": 0
           },
           "also_at": [],
-          "decision_lsn": 313,
-          "version": "7f64dff54d058d02",
+          "decision_lsn": 271,
+          "identity": "hot@7f64dff54d058d02",
           "state": "firing",
           "recipient": "alice",
           "channel": "slack",
           "target": "#ops",
-          "reference": "ref-313"
+          "reference": "ref-271"
         }
       ],
       "pending": "recorded from the next release"
@@ -104,23 +170,27 @@ which a reader must learn to know which rows are about the alert) or two
 roles from the reason for joining (this): a new fact kind picks one of two.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 from gregoreo.application.facts import (
     Json,
-    deciding_sample,
+    cause_of,
+    cause_of_closing,
     drop_object,
     error_text,
     fact,
+    inputs,
     labels_object,
     number,
     position_object,
     transition_clock,
 )
+from gregoreo.application.facts import identity as identity_of
 from gregoreo.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
+    ConfigEntry,
     DeliveredEntry,
     DeliveryFailingEntry,
     HaLeaderEntry,
@@ -152,25 +222,26 @@ def evidence(
     episode = view.episode(check, group_key, opening_lsn)
     if episode is None:
         return None
-    identity = f"{episode.check}@{episode.version}"
-    definition, note = _definition(view, check, identity, definitions)
+    rows = [
+        fact(entry, position, _role(entry))
+        for entry, position in zip(episode.facts, episode.positions, strict=True)
+    ]
+    for entry, row in zip(episode.facts, rows, strict=True):
+        if isinstance(entry, ConfigEntry):
+            row["change"] = _change(episode, entry, definitions)
     return {
         "lsn": view.lsn,
         "check": episode.check,
         "version": episode.version,
-        "identity": identity,
-        "definition": definition,
-        "definition_note": note,
+        "identity": identity_of(episode.check, episode.version),
+        "definitions": _definitions(_identities(episode), definitions),
         "group": labels_object(episode.group),
         "group_key": episode.group_key,
         "opened": _opened(episode),
         "closed": _closed(episode),
-        "frozen_since": _frozen_since(episode, identity),
+        "frozen_since": _frozen_since(episode),
         "blocked_by": _blocked_by(view, episode),
-        "facts": [
-            fact(entry, position, _role(entry))
-            for entry, position in zip(episode.facts, episode.positions, strict=True)
-        ],
+        "facts": rows,
         "deliveries": [
             _delivery(entry, position)
             for entry, position in zip(episode.deliveries, episode.delivery_positions, strict=True)
@@ -179,53 +250,107 @@ def evidence(
     }
 
 
-def _definition(
-    view: ShardView, check: str, identity: str, definitions: Definitions
-) -> tuple[Mapping[str, object] | None, str | None]:
-    """The definition that decides `identity` now, and None as the note; or None
-    and the reason there is none.
+def _identities(episode: Episode) -> list[str]:
+    """Every identity the episode names, in the order it first does: those that
+    decided (transitions, removals) and those a config moved it to."""
+    found: dict[str, None] = {}
+    for entry in episode.facts:
+        if isinstance(entry, TransitionEntry | CheckRemovedEntry):
+            found.setdefault(identity_of(entry.check, entry.version))
+        elif isinstance(entry, ConfigEntry) and (to := _moved_to(episode, entry)) is not None:
+            found.setdefault(to)
+    return list(found)
 
-    Only for the identity the newest config runs, and only from a config that
-    hashes to it (Explorer.definition looks it up by identity, and the
-    identity is the hash of the definition). The audit holds no definition
-    yet, only name@version, so a config given to the reader is the only
-    source, and it is right only when it is what runs. Options were the
-    config's check of the same name (a config edited since would show a
-    threshold that decided nothing of this) or this: no definition rather
-    than a wrong one, and a note that says why.
+
+def _definitions(identities: Iterable[str], definitions: Definitions) -> Json:
+    """Each identity to its definition, where that came from, and why there is
+    none when there is none.
+
+    By identity, so each decision reads beside the definition that made it:
+    an alert opened under hot@old and continued under hot@new shows both,
+    each under its own name. Options were one `definition` for the episode
+    (the newest: an opening decided under 0.5 would read beside the 0.9 that
+    came later, which never judged it) or this map. A definition comes only
+    from a config that hashes to the identity (Explorer.definition); the
+    identity is the hash of the definition, so a match is exact even for an
+    identity that no longer runs, and a config that drifted (the same name,
+    another definition) matches nothing. The audit holds no definitions yet,
+    so `source` is "config" or null; the fact that will hold them adds a
+    source of its own.
     """
-    summary = view.checks().get(check)
-    if summary is None or summary.live_identity != identity:
-        return None, (
-            f"definition not recorded: {identity} is not what the newest config runs,"
-            " and the audit does not hold definitions yet"
-        )
-    found = definitions(identity)
-    if found is None:
-        return None, (
-            f"definition not recorded: no config given here defines {identity}"
-            " (none was given, or it has drifted from what runs)"
-        )
-    return found, None
+    answer: Json = {}
+    for identity in identities:
+        found = definitions(identity)
+        if found is None:
+            note = (
+                f"definition not recorded: no config given here defines {identity}"
+                " (none was given, or it has drifted)"
+            )
+            answer[identity] = {"definition": None, "source": None, "note": note}
+        else:
+            answer[identity] = {"definition": found, "source": "config", "note": None}
+    return answer
+
+
+def _moved_to(episode: Episode, config: ConfigEntry) -> str | None:
+    """The identity of the episode's check that `config` runs, None if none."""
+    prefix = f"{episode.check}@"
+    return next((i for i in config.config.identities if i.startswith(prefix)), None)
+
+
+def _change(episode: Episode, config: ConfigEntry, definitions: Definitions) -> Json:
+    """What a config in the episode changed for it: a step of its chronology,
+    from the identity it removed to the one it runs, or to none.
+
+    A config is in an episode only with the removal it made at its LSN
+    (ShardView._removed): the removal names the identity it ends. Rows before
+    the config read under `from`, rows after it under `to`. `difference`
+    lists the definition's keys whose values differ, when both definitions
+    are known; `note` says which is not recorded when one isn't.
+    """
+    removal = next(
+        entry
+        for entry in episode.facts
+        if isinstance(entry, CheckRemovedEntry) and entry.lsn == config.lsn
+    )
+    before_id = identity_of(removal.check, removal.version)
+    after_id = _moved_to(episode, config)
+    difference = note = None
+    if after_id is not None:
+        before, after = definitions(before_id), definitions(after_id)
+        if before is not None and after is not None:
+            difference = [
+                {"key": key, "before": before.get(key), "after": after.get(key)}
+                for key in sorted(before.keys() | after.keys())
+                if before.get(key) != after.get(key)
+            ]
+        elif before is None and after is None:
+            note = f"definitions before and after: not recorded ({before_id}, {after_id})"
+        elif before is None:
+            note = f"definition before: not recorded ({before_id})"
+        else:
+            note = f"definition after: not recorded ({after_id})"
+    return {"from": before_id, "to": after_id, "difference": difference, "note": note}
 
 
 def _opened(episode: Episode) -> Json:
     # The opening transition is the episode's first fact: an episode is made
     # by the FIRING that opens it (ShardView._transition), and every fact
-    # after it is appended or inserted behind it.
+    # after it is appended behind it.
     first = episode.facts[0]
     assert isinstance(first, TransitionEntry) and first.lsn == episode.opening_lsn
     return {
         "lsn": first.lsn,
         "at": first.timestamp,
         "clock": transition_clock(first),
-        "cause": first.cause.value,
-        "deciding_sample": deciding_sample(first),
+        "cause": cause_of(first),
+        "identity": identity_of(first.check, first.version),
+        "inputs": inputs(first),
     }
 
 
 def _closed(episode: Episode) -> Json | None:
-    if episode.closing_lsn is None:
+    if episode.closed_by is None:
         return None
     # The closing fact: the transition or removal at the closing LSN. Not
     # simply the last fact: a closed episode still takes the DeliveryFailing
@@ -240,16 +365,18 @@ def _closed(episode: Episode) -> Json | None:
     )
     if isinstance(last, TransitionEntry):
         at, clock = last.timestamp, transition_clock(last)
-        deciding, drop = deciding_sample(last), drop_object(last.drop)
+        samples, drop = inputs(last), drop_object(last.drop)
     else:
-        # A removal carries no time of its own (see the module docstring).
-        at = clock = deciding = drop = None
+        # A removal carries no time of its own (facts.py).
+        at = clock = drop = None
+        samples = []
     return {
-        "lsn": episode.closing_lsn,
-        "by": episode.closed_by,
+        "lsn": last.lsn,
         "at": at,
         "clock": clock,
-        "deciding_sample": deciding,
+        "cause": cause_of_closing(episode.closed_by),
+        "identity": identity_of(last.check, last.version),
+        "inputs": samples,
         "drop": drop,
     }
 
@@ -266,10 +393,11 @@ def _delivery(entry: DeliveredEntry, position: Position) -> Json:
         "at": delivery.at,
         "clock": "wall",
         "position": position_object(position),
-        # At least once: the LSNs of the rounds that sent it again ("paged twice").
-        "also_at": list(position.also_at),
+        # At least once: where each round that sent it again is ("paged
+        # twice"), read back from the file like any position.
+        "also_at": [{"offset": offset, "index": index} for offset, index in position.also_at],
         "decision_lsn": delivery.lsn,
-        "version": delivery.version,
+        "identity": identity_of(delivery.check, delivery.version),
         "state": delivery.state.value,
         "recipient": delivery.recipient,
         "channel": delivery.channel,
@@ -278,16 +406,17 @@ def _delivery(entry: DeliveredEntry, position: Position) -> Json:
     }
 
 
-def _frozen_since(episode: Episode, identity: str) -> Json | None:
+def _frozen_since(episode: Episode) -> Json | None:
     """Derived: from the failed LSN of a quarantine of the identity the episode is
     held under, nothing evaluates it (the check is blind), so its state is
-    where the quarantine left it.
+    where the quarantine left it, `until` the closing (null: frozen now).
 
     Only that identity's: a version change after the quarantine continues the
     alert under a new identity, which decides again. With two quarantines of
     one identity, the earliest failed LSN, as /status takes the cause from
     the earliest. The claim names its fact, the quarantine it rests on.
     """
+    identity = identity_of(episode.check, episode.version)
     failures = [
         entry
         for entry in episode.facts
@@ -296,7 +425,12 @@ def _frozen_since(episode: Episode, identity: str) -> Json | None:
     if not failures:
         return None
     earliest = min(failures, key=lambda entry: entry.fact.failed_lsn)
-    return {"derived": True, "lsn": earliest.fact.failed_lsn, "fact": earliest.lsn}
+    return {
+        "derived": True,
+        "failed_lsn": earliest.fact.failed_lsn,
+        "until": episode.closing_lsn,
+        "fact": earliest.lsn,
+    }
 
 
 def _blocked_by(view: ShardView, episode: Episode) -> Json | None:
@@ -311,6 +445,11 @@ def _blocked_by(view: ShardView, episode: Episode) -> Json | None:
     the claim then names a fact this episode does not hold, which is why it
     names it.
 
+    `fact` is the DeliveryFailing's LSN, which is also the problem's id
+    (Problem.id is its opening fact's LSN), so one key names both. Options
+    were a `problem` key beside it (always equal to `fact`: two keys a reader
+    must check agree) or one.
+
     What it can't tell: after the failure, a round may send the failing one
     and stop at a later one without a new fact (only the start of a failure
     is one); a decision sent to nobody in such a round still reads as
@@ -324,7 +463,7 @@ def _blocked_by(view: ShardView, episode: Episode) -> Json | None:
         return None
     # The problem's own fact is on the timeline, at its LSN (ShardView.apply).
     [entry] = view.timeline(failing.since_lsn + 1, 1)
-    assert isinstance(entry, DeliveryFailingEntry)
+    assert isinstance(entry, DeliveryFailingEntry) and entry.lsn == failing.id
     from_lsn = entry.fact.lsn
     delivered = {(d.version, d.lsn) for e in episode.deliveries for d in e.delivered.deliveries}
     owed = [
@@ -336,12 +475,7 @@ def _blocked_by(view: ShardView, episode: Episode) -> Json | None:
     ]
     if not owed:
         return None
-    return {
-        "derived": True,
-        "problem": failing.id,
-        "fact": failing.since_lsn,
-        "decisions": sorted(set(owed)),
-    }
+    return {"derived": True, "fact": entry.lsn, "decisions": sorted(set(owed))}
 
 
 # A check, the shard, the timeline.
@@ -349,11 +483,11 @@ def _blocked_by(view: ShardView, episode: Episode) -> Json | None:
 
 def episode_summary(episode: Episode) -> Json:
     """An episode in a list: where it is (group_key and opening LSN address it),
-    what opened and closed it."""
+    under which identity it is held now, what opened and closed it."""
     return {
         "group_key": episode.group_key,
         "group": labels_object(episode.group),
-        "version": episode.version,
+        "identity": identity_of(episode.check, episode.version),
         "opened": _opened(episode),
         "closed": _closed(episode),
     }
@@ -362,23 +496,14 @@ def episode_summary(episode: Episode) -> Json:
 def check(view: ShardView, name: str, definitions: Definitions) -> Json | None:
     """The check `name` as the audit tells it, None when no fact names it.
 
-    `episodes` newest first (the one a reader looks for is usually the last);
-    `facts` its own facts in audit order, with no role: all of them are the
-    check's own (ShardView.check_facts).
+    `definitions` for every identity it ever had (its versions), as an
+    episode's are. `episodes` newest first (the one a reader looks for is
+    usually the last); `facts` its own facts in audit order, with no role:
+    all of them are the check's own (ShardView.check_facts).
     """
     summary = view.checks().get(name)
     if summary is None:
         return None
-    if summary.live_identity is None:
-        definition, note = (
-            None,
-            (
-                "definition not recorded: the check is not live, and the audit does not hold"
-                " definitions yet"
-            ),
-        )
-    else:
-        definition, note = _definition(view, name, summary.live_identity, definitions)
     return {
         "lsn": view.lsn,
         "name": name,
@@ -386,8 +511,7 @@ def check(view: ShardView, name: str, definitions: Definitions) -> Json | None:
         "identities": list(summary.identities),
         "live_identity": summary.live_identity,
         "periods": [{"from": start, "to": end} for start, end in summary.periods],
-        "definition": definition,
-        "definition_note": note,
+        "definitions": _definitions(summary.identities, definitions),
         "episodes": [episode_summary(e) for e in reversed(view.episodes(name))],
         "facts": [
             fact(entry, position)
