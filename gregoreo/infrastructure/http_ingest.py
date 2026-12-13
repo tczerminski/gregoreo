@@ -486,7 +486,7 @@ def handler(
     """A request handler that hands what it decodes to `writer`.
 
     `request_timeout`: the socket timeout of each read and write (REQUEST_TIMEOUT).
-    `after_write`: a test hook, see `ingest`.
+    `after_write`: a test hook, see `serve`.
 
     The container tests' request log (tests/containers/conftest.py) is a
     subclass of this handler that overrides `_read_body` and `_reply`:

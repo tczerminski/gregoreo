@@ -521,7 +521,7 @@ class Gregoreo:
 def _logging(base: type, gregoreo: Gregoreo) -> type:
     """The request-log hook: gregoreo's own handler, recording each answer.
 
-    A subclass set in `ingest`'s `ready` callback, so production code has no
+    A subclass set in `serve`'s `ready` callback, so production code has no
     hook for it. It keeps the body that `_read_body` read, and in `_reply`
     (every answer goes through it, once) records the request with its
     status; a write answered 204 is decoded again here, so a test knows

@@ -291,8 +291,8 @@ per-segment rows are in ADR 0040, "Measurements".
   `F_FULLFSYNC` per segment at the 64 KiB record target, spread over
   slices of at most four records between batches. 16 KiB doubles it, 4 KiB
   makes it about eight times, so 64 KiB stays.
-- **The stack node now compacts, as `ingest` does; not rerun yet.**
-  `bench/stack_node.py` passes `disk_compactor` to `ingest`, as `python -m
+- **The stack node compacts, as `ingest` does.**
+  `bench/stack_node.py` passes `disk_compactor` to `serve`, as `python -m
   gregoreo ingest` does, so the benchmarked gregoreo is the one shipped:
   its spawned builder, the writer's `.col` syncs, and the disk they save.
   And the meter (`bench/stack.py`, `_Meter`) now counts each measured
@@ -303,5 +303,9 @@ per-segment rows are in ADR 0040, "Measurements".
   child that exits inside the window undercounts. The quick preset writes
   only about 0.65 MB, which never rolls at the default 64 MiB, so its
   disk column stays all `.seg` until a run long enough to fill three
-  default segments; the next CI run on master measures the rest. Not
-  rerun locally.
+  default segments. The CI run on master at `b8cd80e` (STACK.md as
+  published by `b1f7113`) is the first with the compactor; it wrote at
+  most 123.5 MiB per configuration, so no run closed more than one 64 MiB
+  segment, the hot tail kept it as WAL, and nothing was compacted: its
+  disk and CPU columns hold the compactor's cost when idle, not a
+  compaction's.

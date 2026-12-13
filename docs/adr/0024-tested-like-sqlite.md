@@ -162,7 +162,7 @@ has nothing on disk) or this.
   in a job of their own, on Linux (GitHub's macOS runners have no Docker).
 - A test hook in production code only where nothing else reaches: the
   writer's `before_submit` (a 503 before the store, nothing written) and
-  `ingest`'s `after_write` (a 503 after the batch is durable, so the sender
+  `serve`'s `after_write` (a 503 after the batch is durable, so the sender
   resends what gregoreo has: a real duplicate). Each is an injected
   callable that does nothing by default, with its own unit test, so the
   gate holds without the containers.

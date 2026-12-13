@@ -27,8 +27,12 @@ Exit codes:
   not loop; a code of its own lets it tell this from 70 (ADR 0039).
 - 1, with Python's traceback, for anything else.
 
-Its only output is one line on stderr once bound, `gregoreo listening on
-HOST:PORT`, which says the port when `--port 0` asked for any.
+Its own output is one line on stderr once bound, `gregoreo listening on
+HOST:PORT`, which says the port when `--port 0` asked for any. Warnings
+come from `logging`, which with no handler configured prints them to
+stderr: a notifier that fails prints "notifier failed; N transition(s)
+stay pending" with its traceback, and `ingest` has no notifier yet
+(`Refusing`), so its first decision prints one.
 
 `verify` reads the whole retained log in `--data` as a full-read start
 does (verify_log), on a read-only medium: it writes nothing and takes no
@@ -146,7 +150,7 @@ def _verify(data: Path, config_dir: Path | None) -> str:
             # EX_TEMPFAIL (75), "try again later", so a timer or supervisor
             # can run it again and page only for 65. Options were 65 (what
             # this was: a busy `ingest` paged as corruption), retrying until a
-            # pass finishes (a `verify` that may never return beside a
+            # pass finishes (a `verify` that may never return beside an
             # `ingest` that never rests, holding its descriptors meanwhile),
             # or 75 (this), the retry left to whoever runs it.
             raise _Refused(f"data directory {data}: {error}", EXIT_TEMPFAIL) from None
@@ -218,7 +222,7 @@ def _ingest(
             # where.
             line = f"data directory {data}: corrupted log: {error}"
             raise _Refused(line, EXIT_CORRUPTED) from None
-        # ingest owns the store from here and closes it when it returns; the
+        # `serve` owns the store from here and closes it when it returns; the
         # medium (this `with`) closes after it, releasing the directory.
         bound = False
 
@@ -299,11 +303,11 @@ def _ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:
     The handler stops the server from a thread of its own. Options were
     raising SystemExit in the handler (as bench/stack_node.py does: it
     unwinds whatever the main thread was doing, which may be inside
-    `ingest`'s own cleanup, and the cleanup is then cut short), calling
+    `serve`'s own cleanup, and the cleanup is then cut short), calling
     `server.shutdown()` in the handler (it waits for `serve_forever` to
     return, but that runs on this very thread, which the handler
     interrupted: a deadlock), or this: the handler starts a thread that
-    asks the server to stop, and `ingest` returns the ordinary way, its
+    asks the server to stop, and `serve` returns the ordinary way, its
     writer drained and its store closed. A second signal asks again, which
     is harmless.
     """
