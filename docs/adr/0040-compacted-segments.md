@@ -656,7 +656,7 @@ containers in a Podman VM, 2026-12-13; raw reports under
   of 2,881,936 (1.50%) at 1 s came back changed, by at most about one part
   in 10^12: values one ulp off a short decimal came back as that decimal,
   and 13-to-17-digit values (scheduler seconds, a clock ratio) changed
-  from about their 12th digit. Two still-shifted series add 6,377 and
+  from about their 12th or 13th digit. Two still-shifted series add 6,377 and
   6,763, counted apart; the repaired `process_start_time_seconds` comes
   back bit for bit (ADR 0041). gregoreo's `.col` gives back every bit. The
   ratio holds with that qualifier only.

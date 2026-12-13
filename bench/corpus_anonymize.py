@@ -69,7 +69,8 @@ The repair (`round_series`, `python -m bench corpus round`): one named series
 rounded to N decimals, refused if any value is more than `MAX_REPAIR_ULPS`
 from its rounded decimal, recorded in `meta.rounded`. Applied once to both
 committed corpora, `process_start_time_seconds` to 3 decimals (its raw value
-is the boot time in milliseconds plus jiffies, so it has at most three).
+has at most two decimals, boot time plus jiffies; the shift by whole
+milliseconds adds the third).
 
 Everything else in `meta` (image digests are public, counts and the
 interval describe the recording, not the machine) stays. A `meta` key this

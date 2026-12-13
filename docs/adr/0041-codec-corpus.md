@@ -101,8 +101,8 @@ timestamp offset as a binary float add, which left every value of
 anonymizer now adds in decimal; the raw captures are gone, so the shift
 could not be redone. Instead `python -m bench corpus round … --metric
 process_start_time_seconds --decimals 3` (`round_series`) rounded that one
-series back to three decimals in both files (its raw value is the boot time
-in milliseconds plus jiffies, so it has at most three). It refuses any
+series back to three decimals in both files (its raw value has at most two
+decimals, boot time plus jiffies; the millisecond shift adds the third). It refuses any
 value more than 2 ulp from its rounded decimal, so it can only undo a
 rounding error, not change real data, and it records itself in
 `meta.rounded`. It changed 4,200 and 4,496 values and nothing else; the
@@ -329,7 +329,7 @@ there is no full one, rather than present a remainder as one.
   `.col` indexes count the corpus' samples; VictoriaMetrics' read-back
   has 0 missing and 0 extra), never a ratio or bit-exactness; the
   reports are kept as a CI artifact. Timeout 90 minutes: about 20 minutes
-  of replay plus VictoriaMetrics' waits on a Mac, a CI runner perhaps
+  of replay plus VictoriaMetrics' waits on an ARM64 laptop, a CI runner perhaps
   twice as slow. Where CI requires a runtime, a missing corpus fails the
   job rather than skipping it.
 - **Regenerate** (only when the data shape should change, since a new
@@ -445,7 +445,8 @@ What the examples show, and no more. Two kinds of change:
   (nanoseconds as seconds, 13 significant digits) comes back as
   2428.01857091 for 2428.018570912 and as 2427.7709375129 for
   2427.770937513 (a neighbour with more digits, not fewer), and
-  `node_timex_frequency_adjustment_ratio` (17 digits) as 1.000002153808. The largest relative difference, 9.98e-13 (15 s) and
+  `node_timex_frequency_adjustment_ratio` (17 digits) as 1.000002153808. The largest relative
+  difference, 9.98e-13 (15 s) and
   9.97e-13 (1 s), is of this kind: 7013.654424667 given back as
   7013.65442466. `node_schedstat_*` alone accounts for 31,583 (15 s) and
   31,801 (1 s) of the differences, and the ratio for every one of its

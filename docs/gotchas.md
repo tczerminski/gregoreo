@@ -987,7 +987,8 @@ test here, and to the Rust port, which is tested against this version.
   committed corpora held values such as 1767225592.5640001 this way, until
   repaired). The value now has digits no exporter wrote: it compresses
   worse, and a database that gives back a short decimal's double instead
-  (VictoriaMetrics did, for every such value: 1767225592.564) is blamed
+  (VictoriaMetrics changed every such value; repaired to the short
+  decimal, every one came back bit for bit) is blamed
   for "losing" digits the shift invented.
 - **What to do:** add in decimal and round once:
   `float(Decimal(repr(value)) + Decimal(offset_ms) / 1000)`. `repr` is the

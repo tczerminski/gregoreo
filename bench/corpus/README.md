@@ -146,9 +146,9 @@ files, once, after anonymizing:
 Why: the binary float shift had put a seventeenth significant digit into
 every one of its values (4,200 in `node-15s`, 4,496 in `node-1s`), digits
 no exporter wrote, and the read-back then blamed VictoriaMetrics for
-dropping them. Its raw value has at most three decimals (the boot time in
-milliseconds plus jiffies), and every value was within one ulp of a
-three-decimal number. `round` (`round_series` in
+dropping them. Its raw value has at most two decimals (boot time plus
+jiffies), the millisecond shift added a third, and every value was within
+one ulp of a three-decimal number. `round` (`round_series` in
 `bench/corpus_anonymize.py`) refuses any value more than 2 ulp from its
 rounded decimal, so it can only undo a rounding error, never change real
 data; it changed nothing else in either file (checked series by series)
