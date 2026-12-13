@@ -236,6 +236,24 @@ def serve_recorder(recording: Recording, port: int = 0) -> tuple[ThreadingHTTPSe
 
     Answers 204 when a request is recorded and 400 when it is refused (the
     refusal is kept in `recording.refused`). The caller shuts the server down.
+
+    The exposure, accepted: for the length of a collection (hours), an
+    unauthenticated HTTP endpoint listens on every interface, on an
+    ephemeral port. Anyone who can reach this machine on that port can POST
+    a remote-write body into the recording. Options for the bind address:
+    - 127.0.0.1: enough for Docker Desktop and Podman on macOS, whose
+      proxies connect to the host's loopback, but not for Docker on Linux,
+      where a container reaches the bridge's gateway address, not loopback;
+    - the address the container reaches, asked of the runtime: right on
+      each runtime, but each says it differently (a bridge gateway on
+      Linux, a proxy on the VMs), so it is a probe per runtime to write and
+      keep working, for a tool run a few times a year;
+    - 0.0.0.0 (this): works on every runtime. What a stray POST can do is
+      bounded: a body that is not remote write is refused and aborts the
+      run, and one that is adds samples that show up in the corpus' counts
+      (a series too many, or `duplicates`), which are checked before a
+      corpus is committed. Collect on a trusted network or behind a host
+      firewall (bench/corpus/README.md says so).
     """
 
     class Handler(BaseHTTPRequestHandler):

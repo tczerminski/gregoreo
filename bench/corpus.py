@@ -10,6 +10,31 @@ Layout: one zstd frame of UTF-8 JSON lines.
     {"corpus": 1, "meta": {...}}
     {"labels": {"__name__": "up", ...}, "t": [1000, 16000], "v": ["3ff0000000000000", ...]}
 
+Those two lines are the wire format: one JSON object per line, as written.
+The same two records, pretty-printed only for reading here:
+
+    {
+      "corpus": 1,
+      "meta": {
+        "interval_s": 15
+      }
+    }
+    {
+      "labels": {
+        "__name__": "up",
+        "instance": "node-exporter:9100",
+        "job": "node"
+      },
+      "t": [
+        1000,
+        16000
+      ],
+      "v": [
+        "3ff0000000000000",
+        "3ff0000000000000"
+      ]
+    }
+
 Line 1 is the header; every other line is one series, labels sorted by
 name, series sorted by their labels. `t` are int64 milliseconds, strictly
 increasing. `v` are the float64 bit patterns as 16 lowercase hex digits.
@@ -267,10 +292,13 @@ def _check_text(text: object, what: str) -> None:
 
 
 def _dumps(obj: object) -> str:
-    # ensure_ascii: a label may hold anything, including a lone surrogate
-    # that UTF-8 cannot encode; escaped, every str survives, and ASCII is
-    # valid UTF-8 for the readers of other languages. allow_nan=False: the
-    # reader refuses NaN and Infinity (not JSON), so the writer must too.
+    # ensure_ascii: every non-ASCII character goes out as a \uXXXX escape,
+    # so the file is ASCII, which is valid UTF-8 for the readers of other
+    # languages whatever a label holds. It does not make a lone surrogate
+    # writable: `_check_text` has refused one before this runs, because the
+    # reader refuses it (serde_json cannot read one into a String).
+    # allow_nan=False: the reader refuses NaN and Infinity (not JSON), so the
+    # writer must too.
     try:
         return json.dumps(obj, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     except ValueError as e:  # e.g. an int with more than 4300 digits

@@ -38,6 +38,7 @@ from bench.corpus_compare import (
     measure_vm,
     parse_vm_activity,
     parse_vm_metrics,
+    parse_vm_parts,
     read_back,
     render,
     requests,
@@ -321,6 +322,17 @@ def test_parse_vm_activity_sums_merges_and_pending_rows_over_every_type():
     assert parse_vm_activity(text) == (3, 15, 10)
 
 
+def test_parse_vm_parts_keeps_each_type_apart():
+    text = (
+        'vm_parts{type="storage/small"} 3\n'
+        'vm_parts{type="storage/big"} 1\n'
+        'vm_parts{type="indexdb/file"} 2\n'
+        'vm_parts_other{type="storage/small"} 99\n'
+    )
+    assert parse_vm_parts(text) == {"indexdb/file": 2, "storage/big": 1, "storage/small": 3}
+    assert parse_vm_parts("") == {}
+
+
 def test_parse_vm_metrics_of_an_empty_scrape_is_zero():
     assert parse_vm_metrics("") == (0, 0, 0)
 
@@ -432,6 +444,8 @@ class StubVictoriaMetrics:
                     f'vm_active_merges{{type="storage/big"}} {active}\n'
                     f'vm_merges_total{{type="storage/big"}} {total}\n'
                     'vm_pending_rows{type="storage"} 0\n'
+                    f'vm_parts{{type="storage/small"}} {1 if total else 3}\n'
+                    'vm_parts{type="indexdb/file"} 1\n'
                 )
                 self.send_response(200)
                 self.end_headers()
@@ -567,6 +581,21 @@ def test_measure_vm_with_nothing_to_merge_takes_the_size_after_the_grace(stub):
     assert row.storage_bytes == 300
 
 
+def test_measure_vm_records_the_merge_it_saw(stub):
+    # Evidence that the size is a merged one: the counter before and after
+    # force_merge, which condition ended the wait, and the parts left.
+    row, _ = run_vm(synthetic(2, 5), stub())
+    assert (row.merges_before, row.merges_after, row.merge_wait_ended) == (0, 1, "merge seen")
+    assert row.parts == {"indexdb/file": 1, "storage/small": 1}
+
+
+def test_measure_vm_records_a_wait_that_ended_on_the_grace_with_no_merge(stub):
+    row, _ = run_vm(synthetic(2, 5), stub(merges=False))
+    assert (row.merges_before, row.merges_after) == (0, 0)
+    assert row.merge_wait_ended == "grace with none"
+    assert row.parts == {"indexdb/file": 1, "storage/small": 3}
+
+
 def test_measure_vm_times_out_with_the_last_metrics_attached(stub):
     # A size that never settles (it grows on every scrape).
     s = stub(sizes=list(range(1, 1000)))
@@ -624,7 +653,10 @@ def test_measure_vm_reports_values_the_export_gives_back_rounded(stub):
     assert set(back.by_metric) <= {"m00", "m02"}  # the gauges; the counter is integral
     assert sum(back.by_metric.values()) == back.values_differ
     assert back.max_abs_diff == pytest.approx(0.05)
-    assert len(back.examples) == 5
+    # One example per metric that differs, not the first five differences.
+    assert sorted(e["series"].split(",")[0] for e in back.examples) == [
+        f'{{__name__="{name}"' for name in sorted(back.by_metric)
+    ]
 
 
 def corpus_of(*series):
@@ -665,7 +697,8 @@ def test_read_back_compares_bits_not_closeness():
     assert (back.compared, back.values_differ, back.by_metric) == (2, 2, {"a": 2})
     assert back.values_differ_in_shifted == 0
     assert back.max_abs_diff == 1.0 and back.max_rel_diff == pytest.approx(1 / 3)
-    first, second = back.examples
+    # Two differences in one metric: one example, the first.
+    (first,) = back.examples
     assert first == {
         "series": '{__name__="a",job="node"}',
         "t": 500,
@@ -674,7 +707,6 @@ def test_read_back_compares_bits_not_closeness():
         "corpus": "0.1",
         "vm": repr(near),
     }
-    assert (second["corpus"], second["vm"]) == ("-2.0", "-3.0")
 
 
 def test_read_back_counts_missing_extra_and_moved_samples():
@@ -733,6 +765,82 @@ def test_read_back_counts_differences_in_the_shifted_wall_clock_series_apart():
         ),
     )
     assert (back.values_differ, back.values_differ_in_shifted) == (2, 1)
+
+
+def differing(name: str) -> tuple[CorpusSeries, dict]:
+    """A series of two 1.5s and an export that gives both back as 1.25."""
+    series = CorpusSeries(labels(name, job="node"), (1, 2), (bits_of(1.5),) * 2)
+    return series, {"metric": dict(series.labels), "values": [1.25, 1.25], "timestamps": [1, 2]}
+
+
+def test_read_back_gives_one_example_per_metric_with_unshifted_metrics_first():
+    # The shifted series sorts first, but a shift may have put digits in its
+    # values: what the database itself does shows in the others, so they lead.
+    pairs = [differing(n) for n in ("go_memstats_last_gc_time_seconds", "node_a", "node_b")]
+    back = read_back(corpus_of(*(s for s, _ in pairs)), lines(*(e for _, e in pairs)))
+    assert [e["series"].split(",")[0] for e in back.examples] == [
+        '{__name__="node_a"',
+        '{__name__="node_b"',
+        '{__name__="go_memstats_last_gc_time_seconds"',
+    ]
+    assert all(e["t"] == 1 for e in back.examples)  # each metric's first difference
+
+
+def test_read_back_examples_stop_at_the_cap_and_drop_the_shifted_ones_first(monkeypatch):
+    monkeypatch.setattr(corpus_compare, "_EXAMPLES", 2)
+    pairs = [differing(n) for n in ("go_memstats_last_gc_time_seconds", "node_a", "node_b")]
+    back = read_back(corpus_of(*(s for s, _ in pairs)), lines(*(e for _, e in pairs)))
+    assert [e["series"].split(",")[0] for e in back.examples] == [
+        '{__name__="node_a"',
+        '{__name__="node_b"',
+    ]
+    assert back.values_differ == 6  # the cap limits the examples, not the counts
+
+
+def test_read_back_examples_cover_every_metric_of_a_node_exporter_corpus():
+    # 16 metrics differed on a node_exporter corpus; the cap must not hide
+    # the ones with the most differences behind the ones that sort first.
+    assert corpus_compare._EXAMPLES >= 20
+
+
+def test_read_back_keeps_the_sample_with_the_largest_relative_difference():
+    a = CorpusSeries(
+        labels("a", job="node"), (1, 2, 3), (bits_of(1.5), bits_of(100.0), bits_of(7.0))
+    )
+    metric = {"__name__": "a", "job": "node"}
+    back = read_back(
+        corpus_of(a), lines({"metric": metric, "values": [1.25, 99.0, 7], "timestamps": [1, 2, 3]})
+    )
+    # 0.25 / 1.5 is larger than 1 / 100, though the second is the larger absolute difference.
+    assert back.largest["t"] == 1 and back.largest["corpus"] == "1.5"
+    assert back.examples[0] == back.largest  # the first difference, here the same sample
+    assert (
+        read_back(
+            corpus_of(a),
+            lines({"metric": metric, "values": [1.5, 100, 7], "timestamps": [1, 2, 3]}),
+        ).largest
+        is None
+    )
+
+
+def test_read_back_counts_a_timestamp_the_export_repeats():
+    # Two values at one timestamp of one series: the last is compared, and
+    # the repeat is counted rather than silently overwritten.
+    a = CorpusSeries(labels("a", job="node"), (1000,), (bits_of(1.0),))
+    metric = {"__name__": "a", "job": "node"}
+    back = read_back(
+        corpus_of(a),
+        lines(
+            {"metric": metric, "values": [2, 1], "timestamps": [1000, 1000]},
+            {"metric": metric, "values": [1], "timestamps": [1000]},
+        ),
+    )
+    assert (back.compared, back.duplicate_timestamps, back.extra, back.values_differ) == (
+        1,
+        2,
+        0,
+        0,
+    )
 
 
 @pytest.mark.parametrize("raw", ["1.5", True, [1]])
@@ -873,6 +981,10 @@ def result_for_render(**corpus_changes):
         "indexdb_bytes": 1,
         "b_per_sample": 0.75,
         "b_per_sample_with_index": 0.8,
+        "merges_before": 4,
+        "merges_after": 9,
+        "merge_wait_ended": "merge seen",
+        "parts": {"indexdb/file": 2, "storage/big": 1, "storage/small": 3},
         "read_back": {
             "compared": 4_079_000,
             "values_differ": 3,
@@ -890,9 +1002,18 @@ def result_for_render(**corpus_changes):
                     "vm": "0.09999999999999999",
                 }
             ],
+            "largest": {
+                "series": '{__name__="node_load1"}',
+                "t": 1767225600000,
+                "corpus_hex": "3fb999999999999a",
+                "vm_hex": "3fb9999999999999",
+                "corpus": "0.1",
+                "vm": "0.09999999999999999",
+            },
             "missing": 1000,
             "extra": 0,
             "timestamps_differ": 0,
+            "duplicate_timestamps": 2,
             "nan_payloads_unchecked": 357,
             "negative_zeros_unchecked": 0,
             "seconds": 12.34,
@@ -1048,11 +1169,12 @@ Both sides were fed the same samples, shifted by one constant so the newest land
 - The headline is storage bytes divided by the samples sent, on both sides. It is not divided by the rows VictoriaMetrics reports storing: a row it dropped or merged would otherwise make it look cheaper.
 - gregoreo's headline is the full segments: every segment but the last, which is the only one cut by the corpus' end rather than by the segment size, and holds fewer samples per series than the target. The all-segments columns include it. Each figure divides its own bytes by its own samples; every segment together holds every corpus sample, or the run fails.
 - VictoriaMetrics' indexdb (the series index) is reported separately in the `with indexdb` column; the headline column leaves it out.
-- gregoreo's two figures: `blocks` is the codec's output alone (the COL_BLOCK records' payloads); `.col` is the whole file, which adds the head, the streams, the index and every record's header, so it carries per-segment overhead. That overhead is why the target matters: a small target means many small segments and the overhead is paid for each. The `.col` total may also drift by a few bytes with `now`, because absolute timestamps sit in headers and varints.
+- VictoriaMetrics' merge: `vm_merges_total` 4 before `/internal/force_merge`, 9 after; the wait ended on: merge seen. Parts after it (`vm_parts`): indexdb/file 2, storage/big 1, storage/small 3.
+- gregoreo's two figures: `blocks` is the COL_BLOCK records' payloads, the codec's output plus each block's 12-byte head (series id and length); `.col` is the whole file, which adds the head, the streams, the index and every record's header, so it carries per-segment overhead. That overhead is why the target matters: a small target means many small segments and the overhead is paid for each. The `.col` total may also drift by a few bytes with `now`, because absolute timestamps sit in headers and varints.
 
 ## Read back from VictoriaMetrics
 
-Every sample was exported again (`/api/v1/export`) and compared with the corpus, values as float64 bits and timestamps exactly: 4079000 compared, 3 values differ (2 in series no anonymization shifts, 1 in the shifted wall-clock series `go_memstats_last_gc_time_seconds`, `node_boot_time_seconds`, `node_time_seconds`, `process_start_time_seconds`), 1000 missing, 0 extra, 0 moved timestamps; 357 NaN payloads and 0 negative zeros unchecked (the export writes `null` and `0`). The read-back took 12.3 s.
+Every sample was exported again (`/api/v1/export`) and compared with the corpus, values as float64 bits and timestamps exactly: 4079000 compared, 3 values differ (2 in series no anonymization shifts, 1 in the shifted wall-clock series `go_memstats_last_gc_time_seconds`, `node_boot_time_seconds`, `node_time_seconds`, `process_start_time_seconds`), 1000 missing, 0 extra, 0 moved timestamps, 2 timestamps the export repeated; 357 NaN payloads and 0 negative zeros unchecked (the export writes `null` and `0`). The read-back took 12.3 s.
 
 **VictoriaMetrics did not give back every sample bit for bit**, so its figure is lossy storage set against gregoreo's lossless `.col`: different categories, compared here by size only.
 
@@ -1061,6 +1183,8 @@ Largest difference: 1.11022e-16 absolute, 1.11022e-16 relative. Values that diff
 | series | corpus t (ms) | corpus bits | VM bits | corpus value | VM value |
 |---|---|---|---|---|---|
 | `{__name__="node_load1"}` | 1767225600000 | `3fb999999999999a` | `3fb9999999999999` | 0.1 | 0.09999999999999999 |
+
+The largest relative difference: `{__name__="node_load1"}` at 1767225600000 ms, 0.1 (`3fb999999999999a`) given back as 0.09999999999999999 (`3fb9999999999999`).
 
 ## What this does not measure
 
@@ -1095,6 +1219,24 @@ def test_render_of_a_read_back_from_before_the_split_counts_nothing_as_shifted()
     result = result_for_render()
     del result["victoria_metrics"]["read_back"]["values_differ_in_shifted"]
     assert "3 values differ (3 in series no anonymization shifts, 0 in" in render(result)
+
+
+def test_render_of_a_result_from_before_the_merge_evidence_says_it_was_not_recorded():
+    result = result_for_render()
+    for key in ("merges_before", "merges_after", "merge_wait_ended", "parts"):
+        del result["victoria_metrics"][key]
+    del result["victoria_metrics"]["read_back"]["duplicate_timestamps"]
+    del result["victoria_metrics"]["read_back"]["largest"]
+    text = render(result)
+    assert "The largest relative difference" not in text
+    assert "VictoriaMetrics' merge: not recorded" in text
+    assert "0 timestamps the export repeated" in text
+
+
+def test_render_says_when_victoria_metrics_reported_no_parts():
+    result = result_for_render()
+    result["victoria_metrics"]["parts"] = {}
+    assert "Parts after it (`vm_parts`): none reported." in render(result)
 
 
 def test_render_of_a_result_without_a_read_back_says_so():

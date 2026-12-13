@@ -224,8 +224,10 @@ class GregoreoRow:
     `samples` their indexes count, which equal the corpus' (the run fails
     otherwise), `measured_samples_per_series` = `samples` over the (segment,
     series) pairs that hold any, `block_bytes` the COL_BLOCK records'
-    payloads (the codec's output), `col_bytes` the files' sizes (codec plus
-    head, streams, index and every record's header).
+    payloads (the codec's output plus each block's 12-byte SERIES_ID|LENGTH
+    head: the head is paid per block, so it belongs with the blocks' cost),
+    `col_bytes` the files' sizes (blocks plus the file's head, streams,
+    index and every record's header).
 
     The full segments (`full_*`): every segment but the last, when there is
     more than one. The last is the only segment cut by the corpus' end
@@ -441,7 +443,7 @@ _VM_FLAGS = "-retentionPeriod=100y"
 # Prometheus text exposition: `name{labels} value`; `type` is the only label
 # read. A value may be an integer or a float in exponent form; `float` reads both.
 _VM_LINE = re.compile(
-    r"^(vm_rows|vm_data_size_bytes|vm_active_merges|vm_merges_total|vm_pending_rows)"
+    r"^(vm_rows|vm_data_size_bytes|vm_active_merges|vm_merges_total|vm_pending_rows|vm_parts)"
     r'\{[^}]*type="([^"]*)"[^}]*\}\s+(\S+)\s*$'
 )
 
@@ -504,6 +506,20 @@ def parse_vm_activity(text: str) -> tuple[int, int, int]:
     return active, total, pending
 
 
+def parse_vm_parts(text: str) -> dict[str, int]:
+    """`vm_parts` per type (storage/inmemory, small, big; indexdb/...) from `/metrics`.
+
+    Kept per type, not summed: after a merge the question is where the
+    samples ended up (one big part per partition, or still many small ones),
+    and a sum hides that.
+    """
+    parts: dict[str, int] = {}
+    for family, kind, number in _vm_samples(text):
+        if family == "vm_parts":
+            parts[kind] = parts.get(kind, 0) + number
+    return dict(sorted(parts.items()))
+
+
 @dataclass
 class VmRow:
     """VictoriaMetrics' result on one corpus.
@@ -515,6 +531,14 @@ class VmRow:
     `storage_bytes`: the sample parts' bytes after the merge; `indexdb_bytes`:
     the series index's. `read_back`: every sample exported again and compared
     with the corpus, bit for bit (`ReadBack`).
+
+    The evidence that the size is a merged one (`measure_vm`, step 4):
+    `merges_before` and `merges_after` are `vm_merges_total` just before
+    `/internal/force_merge` and at the size's last poll; `merge_wait_ended`
+    says which condition let the wait end, "merge seen" (the counter rose)
+    or "grace with none" (it did not, and none ran); `parts` is `vm_parts`
+    per type at that last poll. Recorded because "the size was read after
+    the merge" is otherwise a claim about code, not about the run.
     """
 
     samples_sent: int
@@ -522,6 +546,10 @@ class VmRow:
     storage_bytes: int
     indexdb_bytes: int
     read_back: ReadBack | None = None
+    merges_before: int = 0
+    merges_after: int = 0
+    merge_wait_ended: str = ""
+    parts: dict[str, int] = field(default_factory=dict)
 
     @property
     def b_per_sample(self) -> float:
@@ -609,7 +637,16 @@ _MERGE_START_GRACE_S = 10
 # largest absolute and relative differences are reported so a reader can
 # judge the size of a loss, if there is one.
 
-_EXAMPLES = 5
+# Examples: one per metric whose values differ, those of the series no
+# anonymization shifted first, the shifted ones last, at most this many.
+# Options were the first N differences (what came first: on these corpora all
+# five landed in one shifted metric, which shows the shift, not the database),
+# every metric with no cap (one row per metric whatever the workload), or one
+# each up to a cap (this): the report shows what kinds of values change, led
+# by the evidence that is the database's alone. 20 holds every metric that
+# differed on a node_exporter corpus (16); a cap of 10 hid the two with the
+# most differences, which sort late.
+_EXAMPLES = 20
 
 
 @dataclass
@@ -623,18 +660,24 @@ class ReadBack:
     shift can add digits a raw capture never had (the committed corpora
     were shifted in binary float), so a difference there may be the
     corpus' doing and not the database's. `by_metric` counts the
-    differences per `__name__`; `examples` shows a few, each with the
+    differences per `__name__`; `examples` shows the first difference of
+    each metric, unshifted metrics first (`_EXAMPLES`), each with the
     series, the corpus' timestamp, both bit patterns in hex and both
     values. `max_abs_diff`, `max_rel_diff`: over the differing values
-    (relative to the larger magnitude). `missing`: corpus samples with no
-    exported sample at their series and timestamp; `extra`: exported samples
-    with no corpus sample there. A timestamp that moved shows as one missing
-    and one extra; `timestamps_differ` is the smaller of the two counts per
-    series, summed, the number of such pairs at most. `nan_payloads_unchecked`:
-    NaNs on both sides, equal as NaN but their payloads unknown (the export
-    writes `null`); `negative_zeros_unchecked`: corpus -0.0 exported as 0 (the
-    export drops the sign). `seconds`: how long the export and the comparison
-    took.
+    (relative to the larger magnitude); `largest` is the sample with that
+    largest relative difference, in the examples' shape (None if no value
+    differs by a measurable amount), so the bound comes with its evidence.
+    `missing`: corpus samples with no exported sample at their series and
+    timestamp; `extra`: exported samples with no corpus sample there. A
+    timestamp that moved shows as one missing and one extra;
+    `timestamps_differ` is the smaller of the two counts per series, summed,
+    the number of such pairs at most. `duplicate_timestamps`: exported
+    samples at a timestamp the export already gave for that series (the
+    last one is compared; a store that keeps one sample per timestamp should
+    report none). `nan_payloads_unchecked`: NaNs on both sides, equal as NaN
+    but their payloads unknown (the export writes `null`);
+    `negative_zeros_unchecked`: corpus -0.0 exported as 0 (the export drops
+    the sign). `seconds`: how long the export and the comparison took.
     """
 
     compared: int = 0
@@ -642,11 +685,13 @@ class ReadBack:
     values_differ_in_shifted: int = 0
     max_abs_diff: float = 0.0
     max_rel_diff: float = 0.0
+    largest: dict | None = None
     by_metric: dict[str, int] = field(default_factory=dict)
     examples: list[dict] = field(default_factory=list)
     missing: int = 0
     extra: int = 0
     timestamps_differ: int = 0
+    duplicate_timestamps: int = 0
     nan_payloads_unchecked: int = 0
     negative_zeros_unchecked: int = 0
     seconds: float = 0.0
@@ -676,6 +721,7 @@ def read_back(shifted: Corpus, lines: Iterator[bytes], unshift_ms: int = 0) -> R
     samples by exact timestamp. A series may come in several lines; they are
     merged.
     """
+    result = ReadBack()
     exported: dict[tuple[tuple[str, str], ...], dict[int, float]] = {}
     for line in lines:
         if not line.strip():
@@ -684,8 +730,11 @@ def read_back(shifted: Corpus, lines: Iterator[bytes], unshift_ms: int = 0) -> R
         key = tuple(sorted(obj["metric"].items()))
         samples = exported.setdefault(key, {})
         for t, raw in zip(obj["timestamps"], obj["values"], strict=True):
+            # Counted, not overwritten in silence: two values at one time
+            # would otherwise leave one compared and the other invisible.
+            result.duplicate_timestamps += int(t) in samples
             samples[int(t)] = _exported_value(raw)
-    result = ReadBack()
+    first_by_metric: dict[str, dict] = {}
     for series in shifted.series:
         got = exported.pop(series.labels, {})
         name = dict(series.labels).get("__name__", "")
@@ -711,25 +760,27 @@ def read_back(shifted: Corpus, lines: Iterator[bytes], unshift_ms: int = 0) -> R
             diff = abs(value - expected)
             scale = max(abs(value), abs(expected))
             # A NaN on one side only has no size: counted, not measured.
+            example = {
+                "series": series_key(series.labels),
+                "t": t - unshift_ms,
+                "corpus_hex": f"{bits:016x}",
+                "vm_hex": f"{bits_of(value):016x}",
+                "corpus": repr(expected),
+                "vm": repr(value),
+            }
             if not math.isnan(diff):
                 relative = math.inf if math.isinf(diff) else diff / scale if scale else 0.0
                 result.max_abs_diff = max(result.max_abs_diff, diff)
-                result.max_rel_diff = max(result.max_rel_diff, relative)
-            if len(result.examples) < _EXAMPLES:
-                result.examples.append(
-                    {
-                        "series": series_key(series.labels),
-                        "t": t - unshift_ms,
-                        "corpus_hex": f"{bits:016x}",
-                        "vm_hex": f"{bits_of(value):016x}",
-                        "corpus": repr(expected),
-                        "vm": repr(value),
-                    }
-                )
+                if relative > result.max_rel_diff:
+                    result.max_rel_diff, result.largest = relative, example
+            first_by_metric.setdefault(name, example)
         result.missing += missing
         result.extra += len(got)
         result.timestamps_differ += min(missing, len(got))
     result.extra += sum(len(samples) for samples in exported.values())
+    # A stable sort on "shifted or not" keeps the corpus' series order within each group.
+    ordered = sorted(first_by_metric.items(), key=lambda item: item[0] in WALL_CLOCK_SECONDS)
+    result.examples = [example for _, example in ordered[:_EXAMPLES]]
     return result
 
 
@@ -853,6 +904,7 @@ def measure_vm(
 
         text = _wait_settled(merged, "the merge", 5, 300, clock, sleep)
         rows, storage, index = parse_vm_metrics(text)
+        merges_after = parse_vm_activity(text)[1]
         # After the size is read: the export reads parts, and must not be
         # able to change what was measured.
         began = time.monotonic()
@@ -861,7 +913,19 @@ def measure_vm(
         unshift = last - max(s.timestamps[-1] for s in corpus.series)
         back = read_back(shifted, _vm_export(base, first, last), unshift)
         back.seconds = time.monotonic() - began
-        return VmRow(corpus.samples(), rows, storage, index, back)
+        return VmRow(
+            corpus.samples(),
+            rows,
+            storage,
+            index,
+            back,
+            merges_before=merges_before,
+            merges_after=merges_after,
+            # The settled poll decides: if the counter had risen by then, a
+            # merge was seen, whatever the grace said earlier.
+            merge_wait_ended="merge seen" if merges_after > merges_before else "grace with none",
+            parts=parse_vm_parts(text),
+        )
     except TimeoutError:
         raise  # a wait's own timeout already carries the last /metrics
     except OSError as error:
@@ -1012,7 +1076,8 @@ def _render_read_back(back: dict | None) -> list[str]:
         f"shifts, {shifted} in the shifted wall-clock series "
         + ", ".join(f"`{name}`" for name in sorted(WALL_CLOCK_SECONDS))
         + f"), {back['missing']} missing, "
-        f"{back['extra']} extra, {back['timestamps_differ']} moved timestamps; "
+        f"{back['extra']} extra, {back['timestamps_differ']} moved timestamps, "
+        f"{back.get('duplicate_timestamps', 0)} timestamps the export repeated; "
         f"{back['nan_payloads_unchecked']} NaN payloads and "
         f"{back['negative_zeros_unchecked']} negative zeros unchecked (the export writes "
         f"`null` and `0`). The read-back took {back['seconds']:.1f} s."
@@ -1054,7 +1119,26 @@ def _render_read_back(back: dict | None) -> list[str]:
             for e in back["examples"]
         ]
         lines.append("")
+        if largest := back.get("largest"):
+            lines += [
+                f"The largest relative difference: `{largest['series']}` at {largest['t']} ms, "
+                f"{largest['corpus']} (`{largest['corpus_hex']}`) given back as "
+                f"{largest['vm']} (`{largest['vm_hex']}`).",
+                "",
+            ]
     return lines
+
+
+def _render_merge(vm: dict) -> str:
+    """One line: the evidence that VictoriaMetrics' size was read after a merge."""
+    if "merge_wait_ended" not in vm:
+        return "- VictoriaMetrics' merge: not recorded (a report from before it was)."
+    parts = ", ".join(f"{kind} {n}" for kind, n in vm["parts"].items()) or "none reported"
+    return (
+        f"- VictoriaMetrics' merge: `vm_merges_total` {vm['merges_before']} before "
+        f"`/internal/force_merge`, {vm['merges_after']} after; the wait ended on: "
+        f"{vm['merge_wait_ended']}. Parts after it (`vm_parts`): {parts}."
+    )
 
 
 def render(result: dict) -> str:
@@ -1116,8 +1200,10 @@ def render(result: dict) -> str:
         "segment together holds every corpus sample, or the run fails.",
         "- VictoriaMetrics' indexdb (the series index) is reported separately in the "
         "`with indexdb` column; the headline column leaves it out.",
-        "- gregoreo's two figures: `blocks` is the codec's output alone (the COL_BLOCK "
-        "records' payloads); `.col` is the whole file, which adds the head, the streams, "
+        _render_merge(vm),
+        "- gregoreo's two figures: `blocks` is the COL_BLOCK records' payloads, the "
+        "codec's output plus each block's 12-byte head (series id and length); "
+        "`.col` is the whole file, which adds the head, the streams, "
         "the index and every record's header, so it carries per-segment overhead. That "
         "overhead is why the target matters: a small target means many small segments "
         "and the overhead is paid for each. The `.col` total may also drift by a few "

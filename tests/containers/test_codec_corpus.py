@@ -4,11 +4,13 @@
 this runs it against the pinned single node, to see that the endpoints the
 stub imitates exist and mean what the code assumes.
 
-No ratio is asserted (ADR 0041: no number is asserted); what is asserted is
-that VictoriaMetrics took the data, has a size and accounts for every sample
-in the read-back. If it stores a different number of rows than were sent,
-or gives values back changed, the test prints it and does not fail:
-"reported, not hidden". Run `-s` to see the numbers:
+No ratio is asserted (ADR 0041: no number is asserted). What is asserted:
+VictoriaMetrics took the data and has a size, and its read-back holds every
+sample sent, at its series and timestamp, and nothing else (`missing` and
+`extra` are 0). Whether the values come back bit for bit is not asserted:
+it depends on VictoriaMetrics' version, and the test prints it ("reported,
+not hidden"), as it prints a `vm_rows` that differs from the samples sent.
+Run `-s` to see the numbers:
 
     uv run pytest -m containers --no-cov -s tests/containers/test_codec_corpus.py
 """
@@ -29,10 +31,10 @@ def test_victoria_metrics_stores_the_corpus(host_alias):
     row = measure_vm(corpus)
     assert row.samples_sent == 15_000
     assert row.storage_bytes > 0
-    # The read-back reaches the real export: every sent sample is accounted
-    # for, compared or missing. Whether values differ is reported, not asserted.
+    # The read-back reaches the real export, and VictoriaMetrics holds every
+    # sample sent and nothing more. Whether values differ is reported, not asserted.
     back = row.read_back
-    assert back is not None and back.compared + back.missing == row.samples_sent
+    assert back is not None and back.missing == 0 and back.extra == 0
     print(
         f"\nread back: {back.compared} compared, {back.values_differ} differ, "
         f"{back.missing} missing, {back.extra} extra, "
@@ -76,12 +78,13 @@ def test_no_corpus_fails_where_the_runtime_is_required(monkeypatch, tmp_path):
 
 
 def test_the_committed_corpora_replay_completely(host_alias, tmp_path):
-    """Every committed corpus goes through `compare` with the default targets, and gregoreo holds every sample.
+    """Every committed corpus goes through `compare` with the default targets; both sides hold every sample.
 
-    `measure_gregoreo` already raises when a `.col` index counts fewer
-    samples than the corpus has; this asserts it again from the result, so
-    a refactor that dropped that check cannot go unseen. No ratio is
-    asserted (ADR 0041: no number is asserted).
+    gregoreo: `measure_gregoreo` already raises when a `.col` index counts
+    other than the corpus' samples; this asserts it again from the result, so
+    a refactor that dropped that check cannot go unseen. VictoriaMetrics:
+    its read-back has no sample missing and none extra. No ratio and no
+    bit-exactness is asserted (ADR 0041: no number is asserted).
     """
     corpora = sorted(CORPUS_DIR.glob("*.jsonl.zst"))
     if not corpora:
@@ -91,7 +94,8 @@ def test_the_committed_corpora_replay_completely(host_alias, tmp_path):
         sent = result["corpus"]["samples"]
         assert [r["target"] for r in result["gregoreo"]] == list(DEFAULT_TARGETS)
         assert all(r["samples"] == sent for r in result["gregoreo"])
-        assert result["victoria_metrics"]["samples_sent"] == sent
+        back = result["victoria_metrics"]["read_back"]
+        assert (back["missing"], back["extra"]) == (0, 0), (path.name, back)
         # Into bench/results/ (gitignored): the nightly job uploads it.
         write_report(result)
         print(f"\n{render(result)}")
