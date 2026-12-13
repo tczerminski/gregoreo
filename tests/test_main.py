@@ -29,6 +29,7 @@ from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.wal import WalCorrupted
 from tests.serve_process import ServeProcess, run_serve, series, status, write
+from tests.stores import open_disk_store
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
 
@@ -287,6 +288,31 @@ def test_a_real_corrupted_data_directory_exits_65(capsys, config, data):
     (data / "wal" / f"{0:020d}.seg").write_bytes(b"not a log" * 8)
     err = refused(capsys, serve_argv(config, data), code=65)
     assert err.startswith(f"data directory {data}: corrupted log: ")
+
+
+def contents(path: Path) -> dict[str, bytes]:
+    """Every file under `path`, by name, with its bytes."""
+    return {str(p.relative_to(path)): p.read_bytes() for p in path.rglob("*") if p.is_file()}
+
+
+def test_serve_exits_65_on_a_missing_middle_segment_and_changes_nothing(capsys, config, data):
+    # A start reads the hot tail alone (local recovery), yet checks every
+    # older segment against the manifest without reading it: one gone from
+    # the middle is refused, and the directory left as found.
+    store = open_disk_store(data, segment_size=256)
+    t = 1
+    while len(store._log.segments()) < 5:
+        store.append({"__name__": "temp"}, t, 0.1)
+        t += 1
+    *older, hot, _ = (s.start for s in store._log.segments())
+    store.close()
+    middle = older[1]
+    assert middle < hot and len(older) > 2
+    (data / "wal" / f"{middle:020d}.seg").unlink()
+    before = contents(data)
+    err = refused(capsys, serve_argv(config, data), code=65)
+    assert err.startswith(f"data directory {data}: corrupted log: segment {middle}: ")
+    assert contents(data) == before
 
 
 def test_a_port_in_use_exits_2(capsys, config, data):

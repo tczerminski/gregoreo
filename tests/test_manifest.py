@@ -70,8 +70,8 @@ def _store(m: MemoryMedium, clock=None, retention=None, *, segment_size=64) -> T
         raise
 
 
-def _recovered(m: MemoryMedium) -> TenantLog:
-    log = TenantLog(m, 64, new_log_id=lambda: LOG)
+def _recovered(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
+    log = TenantLog(m, 64, new_log_id=lambda: LOG, full_read=full_read)
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -298,10 +298,10 @@ def test_segment_compacted_of_a_segment_retention_took_is_refused():
 # --- recovery: the manifest against the files --------------------------------------
 
 
-def _refused(m: MemoryMedium, match: str) -> None:
+def _refused(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
     before = _files(m)
     with pytest.raises(WalCorrupted, match=match):
-        _recovered(m)
+        _recovered(m, full_read=full_read)
     assert _files(m) == before
 
 
@@ -309,11 +309,14 @@ def test_recovery_refuses_a_missing_segment():
     m = MemoryMedium()
     rolled = _rolled(m)
     del m._files[segment_name(rolled.second)]
-    # The chain's check, not the manifest's: the segment before ends short
-    # of the next one on the medium. A missing `.col` in the middle is the
-    # same. What only the manifest sees is a missing file with no segment
-    # before it to end short: the front cuts below.
-    _refused(m, f"segment {rolled.first} ends at {rolled.second}")
+    # The full read: the chain's check, not the manifest's: the segment
+    # before ends short of the next one on the medium. A missing `.col` in
+    # the middle is the same. What only the manifest sees is a missing file
+    # with no segment before it to end short: the front cuts below.
+    _refused(m, f"segment {rolled.first} ends at {rolled.second}", full_read=True)
+    # A local start doesn't read the segment before it: the manifest alone
+    # misses it.
+    _refused(m, f"segment {rolled.second}: the manifest lists {segment_name(rolled.second)}")
 
 
 def _fact_with_size(m: MemoryMedium, start: int, size: int) -> None:

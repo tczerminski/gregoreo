@@ -8,6 +8,7 @@ cluster exactly as the live store did.
 """
 
 import dataclasses
+import functools
 import struct
 
 import pytest
@@ -622,12 +623,16 @@ def test_snapshot_ha_config_disagrees_with_replay():
     snap._refuses(m, "HA config .* disagrees", opener=_open, segment_size=32)
 
 
-def test_the_first_snapshot_is_the_oldest_retained_segment_s():
+@pytest.mark.parametrize("full_read", [True, False])
+def test_the_first_snapshot_is_the_first_replayed_segment_s(full_read):
+    # The oldest retained segment's with the full read; the newest closed
+    # one's (the hot tail's first) in a local start.
     m = _rolled()
-    first, *_ = snap._segments(m)
-    log = TenantLog(m, 32, new_log_id=lambda: LOG_ID)
+    names = snap._segments(m)
+    assert len(names) > 2
+    log = TenantLog(m, 32, new_log_id=lambda: LOG_ID, full_read=full_read)
     log.recover()
-    assert log.first_snapshot() == snap._snapshot_of(m, first)
+    assert log.first_snapshot() == snap._snapshot_of(m, names[0] if full_read else names[-2])
     log.close()
 
 
@@ -660,12 +665,17 @@ def test_the_bench_log_takes_an_ha_config():
         ).not_leader == (1,)
 
 
-def test_an_oldest_segment_without_a_whole_snapshot_is_refused_before_seeding():
-    # The leaders are seeded from it, so it is read before any event.
+@pytest.mark.parametrize("full_read", [True, False])
+def test_a_first_replayed_segment_without_a_whole_snapshot_is_refused_before_seeding(full_read):
+    # The leaders are seeded from it, so it is read before any event: the
+    # oldest with the full read, the newest closed one in a local start.
     m = _rolled()
-    first, *_ = snap._segments(m)
+    names = snap._segments(m)
+    first = names[0] if full_read else names[-2]
     del m._files[first].entries[1:]  # the header alone
-    snap._refuses(m, f"segment {snap._start(first)} has no complete snapshot", opener=_open)
+    log = functools.partial(TenantLog, full_read=full_read)
+    match = f"segment {snap._start(first)} has no complete snapshot"
+    snap._refuses(m, match, opener=functools.partial(_open, log=log))
 
 
 def test_the_first_snapshot_is_known_only_once_recovered():

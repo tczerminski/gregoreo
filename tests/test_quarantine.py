@@ -542,7 +542,8 @@ def _open(kind: str, medium: MemoryMedium, checks, notifier=None, clock=lambda: 
     every event, from no state), or over segments that roll and snapshot
     every few batches ("tenant": a restart starts from a snapshot)."""
     default = 64 << 20 if kind == "unrolled" else _SEGMENT
-    log = TenantLog(medium, kw.pop("segment_size", default))
+    full_read = kw.pop("full_read", False)
+    log = TenantLog(medium, kw.pop("segment_size", default), full_read=full_read)
     try:
         return TimeSeriesStore(log, checks, notifier, clock, **kw)
     except BaseException:
@@ -553,7 +554,7 @@ def _open(kind: str, medium: MemoryMedium, checks, notifier=None, clock=lambda: 
 def _logged(medium: MemoryMedium) -> list:
     """Every retained event, as a restart would read it; `medium` stays alive."""
     copy = _copy(medium)
-    log = TenantLog(copy, _SEGMENT)
+    log = TenantLog(copy, _SEGMENT, full_read=True)
     try:
         return list(log.recover()[1])
     finally:
@@ -1034,7 +1035,7 @@ class _SnapshotOnly:
     def recover(self):
         return self._snapshot, iter(())
 
-    def read(self, start: int = 0):
+    def replay(self, start: int):
         return iter(())
 
     def first_snapshot(self) -> None:
@@ -1249,10 +1250,14 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.seen = Seen()
         self.store = self._open(self.medium, self.notifier, self.seen)
 
-    def _open(self, medium, notifier, seen):
+    def _open(self, medium, notifier, seen, full_read=True):
         # A plain projection last, after every check: it must see the log in
-        # LSN order, a quarantine's fact after the rest of its record.
-        return _open("tenant", medium, [*_MACHINE_CONFIGS[self.config](), seen], notifier)
+        # LSN order, a quarantine's fact after the rest of its record. The
+        # full read by default: a plain projection warms up from what the
+        # start reads, and `Seen` is held to every entry live saw since its
+        # own start, which a local start (the hot tail alone) doesn't replay.
+        checks = [*_MACHINE_CONFIGS[self.config](), seen]
+        return _open("tenant", medium, checks, notifier, full_read=full_read)
 
     def _batch(self, values) -> list:
         self.t += 1
@@ -1299,6 +1304,13 @@ class LiveAndRecovered(RuleBasedStateMachine):
 
     @invariant()
     def recovered_agrees(self):
+        # A local start keeps the quarantines and problems as live does, the
+        # ones older than the hot tail through the snapshot's problems.
+        local = self._open(_copy(self.medium), Down(), Seen(), full_read=False)
+        try:
+            assert _state(local) == _state(self.store)
+        finally:
+            local.close()
         seen = Seen()
         recovered = self._open(_copy(self.medium), Down(), seen)
         try:

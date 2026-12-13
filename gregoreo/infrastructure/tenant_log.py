@@ -338,6 +338,8 @@ class TenantLog:
         medium: Medium,
         segment_size: int = 64 << 20,
         new_log_id: Callable[[], bytes] = _random_log_id,
+        *,
+        full_read: bool = False,
     ) -> None:
         # Positive, so a segment that reached the limit holds a record and the
         # next one starts elsewhere: with 0 an empty segment would "roll" to
@@ -456,6 +458,38 @@ class TenantLog:
         # them against) or keeping it here, the log's own record of what
         # its facts say.
         self._manifest: dict[int, ManifestEntry] = {}
+        # Local recovery, "Recovery" (Design 4). How a start reads the log:
+        # by default from local state, the hot tail alone (the newest closed
+        # segment, H, and the active one, A), every older segment checked
+        # against A's manifest by name, form and size without being read;
+        # with `full_read`, every retained segment, as every start did
+        # before (the tests' oracle, and `verify`'s read).
+        #
+        # Options were one mode (local only: no oracle to hold it to, and
+        # the full check option (b) defers would be a second copy of this
+        # code; full only: start time and memory grow with the TTL, and
+        # cold segments would be fetched at every start), a subclass for
+        # the full read (two recoveries to keep in step, where they differ
+        # only in where the replay starts) or a flag (this): one `_replay`,
+        # over the segments `_replayed` names.
+        self._full_read = full_read
+        # The starts the replay reads, oldest first, once recover was
+        # called: every retained segment with `full_read`, else [H, A]
+        # ([A] with no closed segment). What `replay_starts` gives the store.
+        self._replayed: list[int] = []
+        # Retained segments opened but never read: those a local start
+        # skips. Their file is recovered (strictly, as a closed segment) the
+        # first time anything reads it (_file): a read, read_series, a
+        # deletion's catalog check. Options were reading them at the start
+        # anyway (what a local start exists not to do), seeding each file's
+        # end from the manifest (a second way to know where a file ends,
+        # trusted where the medium's own read checks every record) or this,
+        # "verified when read" (the spec's Intent): damage in one is found by
+        # the first reader, as WalCorrupted, rather than at the start.
+        self._unread: set[int] = set()
+        # Recovery only, local: the active snapshot's manifest entries of the
+        # segments it doesn't read, what _settle_forms trusts their form by.
+        self._listed: dict[int, ManifestEntry] = {}
 
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
@@ -892,6 +926,7 @@ class TenantLog:
         # it was deleting.
         self._files[start] = c.file
         self._cols.add(start)
+        self._unread.discard(start)  # the `.col` was opened and recovered by begin
         self._compaction = None
         seg.close()
         self._medium.delete(segment_name(start))
@@ -993,13 +1028,12 @@ class TenantLog:
         # kept: a list of every decoded sample would take some 264 bytes
         # each on the writer thread (hundreds of MB for a 64 MiB segment),
         # only for the check to look past them.
+        file = self._file(start)
         if start in self._cols:
-            events = compacted.skim(self._files[start].read()).events
+            events = compacted.skim(file.read()).events
         else:
             events = [
-                r
-                for r in _decode_all(self._files[start].read(start))
-                if not isinstance(r.event, SampleAppended)
+                r for r in _decode_all(file.read(start)) if not isinstance(r.event, SampleAppended)
             ]
         uncataloged = [
             r.lsn
@@ -1028,6 +1062,7 @@ class TenantLog:
         del self._newest[start]
         self._cols.discard(start)
         self._facts.pop(start, None)
+        self._unread.discard(start)
         self._medium.delete(name)
 
     def compact_catalog(self, next_series_id: int) -> bool:
@@ -1120,7 +1155,8 @@ class TenantLog:
         return file
 
     def recover(self) -> tuple[Snapshot, Iterator[Recorded[DomainEvent]]]:
-        """The newest segment's snapshot, and every retained event.
+        """The newest segment's snapshot, and the events the store replays (what
+        `replay` gives from the first of `replay_starts()`), checked as read.
 
         Done here, before returning: the catalog's newest complete
         generation is read and checked (_open_catalog), or the first one
@@ -1128,29 +1164,37 @@ class TenantLog:
         whole snapshot (a crash during a roll; it holds no events) is
         deleted, after making sure the segment before it has one; a log
         without segments gets its first, beginning with the empty snapshot;
-        and the oldest retained segment's snapshot is read (strictly, as a
+        and the first replayed segment's snapshot is read (strictly, as a
         closed segment is), kept for `first_snapshot()`: the store seeds the
         HA leaders from it before it replays (docs/adr/0034).
 
-        Then, lazily: the catalog's definitions and drops whose segment is
-        gone (LSN below the first retained segment), in LSN order, then
-        every segment's events, oldest first, all held to the rules of a
-        series' life (_Lineage). While the segments are read each is
-        checked: its header names this log and its start, its records
-        follow the frame, a closed one ends where the next begins, and its
-        hash is the next one's PREV_HASH (the oldest retained segment's own
-        PREV_HASH can't be checked: its predecessor is gone). The HA leader
-        changes are held to the leaders replayed from the oldest snapshot
-        (_Leaders), and every later segment's snapshot is decoded in full
-        and its HA section compared with that replay. A compacted segment
-        is read through its `.col` (expanded, its hashes checked) when it has
-        no `.seg`; once every segment was read, the SegmentCompacted facts
+        Which segments are replayed (local recovery, "Recovery"): by default
+        the hot tail alone, H and A, and each older one is checked against
+        A's manifest, advanced by the hot tail's facts, by name, form and
+        size, without being read (_check_files); its file is recovered only
+        when something reads it (_file). With `full_read`, every retained
+        segment from the oldest: the oracle a local start is held to.
+
+        Then, lazily: the catalog's definitions and drops below the first
+        replayed segment, in LSN order, then each replayed segment's events,
+        oldest first, all held to the rules of a series' life (_Lineage).
+        While the segments are read each is checked: its header names this
+        log and its start, its records follow the frame, a closed one ends
+        where the next begins, and its hash is the next one's PREV_HASH; the
+        first one's PREV_HASH is the chain hash its own snapshot's manifest
+        lists last (_predecessor). The HA leader changes are held to the
+        leaders replayed from the first snapshot (_Leaders), and every later
+        replayed segment's snapshot is decoded in full and its HA section
+        and manifest compared with that replay. A compacted segment is read
+        through its `.col` (expanded, its hashes checked) when it is
+        replayed and has no `.seg`; once every segment was read, the
+        SegmentCompacted facts, and the manifest for the segments not read,
         settle which form holds a segment that has a `.col` or is named by
         one (_settle_forms). The repairs (definitions and drops the catalog
         lacks appended, the torn tails cut, the catalog's other generations
-        and a segment's form that doesn't hold it deleted) wait for finish_recovery,
-        after every event was read and the reader refused nothing, so a
-        refused log is left exactly as it was found.
+        and a segment's form that doesn't hold it deleted) wait for
+        finish_recovery, after every event was read and the reader refused
+        nothing, so a refused log is left exactly as it was found.
         """
         names = self._medium.names()
         # A segment is a `.seg`, a `.col`, or both (a compaction not yet
@@ -1245,32 +1289,65 @@ class TenantLog:
             self._audit.finish(self._log_id)
             snapshot = empty_snapshot(0)
             self._start_segment(0, _NO_HASH, snapshot)
-        # docs/adr/0034. The oldest segment's snapshot too, now, before any
-        # event: the store seeds HA leaders from it before it replays, and
-        # _replay checks every leader change from it. Strictly, as _replay
-        # reads a closed segment; only its head is read here.
-        oldest = next(iter(self._files))
-        if oldest == next(reversed(self._files)):
+        # Local recovery, "Recovery" (Design 4): what the replay reads. A
+        # local start reads the hot tail, H and A, and no older segment: start
+        # time and memory no longer grow with the TTL, and once older
+        # segments are cold (stage 2) a start fetches none of them. Of each
+        # older segment it knows what A's snapshot lists (its manifest): its
+        # newest sample time (what retention deletes by), its form, and, for
+        # a `.col`, the fact that committed it. The files are checked against
+        # that manifest, advanced by the hot tail's facts, at the end of the
+        # replay (_check_files): name, form and size.
+        #
+        # What a local start no longer checks, and `verify` (the full read,
+        # `full_read=True`) does: an older segment's records (its frames,
+        # its chain hash, a `.col`'s physical hash), so one replaced by
+        # another of the same size passes the start; the catalog against
+        # the older segments (spec, "Settled after the builder check" 9);
+        # and every older snapshot's HA section and manifest against the
+        # replay (docs/adr/0034). The hot tail's are checked as before.
+        retained = list(self._files)
+        self._replayed = retained if self._full_read else retained[-2:]
+        self._unread = set(retained) - set(self._replayed)
+        listed = {e.start: e for e in snapshot.manifest}
+        self._listed = {s: listed[s] for s in self._unread if s in listed}
+        for start in self._unread:
+            # None for a file the manifest doesn't list: refused at the end
+            # of the replay, unless a fact in the active segment deleted it.
+            entry = self._listed.get(start)
+            self._newest[start] = None if entry is None else entry.newest_timestamp
+        # docs/adr/0034. The first replayed segment's snapshot too, now,
+        # before any event: the store seeds HA leaders and each series'
+        # newest sample from it before it replays, and _replay checks every
+        # leader change from it. Strictly, as _replay reads a closed segment;
+        # only its head is read here. In a local start that is H's: the HA
+        # seed is trusted as every other snapshot field is (spec, "Settled
+        # after the builder check" 5), and `verify` checks it against the
+        # snapshots before it.
+        first = self._replayed[0]
+        if first == next(reversed(self._files)):
             self._first = snapshot
-        elif (first := self._head(oldest, strict=True)) is None:
-            raise WalCorrupted(f"segment {oldest} has no complete snapshot")
+        elif (head := self._head(first, strict=True)) is None:
+            raise WalCorrupted(f"segment {first} has no complete snapshot")
         else:
-            self._first = first
+            self._first = head
         return snapshot, self._replay(catalog)
 
     def first_snapshot(self) -> Snapshot:
-        """Once recover was called: the oldest retained segment's snapshot."""
+        """Once recover was called: the first replayed segment's snapshot, H's in a
+        local start, the oldest retained segment's with `full_read`."""
         if self._first is None:
             raise RuntimeError("recover first")
         return self._first
 
     def replay_starts(self) -> list[int]:
         """Once recover was called: the starts of the segments the store's replay
-        crosses, oldest first. `read()` replays every retained segment, so each
-        of them; the first is `first_snapshot()`'s."""
+        crosses, oldest first: [H, A] in a local start ([A] with no closed
+        segment), every retained one with `full_read`. The first is
+        `first_snapshot()`'s, and where `replay` starts."""
         if self._first is None:
             raise RuntimeError("recover first")
-        return list(self._files)
+        return list(self._replayed)
 
     def _refuse_audit_of_another_log(self) -> None:
         """WalCorrupted if the audit holds anything, when the log is about to be
@@ -1435,6 +1512,17 @@ class TenantLog:
         # A fact naming a segment twice, or with another end, was refused as
         # it was read (_manifest_refusal): each names a retained segment once.
         named: dict[int, SegmentCompacted] = {}
+        # A local start's segments older than H: the fact that compacted one
+        # lies in a segment it didn't read, and the manifest it trusts says
+        # what that fact said (_advance: start, end, physical hash, size).
+        # Those of the hot tail's facts come after, and say the same or
+        # more (a compaction committed since).
+        for entry in self._listed.values():
+            if entry.compacted:
+                assert entry.physical_hash is not None  # ManifestEntry's rule
+                named[entry.start] = SegmentCompacted(
+                    entry.start, entry.end, entry.physical_hash, entry.size
+                )
         for r in facts:
             fact = r.event
             # Its segment deleted since, by retention: history, as the
@@ -1443,9 +1531,18 @@ class TenantLog:
                 continue
             named[fact.start] = fact
         segs = set(self._files) - self._cols
-        for start in sorted({*named, *self._found, *self._beside}):
+        # A `.col` alone, not read: trusted to be the one its fact names, by
+        # name and form here and by size in _check_files; its records are
+        # `verify`'s to check. Without a fact it is refused, as one read is.
+        unread_cols = self._unread & self._cols
+        # And a `.col` beside an unread `.seg` is compared with the chain hash
+        # the manifest lists for it (_read_beside), not with one read.
+        chains = {**{s: e.chain_hash for s, e in self._listed.items()}, **chains}
+        for start in sorted({*named, *self._found, *self._beside, *unread_cols}):
             fact = named.get(start)
             col, file = self._found.get(start), None
+            if start in unread_cols and fact is not None:
+                col = ColFound(fact.physical_hash)
             if start in self._beside:
                 col, file = self._read_beside(start, fact, chains.get(start))
             form = self._resolve_compacted(start, start in segs, col, fact)
@@ -1454,11 +1551,13 @@ class TenantLog:
                 seg, self._files[start] = self._files[start], file
                 seg.close()
                 self._cols.add(start)
+                # Read whole by _read_beside, so recovered: no longer unread.
+                self._unread.discard(start)
                 self._stale.append(segment_name(start))
             elif form == "seg" and file is not None:
                 file.close()
                 self._stale.append(compacted_name(start))
-        self._facts, self._found, self._beside = named, {}, set()
+        self._facts, self._found, self._beside, self._listed = named, {}, set(), {}
 
     def _check_files(self, leftovers: set[int]) -> None:
         """WalCorrupted, naming the segment and the check, unless the files are what
@@ -1475,11 +1574,13 @@ class TenantLog:
         segment deleted without its fact (the front cut a chain of hashes
         can't see, as its oldest PREV_HASH is unchecked), or one put back.
 
-        Called after the full read here, so a retained entry's range, chain
-        hash and newest time are the read's by construction (each was built
-        from the read, and every later snapshot had to agree); what is left
-        to the files is presence and size. A start that reads less will
-        check this alone.
+        Called after the replay. With `full_read`, a retained entry's range,
+        chain hash and newest time are the read's by construction (each was
+        built from the read, and every later snapshot had to agree), and
+        what is left to the files is presence and size. A local start read
+        only the hot tail, so for an older segment presence, form and size
+        are all it checks: a segment replaced by another of the same size
+        and form passes, and `verify` (the full read) catches it.
         """
         names = set(self._medium.names())
         for entry in self._manifest.values():
@@ -1577,14 +1678,15 @@ class TenantLog:
     def _replay(
         self, catalog: dict[int, SeriesDefined | CatalogDrop]
     ) -> Iterator[Recorded[DomainEvent]]:
-        starts = list(self._files)
+        starts = self._replayed
         lineage = _Lineage(*self._generation)
         assert self._first is not None
         leaders = _Leaders(self._first, lineage)
-        # Leading segments may be gone (retention deleted them); their series
-        # are known from the catalog alone. Every entry there is held to the
-        # same rules as the segments' events (lineage), in one LSN order, but
-        # only definitions of series still alive are yielded (_below).
+        # Leading segments may be gone (retention deleted them), or not read
+        # (a local start's older ones); their series are known from the
+        # catalog alone. Every entry there is held to the same rules as the
+        # segments' events (lineage), in one LSN order, but only definitions
+        # of series still alive are yielded (_below).
         below = sorted(lsn for lsn in catalog if lsn < starts[0])
         for lsn in below:
             match catalog[lsn]:
@@ -1596,7 +1698,7 @@ class TenantLog:
 
         seen: set[int] = set()
         missing: list[tuple[int, SeriesDefined | SeriesDropped]] = []
-        previous: bytes | None = None
+        previous = _predecessor(starts[0], self._first)
         # Segment compaction: the facts, and each segment's chain hash, for
         # _settle_forms once every segment was read.
         facts: list[Recorded[SegmentCompacted]] = []
@@ -1631,7 +1733,9 @@ class TenantLog:
             # Like git's parent hashes: a segment glued in from a fork of
             # this log, or replaced, doesn't hash to what its successor
             # recorded. Detects; preventing two writers is a lease's job.
-            if previous is not None and reader.header.prev_hash != previous:
+            # The first one read too, against its own snapshot's manifest
+            # (_predecessor): its predecessor may be gone, or not read.
+            if reader.header.prev_hash != previous:
                 raise WalCorrupted(f"segment {start} does not follow the one before it")
             if number:
                 # docs/adr/0034. Every later snapshot's HA section against
@@ -1726,6 +1830,10 @@ class TenantLog:
                 f"the log ends at {reader.end}"
             )
         self._settle_forms(facts, chains)
+        # What a local start knows of the segments it didn't read: the
+        # manifest it started from, H's, advanced through the hot tail and
+        # held equal to A's snapshot's at A (above), so the files are
+        # checked against the log's own record of them.
         self._manifest = manifest
         self._check_files(set(removed))
         self._hash, self._events_start = reader.hash, reader.events_start
@@ -1787,8 +1895,39 @@ class TenantLog:
         self._next_series_id = next_series_id
         self._recovered = True
 
+    def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
+        """What a store replays when it starts at segment `start`: the catalog's
+        definitions of the series alive below it, in LSN order (_below), then
+        every event from it on. ValueError for a `start` inside the retained
+        log that no segment begins at.
+
+        The store's replay after recover (from `replay_starts()[0]`), and a
+        projection's warm-up live (from `hot_tail_start()`, see
+        TimeSeriesStore.subscribe), so the two see the same events. A start
+        below the oldest retained segment replays the whole retained log,
+        from the catalog below that segment.
+
+        A method of its own, not `read(start)`: `read` gives the catalog's
+        entries only for the segments retention deleted, and what is below
+        `start` in retained segments not at all, which is a read of the log,
+        not where a store's history begins. Options were changing `read`'s
+        meaning (every caller that reads a range of the log would then get
+        definitions it never asked for) or this.
+        """
+        begin = max(start, next(iter(self._files)))
+        if begin not in self._files:
+            raise ValueError(f"no segment starts at {start}")
+        assert self._catalog is not None
+        entries = [(lsn, e) for lsn, e in _generation_entries(self._catalog.read()) if lsn < begin]
+        yield from _below(entries)
+        for segment in [s for s in self._files if s >= begin]:
+            yield from _decode_all(self._logical(segment))
+
     def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]:
-        """Events from `start`: the catalog's for deleted segments, then the segments'."""
+        """Events from `start`: the catalog's for deleted segments, then the segments'.
+
+        A read of what the log holds, for tests and tools; the store replays
+        through `replay`."""
         first = next(iter(self._files))
         if start < first:
             assert self._catalog is not None
@@ -1809,13 +1948,24 @@ class TenantLog:
         form holds it: a `.col`'s expanded (compacted.expand), held to the rule
         of a file's read, that `at` is where a record starts."""
         at = start if at is None else at
-        file = self._files[start]
+        file = self._file(start)
         if start not in self._cols:
             return file.read(at)
         records = list(compacted.expand(file.read()))
         if all(lsn != at for lsn, _, _ in records):
             raise WalCorrupted(f"WAL corrupted at LSN {at}")
         return (r for r in records if r[0] >= at)
+
+    def _file(self, start: int) -> RecordFile:
+        """Segment `start`'s file, recovered: strictly, the first time a segment a
+        local start skipped is read (see `_unread`), so its frames and CRCs
+        are checked then, and damage is WalCorrupted to that reader."""
+        file = self._files[start]
+        if start in self._unread:
+            for _ in file.recover(strict=True):
+                pass
+            self._unread.discard(start)
+        return file
 
     def read_series(
         self, series_ids: Collection[int], start_ts: int, end_ts: int
@@ -1869,7 +2019,7 @@ class TenantLog:
             if newest is None or newest < start_ts:
                 continue
             if start in self._cols:
-                file = self._files[start]
+                file = self._file(start)
                 index = compacted.read_tail(file.read, file.end)
                 yield from compacted.select(index.blocks, file.read, wanted, start_ts, end_ts)
                 continue
@@ -2135,6 +2285,28 @@ def _advance(manifest: dict[int, ManifestEntry], fact: RetentionForced | Segment
     manifest[fact.start] = replace(
         manifest[fact.start], compacted=True, physical_hash=fact.physical_hash, size=fact.size
     )
+
+
+def _predecessor(start: int, snapshot: Snapshot) -> bytes:
+    """What the PREV_HASH of segment `start`, the first one replayed, must be: the
+    chain hash of the segment its own snapshot's manifest lists last, which
+    the roll that began `start` closed (TenantLog.roll), or no hash for the
+    log's first segment. WalCorrupted if the manifest names no such segment.
+
+    Of the segment's own records, so it says nothing of the segment before
+    (gone, or not read); what it adds is that a segment's header and its
+    manifest agree, the anchor a local start's file checks rest on. Options
+    were leaving the first segment's PREV_HASH unchecked (what every start
+    did, docs/adr/0027) or this, which a log we wrote always passes.
+    """
+    if start == 0:
+        return _NO_HASH
+    last = snapshot.manifest[-1] if snapshot.manifest else None
+    if last is None or last.end != start:
+        raise WalCorrupted(
+            f"segment {start}'s snapshot does not list the segment before it as its manifest's last"
+        )
+    return last.chain_hash
 
 
 def _stray(lsn: int, entry: SeriesDefined | CatalogDrop) -> WalCorrupted:

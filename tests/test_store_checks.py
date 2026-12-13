@@ -327,19 +327,24 @@ class SeenSamples:
             self.seen.append(entry.lsn)
 
 
-def test_a_plain_projection_still_warms_up_from_the_whole_log():
-    # The rule is about checks ("Checks and warm-up read the hot tail"):
-    # what a plain projection keeps (a count, a view) is about every
-    # retained sample, so it gets them all, subscribed or on a restart.
+def test_a_plain_projection_warms_up_from_the_hot_tail_like_a_check():
+    # A start reads nothing older than the hot tail (local recovery,
+    # "Recovery"), so a plain projection (a count, a view) warms up from the
+    # hot tail on a restart, and, to answer alike, when subscribed live
+    # too. Before, it got every retained sample, both ways: that needed the
+    # whole log read at every start.
     m = MemoryMedium()
     written = _above(m)
-    assert _hot_tail(m) > written[0][0]  # some samples are before the hot tail
+    hot = _hot_tail(m)
+    assert hot > written[0][0]  # some samples are before the hot tail
     subscribed, restarted = SeenSamples(), SeenSamples()
     with open_memory_store(m, segment_size=_SEGMENT) as store:
         store.subscribe(subscribed)
     with open_memory_store(m, [restarted], segment_size=_SEGMENT):
         pass
-    assert subscribed.seen == restarted.seen == [lsn for lsn, _ in written]
+    expected = [lsn for lsn, _ in written if lsn >= hot]
+    assert subscribed.seen == restarted.seen == expected
+    assert expected
 
 
 def test_a_check_removed_and_added_back_without_a_roll_warms_up_afresh():

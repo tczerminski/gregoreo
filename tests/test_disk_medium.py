@@ -472,7 +472,9 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path):
         f.close()
     ops = Recording()
     with DiskMedium(tmp_path, base_of, ops=ops) as m:
-        log = TenantLog(m, segment_size=64)
+        # The full read, which reads every `.col` (a local start reads none
+        # older than the hot tail, so syncs none either).
+        log = TenantLog(m, segment_size=64, full_read=True)
         events = list(log.recover()[1])
         log.finish_recovery()
         assert [r for r in events if not isinstance(r.event, SegmentCompacted)] == before

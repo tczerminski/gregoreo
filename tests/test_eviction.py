@@ -564,18 +564,22 @@ def test_a_newest_sample_of_an_undefined_series_is_corruption():
     assert _files(m) == before
 
 
-def test_replay_starts_are_every_retained_segment_once_recovered():
+@pytest.mark.parametrize("full_read", [True, False])
+def test_replay_starts_are_the_replayed_segments_once_recovered(full_read):
+    # Every retained segment with a full read; the hot tail, H and A, in a
+    # local start (local recovery, "Recovery").
     m = MemoryMedium()
     store = _store(m)
     for t in (1, 2, 3):
         store.append(CPU, t, 1.0)
     starts = [s.start for s in store._log.segments()]
+    assert len(starts) > 2
     store.close()
-    log = TenantLog(m.crash(), 32)
+    log = TenantLog(m.crash(), 32, full_read=full_read)
     # Before `recover` the log knows no segment: refused, not an empty list
     # a replay would take as "nothing to cross".
     with pytest.raises(RuntimeError, match="recover first"):
         log.replay_starts()
     list(log.recover()[1])
-    assert log.replay_starts() == starts
+    assert log.replay_starts() == (starts if full_read else starts[-2:])
     log.close()

@@ -20,12 +20,13 @@ from gregoreo.domain import (
     RetentionForced,
     SegmentCompacted,
 )
+from gregoreo.domain.checks.base import MalformedState
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.snapshot import ManifestEntry
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.event_log import RecordType, hash_record
-from gregoreo.infrastructure.medium import Medium, MemoryMedium
+from gregoreo.infrastructure.medium import Medium, MemoryMedium, _File
 from gregoreo.infrastructure.tenant_log import (
     ColFound,
     TenantLog,
@@ -33,7 +34,7 @@ from gregoreo.infrastructure.tenant_log import (
     base_of,
     segment_name,
 )
-from gregoreo.infrastructure.wal import HEADER_SIZE
+from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 
 
 def open_disk_store(
@@ -105,7 +106,9 @@ def memory_events(medium: MemoryMedium) -> list[Recorded[DomainEvent]]:
 
 
 def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:
-    log = TenantLog(medium)
+    # The full read: every retained event, not the hot tail a local start
+    # replays.
+    log = TenantLog(medium, full_read=True)
     try:
         return list(log.recover()[1])
     finally:
@@ -323,6 +326,54 @@ def open_keeping_store(
         return TimeSeriesStore(
             log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
         )
+    except BaseException:
+        log.close()
+        raise
+
+
+# --- local recovery: the full read kept as the oracle ---------------------------------
+
+
+def copied(m: MemoryMedium) -> MemoryMedium:
+    """What a restart of `m` would see, as `crash()` copies it, but `m` stays alive.
+
+    For a twin opened beside the live store at the same moment: the local
+    start and its full-read oracle each on a copy of their own, since a
+    start repairs its medium (finish_recovery) and the live store goes on.
+    """
+    after = MemoryMedium()
+    for name, file in m._files.items():
+        copy = _File(file.base)
+        copy.entries = list(file.entries)
+        after._files[name] = copy
+    return after
+
+
+def open_full_read_store(
+    medium: Medium,
+    config: Config,
+    notifier: Notifier,
+    clock: Callable[[], int],
+    log_id: bytes,
+) -> TimeSeriesStore:
+    """`open_tenant_store`'s store on a full-read TenantLog: the local start's oracle.
+
+    The twin of `open_keeping_store`: the same settings, on `TenantLog(...,
+    full_read=True)`, which reads every retained segment, checks the chain
+    from the oldest, and replays the store from there (local recovery,
+    "Settled after the builder check" 8). A snapshot section the store
+    refuses is WalCorrupted, as the root reports it (`gregoreo._open`), so
+    the two starts are compared by exception type too. `log_id`: for a new
+    log, as for `open_keeping_store`.
+    """
+    log = TenantLog(medium, config.segment_size, new_log_id=lambda: log_id, full_read=True)
+    try:
+        return TimeSeriesStore(
+            log, config.checks, notifier, clock, retention=config.retention, ha=config.ha
+        )
+    except MalformedState as error:
+        log.close()
+        raise WalCorrupted(f"snapshot: {error}") from error
     except BaseException:
         log.close()
         raise

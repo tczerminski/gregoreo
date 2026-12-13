@@ -15,11 +15,15 @@ the store's answers after each step. After each crash the rule is:
   answer to each resend a scenario names (new, a duplicate, or why it is
   refused), decided without writing it.
 
-The restart's log is a parameter (RESTARTS), so a start that reads less
-than the whole log can be held to the same sweeps.
+The restart's log is a parameter (RESTARTS): the full read, and the local
+start (local recovery, "Recovery"), which reads the hot tail alone and is
+held to the same sweeps, and, at every crash point, to the full read's
+answers on a copy of the crashed medium or directory.
 """
 
 import functools
+import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
@@ -42,7 +46,7 @@ from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog, base_of, segment_name
 from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
-from tests.stores import compact_inline
+from tests.stores import compact_inline, copied
 from tests.test_compaction_crashes import _opened
 from tests.test_disk_crashes import _Unsynced
 from tests.test_manifest import _agrees
@@ -189,11 +193,15 @@ SCENARIOS: dict[str, Scenario] = {
 
 
 def _full_read(m) -> TenantLog:
+    return TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID, full_read=True)
+
+
+def _local(m) -> TenantLog:
     return TenantLog(m, _SEGMENT_SIZE, new_log_id=lambda: _LOG_ID)
 
 
-# The restart's log: today's full read. A start that reads less adds itself here.
-RESTARTS: dict[str, Callable[[object], TenantLog]] = {"full_read": _full_read}
+# The restart's log: the full read, and the local start (the default).
+RESTARTS: dict[str, Callable[[object], TenantLog]] = {"full_read": _full_read, "local": _local}
 
 Answers = tuple
 
@@ -253,7 +261,7 @@ class State:
 
 
 def _open(scenario: Scenario, m, clock: Clock, log=None, store=None) -> TimeSeriesStore:
-    tenant = (log or _full_read)(m)
+    tenant = (log or _local)(m)
     try:
         return (store or scenario.store)(
             tenant, _checks(), _down(), clock=clock, retention=scenario.retention
@@ -323,23 +331,37 @@ def _models(name: str) -> Models:
     return models
 
 
-def _verify(open_medium: Callable[[], object], state: State, restart: str) -> None:
+def _restarted(open_medium: Callable[[], object], state: State, restart: str) -> Answers:
+    """What a restart of the medium answers, its log checked against its files."""
+    with _opened(open_medium()) as m:
+        # A plain store, whatever the scenario ran: a store whose rolls
+        # refuse their snapshot wrote nothing of them, and a restart
+        # rolls as any store would.
+        store = _open(state.scenario, m, state.clock, RESTARTS[restart], TimeSeriesStore)
+        try:
+            _agrees(store._log, m)
+            return _answers(store, state.scenario.resends)
+        finally:
+            store.close()
+
+
+def _verify(
+    open_medium: Callable[[], object],
+    state: State,
+    restart: str,
+    twin: Callable[[], Callable[[], object]] | None = None,
+) -> None:
+    """`twin` copies the crashed medium, before the restart repairs it, and gives
+    what opens the copy: the local start's oracle reads the same state in full."""
     models = _models_of(state)
     # From the last boundary the run passed to the end of the step in
     # flight; none in flight (the run completed, or cut at a boundary):
     # that boundary alone.
     last = models.ends[state.at] if state.at else state.passed
+    oracle = twin() if restart == "local" and twin is not None else None
     try:
-        with _opened(open_medium()) as m:
-            # A plain store, whatever the scenario ran: a store whose rolls
-            # refuse their snapshot wrote nothing of them, and a restart
-            # rolls as any store would.
-            store = _open(state.scenario, m, state.clock, RESTARTS[restart], TimeSeriesStore)
-            try:
-                _agrees(store._log, m)
-                found = _answers(store, state.scenario.resends)
-            finally:
-                store.close()
+        found = _restarted(open_medium, state, restart)
+        expected = None if oracle is None else _restarted(oracle, state, "full_read")
     except AssertionError:
         raise
     except Exception as error:
@@ -348,6 +370,10 @@ def _verify(open_medium: Callable[[], object], state: State, restart: str) -> No
     assert any(found == models.answers[i] for i in allowed), (
         f"the restart answers as no model in {allowed}: {found}"
     )
+    # The local start answers as the full read of the same crashed state,
+    # not only as some model in the window.
+    if oracle is not None:
+        assert found == expected, f"the local start answers otherwise than a full read: {found}"
 
 
 def _models_of(state: State) -> Models:
@@ -364,7 +390,11 @@ def _sweep_cases() -> list:
 
 def _memory_check(state: State, restart: str):
     def check(m: MemoryMedium) -> None:
-        _verify(lambda: m, state, restart)
+        def twin() -> Callable[[], MemoryMedium]:
+            copy = copied(m)
+            return lambda: copy
+
+        _verify(lambda: m, state, restart, twin)
 
     return check
 
@@ -392,7 +422,13 @@ def _on_disk(state: State):
 def _disk_check(state: State, restart: str):
     def check(root) -> None:
         # Without syncs: the restart's own durability is not what is swept here.
-        _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), state, restart)
+        with tempfile.TemporaryDirectory() as scratch:
+
+            def twin() -> Callable[[], DiskMedium]:
+                copy = shutil.copytree(root, f"{scratch}/copy")
+                return lambda: DiskMedium(copy, base_of, ops=_Unsynced())
+
+            _verify(lambda: DiskMedium(root, base_of, ops=_Unsynced()), state, restart, twin)
 
     return check
 

@@ -107,6 +107,17 @@ def _down() -> Notifier:
     return n
 
 
+def FullRead(*args, **kwargs) -> TenantLog:
+    """A TenantLog that reads every retained segment at its start: the full read,
+    the local start's oracle and `verify`'s read (local recovery, "Recovery").
+
+    For the refusals of damage in a closed segment older than the hot tail,
+    which a local start doesn't read: they are the full read's (and so
+    `verify`'s) to make. A local start checks those segments against the
+    manifest by name, form and size (tests/test_local_recovery.py)."""
+    return TenantLog(*args, **kwargs, full_read=True)
+
+
 class FullReplay(TenantLog):
     """A TenantLog whose recovery ignores the snapshot: the store replays everything,
     into every check too.
@@ -122,6 +133,11 @@ class FullReplay(TenantLog):
     would pass). The rule itself is tested against the real log
     (tests/test_store_checks.py) and in the subject of every equivalence.
     """
+
+    def __init__(self, *args, **kwargs) -> None:
+        # The whole log, read and replayed: a local start would replay the
+        # hot tail alone, from its snapshot, which this log hides.
+        super().__init__(*args, **kwargs, full_read=True)
 
     def recover(self):
         _, events = super().recover()
@@ -528,20 +544,22 @@ def test_a_check_without_a_codec_warms_up():
         def alerts(self):
             return []
 
-    # It replays everything but the samples before the hot tail: a check
-    # warms up from the last two segments (segment compaction spec,
-    # "Settled after the revisit's builder check", first bullet). Before,
-    # it saw every event the live check had seen.
+    # It replays the hot tail: a check warms up from the last two segments
+    # (segment compaction spec, "Settled after the revisit's builder
+    # check", first bullet), and a start reads nothing older (local
+    # recovery, "Recovery"), but the definitions of the series alive below
+    # it, from the catalog. Before, it saw every event the live check had
+    # seen, then everything but the samples before the hot tail.
     m = MemoryMedium()
     with _open(m, [Plain()]) as s:
         s.append(CPU, 1, 1.0)
         s.append(CPU, 2, 1.0)
         seen = list(s._checks[0].seen)
-        samples = {r.lsn for r in s._log.read() if isinstance(r.event, SampleAppended)}
+        defined = {r.lsn for r in s._log.read() if isinstance(r.event, SeriesDefined)}
     plain = Plain()
     with _open(m.crash(), [plain]) as s:
         hot = s._log.hot_tail_start()
-        expected = [lsn for lsn in seen if lsn >= hot or lsn not in samples]
+        expected = [lsn for lsn in seen if lsn >= hot or lsn in defined]
         assert expected != seen  # a sample before the hot tail was held back
         assert plain.seen[: len(expected)] == expected
 
@@ -720,14 +738,14 @@ def test_a_damaged_record_is_corruption():
     for name in (lambda m: _segments(m)[0], lambda m: _segments(m)[-1]):
         m = _rolled()
         m._files[name(m)].entries.insert(1, _TORN)  # bad CRC, valid records after it
-        _refuses(m, "corrupted", checks=[])
+        _refuses(m, "corrupted", checks=[], log=FullRead)
 
 
 def test_segment_from_another_log_is_corruption():
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     assert _segments(a) == _segments(b)  # same records, same boundaries
     _copy_file(b, a, _segments(a)[1])
-    _refuses(a, "another log", checks=[])
+    _refuses(a, "another log", checks=[], log=FullRead)
 
 
 def test_catalog_from_another_log_is_corruption():
@@ -739,7 +757,7 @@ def test_catalog_from_another_log_is_corruption():
 def test_closed_segment_cut_short_is_corruption():
     m = _rolled()
     m._files[_segments(m)[1]].entries.pop()  # its sample record
-    _refuses(m, "ends at", checks=[])
+    _refuses(m, "ends at", checks=[], log=FullRead)
 
 
 def test_a_header_naming_another_start_is_corruption():
@@ -749,7 +767,7 @@ def test_a_header_naming_another_start_is_corruption():
     header = decode_segment_header(rtype, payload)
     wrong = dataclasses.replace(header, start=header.start + 1)
     m._files[name].entries[0] = (lsn, rtype, encode_segment_header(wrong))
-    _refuses(m, "says it starts", checks=[])
+    _refuses(m, "says it starts", checks=[], log=FullRead)
 
 
 def test_a_replaced_segment_breaks_the_hash_chain():
@@ -757,7 +775,7 @@ def test_a_replaced_segment_breaks_the_hash_chain():
     # Same layout, the middle sample differs: the copied segment is whole and
     # of this log, but not the one the next segment's header hashed.
     _copy_file(other, m, _segments(m)[1])
-    _refuses(m, "does not follow", checks=[])
+    _refuses(m, "does not follow", checks=[], log=FullRead)
 
 
 def test_segments_from_two_forks_are_corruption():
@@ -792,7 +810,7 @@ def test_catalog_disagreeing_with_a_segment_is_corruption():
     lsn, rtype, payload = entries[2]  # after the header and the end of an empty base
     assert rtype == RecordType.DEFINITIONS
     entries[2] = (lsn, rtype, payload.replace(b"cpu", b"mem"))
-    _refuses(m, "disagree", checks=[])
+    _refuses(m, "disagree", checks=[], log=FullRead)
 
 
 def test_segments_without_a_catalog_are_corruption():
@@ -817,7 +835,7 @@ def test_a_closed_segment_without_a_whole_snapshot_is_corruption():
         m._files[name].entries[keep:] = []
         # The segment before the end no longer meets the next one, but the
         # frame is checked first.
-        _refuses(m, "complete snapshot", checks=[])
+        _refuses(m, "complete snapshot", checks=[], log=FullRead)
 
 
 def test_a_snapshot_of_another_lsn_is_corruption():
@@ -861,7 +879,7 @@ def test_a_refused_log_keeps_its_torn_catalog_tail():
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     _copy_file(b, a, _segments(a)[1])
     a.tear(CATALOG)
-    _refuses(a, "another log", checks=[])
+    _refuses(a, "another log", checks=[], log=FullRead)
 
 
 def test_a_refused_log_keeps_its_torn_newest_segment_tail():
@@ -916,7 +934,7 @@ def test_a_refused_log_keeps_every_catalog_generation():
     a, b = _rolled(LOG_A), _rolled(LOG_B)
     _stale_and_partial(a)
     _copy_file(b, a, _segments(a)[1])
-    _refuses(a, "another log", checks=[])
+    _refuses(a, "another log", checks=[], log=FullRead)
 
 
 def test_a_partial_generation_of_another_log_is_not_deleted():
@@ -1171,7 +1189,7 @@ def test_a_refusal_keeps_the_partial_newest_segment():
     partial = m.open(f"wal/{end:020d}.seg", end)
     list(partial.recover())
     partial.append(rtype, encode_segment_header(SegmentHeader(LOG_A, end, bytes(32))))
-    _refuses(m, "does not follow", checks=[])
+    _refuses(m, "does not follow", checks=[], log=FullRead)
 
 
 # --- the equivalence, as a state machine -------------------------------------

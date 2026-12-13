@@ -118,10 +118,14 @@ class EventLog(Protocol):
         ...
 
     def recover(self) -> tuple[Snapshot | None, Iterator[Recorded[DomainEvent]]]:
-        """The newest snapshot (None if the log keeps none), and every retained event.
+        """The newest snapshot (None if the log keeps none), and the events the
+        store replays: those `replay(replay_starts()[0])` gives, checked.
 
         The events include those before the snapshot's LSN: the registry
-        and the projections that aren't restored from it need them."""
+        and the projections that aren't restored from it need them. A log
+        with segments starts at its hot tail (local recovery): the newest
+        closed segment and the active one, after the catalog's definitions
+        of the series alive below it."""
         ...
 
     def finish_recovery(self) -> None:
@@ -135,24 +139,30 @@ class EventLog(Protocol):
         ...
 
     def first_snapshot(self) -> Snapshot | None:
-        """Once `recover` was called: the snapshot the oldest retained events
-        follow, None if the log keeps none (it then holds every event).
+        """Once `recover` was called: the snapshot the replayed events follow,
+        None if the log keeps none (it then holds every event).
 
         What HA state is seeded from (docs/adr/0034): the leaders come from
-        their changes and the samples after them, and only the oldest
-        snapshot is followed by every event that moved them since."""
+        their changes and the samples after them, and only the first
+        replayed snapshot is followed by every event that moved them since.
+        In a local start that is the hot tail's, trusted as every snapshot
+        field is (local recovery, "Settled after the builder check" 5)."""
         ...
 
     def replay_starts(self) -> list[int]:
         """Once `recover` was called: the starts of the segments the replay crosses,
-        oldest first; empty for a log without segments. The store seeds the
-        registry at the first (`restore_newest`, from `first_snapshot()`) and
-        rolls it at each later one, as live rolls it (SeriesRegistry.roll)."""
+        oldest first; empty for a log without segments. The store replays
+        from the first (`replay`), seeds the registry there (`restore_newest`,
+        from `first_snapshot()`) and rolls it at each later one, as live
+        rolls it (SeriesRegistry.roll)."""
         ...
 
     # A generator, not just an Iterator: subscribe closes a read it leaves
     # early, before it appends (a quarantine's fact).
-    def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]: ...
+    def replay(self, start: int) -> Generator[Recorded[DomainEvent]]:
+        """What a store starting at segment `start` replays: the definitions of the
+        series alive below it, then every event from it on."""
+        ...
 
     def read_series(
         self, series_ids: Collection[int], start_ts: int, end_ts: int
@@ -528,8 +538,10 @@ class TimeSeriesStore:
         # when replay meets it (it comes after L, so (a)'s undo again) or
         # (c) a pass ahead of replay (this). It reads the log twice: once
         # here, through `recover`'s own read, which checks every record; then
-        # the replay, through `read`. Correctness first, speed later
-        # (docs/adr/0022): a start decodes the retained log twice.
+        # the replay, through `replay`. Correctness first, speed later
+        # (docs/adr/0022): a start decodes what it replays twice, the hot
+        # tail in a local start (spec, "Recovery" 4: facts older than the
+        # hot tail live on in the snapshot's `problems`).
         #
         # A refused log is left exactly as found (docs/adr/0024, 0030), also
         # when the store refuses it in the replay, after the first read has
@@ -552,7 +564,18 @@ class TimeSeriesStore:
         # newest one without a snapshot already set aside, and nothing this
         # start writes moves it before the replay is over.
         self._hot_tail = self._log.hot_tail_start()
-        entries = self._log.read()
+        # Eviction by position on replay (local recovery, "Design (decided)"
+        # 1): the registry is seeded at the first segment's start and rolled
+        # at every later one, before the first entry at or past it, as live
+        # rolled it there before that segment took events (deliver). So the
+        # replay holds the hot tail and each series' newest, as live does.
+        # And the replay starts at the first: in a local start the hot
+        # tail's, so the store reads what `recover` read, and plain
+        # projections warm up from there, as checks always did (local
+        # recovery, "Settled after the builder check" 6): a projection that
+        # wants the whole retained log reads it through `read_series`.
+        starts = self._log.replay_starts()
+        entries = self._log.replay(starts[0]) if starts else iter(())
         # docs/adr/0034. Each HA cluster's leader, from the oldest snapshot
         # on, replaying every leader change, HA config and sample after it
         # (in _dispatch), never restored from the newest snapshot. Options
@@ -596,12 +619,6 @@ class TimeSeriesStore:
         # one were missing anyway, the fact would stay without a sample and
         # the audit's encoder refuses it before writing anything.
         pending: int | None = None
-        # Eviction by position on replay (local recovery, "Design (decided)"
-        # 1): the registry is seeded at the first segment's start and rolled
-        # at every later one, before the first entry at or past it, as live
-        # rolled it there before that segment took events (deliver). So the
-        # replay holds the hot tail and each series' newest, as live does.
-        starts = self._log.replay_starts()
         crossed = 0
         for entry in entries:
             crossed = self._cross(starts, crossed, entry.lsn)
@@ -1720,24 +1737,30 @@ class TimeSeriesStore:
         # checks work on fresh data, so a store of more than two segments
         # warms a check up from less than it retains, compacted or not.
         #
-        # Only samples: definitions and drops still come from the whole
-        # log, or a check would track no series defined before the hot
-        # tail. Options were reading from the hot tail (the spec's words
-        # taken literally, which loses those definitions), the registry's
-        # series instead of the log's definitions (a second source, and a
-        # series dropped in the hot tail would be unknown to the check
-        # before its drop, unlike on a restart) or this, the same filter as
-        # recovery's. A plain projection keeps the whole log: the rule is
-        # about checks ("Checks and warm-up read the hot tail"), and what a
-        # plain projection keeps (a count, a view) is about all retained
-        # data. 0 for it: no sample is below.
-        hot = self._log.hot_tail_start() if isinstance(projection, Check) else 0
+        # Every projection warms up from the hot tail, a plain one too
+        # (local recovery, "Settled after the builder check" 6): what a
+        # local restart at this moment replays into it (`replay`, the same
+        # call the store's recovery makes), so live equals restart. Before,
+        # a plain projection read the whole retained log live, which a
+        # restart no longer replays; and once older segments are remote
+        # (cold storage, stage 2) a warm-up must not fetch them. A
+        # projection that needs the whole retained log reads it through
+        # `read_series`.
+        #
+        # Definitions still come in: those of the series alive below the
+        # hot tail from the catalog, the rest as replay meets them, so a
+        # check tracks every series alive at the hot tail's start, and one
+        # dropped in the hot tail is known until its drop, as on a restart.
+        # Options were the whole log with older samples filtered out (what
+        # this did for checks: the same samples, but a read of every
+        # retained segment per subscribe, and plain projections then saw
+        # more live than after a restart) or this.
         # Closed before a quarantine appends its fact: no read left suspended
         # on the log while it is written to.
-        entries = self._log.read()
+        entries = self._log.replay(self._log.hot_tail_start())
         for entry in entries:
             match entry.event:
-                case SampleAppended(series_id, _) if series_id not in wanted or entry.lsn < hot:
+                case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
                 case Delivered() | HaLeaderChanged() | HaConfigApplied() if _is_observer(
                     projection

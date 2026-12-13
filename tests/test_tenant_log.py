@@ -62,8 +62,10 @@ def _segment(start: int) -> str:
     return f"wal/{start:020d}.seg"
 
 
-def _recovered(m: MemoryMedium, segment_size: int = 64) -> TenantLog:
-    log = TenantLog(m, segment_size=segment_size)
+def _recovered(m: MemoryMedium, segment_size: int = 64, *, full_read: bool = False) -> TenantLog:
+    """A recovered log: a local start by default (the hot tail read); with
+    `full_read`, every retained segment read, as `verify` does."""
+    log = TenantLog(m, segment_size=segment_size, full_read=full_read)
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -663,10 +665,13 @@ def _events(m: MemoryMedium) -> list[Recorded]:
         log.close()
 
 
-def _refused_as_found(m: MemoryMedium, match: str) -> None:
+def _refused_as_found(m: MemoryMedium, match: str, *, full_read: bool = False) -> None:
+    """`full_read` for damage inside a segment older than the hot tail: a local
+    start checks such a segment by name, form and size alone, so what is in
+    it is the full read's (and `verify`'s) to refuse."""
     before = snap._files(m)
     with pytest.raises(WalCorrupted, match=match):
-        _recovered(m)
+        _recovered(m, full_read=full_read)
     assert snap._files(m) == before
 
 
@@ -728,7 +733,7 @@ def test_recovery_reads_a_col_segment():
     segments = log.segments()
     log.close()
     m = m.crash()
-    log = _recovered(m)
+    log = _recovered(m, full_read=True)  # segment 0 is older than the hot tail
     assert [r for r in log.read() if not isinstance(r.event, SegmentCompacted)] == before
     assert log.segments() == segments
     # Retention's time is the index's, as a `.seg`'s is its newest sample's.
@@ -748,7 +753,7 @@ def test_recovery_with_both_forms_by_fact_keeps_the_col():
     before, oldest = list(log.read()), log.segments()[0]
     fact = _fact(log, 0, _seal(log, m, 0))
     m = m.crash()  # after the fact, before the `.seg` was deleted
-    log = TenantLog(m, segment_size=64)
+    log = TenantLog(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
     found = snap._files(m)
     assert [r.event for r in log.recover()[1]] == [*(r.event for r in before), fact]
     # Read from the `.seg` (docs/adr/0040, "Recovery"); the `.seg` goes only in
@@ -769,7 +774,7 @@ def test_recovery_with_both_forms_without_a_fact_keeps_the_seg():
     log = _recovered(m)
     _seal(log, m, 0)
     m = m.crash()  # sealed, but the fact never became durable
-    log = TenantLog(m, segment_size=64)
+    log = TenantLog(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
     found = snap._files(m)
     assert list(log.recover()[1]) == before
     assert snap._files(m) == found
@@ -863,7 +868,7 @@ def test_a_col_only_segment_whose_fact_has_another_hash_is_refused():
     active = log.segments()[-1].name  # the fact is there: no chain covers it yet
     log.close()
     _patch(m, active, RecordType.SEGMENT_COMPACTED, lambda p: p[:-32] + bytes(32))
-    _refused_as_found(m, "not the one")
+    _refused_as_found(m, "not the one", full_read=True)
 
 
 def test_a_fact_whose_end_is_not_its_segments_is_refused():
@@ -980,7 +985,7 @@ def test_a_col_only_segment_of_another_log_is_refused():
     log.close()
     # The second one: the oldest's head is read before the replay, this one's only by it.
     _patch(m, compacted_name(seg.second), RecordType.COL_HEADER, _other_log)
-    _refused_as_found(m, "another log")
+    _refused_as_found(m, "another log", full_read=True)
 
 
 def test_a_col_saying_another_start_is_refused():
@@ -995,7 +1000,7 @@ def test_a_col_saying_another_start_is_refused():
         RecordType.COL_HEADER,
         lambda p: p[:17] + (5).to_bytes(8, "little") + p[25:],
     )
-    _refused_as_found(m, "says it starts at 5")
+    _refused_as_found(m, "says it starts at 5", full_read=True)
 
 
 def test_an_empty_col_only_segment_is_refused():
@@ -1005,7 +1010,10 @@ def test_an_empty_col_only_segment_is_refused():
     log.begin_compaction(0)
     m = m.crash()
     m.delete(_segment(0))
-    _refused_as_found(m, "empty")
+    # Its form is read by the full read alone; a local start, which doesn't
+    # read segment 0, finds a `.col` no fact names.
+    _refused_as_found(m, "empty", full_read=True)
+    _refused_as_found(m, "segment 0 is only a .col, yet no fact says it was compacted")
 
 
 def test_a_compacted_newest_segment_is_refused():
@@ -1424,7 +1432,7 @@ def test_a_col_only_segment_that_breaks_the_chain_is_refused():
     _fact(log, 0, log.seal_compaction())
     log.retire_segment(0)
     log.close()
-    _refused_as_found(m, "does not follow")
+    _refused_as_found(m, "does not follow", full_read=True)
 
 
 def test_hot_tail_start_is_the_newest_closed_segment():
