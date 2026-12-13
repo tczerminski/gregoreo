@@ -585,7 +585,7 @@ def _caused(decision: AuditEntry, fact: AuditEntry | None) -> bool:
     return isinstance(fact, TtlDropEntry) and decision.drop.reason is DropReason.TTL
 
 
-class _Scanner:
+class AuditScanner:
     """Reads AUDIT records in file order into entries, refusing what we never write.
 
     Order (docs/adr/0031): SOURCE_LSN never goes down. At one LSN there is
@@ -593,6 +593,10 @@ class _Scanner:
     after the one before in delivery order: several decisions of one
     sample, a drop's closings, a config's closings and announcements. So a
     repeated entry, a fact twice, or a decision without its cause is damage.
+
+    Public because the follower reads with it too (audit_follower.py): one
+    definition of what a valid audit is, for the recovery that cuts and the
+    reader that never does.
     """
 
     def __init__(self) -> None:
@@ -623,6 +627,12 @@ class _Scanner:
         self.last = entries[-1].lsn
         return entries
 
+    def forget_unfinished(self) -> None:
+        """Drop the parts of a write whose last record hasn't come. For a reader
+        that will read that write again from its first record, once more of it is
+        there; recovery never calls it (it cuts such a write)."""
+        self._parts, self.unfinished_at = [], None
+
     def _order(self, entry: AuditEntry) -> None:
         rank = _rank(entry)
         if entry.lsn < self._lsn or (entry.lsn == self._lsn and rank <= self._rank):
@@ -634,6 +644,9 @@ class _Scanner:
             raise WalCorrupted(
                 f"an audit decision at LSN {entry.lsn} without the record that caused it"
             )
+
+
+_Scanner = AuditScanner  # the name the tests and older callers use
 
 
 class AuditLog:
@@ -668,7 +681,7 @@ class AuditLog:
         if decode_audit_header(first[1], first[2]) != log_id:
             raise WalCorrupted("audit log belongs to another log")
         self._headed = True
-        scanner = _Scanner()
+        scanner = AuditScanner()
         for lsn, rtype, payload in records:
             scanner.feed(lsn, rtype, payload)
         self._last, self._unfinished = scanner.last, scanner.unfinished_at
@@ -740,7 +753,7 @@ class AuditLog:
         """Every entry, in file order."""
         records = self._file.read()
         next(records)  # the header, checked at recovery
-        scanner = _Scanner()
+        scanner = AuditScanner()
         for lsn, rtype, payload in records:
             yield from scanner.feed(lsn, rtype, payload)
 
