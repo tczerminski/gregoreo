@@ -17,18 +17,17 @@ The rules every row keeps:
   reader would put a drop's wall time on a chart's data axis); `clock`
   beside `at` keeps one key for the time.
 - **Numbers are JSON numbers**; NaN and the infinities are the strings
-  "NaN", "+Inf" and "-Inf", as `/status` writes them.
+  "NaN", "+Inf" and "-Inf": `/status`'s own `number` (status_json.py).
 - **Labels are objects** of name to value, `__name__` included.
 - **One shape per key**: a key is always there, null when it has nothing,
-  so a client never tests for a key; and a key has one type wherever it
-  appears. `cause` is always a word of CAUSES (what decided a decision); a
-  quarantine's failing sample, an object, is `failure` (`failure_object`).
-  Options were `/status`'s name for it, `cause` (one key, two types: a
-  client switching on `cause` meets an object), or its own name (this).
+  so a client never tests for a key; and a key has one type wherever the
+  rows have it. In a row, `cause` is always a word of CAUSES (what decided
+  a decision); a quarantine fact's failing sample, an object, is `failure`
+  (`failure_object`). Problem rows (evidence.py, `shard`) are `/status`'s,
+  whose `cause` is that sample.
 """
 
-import math
-
+from gregoreo.application.status_json import error_text, number
 from gregoreo.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
@@ -50,7 +49,7 @@ from gregoreo.domain.audit import (
 from gregoreo.domain.checks.base import Cause
 from gregoreo.domain.delivery import Delivery
 from gregoreo.domain.episodes import ClosedBy, Position
-from gregoreo.domain.events import ErrorValue, QuarantineCause
+from gregoreo.domain.events import QuarantineCause
 from gregoreo.domain.labels import Labels
 
 type Json = dict[str, object]
@@ -96,29 +95,8 @@ def identity(check: str, version: str) -> str:
     return f"{check}@{version}"
 
 
-def number(value: float) -> float | str:
-    """A finite value as a JSON number; NaN and the infinities as Prometheus writes
-    them, "NaN", "+Inf", "-Inf".
-
-    The same rule as `/status` (infrastructure/status.py, `_value`, which
-    names the options): repeated here rather than imported, because the
-    application layer imports nothing from infrastructure; a test holds the
-    two to the same answers.
-    """
-    if math.isfinite(value):
-        return value
-    if math.isnan(value):
-        return "NaN"
-    return "+Inf" if value > 0 else "-Inf"
-
-
 def labels_object(labels: Labels) -> dict[str, str]:
     return dict(labels.pairs)
-
-
-def error_text(error: ErrorValue) -> str:
-    """ "Type: message", or the type alone, as `/status` writes an error."""
-    return f"{error.type}: {error.message}" if error.message else error.type
 
 
 def fact(entry: AuditEntry, position: Position | None = None, role: str | None = None) -> Json:
@@ -215,6 +193,9 @@ def _fields(entry: AuditEntry) -> tuple[int | None, str | None, Json]:
             )
             return applied.at, "wall", {"config": policy}
         case CheckQuarantinedEntry(fact=quarantined):
+            # `failure`, not `/status`'s `cause`: in a fact row `cause` is the
+            # decision vocabulary (CAUSES), and an object under the same key
+            # would collide with it. Problem rows follow `/status` instead.
             return (
                 quarantined.at,
                 "wall",
@@ -286,8 +267,9 @@ def _sample(sample: DecidingSample, timestamp: int) -> Json:
 
 
 def failure_object(failing: QuarantineCause | None) -> Json | None:
-    """The sample a check failed on, as a quarantine (and its problem) says it:
-    `failure`, never `cause`, which is always a word of CAUSES."""
+    """The sample a check failed on, as a quarantine's fact row says it (null when
+    it failed on no sample): `failure`, never `cause`, which in a row is
+    always a word of CAUSES."""
     if failing is None:
         return None
     return {

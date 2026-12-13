@@ -71,7 +71,7 @@ from gregoreo.domain.shard_view import ShardView
 from gregoreo.infrastructure.audit_follower import AuditFollower
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.disk_medium import DiskMedium
-from gregoreo.infrastructure.status import _value
+from gregoreo.infrastructure.status import render_status
 from tests.audit_entries import (
     DOWN,
     WEB,
@@ -134,13 +134,16 @@ def explain(explorer: Explorer, episode) -> dict:
 
 
 def assert_one_cause_vocabulary(answer) -> None:
-    """One key, one shape: wherever an answer says `cause`, it is a word of
-    CAUSES, never an object (a quarantine's failing sample is `failure`)."""
+    """One key, one shape: wherever an answer's facts and decisions say `cause`,
+    it is a word of CAUSES, never an object (a quarantine fact's failing
+    sample is `failure`). Problem rows are `/status`'s, whose `cause` is
+    that sample: they are left out."""
     if isinstance(answer, dict):
         for key, value in answer.items():
             if key == "cause":
                 assert value in CAUSES, value
-            assert_one_cause_vocabulary(value)
+            if key != "problems":
+                assert_one_cause_vocabulary(value)
     elif isinstance(answer, list):
         for value in answer:
             assert_one_cause_vocabulary(value)
@@ -635,8 +638,6 @@ def test_causes_are_one_closed_vocabulary():
 
 
 def test_number_is_a_number_unless_json_has_none():
-    for value in (0.25, 3, -0.0, 1e308, math.nan, math.inf, -math.inf):
-        assert number(value) == _value(value)  # /status's rule, one answer
     assert number(0.25) == 0.25
     assert number(3) == 3
     assert number(math.nan) == "NaN"
@@ -1018,14 +1019,41 @@ def test_the_shard_says_what_burns_and_what_is_broken(data):
             "id": failing.id,
             "kind": "delivery_failing",
             "subject": "notifier",
-            "since": {"lsn": failing.since_lsn, "at": WALL, "clock": "wall"},
-            "failure": None,
+            "since": {"lsn": failing.since_lsn, "at": "2025-12-06T05:46:40Z"},
+            "cause": None,
             "error": "NotifierUnavailable: the pager is down",
         }
     ]
     assert_one_cause_vocabulary(found)
     assert found["pending"] == PENDING
     assert failed is not None
+
+
+def test_a_quarantine_that_failed_on_no_sample_has_a_null_failure():
+    """A check that raised on no sample (a config's announcement): its fact row
+    still has `failure`, null, one shape whatever the quarantine."""
+    row = fact(quarantined(3, sampled=False))
+    assert (row["kind"], row["failure"]) == ("check_quarantined", None)
+    assert "cause" not in row
+
+
+def test_the_shards_problems_are_the_problems_status_shows(data):
+    """One problem, one shape: a real store with a quarantine (its cause a NaN)
+    and a failing notifier, its `/status` rendered from the store itself, and
+    the shard answer folded from its audit. Each problem row is `/status`'s,
+    key for key, without `impact` and `remedy`, which `/status` computes
+    from the store's state now and the audit does not hold."""
+    with open_disk_store(data, [hot(), NanBuggy()], Switch(up=False), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        store.append(A, 2_000, math.nan)
+        _, body = render_status(store.status_view())
+    shown = json.loads(body)["problems"]
+    assert [p["kind"] for p in shown] == ["delivery_failing", "check_quarantined"]
+    with explored(data) as explorer:
+        found = shard(explorer.view)
+    expected = [{k: v for k, v in p.items() if k not in ("impact", "remedy")} for p in shown]
+    assert found["problems"] == expected
+    assert [list(p) for p in found["problems"]] == [list(p) for p in expected]  # same order
 
 
 def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data):
@@ -1041,8 +1069,13 @@ def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data):
             "id": problem.id,
             "kind": "check_quarantined",
             "subject": f"nanny@{nanny().version}",
-            "since": {"lsn": problem.since_lsn, "at": WALL, "clock": "wall"},
-            "failure": {"lsn": failed, "labels": A, "timestamp": 2_000, "value": "NaN"},
+            "since": {"lsn": problem.since_lsn, "at": "2025-12-06T05:46:40Z"},
+            "cause": {
+                "lsn": failed,
+                "series": 'temp{host="a"}',
+                "timestamp": 2_000,
+                "value": "NaN",
+            },
             "error": "ZeroDivisionError: bug in nanny",
         }
     ]

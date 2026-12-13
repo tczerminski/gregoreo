@@ -177,15 +177,14 @@ from gregoreo.application.facts import (
     cause_of,
     cause_of_closing,
     drop_object,
-    error_text,
     fact,
-    failure_object,
     inputs,
     labels_object,
     position_object,
     transition_clock,
 )
 from gregoreo.application.facts import identity as identity_of
+from gregoreo.application.status_json import problem_object
 from gregoreo.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
@@ -568,21 +567,15 @@ def shard(view: ShardView) -> Json:
 
 
 def _problem(problem: Problem) -> Json:
-    """A problem as its opening fact says it. No `impact` and no `remedy`, which
-    `/status` adds: those are computed from the store's state now (frozen
-    alerts, pending notifications), which the fold does not hold (see
-    `_blocked_by`); the fact, and the alerts it blocks or froze, are what
-    the audit can show."""
-    return {
-        "id": problem.id,
-        "kind": problem.kind,
-        "subject": problem.subject,
-        "since": {"lsn": problem.since_lsn, "at": problem.since_at, "clock": "wall"},
-        # `failure`, as the quarantine's row says it: `/status` calls it
-        # `cause`, which in these answers is always a word of CAUSES.
-        "failure": failure_object(problem.cause),
-        "error": error_text(problem.error),
-    }
+    """A problem as `/status` shows it, by `/status`'s own serializer (status_json):
+    one problem, one shape, `cause` included. Without `impact` and `remedy`,
+    which `/status` appends: those are computed from the store's state now
+    (frozen alerts, pending notifications), which the fold does not hold (see
+    `_blocked_by`); the fact, and the alerts it blocks or froze, are what the
+    audit can show. Options were deriving them from the audit (a second
+    reading of the store's pending queue, which a restart filters and a live
+    store does not: two answers for one problem) or leaving them out (this)."""
+    return problem_object(problem)
 
 
 def timeline(view: ShardView, before: int | None, limit: int) -> Json:
