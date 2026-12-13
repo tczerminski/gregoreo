@@ -18,7 +18,7 @@ commands from `TimeSeriesStore`.
 A dashed border means planned, not built yet: escalations, downsampling
 and the whole query side (ADR 0032).
 
-The big picture, both processes on one page, is in the README.
+The big picture, every process on one page, is in the [README](../README.md#architecture).
 
 ```mermaid
 flowchart LR

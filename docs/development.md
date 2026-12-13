@@ -1,0 +1,202 @@
+# Developing, testing and benchmarking gregoreo
+
+Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv run pytest
+uv run ruff check
+uv run ruff format
+```
+
+CI runs the tests, the linter and a formatting check on every push to
+`master` and on pull requests; the tests run on Linux and macOS, which make
+writes durable differently (`fdatasync` and `F_FULLFSYNC`).
+
+## How it is tested
+
+gregoreo is a database whose WAL is the source of truth: a bug in it loses
+acknowledged samples or alert history for good, and nobody notices until an
+incident isn't alerted. So it is tested the way
+[SQLite is](https://www.sqlite.org/testing.html), adapted to a Python
+prototype ([ADR 0024](adr/0024-tested-like-sqlite.md)). Correctness first,
+speed later ([ADR 0022](adr/0022-python-prototype-correctness-first-rust-later.md)).
+
+- **100% branch coverage, enforced.** Every `pytest` runs coverage with
+  `branch = true` and `fail_under = 100`, on Linux and macOS in CI. Branch,
+  not line: an `if` whose `else` never ran is an untested decision. Below
+  100, a new untested branch would hide among old ones. The gate holds
+  without the fuzz tests too, so coverage comes from behaviour tests, not
+  from random inputs that happen to pass through. The handful of
+  `# pragma: no cover` lines each say why (the other OS's sync call, an
+  exhaustive `match`).
+- **A failure at every write.** `tests/faults.for_each_failure` runs a
+  scenario on an in-memory medium that fails at write 1, then 2, 3, ...,
+  once cleanly and once leaving a torn, half-written record, and after
+  each checks what a restart sees: nothing acknowledged is lost, and the
+  log always opens again. SQLite's anomaly loop, for every scenario that
+  writes durably: appends, deliveries, rolls, retention, drops, catalog
+  compaction, the audit log.
+- **Every decoder fuzzed.** Each decoder of bytes from disk or from the
+  network (snappy, protobuf, zstd) has a Hypothesis test: any bytes,
+  damaged or random, give either exactly what was written (it re-encodes to
+  the same bytes) or `WalCorrupted`, never another exception. The first run
+  found two real bugs.
+- **A power cut at every system call.** On disk, every system call goes
+  through an injectable `FileOps`. A model of it with a page cache for file
+  data and directory entries cuts the power at call 1, 2, 3, ... of a run
+  with rolls, retention and drops; recovery must keep every acknowledged
+  sample. It found a real bug: recovery trusted unsynced page-cache data
+  (ADR [0039](adr/0039-the-disk-medium.md)).
+- **Real processes killed, and a real page cache dropped.** `ingest` is
+  killed with `kill -9` at random points, and on Linux run over LazyFS,
+  which drops unsynced data like a power cut. Every acknowledged batch must
+  come back, unless retention deleted it.
+- **Recovery refuses, and refusing changes nothing.** Each check recovery
+  makes (a record of another log, a broken hash chain, a catalog that
+  disagrees with the segments, an audit that leads the log, ...) has a
+  test that it refuses to start, and that the files on the medium are byte
+  for byte what they were before. An operator can always look at the
+  evidence.
+- **Equivalence state machines.** Hypothesis drives random sequences of
+  writes, crashes, rolls, restarts and retention, and checks that a store
+  recovered from a snapshot is indistinguishable from one replayed from the
+  whole log: the same state, the same alerts, the same audit, the same
+  bytes on disk. Another holds a local start (the hot tail only) to a
+  full-read start and to the live store at every step, a resend at the hot
+  tail's boundary included; `gregoreo verify` is held to the full read by a
+  differential over drawn damage.
+- **Checked against references and real senders.** The hand-written remote
+  write decoders are compared with `protobuf` and `cramjam` on the same
+  inputs. In a separate CI job, real Prometheus and vmagent containers
+  write to gregoreo, and the WAL read back must equal what the sender
+  scraped, with every acknowledged sample in it. One of them has Prometheus
+  send a real node_exporter's metrics while gregoreo compacts, and prints
+  the bytes per sample of each segment as WAL and as `.col`
+  (`tests/containers/test_compacted_size.py`; no number asserted).
+- **Time-lapses.** Compaction and retention run over simulated weeks of
+  data and over drawn scripts, checked at every step (the `timelapse`
+  marker below).
+- **The same randomness in CI.** CI loads a derandomized Hypothesis
+  profile, so a run is reproducible and coverage doesn't depend on luck;
+  locally the tests keep exploring new inputs.
+- **Links checked.** `tests/test_readme_links.py` fails when a relative
+  link or image in the README or in `docs/*.md` points at a file or a
+  heading that doesn't exist.
+
+What isn't there, and why: MC/DC (no maintained tool measures it for
+Python; mutation testing is the occasional stronger check) and
+out-of-memory injection (Python has no reliable hook, and the prototype
+doesn't promise to survive it).
+
+## Running the tests
+
+`uv run pytest` runs the unit tests with the 100% branch coverage gate
+(ADR 0024). Tests against real Prometheus and vmagent containers
+(`tests/containers`, ADR 0024 "Real senders") are left out of it: they need
+a container runtime and take about seven minutes. Run them with:
+
+```sh
+uv run pytest -m containers --no-cov
+```
+
+They skip, with the reason, when no runtime answers. With Docker nothing is
+to set. With Podman, point testcontainers at its socket and turn off Ryuk,
+testcontainers' reaper container, which often fails on Podman:
+
+```sh
+export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
+export TESTCONTAINERS_RYUK_DISABLED=true
+```
+
+The containers reach gregoreo on the host as `host.containers.internal`
+under Podman and `host.docker.internal` under Docker; `GREGOREO_IT_HOST`
+overrides the name. CI runs them in their own job, on Linux with Docker,
+with `GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a
+skip into a failure.
+
+Three more markers are left out of the plain run too:
+
+- `process` starts and `kill -9`s real `python -m gregoreo ingest`
+  processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it
+  on Linux and macOS.
+- `lazyfs` runs `ingest` over LazyFS in a Linux container and cuts the
+  power 15 times (about 30 s warm, a few minutes for the first image
+  build): `uv run pytest -m lazyfs --no-cov`, with `DOCKER_HOST` set as
+  above for Podman; see [tests/lazyfs/README.md](../tests/lazyfs/README.md).
+  CI runs it on Linux.
+- `timelapse` runs the long compaction and retention time-lapses: a
+  simulated week over 36 series, and 200 drawn scripts (about 12 min):
+  `uv run pytest -m timelapse --no-cov`. The plain run keeps the short
+  ones. CI runs it nightly and on demand, in
+  [.github/workflows/nightly.yml](../.github/workflows/nightly.yml).
+
+## Running the benchmarks
+
+The README shows the latest master's charts, regenerated by CI on every
+change ([`bench.yml`](../.github/workflows/bench.yml), ADR
+[0016](adr/0016-benchmarks-in-ci-charts-in-the-readme.md)).
+
+### Push vs poll
+
+`bench/` compares checks evaluated in the write path (push) with a
+Prometheus-like evaluator that polls the store every T seconds (poll). Both
+run the same `ThresholdCheck` over the same seeded data; only the
+evaluation model differs (ADR [0012](adr/0012-benchmark-methodology.md)).
+
+```sh
+uv run python -m bench run --preset quick   # about a minute; a smoke test
+uv run python -m bench run --preset full    # about half an hour
+uv run python -m bench validate bench/results/<run>   # one minute in real time
+uv run python -m bench charts bench/results/<run>     # re-render charts and SUMMARY.md
+```
+
+Each run writes `bench/results/<UTC timestamp>/`: `results.csv` (one row
+per configuration), `timeline.csv` (per second, spike and storm),
+`meta.json` (commit, sync method, Python, OS, CPU, preset, seed, caps),
+`charts/` (SVG and 2x PNG, plus 16:9 slide variants) and `SUMMARY.md`.
+
+Data time is virtual: nothing sleeps, and latency is data-time delay plus
+the measured processing time. `validate` checks that against a real-time
+run; it also shows that a process sleeping between scrapes processes
+several times slower than the busy loop, so push's microsecond latencies
+are lower bounds. Read the caveats in `SUMMARY.md` before quoting a number.
+
+### The whole stack against VictoriaMetrics + vmalert
+
+Poll above runs in gregoreo's own process, so it models *when* a poller
+looks (latency, misses), not what polling costs. For cost, `stack` runs the
+real competitor: VictoriaMetrics and vmalert as native processes (pinned,
+checksum-verified binaries, downloaded to `bench/.tools/` on first use),
+against gregoreo as its own process. Both are fed the same scrapes the way
+production feeds them: Prometheus remote write (snappy, at most 2,000
+samples per request, one request at a time) to `/api/v1/write`:
+
+```sh
+uv run python -m bench stack --preset quick   # about 15.5 minutes
+uv run python -m bench stack --preset full    # about 1 h 40 min
+uv run python -m bench stack --preset quick --ha             # fed by an HA pair
+uv run python -m bench stack --preset quick --protocol text  # the text format, as before
+uv run python -m bench stack-report bench/results/stack-<run>
+```
+
+`--ha` sends every scrape twice, from replicas `__replica__="r0"` and
+`"r1"` of one `gregoreo_cluster`. gregoreo runs with HA pairs on and keeps
+the leader's samples; VictoriaMetrics runs its own HA setup, the replica
+label dropped on ingestion and `-dedup.minScrapeInterval` set to the
+scrape interval. It reports the whole stack (CPU, RSS, disk, detection
+latency) first, and storage alone and alerting alone as a breakdown, in
+`STACK.md` (ADR [0014](adr/0014-alerting-cost-against-a-real-stack.md)).
+
+### Recovery
+
+What a start costs, by how many closed segments the log holds (the numbers
+in ADR 0042, "Measurements"; their raw lines in
+[docs/bench/recovery](bench/recovery/)):
+
+```sh
+uv run python -m bench.recovery --closed 40 --series 200 --repeat 5
+```
+
+It prints one JSON line: start time, time to the first acknowledged write,
+peak RSS and bytes read, median and spread, and the `gregoreo` it imported
+(the working directory decides which checkout that is).

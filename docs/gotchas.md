@@ -22,7 +22,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Why:** checks replay deterministically only over ordered input. Storing a
   late sample but keeping it out of checks (watermark semantics) is a
   candidate for later, not scheduled.
-- **Where:** README ("remote write"), ADR [0033](adr/0033-remote-write-ingestion.md).
+- **Where:** [docs/features.md](features.md#pointing-prometheus-and-vmagent-at-gregoreo), ADR [0033](adr/0033-remote-write-ingestion.md).
 
 ### A resend older than the hot tail is refused as late
 
@@ -51,7 +51,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What happens:** bad samples (out of order, an empty label value, labels the
   log can't encode) are rejected one by one and reported in the result. The
   rest of the batch is written.
-- **Where:** README ("Group commit"), ADR [0013](adr/0013-group-commit-one-record-per-batch.md),
+- **Where:** [docs/features.md](features.md#group-commit), ADR [0013](adr/0013-group-commit-one-record-per-batch.md),
   [0037](adr/0037-labels-normalized-at-ingest.md).
 
 ## Checks

@@ -1,0 +1,524 @@
+# What gregoreo does today, in detail
+
+The [README](../README.md) says what gregoreo is and why. This page is the
+reference behind it: what each part does, how it behaves at the edges, and
+how to run it. Each section names the ADR that decides it; the reasoning,
+with the options not taken, is there ([docs/adr](adr/README.md)).
+Surprising-but-deliberate behaviour is collected in
+[docs/gotchas.md](gotchas.md), and terms in [docs/glossary.md](glossary.md).
+
+## Storage
+
+### Write-ahead log
+
+The single source of truth. CRC-checked records addressed by their byte
+offset (LSN), synced on every append, and a recovery that tells a torn
+write (truncated) from corruption (fatal). ADR
+[0001](adr/0001-wal-is-the-source-of-truth.md),
+[0002](adr/0002-wal-record-format.md),
+[0003](adr/0003-sync-every-record-and-torn-tail-recovery.md).
+
+### Group commit
+
+`store.append_batch(samples)` writes many samples (a scrape, a remote-write
+request) as one record with one sync; `append()` is a batch of one. Each
+sample still gets its own LSN, the offset of its entry inside the record.
+Bad samples (out of order, an empty label value, labels the log can't
+encode) are rejected one by one and reported in the result; the rest are
+written. Checks see a batch's samples once it is durable. ADR
+[0013](adr/0013-group-commit-one-record-per-batch.md).
+
+### Series definitions
+
+Samples refer to a numeric series ID introduced once by a definition entry;
+label sets are canonical, samples are strictly ordered in time per series.
+ADR [0004](adr/0004-series-definitions-and-ids.md).
+
+### Segments, snapshots and retention
+
+Over a storage medium port: `DiskMedium`, a data directory of WAL files, in
+production, and `MemoryMedium`, a model that can crash, for the tests (ADR
+[0023](adr/0023-core-first-over-a-storage-medium.md),
+[0039](adr/0039-the-disk-medium.md)). The log is cut into segments, each
+beginning with a snapshot of the store's state; a restart starts from the
+newest one, and every series lives on in a catalog (ADR
+[0025](adr/0025-segments-and-series-catalog.md),
+[0027](adr/0027-snapshot-at-the-start-of-each-segment.md); what a restart
+reads: [Local recovery](#local-recovery) below).
+
+A tenant keeps its data for a TTL (`Retention(ttl_ms)`; `load_config`
+defaults to 15 days, while a store opened without a `Retention` keeps
+everything in its log, while memory holds the hot tail). At every segment
+roll:
+
+- closed segments whose newest sample is older than `wall clock - TTL` are
+  deleted (never the newest closed one);
+- samples that old leave memory;
+- samples older than the TTL, or more than a margin in the future (10 min
+  by default, `future_margin` in tenant.json), are refused at ingestion.
+
+An optional disk limit (`max_disk_bytes`) deletes earlier. Every deletion,
+by the TTL or the limit, is a `RetentionForced` fact in the log (and the
+audit) before its file goes. Retention never changes a decision of a check
+that runs throughout; a check that starts (new, or warming up) sees only
+the retained window (ADR [0029](adr/0029-retention-ttl-per-tenant.md)).
+
+Series can be dropped, by an operator (`store.drop_series(matcher, note)`)
+or by retention once they are quiet past the TTL; an alert a dropped series
+held open is closed with cause `series_dropped`. The catalog shrinks with
+them: it is a sequence of generation files, `series.<LSN>.catalog`, and once
+a drop's segment is gone the next generation is written without its series.
+Series IDs are never reused (ADR [0030](adr/0030-dropping-series.md)).
+
+### Segment compaction
+
+Every closed segment but the newest is rewritten as a compacted segment,
+`wal/<start>.col`: each series' samples together in blocks (timestamps as
+delta-of-delta, values as decimals at one exponent per block, then zstd),
+an index of each block's series and time range, and every other record kept
+as it was. It is lossless: it expands back to the segment's records byte
+for byte, at the same LSNs, so the hash chain and recovery are unchanged.
+
+Real node_exporter data went from about 25 bytes per sample in the WAL to
+1.1 bytes in a `.col`, with 8 MiB segments (ADR
+[0040](adr/0040-compacted-segments.md), "Measurements").
+
+`ingest` builds each `.col` in a child process, so the writer thread never
+does the CPU work; the writer appends it in slices between batches, then
+commits it with a `SegmentCompacted` fact (synced and audited) and deletes
+the `.seg`. A crash at any point leaves one form recovery accepts. The
+newest closed segment and the active one, the hot tail, stay plain WAL:
+checks warm up from the hot tail only. A failed build is a WARNING and a
+retry, never an outage.
+
+Reads over a time range, whatever form each segment is in:
+`store.read_series(matcher, start_ts, end_ts)` returns
+`(series_id, labels, sample)` for live series, the TTL applied; a `.col` is
+read through its index, decoding only the blocks in range (ADR 0040).
+
+### Local recovery
+
+A restart reads only local state: the catalog, the hot tail (the newest
+closed segment and the active one) and its snapshots. Every older segment
+is checked against a **manifest** of the closed segments, which every
+snapshot carries, by name, form (`.seg` or `.col`) and size, without being
+read; a segment missing, extra, of the other form or of another size is
+refused (exit 65). So start time and memory no longer grow with the TTL: at
+40 closed 1 MiB segments a start went from 6.0 s to 0.17 s, and its peak RSS
+from 266 to 36 MiB (ADR [0042](adr/0042-local-recovery.md),
+"Measurements").
+
+**Memory is the hot tail**: at every roll the series registry drops each
+series' samples older than the hot tail, keeping its newest sample, which
+the snapshot also carries, so `latest` answers after a restart as it did
+live. The log and `read_series` keep everything retained. A resend of a
+sample older than the hot tail (other than its series' newest) is refused
+as late (400), where it used to be a duplicate. A start never rolls: the
+live store and a restart at the same moment answer the same.
+
+What a start doesn't read (an older segment's records, a `.col`'s hash, the
+catalog and snapshots below the hot tail), `gregoreo verify` checks
+([below](#verify-the-full-check-a-start-skips)). Data directories from
+before this are refused (exit 65); no older format is read (ADR 0042).
+
+## Ingestion
+
+### HTTP endpoints
+
+`POST /api/v1/write` takes Prometheus remote write 1.0 (protobuf in
+snappy), what Prometheus and vmagent send; both formats are decoded by
+hand, so still standard library only (ADR
+[0033](adr/0033-remote-write-ingestion.md)). vmagent's own protocol (the
+same request in zstd) is read too.
+
+`POST /api/v1/import/prometheus` takes Prometheus' text format
+(`name{label="v"} value [timestamp_ms]`), the path and format
+VictoriaMetrics accepts (ADR [0015](adr/0015-http-ingestion-prometheus-text.md)).
+
+Requests are served in parallel and merged by one writer thread into
+`append_batch` calls, each answered after the checks have run:
+
+| Answer | When |
+|---|---|
+| 204 | written (or accepted as already written: a resent request is a duplicate, so a sender's retry is idempotent) |
+| 400 | some samples were rejected; the body lists them, and the rest is written |
+| 413 | the body is over 32 MiB |
+| 415 | remote write 2.0 |
+| 503 | resend later: the queue is full, or the log failed, after which the process exits |
+
+Limits and refusals:
+
+- Both endpoints need a `Content-Length` and refuse a body over 32 MiB
+  (413).
+- Remote write 2.0 gets 415. Prometheus 3.17 does not fall back on it but
+  drops the batches, so a Prometheus set to 2.0 must be set back to 1.0
+  (ADR 0033, "What the real senders do").
+- Native histograms are rejected.
+- Both endpoints turn labels into a series by one rule: an empty value is
+  no label, a label name sent twice or no `__name__` is refused (ADR
+  [0037](adr/0037-labels-normalized-at-ingest.md)).
+
+See `gregoreo.infrastructure.http_ingest.serve`.
+
+### Pointing Prometheus and vmagent at gregoreo
+
+`python -m gregoreo ingest` listens on port 8428, VictoriaMetrics' port. In
+Prometheus:
+
+```yaml
+remote_write:
+  - url: http://gregoreo:8428/api/v1/write
+```
+
+In vmagent:
+
+```sh
+vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write -remoteWrite.queues=1
+```
+
+vmagent sends its own protocol, the same request compressed with zstd
+instead of snappy (up to about 4x fewer bytes), and gregoreo reads it with
+Python's standard library. `-remoteWrite.forcePromProto` makes it send
+snappy instead.
+
+`-remoteWrite.queues=1` keeps each series in time order. With several
+queues (the default is two per CPU), blocks held back by a 503 or a slow
+write are retried by several workers at once, so a newer block of a series
+can arrive before an older one. gregoreo keeps a series in time order and
+refuses the older one (400); vmagent then drops that block, and the samples
+are lost (ADR 0033, "What the real senders do"). That is a decided, known
+limitation for now: series stay in strict order; storing late samples
+without evaluating them is the candidate for later. Prometheus needs
+nothing: it sends each series through one shard, in order.
+
+### HA pairs of scrapers
+
+Two Prometheus or vmagent instances scraping the same targets send every
+sample twice. Checks decide on every sample, so gregoreo keeps one stream
+per pair: per cluster, only the leader replica's samples are accepted, and
+when the leader is silent for longer than `failover_timeout` another
+replica takes over (ADR [0034](adr/0034-ha-pairs-a-leader-per-cluster.md)).
+Time is the samples' timestamps, so a restart leads exactly as the live
+store did. Turn it on in `tenant.json`:
+
+```json
+"ha": {"cluster_label": "gregoreo_cluster", "replica_label": "__replica__", "failover_timeout": "30s"}
+```
+
+`{}` means on with these defaults; no `ha` key means off. Each member of a
+pair sends the same cluster value and its own replica value. In Prometheus,
+as external labels:
+
+```yaml
+global:
+  external_labels:
+    gregoreo_cluster: prod-eu   # the same on both members
+    __replica__: prometheus-0   # prometheus-1 on the other
+```
+
+In vmagent, as labels it adds to everything it sends:
+
+```sh
+vmagent -remoteWrite.url=http://gregoreo:8428/api/v1/write \
+  -remoteWrite.label=gregoreo_cluster=prod-eu \
+  -remoteWrite.label=__replica__=vmagent-0   # vmagent-1 on the other
+```
+
+The replica label is removed before the series is stored, so both
+members' copies are one series; the cluster label stays on it. A
+non-leader's samples are dropped and answered 204, so it doesn't resend
+them. A sample with only one of the two labels is a 400: a misconfigured
+member is loud, not silently merged. Every leader change and every HA
+configuration is a fact in the WAL and in the audit log. Label names: ADR
+[0035](adr/0035-label-names-gregoreo-prefix-and-dunder.md).
+
+## Checks and alerts
+
+### Projections
+
+Materialized views fed every event right after it is durable, rebuilt from
+the log on startup, and warmed up from history when added at runtime. A
+projection with `observes(labels)` (every check has one) is routed: when a
+series is defined the store asks it once, and from then on hands it that
+series' samples only if it said yes. A sample costs the checks that track
+its series, not every check in the store (ADR
+[0011](adr/0011-route-samples-per-series.md)).
+
+### Checks
+
+Projections that decide. Each tracks the series matching its labels
+(including series that appear later, with no reload) and keeps a
+per-series state of OK, PENDING or FIRING as plain data. Every state change
+is a transition that names the LSN of the sample that caused it, so any
+decision can be reproduced by replaying the log up to that point. A new
+check type only defines its initial state and how one sample moves it.
+Two types exist:
+
+- `ThresholdCheck` (`"type": "threshold"`) fires once the value has stayed
+  above a threshold for `for_duration`, and resolves once it has stayed at
+  or below it for `resolve_for`. Durations are data time (sample
+  timestamps), never the wall clock (ADR
+  [0005](adr/0005-data-time-in-checks.md)). With `max_gap`, a sample
+  arriving after a longer silence restarts any running clock: the silence
+  can't count towards a duration. A gap never changes the state by itself.
+  Internally it is an explicit automaton with one extra phase, RESOLVING,
+  which is still FIRING from the outside:
+
+  ```mermaid
+  stateDiagram-v2
+      direction LR
+      OK --> PENDING: above
+      PENDING --> FIRING: above, held ≥ for_duration
+      PENDING --> OK: below
+      FIRING --> RESOLVING: below
+      RESOLVING --> OK: below, held ≥ resolve_for
+      RESOLVING --> FIRING: above
+  ```
+
+- `NOfMCheck` fires while at least n of the last m samples are above a
+  threshold. It has no gap rule yet.
+
+**NaN means no data.** A NaN sample says nothing about any threshold, so
+every check skips it: state, clocks and `last_seen` stay as they were, and
+for the gap rule a stretch of NaNs is the same as silence. The registry
+still stores NaN samples; this only concerns checks.
+
+**One alert per check.** A check evaluates every series on its own (state,
+`for`/`resolve` clocks), but tells the world about one alert: it fires when
+its first series fires and resolves when its last firing series stops.
+`independent_by: ["cluster"]` makes it one alert per value of the listed
+labels. Explained with marble diagrams in [docs/checks.md](checks.md) (ADR
+[0028](adr/0028-a-check-is-one-alert.md)).
+
+**Unique check names.** Decisions identify a check by name, so a second
+check with a name already taken (including by a quarantined check) is
+rejected, both at construction and in `subscribe()`.
+
+### Notifications, at least once
+
+Decisions are derived data and are not written to the log, but their
+delivery is. Alert decisions wait in `store.pending`, in LSN order, until
+the notifier accepts them. The notifier returns a `Receipt` for each
+notification it sent: to whom, how (channel), where (target) and the
+receiving system's reference. After each round the store appends a
+`Delivered` domain event: every delivery (which alert decision, to whom,
+how, where, when) and the LSN up to which everything went out. On restart
+the highest position says where delivery resumes. Projections that are not
+Observers see `Delivered` like any event, so escalations and alert history
+can be built as projections (ADR
+[0006](adr/0006-at-least-once-delivery.md),
+[0017](adr/0017-delivered-is-a-domain-event.md)).
+
+If the process dies after a sample is durable but before its decision was
+delivered, the restart rebuilds the decision from the log and delivers it.
+A failing notifier is logged and never fails `append()`; the backlog goes
+out on the next append or on `store.deliver()`. Delivery only passes an LSN
+once every decision at that LSN was delivered, so a notification can arrive
+twice but is never lost: consumers deduplicate by
+`(check, version, group, lsn)`. A log without any `Delivered` record has
+delivered nothing yet, so everything in it is owed. A check warming up from
+history sends nothing about the past.
+
+### Quarantine
+
+A projection (a check included) whose `apply()` raises is taken out of
+dispatch and listed in `store.quarantined` with the LSN of the record and
+the error; `append()` succeeds and the other checks carry on. Decisions it
+made from earlier records are still delivered; whatever the failing record
+produced is dropped, since its state may be half updated. Replay hits the
+same record, so the projection is quarantined at the same LSN again and the
+store always starts.
+
+A quarantine is a fact in the log (`CheckQuarantined`, ADR
+[0038](adr/0038-problems-are-facts.md)) and is audited: a restart
+quarantines the check at the LSN the fact names, so even an environmental
+error (out of memory, say) that does not repeat leaves the same state. The
+check's open alerts stay open, frozen, since nothing resolved; they close
+when a config drops the check. A notifier that keeps failing is a fact too
+(`DeliveryFailing`, then `DeliveryRestored`), and delivery still never
+skips. Errors in the series registry stay fatal: they mean the log itself
+is inconsistent (ADR [0007](adr/0007-quarantine.md)).
+
+### Audit log
+
+`audit.log`, next to the segments, keeps every domain fact but raw data
+past retention, and gregoreo never deletes it: every FIRING and OK with
+what decided it (the sample's labels and value, or the drop's reason, note
+and series), configs and removed checks, drops (an operator's with every
+series' labels, a TTL sweep as a count and an ID range), forced deletions,
+deliveries, HA leader changes with the sample that caused each (its stored
+labels and value) and HA configurations. Written after the WAL, one synced
+record per write, before the caller hears; a crash in between is caught up
+at the next start. `store.audit()` reads it, in order (ADR
+[0031](adr/0031-audit-log.md)).
+
+## Operating it
+
+### Configuration
+
+`--config` is the tenant's config repo (ADR
+[0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)):
+reviewed, in git. Every file is strict: an unknown key, a wrong type or an
+unknown check type refuses the whole config and names the file.
+
+`tenant.json`, every key optional:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `retention` | `"15d"` | the TTL, as `<int><ms\|s\|m\|h\|d>` |
+| `max_disk_bytes` | none | delete the oldest closed segments earlier, above this size |
+| `segment_size` | 67108864 (64 MiB) | bytes at which the active segment rolls |
+| `future_margin` | `"10m"` | how far ahead of the wall clock a sample may be |
+| `ha` | off | [HA pairs of scrapers](#ha-pairs-of-scrapers) |
+
+`checks/*.json`, one check per file: `type`, `name` and `matcher` (an
+object of label names to values) are required. A `threshold` check takes
+`threshold`, and optionally `for_duration`, `resolve_for` and `max_gap`
+(integers, in the samples' time unit: milliseconds for remote write) and
+`independent_by` (a list of label names). See `gregoreo/config.py`.
+
+### Running `ingest`
+
+```sh
+mkdir -p config/checks data
+echo '{"retention": "15d"}' > config/tenant.json
+echo '{"type": "threshold", "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9}' \
+  > config/checks/cpu_high.json
+uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0.1] [--port 8428]
+```
+
+- **Two directories.** `--config` is the config repo above. `--data` is
+  where the log lives: `wal/<start>.seg` segments, `wal/<start>.col`
+  compacted segments, `series.<lsn>.catalog` and `audit.log`. Both must
+  exist; nothing is created for a typo. Other files in `--data` are ignored
+  and never deleted. One `ingest` per data directory: a second one is
+  refused (an `flock` on the directory, no lock file).
+- **Output.** One line on stderr once bound, `gregoreo listening on
+  HOST:PORT` (`--port 0` picks a free port and names it), plus a WARNING
+  when delivery starts failing, and one when a compaction fails (it names
+  the segment and the backlog behind it). From its first compaction on,
+  `ingest` has a child process that builds compacted segments; it exits
+  with `ingest`.
+- **No notifier yet, on purpose.** `ingest` runs with a notifier that
+  refuses every delivery. Alerts are decided, written to the log and the
+  audit, and stay pending; `/status` answers 503 with `delivery_failing`.
+  Nothing is marked delivered to nobody, so once a real notifier exists,
+  everything still owed goes out (ADR 0039).
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | after SIGTERM or SIGINT: the writer drains, the log closes |
+| 2 | it can't start with what it was given: a usage error, a missing or invalid `--config`, a missing, unreadable or unwritable `--data`, a data directory in use, a port in use; one line on stderr, nothing created |
+| 70 | after a log failure (fail-stop; a supervisor restarts it and recovery replays the log), also when the log can't be opened for a disk error such as ENOSPC |
+| 65 | `EX_DATAERR`: the log is corrupted. A restart can't fix it, so tell the supervisor not to restart on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data directory (ADR [0039](adr/0039-the-disk-medium.md)) |
+| 1 | anything else, with a traceback |
+
+### `GET /status`
+
+Next to `/health` (is the process up), it says whether gregoreo is doing its
+job: 200 with no open problem, 503 with at least one (a quarantined check,
+a delivery that keeps failing; ADR [0038](adr/0038-problems-are-facts.md)).
+The writer publishes the view after every batch, so it answers while the
+writer is stuck, may be one batch old, and says so: `durable_lsn` ahead of
+`as_of_lsn` means a notifier is blocking the writer. Delivery rounds run
+only within a write (a batch) and at start, so after the notifier recovers,
+an idle store keeps answering 503 until the next write: a known behaviour
+(ADR 0038).
+
+```json
+{"status": "degraded", "durable_lsn": 918273, "as_of_lsn": 918273,
+ "problems": [{"id": 917005, "kind": "check_quarantined",
+               "subject": "high_latency@3f9a1c",
+               "since": {"lsn": 917005, "at": "2026-12-11T14:02:11Z"},
+               "cause": {"lsn": 917004, "series": "latency{host=\"a\"}",
+                         "timestamp": 1765461731000, "value": 0.42},
+               "error": "ZeroDivisionError: float division by zero",
+               "impact": "the check is blind; 2 open alerts frozen",
+               "remedy": {"text": "fix the check and deploy a new definition, or re-arm it",
+                          "actions": [{"action": "rearm_check",
+                                       "check": "high_latency@3f9a1c",
+                                       "available": false}]}}]}
+```
+
+### `verify`: the full check a start skips
+
+A start reads only the hot tail ([Local recovery](#local-recovery));
+`verify` reads every retained segment, its records, its chain hash, each
+`.col`'s physical hash, the catalog, every snapshot, and with `--config`
+each check's saved state in the newest snapshot (older snapshots' are
+framed by the codec and covered by the chain hash; without `--config` the
+newest's are only framed too, and the output says so), and changes
+nothing: no lock, no sync, no file created or deleted. Run it beside
+`ingest`, after a disk incident or a restore, or on a timer:
+
+```sh
+uv run python -m gregoreo verify --data data [--config config]
+```
+
+| Code | Meaning |
+|---|---|
+| 0 | `verified N segments, LSN [START, END)` on stdout, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
+| 65 | any mismatch: one line on stderr naming the segment and the check. A data directory that kept its catalog but lost every segment is 65 too, as for `ingest` |
+| 75 | `EX_TEMPFAIL`: a busy `ingest` moved the log under every pass. Nothing was found damaged; run it again later |
+| 2 | unusable arguments: `--data` missing, not a directory, unreadable (a segment included), or holding no log yet (none of its files, or one caught mid-creation); a bad `--config` |
+| 70 | any other disk error |
+| 1 | anything else, with a traceback |
+
+Beside a busy `ingest`, a segment deleted or retired after `verify` opened
+it is accepted when the log's facts say so, without reading again; a pass
+the log moved under in another way is read again, at most three times, then
+75 (ADR [0042](adr/0042-local-recovery.md)).
+
+### As a library
+
+The same composition as `ingest`, with a notifier that prints:
+
+```python
+import time
+
+from gregoreo import open_tenant_store
+from gregoreo.config import load_config
+from gregoreo.domain import Receipt
+from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.infrastructure.tenant_log import base_of
+
+
+class Print:
+    def notify(self, transition):
+        print(transition)
+        return [Receipt(recipient="me", channel="stdout", target="terminal")]
+
+
+# A fresh Config per store: its checks keep their alert state (ADR 0039).
+with (
+    DiskMedium("data", base_of) as medium,
+    open_tenant_store(medium, load_config("config"), Print()) as store,
+):
+    # Timestamps are ms; one older than the TTL, or 10 min ahead, is refused.
+    store.append({"__name__": "cpu", "host": "a"}, timestamp=int(time.time() * 1000), value=0.95)
+```
+
+## Not there yet
+
+Absence-of-data alerts (a wall-clock based system alert, not a check), a
+gap rule for `NOfMCheck`, a real notifier, archive plugins, cold storage
+for compacted segments and the audit log, the `query`, `compact` and
+`downsample` processes (ADR
+[0032](adr/0032-serve-and-query-are-separate-processes.md)), sharding.
+
+## Layout
+
+```
+gregoreo/
+├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
+│   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, AlertTransition
+├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), compaction (.col), HTTP ingestion, decoders
+├── application/       # TimeSeriesStore (the write path), Notifier, Refusing
+└── __main__.py        # python -m gregoreo ingest | verify
+bench/                 # benchmarks, not part of the package
+docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
+```
+
+How to test, benchmark and develop it: [docs/development.md](development.md).
