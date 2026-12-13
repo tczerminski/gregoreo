@@ -663,6 +663,7 @@ def test_read_back_compares_bits_not_closeness():
         unshift_ms=500,
     )
     assert (back.compared, back.values_differ, back.by_metric) == (2, 2, {"a": 2})
+    assert back.values_differ_in_shifted == 0
     assert back.max_abs_diff == 1.0 and back.max_rel_diff == pytest.approx(1 / 3)
     first, second = back.examples
     assert first == {
@@ -719,6 +720,19 @@ def test_read_back_sizes_an_infinite_difference_and_one_between_zeros():
     assert (back.max_abs_diff, back.max_rel_diff) == (math.inf, math.inf)
     back = read_back(corpus_of(a), lines(exported | {"values": [1, -0.0], "timestamps": [1, 2]}))
     assert (back.values_differ, back.max_abs_diff, back.max_rel_diff) == (1, 0.0, 0.0)
+
+
+def test_read_back_counts_differences_in_the_shifted_wall_clock_series_apart():
+    clock = CorpusSeries(labels("process_start_time_seconds", job="node"), (1,), (bits_of(1.5),))
+    other = CorpusSeries(labels("node_load1", job="node"), (1,), (bits_of(1.5),))
+    back = read_back(
+        corpus_of(clock, other),
+        lines(
+            {"metric": dict(clock.labels), "values": [1.25], "timestamps": [1]},
+            {"metric": dict(other.labels), "values": [1.25], "timestamps": [1]},
+        ),
+    )
+    assert (back.values_differ, back.values_differ_in_shifted) == (2, 1)
 
 
 @pytest.mark.parametrize("raw", ["1.5", True, [1]])
@@ -861,10 +875,11 @@ def result_for_render(**corpus_changes):
         "b_per_sample_with_index": 0.8,
         "read_back": {
             "compared": 4_079_000,
-            "values_differ": 2,
+            "values_differ": 3,
+            "values_differ_in_shifted": 1,
             "max_abs_diff": 1.1102230246251565e-16,
             "max_rel_diff": 1.1102230246251565e-16,
-            "by_metric": {"node_load1": 2},
+            "by_metric": {"node_load1": 2, "node_time_seconds": 1},
             "examples": [
                 {
                     "series": '{__name__="node_load1"}',
@@ -1037,11 +1052,11 @@ Both sides were fed the same samples, shifted by one constant so the newest land
 
 ## Read back from VictoriaMetrics
 
-Every sample was exported again (`/api/v1/export`) and compared with the corpus, values as float64 bits and timestamps exactly: 4079000 compared, 2 values differ, 1000 missing, 0 extra, 0 moved timestamps; 357 NaN payloads and 0 negative zeros unchecked (the export writes `null` and `0`). The read-back took 12.3 s.
+Every sample was exported again (`/api/v1/export`) and compared with the corpus, values as float64 bits and timestamps exactly: 4079000 compared, 3 values differ (2 in series no anonymization shifts, 1 in the shifted wall-clock series `go_memstats_last_gc_time_seconds`, `node_boot_time_seconds`, `node_time_seconds`, `process_start_time_seconds`), 1000 missing, 0 extra, 0 moved timestamps; 357 NaN payloads and 0 negative zeros unchecked (the export writes `null` and `0`). The read-back took 12.3 s.
 
 **VictoriaMetrics did not give back every sample bit for bit**, so its figure is lossy storage set against gregoreo's lossless `.col`: different categories, compared here by size only.
 
-Largest difference: 1.11022e-16 absolute, 1.11022e-16 relative. Values that differ, per metric: `node_load1` 2.
+Largest difference: 1.11022e-16 absolute, 1.11022e-16 relative. Values that differ, per metric: `node_load1` 2, `node_time_seconds` 1.
 
 | series | corpus t (ms) | corpus bits | VM bits | corpus value | VM value |
 |---|---|---|---|---|---|
@@ -1060,10 +1075,26 @@ Largest difference: 1.11022e-16 absolute, 1.11022e-16 relative. Values that diff
 def test_render_says_plainly_when_every_sample_came_back_bit_identical():
     result = result_for_render()
     back = result["victoria_metrics"]["read_back"]
-    back.update(values_differ=0, missing=0, by_metric={}, examples=[])
+    back.update(values_differ=0, values_differ_in_shifted=0, missing=0, by_metric={}, examples=[])
     text = render(result)
     assert "**Every sample VictoriaMetrics gave back is bit-identical to the corpus**" in text
     assert "lossy" not in text and "Largest difference" not in text
+
+
+def test_render_does_not_call_differences_only_in_shifted_series_lossy():
+    result = result_for_render()
+    back = result["victoria_metrics"]["read_back"]
+    back.update(values_differ=4, values_differ_in_shifted=4, missing=0)
+    text = render(result)
+    assert "**Values differ only in the shifted wall-clock series**" in text
+    assert "did not give back every sample" not in text
+    assert "(0 in series no anonymization shifts, 4 in the shifted" in text
+
+
+def test_render_of_a_read_back_from_before_the_split_counts_nothing_as_shifted():
+    result = result_for_render()
+    del result["victoria_metrics"]["read_back"]["values_differ_in_shifted"]
+    assert "3 values differ (3 in series no anonymization shifts, 0 in" in render(result)
 
 
 def test_render_of_a_result_without_a_read_back_says_so():

@@ -71,7 +71,7 @@ machine, the caveats and every configuration.
 | WAL append per sample, one sync per scrape instead of per sample (N=100) | 14.3 µs | 336 µs | [push vs poll at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/push-poll/SUMMARY.md) |
 | Start with 40 closed segments: time, peak RSS, bytes read | 0.172 s, 35.9 MiB, 2.2 MB | the full read before: 5.98 s, 265.9 MiB, 84.6 MB | [ADR 0042](docs/adr/0042-local-recovery.md#measurements), [raw runs](docs/bench/recovery/2026-12-13.txt), 2026-12-13 |
 | Bytes per sample, real node_exporter data, 8 MiB segments | 1.135 in a `.col` | 25.11 in the WAL | [ADR 0040](docs/adr/0040-compacted-segments.md#measurements), 2026-12-12 |
-| Bytes per sample on the same samples as VictoriaMetrics, real node_exporter data, full 64 MiB segments | 1.050 (15 s scrape), 0.947 (1 s) in a `.col`, every bit given back | VictoriaMetrics: 0.459, 0.407, with about 2% of values given back changed | [ADR 0041](docs/adr/0041-codec-corpus.md#measurements), 2026-12-13 |
+| Bytes per sample on the same samples as VictoriaMetrics, real node_exporter data, full 64 MiB segments | 1.050 (15 s scrape), 0.947 (1 s) in a `.col`, every bit given back | VictoriaMetrics: 0.459, 0.407, with 1.6% and 1.5% of values given back changed | [ADR 0041](docs/adr/0041-codec-corpus.md#measurements), 2026-12-13 |
 
 What the numbers say, plainly:
 
@@ -86,9 +86,10 @@ What the numbers say, plainly:
   ([ADR 0014](docs/adr/0014-alerting-cost-against-a-real-stack.md#where-ingests-cpu-goes-2026-12-13)).
 - **It stores more bytes, losslessly.** On the same samples, a `.col`
   takes about 2.3 times VictoriaMetrics' storage. VictoriaMetrics gave
-  about 2% of the values back changed (at most one part in 10^12), so this
-  compares lossless with lossy storage; why its codec is smaller is not
-  measured yet
+  1.5 to 1.6% of the values back changed (at most one part in 10^12), so
+  this compares lossless with lossy storage. Why its codec is smaller is
+  not measured yet: splitting timestamp bytes from value bytes on each
+  side would tell
   ([ADR 0041](docs/adr/0041-codec-corpus.md#measurements)).
 - **The stack run is from `b8cd80e`.** It already had the compactor but
   closed too few segments to compact any, and its memory predates the

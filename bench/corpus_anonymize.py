@@ -47,8 +47,11 @@ Time (what is shifted, and by how much):
   last one was found by scanning the real corpora for values that look like
   an epoch time; the list is the set seen there, and a new exporter version
   may add another.) A value of 0 means "never" (no GC yet) and is kept.
-  Their float bits therefore differ a little from a raw capture (see
-  docs/gotchas.md). A NaN (a stale marker) is left alone.
+  The shift is decimal (`_shift_value`), so a value keeps its number of
+  decimals; the committed corpora were shifted in binary float before that,
+  which gave `process_start_time_seconds` seventeen digits it never had
+  (see docs/gotchas.md). Their float bits therefore differ from a raw
+  capture. A NaN (a stale marker) and the infinities are left alone.
 
 Everything else in `meta` (image digests are public, counts and the
 interval describe the recording, not the machine) stays. A `meta` key this
@@ -62,6 +65,7 @@ changes nothing.
 
 import math
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 from bench.corpus import Corpus, CorpusSeries, bits_of, read_corpus, value_of, write_corpus
@@ -72,7 +76,7 @@ EPOCH = datetime.fromtimestamp(EPOCH_MS / 1000, UTC).isoformat(timespec="seconds
 INSTANCE = "node-exporter:9100"
 REDACTED = "redacted"
 _ZERO_MAC = "00:00:00:00:00:00"
-_WALL_CLOCK_SECONDS = frozenset(
+WALL_CLOCK_SECONDS = frozenset(
     {
         "node_time_seconds",
         "node_boot_time_seconds",
@@ -120,9 +124,34 @@ def _relabel(labels: Labels, macs: dict[str, str]) -> Labels:
     return tuple(out)
 
 
-def _shift_value(bits: int, offset_s: float) -> int:
+def _shift_value(bits: int, offset_ms: int) -> int:
+    """A wall-clock value in seconds moved by `offset_ms`, as the correctly rounded exact sum.
+
+    NaN (a stale marker), the infinities and 0 ("never") keep their bits.
+
+    Options for the arithmetic:
+    - a binary float add, `value + offset_ms / 1000` (what the committed
+      corpora got): the offset in seconds is itself rounded to binary, and
+      the sum of two binary fractions is rounded again, so a value with three
+      decimals (1767225592.564) comes out with seventeen (1767225592.5640001).
+      That adds digits a real capture never has, makes the value harder to
+      compress, and in the read-back of the corpus comparison it shows up as
+      a database "losing" digits the anonymizer invented;
+    - a whole-second offset, so a binary add moves only the integer part:
+      exact for these magnitudes, but the epoch could then only be reached
+      to the second, and the timestamp shift would have to drop its
+      milliseconds too;
+    - decimal arithmetic (this): `repr` is the shortest decimal that reads
+      back as the same double, the offset in milliseconds is an exact
+      decimal, their sum is exact (fewer than 28 digits, `decimal`'s default
+      precision, at these magnitudes), and `float` rounds it correctly once.
+      A value with a short decimal stays short, and the result depends on
+      the inputs only.
+    """
     value = value_of(bits)
-    return bits if math.isnan(value) or value == 0 else bits_of(value + offset_s)
+    if math.isnan(value) or math.isinf(value) or value == 0:
+        return bits
+    return bits_of(float(Decimal(repr(value)) + Decimal(offset_ms) / 1000))
 
 
 def _meta(meta: dict[str, object], offset: int, keys: dict[str, str]) -> dict[str, object]:
@@ -148,8 +177,8 @@ def anonymize(corpus: Corpus) -> Corpus:
         labels = _relabel(s.labels, macs)
         keys[series_key(s.labels)] = series_key(labels)
         bits = s.bits
-        if dict(s.labels).get("__name__") in _WALL_CLOCK_SECONDS:
-            bits = tuple(_shift_value(b, offset / 1000) for b in bits)
+        if dict(s.labels).get("__name__") in WALL_CLOCK_SECONDS:
+            bits = tuple(_shift_value(b, offset) for b in bits)
         series.append(CorpusSeries(labels, tuple(t + offset for t in s.timestamps), bits))
     series.sort(key=lambda s: s.labels)
     if len(set(s.labels for s in series)) != len(corpus.series):

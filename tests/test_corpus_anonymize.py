@@ -1,12 +1,14 @@
 """The corpus anonymizer: every label rule, the time shift, and that nothing else moves.
 
 The synthetic corpus holds every leaking series node_exporter has and the
-three wall-clock gauges, so each rule has an input that would fail without it.
+wall-clock gauges, so each rule has an input that would fail without it.
 """
 
 import json
+import math
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,7 @@ from bench.corpus_anonymize import (
     EPOCH_MS,
     INSTANCE,
     REDACTED,
+    _shift_value,
     anonymize,
     anonymize_file,
 )
@@ -171,18 +174,35 @@ def test_ordinary_values_are_bit_identical():
 
 
 def test_wall_clock_gauges_shift_by_the_offset_in_seconds():
-    offset_s = (EPOCH_MS - START) / 1000
+    offset = Decimal(EPOCH_MS - START) / 1000
     after = anonymize(raw())
     for name, first in (
         ("node_boot_time_seconds", 1.79e9),
         ("process_start_time_seconds", 1.797e9),
     ):
         (s,) = by_name(after, name)
-        assert [value_of(b) for b in s.bits] == [first + offset_s] * 4
+        assert [value_of(b) for b in s.bits] == [float(Decimal(repr(first)) + offset)] * 4
     node_time = next(s for s in by_name(after, "node_time_seconds") if len(s.timestamps) == 4)
     # node_time_seconds tracks the sample timestamp, so it still does after the shift.
     for t, bits in zip(node_time.timestamps, node_time.bits, strict=True):
         assert value_of(bits) == pytest.approx(t / 1000, abs=1e-3)
+
+
+def test_a_wall_clock_shift_keeps_a_short_decimal_short():
+    # Seconds with three decimals (a start time: boot time in ms plus jiffies).
+    # A binary float add gives 1767225592.5640001; the exact sum is .564.
+    value, offset_ms = 1797177592.564, -29_951_992_000 + 1
+    shifted = value_of(_shift_value(bits_of(value), offset_ms))
+    assert repr(shifted) == "1767225600.565"
+    assert repr(value + offset_ms / 1000) != repr(shifted)  # what the binary add would do
+    # Deterministic: the same inputs, the same bits.
+    assert _shift_value(bits_of(value), offset_ms) == _shift_value(bits_of(value), offset_ms)
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf, 0.0, -0.0])
+def test_a_wall_clock_shift_leaves_nan_infinities_and_zero_alone(value):
+    assert _shift_value(bits_of(value), 123_456) == bits_of(value)
+    assert _shift_value(STALE, 123_456) == STALE
 
 
 def test_a_zero_wall_clock_gauge_means_never_and_stays_zero():

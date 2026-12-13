@@ -952,11 +952,42 @@ test here, and to the Rust port, which is tested against this version.
   shifted by the same offset: their float bits, and so how well they compress,
   differ slightly from a raw capture. Every other value, every delta between
   timestamps and every sample count is bit-identical.
-- **Why it does not matter:** both databases are fed the same anonymized
-  input, so the comparison between them is fair; the absolute bytes per sample
-  can differ a little from a raw capture of the same machine. The replay moves
-  the corpus to "now" anyway, so the fixed epoch changes no measurement.
-- **Where:** `bench/corpus_anonymize.py`.
+- **Why it does not matter for bytes:** both databases are fed the same
+  anonymized input, so the size comparison between them is fair; the absolute
+  bytes per sample can differ a little from a raw capture of the same machine.
+  The replay moves the corpus to "now" anyway, so the fixed epoch changes no
+  measurement.
+- **Where it does matter:** the read-back of VictoriaMetrics' samples. The
+  committed corpora were shifted in binary float, which gave
+  `process_start_time_seconds` seventeen-digit values its raw capture never
+  had, and VictoriaMetrics gives every one of them back changed: 4,200 and
+  4,496 of the read-back's differences are most likely an artifact of the
+  shift, not of the database. The report counts differences in the shifted
+  series apart (`WALL_CLOCK_SECONDS`), and the lossy verdict rests on the
+  others. The anonymizer now shifts in decimal (next entry); the committed
+  corpora stay as they are, since the raw captures are gone.
+- **Where:** `bench/corpus_anonymize.py`, ADR
+  [0041](adr/0041-codec-corpus.md) ("Measurements").
+
+### A shift of a float value must be decimal, not a binary float add
+
+- **What you might expect:** moving a wall-clock value by an offset is
+  `value + offset_ms / 1000`.
+- **What happens instead:** both the offset in seconds and the sum are
+  rounded to binary, so a value with three decimals can come out with
+  seventeen significant digits: 1797177592.564 moved back by
+  29,951,991.999 s becomes 1767225600.5649998, not 1767225600.565 (the
+  committed corpora hold values such as 1767225592.5640001 this way). The
+  value now has digits no
+  exporter wrote: it compresses worse, and a database that keeps about 15
+  significant digits "loses" digits the shift invented.
+- **What to do:** add in decimal and round once:
+  `float(Decimal(repr(value)) + Decimal(offset_ms) / 1000)`. `repr` is the
+  shortest decimal that reads back as the same double, the offset in
+  milliseconds is exact, and the sum fits `decimal`'s 28 digits, so a short
+  decimal stays short. A whole-second offset with a binary add would also
+  be exact, but only if the epoch dropped its milliseconds too.
+- **Where:** `bench/corpus_anonymize.py` (`_shift_value`).
 
 ### The corpus comparison replays the samples at "now", not when they were recorded
 
@@ -1030,15 +1061,17 @@ test here, and to the Rust port, which is tested against this version.
   back exactly the floats they were sent, so their bytes per sample compare
   like for like.
 - **What happens instead:** the read-back exports every sample from
-  VictoriaMetrics and compares it bitwise with the corpus. About 2% of the
-  node_exporter values come back changed (54,237 of 2,692,200 at 15 s),
-  all in series with many significant digits (wall-clock seconds,
-  accumulated seconds counters, `node_timex_frequency_adjustment_ratio`),
-  by at most about one part in 10^12. Timestamps all come back exactly.
-  gregoreo's `.col` gives back every bit (its builder checks).
+  VictoriaMetrics and compares it bitwise with the corpus. Outside the
+  series the anonymization shifted, 1.5 to 1.6% of the node_exporter values
+  come back changed (43,660 of 2,692,200 at 15 s), all in series with many
+  significant digits (accumulated seconds counters,
+  `node_timex_frequency_adjustment_ratio`), by at most about one part in
+  10^12. Timestamps all come back exactly. gregoreo's `.col` gives back
+  every bit (its builder checks).
 - **What it means:** the 2.3 times more bytes gregoreo stores is lossless
   storage set against lossy storage; how much of VictoriaMetrics' smaller
-  size the rounding buys is not measured.
+  size the rounding buys is not measured. Splitting timestamp bytes from
+  value bytes on each side would tell where its advantage comes from.
 - **What the read-back cannot see:** the JSON export writes every NaN as
   `null` and -0.0 as `0`, so a NaN payload (a stale marker against a plain
   NaN) and the sign of zero are counted as unchecked. The committed corpora

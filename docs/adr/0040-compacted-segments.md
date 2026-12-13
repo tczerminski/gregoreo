@@ -31,10 +31,10 @@ wrong for the two readers to come:
 
 Prometheus and VictoriaMetrics store about 1 to 2 bytes per sample (the
 figures they publish, for their own workloads; on the same samples as
-gregoreo, VictoriaMetrics stores 0.41 to 0.46, and gives about 2% of the
+gregoreo, VictoriaMetrics stores 0.41 to 0.46, and gives 1.5 to 1.6% of the
 values back changed in their last digits, ADR [0041](0041-codec-corpus.md))
-by keeping each series' samples together
-(columnar) and encoding times and values for what they are. The goal here was the same, with gregoreo's
+by keeping each series' samples together (columnar) and encoding times and
+values for what they are. The goal here was the same, with gregoreo's
 rules kept: the WAL stays the only source of truth, compaction is lossless
 down to every bit and every LSN, alert latency doesn't move, and every
 crash leaves exactly one valid form of each segment.
@@ -611,7 +611,7 @@ over few samples, and the head and streams are about a fifth of the file.
   losslessly, NaN payloads included. That target came from the figures
   Prometheus and VictoriaMetrics publish for their own workloads; on the
   same samples, VictoriaMetrics stores less than half of gregoreo's bytes,
-  and gives about 2% of the values back changed (below).
+  and gives about 1.5% of the values back changed (below).
 - **The all-raw value mode isn't needed here.** For every block of the
   8 MiB run, an all-raw encoding (8 bytes a value, the same timestamps,
   zstd) would be smaller for 317 of 1,923 blocks and save 0.7% of the
@@ -646,11 +646,13 @@ share at 641 series, one block a series. Podman 5.5.2 on an Apple M3 Pro,
 - **At full blocks, gregoreo stores about 2.3 times VictoriaMetrics'
   bytes** (2.1 to 2.2 times its storage with indexdb), **lossless against
   lossy**: every sample was read back from VictoriaMetrics and compared
-  bitwise, and about 2% of them came back changed (54,237 of 2,692,200 at
-  15 s, 54,491 of 2,881,936 at 1 s; at most about one part in 10^12, in
-  values with many significant digits: wall-clock and accumulated-seconds
-  series). gregoreo's `.col` gives back every bit. The ratio holds with
-  that qualifier only.
+  bitwise. Outside the wall-clock series the corpora's anonymization
+  shifted, 43,660 of 2,692,200 (1.62%) at 15 s and 43,232 of 2,881,936
+  (1.50%) at 1 s came back changed, by at most about one part in 10^12, in
+  values with many significant digits (accumulated-seconds counters, a
+  clock ratio); the shifted series add more, part of them an artifact of
+  the shift (ADR 0041). gregoreo's `.col` gives back every bit. The ratio
+  holds with that qualifier only.
 - **Why VictoriaMetrics is smaller is not measured.** The codec, not the
   `.col`'s overhead, makes the difference (the blocks alone are 1.043 and
   0.940); splitting timestamp bytes from value bytes on each side would

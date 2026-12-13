@@ -87,7 +87,11 @@ locally administered MAC), moved every timestamp by one constant so the
 first sample is at 2026-01-01T00:00:00Z, and moved the values of the four
 wall-clock series (`node_time_seconds`, `node_boot_time_seconds`,
 `process_start_time_seconds`, `go_memstats_last_gc_time_seconds`) by the
-same offset in seconds.
+same offset in seconds. The committed corpora got that offset as a binary
+float add, which gave `process_start_time_seconds` digits its raw values
+never had ("Measurements"); the anonymizer now adds in decimal, so a value
+keeps its number of decimals, and the committed corpora are kept as they
+are (the raw captures are gone).
 
 - Options were keeping the raw capture (it identifies the machine and its
   owner's hours), hashing the labels (a MAC or a kernel string is guessed
@@ -329,10 +333,18 @@ sent; the full-segment figures divide by the full segments' own samples.
 
 **Read back from VictoriaMetrics:**
 
-| corpus | compared | values that differ | largest difference, absolute / relative | missing, extra, moved timestamps | metrics with a difference | read-back time |
-|---|---|---|---|---|---|---|
-| node-15s | 2,692,200 | 54,237 (2.0%) | 2.38e-06 / 9.98e-13 | 0, 0, 0 | 17 | 2.4 s |
-| node-1s | 2,881,936 | 54,491 (1.9%) | 2.38e-06 / 9.97e-13 | 0, 0, 0 | 14 | 2.6 s |
+| corpus | compared | values that differ: all | outside the shifted series | in the shifted series (of which `process_start_time_seconds`) | largest difference, absolute / relative | missing, extra, moved timestamps | read-back time |
+|---|---|---|---|---|---|---|---|
+| node-15s | 2,692,200 | 54,237 (2.01%) | **43,660 (1.62%)** | 10,577 (4,200) | 2.38e-06 / 9.98e-13 | 0, 0, 0 | 2.4 s |
+| node-1s | 2,881,936 | 54,491 (1.89%) | **43,232 (1.50%)** | 11,259 (4,496) | 2.38e-06 / 9.97e-13 | 0, 0, 0 | 2.6 s |
+
+"The shifted series" are the wall-clock series whose values the
+anonymization moved (`WALL_CLOCK_SECONDS` in `bench/corpus_anonymize.py`,
+the one list both modules use): `node_time_seconds`,
+`node_boot_time_seconds`, `process_start_time_seconds` and
+`go_memstats_last_gc_time_seconds`. The report counts their differences
+apart, because a shift can put digits into a value that the database is
+then blamed for dropping.
 
 Examples (node-1s; corpus value, then what VictoriaMetrics gave back):
 
@@ -342,27 +354,41 @@ Examples (node-1s; corpus value, then what VictoriaMetrics gave back):
 | `go_memstats_last_gc_time_seconds` | `41da556e40c074ec` | `41da556e40c074eb` | 1767225603.0071363 | 1767225603.007136 |
 | `go_memstats_last_gc_time_seconds` | `41da556e4100fa88` | `41da556e4100fa83` | 1767225604.0152912 | 1767225604.01529 |
 
-The values that differ are in series whose values carry many significant
-digits: wall-clock seconds (`node_time_seconds`,
-`process_start_time_seconds`, `go_memstats_last_gc_time_seconds`),
-accumulated seconds counters (`node_schedstat_*_seconds_total`, 31,583
-and 31,801 of the differences; `node_pressure_*`,
-`node_disk_*_time_seconds_total`), and every sample of
-`process_start_time_seconds` and `node_timex_frequency_adjustment_ratio`. Each comes back as the nearest value with fewer decimal
-digits (17 significant digits become 15 or 16 in the examples). Timestamps
-all came back exactly; no sample is missing or extra.
+Outside the shifted series, the values that differ are in series whose
+values carry many significant digits: accumulated seconds counters
+(`node_schedstat_*_seconds_total`, 31,583 and 31,801 of the differences;
+`node_pressure_*`, `node_disk_*_time_seconds_total`) and every sample of
+`node_timex_frequency_adjustment_ratio`. Each comes back as the nearest
+value with fewer decimal digits (17 significant digits become 15 or 16 in
+the examples). Timestamps all came back exactly; no sample is missing or
+extra.
+
+Of the shifted series, `node_boot_time_seconds` comes back bit for bit.
+`node_time_seconds` and `go_memstats_last_gc_time_seconds` differ in about
+three quarters of their samples (6,377 and 6,763 differences
+together); their raw values carry nanoseconds, so a raw capture has the
+same long values and these differences are most likely VictoriaMetrics'
+own. `process_start_time_seconds` differs in **every** sample, and that is
+most likely the committed corpora's doing: its raw value has at most three
+decimals (the boot time in milliseconds plus jiffies), and the
+anonymization added the offset in binary float, which gave values such as
+1767225592.5640001; the exact decimal sum, 1767225592.564, would very
+likely have been stored exactly. The anonymizer now shifts in decimal
+(`_shift_value`), so a future corpus keeps short decimals short; the
+committed corpora are not re-anonymized, since the raw captures are gone
+and the error cannot be undone exactly.
 
 - **gregoreo stores about 2.3 times VictoriaMetrics' bytes on the same
   samples, but the two are not the same kind of storage.** At full blocks
   the `.col` is 1.050 against 0.459 at 15 s and 0.947 against 0.407 at 1 s
   (2.1 and 2.2 times VictoriaMetrics with indexdb). gregoreo's `.col` gives
-  back every bit; VictoriaMetrics gave back about 2% of these samples
-  changed, at most about one part in 10^12. So the figure compares
-  **lossless storage with lossy storage**, and holds with that qualifier
-  only: how much of VictoriaMetrics' advantage the rounding buys is not
-  measured. The four series the anonymization shifted are among those that
-  differ, but a raw capture has the same 17-digit epoch values, so the
-  anonymization does not explain the differences.
+  back every bit; VictoriaMetrics gave back 43,660 (1.62%) and 43,232
+  (1.50%) of the samples outside the shifted series changed, at most about
+  one part in 10^12, and most likely about 6,400 to 6,800 more in the
+  shifted series. So the figure compares **lossless storage with lossy
+  storage**, and holds with that qualifier only: how much of
+  VictoriaMetrics' advantage the rounding buys is not measured. The
+  verdict stands on the series no anonymization touched.
 - **Why VictoriaMetrics' codec is smaller is not measured.** The split that
   would tell is timestamp bytes against value bytes on each side: gregoreo
   could report its block streams apart, VictoriaMetrics reports neither

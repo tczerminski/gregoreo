@@ -58,6 +58,7 @@ from itertools import repeat
 from pathlib import Path
 
 from bench.corpus import Corpus, bits_of, corpus_digest, read_corpus, value_of
+from bench.corpus_anonymize import WALL_CLOCK_SECONDS
 from bench.corpus_collect import PodmanOrDockerRuntime, series_key
 from bench.images import VICTORIA_METRICS_IMAGE
 from bench.remote_write_client import HEADERS, encode_write_request
@@ -616,10 +617,15 @@ class ReadBack:
     """Every sample exported from VictoriaMetrics, compared with the corpus.
 
     `compared`: samples present on both sides at the same series and
-    timestamp. `values_differ`: of those, values whose float64 bits differ
-    (`by_metric` counts them per `__name__`; `examples` shows a few, each
-    with the series, the corpus' timestamp, both bit patterns in hex and
-    both values). `max_abs_diff`, `max_rel_diff`: over the differing values
+    timestamp. `values_differ`: of those, values whose float64 bits differ;
+    `values_differ_in_shifted`: the part of them in the series whose values
+    an anonymization shifts (`WALL_CLOCK_SECONDS`), kept apart because a
+    shift can add digits a raw capture never had (the committed corpora
+    were shifted in binary float), so a difference there may be the
+    corpus' doing and not the database's. `by_metric` counts the
+    differences per `__name__`; `examples` shows a few, each with the
+    series, the corpus' timestamp, both bit patterns in hex and both
+    values. `max_abs_diff`, `max_rel_diff`: over the differing values
     (relative to the larger magnitude). `missing`: corpus samples with no
     exported sample at their series and timestamp; `extra`: exported samples
     with no corpus sample there. A timestamp that moved shows as one missing
@@ -633,6 +639,7 @@ class ReadBack:
 
     compared: int = 0
     values_differ: int = 0
+    values_differ_in_shifted: int = 0
     max_abs_diff: float = 0.0
     max_rel_diff: float = 0.0
     by_metric: dict[str, int] = field(default_factory=dict)
@@ -699,6 +706,7 @@ def read_back(shifted: Corpus, lines: Iterator[bytes], unshift_ms: int = 0) -> R
             if bits_of(value) == bits:
                 continue
             result.values_differ += 1
+            result.values_differ_in_shifted += name in WALL_CLOCK_SECONDS
             result.by_metric[name] = result.by_metric.get(name, 0) + 1
             diff = abs(value - expected)
             scale = max(abs(value), abs(expected))
@@ -995,21 +1003,32 @@ def _render_read_back(back: dict | None) -> list[str]:
     lines = ["## Read back from VictoriaMetrics", ""]
     if back is None:
         return [*lines, "Not read back.", ""]
+    shifted = back.get("values_differ_in_shifted", 0)
+    elsewhere = back["values_differ"] - shifted
     lines.append(
         f"Every sample was exported again (`/api/v1/export`) and compared with the corpus, "
         f"values as float64 bits and timestamps exactly: {back['compared']} compared, "
-        f"{back['values_differ']} values differ, {back['missing']} missing, "
+        f"{back['values_differ']} values differ ({elsewhere} in series no anonymization "
+        f"shifts, {shifted} in the shifted wall-clock series "
+        + ", ".join(f"`{name}`" for name in sorted(WALL_CLOCK_SECONDS))
+        + f"), {back['missing']} missing, "
         f"{back['extra']} extra, {back['timestamps_differ']} moved timestamps; "
         f"{back['nan_payloads_unchecked']} NaN payloads and "
         f"{back['negative_zeros_unchecked']} negative zeros unchecked (the export writes "
         f"`null` and `0`). The read-back took {back['seconds']:.1f} s."
     )
     lines.append("")
-    if back["values_differ"] or back["missing"] or back["extra"]:
+    if elsewhere or back["missing"] or back["extra"]:
         lines.append(
             "**VictoriaMetrics did not give back every sample bit for bit**, so its "
             "figure is lossy storage set against gregoreo's lossless `.col`: different "
             "categories, compared here by size only."
+        )
+    elif shifted:
+        lines.append(
+            "**Values differ only in the shifted wall-clock series**: a shift in binary "
+            "float can add digits a raw capture never had, so this alone does not show "
+            "VictoriaMetrics to be lossy."
         )
     else:
         lines.append(

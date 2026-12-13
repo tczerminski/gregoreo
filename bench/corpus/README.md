@@ -97,7 +97,11 @@ that before the files were committed:
   2026-01-01T00:00:00Z (`meta.collected_at` and `meta.gaps` with it);
 - the values of the four wall-clock series (`node_time_seconds`,
   `node_boot_time_seconds`, `process_start_time_seconds`,
-  `go_memstats_last_gc_time_seconds`) moved by the same offset in seconds.
+  `go_memstats_last_gc_time_seconds`) moved by the same offset in seconds,
+  as a binary float add. That gave `process_start_time_seconds` values
+  such as 1767225592.5640001 where the raw value had three decimals; the
+  anonymizer now adds in decimal, but these files were made before that
+  and cannot be redone, since the raw captures are gone (docs/gotchas.md).
 
 What stays exact: every sample count, every delta between timestamps (so
 the gaps' lengths too), and every other value, bit for bit. The four
