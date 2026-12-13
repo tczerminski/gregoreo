@@ -123,13 +123,17 @@ debounce changed form. The price is 4 bytes per series in a snapshot.
 - **The state codec:** `PHASE u8 | HAS_SINCE u8 | SINCE u64 | COUNT u32 |
   HAS_LAST_SEEN u8 | LAST_SEEN u64`. COUNT sits next to SINCE because the
   two are one value, the window: the decoder refuses a start without
-  samples and samples without a start (`MalformedState`), so every state
-  has one encoding.
+  samples and samples without a start (`MalformedState`), and a window on
+  a phase that has none (OK, FIRING) or none on a phase that waits
+  (PENDING, RESOLVING), so every state has one encoding and every decoded
+  state is one `evaluate` can carry on from.
 - **The count saturates at 2^32 - 1.** A `Samples(n)` window never passes
   n, but a `Duration` window keeps counting while the value holds. Options
   were a u64 (4 more bytes per series for windows of four billion samples,
   over a century at a 1 s scrape) or saturating (chosen): a count that high
-  is only ever compared with an n below it.
+  is only ever compared with an n at or below it. One constant,
+  `MAX_SAMPLES` in `checks/debounce.py`, is the ceiling for the codec, for
+  `Samples(n)` (which refuses a larger n) and for the config loader.
 - **The snapshot format is version 5.** An older snapshot is refused, as
   any unknown version is (ADR 0042: nothing is deployed, no reader of an
   older format is kept).
@@ -197,7 +201,7 @@ check:   threshold 0.9, debounce 2
 value:   0.1  0.95  0.95  0.1
 count:   .    1     .     .
 phase:   OK   PEND  FIRE  OK
-notify:  .    .     ▲     ▼
+notify:  .    .     ●     ○
 ```
 
 The format is a contract, not a drawing convention:
@@ -207,13 +211,14 @@ The format is a contract, not a drawing convention:
   string with a unit a duration), parsed by the config's own parsers.
 - `value:` is required (`NaN` is a NaN); `series:` and `t:` (seconds) are
   optional inputs, a series per column and a data time per column (15 s a
-  column when absent).
-- `count:`, `phase:` (`OK`, `PEND`, `FIRE`, `RESOLV`) and `notify:` (`▲` the
-  alert went FIRING, `▼` it resolved, `.` nothing) are expected rows,
-  compared only when present. With `series:`, `count` and `phase` are the
-  column's own series; `notify` is the alert's, one per check.
+  column when absent); a `t:` that goes back in time is refused.
+- `count:`, `phase:` (`OK`, `PEND`, `FIRE`, `RESOLV`) and `notify:` (`●`
+  the alert went FIRING, `○` it resolved, `.` nothing; the marks of the
+  hand-drawn diagrams in docs/checks.md) are expected rows, compared only
+  when present. With `series:`, `count` and `phase` are the column's own
+  series; `notify` is the alert's, one per check.
 - Columns are aligned in the canonical layout `render` draws; a misaligned
-  block fails.
+  block fails, and the error gives the whole block as `render` draws it.
 
 `tests/test_marble_docs.py` collects every `marble` block of `docs/**/*.md`
 and feeds its `value:` row to a real `ThresholdCheck` through

@@ -18,8 +18,11 @@ page:
 
 ## Reading the diagrams
 
-These are marble diagrams: time runs left to right, one column per scrape
-(every 10 s), one row per series.
+These are marble diagrams drawn by hand: time runs left to right, one
+column per scrape, one row per series. Every hand-drawn diagram on this
+page assumes a scrape every **10 s**. (The `marble` blocks under "The
+phase machine, drawn" are a different, executable format with its own
+default of 15 s a column; see there.)
 
 | Mark | Meaning |
 |---|---|
@@ -53,9 +56,9 @@ forms, or not at all when the key is left out:
 
 Both are **per series**: each series counts its own samples and keeps its
 own window (see "Why evaluation stays per series" below). At the 10 s
-scrape of these diagrams, `debounce = 2` and `debounce = "10s"` decide the
-same. They stop being the same when the scrape interval changes: a count
-is a duration that depends on the scrape interval
+scrape of the hand-drawn diagrams, `debounce = 2` and `debounce = "10s"`
+decide the same. They stop being the same when the scrape interval
+changes: a count is a duration that depends on the scrape interval
 ([gotchas](gotchas.md#a-count-debounce-is-a-duration-that-depends-on-the-scrape-interval)).
 A NaN sample neither counts nor breaks a wait, and with `max_gap` a sample
 after a longer silence starts the wait again at 1.
@@ -82,18 +85,20 @@ string with a unit (`30s`) is a duration.
 |---|---|
 | `check:` | the check: `threshold 0.9, debounce 3, resolve_debounce 2, max_gap 30s`; only `threshold` is required |
 | `series:` | optional: the series of each column (`a b a b`); without it every column is one series |
-| `t:` | optional: the data time of each column in seconds; without it, column number times 15 s |
+| `t:` | optional: the data time of each column in seconds, never going back; without it, 15 s a column, the first at 0 |
 | `value:` | the sample of each column; `NaN` is a NaN |
 | `count:` | expected: samples in the series' running window after this sample, or `.` for no window |
 | `phase:` | expected: the series' phase after this sample: `OK`, `PEND`, `FIRE` or `RESOLV` |
-| `notify:` | expected: `▲` the alert went FIRING (one notification), `▼` it resolved (one notification), `.` nothing |
+| `notify:` | expected: `●` the alert went FIRING (one notification), `○` it resolved (one notification), `.` nothing |
+
+Unlike the hand-drawn diagrams (10 s a scrape), a `marble` block with no
+`t:` row places its columns 15 s apart.
 
 A row of the expected kind that is absent is not compared, so a diagram
 shows only what it is about. `count` and `phase` are the state of the
 column's own series. `notify` is about the alert, which is one per check
 (see below), so with several series only the first to fire and the last to
-resolve send anything. Note that `▲` here is a notification, not a sample
-above the threshold as in the diagrams above: the `value:` row says that.
+resolve send anything.
 
 A window is a count of samples that exists only while a series waits: in
 `PEND` and `RESOLV`. In `OK` and `FIRE` there is no window, so `count:`
@@ -109,13 +114,15 @@ check:   threshold 0.9, debounce 3
 value:   0.95  0.95  0.2  0.95  0.95  0.95  0.2
 count:   1     2     .    1     2     .     .
 phase:   PEND  PEND  OK   PEND  PEND  FIRE  OK
-notify:  .     .     .    .     .     ▲     ▼
+notify:  .     .     .    .     .     ●     ○
 ```
 
-Columns 1 and 2 reach a count of 2; column 3 resets it, and the wait starts
-over at column 4. Column 6 is the third in a row: the series fires and the
-notification goes out. Column 7 is below: with no `resolve_debounce` the
-series is `OK` again at once, and the alert resolves.
+Columns 1 and 2 reach a count of 2; column 3 resets it, and the wait
+starts over at column 4. Column 6 is the third in a row: the series fires
+and the notification goes out, and `count:` shows `.` there because a
+firing series is no longer waiting, so it has no window to count. Column 7
+is below: with no `resolve_debounce` the series is `OK` again at once, and
+the alert resolves.
 
 ### A duration debounce counts time, not samples
 
@@ -128,7 +135,7 @@ t:       0    5     12    20    33    40    55
 value:   0.2  0.95  0.95  0.95  0.95  0.95  0.2
 count:   .    1     2     3     4     .     .
 phase:   OK   PEND  PEND  PEND  PEND  FIRE  OK
-notify:  .    .     .     .     .     ▲     ▼
+notify:  .    .     .     .     .     ●     ○
 ```
 
 The wait opens at t=5. Column 5 (t=33) is the fourth sample in a row but
@@ -139,16 +146,17 @@ count follows the scrapes, a duration follows the clock
 
 ### `resolve_debounce`: a blip is not a recovery
 
-`resolve_debounce 2` makes a firing series wait for its second sample at or
-below the threshold. In between it is `RESOLV`, which the alert still counts
-as firing, and a sample above sends it straight back to `FIRE`:
+`resolve_debounce 2` makes a firing series wait for its second sample
+at or below the threshold. In between it is `RESOLV`, which the alert
+still counts as firing, and a sample above sends it straight back to
+`FIRE`:
 
 ```marble
 check:   threshold 0.9, resolve_debounce 2
 value:   0.95  0.2     0.95  0.2     0.2  0.95
 count:   .     1       .     1       .    .
 phase:   FIRE  RESOLV  FIRE  RESOLV  OK   FIRE
-notify:  ▲     .       .     .       ▼    ▲
+notify:  ●     .       .     .       ○    ●
 ```
 
 Column 2 is the first sample below: `RESOLV`, count 1, nothing sent.
@@ -168,7 +176,7 @@ t:       0     15    100   115   130
 value:   0.95  0.95  0.95  0.95  0.95
 count:   1     2     1     2     .
 phase:   PEND  PEND  PEND  PEND  FIRE
-notify:  .     .     .     .     ▲
+notify:  .     .     .     .     ●
 ```
 
 Columns 1 and 2 count to 2. Column 3 comes 85 s after column 2, so the count
@@ -187,7 +195,7 @@ check:   threshold 0.9, debounce 3
 value:   0.95  NaN   0.95  NaN   0.95  0.2
 count:   1     1     2     2     .     .
 phase:   PEND  PEND  PEND  PEND  FIRE  OK
-notify:  .     .     .     .     ▲     ▼
+notify:  .     .     .     .     ●     ○
 ```
 
 Three samples above, with two NaNs between them: the series fires on the
@@ -204,7 +212,7 @@ series:  a     b     a    b     a     b     a
 value:   0.95  0.95  0.2  0.95  0.95  0.95  0.95
 count:   1     1     .    .     1     .     .
 phase:   PEND  PEND  OK   FIRE  PEND  FIRE  FIRE
-notify:  .     .     .    ▲     .     .     .
+notify:  .     .     .    ●     .     .     .
 ```
 
 Column 4 is `b`'s second sample in a row above: `b` fires and the alert
@@ -223,7 +231,7 @@ check:   threshold 0.9, debounce 1
 value:   0.2  0.95  0.95  0.2  0.95
 count:   .    .     .     .    .
 phase:   OK   FIRE  FIRE  OK   FIRE
-notify:  .    ▲     .     ▼    ▲
+notify:  .    ●     .     ○    ●
 ```
 
 The same samples, no `debounce`:
@@ -233,9 +241,8 @@ check:   threshold 0.9
 value:   0.2  0.95  0.95  0.2  0.95
 count:   .    .     .     .    .
 phase:   OK   FIRE  FIRE  OK   FIRE
-notify:  .    ▲     .     ▼    ▲
+notify:  .    ●     .     ○    ●
 ```
-
 
 ## One alert per check (the default)
 

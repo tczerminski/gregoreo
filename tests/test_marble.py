@@ -6,8 +6,11 @@ gets its own tests: every way a block can be malformed, and a diagram that
 is deliberately wrong.
 """
 
+import textwrap
+
 import pytest
 
+from tests import marble
 from tests.marble import Marble, MarbleError, parse, render, run, verify
 
 BASIC = """\
@@ -15,7 +18,7 @@ check:   threshold 0.9, debounce 2
 value:   0.1  0.95  0.95  0.1
 count:   .    1     .     .
 phase:   OK   PEND  FIRE  OK
-notify:  .    .     ▲     ▼
+notify:  .    .     ●     ○
 """
 
 
@@ -37,7 +40,7 @@ def test_run_computes_every_row_from_a_real_check() -> None:
     # The window is gone once the series fires: FIRING has no count.
     assert done.rows["count"] == (".", "1", ".", ".")
     assert done.rows["phase"] == ("OK", "PEND", "FIRE", "OK")
-    assert done.rows["notify"] == (".", ".", "▲", "▼")
+    assert done.rows["notify"] == (".", ".", "●", "○")
 
 
 def test_run_shows_resolving_as_its_own_phase_with_a_count() -> None:
@@ -45,7 +48,7 @@ def test_run_shows_resolving_as_its_own_phase_with_a_count() -> None:
     done = run(m)
     assert done.rows["phase"] == ("FIRE", "RESOLV", "OK")
     assert done.rows["count"] == (".", "1", ".")
-    assert done.rows["notify"] == ("▲", ".", "▼")
+    assert done.rows["notify"] == ("●", ".", "○")
 
 
 def test_run_default_time_is_fifteen_seconds_per_column() -> None:
@@ -69,7 +72,7 @@ def test_run_keeps_a_state_per_series() -> None:
     done = run(m)
     assert done.rows["count"] == ("1", "1", ".", ".")
     # One alert for the check: only the first series to fire notifies.
-    assert done.rows["notify"] == (".", ".", "▲", ".")
+    assert done.rows["notify"] == (".", ".", "●", ".")
 
 
 def test_run_passes_max_gap_to_the_check() -> None:
@@ -127,6 +130,7 @@ def test_a_row_that_is_absent_is_not_compared() -> None:
         ("check: threshold 1\nvalue: 1\nnotify: x\n", 3, "'x' is not a notification"),
         ("check: threshold 1\nvalue: 1\nt: 1.5\n", 3, "'1.5' is not a time"),
         ("check: threshold 1\nvalue: 1\nt: -1\n", 3, "'-1' is not a time"),
+        ("check: threshold 1\nvalue: 1 2 3\nt: 0 20 10\n", 3, "column 3 (10) is before"),
         ("check: debounce 2\nvalue: 1\n", 1, "must start with `threshold <number>`"),
         ("check: threshold high\nvalue: 1\n", 1, "'high' is not a number"),
         ("check: threshold inf\nvalue: 1\n", 1, "'inf' is not a number"),
@@ -152,9 +156,9 @@ def test_the_error_names_the_block_when_no_origin_is_given() -> None:
 
 
 def test_render_aligns_columns_and_keeps_a_canonical_row_order() -> None:
-    m = parse("notify: . ▲\nphase: OK FIRE\nvalue: 0.1 0.95\ncheck: threshold 0.9\n")
+    m = parse("notify: . ●\nphase: OK FIRE\nvalue: 0.1 0.95\ncheck: threshold 0.9\n")
     assert render(m) == (
-        "check:   threshold 0.9\nvalue:   0.1  0.95\nphase:   OK   FIRE\nnotify:  .    ▲\n"
+        "check:   threshold 0.9\nvalue:   0.1  0.95\nphase:   OK   FIRE\nnotify:  .    ●\n"
     )
 
 
@@ -165,8 +169,22 @@ def test_a_rendered_block_reads_back_the_same() -> None:
 
 def test_verify_refuses_columns_that_are_not_aligned() -> None:
     crooked = BASIC.replace("count:   .    1     .     .", "count:   . 1 . .")
-    with pytest.raises(MarbleError, match="not aligned"):
+    with pytest.raises(MarbleError, match="not aligned") as caught:
         verify(crooked, origin="docs/x.md", first_line=5)
+    # The whole canonical block, ready to paste over the crooked one.
+    assert str(caught.value).endswith("replace the block with:\n" + BASIC)
+
+
+def test_times_may_repeat_across_series() -> None:
+    # Two series scraped at the same time: equal times are not a decrease.
+    m = parse("check: threshold 1\nseries: a b\nt: 0 0\nvalue: 2 2\n")
+    assert run(m).rows["notify"] == ("●", ".")
+
+
+def test_the_example_in_the_module_docstring_is_a_right_diagram() -> None:
+    # The first diagram a reader of tests/marble.py meets must be true too.
+    doc = textwrap.dedent(marble.__doc__.split("```marble\n", 1)[1].split("```", 1)[0])
+    verify(doc, origin="tests/marble.py")
 
 
 def test_the_marble_type_is_comparable_and_hashable_by_value() -> None:

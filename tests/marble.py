@@ -5,9 +5,9 @@ A diagram is a fenced block with the language `marble`, in a Markdown file:
     ```marble
     check:   threshold 0.9, debounce 2
     value:   0.1  0.95  0.95  0.1
-    count:   .    1     2     .
+    count:   .    1     .     .
     phase:   OK   PEND  FIRE  OK
-    notify:  .    .     ▲     ▼
+    notify:  .    .     ●     ○
     ```
 
 One line is one row, `name:` and then whitespace-separated columns; one
@@ -80,7 +80,7 @@ _PHASES = {
     ThresholdPhase.FIRING: "FIRE",
     ThresholdPhase.RESOLVING: "RESOLV",
 }
-_NOTIFY_FIRING, _NOTIFY_RESOLVED, _NOTHING = "▲", "▼", "."
+_NOTIFY_FIRING, _NOTIFY_RESOLVED, _NOTHING = "●", "○", "."
 # A sample every 15 s, the usual scrape interval, when a diagram gives no `t:`.
 _DEFAULT_STEP_S = 15
 _SPACES_BETWEEN_COLUMNS = 2
@@ -190,6 +190,26 @@ def _token_ok(row: str, token: str) -> str | None:
             return None
 
 
+def _non_decreasing(times: tuple[str, ...], where: str) -> None:
+    """Refuse a `t:` row that goes back in time.
+
+    Data time only moves forward in a diagram, as in the log: the store
+    refuses a sample older than its series' newest (strict order per
+    series, docs/gotchas.md), so a diagram with a decreasing time would
+    show a sequence that can never happen. Equal times are allowed: two
+    series scraped at once share a time. Options were checking per series
+    (closer to the store's rule, but a diagram that jumps back for another
+    series reads as time going backwards) or across the whole row (chosen):
+    a reader follows one time axis, left to right.
+    """
+    for column in range(1, len(times)):
+        if int(times[column]) < int(times[column - 1]):
+            raise MarbleError(
+                f"{where}: t: column {column + 1} ({times[column]}) is before "
+                f"column {column} ({times[column - 1]}); time only moves forward"
+            )
+
+
 def parse(block: str, origin: str = "marble", first_line: int = 1) -> Marble:
     """The diagram in `block`; MarbleError, naming `origin:line`, when it is malformed.
 
@@ -230,6 +250,8 @@ def parse(block: str, origin: str = "marble", first_line: int = 1) -> Marble:
             if (wrong := _token_ok(name, token)) is not None:
                 raise MarbleError(f"{where}: {name}: {token!r} is not {wrong}")
         rows[name] = tokens
+    if "t" in rows:
+        _non_decreasing(rows["t"], f"{origin}:{lines['t']}")
     width = len(rows["value"])
     for name, tokens in rows.items():
         if len(tokens) != width:
@@ -246,7 +268,7 @@ def run(m: Marble) -> Marble:
     Each column is one `SampleAppended` fed through `SeriesCheck.apply`, in
     column order. `count` and `phase` are the column's own series' state
     after its sample (`.` for no window); `notify` is the alert's
-    notification that sample caused: ▲ when the alert went FIRING, ▼ when it
+    notification that sample caused: ● when the alert went FIRING, ○ when it
     went OK. The alert is one per check, so with several series only the
     first to fire and the last to resolve notify (docs/checks.md).
     """
@@ -335,11 +357,16 @@ def verify(block: str, origin: str = "marble", first_line: int = 1) -> None:
         for offset, line in enumerate(block.splitlines())
         if line.strip()
     ]
-    for (number, line), canonical in zip(written, render(m).splitlines(), strict=True):
+    drawn = render(m)
+    for (number, line), canonical in zip(written, drawn.splitlines(), strict=True):
         if line != canonical:
+            # The whole block, not just this row: realigning one row often
+            # widens a column, which moves every other row too. Options were
+            # the one row (then a fix takes one round per row) or the block
+            # (chosen): one paste and the diagram is aligned.
             raise MarbleError(
                 f"{origin}:{number}: not aligned, the canonical row is {canonical!r}"
-                " (tests/marble.py `render` draws it)"
+                " (tests/marble.py `render` draws it); replace the block with:\n" + drawn
             )
     done = run(m)
     times = m.rows.get("t") or tuple(str(i * _DEFAULT_STEP_S) for i in range(len(m.rows["value"])))
