@@ -150,6 +150,10 @@ into processes but into separate data structures:
 - Downsampling is its own process too (`downsample`, ADR 0019's amendment
   of 2026-12-13). It reads `.col` and writes derived tiers that `query`
   reads.
+- The audit log is built by its own process too (`audit`, ADR 0031's
+  amendments of 2026-12-13). Every event, decisions included, goes into the
+  WAL. The audit process copies the events, without samples, into
+  hash-linked chunks.
 
 **What `ingest` keeps in memory (the target).** Only what deciding the
 next sample needs, and no samples:

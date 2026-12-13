@@ -142,6 +142,7 @@ rebuilt.
 | `compact` | rewrites closed segments as `.col` | runs in a child of `ingest`; its own process is planned |
 | `query` | dashboards and the Prometheus query API, from its own read-optimized indexes | planned |
 | `downsample` | reads closed `.col`, writes derived tiers (5 min, 1 h) that `query` reads | planned ([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)) |
+| `audit` | copies the WAL's events (no samples) into hash-linked audit chunks | `ingest` writes `audit.log` today; its own process is planned ([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)) |
 
 The split goes down to the data structures: the planned writer holds only
 what deciding a sample needs (series and check state, the hot tail of the
@@ -160,7 +161,7 @@ flowchart LR
     wal --> checks{{"checks judge every sample in the write path"}}:::policy
     checks --> decisions[AlertTransition]:::event
     decisions --> deliver[deliver]:::command
-    decisions --> auditlog[audit.log]:::aggregate
+    decisions --> auditlog["audit.log: written by ingest today, its own audit process planned"]:::aggregate
     wal --> retention{{"retention: TTL, disk limit, series drops"}}:::policy
     wal --> compaction{{"compact closed segments to .col: a child process today, its own compact process planned"}}:::policy
   end
