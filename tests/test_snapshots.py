@@ -109,7 +109,7 @@ def _down() -> Notifier:
 
 def FullRead(*args, **kwargs) -> TenantLog:
     """A TenantLog that reads every retained segment at its start: the full read,
-    the local start's oracle and `verify`'s read (local recovery, "Recovery").
+    the local start's oracle and `verify`'s read (docs/adr/0042, "The local start, step by step").
 
     For the refusals of damage in a closed segment older than the hot tail,
     which a local start doesn't read: they are the full read's (and so

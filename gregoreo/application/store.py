@@ -146,7 +146,8 @@ class EventLog(Protocol):
         their changes and the samples after them, and only the first
         replayed snapshot is followed by every event that moved them since.
         In a local start that is the hot tail's, trusted as every snapshot
-        field is (local recovery, "Settled after the builder check" 5)."""
+        field is (docs/adr/0042, "What a local start trusts, and `verify`
+        checks")."""
         ...
 
     def replay_starts(self) -> list[int]:
@@ -574,15 +575,15 @@ class TimeSeriesStore:
         # a newest one without a snapshot already set aside, and nothing this
         # start writes moves it before the replay is over.
         self._hot_tail = self._log.hot_tail_start()
-        # Eviction by position on replay (local recovery, "Design (decided)"
-        # 1): the registry is seeded at the first segment's start and rolled
+        # Eviction by position on replay (docs/adr/0042, "Memory is the hot
+        # tail"): the registry is seeded at the first segment's start and rolled
         # at every later one, before the first entry at or past it, as live
         # rolled it there before that segment took events (deliver). So the
         # replay holds the hot tail and each series' newest, as live does.
         # And the replay starts at the first: in a local start the hot
         # tail's, so the store reads what `recover` read, and plain
-        # projections warm up from there, as checks always did (local
-        # recovery, "Settled after the builder check" 6): a projection that
+        # projections warm up from there, as checks always did (docs/adr/0042,
+        # "What a local start trusts, and `verify` checks"): a projection that
         # wants the whole retained log reads it through `read_series`.
         starts = self._log.replay_starts()
         entries = self._log.replay(starts[0]) if starts else iter(())
@@ -1065,7 +1066,7 @@ class TimeSeriesStore:
             start = self._log.segments()[-1].start
             self._durable_lsn = max(self._durable_lsn, start)
             self._durable(self._durable_lsn)
-            # Eviction by position (local recovery, "Design (decided)" 1):
+            # Eviction by position (docs/adr/0042, "Memory is the hot tail"):
             # memory is the hot tail, which this roll moved. Before
             # retention, as replay does it before the facts this segment
             # will hold: retention's deletion facts then trim a registry
@@ -1297,8 +1298,8 @@ class TimeSeriesStore:
         """Delete the oldest closed segment for retention: its RetentionForced first,
         written, dispatched and audited, then the segment (_delete_segment).
 
-        Every deletion is a durable fact before its file goes (local
-        recovery, "Settled after the builder check" 3), a TTL's as a disk
+        Every deletion is a durable fact before its file goes (docs/adr/0042,
+        "Every deletion is a fact before its file goes"), a TTL's as a disk
         limit's: the log's manifest is then derived at every LSN from the
         newest snapshot and the facts after it, and a start can tell a
         segment retention deleted from one that went missing. The record
@@ -1788,7 +1789,8 @@ class TimeSeriesStore:
         # warms a check up from less than it retains, compacted or not.
         #
         # Every projection warms up from the hot tail, a plain one too
-        # (local recovery, "Settled after the builder check" 6): what a
+        # (docs/adr/0042, "What a local start trusts, and `verify` checks";
+        # docs/gotchas.md): what a
         # local restart at this moment replays into it (`replay`, the same
         # call the store's recovery makes), so live equals restart. Before,
         # a plain projection read the whole retained log live, which a

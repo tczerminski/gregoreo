@@ -61,7 +61,7 @@ class SeriesRegistry:
         # Where the hot tail begins (H, the newest closed segment's start)
         # and the active segment (A), as LSNs: what each series' marks count
         # from (Series). Both 0 until the first roll: a log without segments
-        # is all hot tail. Local recovery, "Settled after the builder check" 7.
+        # is all hot tail. docs/adr/0042, "Memory is the hot tail".
         self._hot = 0
         self._active = 0
 
@@ -171,7 +171,7 @@ class SeriesRegistry:
         for series in self._by_id.values():
             series.evict_before(timestamp)
 
-    # --- eviction by position (local recovery, "Design (decided)" 1) ---------
+    # --- eviction by position (docs/adr/0042, "Memory is the hot tail") ------
     #
     # Memory is the hot tail, the newest closed segment and the active one,
     # plus each series' newest sample: exactly what a restart that replays
@@ -401,7 +401,7 @@ class RecordBatch:
         # told from a late one. That is a sample past the TTL, one whose
         # segment retention deleted, and, since eviction is by position, one
         # older than the hot tail's start other than the series' newest
-        # (local recovery, "The behaviour that changes for users": refused,
+        # (docs/adr/0042, "The behaviour that changes for users": refused,
         # a 400, where it was a duplicate while every retained sample was
         # held). Options were holding every retained sample (memory growing
         # with the TTL, and a restart from the hot tail holding less than

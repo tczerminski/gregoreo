@@ -149,7 +149,7 @@ SCENARIOS: dict[str, tuple[Step, ...]] = {
     # The protocol, whole.
     "compact": _COMPACT,
     # Retention meets an open compaction: its fact, then the delete aborts
-    # it, `.col` first, then the `.seg` (the brief's (a)).
+    # it, `.col` first, then the `.seg` (a).
     "delete-open": (_begin, _slice(0), _retention_fact, _delete),
     # Retention meets a committed compaction not yet retired: its fact, then
     # the delete retires it, `.seg` first, then deletes the `.col` (b).
@@ -205,7 +205,7 @@ class State:
 
 
 def _run(m, state: State, observe: Callable[[TenantLog, object], None] | None = None) -> None:
-    """Three rolls, then the plan's steps: a scenario, on either medium."""
+    """Three rolls, then the scenario's steps, on either medium."""
     state.reset()
     log = _log(m)
     store = TimeSeriesStore(log)
@@ -493,7 +493,7 @@ def test_the_protocol_makes_its_durability_calls_in_order(tmp_path):
 
 # --- the mutants: the sweep must fail on the bugs it exists for --------------------
 #
-# The brief's mutant was a seal that skips its sync. There is none to skip:
+# The obvious mutant is a seal that skips its sync. There is none to skip:
 # every `.col` record is synced as it is appended (TenantLog.write_compaction),
 # so seal_compaction only checks. What a skipped sync at the seal would have
 # broken is the order "the `.col` durable, then the fact"; these two mutants

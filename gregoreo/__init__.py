@@ -180,7 +180,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     """Read the whole retained log as a full-read start does, changing nothing;
     WalCorrupted, naming the segment and the check, on any mismatch.
 
-    `gregoreo verify` (local recovery, "Settled after the builder check" 4).
+    `gregoreo verify` (docs/adr/0042, "`gregoreo verify`").
     A start reads the hot tail and checks every older segment by name, form
     and size only; this reads every one: its records, its chain hash, a
     `.col`'s physical hash, the catalog against them, every snapshot's HA

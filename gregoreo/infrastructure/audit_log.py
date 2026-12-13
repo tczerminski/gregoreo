@@ -642,7 +642,7 @@ class AuditLog:
     Only an unfinished write, never acknowledged to anyone, is cut at
     recovery (see `finish`); every whole write stays.
 
-    gregoreo never deletes it (the user's call, docs/adr/0031): retention is
+    gregoreo never deletes it (decided, docs/adr/0031): retention is
     for raw data, and this is the record of what was done with it. Moving
     it to cold storage belongs to that project.
     """

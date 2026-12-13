@@ -71,8 +71,8 @@ class SegmentCompacted:
     second copy that could disagree with it.
 
     `size`: the `.col` file's bytes on its medium (each record's header and
-    payload), what the segment's manifest entry says from this fact on (local
-    recovery, "Settled after the builder check" 2): a start checks the file
+    payload), what the segment's manifest entry says from this fact on (docs/adr/0042,
+    "The manifest: a snapshot section"): a start checks the file
     against it without reading it. In the fact, not only in the next
     snapshot: the manifest is derived at every LSN from the newest snapshot
     and the facts after it, so a fact that changes an entry must carry all
@@ -124,8 +124,8 @@ class RetentionForced:
     """The closed segment of LSNs [start, end) was deleted by retention.
 
     docs/adr/0029. Every deletion of a segment by retention is one of
-    these, written before its file goes (local recovery, "Settled after the
-    builder check" 3), and names exactly one segment, the oldest closed one
+    these, written before its file goes (docs/adr/0042, "Every deletion is a
+    fact before its file goes"), and names exactly one segment, the oldest closed one
     (TenantLog.append refuses any other). `reason` says why: "ttl" when its
     newest sample passed the tenant's TTL, "max_disk_bytes" when the disk
     limit forced it within the TTL. `at` is wall clock, ms, like

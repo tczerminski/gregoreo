@@ -199,7 +199,7 @@ def _warnings(caplog) -> list[str]:
 
 
 def test_the_defaults():
-    # The brief's values (task 8): ten minutes for a build, a minute before a
+    # The values compactor.py argues for: ten minutes for a build, a minute before a
     # retry, 256 KiB of `.col` per gap between batches.
     assert (TIMEOUT_S, RETRY_AFTER_S, SLICE_BYTES) == (600.0, 60.0, 256 << 10)
 

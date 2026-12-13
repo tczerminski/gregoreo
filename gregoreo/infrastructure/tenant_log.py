@@ -463,10 +463,11 @@ class TenantLog:
         self._found: dict[int, ColFound] = {}
         self._beside: set[int] = set()
         # The closed segments retained, oldest first, each as the next roll's
-        # snapshot will name it (local recovery, "Settled after the builder
-        # check" 2 and 3): the newest snapshot's manifest, advanced by every
-        # fact since. A roll adds the segment it closes; a SegmentCompacted
-        # turns an entry into its `.col`; a RetentionForced removes the
+        # snapshot will name it (docs/adr/0042, "The manifest: a snapshot
+        # section" and "Every deletion is a fact before its file goes"): the
+        # newest snapshot's manifest, advanced by every fact since. A roll
+        # adds the segment it closes; a SegmentCompacted turns an entry into
+        # its `.col`; a RetentionForced removes the
         # oldest entry, before its file goes (delete_segment refuses a
         # segment still listed). A dict by start, insertion-ordered, so the
         # oldest is the first key and an entry is found by its start.
@@ -475,7 +476,7 @@ class TenantLog:
         # them against) or keeping it here, the log's own record of what
         # its facts say.
         self._manifest: dict[int, ManifestEntry] = {}
-        # Local recovery, "Recovery" (Design 4). How a start reads the log:
+        # docs/adr/0042, "The local start, step by step". How a start reads the log:
         # by default from local state, the hot tail alone (the newest closed
         # segment, H, and the active one, A), every older segment checked
         # against A's manifest by name, form and size without being read;
@@ -799,7 +800,7 @@ class TenantLog:
 
     def manifest(self) -> tuple[ManifestEntry, ...]:
         """The closed segments retained now, oldest first, as the next roll writes them
-        into its snapshot (local recovery, "Settled after the builder check" 2).
+        into its snapshot (docs/adr/0042, "The manifest: a snapshot section").
 
         Not `segments()`: a segment whose RetentionForced is durable has left
         the manifest though its file may wait for its delete (the store's
@@ -1060,7 +1061,7 @@ class TenantLog:
         # is what recovery reads as lost data.
         if start != next(iter(self._files)):
             raise ValueError(f"only the oldest segment can be deleted, not {start}")
-        # Local recovery, "Settled after the builder check" 3: every deletion
+        # docs/adr/0042, "Every deletion is a fact before its file goes": every deletion
         # is a durable fact before the file goes, a RetentionForced whose
         # append removed the segment from the manifest. A segment still
         # listed has no such fact, and a crash after its delete would leave a
@@ -1107,7 +1108,7 @@ class TenantLog:
         # Not for a segment this process never read (`_unread`: a local start
         # checked it against the manifest by name, form and size only). Its
         # catalog check is the full read's, `verify`'s, as every catalog check
-        # of a segment older than the hot tail is (local recovery, "Recovery").
+        # of a segment older than the hot tail is (docs/adr/0042, "The local start").
         # Options were reading it here, strictly (a segment damaged inside at
         # its right name, form and size then fails the writer at its TTL
         # deletion, and every later start too, once its fact is durable: a log
@@ -1260,7 +1261,8 @@ class TenantLog:
         closed segment is), kept for `first_snapshot()`: the store seeds the
         HA leaders from it before it replays (docs/adr/0034).
 
-        Which segments are replayed (local recovery, "Recovery"): by default
+        Which segments are replayed (docs/adr/0042, "The local start, step by
+        step"): by default
         the hot tail alone, H and A, and each older one is checked against
         A's manifest, advanced by the hot tail's facts, by name, form and
         size, without being read (_check_files); its file is recovered only
@@ -1388,7 +1390,7 @@ class TenantLog:
             self._audit.finish(self._log_id)
             snapshot = empty_snapshot(0)
             self._start_segment(0, _NO_HASH, snapshot)
-        # Local recovery, "Recovery" (Design 4): what the replay reads. A
+        # docs/adr/0042, "The local start, step by step": what the replay reads. A
         # local start reads the hot tail, H and A, and no older segment: start
         # time and memory no longer grow with the TTL, and once older
         # segments are cold (stage 2) a start fetches none of them. Of each
@@ -1709,7 +1711,8 @@ class TenantLog:
 
     def _check_files(self, leftovers: set[int]) -> None:
         """WalCorrupted, naming the segment and the check, unless the files are what
-        the manifest says (local recovery, "Settled after the builder check" 3).
+        the manifest says (docs/adr/0042, "Every deletion is a fact before its
+        file goes").
 
         Every entry's file (_expected_file) is there at its size; and every
         closed segment on the medium is listed, but for `leftovers`: those a
@@ -1768,7 +1771,7 @@ class TenantLog:
         whole, segment `start`: a file of it gone since is no damage to what
         was read, and goes to `gone` rather than refused here.
 
-        Local recovery, "Settled after the builder check" 4. A full read
+        docs/adr/0042, "`gregoreo verify`". A full read
         opens every file before it reads any (recover) and checks the files
         against its manifest only after the last record (_check_files);
         beside `ingest`, retention and compaction delete files in between,
@@ -1889,7 +1892,7 @@ class TenantLog:
         # _settle_forms once every segment was read.
         facts: list[Recorded[SegmentCompacted]] = []
         chains: dict[int, bytes] = {}
-        # Local recovery, "Settled after the builder check" 3: the manifest as
+        # docs/adr/0042, "Every deletion is a fact before its file goes": the manifest as
         # the log stood at the point being read. It starts as the oldest
         # snapshot's; each fact advances it (_advance, the live append's
         # rule); each closed segment adds its own entry, as the read found it;
@@ -2457,8 +2460,8 @@ def _caused(events: Sequence[Recorded[DomainEvent]]) -> None:
 def _manifest_refusal(
     manifest: dict[int, ManifestEntry], fact: RetentionForced | SegmentCompacted
 ) -> str | None:
-    """Why `fact` can't follow `manifest`, or None if it can (local recovery,
-    "Settled after the builder check" 3).
+    """Why `fact` can't follow `manifest`, or None if it can (docs/adr/0042,
+    "Every deletion is a fact before its file goes").
 
     A RetentionForced names exactly the oldest entry: retention deletes
     oldest first, one segment per fact, so anything else names a segment

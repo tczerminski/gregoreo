@@ -344,7 +344,7 @@ def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(capsys,
     assert contents(data) == before
 
 
-# --- `verify`: the full read, read-only (local recovery, "verify") ------------------------
+# --- `verify`: the full read, read-only (docs/adr/0042, "`gregoreo verify`") ------------
 
 
 def _written(data: Path, segments: int = 5) -> list[int]:

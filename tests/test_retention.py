@@ -271,8 +271,8 @@ def test_without_retention_nothing_is_deleted():
         s.append(CPU, 3, 1.0)
         assert len(s._log.segments()) == 4
         assert [x.timestamp for _, _, x in s.read_series(CPU, 0, 10)] == [1, 2, 3]
-        # Memory is the hot tail all the same (local recovery, "Design
-        # (decided)" 1): the newest closed segment holds 3, the log the rest.
+        # Memory is the hot tail all the same (docs/adr/0042, "Memory is the
+        # hot tail"): the newest closed segment holds 3, the log the rest.
         assert [x.timestamp for x in s._registry.get(Labels.of(CPU)).samples] == [3]
 
 

@@ -370,8 +370,8 @@ def open_full_read_store(
 
     The twin of `open_keeping_store`: the same settings, on `TenantLog(...,
     full_read=True)`, which reads every retained segment, checks the chain
-    from the oldest, and replays the store from there (local recovery,
-    "Settled after the builder check" 8). A snapshot section the store
+    from the oldest, and replays the store from there (docs/adr/0042,
+    "Two modes, one recovery: `full_read`"). A snapshot section the store
     refuses is WalCorrupted, as the root reports it (`gregoreo._open`), so
     the two starts are compared by exception type too. `log_id`: for a new
     log, as for `open_keeping_store`.

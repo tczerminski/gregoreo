@@ -363,7 +363,7 @@ def test_a_batch_takes_what_waits_up_to_the_cap():
 def test_the_defaults():
     writer = Writer(open_memory_store(MemoryMedium()))
     assert (writer.max_queue, writer.max_batch_samples) == (MAX_QUEUE, MAX_BATCH_SAMPLES)
-    assert (MAX_QUEUE, MAX_BATCH_SAMPLES) == (64, 50_000)  # the brief's values
+    assert (MAX_QUEUE, MAX_BATCH_SAMPLES) == (64, 50_000)  # the values writer.py argues for
     writer.stop()
 
 
