@@ -223,3 +223,42 @@ How it is built:
 - A crash between the WAL and the audit, followed by a start with a config
   that no longer has a check, loses that check's decisions of the last
   write from the audit; its `CheckRemoved` is there, as delivery has it.
+
+## Amendment (2026-12-13): the audit log is chunks linked by hashes (planned)
+
+Decided: the audit log becomes a sequence of chunks, each one's header
+carrying the hash of the chunk before it, as WAL segments do (`PREV_HASH`,
+the SHA-256 of the previous segment's records, ADR 0027). Nothing here is
+built yet. Today `audit.log` is one file whose records carry CRCs and no
+hashes.
+
+Why chunks: three things need a closed, immutable piece of the audit.
+
+- **Cold storage** can take only a file that no longer changes. A file
+  that grows forever can never be shipped whole.
+- **Start** reads and checks the whole audit today, and that grows without
+  bound (Consequences above). With chunks, a start reads only the open one
+  and the closed ones' headers.
+- **Tiered retention** (ADR 0019's amendment of 2026-12-13) makes the audit
+  the only copy of past decisions once raw segments are gone. Each piece
+  then has to be verifiable on its own.
+
+Why hashes: a CRC catches a torn write or a bad sector. It does not catch a
+chunk that was dropped, reordered, or taken from another copy of the log.
+A chain catches all of those, as it does for segments. Two forks of a log
+share the log id and line up by SOURCE_LSN, but not by hash.
+
+Open, for the design:
+
+- **Where a chunk closes.** One option closes it with each WAL segment
+  roll, so audit chunk N covers WAL segment N. Each pair then ships
+  together, and the chunk can name the segment's chain hash, which ties
+  the audit to the exact WAL it was derived from. The cost is many small
+  objects, because the audit is a small fraction of the WAL. The other
+  option closes a chunk by size or time on its own schedule.
+- **Anchoring.** A chain proves the chunks belong together. It cannot
+  prove nobody rewrote the whole chain, because whoever can write every
+  chunk can recompute every hash. Tamper evidence needs the newest hash
+  kept somewhere the writer of the audit cannot change: in the WAL as a
+  fact recorded through `ingest`, in cold storage under object lock, or
+  published outside.
