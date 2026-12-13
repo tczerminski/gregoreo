@@ -1,8 +1,9 @@
-"""Every relative link in README.md and docs/*.md resolves.
+"""Every relative link in README.md, docs/*.md and docs/adr/*.md resolves.
 
 The README is the project's front page and links into docs/ for every
 detail it leaves out, so a link that points nowhere is a broken promise to
-the reader. This checks, for README.md and every docs/*.md:
+the reader. The ADRs link to each other and into the code as much. This
+checks, for README.md, every docs/*.md and every ADR:
 
 - markdown links and images, `[text](target)` and `![alt](target)`, and
   reference definitions, `[label]: target`;
@@ -20,7 +21,10 @@ Options were a markdown library (a dev dependency for one regex's work) or
 a link checker in CI only (a broken link found after the push, not in
 `uv run pytest`); standard library regexes, here, keep it in the gate.
 Code (fenced blocks and inline spans) is left out: a path quoted in code is
-an example, not a link.
+an example, not a link. A span may wrap onto the next line, as in a long
+signature, so spans are removed per paragraph, not per line: per line, a
+wrapped span's two halves would each look like an unclosed backtick, and
+the brackets inside it like a link.
 """
 
 import re
@@ -29,10 +33,16 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-DOCUMENTS = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+DOCUMENTS = [
+    ROOT / "README.md",
+    *sorted((ROOT / "docs").glob("*.md")),
+    *sorted((ROOT / "docs" / "adr").glob("*.md")),
+]
 
 _FENCE = re.compile(r"^ {0,3}(```|~~~)")
-_INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
+# A span's content may hold a newline (a span that wraps), never a blank line,
+# since the paragraph it is searched in has none.
+_INLINE_CODE = re.compile(r"(`+)(?:(?!\1)[\s\S])+?\1")
 # [text](target) and ![alt](target); the target ends at whitespace (a title
 # may follow) or at the closing parenthesis. <target> is the bracketed form.
 _MD_LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*(<[^>]+>|[^)\s]+)(?:\s+[^)]*)?\)")
@@ -48,14 +58,27 @@ def _prose_lines(text: str, *, keep_code_spans: bool = False) -> list[str]:
     Headings keep their code spans' text (`keep_code_spans`): GitHub slugs
     "`serve` is now `ingest`" as "serve-is-now-ingest", backticks dropped.
     """
-    lines, fenced = [], False
+    lines: list[str] = []
+    paragraph: list[str] = []
+
+    def flush() -> None:
+        joined = "\n".join(paragraph)
+        lines.extend((joined if keep_code_spans else _INLINE_CODE.sub("", joined)).split("\n"))
+        paragraph.clear()
+
+    fenced = False
     for line in text.splitlines():
         if _FENCE.match(line):
+            flush()
             fenced = not fenced
+        elif fenced:
             continue
-        if not fenced:
-            lines.append(line if keep_code_spans else _INLINE_CODE.sub("", line))
-    return lines
+        elif line.strip():
+            paragraph.append(line)
+        else:
+            flush()
+    flush()
+    return [line for line in lines if line]
 
 
 def slug(heading: str) -> str:
@@ -134,6 +157,17 @@ def test_the_readme_has_links_to_check() -> None:
 )
 def test_slugs_follow_githubs_rules(heading: str, expected: str) -> None:
     assert slug(heading) == expected
+
+
+def test_a_code_span_that_wraps_hides_its_brackets_and_keeps_the_links_after_it(
+    tmp_path: Path,
+) -> None:
+    page = tmp_path / "page.md"
+    page.write_text(
+        "**`f(a) ->\n  list[tuple[int]]`**: `(x, y)` then [gone](nope.md)\n",
+        encoding="utf-8",
+    )
+    assert targets(page) == ["nope.md"]
 
 
 def test_a_missing_file_and_a_missing_heading_are_reported(tmp_path: Path) -> None:
