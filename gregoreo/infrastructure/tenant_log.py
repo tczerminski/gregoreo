@@ -1454,6 +1454,56 @@ class TenantLog:
             raise RuntimeError("recover first")
         return self._first
 
+    def definitions(self) -> list[tuple[int, SeriesDefined]]:
+        """Once recover was called: every definition the catalog's generation
+        holds, (LSN, definition), in LSN order, the dropped series' included.
+
+        For a reader that names a series by its labels at an LSN of its own
+        (application/chart.py, `series_named`): a series dropped and written
+        again has two definitions of the same labels, and an old episode
+        means the first. Not `replay`, which gives only the series alive
+        below the first segment it replays (_below). The catalog keeps a
+        dropped series' definition until its drop's segment is gone
+        (docs/adr/0030), as long as any sample of it is retained. As
+        recovery read it: it may lag the WAL by the last write (the WAL is
+        written first), so a reader adds the replay's own definitions.
+        """
+        if self._catalog is None:
+            raise RuntimeError("recover first")
+        return [
+            (lsn, entry)
+            for lsn, entry in _generation_entries(self._catalog.read())
+            if isinstance(entry, SeriesDefined)
+        ]
+
+    def snapshot_of(self, start: int) -> Snapshot:
+        """Once recover was called: retained segment `start`'s snapshot, its whole
+        head decoded; WalCorrupted, naming the segment, if it has none.
+
+        What a reader asks of the oldest retained segment to know what
+        retention deleted: its `last_timestamps` is each series' newest
+        sample time before it (application/chart.py, `lost_up_to`).
+
+        Through `read`, never a second `recover`: a recover resets the file's
+        end until it is read to the end, and a hot-tail segment is read
+        again by `read_series`. A segment a local start skipped is recovered
+        first (_file), strictly, as any first read of it is. A `.col`'s head
+        is its segment's, verbatim, after its COL_HEADER (_read_head), read
+        without expanding the rest.
+        """
+        if self._first is None:
+            raise RuntimeError("recover first")
+        with _in_segment(start):
+            file = self._file(start)
+            records = (
+                itertools.islice(file.read(), 1, None) if start in self._cols else file.read(start)
+            )
+            reader = SegmentReader(records)
+            if not reader.read_head():
+                raise WalCorrupted(f"segment {start} has no complete snapshot")
+            assert reader.snapshot is not None
+            return snapshot_codec.decode(reader.snapshot)
+
     def replay_starts(self) -> list[int]:
         """Once recover was called: the starts of the segments the store's replay
         crosses, oldest first: [H, A] in a local start ([A] with no closed
