@@ -1,6 +1,6 @@
 # 36. The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle
 
-- Status: Accepted; amended 2026-12-12 (each version's role; data-oriented design in Rust)
+- Status: Accepted; amended 2026-12-12 (each version's role; data-oriented design in Rust) and 2026-12-13 (two goals; byte-identical files per batch sequence; a deterministic core)
 - Date: 2026-12-11
 - Refines: 0022 (which named Rust without weighing the alternatives)
 
@@ -134,3 +134,40 @@ Options were optimizing Python where it hurts (ADR 0022 rules that out) or
 one Rust codebase serving both (its readers would pay for its speed, and
 there would be no independent oracle).
 
+
+## Amendment (2026-12-13): two goals, and where compatibility is drawn
+
+The Rust version has two goals: maximum performance and full
+compatibility with the Python oracle. To reach the first, any technique and
+any ready-made crate is allowed: its own data layout, SIMD, `mmap`,
+`io_uring`, a custom allocator, existing protobuf, snappy and zstd
+libraries. The Python rule that the core takes no runtime dependencies does
+not apply to Rust. The second goal limits only what can be observed from
+outside, never how it is built:
+
+| layer | in Rust | why |
+|---|---|---|
+| structures in memory, algorithms, threads, allocators, crates | free | the oracle never sees them; results are compared, not means |
+| formats on disk and on the wire: WAL, snapshot, `.col`, audit, HTTP answers | a shared contract | a new format version goes into Python first, then into Rust; a better codec is welcome, as a new version in both |
+| facts and decisions | identical | the definition of compatible |
+
+Decided:
+
+1. **Byte-identical files for the same sequence of batches.** Fed the same
+   `append_batch` calls in the same order, Rust and Python write the same
+   bytes, and a differential test compares the files with `cmp`. For HTTP
+   traffic the comparison is facts and decisions, not bytes. Which requests
+   merge into one batch depends on timing, not only on the data, so a
+   differential test over HTTP compares what was decided, and one over
+   batches compares everything. Options were facts only (weaker: an
+   encoding drift would pass unseen) or bytes for any traffic (impossible:
+   batch boundaries are not deterministic).
+2. **The core stays deterministic.** Batches are applied and decisions
+   made sequentially, which keeps deterministic simulation in TigerBeetle's
+   style possible. Every failure replays, and a run can be compared with
+   the oracle step by step. Parallelism is allowed wherever the result does
+   not depend on order: decoding requests (about two thirds of ingest's
+   CPU, ADR 0014, "Where ingest's CPU goes"), compressing `.col`, `query`,
+   `downsample`. Options were a parallel core (faster at the margin, but a
+   failure would depend on the interleaving and could not be replayed) or
+   this.
