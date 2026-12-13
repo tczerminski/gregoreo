@@ -265,6 +265,19 @@ what has already happened:
 | `downsample` | `.col` | nothing: its tiers are derived (until tiered retention needs its progress) | — |
 | `query`, `verify` | everything | nothing: they only read | — |
 
+**Two logs in; events or derived files out.** Every process reads only the
+WAL (its segments, a `.col` being a segment in another form), the audit, or
+both. `deliver` reads the WAL's tail, because the audit lags. `query` reads
+both: the audit answers "why did it fire" past the TTL. A cold-storage
+adapter ships both. `verify` checks both. What a process produces is either
+an event reported to `ingest` or a derived file, which can always be
+rebuilt from the logs: tiers, query indexes, a `.col` before its
+`SegmentCompacted`. No process asks another one anything, beyond reporting
+to `ingest`. So each can be restarted, replaced or rewritten in Rust on its
+own. The audit itself is built from the WAL. It exists because it
+outlives the TTL and reads on its own, so everything comes from the WAL in
+the end.
+
 An event from another process is not yet a fact in the log. `ingest`
 accepts it as a fact or refuses it, checked against what the log already
 holds, as it does with samples. A sample older than its series' newest
