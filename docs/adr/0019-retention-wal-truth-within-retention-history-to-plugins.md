@@ -132,3 +132,15 @@ alert. Options were:
 - **No downsampling at all.** Rejected for long ranges: storage is cheap,
   but reading and decoding millions of points per series is not.
 - **Derived aggregates, built outside the writer** (chosen).
+
+**Cold storage is optional.** With no cold-storage adapter configured,
+every segment stays local, as a `.col` after compaction. Only the configured
+retention deletes: the TTL, `max_disk_bytes` and series drops, as today.
+`query` and `downsample` then read the local `.col`, through the same port
+a remote store implements. Only with an adapter does the local disk hold no
+more than the hot tail, the newest closed segment and the active one. Even
+then a segment leaves the local disk only once its upload is a fact in the
+WAL, recorded through `ingest`. A crash between the upload and the
+deletion leaves an extra copy, never a hole. Options were keeping only the
+hot tail locally whatever the config (without an adapter, history would be
+deleted silently) or this.

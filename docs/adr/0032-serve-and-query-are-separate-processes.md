@@ -151,6 +151,39 @@ into processes but into separate data structures:
   of 2026-12-13). It reads `.col` and writes derived tiers that `query`
   reads.
 
+**What `ingest` keeps in memory (the target).** Only what deciding the
+next sample needs, and no samples:
+
+| state | why | size |
+|---|---|---|
+| each check's state per series: phase, when its window started | fire, resolve or wait | per check and matched series |
+| firing count per alert group | the first series in and the last out move the alert | per group |
+| the registry: labels to `series_id` | map an incoming sample to its series; a new one is `SeriesDefined` | per series, the largest item (the labels) |
+| routing: series to the checks that observe it | not every check for every sample | per series and match |
+| each series' newest sample (time and value) | refuse an older one; an exact resend is already written | about 17 bytes per series |
+| HA: leader per cluster, newest sample per replica | leader election (ADR 0034) | per cluster and replica |
+| pending notifications | delivery in LSN order | what is not delivered yet |
+| WAL position and the running hash of the active segment | append, and the hash chain | constant |
+| config and quarantines | the rules and their problems | per check |
+| HTTP requests in flight | merged into `append_batch` | bounded by the queue |
+
+That is O(series + checks), with no term for samples or time. `ingest`'s
+memory grows with cardinality. `query`'s grows with range and step. Two
+different curves are one more reason for two processes with their own
+limits. A check is an automaton with an accumulator: it keeps a summary
+that is enough for the next decision, not the samples behind it. That is
+the same idea as state in stream processing. The snapshot at a segment's
+start is built from this list too.
+
+Today the registry also keeps the hot tail's samples (about 410 MiB at
+64 MiB segments, ADR 0042). Only `read_series` needs them, which is the read
+path still living in this process. They leave memory when that path moves
+to `query`. The largest remaining item is then the labels. A Rust version
+could keep only a 16-byte hash of the labels to `series_id` in memory, with
+the labels on disk in the definitions index, read back only to rule out a
+collision. The Python version keeps the plain map, for readability
+(ADR 0022).
+
 Today none of this exists: one process holds the registry's samples and the
 compaction runs in a child of it (ADR 0040). The ADR's decision above, two
 processes with separate SLAs, stands; this is the shape it is heading for.

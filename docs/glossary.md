@@ -330,6 +330,10 @@ others. `expand` checks it against the blocks. → [ADR 0040](adr/0040-compacted
 runs checks, delivers and compacts, for one tenant. The *write* side of
 ADR 0032; the query process is the other. Called `serve` before 2026-12-13
 (ADR 0032's amendment); the HTTP function `http_ingest.serve` keeps its name.
+Its memory is meant to be O(series + checks) with no samples: check
+states, the registry, routing and each series' newest sample. The hot
+tail's samples it holds today serve only `read_series` and leave with it
+(ADR 0032's amendment, "What `ingest` keeps in memory").
 → [ADR 0039](adr/0039-the-disk-medium.md)
 
 **Label normalization (`normalize_labels`).** The one rule every ingest
