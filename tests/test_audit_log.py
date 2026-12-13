@@ -64,6 +64,7 @@ from gregoreo.infrastructure.audit_log import (
     CHUNK,
     DATA_EVENTS,
     AuditKind,
+    _Scanner,
     decode_body,
     decode_write,
     encode_audit_header,
@@ -480,6 +481,41 @@ def test_a_crash_with_a_drop_closing_owed_is_caught_up_once():
         end = _wal_end(m)
         caught_up = [e for e in _restart_owed(m) if e.lsn < end]
         assert caught_up == [e for e in every if e.lsn < end]
+
+    assert for_each_failure(_owed_closing, check, deletes=True) > 50
+
+
+def _audited_as_found(m: MemoryMedium) -> list:
+    """The audit's whole writes on a medium as a crash left it, read without a
+    start: what a reader of audit.log alone (the audit dashboard) sees."""
+    if AUDIT not in m.names():
+        return []
+    records = m.open(AUDIT).recover(cut=False)
+    next(records, None)  # the header
+    scanner = _Scanner()
+    return [e for lsn, rtype, payload in records for e in scanner.feed(lsn, rtype, payload)]
+
+
+def test_every_segment_retention_deleted_is_in_the_audit_at_every_crash():
+    # Retention writes its fact, audits it, then deletes the file
+    # (TimeSeriesStore._forget). At every crash point, before any start
+    # could catch the audit up: every segment gone from the medium is
+    # explained by a RetentionEntry already in audit.log, so the audit,
+    # read alone, never holds less than the medium lost. A delete before
+    # the audit would leave a crash with the file gone and the audit silent
+    # until the next start.
+    def check(m: MemoryMedium) -> None:
+        starts = sorted(int(n[4:-4]) for n in m.names() if n.startswith("wal/"))
+        if not starts:
+            return
+        covered = 0
+        for forced in sorted(
+            (e.forced for e in _audited_as_found(m) if isinstance(e, RetentionEntry)),
+            key=lambda f: f.start,
+        ):
+            assert forced.start == covered, (forced, covered)
+            covered = forced.end
+        assert covered >= starts[0], f"segments below {starts[0]} gone, audited to {covered}"
 
     assert for_each_failure(_owed_closing, check, deletes=True) > 50
 

@@ -1322,7 +1322,8 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         self.running: set[str] = set()
         # Identity -> each check object of it the stores began, at a start
         # or a subscribe: (the log's end then, where its memory begins). A
-        # snapshot section was written by the last one begun before it.
+        # snapshot section was written by the last one begun at or before
+        # its LSN.
         self.incarnations: dict[str, list[tuple[int, int]]] = {}
         # The compaction open on both stores, begun and not yet committed,
         # aborted or cancelled: None between jobs, and after every start
@@ -1339,7 +1340,7 @@ class SnapshotEquivalence(RuleBasedStateMachine):
         - a check the newest snapshot has a section for, whose identity no
           ConfigApplied after the snapshot left out, is restored from it: its
           memory is that of the check object that wrote the section (the
-          last one begun before the snapshot). That is not always the
+          last one begun at or before the snapshot's LSN). That is not always the
           newest: a check subscribed, gone at a restart that wrote no
           ConfigApplied, and subscribed again, with no roll since, comes
           back to its first run's section. Subscribe writes nothing to the

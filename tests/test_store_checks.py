@@ -405,16 +405,15 @@ def test_warm_up_same_with_and_without_compaction():
     assert _compact_old(compacted) == [s.start for s in _segments(plain)[:3]]
     states, seen = [], []
     for m in (plain, compacted):
-        # Reopened with segments too large to roll: the compaction facts sit
-        # in the active segment, and at _SEGMENT their bytes alone would
-        # roll it at this start, moving the hot tail of one twin and not the
-        # other's. The rule is by position; this compares two logs whose
-        # segments start at the same LSNs.
+        # The compaction facts sit in the active segment, and may fill it:
+        # a start never rolls (ADR 0042), so neither twin's hot tail moves
+        # here, and the two logs' segments start at the same LSNs. The rule
+        # is by position, which this compares.
         subscribed = SeenCheck()
-        with open_memory_store(m, segment_size=_NO_ROLL) as store:
+        with open_memory_store(m, segment_size=_SEGMENT) as store:
             store.subscribe(subscribed)
         recovered = SeenCheck()
-        with open_memory_store(_copy(m), [recovered], segment_size=_NO_ROLL):
+        with open_memory_store(_copy(m), [recovered], segment_size=_SEGMENT):
             pass
         states += [subscribed.states(), recovered.states()]
         seen += [subscribed.seen, recovered.seen]
@@ -528,12 +527,6 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
     for checkpoint in range(8):
         if compacting:
             compacted += _compact_old(m)
-            # The facts sit in the active segment and may fill it: a start
-            # rolls it then (every start ends with a roll if one is due).
-            # Settled here, so neither twin's start below moves the hot
-            # tail from under the other.
-            with opened(m):
-                pass
         if checkpoint == 4:  # host b goes: a drop within a warm-up's reach
             with opened(m) as dropping:
                 dropping.drop_series({"__name__": "cpu", "host": "b"}, "decommissioned")
@@ -542,8 +535,8 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
         # The hot tail the restart replays from, derived here from the
         # medium's file names, not asked of the log: the newest closed
         # segment's start. Taken before any start below, since the twin's
-        # own start writes a ConfigApplied (its checks are new) and may
-        # roll right after.
+        # own start writes a ConfigApplied (its checks are new), and the
+        # next batch after it may roll (a start itself never does).
         starts = sorted({int(name[4:24]) for name in m.names() if name.startswith("wal/")})
         hot = starts[-2] if len(starts) > 1 else starts[-1]
         with (

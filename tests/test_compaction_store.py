@@ -1206,8 +1206,9 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     #
     # Why two days and 12 series by default: CI time (some 26 s here, of
     # about 34 s for this file, with every restart held to a full read; a
-    # first draft of 3 days and 24 series took 49 s, without it). Python writes a sample in some 15 µs per store and builds a
-    # `.col` for about half as much again; the run writes ~100k samples to
+    # first draft of 3 days and 24 series took 49 s, without it). Python
+    # writes a sample in some 15 µs per store and builds a `.col` for about
+    # half as much again; the run writes ~100k samples to
     # each of two stores, and on top come the hourly window reads (each
     # through the read API on both stores, which decodes the blocks in the
     # window and scans the twin's `.seg`, and by a scan of the log, which

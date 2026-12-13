@@ -1307,8 +1307,14 @@ class TimeSeriesStore:
         segment retention deleted from one that went missing. The record
         first, then the delete (see RetentionForced): a crash in between
         leaves a fact naming a segment still there, which the next start
-        deletes (_delete_up_to). Audited before the delete, as the log
-        requires of everything in a segment it deletes (docs/adr/0031).
+        deletes (_delete_up_to). Audited before the delete too
+        (docs/adr/0031): the fact is in the active segment, so a start would
+        catch the audit up from it either way, but until that start audit.log
+        is all a reader of it alone (the audit dashboard) has, and at no
+        crash point may it show less than the medium lost: every segment gone
+        is a RetentionEntry already there. Options were the delete first (a
+        crash between left the file gone and the audit silent until the next
+        start) or this, at no cost: the audit write happens either way.
 
         `now` is the pass's (_retain), the one its cutoff came from: the
         fact's `at` then says when the decision was made, the same for every

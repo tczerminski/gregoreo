@@ -914,6 +914,10 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
             store.pending,
         )
 
+    def _live_answers(self, store: TimeSeriesStore) -> tuple:
+        """What live and a restart are compared on: every answer."""
+        return self._answers(store)
+
     def _log_view(self, store: TimeSeriesStore) -> tuple:
         """Where its log stands, and what it decides for resends of the history: a
         drawn sample, and the first one at or after the live hot tail's start
@@ -946,7 +950,7 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
                 # Live equals restart, at every step: a start never rolls
                 # (it would roll a segment the facts after the last roll
                 # filled, which live rolls only at its next batch).
-                assert self._answers(self.store) == self._answers(local)
+                assert self._live_answers(self.store) == self._live_answers(local)
                 assert self._log_view(self.store) == self._log_view(local)
             finally:
                 full.close()
@@ -959,6 +963,33 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
 TestLocalEqualsFullRead = LocalEqualsFullRead.TestCase
 TestLocalEqualsFullRead.settings = settings(max_examples=100, stateful_step_count=30, deadline=None)
+
+
+class LocalEqualsFullReadUnread(LocalEqualsFullRead):
+    """The machine above, but the live store is never asked for `read_series`:
+    that read recovers every retained segment, so above, a live store's older
+    segments are all read by the next step, and a forced deletion or a
+    compaction of a segment it never read is never followed by more steps.
+    Here they stay unread across steps (a local start's, after a restart):
+    deleted unread, compacted unread, read first by nothing. The two starts
+    of each copy are still compared on everything, `read_series` included,
+    and live with them on every other answer."""
+
+    def _live_answers(self, store: TimeSeriesStore) -> tuple:
+        latest, _, checks, problems, pending = self._answers(store)
+        return latest, checks, problems, pending
+
+    @invariant()
+    def older_segments_stay_unread(self):
+        if currently_in_test_context():
+            unread = len(self.store._log._unread)
+            event(f"live segments never read: {min(unread, 3)}")
+
+
+TestLocalEqualsFullReadUnread = LocalEqualsFullReadUnread.TestCase
+TestLocalEqualsFullReadUnread.settings = settings(
+    max_examples=100, stateful_step_count=30, deadline=None
+)
 
 
 def test_a_restart_after_facts_filled_the_segment_answers_as_live():
