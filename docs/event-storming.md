@@ -16,7 +16,7 @@ commands from `TimeSeriesStore`.
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
 A dashed border means planned, not built yet: escalations, cold storage,
-the `compact`, `downsample` and `audit` processes, decisions recorded as
+the `compact`, `downsample`, `audit` and `deliver` processes reporting events to `ingest`, decisions recorded as
 WAL events, hash-linked audit chunks, and the whole query side (ADR 0032,
 ADR 0019 and ADR 0031, amendments of 2026-12-13).
 
@@ -104,6 +104,10 @@ flowchart LR
 
 At least once (ADR 0006). Who was told, how, where and when is a domain
 fact (ADR 0017), so delivery progress lives in the log, not in a file.
+Planned: delivery moves to its own `deliver` process, which reads decisions
+from the WAL's tail and reports `Delivered` back to `ingest`, the single
+writer. That keeps every wall-clock timer (retries, later escalations) out
+of `ingest`, which runs on data time (ADR 0032's amendment of 2026-12-13).
 
 ```mermaid
 flowchart LR

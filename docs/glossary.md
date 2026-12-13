@@ -233,7 +233,9 @@ went out. A restart resumes delivery after it.
 
 **Delivery.** Handing pending notifications to the notifier, in LSN order,
 in rounds (after each batch, and at start). A failing notifier stops the
-round and never fails ingestion. → [ADR 0006](adr/0006-at-least-once-delivery.md)
+round and never fails ingestion. Planned: its own `deliver` process, so
+that wall-clock timers stay out of `ingest`.
+→ [ADR 0006](adr/0006-at-least-once-delivery.md)
 
 **Delivery problem (`DeliveryFailing`, `DeliveryRestored`).** Facts written
 when delivery starts failing (the first failed round after a good one) and
@@ -633,6 +635,12 @@ samples, the hot tail's and each series' newest (eviction by position):
 `record` decides which events a command produces, `apply` is the only
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
+
+**Single writer.** `ingest` is the only process that writes the WAL. The
+others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
+what has already happened to them as events. `ingest` accepts each as a fact
+or refuses it, checked against the log, as it does with samples. Events
+are idempotent by key. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)
 
 **Skim (`compacted.skim`).** Reading a `.col` for what deleting its segment
 needs, without decoding a block: the definitions and drops from

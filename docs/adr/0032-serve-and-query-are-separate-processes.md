@@ -162,6 +162,9 @@ into processes but into separate data structures:
   amendments of 2026-12-13). Every event, decisions included, goes into the
   WAL. The audit process copies the events, without samples, into
   hash-linked chunks.
+- Delivery is its own process too (`deliver`, the amendment below), and
+  every process that has something to record reports it to `ingest`, the
+  single writer.
 
 **What `ingest` keeps in memory (the target).** Only what deciding the
 next sample needs, and no samples:
@@ -213,3 +216,89 @@ collision. The Python version keeps the plain map, for readability
 Today none of this exists: one process holds the registry's samples and the
 compaction runs in a child of it (ADR 0040). The ADR's decision above, two
 processes with separate SLAs, stands; this is the shape it is heading for.
+
+## Amendment (2026-12-13): `ingest` is the single writer, and the other processes report events to it (planned)
+
+Nothing here is built yet. Today `ingest` delivers notifications itself,
+and compaction runs in a child of it (ADR 0040).
+
+**Delivery is its own process, `deliver`.** It takes over everything about
+getting an alert to a person: notifiers, routing, and later schedules,
+escalations and acknowledgements. It reads the decisions from the WAL's
+tail, the active segment included, so this needs decisions to be WAL
+events first (ADR 0031's amendment of 2026-12-13).
+
+Why, above all: the clock. `ingest` runs on data time only. Checks take
+time from the samples, so replay gives the same decisions (ADR 0005).
+Delivery and everything planned after it run on the wall clock: "nobody
+acknowledged in 10 minutes, page the next person" is a timer. Timers are
+not allowed in the checks. In one process, the two clocks would mix. With
+`deliver` apart, all of `ingest` stays deterministic and every wall-clock
+timer lives in `deliver`. Also:
+
+- **Failures stay apart.** A slow webhook, TLS, retries or a hung pager
+  service cannot touch the write path.
+- **Adapter dependencies stay apart.** A Slack, PagerDuty or mail adapter
+  may bring libraries, which an adapter gets only when enabled in config.
+  A separate process is the strongest isolation: a bug or a leak in one
+  cannot stop `ingest`.
+- **Memory.** Pending notifications and notifier state leave `ingest`.
+
+The costs:
+
+- **A new record in the active segment needs a wake-up signal** (a pipe, a
+  socket, inotify or kqueue). That adds milliseconds, and the detection
+  latency benchmark must then measure up to the moment `deliver` sends, not
+  up to the moment a check decides.
+- **Decisions as WAL events come first.**
+
+**The single writer.** `ingest` stays the only process that writes the WAL.
+The other processes report events to it, each saying in the past tense
+what has already happened:
+
+| process | reads | reports | fact in the WAL |
+|---|---|---|---|
+| `compact` | closed `.seg` | "the `.col` for segment N is built, hash H" | `SegmentCompacted` |
+| `deliver` | decisions from the WAL's tail | "notification X sent", "the notifier is down", later "a person acknowledged" | `Delivered`, `DeliveryFailing`, later an acknowledgement |
+| `audit` | closed segments | "consumed up to LSN L" | its progress, which retention waits for |
+| a cold-storage adapter | closed `.col` | "segment N uploaded" | the upload, before the local copy is deleted |
+| `downsample` | `.col` | nothing: its tiers are derived (until tiered retention needs its progress) | — |
+| `query`, `verify` | everything | nothing: they only read | — |
+
+An event from another process is not yet a fact in the log. `ingest`
+accepts it as a fact or refuses it, checked against what the log already
+holds, as it does with samples. A sample older than its series' newest
+one did happen, but the log does not take it. Likewise, "the `.col` for
+segment N is built" is true. If retention has deleted N in the meantime,
+`ingest` records no `SegmentCompacted`, the reply says why, and `compact`
+deletes the orphaned `.col`. "Notification X sent" is always accepted.
+Three rules follow:
+
+1. **Accept or refuse, with a reason.** The decision is taken against the
+   log's state, in its one order, so no two facts in the log contradict
+   each other.
+2. **Idempotent.** Each event carries a key (the segment, the notification),
+   because its sender resends after a crash or a timeout. A resend is
+   "already written".
+3. **`ingest` being down delays the fact, never the work.** `deliver` keeps
+   sending, and reports later. Retention waits to delete.
+
+Such events are rare, a few a minute against thousands of samples a
+second, so they share the writer's queue with the batches at no cost to
+throughput. `ingest` knows each event's preconditions, not the other
+processes' formats. For `SegmentCompacted` it records the hash it is sent.
+It does not read the `.col`.
+
+Options were:
+
+- **A log per process** (`deliver.log`, `compact.log`). Rejected: there is
+  no single order then. "Was it acknowledged before the escalation?" would
+  mean merging logs and clocks, against the one-WAL rule.
+- **Several writers to one WAL** (locks, `O_APPEND`). Rejected: the LSNs
+  and the hash chain would have to be agreed between processes, which is
+  distributed consensus on one machine.
+- **One writer that accepts events from the others** (chosen). It gives
+  one order, one chain and one place where facts are checked, and "live
+  equals restart" covers all of it. The cost is a local channel (a socket
+  or an admin endpoint), and that `ingest` knows the preconditions of the
+  others' events.
