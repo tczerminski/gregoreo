@@ -145,7 +145,11 @@ into processes but into separate data structures:
   rebuilt from them, so the WAL stays the one source of truth.
 - Compaction becomes its own process (`compact`). `ingest` stays the single
   WAL writer: it records `SegmentCompacted`, so every change to the set of
-  segments is still a fact in the one log.
+  segments is still a fact in the one log. From then on `ingest` knows
+  segments and the facts about them, never the `.col` format.
+- Downsampling is its own process too (`downsample`, ADR 0019's amendment
+  of 2026-12-13). It reads `.col` and writes derived tiers that `query`
+  reads.
 
 Today none of this exists: one process holds the registry's samples and the
 compaction runs in a child of it (ADR 0040). The ADR's decision above, two

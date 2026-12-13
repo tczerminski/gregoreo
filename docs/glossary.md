@@ -206,6 +206,13 @@ recorded first as a `RetentionForced`. A target, not a quota: the active
 segment is never deleted. Off by default.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
+**Downsampling (`downsample`, planned).** Aggregating raw samples into
+tiers (for example 5 min and 1 h) of min, max, sum, count and last per
+window, for long-range dashboards. A process of its own reads closed
+segments' `.col` files and writes the tiers as derived files, which `query`
+reads. `ingest` never sees them, and checks never read them. The raw data
+is kept by default. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md)
+
 **Dropped series (`SeriesDropped`, `drop_series`).** A series forgotten for
 good: by an operator (`store.drop_series(matcher, note)`) or by retention
 once it has had no sample within the TTL. It leaves the registry, every

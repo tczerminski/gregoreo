@@ -347,19 +347,18 @@ flowchart LR
 ## 9. Downsample (planned)
 
 Dashboards over a quarter or a year read aggregates, not raw samples
-(ADR 0019, 0029). The downsampler is an internal
-consumer of closed segments, like the audit: retention waits for it. Its
-blocks outlive raw segments, so they become a source of truth of their
-own and get their own ADR. Which process runs it, `ingest` or `query`,
-is decided with that ADR: retention in `ingest` must know how far it got.
+(ADR 0019's amendment of 2026-12-13). The aggregates are built by their
+own process, `downsample`, from closed segments' `.col`. `query` reads them,
+and `ingest` never knows they exist. They are derived data: rebuilt from the
+raw segments, which are kept by default, so they hold no retention back.
+Checks never read stored data, so nothing here can change an alert.
 
 ```mermaid
 flowchart LR
-  roll[roll]:::command --> log[TenantLog: a segment closes]:::aggregate
-  log --> down{{"closed segment → aggregate into tiers, e.g. 5 min and 1 h"}}:::planned
-  down --> blocks[aggregate blocks: min, max, sum, count, a TTL per tier]:::planned
-  hold{{"a segment the downsampler hasn't consumed is never deleted"}}:::planned --> log
-  blocks --> long[long-range dashboards]:::planned
+  col[a closed segment's .col, local or cold]:::read --> down[gregoreo downsample]:::planned
+  down --> tiers[tiers, e.g. 5 min and 1 h: min, max, sum, count, last; counter-aware]:::planned
+  tiers --> query[gregoreo query: long-range dashboards]:::planned
+  rebuild{{"rebuilt from the raw segments at any time: derived, ADR 0018"}}:::planned --> tiers
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -384,7 +383,7 @@ flowchart LR
   engine --> port{{"series matching a selector, points in the window plus lookback"}}:::planned
   port --> segments[segments: .col through its index, .seg by scanning, the active one read-only]:::read
   port --> cold[cold storage]:::planned
-  port --> blocks[downsampled blocks]:::planned
+  port --> blocks[downsampled tiers]:::planned
   agent([AI agent]):::actor --> mcp[MCP: why was it sent, why escalated]:::planned
   mcp --> audit[audit]:::read
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
