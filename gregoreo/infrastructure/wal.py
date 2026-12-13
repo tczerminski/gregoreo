@@ -191,10 +191,20 @@ class WriteAheadLog:
 
     `ops`: every system call goes through it (disk_medium.FileOps), so a
     crash sweep can fail each one; the default makes the real calls.
+
+    `read_only`: for a reader beside the writer (`gregoreo verify`): the
+    file is opened O_RDONLY and never created (a missing one is
+    FileNotFoundError), `append` and `cut_tail` raise PermissionError, and
+    `recover` reads without syncing what it read.
     """
 
     def __init__(
-        self, path: str | os.PathLike, base: int = 0, *, ops: FileOps | None = None
+        self,
+        path: str | os.PathLike,
+        base: int = 0,
+        *,
+        ops: FileOps | None = None,
+        read_only: bool = False,
     ) -> None:
         if ops is None:
             # Imported here, not at the top: disk_medium imports this module
@@ -206,6 +216,21 @@ class WriteAheadLog:
             ops = FileOps()
         self._ops = ops
         self._base = base
+        self._read_only = read_only
+        self._lsn: int | None = None
+        self._torn_at: int | None = None
+        self._sync_failed = False
+        self._closed = False
+        if read_only:
+            # A reader opens what is there and nothing else: no create, so a
+            # file that went (retention, beside it) is FileNotFoundError for
+            # the reader to judge, and no directory sync, which is a write.
+            # Options were a flag checked at each write while the fd stays
+            # O_RDWR (the kernel would still let a missed check write, and a
+            # read-only mount or a file the reader may only read would refuse
+            # the open itself) or O_RDONLY (this): the kernel enforces it.
+            self._fd = ops.open(path, os.O_RDONLY | os.O_CLOEXEC)
+            return
         # O_APPEND: every write lands at the file's end, which is where the
         # next record goes. The options were a positioned write (pwritev at
         # the LSN, what the WAL did before it had a base) or this, which
@@ -227,10 +252,6 @@ class WriteAheadLog:
             except BaseException:
                 ops.close(self._fd)
                 raise
-        self._lsn: int | None = None
-        self._torn_at: int | None = None
-        self._sync_failed = False
-        self._closed = False
 
     @property
     def end(self) -> int:
@@ -287,8 +308,13 @@ class WriteAheadLog:
             self._sync_failed = True
             raise
 
+    def _check_writable(self) -> None:
+        if self._read_only:
+            raise PermissionError("WAL - opened read-only")
+
     def append(self, rtype: int, payload: bytes) -> int:
         """Write one record durably; returns its LSN once it is on disk."""
+        self._check_writable()
         self._check_synced()
         lsn = self.end
         if len(payload) > MAX_PAYLOAD_SIZE:
@@ -379,7 +405,14 @@ class WriteAheadLog:
             # active synced it here before anything rolled past it; so a
             # sync per closed segment would buy nothing, at a drive flush
             # each, on every start.
-            if not strict:
+            #
+            # Nor when read-only: a reader builds nothing on what it read,
+            # and durability is the writer's business (the next start of the
+            # writer syncs it). A sync is a write too, to the drive's cache,
+            # which `verify` promises not to make. Options were syncing anyway
+            # (harmless to the data, but a reader beside `serve` would flush
+            # the drive once per start of its read) or this.
+            if not strict and not self._read_only:
                 self._sync()
         self._lsn = end
 
@@ -388,8 +421,10 @@ class WriteAheadLog:
 
         `at`: cut from the record at this LSN on (see RecordFile.cut_tail);
         ValueError if no record starts there and it is not the valid end.
+        PermissionError if read-only, whether or not there is a tail to cut.
         """
         self._check_open()
+        self._check_writable()
         if at is None:
             if self._torn_at is None:
                 return
@@ -468,5 +503,11 @@ class WriteAheadLog:
             lsn += _HEADER.size + len(payload)
 
     def _truncate(self, lsn: int) -> None:
+        # Every cut goes through here, recover's of a torn tail included: a
+        # read-only handle refuses it rather than leave the tail where the
+        # caller asked for it gone. Options were reading on as cut=False does
+        # (the caller asked for a cut, and would build on a file it believes
+        # repaired) or this.
+        self._check_writable()
         self._ops.truncate(self._fd, lsn - self._base)
         self._sync()

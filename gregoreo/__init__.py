@@ -1,4 +1,6 @@
+import copy
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 
 from gregoreo.application import Notifier, TimeSeriesStore
 from gregoreo.config import Config, Retention
@@ -134,4 +136,124 @@ def _open(
         raise
 
 
-__all__ = ["Notifier", "TimeSeriesStore", "open_memory_store", "open_tenant_store"]
+@dataclass(frozen=True)
+class VerifyReport:
+    """What `verify_log` read: `segments` retained segments, LSN [start, end).
+
+    `end` is where the valid records end: a torn tail (a crash's, which the
+    next start cuts) is accepted and not counted.
+    """
+
+    segments: int
+    start: int
+    end: int
+
+
+def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> VerifyReport:
+    """Read the whole retained log as a full-read start does, changing nothing;
+    WalCorrupted, naming the segment and the check, on any mismatch.
+
+    `gregoreo verify` (local recovery, "Settled after the builder check" 4).
+    A start reads the hot tail and checks every older segment by name, form
+    and size only; this reads every one: its records, its chain hash, a
+    `.col`'s physical hash, the catalog against them, every snapshot's HA
+    section and manifest against the replay up to it, the audit not leading
+    the log, and, with `config`, each check's snapshot section (the store
+    restores them; None: no check, so no section is decoded). It is the
+    full read (`TenantLog(full_read=True)`, the tests' oracle) under a
+    read-only store, so it accepts exactly what a full-read start accepts.
+
+    `medium`: a read-only `DiskMedium` in production, which writes nothing
+    and takes no lock, so this runs beside `serve`. ValueError for a medium
+    with no segment: there is no log to verify.
+
+    Beside `serve`, the log moves under the read: retention deletes the
+    oldest segment, a compaction retires a `.seg`. A pass that fails with
+    WalCorrupted or FileNotFoundError is read again only if the manifest,
+    read locally before the pass and again after it, changed in presence or
+    form (or a file went while it was read again): the log's own facts then
+    say the segment went (a RetentionForced, a SegmentCompacted), and the
+    next pass reads the log they describe. After `retries` such passes,
+    WalCorrupted saying so. Options were trusting any segment that vanished
+    (an operator's `rm` would pass as retention), refusing every pass that
+    met a deletion (verify could never finish beside a busy `serve`), or
+    this: what went is accepted only when a durable fact says it went.
+    """
+    if retries < 1:
+        raise ValueError(f"retries must be at least 1, not {retries}")
+    if not any(name.startswith("wal/") for name in medium.names()):
+        raise ValueError("the medium holds no log to verify: no segment")
+    before = _layout(medium)
+    for _ in range(retries):
+        try:
+            return _verify_pass(medium, config)
+        except (WalCorrupted, FileNotFoundError) as error:
+            failure = error
+        after = _layout(medium)
+        # Moved: a file went while the manifest was read again, or both reads
+        # succeeded (or only the second did) and they differ. A second read
+        # that refuses is no evidence of a fact: the pass's refusal stands.
+        if after is _MOVING or (after is not None and after != before):
+            before = after
+            continue
+        if isinstance(failure, FileNotFoundError):
+            raise WalCorrupted(
+                f"{failure.filename}: listed, then missing when read, and no fact says it went"
+            ) from failure
+        raise failure
+    raise WalCorrupted(f"the log changed under verify {retries} times; run it again")
+
+
+# A local read that met a file listed and then gone: a deletion in progress,
+# never equal to any manifest.
+_MOVING = object()
+
+
+def _layout(medium: Medium) -> tuple[tuple[int, bool], ...] | object | None:
+    """The manifest's segments (start, compacted) as a local start reads it now;
+    `_MOVING` if a file went while it read; None if it refuses the log.
+
+    A local read (the hot tail, every older segment checked by name, form
+    and size), not a full one: it is what the facts in the hot tail say, and
+    it costs what a start costs, twice per pass at most.
+    """
+    log = TenantLog(medium)
+    try:
+        for _ in log.recover()[1]:
+            pass
+        return tuple((e.start, e.compacted) for e in log.manifest())
+    except FileNotFoundError:
+        return _MOVING
+    except WalCorrupted:
+        return None
+    finally:
+        log.close()
+
+
+def _verify_pass(medium: Medium, config: Config | None) -> VerifyReport:
+    """One full read under a read-only store: the report, or what refused it."""
+    # Fresh checks for each pass: a check is stateful (see open_tenant_store),
+    # and a pass that failed half way has fed them. Options were asking for a
+    # config per pass (a factory in the signature, for what a copy does) or
+    # copying the given one's checks, unused until here (this).
+    checks = copy.deepcopy(config.checks) if config is not None else ()
+    log = TenantLog(medium, full_read=True)
+    try:
+        TimeSeriesStore(log, checks, read_only=True)
+        starts = log.replay_starts()
+        return VerifyReport(len(starts), starts[0], log.replayed_to())
+    except MalformedState as error:
+        # As the composition root reports it (_open): damage in a snapshot.
+        raise WalCorrupted(f"snapshot: {error}") from error
+    finally:
+        log.close()
+
+
+__all__ = [
+    "Notifier",
+    "TimeSeriesStore",
+    "VerifyReport",
+    "open_memory_store",
+    "open_tenant_store",
+    "verify_log",
+]

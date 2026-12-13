@@ -383,6 +383,8 @@ class TimeSeriesStore:
         config_sha: str = "",
         retention: Retention | None = None,
         ha: HaConfig | None = None,
+        *,
+        read_only: bool = False,
     ) -> None:
         """Rebuilds the registry and all projections from the log, records the
         config and the HA config if they changed, then delivers whatever is owed.
@@ -393,8 +395,19 @@ class TimeSeriesStore:
         only. `config_sha` is the commit the checks came from, "" when none
         is known (checks built in code). `retention`: the tenant's TTL and
         disk limit, None to keep everything. `ha`: the tenant's HA pairs
-        policy (docs/adr/0034), None for HA off."""
+        policy (docs/adr/0034), None for HA off.
+
+        `read_only`: `gregoreo verify`'s store. It recovers the log and replays
+        it as any start does, the snapshot restores included (so a section a
+        check refuses is refused), and quarantines what the facts say, then
+        stops: before finish_recovery (the log's repairs), before anything
+        is written (a ConfigApplied, the audit's catch-up, retention's
+        deletions) or delivered. Every write method raises RuntimeError.
+        Options were a second replay for verify (two copies of the rules a
+        start checks, which could drift apart; verify exists to check what a
+        start does) or stopping this one early (this)."""
         self._log = log
+        self._read_only = read_only
         self._clock = clock
         self._retention = retention
         # Whether this process has logged a delivery failure at WARNING yet
@@ -677,6 +690,10 @@ class TimeSeriesStore:
         # segment, so the store's own logs never leave one; a log that does
         # still gets its checks taken out.
         self._obey(None)
+        if read_only:
+            # Everything a start checks was checked: what follows repairs
+            # and writes.
+            return
         # Nothing can refuse the log any more: now its repairs, before the
         # first write (the audit's catch-up below).
         self._log.finish_recovery()
@@ -899,6 +916,7 @@ class TimeSeriesStore:
         durable, in batch order, and transitions are delivered once for the
         whole batch.
         """
+        self._writable()
         # Decide (record), make durable (log), then change state (dispatch):
         # nothing in memory ever reflects an event a crash could take back,
         # and a rejected sample leaves no trace anywhere. Checks run here, in
@@ -1020,6 +1038,7 @@ class TimeSeriesStore:
         after the round, so the snapshot holds what the round changed. After
         a roll, retention deletes what is past the tenant's TTL.
         """
+        self._writable()
         self._deliver_round()
         # docs/adr/0027. Options for when to snapshot were before the round
         # (the round's Delivered then lands after the snapshot and is
@@ -1385,6 +1404,7 @@ class TimeSeriesStore:
     def compaction_begin(self, start: int) -> bool:
         """Open the job of segment `start`: its empty `.col` beside its `.seg`.
         False, writing nothing, unless `start` is the compactable segment."""
+        self._writable()
         # Asked of the log, the one that knows which segment is next: a
         # builder's job names the segment compactable when it was handed
         # out, and a roll or a delete since may have changed that (only a
@@ -1407,6 +1427,7 @@ class TimeSeriesStore:
         Damage in them that the log can't see here is caught by the seal, at
         the commit.
         """
+        self._writable()
         if start != self._compacting:
             return False
         self._log.write_compaction(records)
@@ -1425,6 +1446,7 @@ class TimeSeriesStore:
         compacted again. A failed write of the fact raises: the log has
         failed, as for any other write (docs/adr/0039).
         """
+        self._writable()
         if start != self._compacting:
             return False
         # The spec's two hashes agree or nothing is committed: the one the
@@ -1456,6 +1478,7 @@ class TimeSeriesStore:
     def compaction_abort(self, start: int) -> None:
         """Cancel `start`'s job: its `.col` deleted, its `.seg` kept. A no-op if
         that job is not open (cancelled already, or never begun)."""
+        self._writable()
         if start != self._compacting:
             return
         self._log.abort_compaction()
@@ -1478,6 +1501,7 @@ class TimeSeriesStore:
         for "all" (nobody has needed it yet). Matching nothing writes
         nothing and returns []. Like a batch, it delivers before returning.
         """
+        self._writable()
         if not matcher:
             raise ValueError("refusing to drop with an empty matcher: it matches every series")
         selected = self._registry.select(matcher)
@@ -1728,6 +1752,7 @@ class TimeSeriesStore:
         A test tool: production checks come only from the repo's YAML config,
         and the decisions of a check added here alone are not in the audit.
         """
+        self._writable()
         # A check added here is not a config change: no ConfigApplied, its
         # warm-up decisions discarded, its live ones delivered from now on.
         # Options were writing a ConfigApplied here too (then a runtime add
@@ -2127,7 +2152,9 @@ class TimeSeriesStore:
                 except UnknownSeries as error:
                     # Damage in the snapshot, reported as `_restore` reports a
                     # newest time of an undefined series, for the same reasons.
-                    raise MalformedState(f"newest samples: {error}") from error
+                    raise MalformedState(
+                        f"segment {first.lsn}'s newest samples: {error}"
+                    ) from error
             crossed += 1
         return crossed
 
@@ -2142,8 +2169,16 @@ class TimeSeriesStore:
         labels = self._registry.labels()
         for check in held.checks:
             # MalformedState if the section isn't what this check type writes;
-            # the composition root reports it as corruption (gregoreo/__init__).
-            check.restore(snapshot.checks[check.identity], labels)
+            # the composition root reports it as corruption (gregoreo/__init__),
+            # naming the segment whose snapshot it is: a snapshot's LSN is its
+            # segment's start. Options were the root naming it (it doesn't know
+            # which snapshot the store restored) or here, where it is known.
+            try:
+                check.restore(snapshot.checks[check.identity], labels)
+            except MalformedState as error:
+                raise MalformedState(
+                    f"segment {snapshot.lsn}'s section of {check.identity}: {error}"
+                ) from error
         # Back in configured order, as if they had never sat out; whatever was
         # quarantined meanwhile stays out. Routes are rebuilt the way
         # SeriesDefined builds them, so the restored checks get their series'
@@ -2169,7 +2204,7 @@ class TimeSeriesStore:
             # (it would also catch a bug elsewhere and call it corruption),
             # or translating here, the one place that knows the ids came
             # from a snapshot (this).
-            raise MalformedState(f"last timestamps: {error}") from error
+            raise MalformedState(f"segment {snapshot.lsn}'s last timestamps: {error}") from error
         self._open.restore(snapshot.open_alerts)
         # The snapshot is a durable record at its segment's start: with no event
         # after it (retention may have deleted all before), it is the newest.
@@ -2389,6 +2424,10 @@ class TimeSeriesStore:
                     fact.failed_lsn,
                 )
                 self._take_out(check, fact.failed_lsn, fact.error, fact.cause)
+
+    def _writable(self) -> None:
+        if self._read_only:
+            raise RuntimeError("a read-only store takes no writes")
 
     def _check_names(self) -> set[str]:
         """Names of active and quarantined checks: a quarantined check's

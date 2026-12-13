@@ -2,9 +2,11 @@
 each segment beginning with a header and a snapshot (docs/adr/0027), a closed
 one kept as a `.seg` or compacted to a `.col` (segment compaction)."""
 
+import contextlib
 import hashlib
 import itertools
 import os
+import re
 import struct
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
@@ -500,6 +502,10 @@ class TenantLog:
         # Recovery only, local: the active snapshot's manifest entries of the
         # segments it doesn't read, what _settle_forms trusts their form by.
         self._listed: dict[int, ManifestEntry] = {}
+        # Where the replay's valid records end, once it was read whole: what
+        # `verify` reports. Not the active file's `end`, which a torn tail
+        # left for finish_recovery leaves unknown until the cut.
+        self._replayed_to: int | None = None
 
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
@@ -1377,6 +1383,14 @@ class TenantLog:
             raise RuntimeError("recover first")
         return list(self._replayed)
 
+    def replayed_to(self) -> int:
+        """Once recover's events were read whole: the LSN just past the last valid
+        record, a torn tail not counted (finish_recovery cuts it, which a
+        read-only reader never calls)."""
+        if self._replayed_to is None:
+            raise RuntimeError("read every recovered event first")
+        return self._replayed_to
+
     def _refuse_audit_of_another_log(self) -> None:
         """WalCorrupted if the audit holds anything, when the log is about to be
         created (again): its first segment begun, the audit's header written.
@@ -1462,6 +1476,10 @@ class TenantLog:
 
     def _head(self, start: int, *, strict: bool) -> Snapshot | None:
         """A segment's snapshot, or None if the segment ends before its end."""
+        with _in_segment(start):
+            return self._read_head(start, strict=strict)
+
+    def _read_head(self, start: int, *, strict: bool) -> Snapshot | None:
         if start in self._cols:
             # The segment's head is in its `.col` verbatim, after COL_HEADER
             # (docs/adr/0040, "The `.col` is a record file"): read as a
@@ -1744,118 +1762,124 @@ class TenantLog:
         manifest = {e.start: e for e in self._first.manifest}
         removed: list[int] = []
         for number, start in enumerate(starts):
-            closed = number + 1 < len(starts)
-            # Closed segments strictly: nobody writes to one after the roll,
-            # so only the active segment can have been torn by a crash.
-            # Invalid bytes in a closed one (a write to the wrong file, a bad
-            # restore, disk damage) are corruption, and the file is left as
-            # it is for whoever investigates.
-            # The active one's torn tail is cut only after every check below.
-            # A `.col`'s records are its segment's, expanded: through every
-            # check below exactly as a `.seg`'s.
-            reader = SegmentReader(self._segment_records(start, closed=closed))
-            if not reader.read_head():
-                raise WalCorrupted(f"segment {start} has no complete snapshot")
-            assert reader.header is not None
-            self._check_header(reader.header, start)
-            # Like git's parent hashes: a segment glued in from a fork of
-            # this log, or replaced, doesn't hash to what its successor
-            # recorded. Detects; preventing two writers is a lease's job.
-            # The first one read too, against its own snapshot's manifest
-            # (_predecessor): its predecessor may be gone, or not read.
-            if reader.header.prev_hash != previous:
-                raise WalCorrupted(f"segment {start} does not follow the one before it")
-            if number:
-                # docs/adr/0034. Every later snapshot's HA section against
-                # the replay up to it. Not for damaged bytes: the hash chain
-                # and the frame CRCs catch those already. This catches a
-                # writer bug: a well-formed snapshot whose leaders disagree
-                # with its own log. A store restarting from it would lead
-                # differently than the live store did, and once retention
-                # deletes the segments before it, it becomes the first
-                # snapshot, the seed of the leaders, and nothing is left to
-                # contradict it. So it is caught while the log behind it
-                # still exists. Options were comparing only the newest (the
-                # one a store restarts from, but it misses an older one that
-                # retention later makes the seed) or every one (this). The
-                # cost: every snapshot is decoded at every start, not only
-                # the newest.
-                assert reader.snapshot is not None
-                head = snapshot_codec.decode(reader.snapshot)
-                leaders.agree(start, head)
-                # Like the HA section, against the replay up to it: a
-                # snapshot whose manifest is not its log's would become, once
-                # retention deletes what is before it, the one a start checks
-                # the files against, with nothing left to contradict it.
-                if head.manifest != tuple(manifest.values()):
-                    raise WalCorrupted(
-                        f"the manifest in segment {start}'s snapshot disagrees with the log "
-                        "replayed up to it"
+            # Whatever refuses the log while this segment is read names it:
+            # its frames, its `.col`, the lineage, the leaders, the catalog.
+            with _in_segment(start):
+                closed = number + 1 < len(starts)
+                # Closed segments strictly: nobody writes to one after the roll,
+                # so only the active segment can have been torn by a crash.
+                # Invalid bytes in a closed one (a write to the wrong file, a bad
+                # restore, disk damage) are corruption, and the file is left as
+                # it is for whoever investigates.
+                # The active one's torn tail is cut only after every check below.
+                # A `.col`'s records are its segment's, expanded: through every
+                # check below exactly as a `.seg`'s.
+                reader = SegmentReader(self._segment_records(start, closed=closed))
+                if not reader.read_head():
+                    raise WalCorrupted(f"segment {start} has no complete snapshot")
+                assert reader.header is not None
+                self._check_header(reader.header, start)
+                # Like git's parent hashes: a segment glued in from a fork of
+                # this log, or replaced, doesn't hash to what its successor
+                # recorded. Detects; preventing two writers is a lease's job.
+                # The first one read too, against its own snapshot's manifest
+                # (_predecessor): its predecessor may be gone, or not read.
+                if reader.header.prev_hash != previous:
+                    raise WalCorrupted(f"segment {start} does not follow the one before it")
+                if number:
+                    # docs/adr/0034. Every later snapshot's HA section against
+                    # the replay up to it. Not for damaged bytes: the hash chain
+                    # and the frame CRCs catch those already. This catches a
+                    # writer bug: a well-formed snapshot whose leaders disagree
+                    # with its own log. A store restarting from it would lead
+                    # differently than the live store did, and once retention
+                    # deletes the segments before it, it becomes the first
+                    # snapshot, the seed of the leaders, and nothing is left to
+                    # contradict it. So it is caught while the log behind it
+                    # still exists. Options were comparing only the newest (the
+                    # one a store restarts from, but it misses an older one that
+                    # retention later makes the seed) or every one (this). The
+                    # cost: every snapshot is decoded at every start, not only
+                    # the newest.
+                    assert reader.snapshot is not None
+                    head = snapshot_codec.decode(reader.snapshot)
+                    leaders.agree(start, head)
+                    # Like the HA section, against the replay up to it: a
+                    # snapshot whose manifest is not its log's would become, once
+                    # retention deletes what is before it, the one a start checks
+                    # the files against, with nothing left to contradict it.
+                    if head.manifest != tuple(manifest.values()):
+                        raise WalCorrupted(
+                            f"the manifest in segment {start}'s snapshot disagrees with the log "
+                            "replayed up to it"
+                        )
+                removed = []
+                for lsn, rtype, payload in reader.rest():
+                    events = list(decode_record(lsn, rtype, payload))
+                    for r in events:
+                        lineage.check(r)
+                        leaders.check(r)
+                        if isinstance(r.event, RetentionForced | SegmentCompacted):
+                            if (refusal := _manifest_refusal(manifest, r.event)) is not None:
+                                raise WalCorrupted(f"{refusal}, at LSN {r.lsn}")
+                            _advance(manifest, r.event)
+                        if isinstance(r.event, RetentionForced):
+                            removed.append(r.event.start)
+                        if isinstance(r.event, SegmentCompacted):
+                            facts.append(r)
+                        if not isinstance(r.event, SeriesDefined | SeriesDropped):
+                            continue
+                        seen.add(r.lsn)
+                        known = catalog.get(r.lsn)
+                        if known is None:
+                            missing.append((r.lsn, r.event))
+                        elif not _agree(known, r.event):
+                            raise WalCorrupted(f"catalog and segment disagree at LSN {r.lsn}")
+                    # After each event's own checks: a change that contradicts
+                    # the leaders is refused for that first.
+                    _caused(events)
+                    self._saw(
+                        start,
+                        (
+                            r.event.sample.timestamp
+                            for r in events
+                            if isinstance(r.event, SampleAppended)
+                        ),
                     )
-            removed = []
-            for lsn, rtype, payload in reader.rest():
-                events = list(decode_record(lsn, rtype, payload))
-                for r in events:
-                    lineage.check(r)
-                    leaders.check(r)
-                    if isinstance(r.event, RetentionForced | SegmentCompacted):
-                        if (refusal := _manifest_refusal(manifest, r.event)) is not None:
-                            raise WalCorrupted(f"{refusal}, at LSN {r.lsn}")
-                        _advance(manifest, r.event)
-                    if isinstance(r.event, RetentionForced):
-                        removed.append(r.event.start)
-                    if isinstance(r.event, SegmentCompacted):
-                        facts.append(r)
-                    if not isinstance(r.event, SeriesDefined | SeriesDropped):
-                        continue
-                    seen.add(r.lsn)
-                    known = catalog.get(r.lsn)
-                    if known is None:
-                        missing.append((r.lsn, r.event))
-                    elif not _agree(known, r.event):
-                        raise WalCorrupted(f"catalog and segment disagree at LSN {r.lsn}")
-                # After each event's own checks: a change that contradicts
-                # the leaders is refused for that first.
-                _caused(events)
-                self._saw(
-                    start,
-                    (
-                        r.event.sample.timestamp
-                        for r in events
-                        if isinstance(r.event, SampleAppended)
-                    ),
-                )
-                yield from events
-            # A closed segment ends exactly where the next one starts. Less
-            # means records are gone (its last ones, or a whole segment in
-            # between): acknowledged data lost, so corruption. Where its
-            # records end, not its file: a `.col`'s file is its own size.
-            if closed and reader.end != starts[number + 1]:
-                raise WalCorrupted(
-                    f"segment {start} ends at {reader.end}, not {starts[number + 1]}"
-                )
-            previous = chains[start] = reader.hash.digest()
-            if closed:
-                # Its entry as the roll that closed it wrote it, from what
-                # was just read: a `.seg`'s range, chain hash, newest time
-                # and size (a `.seg` holds exactly its records' bytes).
-                size = reader.end - start
-                manifest[start] = ManifestEntry(
-                    start, reader.end, previous, False, None, self._newest[start], size
-                )
+                    yield from events
+                # A closed segment ends exactly where the next one starts. Less
+                # means records are gone (its last ones, or a whole segment in
+                # between): acknowledged data lost, so corruption. Where its
+                # records end, not its file: a `.col`'s file is its own size.
+                if closed and reader.end != starts[number + 1]:
+                    raise WalCorrupted(
+                        f"segment {start} ends at {reader.end}, not {starts[number + 1]}"
+                    )
+                previous = chains[start] = reader.hash.digest()
+                if closed:
+                    # Its entry as the roll that closed it wrote it, from what
+                    # was just read: a `.seg`'s range, chain hash, newest time
+                    # and size (a `.seg` holds exactly its records' bytes).
+                    size = reader.end - start
+                    manifest[start] = ManifestEntry(
+                        start, reader.end, previous, False, None, self._newest[start], size
+                    )
         # The catalog is written after the WAL, so it can't hold a definition
         # or a drop the retained log doesn't. If it does, one of them was damaged.
         for lsn, entry in catalog.items():
             if lsn >= starts[0] and lsn not in seen:
-                raise _stray(lsn, entry)
+                # Named by the segment that should hold it: the last that
+                # starts at or before it.
+                holder = max(s for s in starts if s <= lsn)
+                raise WalCorrupted(f"segment {holder}: {_stray(lsn, entry)}")
         # The audit is written after the WAL, so it can't name an LSN the
         # log doesn't hold (docs/adr/0031). If it does, the WAL lost
         # acknowledged records, or the audit is another log's history.
         assert self._audit is not None
         if self._audit.last >= reader.end:
             raise WalCorrupted(
-                f"audit leads the log: an entry of LSN {self._audit.last}, "
-                f"the log ends at {reader.end}"
+                f"segment {starts[-1]}: audit leads the log: an entry of LSN "
+                f"{self._audit.last}, the log ends at {reader.end}"
             )
         self._settle_forms(facts, chains)
         # What a local start knows of the segments it didn't read: the
@@ -1865,6 +1889,7 @@ class TenantLog:
         self._manifest = manifest
         self._check_files(set(removed))
         self._hash, self._events_start = reader.hash, reader.events_start
+        self._replayed_to = reader.end
         self._audited = starts[-1]
         # Every check of the log passed; its repairs wait for the reader's
         # (finish_recovery), which may still refuse it. The next series ID is
@@ -1964,30 +1989,35 @@ class TenantLog:
         reader. Not its physical hash or its chain: those are `verify`'s."""
         file = self._files[start]
         if start in self._unread:
-            records = file.recover(strict=True)
-            first = next(records, None)
-            for _ in records:
-                pass
-            # And its header: what a local start trusted by name alone is this
-            # log's segment `start`. Options were frames and CRCs only (a
-            # `.col` of another log, or of another start, read through its
-            # index by `read_series` was served without a word), the whole
-            # check a replay makes (the physical hash of a `.col`, the chain
-            # to its neighbours: a full read of the segment, its neighbours'
-            # too, which is `verify`'s, on the reader's thread) or this: the
-            # header, in a record the strict read decodes anyway. A `.col`
-            # whose blocks don't hash to its fact, or a segment that breaks
-            # the chain, is still served until `verify` reads it.
-            # Not empty: its size is the manifest's (_check_files), never 0
-            # for a closed segment, and a strict read refuses bytes that hold
-            # no whole record.
-            assert first is not None
-            if start in self._cols:
-                self._check_col_header(first, start)
-            else:
-                self._check_header(decode_segment_header(*first[1:]), start)
-            self._unread.discard(start)
+            with _in_segment(start):
+                self._recover_unread(file, start)
         return file
+
+    def _recover_unread(self, file: RecordFile, start: int) -> None:
+        """Recover a segment a local start skipped, strictly, and check its header."""
+        records = file.recover(strict=True)
+        first = next(records, None)
+        for _ in records:
+            pass
+        # And its header: what a local start trusted by name alone is this
+        # log's segment `start`. Options were frames and CRCs only (a
+        # `.col` of another log, or of another start, read through its
+        # index by `read_series` was served without a word), the whole
+        # check a replay makes (the physical hash of a `.col`, the chain
+        # to its neighbours: a full read of the segment, its neighbours'
+        # too, which is `verify`'s, on the reader's thread) or this: the
+        # header, in a record the strict read decodes anyway. A `.col`
+        # whose blocks don't hash to its fact, or a segment that breaks
+        # the chain, is still served until `verify` reads it.
+        # Not empty: its size is the manifest's (_check_files), never 0
+        # for a closed segment, and a strict read refuses bytes that hold
+        # no whole record.
+        assert first is not None
+        if start in self._cols:
+            self._check_col_header(first, start)
+        else:
+            self._check_header(decode_segment_header(*first[1:]), start)
+        self._unread.discard(start)
 
     def read_series(
         self, series_ids: Collection[int], start_ts: int, end_ts: int
@@ -2240,6 +2270,25 @@ class _Leaders:
                 f"the HA leaders in segment {start}'s snapshot disagree with the log "
                 "replayed up to it"
             )
+
+
+@contextlib.contextmanager
+def _in_segment(start: int) -> Iterator[None]:
+    """WalCorrupted raised inside names segment `start`, unless it does already.
+
+    `gregoreo verify` (and a start) must say which segment failed and which
+    check: the check's message says what failed, and a frame's (the WAL's
+    "corrupted at LSN"), the lineage's or the leaders' can't know the file
+    they were read from. Options were each check taking the segment to name
+    (a parameter through the WAL's reader, the lineage, the leaders, for one
+    word in a message) or naming it where the segment is read (this).
+    """
+    try:
+        yield
+    except WalCorrupted as error:
+        if re.search(rf"\bsegment {start}\b", str(error)):
+            raise
+        raise WalCorrupted(f"segment {start}: {error}") from error
 
 
 def _caused(events: Sequence[Recorded[DomainEvent]]) -> None:

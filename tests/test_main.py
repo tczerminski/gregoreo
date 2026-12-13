@@ -315,6 +315,101 @@ def test_serve_exits_65_on_a_missing_middle_segment_and_changes_nothing(capsys, 
     assert contents(data) == before
 
 
+# --- `verify`: the full read, read-only (local recovery, "verify") ------------------------
+
+
+def _written(data: Path, segments: int = 5) -> list[int]:
+    """A closed log of `segments` segments in `data`; their starts."""
+    store = open_disk_store(data, segment_size=256)
+    t = 1
+    while len(store._log.segments()) < segments:
+        store.append({"__name__": "temp"}, t, 0.1)
+        t += 1
+    starts = [s.start for s in store._log.segments()]
+    store.close()
+    return starts
+
+
+def test_verify_exits_0_and_prints_the_range(capsys, config, data):
+    starts = _written(data)
+    before = contents(data)
+    end = starts[-1] + (data / "wal" / f"{starts[-1]:020d}.seg").stat().st_size
+    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    out, err = capsys.readouterr()
+    assert (out, err) == (f"verified {len(starts)} segments, LSN [{starts[0]}, {end})\n", "")
+    assert main(["verify", "--data", str(data)]) == 0  # the config is optional
+    assert contents(data) == before
+
+
+def test_verify_exits_65_naming_the_segment(capsys, config, data):
+    # A byte flipped in an older segment: a start passes it (name, form and
+    # size are right), verify reads it.
+    starts = _written(data)
+    path = data / "wal" / f"{starts[1]:020d}.seg"
+    damaged = bytearray(path.read_bytes())
+    damaged[len(damaged) // 2] ^= 0xFF
+    path.write_bytes(damaged)
+    before = contents(data)
+    err = refused(capsys, ["verify", "--data", str(data)], code=65)
+    assert err.startswith(f"data directory {data}: corrupted log: segment {starts[1]}: ")
+    assert contents(data) == before
+
+
+def test_verify_missing_data_exits_2_and_creates_nothing(capsys, tmp_path):
+    before = tree(tmp_path)
+    err = refused(capsys, ["verify", "--data", str(tmp_path / "nowhere")])
+    nowhere = tmp_path / "nowhere"
+    assert err == f"data directory {nowhere}: No such file or directory: {nowhere}\n"
+    assert tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("what", ["file", "empty"])
+def test_verify_of_data_with_no_log_exits_2(capsys, tmp_path, what):
+    data = tmp_path / "data"
+    data.write_text("x") if what == "file" else data.mkdir()
+    before = tree(tmp_path)
+    err = refused(capsys, ["verify", "--data", str(data)])
+    assert err.startswith(f"data directory {data}: ")
+    assert tree(tmp_path) == before
+
+
+def test_verify_with_a_bad_config_exits_2(capsys, tmp_path, config, data):
+    _written(data)
+    (config / "checks" / "bad.json").write_text("{")
+    before = tree(tmp_path)
+    err = refused(capsys, ["verify", "--data", str(data), "--config", str(config)])
+    assert err.startswith(f"config directory {config}: ")
+    err = refused(capsys, ["verify", "--data", str(data), "--config", str(tmp_path / "nowhere")])
+    assert str(tmp_path / "nowhere") in err
+    assert tree(tmp_path) == before
+
+
+def test_verify_runs_beside_serve(capsys, config, data):
+    _written(data)
+    with DiskMedium(data, base_of):  # serve's lock
+        assert main(["verify", "--data", str(data)]) == 0
+    assert capsys.readouterr().out.startswith("verified 5 segments")
+
+
+def test_an_io_error_while_verify_reads_exits_70(capsys, monkeypatch, data):
+    _written(data)
+    monkeypatch.setattr("gregoreo.__main__.verify_log", _raises(OSError(errno.EIO, "I/O error")))
+    err = refused(capsys, ["verify", "--data", str(data)], code=70)
+    assert err == f"data directory {data}: I/O error\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads anywhere")
+def test_verify_of_an_unreadable_segment_exits_2(capsys, data):
+    starts = _written(data)
+    path = data / "wal" / f"{starts[0]:020d}.seg"
+    path.chmod(0o000)
+    try:
+        err = refused(capsys, ["verify", "--data", str(data)])
+    finally:
+        path.chmod(0o644)
+    assert str(path) in err
+
+
 def test_a_port_in_use_exits_2(capsys, config, data):
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))

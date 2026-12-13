@@ -1,4 +1,5 @@
-"""`python -m gregoreo serve --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`.
+"""`python -m gregoreo serve --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`
+and `python -m gregoreo verify --data <dir> [--config <dir>]`.
 
 The process's composition (spec 2026-12-12-disk-medium-design.md, "The
 entry point"): the tenant's config from `--config` (`load_config`), its log
@@ -29,6 +30,17 @@ Exit codes:
 
 Its only output is one line on stderr once bound, `gregoreo listening on
 HOST:PORT`, which says the port when `--port 0` asked for any.
+
+`verify` reads the whole retained log in `--data` as a full-read start
+does (verify_log), on a read-only medium: it writes nothing and takes no
+lock, so it runs beside `serve`. `--config` adds each check's snapshot
+section to what is checked. Exit codes:
+- 0, and one line on stdout, `verified N segments, LSN [START, END)`.
+- 65 (EX_DATAERR) on any mismatch: one line on stderr, `data directory D:
+  corrupted log: ...`, naming the segment and the check that failed.
+- 2 for unusable arguments: `--data` missing, not a directory, not ours to
+  read, or holding no log; a bad `--config`. One line on stderr.
+- 70 for any other OSError (EIO), as for `serve`.
 """
 
 import argparse
@@ -41,7 +53,7 @@ from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
-from gregoreo import open_tenant_store
+from gregoreo import open_tenant_store, verify_log
 from gregoreo.application.delivery import Refusing
 from gregoreo.config import Config, load_config
 from gregoreo.infrastructure.compactor import disk_compactor
@@ -81,13 +93,43 @@ def main(
     run.add_argument("--data", required=True, help="the data directory; must exist")
     run.add_argument("--host", default="127.0.0.1")
     run.add_argument("--port", type=int, default=8428, help="0 for any free port")
+    check = commands.add_parser("verify", help="read the whole log and check it, read-only")
+    check.add_argument("--data", required=True, help="the data directory")
+    check.add_argument("--config", help="the tenant's config: its checks' sections are checked")
     args = parser.parse_args(argv)
     try:
-        _serve(Path(args.config), Path(args.data), args.host, args.port, on_signal)
+        if args.command == "verify":
+            config = None if args.config is None else Path(args.config)
+            print(_verify(Path(args.data), config))
+        else:
+            _serve(Path(args.config), Path(args.data), args.host, args.port, on_signal)
     except _Refused as refusal:
         print(refusal, file=sys.stderr)
         return refusal.code
     return 0
+
+
+def _verify(data: Path, config_dir: Path | None) -> str:
+    """The line `verify` prints, or a refusal (65 for a mismatch)."""
+    config = None if config_dir is None else _config(config_dir)
+    try:
+        medium = DiskMedium(data, base_of, read_only=True)
+    except OSError as error:
+        raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+    with medium:
+        try:
+            report = verify_log(medium, config)
+        except ValueError as error:  # no segment: nothing that is a log
+            raise _Refused(f"data directory {data}: {error}") from None
+        except OSError as error:
+            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+        except WalCorrupted as error:
+            # As serve reports a log it can't start on (65), with the segment
+            # and the check verify_log names.
+            raise _Refused(
+                f"data directory {data}: corrupted log: {error}", EXIT_CORRUPTED
+            ) from None
+    return f"verified {report.segments} segments, LSN [{report.start}, {report.end})"
 
 
 def _serve(

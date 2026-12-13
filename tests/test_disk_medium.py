@@ -482,3 +482,54 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path):
         assert compacted_name(partial) not in m.names()
         log.close()
     assert not [c for c in ops.calls if c[0] == "fsync" and c[1].endswith(".col")]
+
+
+# --- read-only: verify's medium, beside serve -------------------------------------------
+
+
+def _written_log(root) -> None:
+    with DiskMedium(root, base_of) as medium:
+        store = _store(medium, Clock(), segment_size=256)
+        for t in range(1, 20):
+            store.append(CPU, t, 0.5)
+        store.close()
+
+
+def test_a_read_only_medium_takes_no_lock_and_syncs_nothing(tmp_path):
+    _written_log(tmp_path)
+    with DiskMedium(tmp_path, base_of):  # a writer holds the directory
+        ops = Recording()
+        with DiskMedium(tmp_path, base_of, ops=ops, read_only=True) as medium:
+            names = medium.names()
+            for name in names:
+                medium.open(name, base_of(name)).close()
+                assert medium.size(name) == os.path.getsize(tmp_path / name)
+    assert names
+    assert [c for c, _ in ops.calls] == ["open"] * (len(names) + 1 + len(names))
+
+
+def test_a_read_only_medium_refuses_delete_and_creates_nothing(tmp_path):
+    _written_log(tmp_path)
+    before = _tree(tmp_path)
+    with DiskMedium(tmp_path, base_of, read_only=True) as medium:
+        with pytest.raises(PermissionError, match="read-only"):
+            medium.delete(AUDIT)
+        with pytest.raises(FileNotFoundError):
+            medium.open(catalog_name(10**6))
+        with pytest.raises(FileNotFoundError):
+            medium.open(segment_name(10**9), 10**9)
+    assert _tree(tmp_path) == before
+
+
+def test_a_read_only_medium_does_not_create_wal(tmp_path):
+    with DiskMedium(tmp_path, base_of, read_only=True) as medium:
+        assert medium.names() == []
+        with pytest.raises(FileNotFoundError):
+            medium.open(segment_name(0))
+    assert os.listdir(tmp_path) == []
+
+
+def test_a_read_only_medium_of_a_missing_directory_is_refused(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        DiskMedium(tmp_path / "nowhere", base_of, read_only=True)
+    assert os.listdir(tmp_path) == []

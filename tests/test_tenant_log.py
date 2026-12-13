@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 import pytest
 
-from gregoreo import open_memory_store
+from gregoreo import open_memory_store, verify_log
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     Delivered,
@@ -703,6 +703,14 @@ def _refused_at_first_read(m: MemoryMedium, start: int, match: str) -> None:
         log.close()
 
 
+def _verify_refuses(m: MemoryMedium, match: str) -> None:
+    """`verify` reads what a local start passed unread, and refuses it, changing nothing."""
+    before = snap._files(m)
+    with pytest.raises(WalCorrupted, match=match):
+        verify_log(m, None)
+    assert snap._files(m) == before
+
+
 def _patch(m: MemoryMedium, name: str, rtype: int, change) -> None:
     """Rewrite the first record of `rtype` in a file: damage the model has no CRC to catch."""
     entries = m._files[name].entries
@@ -890,6 +898,7 @@ def test_a_col_only_segment_whose_fact_has_another_hash_is_refused():
     # A local start doesn't read the `.col`: the physical hash is `verify`'s
     # to check, and the segment is served as its fact names it.
     _served_unread(m, 0)
+    _verify_refuses(m, "segment 0.*not the one compacted")
 
 
 def test_a_fact_whose_end_is_not_its_segments_is_refused():
@@ -1009,6 +1018,7 @@ def test_a_col_only_segment_of_another_log_is_refused():
     _refused_as_found(m, "another log", full_read=True)
     # A local start doesn't read it; its first reader checks the header.
     _refused_at_first_read(m, seg.second, "belongs to another log")
+    _verify_refuses(m, f"the .col of segment {seg.second} belongs to another log")
 
 
 def test_a_col_saying_another_start_is_refused():
@@ -1026,6 +1036,7 @@ def test_a_col_saying_another_start_is_refused():
     _refused_as_found(m, "says it starts at 5", full_read=True)
     # A local start doesn't read it; its first reader checks the header.
     _refused_at_first_read(m, 0, "says it starts at 5")
+    _verify_refuses(m, "the .col of segment 0 says it starts at 5")
 
 
 def test_an_empty_col_only_segment_is_refused():
@@ -1461,6 +1472,7 @@ def test_a_col_only_segment_that_breaks_the_chain_is_refused():
     # The chain is the full read's to check (`verify`): a local start, and
     # its first reader, take the `.col` as its fact names it.
     _served_unread(m, 0)
+    _verify_refuses(m, "does not follow")
 
 
 def test_hot_tail_start_is_the_newest_closed_segment():

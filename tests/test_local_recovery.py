@@ -25,7 +25,7 @@ from hypothesis import strategies as st
 from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
-from gregoreo import open_tenant_store
+from gregoreo import open_tenant_store, verify_log
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Config, Retention
 from gregoreo.domain import Labels, Sample, SeriesDefined
@@ -496,8 +496,7 @@ def test_a_damaged_older_segment_is_found_by_its_first_reader(tmp_path):
     assert path.read_bytes() == bytes(data)
 
 
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="verify_log lands with `verify`")
-def test_a_same_size_replacement_outside_the_hot_tail_is_not_caught_at_start():
+def test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone():
     # An older `.seg` swapped for another history's of the same size: a start
     # checks its name, form and size only, so it starts. `verify` reads it.
     base, other = _base(), _base(value=3.0)
@@ -506,10 +505,10 @@ def test_a_same_size_replacement_outside_the_hot_tail_is_not_caught_at_start():
     assert other.m.size(name) == m.size(name)
     m._files[name] = copied(other.m)._files[name]
     open_tenant_store(copied(m), _config(), _down(), Clock()).close()
-    from gregoreo import verify_log  # type: ignore[attr-defined]
-
-    with pytest.raises(WalCorrupted, match=str(base.older[2])):
+    before = _files(m)
+    with pytest.raises(WalCorrupted, match=f"segment {base.older[2]} does not follow"):
         verify_log(m, None)
+    assert _files(m) == before
 
 
 def test_a_same_size_replacement_inside_the_hot_tail_is_refused():

@@ -382,3 +382,92 @@ def test_a_sync_that_fails_in_recovery_poisons_the_handle(path):
         with pytest.raises(OSError, match="a sync failed"):
             call()
     log.close()
+
+
+# --- read-only: verify's handle, which writes nothing -------------------------------------
+
+
+class _Calls(FileOps):
+    """The real calls, each one's name noted, and each open's flags."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.flags: list[int] = []
+
+    def open(self, path, flags, mode=0o644):
+        self.flags.append(flags)
+        return super().open(path, flags, mode)
+
+    def fsync(self, fd):
+        self.calls.append("fsync")
+        super().fsync(fd)
+
+    def truncate(self, fd, size):
+        self.calls.append("truncate")
+        super().truncate(fd, size)
+
+    def sync_directory(self, path):
+        self.calls.append("sync_directory")
+        super().sync_directory(path)
+
+
+def _written(path, *payloads: bytes) -> None:
+    log = WriteAheadLog(path)
+    list(log.recover())
+    for payload in payloads:
+        log.append(1, payload)
+    log.close()
+
+
+def test_a_read_only_log_opens_without_writing_and_never_creates(path):
+    with pytest.raises(FileNotFoundError):
+        WriteAheadLog(path, read_only=True)
+    assert not path.exists()
+    _written(path, b"a", b"b")
+    ops = _Calls()
+    log = WriteAheadLog(path, ops=ops, read_only=True)
+    try:
+        assert [p for _, _, p in log.recover()] == [b"a", b"b"]
+        assert [p for _, _, p in log.read()] == [b"a", b"b"]
+        assert log.end == path.stat().st_size
+    finally:
+        log.close()
+    # O_RDONLY, no create: and no sync, since durability is the writer's
+    # business and a sync is a write to the drive's cache.
+    assert all(f & (os.O_RDWR | os.O_WRONLY | os.O_CREAT) == 0 for f in ops.flags)
+    assert ops.calls == []
+
+
+def test_a_read_only_log_refuses_append_and_cut_tail(path):
+    _written(path, b"a")
+    with open(path, "ab") as raw:
+        raw.write(b"torn")
+    before = path.read_bytes()
+    log = WriteAheadLog(path, read_only=True)
+    try:
+        assert [p for _, _, p in log.recover(cut=False)] == [b"a"]
+        with pytest.raises(PermissionError, match="read-only"):
+            log.cut_tail()
+        with pytest.raises(PermissionError, match="read-only"):
+            log.cut_tail(0)
+        with pytest.raises(PermissionError, match="read-only"):
+            log.append(1, b"b")
+        # A torn tail that recover would cut: refused rather than cut.
+        with pytest.raises(PermissionError, match="read-only"):
+            list(log.recover())
+    finally:
+        log.close()
+    assert path.read_bytes() == before
+
+
+def test_a_read_only_log_refuses_a_cut_with_no_tail(path):
+    # Nothing to cut: still refused, so a caller never takes a read-only
+    # handle for one it may write through.
+    _written(path, b"a")
+    log = WriteAheadLog(path, read_only=True)
+    try:
+        list(log.recover())
+        with pytest.raises(PermissionError, match="read-only"):
+            log.cut_tail()
+    finally:
+        log.close()
