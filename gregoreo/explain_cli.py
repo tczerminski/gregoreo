@@ -160,7 +160,7 @@ def episode(answer: dict) -> str:
     lines.append("definitions")
     lines += [f"  {identity}  {_definition_text(entry)}" for identity, entry in definitions.items()]
     lines.append("facts")
-    lines += [changed_line(row) if "change" in row else _fact_line(row) for row in answer["facts"]]
+    lines += [_row(row) for row in answer["facts"]]
     if answer["deliveries"]:
         lines.append("deliveries")
         lines += [delivery_line(row) for row in answer["deliveries"]]
@@ -184,10 +184,30 @@ def delivery_line(row: dict) -> str:
     return line
 
 
+def _row(row: dict) -> str:
+    """A fact of an episode as a line of its chronology.
+
+    A removal is in an episode only as the effect of the config right above
+    it (ShardView._removed puts the two together, in the audit's order), so
+    it reads as that step's indented sub-line, closing the alert under the
+    step's `from`, rather than as a row of an old identity after the change.
+    Options were moving it above the config (out of the audit's order, which
+    is the truth), a row of its own (one step read as two, the second under
+    the old identity after the change), or the sub-line (this). It keeps its
+    kind, so the JSON row it shows is named; it has no time of its own."""
+    if "change" in row:
+        return changed_line(row)
+    if row["kind"] == "check_removed":
+        return f"      closed the alert under {row['identity']} (check_removed)"
+    return _fact_line(row)
+
+
 def changed_line(row: dict) -> str:
     """A config that moved the episode to another identity, or removed it: a step
-    of the chronology, with what changed (or which definition isn't known).
-    Rows above it read under its `from`, rows below it under its `to`."""
+    of the chronology, with what changed (or which definition isn't known),
+    `absent` for a key one definition doesn't have. Rows above it read under
+    its `from`; the removal it made, its sub-line below it, names `from`;
+    rows after that read under its `to`."""
     change = row["change"]
     if change["to"] is None:
         step = f"config removed {change['from']}"
@@ -196,13 +216,16 @@ def changed_line(row: dict) -> str:
     line = f"  LSN {row['lsn']}  {step} ({row['role']})  {_time(row['at'], row['clock'])}"
     if change["difference"]:
         moves = (
-            f"{d['key']} {_inline(d['before'])} -> {_inline(d['after'])}"
-            for d in change["difference"]
+            f"{d['key']} {_side(d, 'before')} -> {_side(d, 'after')}" for d in change["difference"]
         )
         line += "  " + ", ".join(moves)
     elif change["note"] is not None:
         line += "  " + change["note"]
     return line
+
+
+def _side(difference: dict, side: str) -> str:
+    return "absent" if difference["absent"] == side else _inline(difference[side])
 
 
 def _fact_line(row: dict) -> str:

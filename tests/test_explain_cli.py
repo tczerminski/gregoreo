@@ -19,6 +19,7 @@ from gregoreo.__main__ import main
 from gregoreo.application.evidence import check, evidence
 from gregoreo.config import load_config
 from gregoreo.domain import Labels
+from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.domain.episodes import group_key
 from gregoreo.domain.ha import HaConfig
 from gregoreo.explain_cli import changed_line, delivery_line, parse_group
@@ -444,10 +445,63 @@ def test_group_by_labels_explains_that_groups_newest_episode(capsys, data):
         assert json.loads(out)["opened"]["lsn"] == second.opening_lsn
 
 
-def test_a_label_set_with_no_episode_exits_1(capsys, data):
-    code, out, err = run(capsys, "hot", "--group", "host=b", "--data", str(data))
+def test_a_label_set_with_no_episode_exits_1_naming_the_labels_a_group_needs(capsys, data):
+    code, out, err = run(capsys, "hot", "--group", "job=a", "--data", str(data))
     assert (code, out) == (1, "")
-    assert err == f"check 'hot' has no episode of group {{host=\"b\"}} in the audit of {data}\n"
+    assert err == (
+        f"check 'hot' has no episode of group {{job=\"a\"}} in the audit of {data};"
+        " a group gives every label the check groups by (host), name= for one a series lacks\n"
+    )
+
+
+def test_a_series_without_a_grouping_label_is_found_by_name_equals_nothing(capsys, tmp_path):
+    """The check groups by host; a series with no host is the group whose host
+    is "", which `host=` names."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        opened = store.append({"__name__": "temp"}, 1_000, 0.95)
+    code, out, _ = run(capsys, "hot", "--group", "host=", "--data", str(data), "--json")
+    assert code == 0
+    found = json.loads(out)
+    assert (found["opened"]["lsn"], found["group"]) == (opened, {"host": ""})
+
+
+def test_a_check_grouping_by_no_label_has_one_group_and_says_so(capsys, tmp_path):
+    data = tmp_path / "data"
+    alone = ThresholdCheck("hot", {"__name__": "temp"}, 0.9)
+    with open_disk_store(data, [alone], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    code, _, err = run(capsys, "hot", "--group", "host=a", "--data", str(data))
+    assert code == 1
+    assert err.endswith(
+        "; a group gives every label the check groups by (none: its one group is {}),"
+        " name= for one a series lacks\n"
+    )
+    code, out, _ = run(capsys, "hot", "--group", "{}", "--data", str(data), "--json")
+    assert (code, json.loads(out)["group"]) == (0, {})
+
+
+def test_versions_that_group_differently_are_each_named(capsys, tmp_path):
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        store.append(A, 2_000, 0.1)
+    by_job = ThresholdCheck("hot", {"__name__": "temp"}, 0.9, independent_by=["host", "job"])
+    with open_disk_store(data, [by_job], Receipts(), lambda: WALL) as store:
+        store.append(A, 3_000, 0.95)
+    code, _, err = run(capsys, "hot", "--group", "host=b", "--data", str(data))
+    assert code == 1
+    assert "check groups by (host or host, job)," in err
+
+
+def test_a_label_set_for_a_check_with_no_episode_names_no_labels(capsys, tmp_path):
+    """A check that never fired has no group to learn its labels from."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.1)
+    code, _, err = run(capsys, "hot", "--group", "host=a", "--data", str(data))
+    assert code == 1
+    assert err == f"check 'hot' has no episode of group {{host=\"a\"}} in the audit of {data}\n"
 
 
 def test_a_malformed_label_set_exits_2(capsys, data):
@@ -518,9 +572,11 @@ def test_a_time_is_exact_to_the_millisecond():
     assert "data time 2025-12-06T05:46:40.999Z" in delivery_line(row)
 
 
-def test_a_removal_row_has_no_time_of_its_own(capsys, tmp_path):
-    """A version change: the old identity's removal carries no time (its config,
-    the row before it, does), and the text says so rather than inventing one."""
+def test_the_removal_a_config_made_is_a_sub_line_of_its_step(capsys, tmp_path):
+    """A version change the alert goes on through: the old identity's removal is
+    the config's own effect, so it reads inside the change step, indented
+    under it, with no time of its own (the config's line has it), and the
+    announcement under the new identity follows as a row of its own."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
@@ -529,16 +585,20 @@ def test_a_removal_row_has_no_time_of_its_own(capsys, tmp_path):
         pass
     code, out, _ = run(capsys, "hot", "--group", KEY_A, "--data", str(data))
     assert code == 0
-    [removal] = [line for line in out.splitlines() if " check_removed " in line]
-    assert removal.endswith(
-        f'check_removed (cause)  no time  identity="hot@{hot().version}" cause="removed"'
-    )
+    lines = out.splitlines()
+    rows = lines[lines.index("facts") + 1 : lines.index("deliveries")]
+    old, new = f"hot@{hot().version}", f"hot@{moved.version}"
+    assert f"config changed {old} -> {new} (cause)" in rows[1]
+    assert rows[2] == f"      closed the alert under {old} (check_removed)"
+    assert f'identity="{new}"' in rows[3] and 'cause="config"' in rows[3]
+    assert " check_removed (" not in out  # never a row of its own
 
 
 def test_a_config_change_is_a_step_between_the_rows_it_separates(capsys, tmp_path):
     """hot(0.5) fires on 0.6; a config moves hot to 0.9, under which 0.6 fires
-    nothing. The text reads in order: the opening under hot@old, the change
-    (saying the old definition is not recorded), then the removal it made.
+    nothing. The text reads in order: the opening under hot@old, then the
+    change (saying the old definition is not recorded) with the removal it
+    made inside it, as its indented sub-line.
     The 0.9 definition shows only under hot@new, in the change's line."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot(0.5)], Receipts(), lambda: WALL) as store:
@@ -555,14 +615,15 @@ def test_a_config_change_is_a_step_between_the_rows_it_separates(capsys, tmp_pat
     assert code == 0
     lines = out.splitlines()
     rows = lines[lines.index("facts") + 1 : lines.index("deliveries")]
-    assert [row.split("  ")[2] for row in rows] == [
+    # The audit's order, which is the truth: the removal is the change's own
+    # effect, under `from`, so it reads inside the step, not after it.
+    assert [row.split("  ")[2] for row in rows[:2]] == [
         "transition (cause)",
         f"config changed {old} -> {new} (cause)",
-        "check_removed (cause)",
     ]
     assert rows[0].startswith(f"  LSN {opened}  ") and f'identity="{old}"' in rows[0]
     assert rows[1].endswith(f"definition before: not recorded ({old})")
-    assert f'identity="{old}"' in rows[2]
+    assert rows[2:] == [f"      closed the alert under {old} (check_removed)"]
     under = [line for line in lines if line.startswith("            under ")]
     assert under == [
         f"            under {old}: definition not recorded: no config given here defines {old}"
@@ -592,8 +653,15 @@ def test_the_text_of_a_change_says_what_changed_and_of_a_removal_to_nothing():
                 "from": "hot@a",
                 "to": "hot@b",
                 "difference": [
-                    {"key": "threshold", "before": 0.5, "after": 0.9},
-                    {"key": "max_gap", "before": None, "after": 60_000},
+                    {"key": "threshold", "before": 0.5, "after": 0.9, "absent": None},
+                    {"key": "max_gap", "before": None, "after": 60_000, "absent": None},
+                    {
+                        "key": "independent_by",
+                        "before": None,
+                        "after": ["host"],
+                        "absent": "before",
+                    },
+                    {"key": "debounce", "before": 3, "after": None, "absent": "after"},
                 ],
                 "note": None,
             },
@@ -601,7 +669,8 @@ def test_the_text_of_a_change_says_what_changed_and_of_a_removal_to_nothing():
     )
     assert from_text == (
         "  LSN 300  config changed hot@a -> hot@b (cause)  wall time 2025-12-06T05:46:40.000Z"
-        "  threshold 0.5 -> 0.9, max_gap null -> 60000"
+        '  threshold 0.5 -> 0.9, max_gap null -> 60000, independent_by absent -> ["host"],'
+        " debounce 3 -> absent"
     )
     gone = changed_line(
         {

@@ -179,9 +179,9 @@ from gregoreo.application.facts import (
     drop_object,
     error_text,
     fact,
+    failure_object,
     inputs,
     labels_object,
-    number,
     position_object,
     transition_clock,
 )
@@ -302,11 +302,23 @@ def _change(episode: Episode, config: ConfigEntry, definitions: Definitions) -> 
     """What a config in the episode changed for it: a step of its chronology,
     from the identity it removed to the one it runs, or to none.
 
-    A config is in an episode only with the removal it made at its LSN
-    (ShardView._removed): the removal names the identity it ends. Rows before
-    the config read under `from`, rows after it under `to`. `difference`
-    lists the definition's keys whose values differ, when both definitions
-    are known; `note` says which is not recorded when one isn't.
+    A config is in an episode only with the removal it made at its LSN, right
+    after it (ShardView._removed), and the facts keep the audit's order,
+    which is the truth. So: rows before the change read under `from`; the
+    removal the change makes names `from` (it is the change's own effect,
+    closing the alert under the old identity); rows after it read under
+    `to`. The text shows that removal inside the step (explain_cli).
+
+    `difference` lists the definition's keys whose values differ, when both
+    definitions are known: `{key, before, after, absent}`, `absent` naming
+    the side ("before" or "after") that has no such key, whose value then
+    reads null, or null when both have it. An absent key is not an explicit
+    null (a check grouping by no label omits `independent_by`; the hashes
+    differ), and a bare null would say they are the same. Options were
+    leaving the absent side's key out (a key that is sometimes there) or a
+    marker string in the value (a string a definition could hold);
+    `absent` beside them keeps both values one shape. `note` says which
+    definition is not recorded when one isn't.
     """
     removal = next(
         entry
@@ -320,9 +332,9 @@ def _change(episode: Episode, config: ConfigEntry, definitions: Definitions) -> 
         before, after = definitions(before_id), definitions(after_id)
         if before is not None and after is not None:
             difference = [
-                {"key": key, "before": before.get(key), "after": after.get(key)}
+                _differs(key, before.get(key, _ABSENT), after.get(key, _ABSENT))
                 for key in sorted(before.keys() | after.keys())
-                if before.get(key) != after.get(key)
+                if before.get(key, _ABSENT) != after.get(key, _ABSENT)
             ]
         elif before is None and after is None:
             note = f"definitions before and after: not recorded ({before_id}, {after_id})"
@@ -331,6 +343,21 @@ def _change(episode: Episode, config: ConfigEntry, definitions: Definitions) -> 
         else:
             note = f"definition after: not recorded ({after_id})"
     return {"from": before_id, "to": after_id, "difference": difference, "note": note}
+
+
+_ABSENT = object()
+"""A key a definition doesn't have: unequal to every value, null included."""
+
+
+def _differs(key: str, before: object, after: object) -> Json:
+    # Both absent never differ, so at most one side is.
+    absent = "before" if before is _ABSENT else "after" if after is _ABSENT else None
+    return {
+        "key": key,
+        "before": None if before is _ABSENT else before,
+        "after": None if after is _ABSENT else after,
+        "absent": absent,
+    }
 
 
 def _opened(episode: Episode) -> Json:
@@ -546,20 +573,14 @@ def _problem(problem: Problem) -> Json:
     alerts, pending notifications), which the fold does not hold (see
     `_blocked_by`); the fact, and the alerts it blocks or froze, are what
     the audit can show."""
-    cause = problem.cause
     return {
         "id": problem.id,
         "kind": problem.kind,
         "subject": problem.subject,
         "since": {"lsn": problem.since_lsn, "at": problem.since_at, "clock": "wall"},
-        "cause": None
-        if cause is None
-        else {
-            "lsn": cause.lsn,
-            "labels": labels_object(cause.labels),
-            "timestamp": cause.timestamp,
-            "value": number(cause.value),
-        },
+        # `failure`, as the quarantine's row says it: `/status` calls it
+        # `cause`, which in these answers is always a word of CAUSES.
+        "failure": failure_object(problem.cause),
         "error": error_text(problem.error),
     }
 

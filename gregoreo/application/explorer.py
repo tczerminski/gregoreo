@@ -70,8 +70,10 @@ class Explorer:
 
         By identity, never by name: the version is the hash of the definition,
         so a match is the definition that decided, and a config that drifted
-        (the same name, another definition) has no match. Which identity to
-        ask for, the one the newest config runs, is the evidence's rule
-        (evidence.py, `_definition`).
+        (the same name, another definition) has no match. The evidence asks
+        for every identity an episode names (each decision's, and the one a
+        config change moved it to) and keeps the answers in its per-identity
+        `definitions` map, each with its source or a note saying it is not
+        recorded (evidence.py, `_definitions`).
         """
         return self._definitions.get(identity)

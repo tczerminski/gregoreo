@@ -19,8 +19,12 @@ The rules every row keeps:
 - **Numbers are JSON numbers**; NaN and the infinities are the strings
   "NaN", "+Inf" and "-Inf", as `/status` writes them.
 - **Labels are objects** of name to value, `__name__` included.
-- **One shape per key**: a key is always there, null when it has nothing
-  (as `/status`'s `cause`), so a client never tests for a key.
+- **One shape per key**: a key is always there, null when it has nothing,
+  so a client never tests for a key; and a key has one type wherever it
+  appears. `cause` is always a word of CAUSES (what decided a decision); a
+  quarantine's failing sample, an object, is `failure` (`failure_object`).
+  Options were `/status`'s name for it, `cause` (one key, two types: a
+  client switching on `cause` meets an object), or its own name (this).
 """
 
 import math
@@ -46,7 +50,7 @@ from gregoreo.domain.audit import (
 from gregoreo.domain.checks.base import Cause
 from gregoreo.domain.delivery import Delivery
 from gregoreo.domain.episodes import ClosedBy, Position
-from gregoreo.domain.events import ErrorValue
+from gregoreo.domain.events import ErrorValue, QuarantineCause
 from gregoreo.domain.labels import Labels
 
 type Json = dict[str, object]
@@ -211,21 +215,13 @@ def _fields(entry: AuditEntry) -> tuple[int | None, str | None, Json]:
             )
             return applied.at, "wall", {"config": policy}
         case CheckQuarantinedEntry(fact=quarantined):
-            cause = quarantined.cause
             return (
                 quarantined.at,
                 "wall",
                 {
                     "identity": quarantined.identity,
                     "failed_lsn": quarantined.failed_lsn,
-                    "cause": None
-                    if cause is None
-                    else {
-                        "lsn": cause.lsn,
-                        "labels": labels_object(cause.labels),
-                        "timestamp": cause.timestamp,
-                        "value": number(cause.value),
-                    },
+                    "failure": failure_object(quarantined.cause),
                     "error": error_text(quarantined.error),
                 },
             )
@@ -286,6 +282,19 @@ def _sample(sample: DecidingSample, timestamp: int) -> Json:
         "labels": labels_object(sample.labels),
         "value": number(sample.value),
         "timestamp": timestamp,
+    }
+
+
+def failure_object(failing: QuarantineCause | None) -> Json | None:
+    """The sample a check failed on, as a quarantine (and its problem) says it:
+    `failure`, never `cause`, which is always a word of CAUSES."""
+    if failing is None:
+        return None
+    return {
+        "lsn": failing.lsn,
+        "labels": labels_object(failing.labels),
+        "timestamp": failing.timestamp,
+        "value": number(failing.value),
     }
 
 

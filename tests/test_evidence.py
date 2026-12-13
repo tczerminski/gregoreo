@@ -17,6 +17,7 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
@@ -32,6 +33,7 @@ from gregoreo.application.evidence import (
 from gregoreo.application.explorer import Explorer
 from gregoreo.application.facts import (
     CAUSES,
+    cause_of,
     cause_of_closing,
     error_text,
     fact,
@@ -63,7 +65,7 @@ from gregoreo.domain.audit import (
 )
 from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.domain.checks.base import Cause
-from gregoreo.domain.episodes import group_key
+from gregoreo.domain.episodes import ClosedBy, group_key
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.shard_view import ShardView
 from gregoreo.infrastructure.audit_follower import AuditFollower
@@ -127,7 +129,21 @@ def explain(explorer: Explorer, episode) -> dict:
     for decision in decisions:
         assert decision["cause"] in CAUSES
         assert decision["identity"] in found["definitions"]
+    assert_one_cause_vocabulary(found)
     return found
+
+
+def assert_one_cause_vocabulary(answer) -> None:
+    """One key, one shape: wherever an answer says `cause`, it is a word of
+    CAUSES, never an object (a quarantine's failing sample is `failure`)."""
+    if isinstance(answer, dict):
+        for key, value in answer.items():
+            if key == "cause":
+                assert value in CAUSES, value
+            assert_one_cause_vocabulary(value)
+    elif isinstance(answer, list):
+        for value in answer:
+            assert_one_cause_vocabulary(value)
 
 
 def position(episode, i: int) -> dict:
@@ -382,7 +398,7 @@ def test_a_change_between_two_known_definitions_lists_what_changed():
         firing(3, version="v2", cause=Cause.CONFIG),
     )
     known = {
-        "cpu@v1": {"type": "threshold", "threshold": 0.5, "matcher": {"a": "b"}},
+        "cpu@v1": {"type": "threshold", "threshold": 0.5, "max_gap": None, "matcher": {"a": "b"}},
         "cpu@v2": {"type": "threshold", "threshold": 0.9, "max_gap": 60_000, "matcher": {"a": "b"}},
     }
     [episode] = view.episodes("cpu")
@@ -392,12 +408,36 @@ def test_a_change_between_two_known_definitions_lists_what_changed():
         "from": "cpu@v1",
         "to": "cpu@v2",
         "difference": [
-            {"key": "max_gap", "before": None, "after": 60_000},
-            {"key": "threshold", "before": 0.5, "after": 0.9},
+            {"key": "max_gap", "before": None, "after": 60_000, "absent": None},
+            {"key": "threshold", "before": 0.5, "after": 0.9, "absent": None},
         ],
         "note": None,
     }
     assert [e["source"] for e in found["definitions"].values()] == ["config", "config"]
+
+
+def test_a_key_one_definition_omits_is_absent_not_null():
+    """A definition without independent_by (a check grouping by no label omits
+    it) and one with it: the key is absent before, which null would hide; an
+    explicit null against an absent key is a difference too (the hashes differ)."""
+    view = fold(
+        config(1, "cpu@v1"),
+        firing(2),
+        config(3, "cpu@v2"),
+        removed(3),
+        firing(3, version="v2", cause=Cause.CONFIG),
+    )
+    known = {
+        "cpu@v1": {"threshold": 0.5, "debounce": None},
+        "cpu@v2": {"threshold": 0.5, "independent_by": ["host"]},
+    }
+    [episode] = view.episodes("cpu")
+    found = evidence(view, "cpu", episode.group_key, 2, known.get)
+    assert found is not None
+    assert found["facts"][1]["change"]["difference"] == [
+        {"key": "debounce", "before": None, "after": None, "absent": "after"},
+        {"key": "independent_by", "before": None, "after": ["host"], "absent": "before"},
+    ]
 
 
 def test_a_change_to_an_unrecorded_new_definition_says_so():
@@ -583,13 +623,13 @@ def test_causes_are_one_closed_vocabulary():
     """What decided a transition (Cause) and what closed an episode (ClosedBy)
     map into one set, and nothing else is ever said."""
     assert CAUSES == ("sample", "config", "series_dropped", "removed")
+    # From the types, not a copy of them: a new Cause or ClosedBy fails here
+    # until it is mapped into CAUSES.
     for cause in Cause:
-        assert cause.value in CAUSES
-    assert [cause_of_closing(by) for by in ("sample", "drop", "removed")] == [
-        "sample",
-        "series_dropped",
-        "removed",
-    ]
+        assert cause_of(resolved(1, cause=cause)) == cause.value  # each its own word
+    assert cause_of(removed(1)) == "removed"
+    closings = {by: cause_of_closing(by) for by in get_args(ClosedBy.__value__)}
+    assert closings == {"sample": "sample", "drop": "series_dropped", "removed": "removed"}
     with pytest.raises(KeyError):
         cause_of_closing("config")  # type: ignore[arg-type]
 
@@ -653,7 +693,7 @@ def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data):
         "position": position(episode, 1),
         "identity": f"nanny@{nanny().version}",
         "failed_lsn": failed,
-        "cause": {"lsn": failed, "labels": A, "timestamp": 2_000, "value": "NaN"},
+        "failure": {"lsn": failed, "labels": A, "timestamp": 2_000, "value": "NaN"},
         "error": "ZeroDivisionError: bug in nanny",
     }
     assert found["frozen_since"] == {
@@ -979,10 +1019,11 @@ def test_the_shard_says_what_burns_and_what_is_broken(data):
             "kind": "delivery_failing",
             "subject": "notifier",
             "since": {"lsn": failing.since_lsn, "at": WALL, "clock": "wall"},
-            "cause": None,
+            "failure": None,
             "error": "NotifierUnavailable: the pager is down",
         }
     ]
+    assert_one_cause_vocabulary(found)
     assert found["pending"] == PENDING
     assert failed is not None
 
@@ -1001,11 +1042,12 @@ def test_a_quarantined_check_and_its_problem_with_a_nan_cause(data):
             "kind": "check_quarantined",
             "subject": f"nanny@{nanny().version}",
             "since": {"lsn": problem.since_lsn, "at": WALL, "clock": "wall"},
-            "cause": {"lsn": failed, "labels": A, "timestamp": 2_000, "value": "NaN"},
+            "failure": {"lsn": failed, "labels": A, "timestamp": 2_000, "value": "NaN"},
             "error": "ZeroDivisionError: bug in nanny",
         }
     ]
     assert json.loads(json.dumps(found, allow_nan=False)) == found
+    assert_one_cause_vocabulary(found)
 
 
 # The timeline, and every fact kind it can hold.

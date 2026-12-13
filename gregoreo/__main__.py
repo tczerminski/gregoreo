@@ -67,13 +67,16 @@ the check's episodes, newest first, one line each with its group key; with
 `--group` it explains that group's newest episode, or the one that opened
 at `--opened`; GROUP is the key the listing shows or the group's labels
 (`host=a,job=api`, `{host="a"}`). `--json` prints the answer the query API serves (the check,
-or the episode's evidence) instead of text. `--config` gives the definition
-of what runs, when its identity is what the newest config names. Exit codes:
+or the episode's evidence) instead of text. `--config` gives definitions:
+the answer's `definitions` map has an entry per identity its decisions
+name, the config's definition when the config defines exactly that
+identity, else a note saying it is not recorded. Exit codes:
 - 0, and the answer on stdout.
 - 1 for a check no fact names, or a group or opening LSN with no episode,
   or an audit with no facts yet (no audit.log at all, or only its header):
-  one line on stderr. Not 2: the arguments are well formed, the audit
-  just holds no such thing (yet).
+  one line on stderr. A label set with no episode also names the labels
+  the check groups by, every one of which a group gives. Not 2: the
+  arguments are well formed, the audit just holds no such thing (yet).
 - 2 for unusable arguments: a `--group` that is neither a key nor a label set, `--opened`
   without `--group`, a `--data` that is missing or not a directory, a bad
   `--config`. One line on stderr.
@@ -100,6 +103,7 @@ from gregoreo.application.evidence import check as check_answer
 from gregoreo.application.evidence import evidence
 from gregoreo.application.explorer import Explorer
 from gregoreo.config import Config, load_config
+from gregoreo.domain.episodes import Episode
 from gregoreo.domain.labels import Labels
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.compactor import disk_compactor
@@ -283,7 +287,10 @@ def _answer(
     # The newest episode of the group, or the one that opened at --opened.
     lsns = [e.opening_lsn for e in view.episodes(name) if e.group_key == key]
     if not lsns:
-        raise _Refused(f"check {name!r} has no episode of group {shown} in the audit of {data}", 1)
+        hint = "" if labels is None else _grouping(view.episodes(name))
+        raise _Refused(
+            f"check {name!r} has no episode of group {shown} in the audit of {data}{hint}", 1
+        )
     lsn = lsns[-1] if opened is None else opened
     answer = evidence(view, name, key, lsn, explorer.definition)
     if answer is None:
@@ -293,6 +300,26 @@ def _answer(
             1,
         )
     return explain_text.as_json(answer) if as_json else explain_text.episode(answer)
+
+
+def _grouping(episodes: Sequence[Episode]) -> str:
+    """What a label set must give to name one of the check's groups: every label
+    it groups by (its `independent_by`), `name=` for one a series lacks.
+
+    Learned from the episodes' groups, which hold every grouping label (a
+    missing one as ""): the audit records no definition, and `--config` may
+    be absent or drifted. Each version's labels when versions differ; nothing
+    when the check never fired, as there is no group to learn them from.
+    Options were saying only "no episode" (a reader who wrote `host=a` for a
+    check grouping by host and job is left guessing) or the labels (this).
+    """
+    sets = sorted({tuple(name for name, _ in e.group.pairs) for e in episodes})
+    if not sets:
+        return ""
+    named = " or ".join(", ".join(names) or "none: its one group is {}" for names in sets)
+    return (
+        f"; a group gives every label the check groups by ({named}), name= for one a series lacks"
+    )
 
 
 def _ingest(
