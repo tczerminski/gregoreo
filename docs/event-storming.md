@@ -110,8 +110,10 @@ At least once (ADR 0006). Who was told, how, where and when is a domain
 fact (ADR 0017), so delivery progress lives in the log, not in a file.
 Planned: delivery moves to its own `deliver` process, which reads decisions
 from the WAL's tail and reports `Delivered` back to `ingest`, the single
-writer. That keeps every wall-clock timer (retries, later escalations) out
-of `ingest`, which runs on data time (ADR 0032's amendment of 2026-12-13).
+writer. That keeps every wall-clock timer (retries) out of `ingest`,
+whose checks run on data time (ADR 0032's amendment of 2026-12-13);
+later escalations are checks timed by the wall-clock ticks `deliver`
+reports (ADR 0044).
 
 ```mermaid
 flowchart LR
@@ -433,10 +435,10 @@ events, not only samples, ending in the one threshold phase machine (ADR
 0043). Time comes only from facts in the log: samples; the watermark,
 which says how much data has arrived (late samples, `absent`); and
 wall-clock ticks, which `deliver` reports and which say how much time
-has passed for people (escalation). So all of them replay the same. Configs go through
-an analyzer that returns every diagnostic at once; `ingest` refuses
-through it, CI runs it, and a backtest replays the WAL with a proposed
-config to show which decisions would change.
+has passed for people (escalation). So all of them replay the same.
+Configs go through an analyzer that returns every diagnostic at once;
+`ingest` refuses through it, CI runs it, and a backtest replays the WAL
+with a proposed config to show which decisions would change.
 
 ```mermaid
 flowchart LR

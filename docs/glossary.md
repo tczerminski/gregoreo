@@ -255,7 +255,9 @@ after the window's first). In a check file, an integer is a count and a
 string like `"30s"` a duration. Counted **per series**: each series has
 its own window, so `debounce: 3` means three samples of that series. A
 NaN neither counts nor breaks a window; a gap past `max_gap` restarts it
-at 1. → [ADR 0043](adr/0043-one-check-type.md),
+at 1. A window counts at most `MAX_SAMPLES` (2^32 - 1, a u32 in the
+snapshot state), so `Samples(n)` and the config refuse a larger n, and a
+`Duration` window's count stops there. → [ADR 0043](adr/0043-one-check-type.md),
 [ADR 0005](adr/0005-data-time-in-checks.md),
 [`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
 [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py)
@@ -501,7 +503,8 @@ files against it. → [ADR 0042](adr/0042-local-recovery.md), "The manifest"
 **Marble diagram (`marble` block).** A picture of a check's phase machine
 in a Markdown file: a fenced block with the language `marble`, one row per
 line (`check:`, `series:`, `t:`, `value:`, then the expected `count:`,
-`phase:`, `notify:`), one column per sample. A test feeds the `value:` row
+`phase:`, `notify:`; `●` the alert fired, `○` it resolved), one column
+per sample. A test feeds the `value:` row
 to a real `ThresholdCheck` and fails, naming file, line and column, when
 the diagram claims something the check does not do. →
 [checks.md](checks.md#the-phase-machine-drawn),
@@ -818,8 +821,10 @@ ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
 **Wall-clock tick (planned).** A fact in the log that says "the wall clock
-read T", reported to `ingest` by `deliver` (the only process with a wall
-clock), for example every 10 s per tenant. Escalation ("nobody
+read T", reported to `ingest` by `deliver`, for example every 10 s per
+tenant. The only wall time a check can see: no check in `ingest` reads a
+wall clock, and `ingest`'s own uses of one (the TTL, the future margin,
+the `at` stamps; ADR 0029) decide nothing a check sees. Escalation ("nobody
 acknowledged in 15 min") is a check over delivery facts timed by these
 ticks, never by a timer, so it replays and backtests like any decision.
 Not the *watermark*: a tick measures how much time has passed for people,
@@ -829,7 +834,9 @@ ticks. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "
 **Watermark (planned).** A fact in the log that says a tenant's data time
 has reached T, so no samples older than T minus the allowed lateness are
 expected. It is how gregoreo can tell that data time passed with no
-samples arriving, which `absent` and late samples depend on.
+samples arriving, which `absent` and late samples depend on. It decides
+that a series is absent while the tenant's data time moves on; a wholly
+silent tenant moves no data time, so noticing it needs *wall-clock ticks*.
 Deterministic, because it is in the WAL: a replay sees time advance at
 the same records live did. Not the *wall-clock tick*: the watermark
 measures how much data has arrived, a tick how much time has passed for

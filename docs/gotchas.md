@@ -101,6 +101,23 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py) (`_held`),
   ADR [0043](adr/0043-one-check-type.md).
 
+### Renaming `for_duration` to `debounce` by hand turns milliseconds into samples
+
+- **You might expect:** an old check file with `"for_duration": 30000` is
+  fixed by renaming the key: `"debounce": 30000`.
+- **What happens:** the old keys held milliseconds as a bare integer; a
+  bare integer in `debounce` is now a **count of samples**. The renamed
+  file loads without an error and waits for 30,000 samples in a row: over
+  5 days at a 15 s scrape, so in practice the check never fires.
+- **Why it is not refused:** 30,000 is a valid count, and a loader can't
+  tell a migrated value from an intended one. The old keys themselves are
+  refused, and their message says that an integer is now a count of
+  samples, not milliseconds.
+- **What to do:** write the old value as a duration string:
+  `"debounce": "30s"` (or `"30000ms"`).
+- **Where:** `_RENAMED_KEYS` and `_parse_debounce` in
+  [`config.py`](../gregoreo/config.py), ADR [0043](adr/0043-one-check-type.md).
+
 ### A check warms up from the hot tail only, not from all retained data
 
 - **You might expect:** a check added at runtime, or one restarted without
@@ -818,6 +835,14 @@ test here, and to the Rust port, which is tested against this version.
   [0043](adr/0043-one-check-type.md); the time-lapse's check (`_flap`) now
   waits 2 samples in a row, where the same reasoning holds: its state
   depends on its last few samples only.)
+- **Another:** `count == debounce.n` in place of `count >= debounce.n` in
+  `_held` ([`checks/threshold.py`](../gregoreo/domain/checks/threshold.py))
+  survives every test, and is equivalent: a `Samples(n)` window starts at
+  1, grows by one a sample, and leaves its phase at the sample that
+  reaches n, so its count never passes n. A gap restarts it at 1, and a
+  restored count comes from a snapshot of the same definition (the same
+  identity, so the same n). `>=` stays because it states the rule ("at
+  least n") rather than relying on that argument.
 - **Rule:** before adding a test for a surviving mutant, ask whether any
   input can tell it apart; if none can for that check type, record why
   rather than write a test that can't fail.

@@ -586,7 +586,10 @@ with (
 
 Absence-of-data alerts, rates, aggregation across series and ratios (the
 check language and its watermark, ADR
-[0044](adr/0044-the-check-language-and-the-config-compiler.md)), a real
+[0044](adr/0044-the-check-language-and-the-config-compiler.md)). The
+watermark decides that a series is absent while the tenant's data time
+moves on; a wholly silent tenant moves no data time, so noticing it needs
+the wall-clock ticks of the same ADR. Also not there: a real
 notifier, archive plugins, cold storage
 for compacted segments and the audit log, decisions recorded as WAL
 events (ADR [0031](adr/0031-audit-log.md)), the `query`, `compact`,

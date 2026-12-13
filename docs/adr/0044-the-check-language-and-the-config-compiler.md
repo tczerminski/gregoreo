@@ -211,6 +211,10 @@ problems:
   `queues=1`);
 - absent().
 
+The watermark decides that a series is absent while the tenant's data
+time moves on without it; a wholly silent tenant has no data time moving
+at all, so noticing it needs the wall-clock ticks of Decision 5.
+
 Because the watermark is a fact in the WAL, replay stays deterministic:
 a replay sees time advance at exactly the records where live did. The
 precedent is Flink's and Beam's watermarks.
@@ -227,11 +231,13 @@ measure: a tenant whose senders stopped has no data time moving at all,
 and that is exactly when someone must be paged.
 
 **Definition:** a fact in the log saying "the wall clock read T". The
-wall clock lives only in `deliver` (ADR 0032's amendment of 2026-12-13);
-`deliver` reports a tick to `ingest` periodically, for example every 10 s
-per tenant, and `ingest` writes it like any reported event. Escalation is
-a check over delivery facts whose time comes from these ticks, never from
-a timer.
+wall clock that checks may see lives in `deliver` (ADR 0032's amendment
+of 2026-12-13); `ingest` reads one too, but only for its own uses (the
+TTL, the future margin, the `at` stamps on facts; ADR 0029), which
+decide nothing a check sees. `deliver` reports a tick to `ingest`
+periodically, for example every 10 s per tenant, and `ingest` writes it
+like any reported event. Escalation is a check over delivery facts whose
+time comes from these ticks, never from a timer.
 
 Options:
 
@@ -242,8 +248,9 @@ Options:
 - **Escalation timed by the data-time watermark.** One fact kind fewer,
   but the wrong clock: no samples is not the same as no time. A silent
   tenant would never escalate.
-- **Wall-clock ticks as facts (chosen).** `ingest` still knows no wall
-  clock (ADR 0032 holds); escalation is a check with phases and evidence
+- **Wall-clock ticks as facts (chosen).** No check in `ingest` reads a
+  wall clock (ADR 0032 holds): the ticks are the only wall time a check
+  can see; escalation is a check with phases and evidence
   (Decision 2 holds); replay and backtest of escalation are deterministic,
   because the ticks are in the WAL. The cost is small extra WAL records,
   about one per 10 s per tenant, and an escalation's precision is one
@@ -325,9 +332,9 @@ differential testing turned toward operators.
   watermark exists; with it, absence is decided in data time, from a fact
   in the log, and replays the same.
 - Escalation becomes a check over delivery facts, timed by the
-  wall-clock ticks `deliver` reports (Decision 5); `deliver` still sends
-  and still holds the only wall clock (ADR 0032's amendment of
-  2026-12-13, with its note of the same day).
+  wall-clock ticks `deliver` reports (Decision 5); `deliver` still sends,
+  and its ticks stay the only wall time a check can see (ADR 0032's
+  amendment of 2026-12-13, with its note of the same day).
 - Strict order per series (ADR 0033, docs/gotchas.md) stays until the
   watermark's own ADR decides allowed lateness.
 - Checks are not portable to or from Prometheus as written; a translator

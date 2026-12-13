@@ -228,8 +228,10 @@ escalations and acknowledgements. It reads the decisions from the WAL's
 tail, the active segment included, so this needs decisions to be WAL
 events first (ADR 0031's amendment of 2026-12-13).
 
-Why, above all: the clock. `ingest` runs on data time only. Checks take
-time from the samples, so replay gives the same decisions (ADR 0005).
+Why, above all: the clock. Checks in `ingest` run on data time only: they
+take time from the samples, so replay gives the same decisions (ADR 0005).
+`ingest`'s own wall-clock reads (the TTL, the future margin, the `at`
+stamps on facts; ADR 0029) decide nothing a check sees.
 Delivery and everything planned after it run on the wall clock: "nobody
 acknowledged in 10 minutes, page the next person" is a timer. Timers are
 not allowed in the checks. In one process, the two clocks would mix. With
@@ -249,8 +251,11 @@ runs one. `deliver` reports wall-clock ticks to `ingest` as events ("the
 wall clock read T", for example every 10 s per tenant), and escalation is
 a check over delivery facts timed by those ticks, not a timer in
 `deliver` (ADR [0044](0044-the-check-language-and-the-config-compiler.md),
-"Decision 5: wall-clock ticks"). So `ingest` still knows no wall clock,
-and replay and backtest of escalation stay deterministic. The principle:
+"Decision 5: wall-clock ticks"). So no check in `ingest` reads a wall
+clock: `ingest`'s own uses (the TTL, the future margin, the `at` stamps;
+ADR 0029) decide nothing a check sees, and the ticks `deliver` reports
+are the only wall time a check can see. Replay and backtest of escalation
+stay deterministic. The principle:
 anything that influences a decision is a fact in the log, the wall clock
 included.
 

@@ -3,7 +3,7 @@
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
   (the seed is the hot tail's snapshot; the check of every snapshot moves
   to `verify`); amended 2026-12-13 for [0043](0043-one-check-type.md) (the
-  debounce example, counted as a count debounce now counts)
+  debounce example now counts samples, as a count debounce does)
 - Date: 2026-12-11
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (a second configuration recorded in the log),
