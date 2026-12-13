@@ -310,6 +310,9 @@ class _MemoryHarness:
     def tear_tail(self):
         self._medium.tear(SEGMENT)
 
+    def reader(self):
+        return self._medium.open(SEGMENT, 1000)
+
     def damage_first_record(self):
         # The model has no bytes to flip; a torn entry in the record's place
         # is what a damaged record is to it.
@@ -362,6 +365,11 @@ class _WalHarness(_BytesHarness):
         self.close()
         return self.open()
 
+    def reader(self):
+        f = WriteAheadLog(self._path, read_only=True)
+        self._open.append(f)
+        return f
+
     def close(self):
         for f in self._open:
             f.close()
@@ -388,6 +396,13 @@ class _DiskHarness(_BytesHarness):
         self.close()
         self._medium = DiskMedium(self._dir, base_of)
         return self.open()
+
+    def reader(self):
+        # A second medium, read-only: no lock, as `query` is beside `ingest`.
+        medium = DiskMedium(self._dir, base_of, read_only=True)
+        f = medium.open(SEGMENT, 1000)
+        self._open += [f, medium]  # closed with the rest
+        return f
 
     def close(self):
         for f in self._open:
@@ -627,3 +642,73 @@ def test_a_closed_handle_refuses_everything_and_changes_nothing(f_factory):
     assert f_factory.size() == size
     other = f_factory.open()
     assert list(other.recover()) == [(lsn, 1, b"a")]
+
+
+# --- follow: reading from a record on, without recovering ------------------------------
+
+
+def test_follow_yields_from_a_record_on_beside_a_writer(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    f.append(1, b"a")
+    second = f.append(2, b"bb")
+    third = f.append(3, b"c")
+    reader = f_factory.reader()
+    assert [(lsn, p) for lsn, _, p in reader.follow(second)] == [(second, b"bb"), (third, b"c")]
+    fourth = f.append(4, b"d")  # the writer goes on; the reader sees it, never recovered
+    assert [lsn for lsn, _, _ in reader.follow(third)] == [third, fourth]
+
+
+def test_follow_from_the_end_yields_nothing(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    f.append(1, b"a")
+    assert list(f_factory.reader().follow(f.end)) == []
+
+
+def test_follow_ends_quietly_at_a_torn_tail_and_changes_nothing(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    f.append(1, b"a")
+    second = f.append(2, b"b")
+    f_factory.tear_tail()
+    size = f_factory.size()
+    assert [lsn for lsn, _, _ in f_factory.reader().follow(second)] == [second]
+    assert f_factory.size() == size
+
+
+def test_follow_refuses_a_valid_record_after_an_invalid_one(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    first = f.append(1, b"a")
+    f.append(2, b"b")
+    f_factory.damage_first_record()
+    with pytest.raises(WalCorrupted):
+        list(f_factory.reader().follow(first))
+
+
+def test_follow_never_sees_damage_before_its_start(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    f.append(1, b"a")
+    second = f.append(2, b"b")
+    f_factory.damage_first_record()
+    assert [lsn for lsn, _, _ in f_factory.reader().follow(second)] == [second]
+
+
+def test_follow_from_past_the_end_or_before_the_first_record_is_corruption(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    f.append(1, b"a")
+    with pytest.raises(WalCorrupted):
+        list(f_factory.reader().follow(f.end + 1))
+    with pytest.raises(WalCorrupted):
+        list(f_factory.reader().follow(f_factory.base - 1))
+
+
+def test_follow_leaves_the_writers_state_alone(f_factory):
+    f = f_factory.open()
+    list(f.recover())
+    first = f.append(1, b"a")
+    list(f_factory.reader().follow(first))
+    assert f.append(2, b"b") == first + HEADER_SIZE + 1  # still recovered, still appending

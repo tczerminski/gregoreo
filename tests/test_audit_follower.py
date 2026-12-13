@@ -17,7 +17,7 @@ from gregoreo.infrastructure.audit_log import (
     encode_entry,
     write_records,
 )
-from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.wal import HEADER_SIZE
 
@@ -127,21 +127,49 @@ def test_ingest_restart_cut_and_append_resumes_without_duplicates(tmp_path):
     medium.close()
 
 
+def _damage_record_at(path, lsn: int) -> None:
+    """Flip a payload byte of the record that starts at `lsn`."""
+    with open(path, "r+b") as raw:
+        raw.seek(lsn + HEADER_SIZE)
+        byte = raw.read(1)
+        raw.seek(lsn + HEADER_SIZE)
+        raw.write(bytes([byte[0] ^ 0xFF]))
+
+
 def test_corruption_before_the_tail_sets_problem_and_keeps_state(tmp_path):
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
+    path = os.path.join(tmp_path, AUDIT)
     audit.append(_facts(1))
     audit.append(_facts(2))
     assert _lsns(follower.poll()) == [1, 2]
+    damaged = os.path.getsize(path)  # where the record of LSN 3 starts
     audit.append(_facts(3))
-    path = os.path.join(tmp_path, AUDIT)
-    with open(path, "r+b") as raw:  # damage the record of LSN 2, a valid one follows
-        raw.seek(os.path.getsize(path) // 2)
-        raw.write(b"\xff\xff\xff\xff")
+    audit.append(_facts(4))  # a valid record after it: damage, not a torn tail
+    _damage_record_at(path, damaged)
     assert follower.poll() == []
-    assert follower.problem is not None
+    assert follower.problem is None  # one verdict is a suspicion (a restart's race)
+    assert follower.poll() == []
+    assert follower.problem is not None  # the same one again is damage
     assert follower.lsn == 2  # what was returned stays valid
     assert follower.poll() == []
+    medium.close()
+
+
+def test_damage_to_a_write_not_yet_returned_keeps_the_writes_before_it(tmp_path):
+    medium, audit = _writer(tmp_path)
+    follower = _reader(tmp_path)
+    path = os.path.join(tmp_path, AUDIT)
+    audit.append(_facts(1))  # A
+    damaged = os.path.getsize(path)
+    audit.append(_facts(2))  # B
+    audit.append(_facts(3))  # C
+    _damage_record_at(path, damaged)
+    assert _lsns(follower.poll()) == [1]  # the write before the damage is returned at once
+    assert follower.problem is None
+    assert follower.poll() == []
+    assert follower.problem is not None
+    assert follower.lsn == 1
     medium.close()
 
 
@@ -239,3 +267,252 @@ def test_last_offsets_name_the_first_record_of_each_entrys_write(tmp_path):
     assert follower.last_offsets[0] == follower.last_offsets[1] < follower.last_offsets[2]
     assert follower.last_offsets[0] == HEADER_SIZE + len(LOG)  # the header record's end
     medium.close()
+
+
+class _CountingOps(FileOps):
+    """FileOps that counts every call by name: what a follower may do is a short list."""
+
+    def __init__(self) -> None:
+        self.calls: dict[str, int] = {}
+
+    def _count(self, name: str) -> None:
+        self.calls[name] = self.calls.get(name, 0) + 1
+
+    def pread(self, fd, n, offset):
+        self._count("pread")
+        return super().pread(fd, n, offset)
+
+    def open(self, path, flags, mode=0o644):
+        self._count("open")
+        return super().open(path, flags, mode)
+
+    def write(self, fd, data):
+        self._count("write")
+        return super().write(fd, data)
+
+    def fsync(self, fd):
+        self._count("fsync")
+        super().fsync(fd)
+
+    def truncate(self, fd, size):
+        self._count("truncate")
+        super().truncate(fd, size)
+
+    def unlink(self, path):
+        self._count("unlink")
+        super().unlink(path)
+
+    def sync_directory(self, path):
+        self._count("sync_directory")
+        super().sync_directory(path)
+
+    def mkdir(self, path):
+        self._count("mkdir")
+        super().mkdir(path)
+
+    def lock(self, fd):
+        self._count("lock")
+        super().lock(fd)
+
+
+def _preads_of_one_new_write_after(tmp_path, old_writes: int) -> int:
+    medium, audit = _writer(tmp_path)
+    ops = _CountingOps()
+    follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
+    for i in range(old_writes):
+        audit.append(_facts(10 + i))
+    assert len(follower.poll()) == old_writes
+    ops.calls.clear()
+    audit.append(_facts(10_000))
+    assert _lsns(follower.poll()) == [10_000]
+    medium.close()
+    return ops.calls["pread"]
+
+
+def test_a_poll_reads_the_new_writes_only(tmp_path):
+    (tmp_path / "few").mkdir()
+    (tmp_path / "many").mkdir()
+    few = _preads_of_one_new_write_after(tmp_path / "few", 5)
+    many = _preads_of_one_new_write_after(tmp_path / "many", 200)
+    # What a poll reads does not grow with what was returned before: the
+    # same records (header probe, the last one returned, the new one).
+    assert few == many
+    assert many < 20
+
+
+def test_a_poll_beside_an_idle_audit_reads_a_constant_few_records(tmp_path):
+    medium, audit = _writer(tmp_path)
+    ops = _CountingOps()
+    follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
+    for i in range(100):
+        audit.append(_facts(10 + i))
+    follower.poll()
+    ops.calls.clear()
+    assert follower.poll() == []
+    assert ops.calls["pread"] < 10
+    medium.close()
+
+
+def test_follower_never_writes(tmp_path):
+    medium, audit = _writer(tmp_path)
+    ops = _CountingOps()
+    follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
+    path = os.path.join(tmp_path, AUDIT)
+    audit.append(_facts(1))
+    follower.poll()
+    follower.poll()
+    audit.append(_facts(2))
+    with open(path, "ab") as raw:  # a torn tail: half a record header
+        raw.write(b"\x07" * (HEADER_SIZE - 1))
+    assert _lsns(follower.poll()) == [2]
+    follower.poll()
+    for forbidden in ("write", "truncate", "fsync", "sync_directory", "lock", "unlink", "mkdir"):
+        assert forbidden not in ops.calls
+    assert ops.calls["pread"] > 0
+    medium.close()
+
+
+def test_shrink_then_regrow_to_the_same_boundary_sets_problem(tmp_path):
+    medium, audit = _writer(tmp_path)
+    follower = _reader(tmp_path)
+    path = os.path.join(tmp_path, AUDIT)
+    audit.append(_facts(1))
+    before_last = os.path.getsize(path)
+    audit.append(_facts(2))
+    assert _lsns(follower.poll()) == [1, 2]
+    after_last = os.path.getsize(path)
+    medium.close()
+    # A restore or a hand edit: the last write replaced by another of the same
+    # length, so the file's end is where the follower left off.
+    with open(path, "r+b") as raw:
+        raw.truncate(before_last)
+    medium, audit = _writer(tmp_path)
+    audit.append(_facts(3))
+    assert os.path.getsize(path) == after_last
+    assert follower.poll() == []
+    assert follower.problem is not None
+    assert follower.lsn == 2
+    medium.close()
+
+
+def test_an_audit_emptied_after_reading_sets_problem(tmp_path):
+    medium, audit = _writer(tmp_path)
+    follower = _reader(tmp_path)
+    audit.append(_facts(1))
+    follower.poll()
+    medium.close()
+    with open(os.path.join(tmp_path, AUDIT), "r+b") as raw:
+        raw.truncate(0)
+    assert follower.poll() == []
+    assert follower.problem is not None
+    assert follower.lsn == 1
+
+
+class _FailingOps(_CountingOps):
+    """pread fails with OSError for the next `fail` calls."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail = 0
+
+    def pread(self, fd, n, offset):
+        if self.fail:
+            self.fail -= 1
+            raise OSError(5, "Input/output error")
+        return super().pread(fd, n, offset)
+
+
+def test_an_io_error_once_is_not_a_problem_and_twice_is(tmp_path):
+    medium, audit = _writer(tmp_path)
+    ops = _FailingOps()
+    follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
+    audit.append(_facts(1))
+    ops.fail = 1
+    assert follower.poll() == []  # does not raise
+    assert follower.problem is None
+    assert _lsns(follower.poll()) == [1]  # and the next poll goes on
+    audit.append(_facts(2))
+    ops.fail = 2
+    assert follower.poll() == []
+    assert follower.problem is None
+    assert follower.poll() == []
+    assert follower.problem is not None and "Input/output" in follower.problem
+    medium.close()
+
+
+def test_an_open_that_fails_is_judged_like_a_read_that_fails(tmp_path):
+    medium, audit = _writer(tmp_path)
+
+    class _NoOpen(_CountingOps):
+        broken = False
+
+        def open(self, path, flags, mode=0o644):
+            if self.broken and str(path).endswith(AUDIT):
+                raise PermissionError(13, "Permission denied")
+            return super().open(path, flags, mode)
+
+    ops = _NoOpen()
+    follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
+    audit.append(_facts(1))
+    ops.broken = True
+    assert follower.poll() == []
+    assert follower.problem is None
+    assert follower.poll() == []
+    assert follower.problem is not None
+    medium.close()
+
+
+def test_a_verdict_that_goes_away_is_forgotten(tmp_path):
+    # A writer restart cuts a write and appends inside the old size: a poll can
+    # see "a valid record after an invalid one" once. The next poll, seeing the
+    # file as it is, must not hold the earlier one against it.
+    medium, audit = _writer(tmp_path)
+    path = os.path.join(tmp_path, AUDIT)
+    audit.append(_facts(1))
+    damaged = os.path.getsize(path)
+    audit.append(_facts(2))
+    audit.append(_facts(3))
+    with open(path, "rb") as raw:
+        good = raw.read()
+    _damage_record_at(path, damaged)
+    follower = _reader(tmp_path)
+    assert _lsns(follower.poll()) == [1]
+    assert follower.problem is None
+    with open(path, "wb") as raw:  # the file is as it should be again
+        raw.write(good)
+    assert _lsns(follower.poll()) == [2, 3]
+    assert follower.problem is None
+    medium.close()
+
+
+def test_a_file_overwritten_with_noise_of_the_same_size_sets_problem(tmp_path):
+    medium, audit = _writer(tmp_path)
+    follower = _reader(tmp_path)
+    path = os.path.join(tmp_path, AUDIT)
+    audit.append(_facts(1))
+    audit.append(_facts(2))
+    follower.poll()
+    medium.close()
+    size = os.path.getsize(path)
+    with open(path, "wb") as raw:
+        raw.write(b"\x00" * size)
+    assert follower.poll() == []
+    assert follower.problem is not None
+    assert follower.lsn == 2
+
+
+def test_the_last_record_returned_gone_without_a_shrink_sets_problem(tmp_path):
+    medium, audit = _writer(tmp_path)
+    follower = _reader(tmp_path)
+    path = os.path.join(tmp_path, AUDIT)
+    audit.append(_facts(1))
+    anchor = os.path.getsize(path)
+    audit.append(_facts(2))
+    follower.poll()
+    medium.close()
+    with open(path, "r+b") as raw:  # its header's bytes zeroed; nothing valid after it
+        raw.seek(anchor)
+        raw.write(b"\x00" * HEADER_SIZE)
+    assert follower.poll() == []
+    assert follower.problem is not None
+    assert follower.lsn == 2
