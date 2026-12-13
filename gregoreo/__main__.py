@@ -39,8 +39,12 @@ section to what is checked. Exit codes:
 - 65 (EX_DATAERR) on any mismatch: one line on stderr, `data directory D:
   corrupted log: ...`, naming the segment and the check that failed.
 - 2 for unusable arguments: `--data` missing, not a directory, not ours to
-  read, or holding no log; a bad `--config`. One line on stderr.
+  read (a segment included), or holding no log (none, or one caught
+  mid-creation, with nothing acknowledged); a bad `--config`. One line on
+  stderr.
 - 70 for any other OSError (EIO), as for `serve`.
+- 1, with Python's traceback, for anything else, as for `serve`: a bug,
+  whose traceback is what a fix needs.
 """
 
 import argparse
@@ -53,7 +57,7 @@ from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
-from gregoreo import open_tenant_store, verify_log
+from gregoreo import LogNotCreated, open_tenant_store, verify_log
 from gregoreo.application.delivery import Refusing
 from gregoreo.config import Config, load_config
 from gregoreo.infrastructure.compactor import disk_compactor
@@ -119,7 +123,13 @@ def _verify(data: Path, config_dir: Path | None) -> str:
     with medium:
         try:
             report = verify_log(medium, config)
-        except ValueError as error:  # no segment: nothing that is a log
+        except LogNotCreated as error:
+            # No log, or one caught mid-creation (a crash before its first
+            # snapshot, or `serve` creating it now): nothing was acknowledged,
+            # so nothing can be damaged. Options were 65 (corruption: a
+            # supervisor would page for a state the next start repairs), 70
+            # (a disk failure: a retry loop for a state that isn't one) or 2,
+            # as for any --data that holds no log to verify (this).
             raise _Refused(f"data directory {data}: {error}") from None
         except OSError as error:
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None

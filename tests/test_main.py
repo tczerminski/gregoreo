@@ -27,7 +27,7 @@ from gregoreo.application.delivery import Refusing
 from gregoreo.config import load_config
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.tenant_log import base_of
-from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, parse_records
 from tests.serve_process import ServeProcess, run_serve, series, status, write
 from tests.stores import open_disk_store
 
@@ -371,6 +371,28 @@ def test_verify_of_data_with_no_log_exits_2(capsys, tmp_path, what):
     err = refused(capsys, ["verify", "--data", str(data)])
     assert err.startswith(f"data directory {data}: ")
     assert tree(tmp_path) == before
+
+
+def test_verify_of_a_log_caught_mid_creation_exits_2_and_changes_nothing(capsys, tmp_path, data):
+    # Segment 0 cut to its header, as a crash before the first snapshot was
+    # whole leaves it: no acknowledged record, which the next start rewrites.
+    open_disk_store(data).close()
+    path = data / "wal" / f"{0:020d}.seg"
+    header = parse_records(path.read_bytes(), 0)[0]
+    path.write_bytes(path.read_bytes()[: HEADER_SIZE + len(header[2])])
+    before = contents(data)
+    err = refused(capsys, ["verify", "--data", str(data)])
+    assert err.startswith(f"data directory {data}: the log is not created yet: ")
+    assert contents(data) == before
+
+
+def test_verify_lets_an_unexpected_error_through(monkeypatch, data):
+    # Not an OSError, not the log's: a bug, with its traceback (Python's 1),
+    # as for serve.
+    _written(data)
+    monkeypatch.setattr("gregoreo.__main__.verify_log", _raises(RuntimeError("a bug")))
+    with pytest.raises(RuntimeError, match="a bug"):
+        main(["verify", "--data", str(data)])
 
 
 def test_verify_with_a_bad_config_exits_2(capsys, tmp_path, config, data):

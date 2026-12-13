@@ -21,7 +21,7 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import VerifyReport, verify_log
+from gregoreo import LogNotCreated, VerifyReport, _verify_pass, verify_log
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Config, Retention
 from gregoreo.domain import Delivered, Labels, SeriesDefined
@@ -33,12 +33,14 @@ from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, Fil
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import _TORN, MemoryMedium
 from gregoreo.infrastructure.tenant_log import (
+    CatalogHeader,
     TenantLog,
     base_of,
     catalog_name,
     compacted_name,
     decode_catalog,
     encode_catalog,
+    encode_catalog_header,
     segment_name,
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
@@ -412,11 +414,6 @@ def test_verify_refuses_a_check_section_not_of_its_type():
     verify_log(m, None)
 
 
-def test_verify_refuses_a_medium_with_no_log():
-    with pytest.raises(ValueError, match="no log"):
-        verify_log(MemoryMedium(), None)
-
-
 def test_verify_refuses_a_retry_count_below_one():
     with pytest.raises(ValueError, match="retries"):
         verify_log(copied(_built().quiet), None, retries=0)
@@ -560,16 +557,21 @@ def test_verify_runs_beside_serve(tmp_path):
 class _Shared(MemoryMedium):
     """A medium over another's files, as a second process sees one directory:
     what a read-only `DiskMedium` does, it does too (a missing name is
-    FileNotFoundError, never created). `on_open(name, count)` runs before each
-    open, `count` the opens of `name` so far; `on_names(medium)` before each
-    listing, with `read` the names recovered (read) since it was cleared."""
+    FileNotFoundError, never created).
+
+    `on_open(name, medium)` runs before each open and `on_names(medium)`
+    before each listing. `full` says whether the log opening it is a full read
+    (verify's pass) or a local one (its read of the manifest), as the
+    `full_reads` fixture marks it; `read` holds the names recovered (read)
+    since it was cleared. Triggers keyed on these, not on how many times a
+    file was opened: the order of opens is the log's business."""
 
     def __init__(self, files, on_open=None, on_names=None) -> None:
         super().__init__()
         self._files = files
-        self._on_open = on_open or (lambda name, count: None)
-        self._on_names = on_names or (lambda count: None)
-        self.opens: dict[str, int] = {}
+        self._on_open = on_open or (lambda name, medium: None)
+        self._on_names = on_names or (lambda medium: None)
+        self.full: bool | None = None
         self.read: set[str] = set()
 
     def names(self):
@@ -577,8 +579,7 @@ class _Shared(MemoryMedium):
         return super().names()
 
     def open(self, name, base=0):
-        self.opens[name] = self.opens.get(name, 0) + 1
-        self._on_open(name, self.opens[name])
+        self._on_open(name, self)
         if name not in self._files:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), name)
         return _Watched(super().open(name, base), name, self.read)
@@ -603,6 +604,19 @@ class _Watched:
         return getattr(self._file, attr)
 
 
+@pytest.fixture
+def full_reads(monkeypatch):
+    """verify's logs mark on a `_Shared` medium whether they read it whole."""
+
+    class Marking(TenantLog):
+        def __init__(self, medium, *args, full_read: bool = False, **kwargs) -> None:
+            if isinstance(medium, _Shared):
+                medium.full = full_read
+            super().__init__(medium, *args, full_read=full_read, **kwargs)
+
+    monkeypatch.setattr("gregoreo.TenantLog", Marking)
+
+
 def _serving() -> tuple[MemoryMedium, TimeSeriesStore, Clock]:
     """A live store over a copy of the quiet log: `serve`, beside verify."""
     m = copied(_built().quiet)
@@ -620,33 +634,53 @@ def _goes(store: TimeSeriesStore, clock: Clock, *, fact: bool = True) -> None:
         store._log._medium.delete(oldest.name)
 
 
-def test_verify_retries_when_a_segment_goes_under_it():
+def _once(when, then):
+    """`on_open` that runs `then()` the first time `when(name, medium)` holds."""
+    fired: list[str] = []
+
+    def on_open(name, medium):
+        if not fired and when(name, medium):
+            fired.append(name)
+            then()
+
+    on_open.fired = fired  # type: ignore[attr-defined]
+    return on_open
+
+
+def test_verify_retries_when_a_segment_goes_under_it(full_reads):
     m, store, clock = _serving()
     victim = store._log.segments()[0].name
-
-    def under(name, count):
-        # The second open of the oldest: the full read's (the local read
-        # that comes first opens it too).
-        if name == victim and count == 2:
-            _goes(store, clock)
-
-    shared = _Shared(m._files, on_open=under)
-    report = verify_log(shared, _config())
-    assert shared.opens[victim] == 2  # opened, then gone for the retry
+    under = _once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
+    report = verify_log(_Shared(m._files, on_open=under), _config())
+    assert under.fired == [victim]
     assert report.start == store._log.segments()[0].start
     store.close()
 
 
-def test_verify_refuses_a_segment_gone_under_it_without_a_fact():
+def test_verify_refuses_a_segment_gone_under_it_without_a_fact(full_reads):
     m, store, clock = _serving()
     victim = store._log.segments()[0].name
-
-    def under(name, count):
-        if name == victim and count == 2:
-            _goes(store, clock, fact=False)
-
+    under = _once(
+        lambda name, medium: name == victim and medium.full,
+        lambda: _goes(store, clock, fact=False),
+    )
     with pytest.raises(WalCorrupted, match=f"{victim}: listed, then missing"):
         verify_log(_Shared(m._files, on_open=under), _config())
+    store.close()
+
+
+def test_verify_refuses_an_operator_s_rm_of_a_listed_segment_under_it(full_reads):
+    # A segment in the middle, removed while verify reads, by no rule of
+    # ours: the manifest read again still lists it, a local start refuses
+    # the directory as it is now, and so does verify.
+    m, store, clock = _serving()
+    middle = store._log.segments()[3].name
+    under = _once(lambda name, medium: name == middle and medium.full, lambda: m._files.pop(middle))
+    before = {name: f for name, f in _files(m).items() if name != middle}
+    with pytest.raises(WalCorrupted, match=f"{middle}: listed, then missing"):
+        verify_log(_Shared(m._files, on_open=under), _config())
+    assert under.fired == [middle]
+    assert _files(m) == before  # the operator's removal, and nothing else
     store.close()
 
 
@@ -681,31 +715,99 @@ def test_verify_gives_up_when_the_log_changes_under_every_pass():
             medium.read.clear()
             _goes(store, clock)
 
-    with pytest.raises(WalCorrupted, match="the log changed under verify 2 times; run it again"):
+    # The last pass's refusal with it: beside a busy serve a real damage
+    # would otherwise hide behind "run it again".
+    with pytest.raises(
+        WalCorrupted,
+        match=r"the log changed under verify 2 times; run it again \(the last pass: "
+        r"segment \d+: the manifest lists",
+    ):
         verify_log(_Shared(m._files, on_names=under), _config(), retries=2)
     store.close()
 
 
-def test_a_file_gone_while_the_manifest_is_read_again_is_a_change():
+def test_a_file_gone_while_the_manifest_is_read_again_is_a_change(full_reads):
     # The full read meets the oldest segment gone; the manifest read again
     # meets the next one gone as well, as it opens it: a deletion in
     # progress, so the pass is retried, not refused.
     m, store, clock = _serving()
     first, second = (s.name for s in store._log.segments()[:2])
-    gone = []
+    gone: list[str] = []
 
-    def under(name, count):
-        # The second open of each: the oldest's by the full read (the local
-        # read before it opened it first); the next one's by the manifest's
-        # second read (the full read stopped at the oldest).
-        if name in (first, second) and count == 2:
+    def under(name, medium):
+        if (
+            name == first
+            and medium.full
+            and not gone
+            or name == second
+            and not medium.full
+            and gone == [first]
+        ):
             gone.append(name)
             _goes(store, clock)
 
-    shared = _Shared(m._files, on_open=under)
-    report = verify_log(shared, _config())
+    report = verify_log(_Shared(m._files, on_open=under), _config())
     assert gone == [first, second]
     assert report.start == store._log.segments()[0].start
+    store.close()
+
+
+# Files a writer deletes with no change to the manifest, by its own rules
+# (a `serve` restart's finish_recovery deletes the last two, a failed commit
+# the first): gone while verify reads, they are explained when the manifest
+# read again (a local start of the directory as it is now) accepts the
+# directory.
+
+
+def test_verify_retries_when_an_aborted_compaction_s_col_goes(full_reads):
+    m, store, clock = _serving()
+    start = store.compactable()
+    assert store.compaction_begin(start)
+    col = compacted_name(start)
+    assert col in m.names()  # beside its `.seg`, no fact
+    under = _once(
+        lambda name, medium: name == col and medium.full,
+        lambda: store.compaction_abort(start),
+    )
+    report = verify_log(_Shared(m._files, on_open=under), _config())
+    assert under.fired == [col] and col not in m.names()
+    assert report.start == store._log.segments()[0].start
+    store.close()
+
+
+def test_verify_retries_when_an_old_catalog_generation_goes(full_reads):
+    # A newer generation without its end (a crash while one was written),
+    # deleted by the next start: no segment changes.
+    m, store, clock = _serving()
+    partial = catalog_name(store._log.segments()[-1].start)
+    file = m.open(partial)
+    list(file.recover())
+    file.append(RecordType.CATALOG_HEADER, encode_catalog_header(CatalogHeader(LOG, 3)))
+    under = _once(
+        lambda name, medium: name == partial and medium.full, lambda: m._files.pop(partial)
+    )
+    report = verify_log(_Shared(m._files, on_open=under), _config())
+    assert under.fired == [partial]
+    assert report.start == store._log.segments()[0].start
+    store.close()
+
+
+def test_verify_retries_when_a_seg_is_retired_after_its_fact_was_read(full_reads):
+    # The SegmentCompacted is durable (in the hot tail, so in the manifest
+    # verify read first), the `.seg` still beside its `.col`: the retire
+    # comes while verify reads, and changes no manifest.
+    m, store, clock = _serving()
+    log = store._log
+    retire = log.retire_segment
+    log.retire_segment = lambda start: None  # type: ignore[method-assign]
+    start = compact_inline(store)
+    log.retire_segment = retire  # type: ignore[method-assign]
+    seg = segment_name(start)
+    assert {seg, compacted_name(start)} <= set(m.names())
+    under = _once(lambda name, medium: name == seg and medium.full, lambda: retire(start))
+    report = verify_log(_Shared(m._files, on_open=under), _config())
+    assert under.fired == [seg] and seg not in m.names()
+    assert report.start == log.segments()[0].start
     store.close()
 
 
@@ -777,19 +879,93 @@ def test_the_replay_s_end_is_known_only_once_it_was_read():
         log.close()
 
 
-def test_verify_gives_each_pass_checks_of_its_own():
+def test_verify_gives_each_pass_checks_of_its_own(full_reads):
     # A retried pass replays into fresh checks: a check fed by a pass that
     # failed half way would carry its state into the next. One config, the
     # way the CLI passes it, across a retry and then a second verify.
     m, store, clock = _serving()
     victim = store._log.segments()[0].name
     config = _config()
-
-    def under(name, count):
-        if name == victim and count == 2:
-            _goes(store, clock)
-
+    under = _once(lambda name, medium: name == victim and medium.full, lambda: _goes(store, clock))
     verify_log(_Shared(m._files, on_open=under), config)
+    assert under.fired == [victim]
     verify_log(m, config)
     assert all(not check._states for check in config.checks)  # never fed
     store.close()
+
+
+# --- a log caught mid-creation: nothing to verify, nothing written ----------------------
+
+
+def _mid_creation() -> MemoryMedium:
+    """A new log as a crash before its first snapshot was whole leaves it: the
+    catalog's first generation, the audit's header, and segment 0's header
+    alone. A start deletes segment 0 and writes it again; nothing in it was
+    ever acknowledged."""
+    m = MemoryMedium()
+    log = TenantLog(m, SIZE, new_log_id=lambda: LOG)
+    list(log.recover()[1])
+    log.close()
+    entries = m._files[segment_name(0)].entries
+    entries[1:] = []
+    return m
+
+
+def test_verify_refuses_a_log_caught_mid_creation_and_writes_nothing():
+    m = _mid_creation()
+    before = _files(m)
+    with pytest.raises(LogNotCreated, match="segment 0 has no complete snapshot"):
+        verify_log(m, _config())
+    assert _files(m) == before
+
+
+def test_a_read_only_log_refuses_to_create_one():
+    m = MemoryMedium()
+    log = TenantLog(m, SIZE, read_only=True)
+    with pytest.raises(LogNotCreated, match="not created yet: no complete catalog generation"):
+        log.recover()
+    log.close()
+    assert m.names() == []
+
+
+def test_a_read_only_log_refuses_to_begin_a_first_segment():
+    # Its catalog and audit whole, no segment: a start would write segment 0.
+    m = _mid_creation()
+    m.delete(segment_name(0))
+    before = _files(m)
+    log = TenantLog(m, SIZE, read_only=True)
+    with pytest.raises(LogNotCreated, match="not created yet: no segment"):
+        log.recover()
+    log.close()
+    assert _files(m) == before
+
+
+def test_a_read_only_log_refuses_to_delete_a_partial_first_catalog():
+    # A crash creating the log, before its first generation's end: a start
+    # deletes it and begins again; a read-only log says so instead.
+    m = MemoryMedium()
+    TenantLog(m, SIZE, new_log_id=lambda: LOG).recover()  # writes the first generation
+    m._files[catalog_name(0)].entries[1:] = []
+    for name in [n for n in m.names() if n != catalog_name(0)]:
+        m.delete(name)
+    before = _files(m)
+    log = TenantLog(m, SIZE, read_only=True)
+    with pytest.raises(LogNotCreated, match="no complete catalog generation"):
+        log.recover()
+    log.close()
+    assert _files(m) == before
+
+
+def test_a_medium_with_no_segment_is_no_log():
+    with pytest.raises(LogNotCreated, match="no segment"):
+        verify_log(MemoryMedium(), None)
+
+
+def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation():
+    # The manifest's read comes first and refuses it; the pass must too, for
+    # a directory that changed between the two (serve creating its log).
+    m = _mid_creation()
+    before = _files(m)
+    with pytest.raises(LogNotCreated):
+        _verify_pass(m, None)
+    assert _files(m) == before

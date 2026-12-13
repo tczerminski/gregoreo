@@ -104,6 +104,17 @@ def _random_log_id() -> bytes:
     return os.urandom(LOG_ID_SIZE)
 
 
+class LogNotCreated(Exception):
+    """A read-only log met a log that is not there yet: no segment, or one caught
+    mid-creation, which a start deletes and writes again (TenantLog's
+    `read_only`). Nothing in it was ever acknowledged.
+
+    Not WalCorrupted: no damage, and beside `serve` it is either `serve`
+    creating the log right now or what its next start repairs. What
+    `gregoreo verify` says for it is `--data`'s, as for a directory with no
+    log at all (exit 2)."""
+
+
 def segment_name(start: int) -> str:
     # Zero-padded, so names sort like the LSNs they hold; 20 digits fit any u64.
     return f"{_SEGMENT_PREFIX}{start:020d}{_SEGMENT_SUFFIX}"
@@ -342,6 +353,7 @@ class TenantLog:
         new_log_id: Callable[[], bytes] = _random_log_id,
         *,
         full_read: bool = False,
+        read_only: bool = False,
     ) -> None:
         # Positive, so a segment that reached the limit holds a record and the
         # next one starts elsewhere: with 0 an empty segment would "roll" to
@@ -482,6 +494,16 @@ class TenantLog:
         # (TimeSeriesStore.subscribe). Nothing in production subscribes on a
         # full read; a test holding plain projections to it must not.
         self._full_read = full_read
+        # `gregoreo verify`'s log: where recovery would create or delete a
+        # file before it has a log to read (the log's creation, begun or
+        # not), it raises LogNotCreated instead. Every other repair waits for
+        # finish_recovery, which a read-only reader never calls, so with this
+        # no recovery path writes. Options were the medium alone refusing
+        # (a read-only DiskMedium does, with PermissionError: a disk failure's
+        # exit 70 for a state that holds no data, and a writable medium,
+        # such as the model, would be written) or this, a rule of the log's,
+        # on any medium.
+        self._read_only = read_only
         # The starts the replay reads, oldest first, once recover was
         # called: every retained segment with `full_read`, else [H, A]
         # ([A] with no closed segment). What `replay_starts` gives the store.
@@ -1302,6 +1324,11 @@ class TenantLog:
                 # as found, this file too. Only events would make it matter,
                 # and it has none.
                 self._dropped = dropped
+            elif self._read_only:
+                raise LogNotCreated(
+                    "the log is not created yet: segment 0 has no complete snapshot, "
+                    "and nothing was ever acknowledged in it"
+                )
             else:
                 # The log's first segment, about to be created again under
                 # the same name; nothing older to check first.
@@ -1311,6 +1338,8 @@ class TenantLog:
                 lsn = min(catalog)
                 raise _stray(lsn, catalog[lsn])
             self._refuse_audit_of_another_log()
+            if self._read_only:
+                raise LogNotCreated("the log is not created yet: no segment")
             if self._catalog is None:
                 # A new log: nothing in it can refuse it, so its first
                 # generation is written now, before its first segment.
@@ -1443,6 +1472,8 @@ class TenantLog:
                 raise WalCorrupted("no complete catalog generation")
             # A crash creating the log, before its first generation's end:
             # nothing refers to it yet, so the log starts again, with a new id.
+            if self._read_only:
+                raise LogNotCreated("the log is not created yet: no complete catalog generation")
             for lsn in generations:
                 self._medium.delete(catalog_name(lsn))
             return {}

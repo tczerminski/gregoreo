@@ -8,7 +8,7 @@ from gregoreo.domain import Projection
 from gregoreo.domain.checks import MalformedState
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.infrastructure.tenant_log import LogNotCreated, TenantLog
 from gregoreo.infrastructure.wal import WalCorrupted
 
 
@@ -164,8 +164,10 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     read-only store, so it accepts exactly what a full-read start accepts.
 
     `medium`: a read-only `DiskMedium` in production, which writes nothing
-    and takes no lock, so this runs beside `serve`. ValueError for a medium
-    with no segment: there is no log to verify.
+    and takes no lock, so this runs beside `serve`. The logs it opens are
+    read-only too, so no medium is written, the model's included.
+    LogNotCreated for a medium with no segment, or a log caught mid-creation
+    (segment 0 without a complete snapshot): there is no log to verify.
 
     Beside `serve`, the log moves under the read: retention deletes the
     oldest segment, a compaction retires a `.seg`. A pass that fails with
@@ -182,7 +184,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     if retries < 1:
         raise ValueError(f"retries must be at least 1, not {retries}")
     if not any(name.startswith("wal/") for name in medium.names()):
-        raise ValueError("the medium holds no log to verify: no segment")
+        raise LogNotCreated("no log: the medium holds no segment")
     before = _layout(medium)
     for _ in range(retries):
         try:
@@ -190,10 +192,26 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         except (WalCorrupted, FileNotFoundError) as error:
             failure = error
         after = _layout(medium)
-        # Moved: a file went while the manifest was read again, or both reads
-        # succeeded (or only the second did) and they differ. A second read
-        # that refuses is no evidence of a fact: the pass's refusal stands.
-        if after is _MOVING or (after is not None and after != before):
+        # Explained, so read again, when:
+        # - a file went while the manifest was read again (a deletion in
+        #   progress);
+        # - both reads succeeded (or only the second did) and they differ:
+        #   a fact since then deleted or retired a segment;
+        # - the pass missed a file it listed and the second read accepts the
+        #   directory as it is now: a local start would. That is a writer
+        #   deleting by its own rules without changing the manifest (a
+        #   retire whose fact was read already, an aborted compaction's
+        #   `.col`, a stale catalog generation; a restart of `serve` during
+        #   verify deletes the last two). An operator's `rm` of a file the
+        #   manifest lists is still refused, by that second read.
+        # A second read that refuses is no evidence: the pass's refusal
+        # stands. Options for the missing file were the manifest alone (what
+        # this did: a false corruption beside every restart of `serve`),
+        # also comparing the catalog generation (it misses the `.col` and
+        # the retire) or this, at the cost of accepting an `rm` of a file no
+        # fact or manifest entry needs, which a writer would delete anyway.
+        missed = isinstance(failure, FileNotFoundError)
+        if after is _MOVING or (after is not None and (after != before or missed)):
             before = after
             continue
         if isinstance(failure, FileNotFoundError):
@@ -201,7 +219,11 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
                 f"{failure.filename}: listed, then missing when read, and no fact says it went"
             ) from failure
         raise failure
-    raise WalCorrupted(f"the log changed under verify {retries} times; run it again")
+    # With the last refusal: beside a busy `serve` every pass may see the log
+    # move, and a real damage must still be named.
+    raise WalCorrupted(
+        f"the log changed under verify {retries} times; run it again (the last pass: {failure})"
+    )
 
 
 # A local read that met a file listed and then gone: a deletion in progress,
@@ -217,7 +239,7 @@ def _layout(medium: Medium) -> tuple[tuple[int, bool], ...] | object | None:
     and size), not a full one: it is what the facts in the hot tail say, and
     it costs what a start costs, twice per pass at most.
     """
-    log = TenantLog(medium)
+    log = TenantLog(medium, read_only=True)
     try:
         for _ in log.recover()[1]:
             pass
@@ -237,7 +259,7 @@ def _verify_pass(medium: Medium, config: Config | None) -> VerifyReport:
     # config per pass (a factory in the signature, for what a copy does) or
     # copying the given one's checks, unused until here (this).
     checks = copy.deepcopy(config.checks) if config is not None else ()
-    log = TenantLog(medium, full_read=True)
+    log = TenantLog(medium, full_read=True, read_only=True)
     try:
         TimeSeriesStore(log, checks, read_only=True)
         starts = log.replay_starts()
@@ -250,6 +272,7 @@ def _verify_pass(medium: Medium, config: Config | None) -> VerifyReport:
 
 
 __all__ = [
+    "LogNotCreated",
     "Notifier",
     "TimeSeriesStore",
     "VerifyReport",
