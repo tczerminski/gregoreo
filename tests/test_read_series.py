@@ -33,7 +33,7 @@ from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog, compacted_name
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
-from tests.stores import KeepingLog, compact_inline
+from tests.stores import KeepingLog, compact_inline, events_from
 from tests.test_compacted import _seal
 from tests.test_quarantine import _copy
 from tests.test_retention import Clock
@@ -122,7 +122,7 @@ def test_order_is_segments_oldest_first_then_series_then_log_order():
     for segment in segments:
         events = [
             r.event
-            for r in store._log.read(segment.start)
+            for r in events_from(store._log, segment.start)
             if r.lsn < segment.end and hasattr(r.event, "sample")
         ]
         for sid in (1, 2):

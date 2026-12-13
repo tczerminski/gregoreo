@@ -238,7 +238,7 @@ def _plan(name: str) -> Plan:
 
     def observe(log: TenantLog, m) -> None:
         forms = {segment_name(_COMPACTED), compacted_name(_COMPACTED)} & set(m.names())
-        plan.checkpoints.append(Checkpoint(list(log.read()), not forms))
+        plan.checkpoints.append(Checkpoint(list(log.replay(0)), not forms))
 
     _run(MemoryMedium(), State(plan), observe)
     assert len(plan.checkpoints) == len(plan.steps) + 1
@@ -263,13 +263,13 @@ def _verify(
     try:
         with _opened(open_medium()) as m:
             log = _recover(m)
-            events = list(log.read())
+            events = list(log.replay(0))
             names = m.names()
             log.close()
         found = files()
         with _opened(open_medium()) as m:
             again = _recover(m)
-            assert list(again.read()) == events, "a second recovery reads otherwise"
+            assert list(again.replay(0)) == events, "a second recovery reads otherwise"
             again.close()
         assert files() == found, "a second recovery changed the files"
     except AssertionError:

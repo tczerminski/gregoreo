@@ -125,7 +125,7 @@ def _starts(store: TimeSeriesStore) -> list[int]:
 
 
 def _forced(store: TimeSeriesStore) -> list[RetentionForced]:
-    return [r.event for r in store._log.read() if isinstance(r.event, RetentionForced)]
+    return [r.event for r in store._log.replay(0) if isinstance(r.event, RetentionForced)]
 
 
 def _size(m: MemoryMedium) -> int:
@@ -237,10 +237,12 @@ def test_segment_past_ttl_is_deleted_at_the_next_roll():
         # Each deletion a fact first, in the active segment.
         assert [(f.reason, f.at) for f in _forced(s)] == [("ttl", 1200)] * 3
     # Recovery reads the newest times back from the segments. The facts
-    # filled the active segment (32 bytes), so the restart's delivery
-    # rolls it, as any write would have: a segment of facts, no sample.
+    # filled the active segment (32 bytes); a restart rolls nothing, as the
+    # live store hasn't (docs/adr/0029): the next write rolls it.
     with _store(m.crash(), clock, Retention(ttl_ms=100)) as s:
-        assert [i.newest_timestamp for i in s._log.segments()] == [1150, None, None]
+        assert [i.newest_timestamp for i in s._log.segments()] == [1150, None]
+        s.append(CPU, 1151, 1.0)
+        assert [i.newest_timestamp for i in s._log.segments()][-2:] == [1151, None]
 
 
 def test_segment_with_a_recent_sample_is_kept():
@@ -512,7 +514,7 @@ def test_a_restart_does_not_bring_evicted_samples_back():
         # Both go on, so neither is dropped; a's old samples are evicted.
         assert min(x.timestamp for x in s._registry.get(Labels.of(A)).samples) >= 95 - 10
         # The newest closed segment holds a's samples up to 29 (and b's at 95).
-        old = [r for r in s._log.read() if isinstance(r.event, SampleAppended)]
+        old = [r for r in s._log.replay(0) if isinstance(r.event, SampleAppended)]
         assert old[0].event.sample.timestamp < 95 - 10
     with _store(m.crash(), clock, Retention(ttl_ms=10), segment_size=400) as s:
         assert min(x.timestamp for x in s._registry.get(Labels.of(A)).samples) >= 85
@@ -705,7 +707,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing():
 
     def check(m: MemoryMedium) -> None:
         with _store(m, Clock(1201), None, hot(), snap._down(), segment_size=64) as s:
-            records = list(s._log.read())
+            records = list(s._log.replay(0))
             owed = {(n.to_state, n.cause, n.lsn) for n in s.pending}
             delivered = s._delivered
             alive = {labels for _, labels, _ in s.latest(CPU)}
@@ -732,7 +734,7 @@ def test_every_failure_around_a_ttl_drop_recovers_without_losing_or_inventing():
     whole = MemoryMedium()
     scenario(whole)
     with _store(whole, Clock(1201), None, hot(), snap._down(), segment_size=64) as s:
-        assert [r.event.reason for r in s._log.read() if isinstance(r.event, SeriesDropped)] == [
+        assert [r.event.reason for r in s._log.replay(0) if isinstance(r.event, SeriesDropped)] == [
             DropReason.TTL
         ]
     assert for_each_failure(scenario, check, deletes=True) > 10
@@ -884,7 +886,7 @@ def test_every_failure_around_retention_recovers_without_losing_or_inventing():
         retention = Retention(_TTL, max_disk_bytes=limit)
         with _store(m, now, retention, [*snap._checks(), seen], snap._down()) as s:
             first = _starts(s)[0]
-            records = list(s._log.read())
+            records = list(s._log.replay(0))
             samples = {
                 r.lsn: r.event.sample.timestamp
                 for r in records
@@ -1206,7 +1208,7 @@ def test_the_retention_machine_drops_series():
     machine.quiet(99.0)  # h1 and h2 fall silent, then a roll drops them
     machine.the_same()
     for store in machine.stores:
-        drops = [r.event for r in store._log.read() if isinstance(r.event, SeriesDropped)]
+        drops = [r.event for r in store._log.replay(0) if isinstance(r.event, SeriesDropped)]
         assert [d.reason for d in drops] == [DropReason.TTL]
         assert drops[0].series_ids == (SeriesId(2), SeriesId(3))
     machine.append([10.0, 10.0, 10.0])  # the same labels again: new series
@@ -1287,7 +1289,7 @@ def test_retention_keeps_leaders_after_their_records_age_out():
 
 
 def _changes(store: TimeSeriesStore) -> list[HaLeaderChanged]:
-    return [r.event for r in store._log.read() if isinstance(r.event, HaLeaderChanged)]
+    return [r.event for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)]
 
 
 def _churn(log: type[TenantLog], limit: int | None) -> tuple[int, list, list[int]]:

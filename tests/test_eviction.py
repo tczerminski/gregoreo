@@ -338,7 +338,7 @@ def _answers(store: TimeSeriesStore, resends: list[tuple[dict, int, float]]) -> 
 
 
 def _sample_lsns(store: TimeSeriesStore) -> list[tuple[int, SampleAppended]]:
-    return [(r.lsn, r.event) for r in store._log.read() if isinstance(r.event, SampleAppended)]
+    return [(r.lsn, r.event) for r in store._log.replay(0) if isinstance(r.event, SampleAppended)]
 
 
 def test_resend_at_the_hot_tail_boundary_live_equals_restart():
@@ -376,7 +376,7 @@ def test_forced_delete_of_the_newest_closed_live_equals_restart():
         store.append(CPU, t, float(t))  # each rolls, and its segment is deleted
     segments = store._log.segments()
     assert len(segments) == 1
-    facts = [r.event for r in store._log.read() if isinstance(r.event, RetentionForced)]
+    facts = [r.event for r in store._log.replay(0) if isinstance(r.event, RetentionForced)]
     assert facts[-1].end == segments[0].start  # the newest closed went
     resends = [(CPU, t, float(t)) for t in (1, 2, 3)]
     live = _answers(store, resends)

@@ -239,7 +239,12 @@ class Models:
     forced deletion within the TTL changes what `read_series` answers, so
     the state "the batch rolled, its segment not yet deleted" matched no
     model, though it is what the record-first order means to leave) or
-    this: each state the log's order allows is a model, and nothing else."""
+    this: each state the log's order allows is a model, and nothing else.
+
+    And before each roll: a start never rolls (docs/adr/0029, "live equals
+    restart"), so a crash after a batch is durable and before its roll
+    leaves a log a restart serves unrolled, as the live store stood just
+    before that roll; it rolls at the restart's next batch."""
 
     answers: list[Answers] = field(default_factory=list)
     ends: list[int] = field(default_factory=lambda: [0])
@@ -288,6 +293,13 @@ def _run(m, state: State, observe: Callable[[TimeSeriesStore], None] | None = No
         boundary()
 
     store._forget = forgetting  # type: ignore[method-assign]
+    roll = store._log.roll
+
+    def rolling(snapshot) -> bool:
+        boundary()
+        return roll(snapshot)
+
+    store._log.roll = rolling  # type: ignore[method-assign]
     if observe:
         observe(store)
     for i, step in enumerate(state.scenario.steps, 1):
@@ -309,7 +321,7 @@ def _models(name: str) -> Models:
         models.answers.append(_answers(store, state.scenario.resends))
         if state.at == 0 and len(models.answers) > 1:
             models.ends.append(len(models.answers) - 1)
-        facts[:] = [r.event for r in store._log.read()]
+        facts[:] = [r.event for r in store._log.replay(0)]
 
     _run(MemoryMedium(), state, observe)
     assert len(models.ends) == len(SCENARIOS[name].steps) + 1

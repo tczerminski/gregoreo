@@ -378,9 +378,10 @@ def test_new_segment_begins_with_a_complete_snapshot():
     with _open(m, checks, notifier=_down()) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
         identities = sorted(c.identity for c in s._checks)
-    # The config's record already filled the first segment; the sample's
-    # batch filled the next.
-    first_name, *_, before, second_name = _segments(m)
+    # The config's record and the sample's batch filled the first segment
+    # (a start rolls nothing: the config waits for the batch's roll).
+    names = _segments(m)
+    first_name, before, second_name = names[0], names[-2], names[-1]
     records = list(m.open(second_name, _start(second_name)).recover())
     assert [rtype for _, rtype, _ in records] == [
         RecordType.SEGMENT_HEADER,
@@ -449,8 +450,11 @@ def test_crash_inside_a_snapshot_drops_the_new_segment():
             assert newest in m.names()  # a header and part of the snapshot
             with _open(m, [], segment_size=1 << 16) as s:
                 assert len(s.latest(CPU)) == 5_000
-            # Dropped, and the segment before it active again; still full, it
-            # rolled at once, into a segment of the same name, now whole.
+                # Dropped, and the segment before it active again. Still
+                # full, it rolls at the next delivery (a start rolls
+                # nothing), into a segment of the same name, now whole.
+                assert newest not in m.names()
+                s.deliver()
             assert len(_snapshot_of(m, newest).last_timestamps) == 5_000
 
 
@@ -469,6 +473,8 @@ def test_empty_newest_segment_is_dropped():
         assert m._files[newest].entries in ([], [_TORN])
         with _open(m, [], segment_size=1 << 16) as s:
             assert len(s.latest(CPU)) == 5_000
+            assert newest not in m.names()
+            s.deliver()  # a start rolls nothing: the next delivery does
         assert len(_snapshot_of(m, newest).last_timestamps) == 5_000
 
 
@@ -555,7 +561,7 @@ def test_a_check_without_a_codec_warms_up():
         s.append(CPU, 1, 1.0)
         s.append(CPU, 2, 1.0)
         seen = list(s._checks[0].seen)
-        defined = {r.lsn for r in s._log.read() if isinstance(r.event, SeriesDefined)}
+        defined = {r.lsn for r in s._log.replay(0) if isinstance(r.event, SeriesDefined)}
     plain = Plain()
     with _open(m.crash(), [plain]) as s:
         hot = s._log.hot_tail_start()
@@ -1062,10 +1068,10 @@ def test_every_write_failure_during_rolls_and_snapshots_recovers():
         checks, full = _checks(), _checks()
         with _open(a, checks, _down()) as subject, _open(b, full, _down(), log=FullReplay) as ref:
             assert _state(subject, checks) == _state(ref, full)
-            durable = {r.lsn for r in subject._log.read()}
+            durable = {r.lsn for r in subject._log.replay(0)}
             delivered = {
                 _key(d)
-                for r in subject._log.read()
+                for r in subject._log.replay(0)
                 if isinstance(r.event, Delivered)
                 for d in r.event.deliveries
             }
@@ -1751,7 +1757,7 @@ def test_snapshot_and_full_replay_agree_on_leaders():
     machine.the_same()
     for store in machine.stores:
         assert store._ha.table() == {"c1": ("b", 5), "c2": ("b", 2)}
-        changes = [r.event for r in store._log.read() if isinstance(r.event, HaLeaderChanged)]
+        changes = [r.event for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)]
         assert [(c.cluster, c.previous, c.leader) for c in changes] == [
             ("c1", None, "a"),
             ("c2", None, "b"),

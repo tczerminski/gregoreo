@@ -449,7 +449,7 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path):
         log = TenantLog(m, segment_size=64)
         list(log.recover()[1])
         log.finish_recovery()
-        before = list(log.read())
+        before = list(log.replay(0))
         while (start := log.compactable()) is not None:
             records = list(m.open(segment_name(start), start).recover(strict=True))
             built = compacted.build(log.log_id, start, records)

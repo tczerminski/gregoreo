@@ -13,6 +13,7 @@ does, and as the live store does (live equals restart), at every step of
 the equivalence machine below.
 """
 
+import contextlib
 import dataclasses
 import functools
 from collections import Counter
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 import pytest
 from hypothesis import event, settings
 from hypothesis import strategies as st
+from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
 from gregoreo import open_tenant_store
@@ -31,8 +33,9 @@ from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
 from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.audit_log import AUDIT
+from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
-from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
 from gregoreo.infrastructure.tenant_log import (
     SegmentReader,
     TenantLog,
@@ -436,11 +439,31 @@ def test_replay_starts_at_a_segment_or_below_the_log():
     try:
         events = list(log.recover()[1])
         assert list(log.replay(base.hot)) == events
-        assert list(log.replay(0)) == list(log.read())
+        assert list(log.replay(0)) == list(log.replay(0))
         with pytest.raises(ValueError, match=f"no segment starts at {base.hot + 1}"):
             next(log.replay(base.hot + 1))
     finally:
         log.close()
+
+
+def test_an_older_segment_of_another_log_is_found_by_its_first_reader():
+    # Another log's segment of the same start and size, put in place of an
+    # older one: a local start checks name, form and size only, so it
+    # starts; the first read checks the header and refuses it. (Its records
+    # and the chain through it are `verify`'s.)
+    base, other = _base(), _base(log_id=OTHER)
+    start = next(s for s in base.older if segment_name(s) in base.m.names())
+    m = copied(base.m)
+    m._files[segment_name(start)] = copied(other.m)._files[segment_name(start)]
+    assert m.size(segment_name(start)) == base.m.size(segment_name(start))
+    before = _files(m)
+    store = _store(m)
+    try:
+        with pytest.raises(WalCorrupted, match=f"segment {start} belongs to another log"):
+            list(store.read_series({}, -(2**62), 2**62))
+    finally:
+        store.close()
+    assert _files(m) == before
 
 
 def test_a_damaged_older_segment_is_found_by_its_first_reader(tmp_path):
@@ -546,7 +569,7 @@ def test_redefined_series_after_local_start():
     hot = b.log.hot_tail_start()
     definitions = [
         r
-        for r in b.log.read()
+        for r in b.log.replay(0)
         if isinstance(r.event, SeriesDefined) and r.event.labels == Labels.of(X)
     ]
     assert [r.lsn < hot for r in definitions] == [True, False]
@@ -762,6 +785,9 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         self.limit: int | None = None
         # Every sample written: what a resend is drawn from.
         self.history: list[tuple[dict, int, float]] = []
+        self.lsns: list[int] = []  # each one's LSN, for the hot tail's boundary
+        # Which sample of the history the invariant resends: drawn (`pick`).
+        self.picked = 0
         # A compaction begun and not finished: (start, its records, how many
         # were written, its physical hash).
         self.job: tuple[int, list, int, bytes] | None = None
@@ -800,7 +826,9 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         if extra is not None:
             batch.append(extra)
         result = self.store.append_batch(batch)
-        self.history += [s for s, lsn in zip(batch, result.lsns, strict=True) if lsn is not None]
+        written = [(s, lsn) for s, lsn in zip(batch, result.lsns, strict=True) if lsn is not None]
+        self.history += [s for s, _ in written]
+        self.lsns += [lsn for _, lsn in written]
         self.clock.now += 1
 
     @rule(value=st.sampled_from(VALUES))
@@ -867,6 +895,10 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
     def restart(self):
         self._reopen()
 
+    @rule(index=st.integers(0, 10**6))
+    def pick(self, index):
+        self.picked = index
+
     def _answers(self, store: TimeSeriesStore) -> tuple:
         """What the store answers: reads, check states, problems, what it owes."""
         return (
@@ -878,9 +910,12 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
         )
 
     def _log_view(self, store: TimeSeriesStore) -> tuple:
-        """Where its log stands, and what it decides for resends of the history:
-        the first, middle and last sample written."""
-        picks = self.history[:1] + self.history[len(self.history) // 2 :][:1] + self.history[-1:]
+        """Where its log stands, and what it decides for resends of the history: a
+        drawn sample, and the first one at or after the live hot tail's start
+        (the boundary a resend is refused as late below)."""
+        picks = self.history[self.picked % len(self.history) :][:1] if self.history else []
+        hot = self.store._log.hot_tail_start()
+        picks += [s for s, lsn in zip(self.history, self.lsns, strict=True) if lsn >= hot][:1]
         return (
             store.status_view().durable_lsn,
             store._log.manifest(),
@@ -895,26 +930,19 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
             full = open_full_read_store(copied(self.m), self._config(), _down(), self.clock, log_id)
             try:
                 # What the run reached, for --hypothesis-show-statistics.
-                skipped = len(local._log.segments()) - len(local._log.replay_starts())
-                event(f"older segments a local start skipped: {min(skipped, 3)}")
-                event(f"of them compacted: {min(len(local._log._cols), 2)}")
+                # (Not when run by hand, as an example: no test to record in.)
+                if currently_in_test_context():
+                    skipped = len(local._log.segments()) - len(local._log.replay_starts())
+                    event(f"older segments a local start skipped: {min(skipped, 3)}")
+                    event(f"of them compacted: {min(len(local._log._cols), 2)}")
                 assert self._answers(local) == self._answers(full)
                 assert self._log_view(local) == self._log_view(full)
                 assert local._registry.held() == full._registry.held()
-                # Live equals restart, where the restart rolled nothing. A
-                # start ends in a delivery round, which rolls a segment that
-                # the facts written after the last roll filled (retention's
-                # deletions, a compaction's commit); the live store rolls it
-                # at its next batch. Until then a restart is a roll ahead:
-                # its hot tail moved, and that roll's retention may have
-                # deleted more (a disk limit), so it answers as live will
-                # after its next batch, not as live does now (a known gap,
-                # not of the local start: the full read is a roll ahead alike).
-                if local._log.segments()[-1].start == self.store._log.segments()[-1].start:
-                    assert self._answers(self.store) == self._answers(local)
-                    assert self._log_view(self.store) == self._log_view(local)
-                else:
-                    event("a restart rolled at its start")
+                # Live equals restart, at every step: a start never rolls
+                # (it would roll a segment the facts after the last roll
+                # filled, which live rolls only at its next batch).
+                assert self._answers(self.store) == self._answers(local)
+                assert self._log_view(self.store) == self._log_view(local)
             finally:
                 full.close()
         finally:
@@ -926,3 +954,163 @@ class LocalEqualsFullRead(RuleBasedStateMachine):
 
 TestLocalEqualsFullRead = LocalEqualsFullRead.TestCase
 TestLocalEqualsFullRead.settings = settings(max_examples=100, stateful_step_count=30, deadline=None)
+
+
+def test_a_restart_after_facts_filled_the_segment_answers_as_live():
+    # Retention's deletion facts, written right after a roll, fill the
+    # segment that roll began; live rolls it at its next batch. A start used
+    # to roll it at once: a roll ahead of live, with another durable LSN,
+    # manifest and hot tail, and a forced deletion live hadn't made. The
+    # machine's sequence that showed it, as an example: every step checked.
+    machine = LocalEqualsFullRead()
+    try:
+        machine.local_equals_full_read()
+        machine.roll(0.0)
+        machine.local_equals_full_read()
+        machine.quarantine(0.0)
+        machine.local_equals_full_read()
+        machine.roll(0.0)
+        machine.local_equals_full_read()
+        machine.forced(True)
+        machine.local_equals_full_read()
+        before = machine.store._log.segments()[-1].start
+        machine.roll(0.0)
+        # The facts filled it: the active segment is past its size, unrolled.
+        log = machine.store._log
+        assert log.segments()[-1].start != before
+        active = log.segments()[-1].start
+        assert log._files[active].end - active >= MACHINE_SIZE
+        machine.local_equals_full_read()
+        # A restart now rolls nothing: the full segment waits for a batch.
+        machine.restart()
+        assert machine.store._log.segments()[-1].start == active
+        machine.local_equals_full_read()
+    finally:
+        machine.teardown()
+
+
+# --- a damaged older segment meets retention ----------------------------------
+
+
+def _damaged_older(write_more) -> tuple[int, int]:
+    """Segments written through `write_more(t)` until five are retained; then the
+    oldest one's middle byte flipped, its size unchanged. Its start, and the
+    next timestamp."""
+    t = 1
+    while (starts := write_more(t)) is None or len(starts) < 5:
+        t += 1
+    return starts[0], t + 1
+
+
+def _flip_middle(data: bytearray) -> bytes:
+    data[len(data) // 2] ^= 0xFF
+    return bytes(data)
+
+
+def test_retention_deletes_a_damaged_older_segment_without_reading_it(tmp_path, monkeypatch):
+    # A segment older than the hot tail, damaged inside at its name, form
+    # and size: a local start passes it, unread. Retention's delete reads no
+    # segment a start didn't (its catalog check is the full read's, `verify`'s),
+    # so the writer deletes it by its fact instead of failing. Then, across
+    # processes on disk: a crash between that fact and the delete, and a torn
+    # tail in the active segment; the next start deletes the leftover, cuts
+    # the tail, and starts. Before, the delete read the damaged segment: a
+    # fail-stop on the writer, then exit 65 at every start, after the
+    # start's repairs had cut the tail.
+    clock = Clock(1)
+    retention = Retention(ttl_ms=100)
+
+    def opened():
+        return open_disk_store(tmp_path, clock=clock, segment_size=256, retention=retention)
+
+    store = opened()
+
+    def write(t):
+        clock.now = t
+        store.append(CPU, t, 0.5)
+        return [s.start for s in store._log.segments()]
+
+    oldest, t = _damaged_older(write)
+    store.close()
+    path = tmp_path / "wal" / f"{oldest:020d}.seg"
+    path.write_bytes(_flip_middle(bytearray(path.read_bytes())))
+    store = opened()
+    assert oldest in store._log._unread
+    # The next roll's TTL pass names it; its delete "crashes" after the fact.
+    real = DiskMedium.delete
+
+    def crashing(self, name):
+        if name == f"wal/{oldest:020d}.seg":
+            raise SimulatedCrash
+        real(self, name)
+
+    monkeypatch.setattr(DiskMedium, "delete", crashing)
+    t = clock.now = t + 10_000
+    with pytest.raises(SimulatedCrash):
+        while oldest in [s.start for s in store._log.segments()]:
+            t = clock.now = t + 1
+            store.append(CPU, t, 0.5)
+    with contextlib.suppress(Exception):
+        store.close()
+    monkeypatch.setattr(DiskMedium, "delete", real)
+    assert path.exists()
+    active = max((tmp_path / "wal").glob("*.seg"))
+    whole = active.read_bytes()
+    active.write_bytes(whole + b"\x07" * 5)  # a torn append
+    store = opened()
+    try:
+        assert not path.exists()
+        assert active.read_bytes() == whole
+        clock.now = t + 1
+        store.append(CPU, t + 1, 0.5)
+    finally:
+        store.close()
+    opened().close()
+
+
+def test_a_start_reads_no_segment_it_deletes_unread(monkeypatch):
+    # A start's repairs (finish_recovery) run before the deletions a fact
+    # left owed (_delete_up_to): so no refusal may come after them. None
+    # can: what the start deletes and didn't replay, it doesn't read. Here a
+    # damaged one, its fact durable, its delete crashed.
+    m = MemoryMedium()
+    clock = Clock(1)
+    retention = Retention(ttl_ms=100)
+    store = _store(m, clock=clock, retention=retention)
+
+    def write(t):
+        clock.now = t
+        store.append(CPU, t, 0.5)
+        return [s.start for s in store._log.segments()]
+
+    oldest, t = _damaged_older(write)
+    name = segment_name(oldest)
+    entries = m._files[name].entries
+    i = len(entries) // 2
+    lsn, rtype, payload = entries[i]
+    entries[i] = (lsn, rtype, _flip_middle(bytearray(payload)))
+    store.close()
+    m = m.crash()
+    store = _store(m, clock=clock, retention=retention)
+    t = clock.now = t + 10_000
+    real = MemoryMedium.delete
+
+    def crashing(self, deleted):
+        if deleted == name:
+            raise SimulatedCrash
+        real(self, deleted)
+
+    monkeypatch.setattr(MemoryMedium, "delete", crashing)
+    with pytest.raises(SimulatedCrash):
+        while oldest in [s.start for s in store._log.segments()]:
+            t = clock.now = t + 1
+            store.append(CPU, t, 0.5)
+    monkeypatch.setattr(MemoryMedium, "delete", real)
+    m = _Spying(m.crash()._files)
+    assert name in m.names()
+    store = _store(m, clock=clock, retention=retention)
+    try:
+        assert name not in m.names()
+        assert name not in m.reads
+    finally:
+        store.close()

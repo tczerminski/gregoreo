@@ -79,7 +79,7 @@ from gregoreo.infrastructure.tenant_log import TenantLog
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import forget
+from tests.stores import events_from, forget
 from tests.test_drop_series import _store, host
 from tests.test_event_log import FAILING, QUARANTINED, RESTORED
 from tests.test_retention import Clock
@@ -185,7 +185,7 @@ def test_a_ttl_drop_is_audited_as_a_count_and_id_range():
         clock.now = 100
         s.append(host("d"), 100, 1.0)  # rolls; a, b and c are past the TTL
         [entry] = _of(s, TtlDropEntry)
-        [record] = [r for r in s._log.read() if isinstance(r.event, SeriesDropped)]
+        [record] = [r for r in s._log.replay(0) if isinstance(r.event, SeriesDropped)]
     assert entry == TtlDropEntry(record.lsn, 100, 3, SeriesId(1), SeriesId(3))
 
 
@@ -228,10 +228,11 @@ def test_config_check_removed_retention_forced_and_delivered_are_audited():
     assert [(r.check, r.version) for r in removed] == [("hot", _hot().version)]
     assert removed[0].lsn == configs[1].lsn
     assert configs[1].config.identities == ()
-    # Every deletion audited: first the oldest segment's, which holds a
-    # config and no sample, so the TTL takes it whatever its length; then
-    # the limit of one byte forces out every closed segment left.
-    assert [f.forced.reason for f in forced] == ["ttl", *["max_disk_bytes"] * 3]
+    # Every deletion audited: the limit of one byte forces out every closed
+    # segment but the newest. (A restart rolls nothing, so its config and
+    # closings wait in the active segment for the append's roll: no segment
+    # of them alone, with no sample, for the TTL to take first.)
+    assert [f.forced.reason for f in forced] == ["max_disk_bytes"] * 2
 
 
 def test_a_config_announcement_is_audited_without_a_sample():
@@ -289,7 +290,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries():
         # The drop's segment is gone, and with it the definition of a.
         assert not [
             r
-            for r in s._log.read()
+            for r in s._log.replay(0)
             if isinstance(r.event, SeriesDropped) and r.event.reason is DropReason.OPERATOR
         ]
         assert Labels.of(host("a")) not in s._registry.labels().values()
@@ -392,7 +393,7 @@ def test_a_crash_between_the_wal_and_the_audit_is_caught_up_once():
         config, end = _config_in_force(m), _wal_end(m)
         with _store(m, Clock(1_000), config(), snap._down()) as s:
             audit = list(s.audit())
-            written = list(s._log.read(end))
+            written = list(events_from(s._log, end))
         assert [e for e in audit if e.lsn < end] == [e for e in every if e.lsn < end]
         tail = [e for e in audit if e.lsn >= end]
         assert len(tail) <= 1

@@ -151,7 +151,7 @@ def _recovered(root) -> tuple[dict[Labels, tuple[int, float]], list[Sample]]:
             # through every surviving segment.
             labels: dict[int, Labels] = {}
             logged: list[Sample] = []
-            for record in s._log.read():
+            for record in s._log.replay(0):
                 event = record.event
                 if isinstance(event, SeriesDefined):
                     labels[event.series_id] = event.labels
@@ -311,17 +311,31 @@ class ForgetsFsync(CachingOps):
             raise self._fail("fsync")
 
 
-@pytest.mark.parametrize("mutant", [ForgetsCreateSync, ForgetsMkdirSync, ForgetsUnlinkSync])
+@pytest.mark.parametrize("mutant", [ForgetsCreateSync, ForgetsMkdirSync])
 def test_a_forgotten_directory_sync_is_caught(mutant):
     # The sweep is only worth its runtime if it fails on the bugs it exists
     # for. A forgotten create sync: a segment whose records were synced, in a
     # directory whose entry for it was not, is gone after a power cut, and
     # its batches with it (or the catalog, synced later, names series the
-    # log lost). The same for wal/ itself, and for a deleted segment that
-    # comes back beside the catalog generation that outlived it.
+    # log lost). The same for wal/ itself.
     journal = Journal()
     with pytest.raises(AssertionError, match="missing|recovery failed"):
         for_each_syscall_failure(_scenario(journal), _check(journal), ops=mutant)
+
+
+def test_a_forgotten_unlink_sync_is_repaired_by_its_deletion_fact():
+    # A deleted segment that comes back after a power cut, beside the
+    # catalog generation that outlived it. Its RetentionForced was durable
+    # before the unlink, in the active segment, so the next start deletes it
+    # again; and a start deletes such a segment unread (its catalog check is
+    # the full read's, `verify`'s, see TenantLog.delete_segment). Before,
+    # that delete read it, found definitions the catalog had let go, and
+    # refused: the sweep caught this mutant so. Now the mutant is repaired,
+    # not caught, and the sync after an unlink stays for the window before
+    # the next start: a full read (`verify`) of the directory in it reads
+    # the segment back.
+    journal = Journal()
+    for_each_syscall_failure(_scenario(journal), _check(journal), ops=ForgetsUnlinkSync)
 
 
 def test_a_forgotten_fsync_is_caught():
@@ -662,12 +676,13 @@ def test_a_power_cut_inside_the_restart_after_a_power_cut_recovers(tmp_path, poi
 def test_the_restart_sweep_catches_a_restart_that_forgets_its_fsyncs(tmp_path):
     # Phase 2's rule has teeth: a restart whose appends return before their
     # bytes are durable loses an acknowledged batch, or the snapshot of the
-    # segment its roll began, at a later cut.
+    # segment its batches' roll began, at a later cut (the log then holds a
+    # history no run wrote: "no suffix").
     probe = _Traced(tmp_path / "probe")
     _scenario(Journal())(probe)
     journal, root = _first_cut(tmp_path, _POINTS["mid-roll"][0](probe), torn=False)
     base = list(journal.acked)
-    with pytest.raises(AssertionError, match="missing|lost|recovery failed"):
+    with pytest.raises(AssertionError, match="missing|lost|no suffix|recovery failed"):
         for_each_syscall_failure(
             _restart(base, journal), _check(journal), ops=lambda r: ForgetsFsync(r, seed=root)
         )

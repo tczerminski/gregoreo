@@ -847,7 +847,30 @@ class TimeSeriesStore:
             ),
             key=_order,
         )
-        self.deliver()
+        # A start delivers, but never rolls (docs/adr/0029, "live equals
+        # restart"). Live, a roll's retention and a compaction's commit
+        # write facts into the segment that roll just began, and may fill
+        # it; live rolls it only at the next batch's deliver(). A start
+        # that rolled here would roll it at once: its durable LSN, its
+        # manifest, its hot tail (so what a resend is refused as) and a
+        # deletion it forced would all differ from the live store's until
+        # that next batch. Options were:
+        #   (a) looping rolls in deliver() until the active segment is under
+        #       its size: changes the live cadence, needs an argument that
+        #       it ends (a snapshot alone may exceed a tiny segment size),
+        #       and runs retention on a segment the last pass just began;
+        #   (b) a live roll right after such facts: (a) bounded to one roll,
+        #       a second trigger for retention, and it ends only if that
+        #       roll's own facts don't fill the segment again;
+        #   (c) leaving the window and documenting it: live and a restart
+        #       disagree right after retention and compaction act, where a
+        #       recovery bug would hide;
+        #   (d) no roll at start (this): a restart is the live store at that
+        #       moment, and the full segment rolls at the next batch, as live.
+        # What it gives up: an idle tenant's TTL pass waits for its next
+        # batch after a restart, as it does live; reads are bounded by the
+        # clock (evict_before above) either way.
+        self._deliver_round()
 
     def append(self, labels: Mapping[str, str], timestamp: int, value: float) -> int | None:
         """

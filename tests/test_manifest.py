@@ -41,7 +41,7 @@ from gregoreo.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.infrastructure.wal import WalCorrupted
-from tests.stores import compact_inline
+from tests.stores import compact_inline, events_from
 from tests.test_quarantine import _copy
 from tests.test_snapshots import _files
 from tests.test_tenant_log import _rolled
@@ -121,7 +121,9 @@ def _agrees(log: TenantLog, m: MemoryMedium) -> None:
     active = log.segments()[-1].start
     _, head = _head(m, active)
     facts = [
-        r.event for r in log.read(active) if isinstance(r.event, RetentionForced | SegmentCompacted)
+        r.event
+        for r in events_from(log, active)
+        if isinstance(r.event, RetentionForced | SegmentCompacted)
     ]
     assert manifest == derive(head.manifest, facts)
     expected = {log._expected_file(e) for e in manifest}
@@ -256,7 +258,7 @@ def test_segment_compacted_carries_the_col_size():
     with _store(m) as s:
         start = compact_inline(s)
         assert start is not None
-        (fact,) = [r.event for r in s._log.read() if isinstance(r.event, SegmentCompacted)]
+        (fact,) = [r.event for r in s._log.replay(0) if isinstance(r.event, SegmentCompacted)]
         assert fact.size == m.size(compacted_name(start))
         (entry,) = [e for e in s._log.manifest() if e.start == start]
         assert entry.compacted

@@ -44,7 +44,7 @@ from gregoreo.infrastructure.tenant_log import (
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import delete_oldest
+from tests.stores import copied, delete_oldest
 from tests.test_retention import Clock, Recorder, Uncompacted
 
 CPU = {"__name__": "cpu"}
@@ -84,7 +84,7 @@ def _store(
 
 
 def _drops(store: TimeSeriesStore) -> list[Recorded]:
-    return [r for r in store._log.read() if isinstance(r.event, SeriesDropped)]
+    return [r for r in store._log.replay(0) if isinstance(r.event, SeriesDropped)]
 
 
 def _hosts(store: TimeSeriesStore) -> dict[str, SeriesId]:
@@ -92,9 +92,9 @@ def _hosts(store: TimeSeriesStore) -> dict[str, SeriesId]:
     return {dict(labels.pairs)["host"]: sid for sid, labels, _ in store.latest(CPU)}
 
 
-def _log_only(m: MemoryMedium) -> TenantLog:
+def _log_only(m: MemoryMedium, *, full_read: bool = False) -> TenantLog:
     """The medium's log, recovered, without a store: to write what a store never would."""
-    log = TenantLog(m, 1 << 20)
+    log = TenantLog(m, 1 << 20, full_read=full_read)
     list(log.recover()[1])
     log.finish_recovery()
     return log
@@ -286,7 +286,7 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path():
         s.append(host("b"), 1, 1.0)
         s.drop_series({"host": "a"}, "")
         drop = _drops(s)[0].lsn
-        defined = next(r.lsn for r in s._log.read() if isinstance(r.event, SeriesDefined))
+        defined = next(r.lsn for r in s._log.replay(0) if isinstance(r.event, SeriesDefined))
     for t in range(2, 20):
         clock.now = t
         m = m.crash()
@@ -346,7 +346,7 @@ def test_an_aged_out_drop_reaches_nobody_as_an_event():
             sub = ThresholdCheck("sub", CPU, 50.0)
             s.subscribe(sub)
             assert list(hot.states()) == list(sub.states()) == [SeriesId(2)]
-            read = [r.event for r in s._log.read()]
+            read = [r.event for r in s._log.replay(0)]
             assert _hosts(s) == {"b": SeriesId(2)}
         for events in (recorder.events, read):
             assert not any(isinstance(e, SeriesDropped) for e in events)
@@ -413,7 +413,7 @@ def test_every_failure_around_a_drop_recovers_without_losing_or_inventing():
 
     def check(m: MemoryMedium) -> None:
         with _store(m, Clock(5), [ThresholdCheck("hot", CPU, 50.0)], snap._down()) as s:
-            records = list(s._log.read())
+            records = list(s._log.replay(0))
             owed = {(n.to_state, n.cause, n.lsn) for n in s.pending}
             delivered, hosts = s._delivered, _hosts(s)
         fired = [
@@ -491,7 +491,7 @@ def test_a_catalog_lagging_by_definitions_and_drops_is_caught_up_in_lsn_order():
     log.close()
     m = m.crash()
     with _store(m, Clock()) as s:
-        assert [r.event for r in s._log.read()][1:] == [
+        assert [r.event for r in s._log.replay(0)][1:] == [
             SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0),
             SeriesDefined(SeriesId(2), b),
         ]
@@ -510,11 +510,20 @@ def test_delete_segment_refuses_a_segment_with_an_uncataloged_drop():
         s.drop_series(CPU, "")
         s.append(host("b"), 2, 1.0)
         drop = _drops(s)[0].lsn
-    log = _log_only(m.crash())
+    m = m.crash()
+    # A segment this process read (the full read reads them all).
+    log = _log_only(copied(m), full_read=True)
     log._cataloged.discard(drop)
     with pytest.raises(RuntimeError, match="catalog lacks"):
         while log.segments()[0].start <= drop:
             delete_oldest(log)
+    # One it never read (a local start's older segment) is deleted unread:
+    # its catalog check is the full read's, `verify`'s.
+    log = _log_only(m)
+    log._cataloged.discard(drop)
+    while log.segments()[0].start <= drop:
+        assert log.segments()[0].start in log._unread
+        delete_oldest(log)
 
 
 def test_catalog_drop_entries_round_trip_and_refuse_what_we_never_write():
@@ -874,7 +883,7 @@ def test_every_failure_around_catalog_compaction_recovers():
     def check(m: MemoryMedium) -> None:
         with _store(m, Clock(clock.now)) as s:  # no retention: it compacts nothing itself
             [generation] = snap._generations(m)
-            records = [r.event for r in s._log.read()]
+            records = [r.event for r in s._log.replay(0)]
             entries = _entries(m, generation).values()
             hosts = _hosts(s)
             s.append(host("z"), 99, 1.0)

@@ -872,7 +872,7 @@ def test_both_paths_give_one_series_for_an_empty_value(server, tmp_path, text, p
     assert _rw(url, encode_write_request([TimeSeries(pairs, ((2000, 2.0),), 0)])) == (204, "")
     assert _stored(store, {}) == [({"__name__": "m", "a": "1"}, 2000, 2.0)]  # one series
     # And one in the log: the empty label never made a second definition.
-    events = [e.event for e in store._log.read()]  # the store has the directory
+    events = [e.event for e in store._log.replay(0)]  # the store has the directory
     defined = [e.labels for e in events if isinstance(e, SeriesDefined)]
     assert defined == [Labels.of({"__name__": "m", "a": "1"})]
 

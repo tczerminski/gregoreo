@@ -50,7 +50,7 @@ from gregoreo.infrastructure.tenant_log import (
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
-from tests.stores import forget
+from tests.stores import events_from, forget
 from tests.test_quarantine import _copy
 
 CPU = {"__name__": "cpu"}
@@ -114,7 +114,7 @@ def test_lsns_are_global_across_segments():
     assert [n for n in m.names() if n.startswith("wal/")] == [i.name for i in segments]
     assert len(segments) == 3
     # Every sample's LSN is where its event really is.
-    samples = [r.lsn for r in log.read() if isinstance(r.event, SampleAppended)]
+    samples = [r.lsn for r in log.replay(0) if isinstance(r.event, SampleAppended)]
     assert samples == lsns
     assert lsns[1] >= segments[1].start
 
@@ -129,7 +129,7 @@ def test_a_segment_may_exceed_the_limit_by_one_batch():
     # in the first segment, far past the limit, and the next one has no events.
     assert first.end - first.start > 64
     assert active.start == first.end
-    assert list(log.read(active.start)) == []
+    assert list(events_from(log, active.start)) == []
 
 
 def test_a_segment_rolls_only_once_it_reaches_the_limit():
@@ -187,7 +187,7 @@ def test_delivered_records_go_to_the_active_segment():
     written = log.append(Delivered(17, (delivery,)))
     assert written == [Recorded(end, Delivered(17, (delivery,)))]
     log.close()
-    assert [r.event for r in _recovered(m).read()] == [Delivered(17, (delivery,))]
+    assert [r.event for r in _recovered(m).replay(0)] == [Delivered(17, (delivery,))]
 
 
 def test_gap_between_segments_is_corruption():
@@ -247,8 +247,8 @@ def test_read_from_a_position_starts_in_the_right_segment():
         lsns = [s.append(CPU, t, float(t)) for t in (1, 2, 3)]
     log = _recovered(m)
     # `start` is a record's LSN, as for any read: here the second segment's.
-    assert [r.lsn for r in log.read(log.segments()[1].start)] == lsns[1:]
-    assert list(log.read(log.segments()[-1].end)) == []
+    assert [r.lsn for r in events_from(log, log.segments()[1].start)] == lsns[1:]
+    assert list(events_from(log, log.segments()[-1].end)) == []
 
 
 # --- the catalog ----------------------------------------------------------
@@ -279,11 +279,11 @@ def test_read_yields_catalog_definitions_of_deleted_segments():
     # A projection subscribing now still learns the series, from the catalog;
     # then the retained sample, then the deletion's fact, in the active
     # segment after it.
-    events = [r.event for r in log.read()]
+    events = [r.event for r in log.replay(0)]
     assert events[0] == SeriesDefined(SeriesId(1), Labels.of(CPU))
     assert [type(e) for e in events[1:-1]] == [SampleAppended]
     assert events[-1] == fact
-    assert [r.event for r in log.read(log.segments()[0].start)] == events[1:]
+    assert [r.event for r in events_from(log, log.segments()[0].start)] == events[1:]
 
 
 def test_new_series_ids_continue_after_catalog_only_definitions():
@@ -436,7 +436,7 @@ def test_an_empty_medium_gets_a_first_segment_at_zero():
     log = _recovered(m)
     [first] = log.segments()
     assert (first.start, first.name) == (0, _segment(0))
-    assert list(log.read()) == []  # a header and an empty snapshot, no events
+    assert list(log.replay(0)) == []  # a header and an empty snapshot, no events
     assert sorted(m.names()) == sorted([AUDIT, CATALOG, _segment(0)])
 
 
@@ -455,7 +455,7 @@ def test_open_memory_store_passes_the_clock_and_closes_on_failure():
     with open_memory_store(m, [check], Notifier(), clock=lambda: 42) as s:
         s.append(CPU, 1, 99.0)
     log = _recovered(m)
-    (delivered,) = [r.event for r in log.read() if isinstance(r.event, Delivered)]
+    (delivered,) = [r.event for r in log.replay(0) if isinstance(r.event, Delivered)]
     assert delivered.deliveries[0].at == 42
     with pytest.raises(ValueError, match="duplicate"):
         open_memory_store(m, [check, ThresholdCheck("hot", CPU, threshold=1)])
@@ -660,7 +660,7 @@ def _compact(log: TenantLog, m: MemoryMedium, start: int) -> None:
 def _events(m: MemoryMedium) -> list[Recorded]:
     log = _recovered(m)
     try:
-        return list(log.read())
+        return list(log.replay(0))
     finally:
         log.close()
 
@@ -673,6 +673,34 @@ def _refused_as_found(m: MemoryMedium, match: str, *, full_read: bool = False) -
     with pytest.raises(WalCorrupted, match=match):
         _recovered(m, full_read=full_read)
     assert snap._files(m) == before
+
+
+def _served_unread(m: MemoryMedium, start: int) -> None:
+    """A local start passes segment `start`, older than the hot tail, unread,
+    and serves its records when read: what `verify` alone would refuse."""
+    log = _recovered(m)
+    try:
+        assert start in log._unread
+        assert list(log.read_series({1, 2}, -(2**62), 2**62))  # a query's read
+        assert start not in log._unread
+        assert [r for r in log.replay(0) if r.lsn >= start]
+    finally:
+        log.close()
+
+
+def _refused_at_first_read(m: MemoryMedium, start: int, match: str) -> None:
+    """A local start passes segment `start` unread; its first read refuses it,
+    the medium as found."""
+    log = _recovered(m)
+    try:
+        assert start in log._unread
+        before = snap._files(m)
+        # A query's read, as production's first reader: by the `.col`'s index.
+        with pytest.raises(WalCorrupted, match=match):
+            list(log.read_series({1, 2}, -(2**62), 2**62))
+        assert snap._files(m) == before
+    finally:
+        log.close()
 
 
 def _patch(m: MemoryMedium, name: str, rtype: int, change) -> None:
@@ -691,17 +719,17 @@ def test_compact_then_read_is_unchanged():
     m = MemoryMedium()
     seg = _rolled(m)
     log = _recovered(m)
-    before = list(log.read())
+    before = list(log.replay(0))
     assert log.compactable() == 0
     _compact(log, m, 0)
     assert log.compactable() == seg.second
     _compact(log, m, seg.second)
     # Never the newest closed segment (the hot tail) nor the active one.
     assert log.compactable() is None
-    facts = [r for r in log.read() if isinstance(r.event, SegmentCompacted)]
-    assert [r for r in log.read() if r not in facts] == before
+    facts = [r for r in log.replay(0) if isinstance(r.event, SegmentCompacted)]
+    assert [r for r in log.replay(0) if r not in facts] == before
     # From a position, as from 0: a record's LSN in a compacted segment.
-    assert [r for r in log.read(seg.second) if r not in facts] == [
+    assert [r for r in events_from(log, seg.second) if r not in facts] == [
         r for r in before if r.lsn >= seg.second
     ]
     segments = log.segments()
@@ -714,16 +742,6 @@ def test_compact_then_read_is_unchanged():
     assert _events(m) == [*before, *facts]
 
 
-def test_read_inside_a_compacted_record_is_corruption():
-    # As for a `.seg` (RecordFile.read): a start inside a record is no record.
-    m = MemoryMedium()
-    _rolled(m)
-    log = _recovered(m)
-    _compact(log, m, 0)
-    with pytest.raises(WalCorrupted, match="LSN 1"):
-        list(log.read(1))
-
-
 def test_recovery_reads_a_col_segment():
     m = MemoryMedium()
     seg = _rolled(m)
@@ -734,7 +752,7 @@ def test_recovery_reads_a_col_segment():
     log.close()
     m = m.crash()
     log = _recovered(m, full_read=True)  # segment 0 is older than the hot tail
-    assert [r for r in log.read() if not isinstance(r.event, SegmentCompacted)] == before
+    assert [r for r in log.replay(0) if not isinstance(r.event, SegmentCompacted)] == before
     assert log.segments() == segments
     # Retention's time is the index's, as a `.seg`'s is its newest sample's.
     index = compacted.read_index(m.open(compacted_name(0)).recover(strict=True))
@@ -750,7 +768,7 @@ def test_recovery_with_both_forms_by_fact_keeps_the_col():
     m = MemoryMedium()
     seg = _rolled(m)
     log = _recovered(m)
-    before, oldest = list(log.read()), log.segments()[0]
+    before, oldest = list(log.replay(0)), log.segments()[0]
     fact = _fact(log, 0, _seal(log, m, 0))
     m = m.crash()  # after the fact, before the `.seg` was deleted
     log = TenantLog(m, segment_size=64, full_read=True)  # segment 0 is older than the hot tail
@@ -762,7 +780,7 @@ def test_recovery_with_both_forms_by_fact_keeps_the_col():
     log.finish_recovery()
     assert _segment(0) not in m.names()
     assert log.segments()[0] == replace(oldest, name=compacted_name(0), compacted=True)
-    assert [r for r in log.read() if r.event != fact] == before
+    assert [r for r in log.replay(0) if r.event != fact] == before
     assert log.compactable() == seg.second
     log.close()
 
@@ -802,7 +820,7 @@ def test_an_unfinished_col_without_a_fact_is_deleted(written):
     m = m.crash()
     log = _recovered(m)
     assert compacted_name(0) not in m.names()
-    assert list(log.read()) == before
+    assert list(log.replay(0)) == before
 
 
 def test_a_fact_without_its_col_is_refused():
@@ -869,6 +887,9 @@ def test_a_col_only_segment_whose_fact_has_another_hash_is_refused():
     log.close()
     _patch(m, active, RecordType.SEGMENT_COMPACTED, lambda p: p[:-32] + bytes(32))
     _refused_as_found(m, "not the one", full_read=True)
+    # A local start doesn't read the `.col`: the physical hash is `verify`'s
+    # to check, and the segment is served as its fact names it.
+    _served_unread(m, 0)
 
 
 def test_a_fact_whose_end_is_not_its_segments_is_refused():
@@ -986,6 +1007,8 @@ def test_a_col_only_segment_of_another_log_is_refused():
     # The second one: the oldest's head is read before the replay, this one's only by it.
     _patch(m, compacted_name(seg.second), RecordType.COL_HEADER, _other_log)
     _refused_as_found(m, "another log", full_read=True)
+    # A local start doesn't read it; its first reader checks the header.
+    _refused_at_first_read(m, seg.second, "belongs to another log")
 
 
 def test_a_col_saying_another_start_is_refused():
@@ -1001,6 +1024,8 @@ def test_a_col_saying_another_start_is_refused():
         lambda p: p[:17] + (5).to_bytes(8, "little") + p[25:],
     )
     _refused_as_found(m, "says it starts at 5", full_read=True)
+    # A local start doesn't read it; its first reader checks the header.
+    _refused_at_first_read(m, 0, "says it starts at 5")
 
 
 def test_an_empty_col_only_segment_is_refused():
@@ -1433,6 +1458,9 @@ def test_a_col_only_segment_that_breaks_the_chain_is_refused():
     log.retire_segment(0)
     log.close()
     _refused_as_found(m, "does not follow", full_read=True)
+    # The chain is the full read's to check (`verify`): a local start, and
+    # its first reader, take the `.col` as its fact names it.
+    _served_unread(m, 0)
 
 
 def test_hot_tail_start_is_the_newest_closed_segment():

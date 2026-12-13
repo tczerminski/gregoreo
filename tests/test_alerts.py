@@ -327,7 +327,7 @@ def test_duplicate_after_crash_has_the_same_key():
     with open_memory_store(m.crash(), [cpu_high(independent_by=["host"])], again) as store:
         [delivered] = [
             d
-            for r in store._log.read()
+            for r in store._log.replay(0)
             if isinstance(r.event, Delivered)
             for d in r.event.deliveries
         ]
@@ -346,7 +346,7 @@ def test_a_removed_check_closing_is_delivered_with_no_group():
     with open_memory_store(m.crash(), [], Recorder()) as store:
         deliveries = [
             d
-            for r in store._log.read()
+            for r in store._log.replay(0)
             if isinstance(r.event, Delivered)
             for d in r.event.deliveries
         ]
@@ -366,13 +366,15 @@ def test_a_subscribed_check_left_open_is_closed_when_not_configured():
     notifier = Recorder()
     m = m.crash()
     with open_memory_store(m, [cpu_high()], notifier) as store:
-        config = [r for r in store._log.read() if type(r.event).__name__ == "ConfigApplied"]
+        config = [r for r in store._log.replay(0) if type(r.event).__name__ == "ConfigApplied"]
     assert len(config) == 2 and config[0].event.identities == config[1].event.identities
     assert notifier.sent == [CheckRemoved("hot", hot.version, config[1].lsn)]
     # Closed: the next start owes and writes nothing more.
     notifier = Recorder()
     with open_memory_store(m.crash(), [cpu_high()], notifier) as store:
-        assert len([r for r in store._log.read() if type(r.event).__name__ == "ConfigApplied"]) == 2
+        assert (
+            len([r for r in store._log.replay(0) if type(r.event).__name__ == "ConfigApplied"]) == 2
+        )
     assert notifier.sent == []
 
 
@@ -483,7 +485,7 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed():
     with open_memory_store(reference.crash(), [cpu_high()], segment_size=256) as store:
         decided = {
             _key(d) + (d.state,)
-            for r in store._log.read()
+            for r in store._log.replay(0)
             if isinstance(r.event, Delivered)
             for d in r.event.deliveries
         }
@@ -501,14 +503,14 @@ def test_an_alert_firing_and_resolving_across_crashes_is_delivered_or_owed():
             assert store.pending == replayed.pending
             delivered = {
                 _key(d) + (d.state,)
-                for r in store._log.read()
+                for r in store._log.replay(0)
                 if isinstance(r.event, Delivered)
                 for d in r.event.deliveries
             }
             owed = {
                 _key(n) + (n.to_state,) for n in store.pending if isinstance(n, AlertTransition)
             }
-            durable = {r.lsn for r in store._log.read()}
+            durable = {r.lsn for r in store._log.replay(0)}
         assert owed <= decided and delivered <= decided
         assert {k for k in decided if k[3] in durable} <= owed | delivered
 

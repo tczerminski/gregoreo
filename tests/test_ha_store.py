@@ -72,7 +72,7 @@ def _open(
 
 
 def _logged(store: TimeSeriesStore, kind: type) -> list:
-    return [r.event for r in store._log.read() if isinstance(r.event, kind)]
+    return [r.event for r in store._log.replay(0) if isinstance(r.event, kind)]
 
 
 # --- the write path ----------------------------------------------------------------
@@ -445,7 +445,7 @@ def test_the_audit_caught_up_after_any_crash_equals_the_live_one():
 
     def check(m: MemoryMedium) -> None:
         with _open(m, ha=_FAST, segment_size=64) as s:
-            end = max(r.lsn for r in s._log.read())
+            end = max(r.lsn for r in s._log.replay(0))
             caught_up = _ha_entries(s)
         assert caught_up == [e for e in live if e[0] <= end]
         with _open(m.crash(), ha=_FAST, segment_size=64) as s:
@@ -479,7 +479,7 @@ def test_two_changes_in_one_record_are_caught_up_as_live():
 
     def check(m: MemoryMedium) -> None:
         with _open(m, ha=_FAST, segment_size=64) as s:
-            end = max(r.lsn for r in s._log.read())
+            end = max(r.lsn for r in s._log.replay(0))
             caught_up = _ha_entries(s)
         assert caught_up == [e for e in live if e[0] <= end]
 

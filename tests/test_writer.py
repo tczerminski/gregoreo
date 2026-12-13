@@ -202,14 +202,14 @@ def _data(store) -> list:
     (an HA configuration without its wall-clock time: when each store opened)."""
     return [
         dataclasses.replace(r.event, at=0) if isinstance(r.event, HaConfigApplied) else r.event
-        for r in store._log.read()
+        for r in store._log.replay(0)
         if isinstance(r.event, _DATA)
     ]
 
 
 def _decided(store, recorder) -> list:
     """Every transition decided so far (sent, then owed), each with the sample that caused it."""
-    caused_by = {r.lsn: r.event for r in store._log.read()}
+    caused_by = {r.lsn: r.event for r in store._log.replay(0)}
     return [
         (dataclasses.replace(n, lsn=0), caused_by[n.lsn]) for n in (*recorder.sent, *store.pending)
     ]

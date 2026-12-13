@@ -15,6 +15,7 @@ drops, a check added mid-run and restarts together under a fake clock,
 checking at every simulated hour against a plain list of samples.
 """
 
+import functools
 import random
 from dataclasses import dataclass, replace
 
@@ -41,6 +42,7 @@ from tests.faults import for_each_failure
 from tests.stores import (
     KeepingLog,
     compact_inline,
+    events_from,
     memory_events,
     open_keeping_store,
     read_segment,
@@ -84,15 +86,15 @@ def _rolled(m: MemoryMedium, batches: int, **kwargs):
 def test_compact_through_the_store_appends_and_audits_the_fact():
     m, recorder = MemoryMedium(), Recorder()
     store = _rolled(m, 4, projections=[recorder])
-    before = [r for r in store._log.read()]
+    before = [r for r in store._log.replay(0)]
     oldest = store._log.segments()[0]
     assert compact_inline(store) == oldest.start
     # The fact, after the `.col` is complete and before the `.seg` goes: one
     # form remains, the `.col`, and every record reads as before.
     assert compacted_name(oldest.start) in m.names()
     assert segment_name(oldest.start) not in m.names()
-    facts = [r for r in store._log.read() if isinstance(r.event, SegmentCompacted)]
-    assert [r for r in store._log.read() if r not in facts] == before
+    facts = [r for r in store._log.replay(0) if isinstance(r.event, SegmentCompacted)]
+    assert [r for r in store._log.replay(0) if r not in facts] == before
     [fact] = facts
     assert (fact.event.start, fact.event.end) == (oldest.start, oldest.end)
     # Audited, as RetentionForced is: a domain fact, not data (docs/adr/0031).
@@ -208,12 +210,12 @@ def test_commit_with_wrong_hash_aborts():
     store = _rolled(m, 4)
     start = store.compactable()
     built = compacted.build(LOG, start, read_segment(m, start))
-    files, events = _files(m), list(store._log.read())
+    files, events = _files(m), list(store._log.replay(0))
     assert store.compaction_begin(start)
     assert store.compaction_write(start, built.records)
     assert store.compaction_commit(start, bytes(32)) is False
     assert _files(m) == files
-    assert list(store._log.read()) == events
+    assert list(store._log.replay(0)) == events
     assert store.compactable() == start
     assert compact_inline(store) == start
     store.close()
@@ -277,7 +279,7 @@ def test_retention_cancels_compaction(how):
     store.compaction_abort(start)  # harmless: nothing is open
     assert not [n for n in m.names() if n.endswith(".col")]
     # Each deletion a fact, the TTL's too: the oldest is the job's segment.
-    forced = [r.event for r in store._log.read() if isinstance(r.event, RetentionForced)]
+    forced = [r.event for r in store._log.replay(0) if isinstance(r.event, RetentionForced)]
     if how == "forced":
         assert [(f.start, f.reason) for f in forced] == [(start, "max_disk_bytes")]
     else:
@@ -288,7 +290,7 @@ def test_retention_cancels_compaction(how):
     later = store.compactable()
     assert later is not None and compact_inline(store) == later
     files = _files(m)
-    events = list(store._log.read())
+    events = list(store._log.replay(0))
     store.close()
     # Recovery is clean: it reads what the store had, and its repairs
     # (finish_recovery) find nothing to do. The log's, not a store's: a
@@ -341,12 +343,12 @@ def test_every_failure_around_a_store_compaction_recovers_one_form_per_segment()
     # and nothing left for a second recovery to repair.
     complete = MemoryMedium()
     _scenario(complete, [])
-    full = {r.lsn: r.event for r in _store(complete.crash())._log.read()}
+    full = {r.lsn: r.event for r in _store(complete.crash())._log.replay(0)}
     returned: list[int] = []
 
     def check(m: MemoryMedium) -> None:
         store = _store(m)
-        records = list(store._log.read())
+        records = list(store._log.replay(0))
         audit = [e for e in store.audit() if isinstance(e, SegmentCompactedEntry)]
         segments = store._log.segments()
         store.close()
@@ -427,7 +429,7 @@ def _limited(m: MemoryMedium) -> tuple:
 
 def _forced_starts(store) -> list[int]:
     """The starts every RetentionForced names (a whole read: every `.col` expanded)."""
-    return [r.event.start for r in store._log.read() if isinstance(r.event, RetentionForced)]
+    return [r.event.start for r in store._log.replay(0) if isinstance(r.event, RetentionForced)]
 
 
 def test_a_forced_deletion_skims_the_deleted_col_once_and_expands_none(monkeypatch):
@@ -466,18 +468,19 @@ def test_a_corrupt_next_segment_does_not_fail_the_deletion_of_the_oldest():
     store.close()
 
 
-def test_a_corrupt_deleted_segment_stops_the_store_and_the_restart_refuses():
+def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_it():
     # The oldest `.col` is damaged; the disk limit then deletes it. The
     # RetentionForced is written first and synced, then the log's delete
-    # reads the segment (its catalog check and the trim), finds the damage
-    # and raises before deleting anything: the store stops (fail-stop, as
-    # on any WalCorrupted), leaving the fact and the segment. A restart
-    # replays every retained segment, this one too, so it refuses the log
-    # as well: nothing was deleted, and nothing in memory was trimmed.
-    # Options for the order were reading first (a damaged segment then
-    # leaves no fact; but the delete must read it again for its catalog
-    # check, two reads per deletion, for the same outcome: the restart
-    # refuses either way) or this, one read.
+    # reads the segment (its catalog check and the trim: this process wrote
+    # it, so read it), finds the damage and raises before deleting anything:
+    # the store stops (fail-stop, as on any WalCorrupted), leaving the fact
+    # and the segment. Options for the order were reading first (a damaged
+    # segment then leaves no fact; but the delete must read it again for its
+    # catalog check, two reads per deletion) or this, one read.
+    #
+    # A full-read restart replays every retained segment, this one too, so
+    # it refuses the log. A local start (production's) doesn't read it: its
+    # fact says it went, so the start deletes it unread and starts.
     m = MemoryMedium()
     store, batch, oldest = _limited(m)
     entries = m._files[compacted_name(oldest)].entries
@@ -485,8 +488,12 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_the_restart_refuses():
     with pytest.raises(WalCorrupted):
         store.append_batch(batch)
     assert compacted_name(oldest) in m.names()
+    m = m.crash()
+    full = functools.partial(TenantLog, full_read=True)
     with pytest.raises(WalCorrupted):
-        _store(m.crash(), clock=Clock(0), retention=Retention(ttl_ms=10**12))
+        _store(_copy_medium(m), clock=Clock(0), retention=Retention(ttl_ms=10**12), log=full)
+    _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12)).close()
+    assert compacted_name(oldest) not in m.names()
 
 
 def _copy_medium(m: MemoryMedium) -> MemoryMedium:
@@ -522,7 +529,7 @@ def test_the_keeping_log_appends_the_same_fact_and_keeps_the_seg():
     twin = _rolled(twin_m, 4, log=KeepingLog)
     assert compact_inline(subject) == compact_inline(twin) == 0
     # The same records at the same LSNs, the fact included.
-    assert list(subject._log.read()) == list(twin._log.read())
+    assert list(subject._log.replay(0)) == list(twin._log.replay(0))
     assert list(subject.audit()) == list(twin.audit())
     assert segment_name(0) in twin_m.names() and compacted_name(0) not in twin_m.names()
     # The same next segment; the twin's sizes are the subject's.
@@ -533,7 +540,7 @@ def test_the_keeping_log_appends_the_same_fact_and_keeps_the_seg():
     # A restart keeps the `.seg` the fact names, and counts it as its `.col`.
     subject = _store(subject_m.crash())
     twin = _store(twin_m.crash(), log=KeepingLog)
-    assert list(subject._log.read()) == list(twin._log.read())
+    assert list(subject._log.replay(0)) == list(twin._log.replay(0))
     assert subject._log.size() == twin._log.size()
     assert subject.compactable() == twin.compactable() != 0
     # And it refuses what TenantLog refuses: a fact must name a `.seg` there.
@@ -864,7 +871,7 @@ class TimeLapse:
         if not segments:
             return []
         found = []
-        reader = store._log.read(segments[0].start)
+        reader = events_from(store._log, segments[0].start)
         try:
             for entry in reader:
                 if not isinstance(entry.event, SampleAppended):
@@ -1170,7 +1177,7 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     # And the compacted log is smaller than the one that keeps WAL.
     assert _wal_bytes(lapse.media[0]) < _wal_bytes(lapse.media[1]) / 2
     # The whole log reads the same in both forms, record for record.
-    assert list(subject._log.read()) == list(twin._log.read())
+    assert list(subject._log.replay(0)) == list(twin._log.replay(0))
     lapse.close()
     return lapse
 
@@ -1239,7 +1246,7 @@ def _drawn(hours: list[Hour], limit: int | None, lapse_type: type[TimeLapse] = T
         event("forced deletion, then a resend" if lapse.resent_after_forced else "no forced resend")
         subject, twin = lapse.stores
         assert list(subject.audit()) == list(twin.audit())
-        assert list(subject._log.read()) == list(twin._log.read())
+        assert list(subject._log.replay(0)) == list(twin._log.replay(0))
     finally:
         lapse.close()
     return lapse

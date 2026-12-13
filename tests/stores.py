@@ -8,7 +8,7 @@ test's directory.
 import fcntl
 import os
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 
 from gregoreo import _open
 from gregoreo.application import Notifier, TimeSeriesStore
@@ -113,6 +113,13 @@ def _events(medium: DiskMedium | MemoryMedium) -> list[Recorded[DomainEvent]]:
         return list(log.recover()[1])
     finally:
         log.close()
+
+
+def events_from(log, lsn: int = 0) -> Iterator[Recorded[DomainEvent]]:
+    """Every retained event at or after `lsn`, as the log replays its whole
+    retained history (`replay(0)`): the catalog's definitions and drops of
+    deleted segments, then every segment's events."""
+    return (r for r in log.replay(0) if r.lsn >= lsn)
 
 
 def log_bytes(directory: str | os.PathLike) -> int:

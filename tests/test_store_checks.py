@@ -554,11 +554,11 @@ def test_time_lapse_subscribe_and_restart_warm_up_alike(compacting):
             # roll: subscribe warms up from the same hot tail.
             assert store._log.hot_tail_start() == hot
             changes += [
-                r.lsn < hot for r in store._log.read() if isinstance(r.event, HaLeaderChanged)
+                r.lsn < hot for r in store._log.replay(0) if isinstance(r.event, HaLeaderChanged)
             ]
-            model = _model(store._log.read(), hot, checkpoint)
+            model = _model(store._log.replay(0), hot, checkpoint)
             # Whether the rule bit here: a whole-log warm-up would differ.
-            whole = _model(store._log.read(), 0, checkpoint)
+            whole = _model(store._log.replay(0), 0, checkpoint)
             bit += [c.states() for c in whole] != [c.states() for c in model]
             for check in subscribed:
                 store.subscribe(check)

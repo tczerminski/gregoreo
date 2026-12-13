@@ -254,7 +254,7 @@ def test_a_delivery_that_cannot_be_written_is_refused_before_anything_is():
         log.append(Delivered(5, (_delivery(target="x" * 0x10000),)))
     with pytest.raises(ValueError, match="exceeds a record"):
         log.append(Delivered(5, (_delivery(target="x" * 0xFFFF),)))
-    assert list(log.read()) == []
+    assert list(log.replay(0)) == []
 
 
 # --- SERIES_DROPPED (docs/adr/0030) -------------------------------------------
@@ -274,7 +274,7 @@ def test_series_dropped_round_trips():
         # Through the log too: written as a record, read back with its LSN.
         log = _events_log()
         [recorded] = log.append(event)
-        assert [r.event for r in log.read()] == [event]
+        assert [r.event for r in log.replay(0)] == [event]
         assert recorded.event == event
 
 
@@ -300,7 +300,7 @@ def test_a_drop_too_big_for_one_record_is_split_in_order():
     log = _events_log()
     written = log.append(event)
     assert [r.event for r in written] == parts
-    assert [r.event for r in log.read()] == parts
+    assert [r.event for r in log.replay(0)] == parts
 
 
 def test_a_note_that_cannot_fit_is_refused():
@@ -311,7 +311,7 @@ def test_a_note_that_cannot_fit_is_refused():
     log = _events_log()
     with pytest.raises(ValueError):
         log.append(SeriesDropped(_ids(1), DropReason.OPERATOR, "x" * 0xFFFF, 0))
-    assert list(log.read()) == []
+    assert list(log.replay(0)) == []
 
 
 def _drop_payload(
