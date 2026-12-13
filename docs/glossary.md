@@ -822,9 +822,11 @@ ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 
 **Wall-clock tick (planned).** A fact in the log that says "the wall clock
 read T", reported to `ingest` by `deliver`, for example every 10 s per
-tenant. The only wall time a check can see: no check in `ingest` reads a
-wall clock, and `ingest`'s own uses of one (the TTL, the future margin,
-the `at` stamps; ADR 0029) decide nothing a check sees. Escalation ("nobody
+tenant. The only wall time a check can see: no check reads a wall clock,
+and in `ingest` the wall clock decides only at the gate, whether a
+sample enters the log (the admission window, ADR 0029), never anything
+after the log; TTL eviction and the `at` stamps act on storage and
+metadata, not on check decisions. Escalation ("nobody
 acknowledged in 15 min") is a check over delivery facts timed by these
 ticks, never by a timer, so it replays and backtests like any decision.
 Not the *watermark*: a tick measures how much time has passed for people,
