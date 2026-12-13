@@ -615,7 +615,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   vanished with no fact saying so is still refused (65), as is an
   operator's `rm` of one. On a real disk a file `verify` already opened
   stays readable after `serve` unlinks it, so only a deletion between the
-  listing and the open reaches this rule. "The log changed under verify 3
+  listing and the open reaches this rule, or the late open of a `.col`
+  listed beside its `.seg` (opened after the replay). "The log changed under verify 3
   times" means a busy `serve` kept moving it: run it again (the message
   names the last pass's refusal).
 - **Without `--config`** no check's snapshot section is decoded by its check

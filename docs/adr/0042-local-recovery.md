@@ -157,8 +157,12 @@ segment it closes, into the new segment's snapshot.
   `END - START` by construction: leaving it out saves 8 bytes per entry but
   makes the entry's shape depend on its form; keeping it gives the decoder
   one more redundancy to check.
-- **Cost:** 4 bytes plus 98 per closed segment in every snapshot; a few KiB
-  for a month of 64 MiB segments.
+- **Cost:** 4 bytes plus 98 per closed segment in every snapshot. At
+  64 MiB segments filling one an hour (the hot tail "covers hours",
+  below), a month's TTL retains 24 × 30 = 720 closed segments, so each
+  snapshot carries 4 + 720 × 98 = 70,564 bytes, about 70 KiB: once per
+  64 MiB segment, about 0.1% of the log. A faster tenant rolls more often
+  and retains more entries per month in proportion.
 
 ### Every deletion is a fact before its file goes
 
@@ -281,7 +285,11 @@ that read from a position use `tests.stores.events_from`).
 restart does, because the rule "live equals restart" forbids a projection
 that sees more live than after a restart. A projection that needs the
 whole retained log reads it through `read_series`. Production subscribes
-only checks, which already warmed up from the hot tail (ADR 0040).
+only checks, which already warmed up from the hot tail (ADR 0040). The
+option rejected was warming a live `subscribe` from the whole retained
+log, as before: a projection would then see more live than after a
+restart, and a start would have to read the TTL-sized history this ADR
+removes to keep the two equal.
 
 ### What a local start trusts, and `verify` checks
 
@@ -297,7 +305,10 @@ where the manifest says, in its form and at its size. It trusts:
 - **the older snapshots' HA sections and manifests** against the replay
   (ADR 0034 checked every one at every start);
 - **the HA seed**: H's snapshot's leader table, as every other snapshot
-  field is (spec, "Settled after the builder check" 5);
+  field is (spec, "Settled after the builder check" 5). The option rejected
+  was reading every older snapshot's HA section at start to hold the seed
+  to them, which costs the TTL-sized read this ADR removes; `verify` does
+  it instead;
 - **an unread `.col`'s records**: its physical hash and the chain through
   it. An unread `.col` is trusted to be the one its fact, or the manifest
   entry standing for that fact, names; a `.col` no fact names is refused,
@@ -423,7 +434,11 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   `serve`), or this. The cost: an `rm` of a file no fact or manifest entry
   needs is accepted, a file a writer would delete anyway. On a real disk a
   file `verify` has opened stays readable after `serve` unlinks it, so
-  only a deletion between the listing and the open reaches the rule.
+  only a deletion between the listing and the open reaches the rule, or
+  the late open of a `.col` listed beside its `.seg`: that one is opened
+  after the replay (`_read_beside`), so a writer deleting it (a restart of
+  `serve` deleting an aborted `.col`) while the pass reads reaches the rule
+  too.
 - **Each pass gets its own checks**, deep-copied from the config: a check
   is stateful, and a pass that failed half way has fed it.
 - **What the report says.** `segments` counts what the full read replays,
@@ -545,9 +560,21 @@ that opens the store and writes one more scrape. Each cell is the median of
   bytes, `pread`s and opens are counted by an injected `FileOps`.
 - **Load.** A podman data collection ran throughout (load average 3.6 to
   4.5 on 12 cores); the four blocks ran back to back between 05:19 and
-  05:22, nothing else of ours running; every spread is under 3%.
+  05:22, nothing else of ours running. Every run is within 3.7% of its
+  point's median; the widest spread is the start after the change at 40
+  closed segments, [0.1696, 0.1778] s around 0.1717 s (−1.2%, +3.6%).
+- **Held samples**, the bound under "Memory is the hot tail": the
+  time-lapse asserts it every simulated hour of every run and it holds.
+  With the roll's eviction taken out, the first hourly check fails at
+  8,640 held samples against a bound of 5,040 (5,028 samples in the hot
+  tail plus 12 series), and the excess grows with every segment retained.
 - **Raw lines**, every run of the four points:
   [docs/bench/recovery/2026-12-13.txt](../bench/recovery/2026-12-13.txt).
+- **The stack benchmark's charts** (`docs/bench/stack/STACK.md` and its
+  memory charts) still say gregoreo keeps every sample in memory: CI
+  generates them from `bench/stack_report.py`, which now says the registry
+  holds the hot tail, so they change at the next CI run on master, not by
+  hand here (ADR 0014's note).
 - **Limits.**
   - `.seg` files only: the bench drives the store, and compaction runs in
     `serve`'s writer and child. A start before this change expanded every

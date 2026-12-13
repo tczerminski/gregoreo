@@ -1044,8 +1044,9 @@ class TimeSeriesStore:
         # (the round's Delivered then lands after the snapshot and is
         # replayed, which works but keeps owed notifications in a snapshot
         # that are delivered a moment later) or after (this): a store that
-        # restarts from it owes the least. Every batch and every start ends
-        # here, so a segment that filled up rolls once, between batches.
+        # restarts from it owes the least. Every batch ends here and a start
+        # does not (it delivers only, ADR 0042), so a segment that filled up
+        # rolls once, between batches, live and after a restart alike.
         #
         # docs/adr/0029. Retention right after a roll: the new segment's
         # snapshot is durable, so nothing before it is needed to start, and
@@ -1273,8 +1274,9 @@ class TimeSeriesStore:
         # would drop on start, and a snapshot restart and a full replay
         # could disagree) or this: the decision is a fact in the log, the
         # SeriesDropped record, and replay applies what it recorded, so the
-        # first roll after a start does what the replay did not (which may be at
-        # the start itself: it ends with deliver(), which may roll).
+        # roll at the first batch after a start does what the replay did not
+        # (never the start itself: it ends with a delivery round and never
+        # rolls, ADR 0042).
         #
         # After the segment deletes, before eviction: a series' newest time
         # is kept by the registry past its samples' eviction, so the order

@@ -231,7 +231,9 @@ change:
   before. The seed is **trusted**, as every other snapshot field is (spec,
   "Settled after the builder check" 5): nothing a local start reads can
   contradict it, because the changes that led to it are in segments it
-  doesn't read.
+  doesn't read. The option rejected was reading every older snapshot's HA
+  section at start to hold the seed to them: the TTL-sized read local
+  recovery removes.
 - **The check of every snapshot against the replay moves to `gregoreo
   verify`.** A local start decodes A's and H's snapshots and holds the
   hot tail's leader changes to the seed, as before; the snapshots older

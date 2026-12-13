@@ -295,8 +295,9 @@ def test_a_dropped_series_stays_dropped_after_restart_on_every_path():
             with _store(other, clock, retention=ttl, segment_size=64, log=log) as s:
                 assert _hosts(s) == {"b": SeriesId(2)}
         # What this start's recovery reads: the oldest segment on the medium
-        # before it opens, not after (its start may roll a segment the
-        # deletions' facts filled, and retention then deletes more).
+        # before it opens. A start never rolls, so it deletes nothing and
+        # after would read the same; before is what the recovery saw,
+        # whatever the start does.
         first = min(snap._start(n) for n in snap._segments(m))
         seen.add((first > defined, first > drop))  # definition gone, drop gone
         with _store(m, clock, segment_size=64, retention=ttl) as s:

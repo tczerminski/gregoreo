@@ -241,7 +241,8 @@ Early. What exists today:
   restart starts from the newest one, and every series lives on in a
   catalog (ADR 0025, 0027; what a restart reads: "Local recovery" below). A tenant keeps its data for a TTL
   (`Retention(ttl_ms)`; `load_config` defaults to 15 days, while a store
-  opened without a `Retention` keeps everything): at every segment roll,
+  opened without a `Retention` keeps everything in its log, while memory
+  holds the hot tail): at every segment roll,
   closed segments whose newest sample is older than `wall clock - TTL`
   are deleted (never the newest closed one), samples that old leave
   memory, and samples older than the TTL or more than a margin in the

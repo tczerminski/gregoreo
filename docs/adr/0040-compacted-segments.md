@@ -733,7 +733,12 @@ argument there ("would trim a series' samples in memory by a wrong time
 until the next start, which expands every `.col`") no longer applies: the
 index trims nothing, and no start expands the file. A segment a start
 never read is deleted by its fact without being read at all; `skim` runs
-only on a `.col` this process read.
+only on a `.col` this process read. So "bit rot still stops the deletion
+(the store fail-stops, and a restart refuses the log, as before)" holds
+now only in part: bit rot in a segment the start never read stops
+nothing, the segment is deleted unread; in one this process read, the
+store still fail-stops, but the restart completes the deletion by its
+durable fact without reading the segment, and refuses nothing.
 
 **What a range read checks: the record frames, the entry is one of its
 blocks.** A bug found on this branch, present on master since compaction
