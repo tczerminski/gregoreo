@@ -971,13 +971,34 @@ class LocalEqualsFullReadUnread(LocalEqualsFullRead):
     segments are all read by the next step, and a forced deletion or a
     compaction of a segment it never read is never followed by more steps.
     Here they stay unread across steps (a local start's, after a restart):
-    deleted unread, compacted unread, read first by nothing. The two starts
-    of each copy are still compared on everything, `read_series` included,
-    and live with them on every other answer."""
+    deleted unread, compacted unread, read first by nothing, which the live
+    log asserts (a first read of one fails the run, see `_open`). The two
+    starts of each copy are still compared on everything, `read_series`
+    included, and live with them on every other answer."""
 
     def _live_answers(self, store: TimeSeriesStore) -> tuple:
-        latest, _, checks, problems, pending = self._answers(store)
-        return latest, checks, problems, pending
+        # Built here, not taken from _answers with its read dropped: calling
+        # it would run the read anyway (what this machine first did, so the
+        # live store read every segment at the first step after a restart).
+        return (
+            store.latest({}),
+            {c.identity: c.snapshot() for c in store._checks},
+            store.problems(),
+            store.pending,
+        )
+
+    def _open(self, m: MemoryMedium) -> TimeSeriesStore:
+        store = super()._open(m)
+        if m is self.m:
+            # The live store (each copy's starts get their own medium): its
+            # log may delete or compact an unread segment, never read one.
+            # An assertion, not an event: a machine that read them would
+            # otherwise lose its purpose without a word.
+            def first_read(file, start: int) -> None:
+                raise AssertionError(f"the live store read unread segment {start}")
+
+            store._log._recover_unread = first_read  # type: ignore[method-assign]
+        return store
 
     @invariant()
     def older_segments_stay_unread(self):
