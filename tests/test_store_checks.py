@@ -5,7 +5,14 @@ import pytest
 
 from gregoreo import open_memory_store
 from gregoreo.domain import HaLeaderChanged, Labels, SampleAppended, SeriesId
-from gregoreo.domain.checks import AlertTransition, Cause, CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import (
+    AlertTransition,
+    Cause,
+    CheckState,
+    Duration,
+    NOfMCheck,
+    ThresholdCheck,
+)
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
@@ -29,7 +36,9 @@ class RecordingNotifier:
 def make_checks():
     # One alert per host (docs/adr/0028), so each host's decisions are heard.
     return [
-        ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, independent_by=["host"]),
+        ThresholdCheck(
+            "cpu_high", CPU, threshold=0.9, debounce=Duration(30), independent_by=["host"]
+        ),
         NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3, independent_by=["host"]),
     ]
 
@@ -95,7 +104,7 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
     notifier = RecordingNotifier()
     with open_disk_store(path, notifier=notifier) as store:
         write_history(store)  # no checks yet
-        late = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+        late = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
         store.subscribe(late)
         assert notifier.sent == []
         # Warmed up: the last sample (0.95 at t=50) left both hosts pending.
@@ -126,8 +135,8 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
                 "cpu_high",
                 CPU,
                 threshold=0.9,
-                for_duration=30,
-                resolve_for=20,
+                debounce=Duration(30),
+                resolve_debounce=Duration(20),
                 max_gap=60,
                 independent_by=["host"],
             )
@@ -227,7 +236,7 @@ class SeenCheck(ThresholdCheck):
     def __init__(self, name: str = "cpu_long", **kwargs) -> None:
         # Fires only after 600 s above 0.9: more than the hot tail holds in
         # the histories below (300 s), less than the whole log does (1100 s).
-        kwargs.setdefault("for_duration", 600)
+        kwargs.setdefault("debounce", Duration(600))
         super().__init__(name, CPU, threshold=0.9, **kwargs)
         self.seen: list[int] = []
 
@@ -449,8 +458,8 @@ def _twins(checkpoint: int) -> list:
             f"cpu_held_{checkpoint}",
             CPU,
             threshold=0.9,
-            for_duration=300,
-            resolve_for=200,
+            debounce=Duration(300),
+            resolve_debounce=Duration(200),
             independent_by=["host"],
         ),
         NOfMCheck(f"cpu_often_{checkpoint}", CPU, threshold=0.9, n=3, m=5, independent_by=["host"]),

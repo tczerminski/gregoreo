@@ -15,7 +15,7 @@ from gregoreo.domain import (
     SampleConflict,
     SeriesDefined,
 )
-from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import CheckState, Duration, NOfMCheck, ThresholdCheck
 from gregoreo.domain.checks.n_of_m import NOfMState
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -173,7 +173,7 @@ def test_a_torn_batch_is_lost_whole(path):
 def test_checks_decide_the_same_from_a_batch_as_from_single_appends(path):
     def checks():
         return [
-            ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9, for_duration=1),
+            ThresholdCheck("cpu", {"__name__": "cpu"}, 0.9, debounce=Duration(1)),
             ThresholdCheck("all", {}, 0.5),
         ]
 
@@ -395,7 +395,7 @@ def test_an_evicted_timestamp_is_out_of_order():
 
 
 def test_checks_do_not_see_duplicates():
-    timed = ThresholdCheck("timed", {"__name__": "cpu"}, 0.9, for_duration=30)
+    timed = ThresholdCheck("timed", {"__name__": "cpu"}, 0.9, debounce=Duration(30))
     counted = NOfMCheck("counted", {"__name__": "cpu"}, 0.9, n=3, m=3)
     _, store = _medium_store([timed, counted])
     scrape = [(CPU_A, 10, 1.0)]

@@ -27,7 +27,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from gregoreo.domain.checks import Check, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Check, Duration, NOfMCheck, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
 
 DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
@@ -194,10 +194,25 @@ def _is_label_names(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(name, str) for name in value)
 
 
+def _threshold_check(
+    name: str, matcher: dict[str, str], for_duration: int = 0, resolve_for: int = 0, **rest: object
+) -> ThresholdCheck:
+    # The file keeps plain milliseconds, 0 for "no wait"; the check takes a
+    # Duration, or None for no wait. A negative number reaches Duration, which
+    # refuses it, so config and code share one rule.
+    return ThresholdCheck(
+        name,
+        matcher,
+        debounce=Duration(for_duration) if for_duration else None,
+        resolve_debounce=Duration(resolve_for) if resolve_for else None,
+        **rest,  # type: ignore[arg-type]
+    )
+
+
 # type -> (constructor, required parameters, optional ones), each with its type test.
 _CHECK_TYPES: dict[str, tuple[Callable[..., Check], dict, dict]] = {
     "threshold": (
-        ThresholdCheck,
+        _threshold_check,
         {"threshold": _is_number},
         {
             "for_duration": _is_int,

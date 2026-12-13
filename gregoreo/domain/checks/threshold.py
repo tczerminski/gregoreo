@@ -9,6 +9,7 @@ from gregoreo.domain.checks.base import (
     SeriesCheck,
     finite_threshold,
 )
+from gregoreo.domain.checks.debounce import Debounce, Duration
 from gregoreo.domain.series import Sample
 
 
@@ -57,16 +58,50 @@ _CODE_PHASE = {code: phase for phase, code in _PHASE_CODE.items()}
 _STATE = struct.Struct("<BBQBQ")
 
 
-class ThresholdCheck(SeriesCheck[ThresholdState]):
-    """Fires once the value has stayed above `threshold` for `for_duration`,
-    and resolves once it has stayed at or below it for `resolve_for`.
+def _milliseconds(debounce: Debounce | None) -> int:
+    """The wait as the phase machine uses it: elapsed ms to reach.
 
-             above            held ≥ for              below            held ≥ resolve_for
+    None (no wait) is 0 ms: `now - since >= 0` is always true, so the timed
+    phase is skipped without a special case in the machine.
+
+    A sample count is refused when a sample is evaluated, not when the check
+    is built: the check can still be defined, described and compared, and
+    only the machine that would have to count says it can't yet.
+    """
+    match debounce:
+        case None:
+            return 0
+        case Duration(ms):
+            return ms
+        case _:  # Samples; the last case is a wildcard so the match always ends in a case
+            raise NotImplementedError("a sample-count debounce is not supported yet")
+
+
+def _describe(debounce: Debounce | None) -> dict[str, int] | None:
+    """The debounce as JSON: null, {"samples": n} or {"ms": ms}.
+
+    The key names the measure, so two checks differing only in the measure
+    (3 samples vs 3 ms) get different definitions and so different identities.
+    """
+    match debounce:
+        case None:
+            return None
+        case Duration(ms):
+            return {"ms": ms}
+        case _:  # Samples
+            return {"samples": debounce.n}
+
+
+class ThresholdCheck(SeriesCheck[ThresholdState]):
+    """Fires once the value has stayed above `threshold` for `debounce`,
+    and resolves once it has stayed at or below it for `resolve_debounce`.
+
+             above          held ≥ debounce           below        held ≥ resolve_debounce
         OK ────────▶ PENDING ────────────▶ FIRING ──────────▶ RESOLVING ──────────────────▶ OK
          ▲              │                    ▲                    │
          └──── below ───┘                    └────── above ───────┘
 
-    With a zero duration the timed phase is skipped (OK -> FIRING, FIRING -> OK).
+    With no debounce (`None`) the timed phase is skipped (OK -> FIRING, FIRING -> OK).
 
     Time is data time: durations are measured between sample timestamps, so
     replaying the log reproduces exactly the same decisions. With `max_gap`
@@ -82,19 +117,17 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         name: str,
         matcher: Mapping[str, str],
         threshold: float,
-        for_duration: int = 0,
-        resolve_for: int = 0,
+        debounce: Debounce | None = None,
+        resolve_debounce: Debounce | None = None,
         max_gap: int | None = None,
         independent_by: Sequence[str] = (),
     ) -> None:
-        if for_duration < 0 or resolve_for < 0:
-            raise ValueError("durations must not be negative")
         if max_gap is not None and max_gap <= 0:
             raise ValueError("max_gap must be positive")
         super().__init__(name, matcher, independent_by)
         self.threshold = finite_threshold(threshold)
-        self.for_duration = for_duration
-        self.resolve_for = resolve_for
+        self.debounce = debounce
+        self.resolve_debounce = resolve_debounce
         self.max_gap = max_gap
 
     def definition(self) -> dict[str, object]:
@@ -104,8 +137,8 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             "matcher": dict(self._matcher),
             # float(): 1 and 1.0 are the same threshold but different JSON.
             "threshold": float(self.threshold),
-            "for_duration": self.for_duration,
-            "resolve_for": self.resolve_for,
+            "debounce": _describe(self.debounce),
+            "resolve_debounce": _describe(self.resolve_debounce),
             "max_gap": self.max_gap,
             **self._grouping(),
         }
@@ -156,23 +189,35 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         match current.phase, above:
             case ThresholdPhase.OK, True:
                 return self._wait(
-                    ThresholdPhase.PENDING, now, now, self.for_duration, then=ThresholdPhase.FIRING
+                    ThresholdPhase.PENDING,
+                    now,
+                    now,
+                    _milliseconds(self.debounce),
+                    then=ThresholdPhase.FIRING,
                 )
             case ThresholdPhase.PENDING, True:
                 return self._wait(
                     ThresholdPhase.PENDING,
                     running,
                     now,
-                    self.for_duration,
+                    _milliseconds(self.debounce),
                     then=ThresholdPhase.FIRING,
                 )
             case ThresholdPhase.FIRING, False:
                 return self._wait(
-                    ThresholdPhase.RESOLVING, now, now, self.resolve_for, then=ThresholdPhase.OK
+                    ThresholdPhase.RESOLVING,
+                    now,
+                    now,
+                    _milliseconds(self.resolve_debounce),
+                    then=ThresholdPhase.OK,
                 )
             case ThresholdPhase.RESOLVING, False:
                 return self._wait(
-                    ThresholdPhase.RESOLVING, running, now, self.resolve_for, then=ThresholdPhase.OK
+                    ThresholdPhase.RESOLVING,
+                    running,
+                    now,
+                    _milliseconds(self.resolve_debounce),
+                    then=ThresholdPhase.OK,
                 )
             case ((ThresholdPhase.OK | ThresholdPhase.PENDING), False):
                 return ThresholdState(ThresholdPhase.OK, last_seen=now)

@@ -29,7 +29,7 @@ from gregoreo import open_tenant_store, verify_log
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Config, Retention
 from gregoreo.domain import Labels, Sample, SeriesDefined
-from gregoreo.domain.checks import ThresholdCheck
+from gregoreo.domain.checks import Duration, ThresholdCheck
 from gregoreo.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
 from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.audit_log import AUDIT
@@ -755,7 +755,7 @@ class Poisoned(ThresholdCheck):
 
 
 def _hot() -> ThresholdCheck:
-    return ThresholdCheck("hot", CPU, threshold=0.5, for_duration=0, resolve_for=1)
+    return ThresholdCheck("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))
 
 
 # The check sets a `config` step moves between: none, one, one more.

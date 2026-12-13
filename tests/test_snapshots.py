@@ -38,6 +38,7 @@ from gregoreo.domain.checks import (
     Cause,
     CheckRemoved,
     CheckState,
+    Duration,
     MalformedState,
     NOfMCheck,
     ThresholdCheck,
@@ -77,7 +78,9 @@ LOG_A, LOG_B = bytes(16), bytes([1]) * 16
 
 def _checks() -> list:
     return [
-        ThresholdCheck("hot", CPU, threshold=50.0, for_duration=2, resolve_for=2),
+        ThresholdCheck(
+            "hot", CPU, threshold=50.0, debounce=Duration(2), resolve_debounce=Duration(2)
+        ),
         NOfMCheck("flappy", CPU, threshold=50.0, n=2, m=3),
     ]
 
@@ -316,7 +319,12 @@ def _per_host() -> list:
     hundreds of decisions, not the two of one alert per check."""
     return [
         ThresholdCheck(
-            "hot", CPU, threshold=50.0, for_duration=2, resolve_for=2, independent_by=["host"]
+            "hot",
+            CPU,
+            threshold=50.0,
+            debounce=Duration(2),
+            resolve_debounce=Duration(2),
+            independent_by=["host"],
         ),
         NOfMCheck("flappy", CPU, threshold=50.0, n=2, m=3, independent_by=["host"]),
     ]
@@ -1198,15 +1206,21 @@ def test_a_refusal_keeps_the_partial_newest_segment():
 # --- the equivalence, as a state machine -------------------------------------
 
 CONFIGS = [
-    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1)],
-    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1), NOfMCheck("flap", CPU, 50.0, 2, 3)],
+    lambda: [ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1))],
+    lambda: [
+        ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1)),
+        NOfMCheck("flap", CPU, 50.0, 2, 3),
+    ],
     lambda: [ThresholdCheck("hot", CPU, 70.0), NOfMCheck("flap", CPU, 50.0, 2, 3)],
     lambda: [ThresholdCheck("hot", CPU, 70.0), NOfMCheck("late", CPU, 50.0, 1, 2)],
     lambda: [],
     # One alert per host (docs/adr/0028), and the subscribed check configured.
-    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1, independent_by=["host"]), _sub()],
+    lambda: [
+        ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1), independent_by=["host"]),
+        _sub(),
+    ],
     # A check that raises in a bad environment (problems as facts).
-    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1), Fragile()],
+    lambda: [ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1)), Fragile()],
 ]
 
 

@@ -26,7 +26,7 @@ from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
 from gregoreo import open_tenant_store
 from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
-from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import CheckState, Duration, NOfMCheck, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DiskMedium
@@ -45,6 +45,11 @@ class _Fired:
         return ()
 
 
+def _in_ms(debounce: Duration | None, ms_per_scrape: int) -> Duration | None:
+    """A debounce given in scrapes, as the milliseconds it takes."""
+    return None if debounce is None else Duration(debounce.ms * ms_per_scrape)
+
+
 def scaled(rule: Rule, ms_per_scrape: int):
     """The rule's check with durations in milliseconds instead of scrapes."""
     check = rule.check
@@ -53,8 +58,8 @@ def scaled(rule: Rule, ms_per_scrape: int):
             check.name,
             rule.matcher,
             threshold=check.threshold,
-            for_duration=check.for_duration * ms_per_scrape,
-            resolve_for=check.resolve_for * ms_per_scrape,
+            debounce=_in_ms(check.debounce, ms_per_scrape),
+            resolve_debounce=_in_ms(check.resolve_debounce, ms_per_scrape),
             max_gap=None if check.max_gap is None else check.max_gap * ms_per_scrape,
             independent_by=check.independent_by,
         )

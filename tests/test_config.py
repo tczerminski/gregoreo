@@ -7,7 +7,7 @@ import pytest
 from gregoreo import open_memory_store
 from gregoreo.config import Config, Retention, load_config
 from gregoreo.domain import Delivered
-from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Duration, NOfMCheck, ThresholdCheck
 from gregoreo.domain.delivery import Receipt
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -24,8 +24,8 @@ def write(directory, relative, content):
 
 
 def test_version_ignores_how_the_check_was_written():
-    a = ThresholdCheck("cpu", {"host": "a", "__name__": "cpu"}, 0.9, for_duration=30)
-    b = ThresholdCheck("cpu", {"__name__": "cpu", "host": "a"}, 0.90, for_duration=30)
+    a = ThresholdCheck("cpu", {"host": "a", "__name__": "cpu"}, 0.9, debounce=Duration(30))
+    b = ThresholdCheck("cpu", {"__name__": "cpu", "host": "a"}, 0.90, debounce=Duration(30))
     assert a.version == b.version and a.identity == f"cpu@{a.version}"
     assert len(a.version) == 16
     assert ThresholdCheck("c", CPU, 1).version == ThresholdCheck("c", CPU, 1.0).version
@@ -39,8 +39,8 @@ def test_any_parameter_change_is_a_new_version():
     for changed in (
         ThresholdCheck("cpu2", CPU, 0.9),
         ThresholdCheck("cpu", {"host": "a"}, 0.9),
-        ThresholdCheck("cpu", CPU, 0.9, for_duration=1),
-        ThresholdCheck("cpu", CPU, 0.9, resolve_for=1),
+        ThresholdCheck("cpu", CPU, 0.9, debounce=Duration(1)),
+        ThresholdCheck("cpu", CPU, 0.9, resolve_debounce=Duration(1)),
         ThresholdCheck("cpu", CPU, 0.9, max_gap=1),
     ):
         assert changed.version != base.version
@@ -67,7 +67,7 @@ def test_loaded_check_has_the_version_of_the_same_check_built_in_code(tmp_path):
     config = load_config(tmp_path)
     cpu, flap = config.checks
     built = ThresholdCheck(
-        "cpu", {"__name__": "cpu", "host": "a"}, 0.9, for_duration=30, max_gap=60
+        "cpu", {"__name__": "cpu", "host": "a"}, 0.9, debounce=Duration(30), max_gap=60
     )
     assert cpu.version == built.version
     assert flap.version == NOfMCheck("flap", {}, 1.0, 2, 3).version

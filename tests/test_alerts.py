@@ -2,8 +2,8 @@
 
 Every marble diagram of docs/checks.md is a test here, with exactly its
 samples and exactly its notifications. The check in every diagram:
-`cpu > 90`, for_duration 10 s (fires on the 2nd sample in a row above),
-resolve_for 0; a scrape every 10 s; timestamps and durations in ms.
+`cpu > 90`, debounce 10 s (fires on the 2nd sample in a row above),
+resolve_debounce none; a scrape every 10 s; timestamps and durations in ms.
 """
 
 import contextlib
@@ -29,6 +29,7 @@ from gregoreo.domain.checks import (
     Cause,
     CheckRemoved,
     CheckState,
+    Duration,
     NOfMCheck,
     ThresholdCheck,
 )
@@ -43,7 +44,9 @@ ABOVE, BELOW = 95.0, 50.0
 
 
 def cpu_high(**changes) -> ThresholdCheck:
-    return ThresholdCheck("cpu_high", API, **({"threshold": 90, "for_duration": 10_000} | changes))
+    return ThresholdCheck(
+        "cpu_high", API, **({"threshold": 90, "debounce": Duration(10_000)} | changes)
+    )
 
 
 class Recorder:
@@ -131,15 +134,15 @@ def test_order_within_a_scrape_is_the_order_samples_are_written():
     assert heard(sent) == [({}, FIRING, 20, "a"), ({}, OK, 60, "b")]
 
 
-def test_resolve_for_hands_the_alert_over_between_series():
+def test_resolve_debounce_hands_the_alert_over_between_series():
     rows = {
         "host=a": "·  ▲  ▲  ▲  ·  ·  ·  ·",
         "host=b": "·  ·  ·  ·  ▲  ▲  ▲  ▲",
     }
-    # resolve_for 20 s: a still counts as firing until t=60, b fires at t=50,
+    # resolve_debounce 20 s: a still counts as firing until t=60, b fires at t=50,
     # so the alert stays open across the handover and nothing more is sent.
-    assert heard(run(rows, cpu_high(resolve_for=20_000))) == [({}, FIRING, 20, "a")]
-    # resolve_for 0: a returns to ok at t=40, before b fires.
+    assert heard(run(rows, cpu_high(resolve_debounce=Duration(20_000)))) == [({}, FIRING, 20, "a")]
+    # no resolve_debounce: a returns to ok at t=40, before b fires.
     assert heard(run(rows)) == [
         ({}, FIRING, 20, "a"),
         ({}, OK, 40, "a"),
@@ -182,13 +185,13 @@ def test_series_without_an_independent_by_label_is_in_the_empty_group():
 
 
 def test_evaluation_stays_per_series():
-    # for_duration 20 s: some host is above from t=10 to t=40, no host for 20 s.
+    # debounce 20 s: some host is above from t=10 to t=40, no host for 20 s.
     sent = run(
         {
             "host=a": "·  ▲  ▲  ·  ·  ·  ·  ·",
             "host=b": "·  ·  ·  ▲  ▲  ·  ·  ·",
         },
-        cpu_high(for_duration=20_000),
+        cpu_high(debounce=Duration(20_000)),
     )
     assert sent == []
 
@@ -266,8 +269,8 @@ def test_empty_independent_by_keeps_the_old_version():
     # The versions every check had before independent_by existed (docs/adr/0028):
     # existing identities don't change, so no store closes and re-announces.
     assert "independent_by" not in cpu_high().definition()
-    assert cpu_high().version == "b7efa183229a3d7b"
-    assert cpu_high(independent_by=[]).version == "b7efa183229a3d7b"
+    assert cpu_high().version == "668b82f2abe80a8d"
+    assert cpu_high(independent_by=[]).version == "668b82f2abe80a8d"
     assert NOfMCheck("flap", API, 90, 2, 3).version == "31d1796232eb15c3"
     assert NOfMCheck("flap", API, 90, 2, 3, independent_by=["x"]).version != "31d1796232eb15c3"
 

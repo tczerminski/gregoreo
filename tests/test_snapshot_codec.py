@@ -26,6 +26,7 @@ from gregoreo.domain.checks import (
     Cause,
     CheckRemoved,
     CheckState,
+    Duration,
     NOfMCheck,
     NOfMState,
     ThresholdCheck,
@@ -130,10 +131,16 @@ def _events(rng: random.Random, series=(1, 2, 3), count=120):
 @pytest.mark.parametrize(
     "make",
     [
-        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, for_duration=40, resolve_for=25),
-        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, 40, 25, max_gap=20),
+        lambda: ThresholdCheck(
+            "hot", {"__name__": "cpu"}, 5.0, debounce=Duration(40), resolve_debounce=Duration(25)
+        ),
+        lambda: ThresholdCheck(
+            "hot", {"__name__": "cpu"}, 5.0, Duration(40), Duration(25), max_gap=20
+        ),
         lambda: NOfMCheck("hot", {"__name__": "cpu"}, 5.0, n=3, m=5),
-        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, 40, independent_by=["id"]),
+        lambda: ThresholdCheck(
+            "hot", {"__name__": "cpu"}, 5.0, Duration(40), independent_by=["id"]
+        ),
     ],
 )
 @pytest.mark.parametrize("seed", range(5))

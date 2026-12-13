@@ -11,11 +11,13 @@ from bench.stack import (
     run_plan,
 )
 from bench.workload import Anomaly, Workload
-from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Duration, NOfMCheck, ThresholdCheck
 
 
 def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds():
-    check = ThresholdCheck("c1", {"job": "j01"}, threshold=0.9, for_duration=3, resolve_for=5)
+    check = ThresholdCheck(
+        "c1", {"job": "j01"}, threshold=0.9, debounce=Duration(3), resolve_debounce=Duration(5)
+    )
     rule = promql_rule(Rule(check, {"job": "j01", "metric": "m2"}), scrape_s=10)
     assert rule == {
         "alert": "c1",
@@ -74,13 +76,15 @@ def test_plans_measure_a_baseline_for_every_n():
 def test_gregoreo_node_scales_durations_to_milliseconds():
     from bench.stack_node import scaled
 
-    check = ThresholdCheck("c1", {"job": "j01"}, threshold=0.9, for_duration=3, resolve_for=5)
+    check = ThresholdCheck(
+        "c1", {"job": "j01"}, threshold=0.9, debounce=Duration(3), resolve_debounce=Duration(5)
+    )
     out = scaled(Rule(check, {"job": "j01"}), 10_000)
-    assert (out.name, out.threshold, out.for_duration, out.resolve_for) == (
+    assert (out.name, out.threshold, out.debounce, out.resolve_debounce) == (
         "c1",
         0.9,
-        30_000,
-        50_000,
+        Duration(30_000),
+        Duration(50_000),
     )
     n_of_m = NOfMCheck("c2", {}, threshold=0.9, n=3, m=5)
     assert scaled(Rule(n_of_m, {}), 10_000) is n_of_m

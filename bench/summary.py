@@ -249,7 +249,7 @@ def write_summary(
         "Data time is virtual: the workload advances a simulated clock and nothing sleeps. "
         "Latency is data-time delay plus measured processing wall time; utilization is "
         "processing wall time per second of data time (above 1.0 the system cannot keep up "
-        "in real time). Both models run the same `ThresholdCheck` (for_duration=0) over the "
+        "in real time). Both models run the same `ThresholdCheck` (no debounce) over the "
         "same seeded data; `tests/test_bench.py` checks that polling at the scrape interval "
         "makes exactly push's decisions.",
         "",

@@ -17,7 +17,9 @@ from gregoreo.domain.checks import (
     AlertTransition,
     Cause,
     CheckState,
+    Duration,
     NOfMCheck,
+    Samples,
     SeriesCheck,
     ThresholdCheck,
     ThresholdPhase,
@@ -82,7 +84,7 @@ def moves(transitions: list[Move]) -> list[tuple[CheckState, CheckState]]:
 
 def test_threshold_debounce_is_measured_in_data_time():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
     assert feed(check, log.define(1, __name__="cpu", host="a")) == []
 
     breach = log.sample(1, timestamp=100, value=0.95)
@@ -108,7 +110,7 @@ def test_threshold_debounce_is_measured_in_data_time():
 
 def test_threshold_counts_data_time_not_samples():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
     feed(check, log.define(1, __name__="cpu"))
     assert moves(feed(check, log.sample(1, 100, 1.0))) == [(OK, PENDING)]
     # One sample later, but a long time later in data time.
@@ -117,7 +119,7 @@ def test_threshold_counts_data_time_not_samples():
 
 def test_threshold_pending_resolves_and_debounce_starts_over():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
     feed(check, log.define(1, __name__="cpu"))
     assert moves(feed(check, log.sample(1, 100, 1.0))) == [(OK, PENDING)]
     assert moves(feed(check, log.sample(1, 110, 0.1))) == [(PENDING, OK)]
@@ -128,15 +130,15 @@ def test_threshold_pending_resolves_and_debounce_starts_over():
 
 def test_threshold_without_duration_fires_immediately():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=0)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)
     feed(check, log.define(1, __name__="cpu"))
     assert moves(feed(check, log.sample(1, 100, 1.0))) == [(OK, FIRING)]
     assert moves(feed(check, log.sample(1, 110, 0.9))) == [(FIRING, OK)]  # equal is not above
 
 
-def test_threshold_resolve_for_ignores_short_dips_and_resolves_after_long_ones():
+def test_threshold_resolve_debounce_ignores_short_dips_and_resolves_after_long_ones():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, resolve_for=30)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, resolve_debounce=Duration(30))
     feed(check, log.define(1, __name__="cpu"))
     assert moves(feed(check, log.sample(1, 0, 1.0))) == [(OK, FIRING)]
 
@@ -154,9 +156,11 @@ def test_threshold_resolve_for_ignores_short_dips_and_resolves_after_long_ones()
     )
 
 
-def test_threshold_resolve_for_does_not_delay_leaving_pending():
+def test_threshold_resolve_debounce_does_not_delay_leaving_pending():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, resolve_for=30)
+    check = ThresholdCheck(
+        "cpu_high", CPU, threshold=0.9, debounce=Duration(30), resolve_debounce=Duration(30)
+    )
     feed(check, log.define(1, __name__="cpu"))
     assert moves(feed(check, log.sample(1, 0, 1.0))) == [(OK, PENDING)]
     assert moves(feed(check, log.sample(1, 10, 0.1))) == [(PENDING, OK)]
@@ -164,7 +168,7 @@ def test_threshold_resolve_for_does_not_delay_leaving_pending():
 
 def test_threshold_gap_restarts_the_firing_debounce():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, max_gap=60)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30), max_gap=60)
     feed(check, log.define(1, __name__="cpu"))
     assert moves(feed(check, log.sample(1, 0, 1.0))) == [(OK, PENDING)]
     # 100 > max_gap of silence: what happened in between is unknown, so the
@@ -176,7 +180,9 @@ def test_threshold_gap_restarts_the_firing_debounce():
 
 def test_threshold_gap_restarts_the_resolve_debounce():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, resolve_for=30, max_gap=60)
+    check = ThresholdCheck(
+        "cpu_high", CPU, threshold=0.9, resolve_debounce=Duration(30), max_gap=60
+    )
     feed(check, log.define(1, __name__="cpu"))
     assert moves(feed(check, log.sample(1, 0, 1.0))) == [(OK, FIRING)]
     assert feed(check, log.sample(1, 10, 0.1)) == []  # dip starts at 10
@@ -197,7 +203,7 @@ def test_threshold_gap_never_changes_state_by_itself():
 
 def test_threshold_gap_is_per_series():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, max_gap=60)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30), max_gap=60)
     feed(check, log.define(1, __name__="cpu", host="a"), log.define(2, __name__="cpu", host="b"))
     feed(check, log.sample(1, 0, 1.0))
     for ts in range(10, 100, 10):  # host b keeps reporting; host a goes quiet
@@ -207,14 +213,14 @@ def test_threshold_gap_is_per_series():
 
 
 # Every edge of the threshold automaton, as (phase, since) -> sample -> (phase, since).
-# Defaults: for_duration=30, resolve_for=20, max_gap=60; the previous sample was at 100.
+# Defaults: debounce 30, resolve_debounce 20, max_gap 60; the previous sample was at 100.
 P = ThresholdPhase
 # A table: keep the columns lined up.
 # fmt: off
 EDGES = [
     # from      since  ts   value  to           since  check overrides      why
     (P.OK,        None, 110, 1.0, P.PENDING,    110,   {},                  "breach starts the clock"),
-    (P.OK,        None, 110, 1.0, P.FIRING,     None,  {"for_duration": 0}, "no debounce: fire at once"),
+    (P.OK,        None, 110, 1.0, P.FIRING,     None,  {"debounce": None}, "no debounce: fire at once"),
     (P.OK,        None, 110, 0.1, P.OK,         None,  {},                  "still fine"),
     (P.PENDING,   90,   110, 1.0, P.PENDING,    90,    {},                  "held 20 < 30"),
     (P.PENDING,   80,   110, 1.0, P.FIRING,     None,  {},                  "held 30 >= 30"),
@@ -222,7 +228,7 @@ EDGES = [
     (P.PENDING,   90,   110, 0.1, P.OK,         None,  {},                  "breach ends"),
     (P.FIRING,    None, 110, 1.0, P.FIRING,     None,  {},                  "still firing"),
     (P.FIRING,    None, 110, 0.1, P.RESOLVING,  110,   {},                  "dip starts the clock"),
-    (P.FIRING,    None, 110, 0.1, P.OK,         None,  {"resolve_for": 0},  "no debounce: resolve at once"),
+    (P.FIRING,    None, 110, 0.1, P.OK,         None,  {"resolve_debounce": None}, "no debounce: resolve at once"),
     (P.RESOLVING, 100,  110, 1.0, P.FIRING,     None,  {},                  "dip forgotten"),
     (P.RESOLVING, 100,  110, 0.1, P.RESOLVING,  100,   {},                  "below 10 < 20"),
     (P.RESOLVING, 90,   110, 0.1, P.OK,         None,  {},                  "below 20 >= 20"),
@@ -237,7 +243,12 @@ EDGES = [
     ids=[f"{e[0].name}->{e[4].name}: {e[7]}" for e in EDGES],
 )
 def test_threshold_automaton_edge(from_phase, since, ts, value, to_phase, to_since, overrides):
-    params = {"threshold": 0.9, "for_duration": 30, "resolve_for": 20, "max_gap": 60} | overrides
+    params = {
+        "threshold": 0.9,
+        "debounce": Duration(30),
+        "resolve_debounce": Duration(20),
+        "max_gap": 60,
+    } | overrides
     check = ThresholdCheck("cpu_high", CPU, **params)
     after = check.evaluate(ThresholdState(from_phase, since, last_seen=100), Sample(ts, value))
     assert (after.phase, after.since, after.last_seen) == (to_phase, to_since, ts)
@@ -321,7 +332,7 @@ def test_unknown_event_types_are_ignored():
 
 def test_check_state_is_plain_data():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 100, 1.0))
     assert dataclasses.asdict(check.state(SeriesId(1))) == {
         "phase": ThresholdPhase.PENDING,
@@ -371,7 +382,7 @@ NAN = math.nan
 
 def test_nan_while_firing_does_not_start_resolving():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)  # resolve_for=0
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9)  # no resolve_debounce
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 0, 1.0))
     before = check.state(SeriesId(1))
     assert feed(check, log.sample(1, 10, NAN)) == []
@@ -380,7 +391,7 @@ def test_nan_while_firing_does_not_start_resolving():
 
 def test_nan_while_pending_neither_advances_nor_resets_the_clock():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 0, 1.0))
     before = check.state(SeriesId(1))
     assert feed(check, log.sample(1, 40, NAN)) == []  # 40 >= 30, yet no decision
@@ -390,7 +401,7 @@ def test_nan_while_pending_neither_advances_nor_resets_the_clock():
 
 def test_long_nan_stretch_counts_as_silence_for_the_gap_rule():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, max_gap=60)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30), max_gap=60)
     feed(check, log.define(1, __name__="cpu"), log.sample(1, 0, 1.0))
     for ts in (50, 100, 150):  # each NaN is < max_gap after the previous one
         feed(check, log.sample(1, ts, NAN))
@@ -413,8 +424,8 @@ def test_n_of_m_window_does_not_move_on_nan():
 @pytest.mark.parametrize(
     "make",
     [
-        lambda: ThresholdCheck("c", CPU, threshold=0.9, for_duration=-1),
-        lambda: ThresholdCheck("c", CPU, threshold=0.9, resolve_for=-1),
+        lambda: ThresholdCheck("c", CPU, threshold=0.9, debounce=Duration(-1)),
+        lambda: ThresholdCheck("c", CPU, threshold=0.9, resolve_debounce=Duration(-1)),
         lambda: ThresholdCheck("c", CPU, threshold=0.9, max_gap=0),
         lambda: NOfMCheck("c", CPU, threshold=0.9, n=0, m=3),
         lambda: NOfMCheck("c", CPU, threshold=0.9, n=4, m=3),
@@ -515,7 +526,7 @@ def test_dropping_both_firing_series_of_a_group_in_one_record_closes_it_once():
 
 def test_dropping_a_pending_series_sends_nothing():
     log = Log()
-    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=1000)
+    check = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(1000))
     check.apply(log.define(1, __name__="cpu"))
     check.apply(log.sample(1, 1, 1.0))
     assert check.state(SeriesId(1)).phase is not ThresholdPhase.OK
@@ -571,3 +582,51 @@ def test_transition_cause_and_value_agree():
         make(1.0, Cause.SERIES_DROPPED)
     with pytest.raises(ValueError):
         make(None, Cause.SERIES_DROPPED, to=FIRING)
+
+
+# --- The debounce value ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "make", [lambda: Samples(0), lambda: Samples(-1), lambda: Duration(0), lambda: Duration(-5)]
+)
+def test_debounce_values_refuse_non_positive(make):
+    with pytest.raises(ValueError):
+        make()
+
+
+def test_threshold_duration_debounce_matches_old_for_duration():
+    # The old `for_duration=30, resolve_for=20` scenario, spelled with Duration.
+    check = ThresholdCheck(
+        "cpu_high", CPU, threshold=0.9, debounce=Duration(30), resolve_debounce=Duration(20)
+    )
+    log = Log()
+    moves_seen = feed(
+        check,
+        log.define(1, __name__="cpu"),
+        log.sample(1, 0, 1.0),
+        log.sample(1, 20, 1.0),  # held 20 < 30: still pending
+        log.sample(1, 30, 1.0),  # held 30: fires
+        log.sample(1, 40, 0.1),  # dip starts the clock
+        log.sample(1, 50, 0.1),  # below 10 < 20: still firing
+        log.sample(1, 60, 0.1),  # below 20: resolves
+    )
+    assert moves(moves_seen) == [(OK, PENDING), (PENDING, FIRING), (FIRING, OK)]
+
+
+def test_definition_names_the_debounce_form():
+    assert ThresholdCheck("c", {}, 1.0, debounce=Duration(30_000)).definition()["debounce"] == {
+        "ms": 30_000
+    }
+    assert ThresholdCheck("c", {}, 1.0, resolve_debounce=Samples(3)).definition()[
+        "resolve_debounce"
+    ] == {"samples": 3}
+    plain = ThresholdCheck("c", {}, 1.0).definition()
+    assert plain["debounce"] is None and plain["resolve_debounce"] is None
+
+
+def test_a_sample_count_debounce_is_refused_when_a_sample_is_evaluated():
+    # Describing and comparing such a check works; only counting is missing.
+    check = ThresholdCheck("c", CPU, threshold=0.9, debounce=Samples(2))
+    with pytest.raises(NotImplementedError):
+        check.evaluate(ThresholdState(), Sample(1, 1.0))

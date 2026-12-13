@@ -27,7 +27,7 @@ from hypothesis import strategies as st
 from gregoreo import open_memory_store, open_tenant_store, verify_log
 from gregoreo.config import Config, Retention
 from gregoreo.domain import RetentionForced, SampleAppended, SegmentCompacted
-from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Duration, NOfMCheck, ThresholdCheck
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import (
     AUDIT,
@@ -645,7 +645,12 @@ def _value(host: int, t: int) -> float:
 
 def _hot():
     return ThresholdCheck(
-        "hot", CPU, 110.0, for_duration=_SCRAPE * 2, resolve_for=_SCRAPE, independent_by=["host"]
+        "hot",
+        CPU,
+        110.0,
+        debounce=Duration(_SCRAPE * 2),
+        resolve_debounce=Duration(_SCRAPE),
+        independent_by=["host"],
     )
 
 
