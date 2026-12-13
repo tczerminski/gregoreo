@@ -775,6 +775,21 @@ class TimeLapse:
             assert self._plain(subject.read_series({}, a, b)) == self._plain(
                 full.read_series({}, a, b)
             )
+            # What each comparison is for, beside what the run compares anyway:
+            # - `_observed`'s pending, audit and status: an `add_check`
+            #   restart has no other check of them. `reopen` compares live
+            #   with restart only when the config is unchanged, and the
+            #   checkpoint's reopened copy (same config) compares reads; a
+            #   local start that wrote its ConfigApplied but not its audit
+            #   record passes both, and fails here.
+            # - The reads (`_observed`'s window and the hourly one): a wrong
+            #   read of a segment a local start skipped is also caught by the
+            #   next checkpoint against the model, since the full read
+            #   answers as the model does. Kept because they name the start
+            #   as the cause, at the restart and not an hour later, and the
+            #   hourly window reaches the oldest half of the TTL, which the
+            #   fixed window never does. Options were dropping them (one
+            #   full-read store less per restart, the reads only) or this.
             # And the same memory: a local start holds what the full read
             # holds once it evicted below the hot tail.
             assert subject._registry.held() == full._registry.held()
@@ -1156,9 +1171,12 @@ def _hosts(hour: int, series: int) -> tuple[int, ...]:
     )
 
 
-# The long run is opt-in (`-m timelapse`, deselected by pytest's addopts):
-# a week over 36 series (some 9 min) and 200 drawn scripts (2 min); CI runs them nightly
-# (.github/workflows/nightly.yml). The default suite keeps two days.
+# The long run is opt-in (`-m timelapse`, deselected by pytest's addopts): a
+# week over 36 series and 200 drawn scripts here, the same two through the
+# writer in tests/test_compactor.py. The four took 22:43 together on an M3
+# Pro (single-threaded, under a background load); CI runs them nightly
+# (.github/workflows/nightly.yml, which says what a runner may take). The
+# default suite keeps two days.
 _LONG = pytest.mark.timelapse
 
 
@@ -1184,16 +1202,18 @@ def time_lapse(days: int, series: int, lapse_type: type[TimeLapse] = TimeLapse) 
     # a checkpoint every hour; a restart every day at a drawn hour, an
     # operator's drop every day after the first, a check added once.
     #
-    # Why two days and 12 series by default: CI time (some 20 s here, of
-    # about 27 s for this file; a first draft of 3 days and 24 series took
-    # 49 s). Python writes a sample in some 15 µs per store and builds a
+    # Why two days and 12 series by default: CI time (some 26 s here, of
+    # about 34 s for this file, with every restart held to a full read; a
+    # first draft of 3 days and 24 series took 49 s, without it). Python writes a sample in some 15 µs per store and builds a
     # `.col` for about half as much again; the run writes ~100k samples to
     # each of two stores, and on top come the hourly window reads (each
     # through the read API on both stores, which decodes the blocks in the
     # window and scans the twin's `.seg`, and by a scan of the log, which
     # expands the `.col` it falls in), a whole read at every reopened copy
-    # (about 4 s of the 20 together with the window reads) and the restarts
-    # (each expands every `.col`). Two days are two TTLs: the first fills the TTL, the second
+    # (about 4 s of them together with the window reads) and the restarts
+    # (each a local start, which reads the hot tail, beside its full-read
+    # oracle, which expands every `.col`, as every start did before local
+    # recovery). Two days are two TTLs: the first fills the TTL, the second
     # runs retention in its steady state. The week over 36 series is the
     # opt-in long run: seven TTLs of steady state, three times the series
     # (several COL_BLOCK records each), six drops and seven restarts, for
@@ -1320,7 +1340,7 @@ def test_time_lapse_drawn(hours, limit):
 @given(hours=hours_drawn(), limit=LIMITS)
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 def test_time_lapse_drawn_long(hours, limit):
-    # The same scripts, some 200 of them: two minutes or so, for the nightly run.
+    # The same scripts, some 200 of them, for the nightly run (its time: _LONG).
     _drawn(hours, limit)
 
 

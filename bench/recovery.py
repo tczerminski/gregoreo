@@ -66,7 +66,15 @@ SEGMENT_SIZE = 1 << 20
 # thirty hours of scrapes), so retention never deletes and N closed
 # segments stay N.
 TTL_MS = 365 * 24 * 3_600_000
-MEASURES = ("start_s", "first_write_s", "rss_mib", "rss_before_mib", "read_bytes")
+MEASURES = (
+    "start_s",
+    "first_write_s",
+    "rss_mib",
+    "rss_before_mib",
+    "read_bytes",
+    "preads",
+    "opens",
+)
 
 
 class CountingOps(FileOps):
@@ -201,6 +209,13 @@ def run(
         for r in range(repeat):
             # Each run writes one scrape more, after the last one: a scrape
             # at a time already written would be a duplicate, not a write.
+            # `-m bench.recovery` from the inherited working directory, which
+            # must be a checkout's root: it decides which `gregoreo` the child
+            # imports (its `bench` and its package come first on sys.path),
+            # and so whether master or this branch is measured. Options were
+            # the parent's `__file__` on PYTHONPATH (the child would then
+            # follow this file, not the checkout asked for) or this, with
+            # `gregoreo.__file__` in the line to show which one it was.
             argv = [sys.executable, "-m", "bench.recovery", "--child", str(data)]
             argv += ["--at", str(scrapes + r), "--series", str(series)]
             argv += ["--segment-size", str(segment_size)]
@@ -242,6 +257,8 @@ def parse(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> None:
     args = parse(argv)
     if args.child is not None:
+        if args.at is None:
+            raise SystemExit("--child needs --at: which scrape to write")
         print(json.dumps(child(args.child, args.at, args.series, args.segment_size)))
     else:
         run(args.closed, args.series, args.repeat, args.segment_size)

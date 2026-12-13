@@ -40,6 +40,21 @@ def test_summary_is_the_median_and_the_spread_of_each_measure():
     }
 
 
+def test_an_even_number_of_runs_takes_the_mean_of_the_middle_two():
+    # statistics.median: with --repeat even, the two middle values averaged,
+    # not the upper one (sorted(v)[len(v) // 2] would give 30).
+    runs = [{"read_bytes": v} for v in (40, 10, 30, 20)]
+    assert recovery.summary(runs, ("read_bytes",)) == {
+        "read_bytes": 25.0,
+        "read_bytes_spread": [10, 40],
+    }
+
+
+def test_a_child_without_its_scrape_is_refused():
+    with pytest.raises(SystemExit, match="--at"):
+        recovery.main(["--child", "somewhere"])
+
+
 def test_counting_ops_counts_the_bytes_and_the_files_a_start_reads(tmp_path):
     path = tmp_path / "f"
     path.write_bytes(b"x" * 100)
@@ -66,12 +81,12 @@ def test_arguments_below_one_are_refused(argv):
         recovery.parse(argv)
 
 
-def test_one_run_prints_one_json_line_with_the_briefs_keys(tmp_path, capsys):
+def test_one_run_prints_one_json_line_of_closed_series_start_and_rss(tmp_path, capsys):
     line = recovery.run(closed=2, series=3, repeat=2, segment_size=4096, scratch=tmp_path)
     printed = json.loads(capsys.readouterr().out)
     assert printed == line
     assert (line["closed"], line["series"]) == (2, 3)
-    for key in ("start_s", "first_write_s", "rss_mib", "read_bytes"):
+    for key in ("start_s", "first_write_s", "rss_mib", "read_bytes", "preads", "opens"):
         assert len(line[f"{key}_spread"]) == 2
         assert line[key] > 0
     assert len(line["runs"]) == 2

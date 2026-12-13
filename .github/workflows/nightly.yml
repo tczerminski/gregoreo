@@ -19,18 +19,24 @@ concurrency:
 
 jobs:
   timelapse:
-    # The long time-lapses of compaction and retention (`-m timelapse`,
-    # tests/test_compaction_store.py): a simulated week over 36 series, and
-    # some 200 drawn scripts. Deselected from CI's test job by pytest's
-    # addopts, as the containers, process and lazyfs tests are. Outside the
+    # The long time-lapses of compaction and retention (`-m timelapse`): in
+    # tests/test_compaction_store.py a simulated week over 36 series and
+    # some 200 drawn scripts, and in tests/test_compactor.py the same two
+    # with compaction through the writer. Deselected from CI's test job by
+    # pytest's addopts, as the containers, process and lazyfs tests are. Outside the
     # coverage gate (--no-cov): the short time-lapses in the gate reach the
     # same lines. Linux only: they test the store's logic over MemoryMedium,
     # which is the same on every OS.
     runs-on: ubuntu-latest
-    # About 12 minutes locally (week 566 s, drawn 128 s: each compares `latest`
-    # with a reopened store every simulated hour); a hang must not hold the
-    # runner for GitHub's default of 6 hours.
-    timeout-minutes: 60
+    # The four took 22:43 on an M3 Pro, single-threaded, under a background
+    # load (each compares the store with a reopened copy every simulated
+    # hour, and every restart with a full-read start). A runner may be 1.5
+    # to 2.5 times slower per thread for CPython: some 35 to 57 minutes.
+    # The timeout only guards against a hang, which must not hold the
+    # runner for GitHub's default of 6 hours; 120 leaves the slow end its
+    # margin. Options were 60 (a slow runner then fails for no fault) or
+    # this.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
