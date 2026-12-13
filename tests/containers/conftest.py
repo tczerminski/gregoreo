@@ -506,7 +506,11 @@ class Gregoreo:
 
     def _events(self) -> list[Recorded]:
         with DiskMedium(self.data, base_of) as medium:
-            log = TenantLog(medium, self.config.segment_size)
+            # A full read: a local start replays only the hot tail (the newest
+            # closed segment and the active one, ADR 0042), so the events of
+            # older segments, the config and HA facts written at the first
+            # start among them, would be missing from what the test counts.
+            log = TenantLog(medium, self.config.segment_size, full_read=True)
             try:
                 _, entries = log.recover()
                 return list(entries)
