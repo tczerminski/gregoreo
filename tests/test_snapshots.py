@@ -622,6 +622,7 @@ def test_a_snapshot_naming_an_undefined_series_is_refused():
     m = MemoryMedium()
     with _open(m, []) as s:
         s._registry.last_timestamps = lambda: {SeriesId(99): 1}
+        s._registry.newest_samples = dict  # none, as the codec requires of those times
         s.append(CPU, 1, 1.0)
     m = m.crash()
     # Damage in the snapshot, like a check section that isn't its type's...
@@ -649,6 +650,7 @@ def _undefined_series() -> MemoryMedium:
     m = MemoryMedium()
     with _open(m, []) as s:
         s._registry.last_timestamps = lambda: {SeriesId(99): 1}
+        s._registry.newest_samples = dict  # none, as the codec requires of those times
         s.append(CPU, 1, 1.0)
     return m.crash()
 
@@ -702,7 +704,7 @@ def test_registry_restores_newest_times_forward_only():
     with pytest.raises(UnknownSeries):
         registry.restore_last_timestamps({SeriesId(1): 5})
     for event in registry.record(Labels.of(CPU), Sample(7, 1.0)):
-        registry.apply(event)
+        registry.apply(event, 0)
     registry.restore_last_timestamps({SeriesId(1): 5})
     assert registry.last_timestamps() == {SeriesId(1): 7}
     registry.restore_last_timestamps({SeriesId(1): 9})

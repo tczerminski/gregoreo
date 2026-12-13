@@ -1040,6 +1040,9 @@ class _SnapshotOnly:
     def first_snapshot(self) -> None:
         return None
 
+    def replay_starts(self) -> list[int]:
+        return []
+
     def hot_tail_start(self) -> int:
         return 0
 

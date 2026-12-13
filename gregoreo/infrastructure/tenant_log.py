@@ -931,22 +931,18 @@ class TenantLog:
         # it) or this: the limit bounds what retention can act on.
         return sum(self._medium.size(name) for name in self._medium.names() if name != AUDIT)
 
-    def delete_segment(self, start: int) -> dict[SeriesId, int]:
+    def delete_segment(self, start: int) -> None:
         """Delete the oldest closed segment, whichever form holds it (and a `.col`
         of it being written), once a durable RetentionForced has removed it from
-        the manifest; its series live on in the catalog. Returns each series'
-        newest sample time in it: what the store trims from memory.
+        the manifest; its series live on in the catalog.
 
-        The segment is read once, here, for the catalog check below and for
-        that answer together, and nothing after it is read. Options were the
-        store reading it first through `read(start)` (which goes on into the
-        next segment, expanding a whole `.col` to learn where this one ends,
-        and reads this one a second time), a separate `read_segment` (still
-        two reads of the deleted segment, the check's and the store's), or
-        this. A damaged segment raises WalCorrupted before anything is
-        deleted: a `.seg` as its read finds it (every record's CRC and
-        decoding), a `.col` as `compacted.skim` does (its physical hash, its
-        layout and index order, RECORDS and FRAME), no block decoded."""
+        The segment is read once, here, for the catalog check below; the
+        store needs nothing of it (the fact's dispatch trimmed its memory,
+        SeriesRegistry.apply). A damaged segment raises WalCorrupted before
+        anything is deleted: a `.seg` as its read finds it (every record's
+        CRC and decoding), a `.col` as `compacted.skim` does (its physical
+        hash, its layout and index order, RECORDS and FRAME), no block
+        decoded."""
         if start == next(reversed(self._files)):
             raise ValueError("the active segment can't be deleted")
         # Oldest only: deleting one in the middle would leave a gap, and a gap
@@ -982,26 +978,20 @@ class TenantLog:
         # A drop too: deleting a segment whose drop the catalog lacks would
         # bring its series back from the catalog's definitions (docs/adr/0030).
         #
-        # A `.col` is skimmed, not expanded (compacted.skim): its newest
-        # times from the index, its definitions and drops from RECORDS and
-        # FRAME, no block decoded. Retention runs on the writer thread, and
-        # deleting an 8 MiB segment's `.col` took 1.66 s there expanded, 0.12 s
-        # skimmed, and 0.31 s as a `.seg` (docs/adr/0040, "Measurements").
+        # A `.col` is skimmed, not expanded (compacted.skim): its definitions
+        # and drops from RECORDS and FRAME, no block decoded. Retention runs
+        # on the writer thread, and deleting an 8 MiB segment's `.col` took
+        # 1.66 s there expanded, 0.12 s skimmed, and 0.31 s as a `.seg`
+        # (docs/adr/0040, "Measurements").
         # Options were expanding it (every block checked, at that stall per
         # deleted segment: the spec's anti-goal, a late alert) or this: the
         # physical hash still catches damage anywhere in the file, and a
         # block that is forged past it is deleted here anyway (see
         # compacted.skim for what that leaves).
         if start in self._cols:
-            skimmed = compacted.skim(self._files[start].read())
-            newest, events = skimmed.newest, skimmed.events
+            events = compacted.skim(self._files[start].read()).events
         else:
-            newest, events = {}, []
-            for r in _decode_all(self._files[start].read(start)):
-                if isinstance(r.event, SampleAppended):
-                    newest[r.event.series_id] = r.event.sample.timestamp
-                else:
-                    events.append(r)
+            events = list(_decode_all(self._files[start].read(start)))
         uncataloged = [
             r.lsn
             for r in events
@@ -1030,7 +1020,6 @@ class TenantLog:
         self._cols.discard(start)
         self._facts.pop(start, None)
         self._medium.delete(name)
-        return newest
 
     def compact_catalog(self, next_series_id: int) -> bool:
         """Write the catalog's next generation without the series that can leave;
@@ -1265,6 +1254,14 @@ class TenantLog:
         if self._first is None:
             raise RuntimeError("recover first")
         return self._first
+
+    def replay_starts(self) -> list[int]:
+        """Once recover was called: the starts of the segments the store's replay
+        crosses, oldest first. `read()` replays every retained segment, so each
+        of them; the first is `first_snapshot()`'s."""
+        if self._first is None:
+            raise RuntimeError("recover first")
+        return list(self._files)
 
     def _refuse_audit_of_another_log(self) -> None:
         """WalCorrupted if the audit holds anything, when the log is about to be

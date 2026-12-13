@@ -38,7 +38,7 @@ from gregoreo.domain.series import Series
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog, _decode_all
+from gregoreo.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
 from gregoreo.infrastructure.wal import WalCorrupted
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
@@ -268,7 +268,10 @@ def test_without_retention_nothing_is_deleted():
         clock.now *= 2
         s.append(CPU, 3, 1.0)
         assert len(s._log.segments()) == 4
-        assert [x.timestamp for x in s._registry.get(Labels.of(CPU)).samples] == [1, 2, 3]
+        assert [x.timestamp for _, _, x in s.read_series(CPU, 0, 10)] == [1, 2, 3]
+        # Memory is the hot tail all the same (local recovery, "Design
+        # (decided)" 1): the newest closed segment holds 3, the log the rest.
+        assert [x.timestamp for x in s._registry.get(Labels.of(CPU)).samples] == [3]
 
 
 def test_disk_limit_deletes_early_and_records_it():
@@ -521,18 +524,18 @@ def test_a_restart_does_not_bring_evicted_samples_back():
 def test_a_series_drops_only_samples_before_the_cutoff():
     series = Series(SeriesId(1), Labels.of(CPU))
     for t in (1, 2, 3, 5):
-        series.append(Sample(t, 0.0))
+        series.append(Sample(t, 0.0), t)
     series.evict_before(3)
     assert [x.timestamp for x in series.samples] == [3, 5]
     series.evict_before(10)
     assert series.samples == []
-    series.append(Sample(1, 0.0))  # the series alone no longer guards; the registry does
+    series.append(Sample(1, 0.0), 6)  # the series alone no longer guards; the registry does
 
 
 def test_the_registry_keeps_definitions_and_newest_times():
     registry = SeriesRegistry()
-    registry.apply(SeriesDefined(SeriesId(1), Labels.of(CPU)))
-    registry.apply(SampleAppended(SeriesId(1), Sample(5, 1.0)))
+    registry.apply(SeriesDefined(SeriesId(1), Labels.of(CPU)), 0)
+    registry.apply(SampleAppended(SeriesId(1), Sample(5, 1.0)), 1)
     registry.evict_before(6)
     assert registry.labels() == {SeriesId(1): Labels.of(CPU)}
     assert registry.last_timestamps() == {SeriesId(1): 5}
@@ -957,19 +960,14 @@ class KeepAll(snap.Reference):
     def _check_files(self, leftovers: set[int]) -> None:
         super()._check_files(leftovers | {s for s in self._files if s < self._gone[0]})
 
-    def delete_segment(self, start: int) -> dict[SeriesId, int]:
+    def delete_segment(self, start: int) -> None:
+        # The segment stays; its memory went with its fact's dispatch
+        # (SeriesRegistry.apply), in the reference's store as in the
+        # subject's, and a replay of either dispatches that fact again.
         starts = [s.start for s in self.segments()]
         self._gone[0] = max(self._gone[0], starts[starts.index(start) + 1])
         if self._compaction is not None and self._compaction.start == start:
             self.abort_compaction()
-        # What TenantLog's delete hands the store to trim, read from the
-        # segment kept here: the reference's memory then follows the
-        # subject's, as a restart of either would rebuild it.
-        return {
-            r.event.series_id: r.event.sample.timestamp
-            for r in _decode_all(self._logical(start))
-            if isinstance(r.event, SampleAppended)
-        }
 
     def compactable(self) -> int | None:
         if self._compaction is not None:

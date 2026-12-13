@@ -143,6 +143,13 @@ class EventLog(Protocol):
         snapshot is followed by every event that moved them since."""
         ...
 
+    def replay_starts(self) -> list[int]:
+        """Once `recover` was called: the starts of the segments the replay crosses,
+        oldest first; empty for a log without segments. The store seeds the
+        registry at the first (`restore_newest`, from `first_snapshot()`) and
+        rolls it at each later one, as live rolls it (SeriesRegistry.roll)."""
+        ...
+
     # A generator, not just an Iterator: subscribe closes a read it leaves
     # early, before it appends (a quarantine's fact).
     def read(self, start: int = 0) -> Generator[Recorded[DomainEvent]]: ...
@@ -191,10 +198,10 @@ class EventLog(Protocol):
         RetentionForced, before its file goes (local recovery)."""
         ...
 
-    def delete_segment(self, start: int) -> Mapping[SeriesId, int]:
-        """Delete the oldest closed segment; each series' newest sample time in it.
-        RuntimeError, deleting nothing, while it is still in `manifest()`: its
-        RetentionForced must be durable first."""
+    def delete_segment(self, start: int) -> None:
+        """Delete the oldest closed segment. RuntimeError, deleting nothing, while it
+        is still in `manifest()`: its RetentionForced must be durable first,
+        and that fact's dispatch already trimmed the registry."""
         ...
 
     def size(self) -> int: ...
@@ -589,7 +596,15 @@ class TimeSeriesStore:
         # one were missing anyway, the fact would stay without a sample and
         # the audit's encoder refuses it before writing anything.
         pending: int | None = None
+        # Eviction by position on replay (local recovery, "Design (decided)"
+        # 1): the registry is seeded at the first segment's start and rolled
+        # at every later one, before the first entry at or past it, as live
+        # rolled it there before that segment took events (deliver). So the
+        # replay holds the hot tail and each series' newest, as live does.
+        starts = self._log.replay_starts()
+        crossed = 0
         for entry in entries:
+            crossed = self._cross(starts, crossed, entry.lsn)
             if held is not None and entry.lsn >= held.snapshot.lsn:
                 delivered, decided = self._restore(held)
                 held = None
@@ -629,6 +644,9 @@ class TimeSeriesStore:
                 cause = DecidingSample(labels, sample.sample.value)
                 facts[pending] = replace(facts[pending], sample=cause)
                 pending = None
+        # The starts no entry reached: a segment holding no event yet (the
+        # newest, right after a roll) is still one live rolled into.
+        self._cross(starts, crossed, None)
         if held is not None:
             delivered, decided = self._restore(held)
         # The replay is over: every entry from here on is new, so past the
@@ -986,8 +1004,15 @@ class TimeSeriesStore:
             # leaving the live store behind a restart (what /status showed
             # differed by whether the process had restarted since the roll)
             # or this.
-            self._durable_lsn = max(self._durable_lsn, self._log.segments()[-1].start)
+            start = self._log.segments()[-1].start
+            self._durable_lsn = max(self._durable_lsn, start)
             self._durable(self._durable_lsn)
+            # Eviction by position (local recovery, "Design (decided)" 1):
+            # memory is the hot tail, which this roll moved. Before
+            # retention, as replay does it before the facts this segment
+            # will hold: retention's deletion facts then trim a registry
+            # whose marks already name the new hot tail, live and on replay.
+            self._registry.roll(start)
         if rolled and self._retention is not None and self._retain(self._retention):
             # A TTL drop's closings are queued; a tenant that stopped writing
             # would keep a dead alert FIRING until its next write, and that
@@ -1249,8 +1274,7 @@ class TimeSeriesStore:
             self._delete_segment(segment.start)
 
     def _delete_segment(self, start: int) -> None:
-        """Delete the oldest closed segment and its samples in memory; a compaction
-        of it is cancelled with it."""
+        """Delete the oldest closed segment; a compaction of it is cancelled with it."""
         # Retention wins over compaction (segment compaction spec, "Every
         # closed segment but the newest is compacted"): the log deletes the
         # segment's `.col` being written along with its `.seg`
@@ -1259,28 +1283,19 @@ class TimeSeriesStore:
         # caller drops it. Options were refusing to delete a segment under
         # compaction (a slow or hung builder would then hold back a disk
         # limit, which exists for when the disk is filling up) or this.
-        # Live equals restart (ADR 0029, amendment): a restart replays only
-        # the segments kept, so the samples of this one leave memory with it.
-        # The log's delete reads the segment once, for its own catalog check
-        # (a `.col` skimmed: its index and its non-sample streams, no block
-        # decoded), and hands back each series' newest time in it from that
-        # same read; nothing after it is read. Deletion goes oldest first,
-        # and a series' samples grow in LSN and time together, so what the
-        # segment held of a series is a prefix of its samples in memory, up
-        # to that time; the newest times the series keep (the out-of-order
-        # guard's) are untouched. For a TTL deletion the trim changes
-        # nothing (every sample in it is past the cutoff, which _retain
-        # evicts by); for a forced one (a disk limit, within the TTL) it is
-        # the only eviction. The cost: no read of its own, and one dict
-        # entry per series in the segment. Options were evicting by time
-        # alone (`latest` and the duplicate check then answered with a
-        # forced segment's samples, which a restart did not have), the LSN
-        # of each sample (eight bytes per sample in memory, for an answer
-        # the delete's read gives anyway), or this.
-        held = self._log.delete_segment(start)
+        #
+        # Memory is not touched here: the deletion's RetentionForced, written
+        # and dispatched before (_forget), already dropped every held sample
+        # written below the segment's end (SeriesRegistry.apply), and a
+        # replay dispatches the same fact, so live equals restart (ADR 0029,
+        # amendment) without the delete's own read. Options were trimming by
+        # each series' newest time in the deleted segment, which the delete
+        # read and handed back (a read the start that skips old segments
+        # can't make, and an answer tied to the delete rather than to the
+        # durable fact), or this.
+        self._log.delete_segment(start)
         if start == self._compacting:
             self._compacting = None
-        self._registry.evict_through(held)
 
     # --- Segment compaction --------------------------------------------------
     #
@@ -1564,8 +1579,9 @@ class TimeSeriesStore:
         Exactly what a store restarted now would answer (live equals
         restart, ADR 0029, amendment): no sample older than the clock minus
         the TTL, which a restart's eviction drops, however long ago the last
-        roll was (_delete_segment does the same for a segment deleted within
-        the TTL).
+        roll was (a deletion fact's dispatch does the same for a segment
+        deleted within the TTL, and a roll for one that left the hot tail:
+        SeriesRegistry.apply and roll).
         """
         # The bound at read time, by the predicate a start's eviction uses
         # (SeriesRegistry.evict_before keeps a sample at the cutoff, and so
@@ -1762,7 +1778,8 @@ class TimeSeriesStore:
         # Facts written before this entry go first: projections see the log
         # in LSN order, live as on replay (see _record).
         self._flush(entry.lsn)
-        self._registry.apply(entry.event)  # fatal on error: see the class docstring
+        # fatal on error: see the class docstring
+        self._registry.apply(entry.event, entry.lsn)
         # max, not the LSN as is: a monotone value a monitor can watch, whatever
         # order a caller dispatches in (every caller goes by LSN today).
         self._durable_lsn = max(self._durable_lsn, entry.lsn)
@@ -2047,6 +2064,26 @@ class TimeSeriesStore:
         self._check_ids -= ids
         return kept
 
+    def _cross(self, starts: list[int], crossed: int, lsn: int | None) -> int:
+        """Replay is at `lsn` (None: past the last entry): seed or roll the registry
+        at every start in `starts[crossed:]` at or before it; returns how many
+        of `starts` are crossed now."""
+        while crossed < len(starts) and (lsn is None or lsn >= starts[crossed]):
+            at = starts[crossed]
+            if crossed:
+                self._registry.roll(at)
+            else:
+                first = self._log.first_snapshot()
+                assert first is not None  # a log with segments keeps snapshots
+                try:
+                    self._registry.restore_newest(first.newest_samples, at)
+                except UnknownSeries as error:
+                    # Damage in the snapshot, reported as `_restore` reports a
+                    # newest time of an undefined series, for the same reasons.
+                    raise MalformedState(f"newest samples: {error}") from error
+            crossed += 1
+        return crossed
+
     def _restore(self, held: _Held) -> tuple[int, list[Notification]]:
         """Replay reached the snapshot: take its state; returns (delivered, decided)."""
         snapshot = held.snapshot
@@ -2147,6 +2184,9 @@ class TimeSeriesStore:
             ha_config=self._ha.config,
             ha_leaders=self._ha.table(),
             problems=self._problems.state(),
+            # A start that replays from here holds each series' newest from
+            # these (SeriesRegistry.restore_newest), as live holds it.
+            newest_samples=self._registry.newest_samples(),
         )
 
     def _touch(self, projection: Projection) -> None:

@@ -19,7 +19,6 @@ from gregoreo.domain import (
     Recorded,
     RetentionForced,
     SegmentCompacted,
-    SeriesId,
 )
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.snapshot import ManifestEntry
@@ -261,7 +260,7 @@ def forget(log: TenantLog, start: int, reason: str = "ttl") -> RetentionForced:
     return fact
 
 
-def delete_oldest(log: TenantLog) -> dict[SeriesId, int]:
+def delete_oldest(log: TenantLog) -> None:
     """Retention's deletion of the oldest closed segment, through the log alone:
     its fact, then the delete."""
     start = log.segments()[0].start

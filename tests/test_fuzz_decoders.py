@@ -1917,7 +1917,7 @@ def _col_exact_or_refused(col) -> None:
         for rtype in _COL_STREAMS:
             assert _stream_of(again, rtype) == _stream_of(col, rtype)
         assert skimmed is not None
-        assert (skimmed.newest, skimmed.events) == _expanded_answer(out)
+        assert skimmed.events == _expanded_answer(out)
     try:
         index = read_index(col)
     except WalCorrupted:

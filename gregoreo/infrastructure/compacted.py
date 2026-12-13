@@ -854,24 +854,20 @@ def read_block(payload: bytes, within: int, length: int) -> tuple[int, list[int]
 class Skimmed:
     """What deleting a `.col`'s segment needs of it (TenantLog.delete_segment).
 
-    `newest`: each series' newest sample time in the segment, from the
-    index (the last block's MAX_TS; a series' blocks are in time order);
     `events`: every event of the segment that is not a sample, at its LSN,
     in log order: definitions, drops, facts, deliveries.
     """
 
-    newest: dict[SeriesId, int]
     events: list[Recorded[DomainEvent]]
 
 
 def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
-    """A whole `.col` checked and read without decoding a block: its newest
-    sample time per series from the index, its other events from RECORDS and
-    FRAME. WalCorrupted for what it checks and finds wrong.
+    """A whole `.col` checked and read without decoding a block: its events other
+    than samples, from RECORDS and FRAME. WalCorrupted for what it checks and
+    finds wrong.
 
-    What retention needs of a segment it deletes: the store trims memory by
-    the newest times, and the log's catalog check looks at the definitions
-    and drops. `expand` gave both before, at the cost of decoding every
+    What retention needs of a segment it deletes: the log's catalog check
+    looks at the definitions and drops. `expand` gave them before, at the cost of decoding every
     block on the writer thread: 1.66 s for an 8 MiB segment (640 series,
     334,720 samples), where deleting the same segment as a `.seg` takes
     0.31 s and skimming its `.col` 0.12 s (docs/adr/0040, "Measurements").
@@ -891,9 +887,7 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
     - this: the physical hash still catches every flipped or torn byte, a
       block's included; what gets past it is a forgery (the hash is
       unkeyed), and a forged block in a segment being deleted is deleted
-      with it. Its index entry is what the store trims memory by, so a
-      forged entry would trim a series' samples by a wrong time, until the
-      next start, which expands every `.col` and refuses the forgery.
+      with it.
 
     FRAME is walked code by code, a sample's code counting its entry's
     fixed size (_SAMPLE_ENTRY_SIZE) toward the record's: that is how a
@@ -909,8 +903,8 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
     limit = block_bytes // _BLOCK_HEAD.size * _INDEX_ENTRY.size
     blocks = _decode_index(_unstreamed([p for _, _, p in layout.streams[2]], limit))
     _check_index_order(blocks)
-    # The last entry of a series wins: its blocks are in time order.
-    newest = {SeriesId(e.series_id): e.max_ts for e in blocks}
+    # The series the index names: what a FRAME code may point at.
+    series = len({e.series_id for e in blocks})
 
     lsn = header.start + sum(HEADER_SIZE + len(p) for _, _, p in records[1 : layout.head_end])
     events: list[Recorded[DomainEvent]] = []
@@ -933,8 +927,8 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
                     item, item_at = _next_item(items, item_at)
                     events += _non_sample(lsn + HEADER_SIZE + size, item)
                     size += len(item)
-                elif code > len(newest):
-                    raise WalCorrupted(f"the frame points at series {code} of {len(newest)}")
+                elif code > series:
+                    raise WalCorrupted(f"the frame points at series {code} of {series}")
                 else:
                     size += _SAMPLE_ENTRY_SIZE
         # As `expand` holds each rebuilt record: within a record's cap, and
@@ -948,7 +942,7 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
         raise WalCorrupted("records in the .col no record holds")
     if lsn != header.end:
         raise WalCorrupted(f"the .col's segment ends at {lsn}, its header says {header.end}")
-    return Skimmed(newest, events)
+    return Skimmed(events)
 
 
 def _run(records: Sequence[tuple[int, int, bytes]], at: int, rtype: int) -> int:

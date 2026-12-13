@@ -643,7 +643,7 @@ def _fact(log: TenantLog, start: int, sealed: tuple[bytes, int]) -> SegmentCompa
 _forget = forget
 
 
-def _delete(log: TenantLog, start: int) -> dict[SeriesId, int]:
+def _delete(log: TenantLog, start: int) -> None:
     """Retention's deletion of the oldest closed segment `start`: its fact, then the delete."""
     forget(log, start)
     return log.delete_segment(start)
@@ -1062,10 +1062,10 @@ def _segment_twins() -> tuple[MemoryMedium, MemoryMedium]:
     return m, _copy(m)
 
 
-def test_delete_returns_the_same_newest_times_from_either_form(monkeypatch):
-    # The `.seg`'s map comes from decoding every sample; the `.col`'s from
-    # its index (compacted.skim), no block decoded. Several blocks a series
-    # (MAX_BLOCK_SAMPLES of 3), so the newest is the last block's MAX_TS.
+def test_delete_leaves_the_same_log_from_either_form(monkeypatch):
+    # The `.seg` is decoded whole for the catalog check; the `.col` skimmed
+    # (compacted.skim), no block decoded, several blocks a series
+    # (MAX_BLOCK_SAMPLES of 3). Either way the segment goes, and nothing else.
     monkeypatch.setattr(compacted, "MAX_BLOCK_SAMPLES", 3)
     seg_m, col_m = _segment_twins()
     seg_log, col_log = _recovered(seg_m), _recovered(col_m)
@@ -1075,9 +1075,14 @@ def test_delete_returns_the_same_newest_times_from_either_form(monkeypatch):
     assert len(index.blocks) > 2 * len({b.series_id for b in index.blocks})
     for log in (seg_log, col_log):
         log.audit([])
-    from_seg = _delete(seg_log, 0)
-    assert _delete(col_log, 0) == from_seg
-    assert len(from_seg) == 6
+    _delete(seg_log, 0)
+    _delete(col_log, 0)
+    # The closed ones; the active segment of the compacted twin holds its fact too.
+    assert seg_log.segments()[:-1] == col_log.segments()[:-1]
+    assert seg_log.segments()[0].start > 0
+    assert [n for n in seg_m.names() if n.startswith("wal/")] == [
+        n for n in col_m.names() if n.startswith("wal/")
+    ]
 
 
 def test_delete_of_a_col_decodes_no_block(monkeypatch):
@@ -1094,7 +1099,7 @@ def test_delete_of_a_col_decodes_no_block(monkeypatch):
 
     monkeypatch.setattr(compacted, "read_block", refuse)
     monkeypatch.setattr(compacted, "decode_block", refuse)
-    assert _delete(log, 0) == {SeriesId(1): 1}
+    _delete(log, 0)
     assert compacted_name(0) not in m.names()
 
 

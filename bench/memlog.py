@@ -56,6 +56,9 @@ class MemoryEventLog:
     def first_snapshot(self) -> None:
         return None  # nothing kept, so nothing to seed HA leaders from
 
+    def replay_starts(self) -> list[int]:
+        return []  # no segments: the registry is never rolled
+
     def read(self, start: int = 0) -> Iterator[Recorded[DomainEvent]]:
         # Recovery reads the log twice (problems as facts: the pre-pass, then
         # the replay through `read`), before anything is written: then there

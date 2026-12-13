@@ -162,7 +162,7 @@ def test_a_series_without_samples_in_ram_is_selected_too():
     # still there to drop, though `latest` has nothing to show for it.
     registry = SeriesRegistry()
     for event in registry.record(Labels.of(host("a")), Sample(1, 1.0)):
-        registry.apply(event)
+        registry.apply(event, 0)
     registry.evict_before(5)
     assert registry.latest(CPU) == []
     assert registry.select(CPU) == [(SeriesId(1), Labels.of(host("a")))]
@@ -616,13 +616,13 @@ def test_a_definition_reusing_an_id_is_refused():
 def test_the_registry_refuses_an_id_handed_out_before():
     registry = SeriesRegistry()
     one, two = Labels.of(host("a")), Labels.of(host("b"))
-    registry.apply(SeriesDefined(SeriesId(1), one))
-    registry.apply(SeriesDefined(SeriesId(2), two))
-    registry.apply(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0))
+    registry.apply(SeriesDefined(SeriesId(1), one), 0)
+    registry.apply(SeriesDefined(SeriesId(2), two), 0)
+    registry.apply(SeriesDropped((SeriesId(1),), DropReason.OPERATOR, "", 0), 0)
     with pytest.raises(DuplicateSeries, match="handed out before"):
-        registry.apply(SeriesDefined(SeriesId(1), one))
+        registry.apply(SeriesDefined(SeriesId(1), one), 0)
     assert registry.labels() == {SeriesId(2): two}
-    registry.apply(SeriesDefined(SeriesId(3), one))
+    registry.apply(SeriesDefined(SeriesId(3), one), 0)
 
 
 def _stale_snapshot(stale: str) -> MemoryMedium:
@@ -633,11 +633,14 @@ def _stale_snapshot(stale: str) -> MemoryMedium:
         s.append(host("a"), 1, 99.0)
         s.append(host("b"), 1, 10.0)
         held, last = hot.snapshot(), s._registry.last_timestamps()
+        newest = s._registry.newest_samples()
         s.drop_series({"host": "a"}, "")
         if stale == "check":
             hot.snapshot = lambda: held
         else:
+            # The newest samples alike, as the codec requires them to agree.
             s._registry.last_timestamps = lambda: last
+            s._registry.newest_samples = lambda: newest
         s._log._segment_size = 1  # the next round rolls
         s.append(host("b"), 2, 10.0)
     m = m.crash()

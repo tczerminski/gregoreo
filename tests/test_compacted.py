@@ -971,24 +971,20 @@ def test_a_range_read_refuses_an_index_entry_inside_a_block():
 # what `skim` says equals what a full `expand` says.
 
 
-def _expanded_answer(records) -> tuple[dict[int, int], list]:
-    """Each series' newest sample time and the non-sample events, from the records."""
-    newest: dict[int, int] = {}
+def _expanded_answer(records) -> list:
+    """The non-sample events, from the records."""
     others = []
     for lsn, rtype, payload in records:
         if rtype in (RecordType.SEGMENT_HEADER, RecordType.SNAPSHOT, RecordType.SNAPSHOT_END):
             continue
         for entry in decode_record(lsn, rtype, payload):
-            if isinstance(entry.event, SampleAppended):
-                newest[entry.event.series_id] = entry.event.sample.timestamp
-            else:
+            if not isinstance(entry.event, SampleAppended):
                 others.append(entry)
-    return newest, others
+    return others
 
 
 def _skims_as_it_expands(records) -> None:
-    skimmed = compacted.skim(_compacted(records))
-    assert (skimmed.newest, skimmed.events) == _expanded_answer(records)
+    assert compacted.skim(_compacted(records)).events == _expanded_answer(records)
 
 
 @settings(deadline=None, max_examples=60)
@@ -1001,18 +997,18 @@ def test_skim_says_what_expand_says(steps):
 @given(_STEPS, st.integers(1, 3))
 def test_skim_says_what_expand_says_with_many_blocks_per_series(steps, block):
     # Blocks of 1 to 3 samples: every busy series in several blocks, so the
-    # newest time is the last block's, not the first's.
+    # index names a series more than once (the FRAME's codes count each once).
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(compacted, "MAX_BLOCK_SAMPLES", block)
         records = _closed_segment(steps)
         _skims_as_it_expands(records)
 
 
-def test_skim_of_a_busy_series_takes_its_last_blocks_time():
+def test_skim_of_a_busy_series_in_several_blocks():
     records = _busy(20_000)
     col = _compacted(records)
     assert len(read_index(col).blocks) >= 5
-    assert compacted.skim(col).newest == {0: 15_000 * 19_999}
+    assert compacted.skim(col).events == _expanded_answer(records)
 
 
 def test_skim_decodes_no_block(monkeypatch):
@@ -1023,7 +1019,7 @@ def test_skim_decodes_no_block(monkeypatch):
 
     monkeypatch.setattr(compacted, "read_block", refuse)
     monkeypatch.setattr(compacted, "decode_block", refuse)
-    assert compacted.skim(col).newest == {0: 15_000 * 4_999}
+    assert compacted.skim(col).events == _expanded_answer(_busy(5_000))
 
 
 @pytest.mark.parametrize(
@@ -1075,9 +1071,11 @@ def test_skim_refuses_an_index_out_of_order():
 def test_skim_does_not_see_a_forged_block_body():
     # What it doesn't check, by design: a block it doesn't decode. Its times
     # repeat here, every hash but the chain made right; expand refuses it,
-    # skim answers from the index, which still says 11 is the newest time.
+    # skim answers (a segment being deleted, the forged block with it).
     col = _with_block_times([1, 2, 3, 4, 5, 5, 5, 5, 7, 9, 11])
-    assert compacted.skim(col).newest == {0: 11}
+    with pytest.raises(WalCorrupted):
+        list(compacted.expand(col))
+    compacted.skim(col)
 
 
 def test_skim_refuses_a_record_too_big_to_be_one():

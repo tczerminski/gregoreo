@@ -11,7 +11,9 @@ the store's answers after each step. After each crash the rule is:
   matches the files and the segments' chain hashes (tests/test_manifest.py);
 - `latest`, `read_series` and `pending` equal the model before the step
   the crash cut, or the model after it, never anything else (docs/gotchas.md,
-  "A crash sweep must pin which states are allowed").
+  "A crash sweep must pin which states are allowed"); and so does the
+  answer to each resend a scenario names (new, a duplicate, or why it is
+  refused), decided without writing it.
 
 The restart's log is a parameter (RESTARTS), so a start that reads less
 than the whole log can be held to the same sweeps.
@@ -25,9 +27,9 @@ import pytest
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import RetentionForced, SegmentCompacted, SeriesId
+from gregoreo.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
 from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.series import Sample
+from gregoreo.domain.series import OutOfOrderSample, Sample, SampleConflict
 from gregoreo.domain.snapshot import Snapshot
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -77,12 +79,16 @@ class Clock:
 Step = Callable[[TimeSeriesStore, Clock], None]
 
 
-def _write(t: int) -> Step:
+def _value(t: int) -> float:
+    return (t % 3) / 2
+
+
+def _write(t: int, hosts: tuple[str, ...] = _HOSTS) -> Step:
     """One batch at the clock's time `t` (the clock is moved by its own step)."""
 
     def write(store: TimeSeriesStore, clock: Clock) -> None:
         assert clock.now == t
-        store.append_batch([({**CPU, "host": h}, t, (t % 3) / 2) for h in _HOSTS])
+        store.append_batch([({**CPU, "host": h}, t, _value(t)) for h in hosts])
 
     return write
 
@@ -115,11 +121,25 @@ def _writes(first: int, last: int) -> tuple[Step, ...]:
     return tuple(step for t in range(first, last + 1) for step in (_clock(t), _write(t)))
 
 
+Resend = tuple[dict[str, str], int, float]
+
+
 @dataclass(frozen=True)
 class Scenario:
     steps: tuple[Step, ...]
     retention: Retention | None = None
     store: type[TimeSeriesStore] = TimeSeriesStore
+    # Samples resent at each boundary, their answers compared like `latest`.
+    resends: tuple[Resend, ...] = ()
+
+
+def _eviction() -> Scenario:
+    """Rolls over several series, one written once: the hot tail moves past
+    host c's only sample and past host a's oldest. Resends of every sample a
+    and c were sent then fall on both sides of the hot tail's start."""
+    steps = (_clock(1000), _write(1000, ("a", "b", "c")), *_writes(1001, 1005))
+    resends = tuple(({**CPU, "host": "a"}, t, _value(t)) for t in range(1000, 1006))
+    return Scenario(steps, resends=(*resends, ({**CPU, "host": "c"}, 1000, _value(1000))))
 
 
 SCENARIOS: dict[str, Scenario] = {
@@ -136,6 +156,9 @@ SCENARIOS: dict[str, Scenario] = {
     ),
     # Compaction, through its commit and the `.seg`'s retire.
     "compaction_commit": Scenario((*_writes(1000, 1004), _compact)),
+    # Eviction by position: the hot tail moves at every roll, and resends
+    # at its boundary are late or duplicates, alike after a restart.
+    "eviction": _eviction(),
     # A roll whose snapshot encode raises: nothing of the segment is written.
     # Every batch fills a segment here, so each roll is refused, and the next
     # batch goes into the same segment, its roll refused again.
@@ -159,8 +182,24 @@ RESTARTS: dict[str, Callable[[object], TenantLog]] = {"full_read": _full_read}
 Answers = tuple
 
 
-def _answers(store: TimeSeriesStore) -> Answers:
-    return store.latest({}), store.read_series({}, 0, 2**62), store.pending
+def _answers(store: TimeSeriesStore, resends: tuple[Resend, ...] = ()) -> Answers:
+    return (
+        store.latest({}),
+        store.read_series({}, 0, 2**62),
+        store.pending,
+        tuple(_resend(store, *r) for r in resends),
+    )
+
+
+def _resend(store: TimeSeriesStore, labels: dict[str, str], t: int, value: float) -> str:
+    """What the store would answer a resend, decided as append_batch decides it
+    (RecordBatch, with the store's bounds) but not written: a model is taken
+    at every boundary of a run, and writing would change the run."""
+    try:
+        events = store._registry.batch(*store._bounds()).record(Labels.of(labels), Sample(t, value))
+    except (OutOfOrderSample, SampleConflict) as error:
+        return type(error).__name__
+    return "duplicate" if not events else "new"
 
 
 @dataclass
@@ -243,7 +282,7 @@ def _models(name: str) -> Models:
     facts: list = []
 
     def observe(store: TimeSeriesStore) -> None:
-        models.answers.append(_answers(store))
+        models.answers.append(_answers(store, state.scenario.resends))
         if state.at == 0 and len(models.answers) > 1:
             models.ends.append(len(models.answers) - 1)
         facts[:] = [r.event for r in store._log.read()]
@@ -256,6 +295,10 @@ def _models(name: str) -> Models:
         assert reasons == {"ttl" if name == "ttl_delete" else "max_disk_bytes"}, reasons
     if name == "compaction_commit":
         assert any(isinstance(e, SegmentCompacted) for e in facts)
+    if name == "eviction":
+        # Late (older than the hot tail), duplicates (in it, and c's newest).
+        assert set(models.answers[-1][3]) == {"OutOfOrderSample", "duplicate"}
+        assert models.answers[-1][3][-1] == "duplicate"
     return models
 
 
@@ -273,7 +316,7 @@ def _verify(open_medium: Callable[[], object], state: State, restart: str) -> No
             store = _open(state.scenario, m, state.clock, RESTARTS[restart], TimeSeriesStore)
             try:
                 _agrees(store._log, m)
-                found = _answers(store)
+                found = _answers(store, state.scenario.resends)
             finally:
                 store.close()
     except AssertionError:
