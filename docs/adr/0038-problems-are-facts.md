@@ -279,7 +279,7 @@ The query process and the later MCP read problems from there.
 - **An entry in the failing record, rejected.** A projection sees a record
   only after it is durable, so nothing can be added to it.
 - **System alerts through the notifier, rejected.** A broken notifier cannot
-  report itself, and `/status` is the channel the user chose, for a monitor
+  report itself, and `/status` is the channel chosen, for a monitor
   outside gregoreo.
 - **A dead letter (skip a notification that always fails), rejected.** It
   would change delivery from "never skips" to "may skip", a decision of its
@@ -323,7 +323,7 @@ The query process and the later MCP read problems from there.
 - **Later, not built:** re-arming a quarantined check, a dead letter, system
   alerts, the no-data problem (one more kind) and MCP actions that fix a
   problem. Every such action will be a fact in the WAL with who acted, and
-  will go through `serve`, the only writer. The problem model is ready for
+  will go through `ingest`, the only writer. The problem model is ready for
   them: `remedy.actions` names the operation, `"available": false`.
 
 ## Amendment (2026-12-12): local recovery

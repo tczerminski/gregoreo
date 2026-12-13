@@ -61,7 +61,7 @@ audit have since shown what the language has to carry:
 
 ## Decision
 
-**Rust**, decided by the user on 2026-12-11, built on three rules.
+**Rust**, decided on 2026-12-11, built on three rules.
 
 1. **A synchronous core; async only at the edges.**
    - The store, the WAL, the projections and retention are plain,
@@ -107,7 +107,7 @@ the language and the rules. It does not set the date.
 
 ## Amendment (2026-12-12): what each version is for
 
-Decided by the user on 2026-12-12, during segment compaction (ADR
+Decided on 2026-12-12, during segment compaction (ADR
 [0040](0040-compacted-segments.md)).
 
 - **The Python version is written for human readers.** Above all it is

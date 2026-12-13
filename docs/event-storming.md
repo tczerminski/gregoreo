@@ -317,7 +317,7 @@ manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
 retention, then the missing facts, then this start's configs, then the first
 delivery round, with no roll (`TimeSeriesStore.__init__`, in this order).
-`gregoreo verify` reads everything a start skips, read-only, beside `serve`:
+`gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
 
 ```mermaid
 flowchart LR
@@ -350,8 +350,8 @@ Dashboards over a quarter or a year read aggregates, not raw samples
 (spec 2026-12-10, "Later"; ADR 0019, 0029). The downsampler is an internal
 consumer of closed segments, like the audit: retention waits for it. Its
 blocks outlive raw segments, so they become a source of truth of their
-own and get their own ADR. Which process runs it, `serve` or `query`,
-is decided with that ADR: retention in `serve` must know how far it got.
+own and get their own ADR. Which process runs it, `ingest` or `query`,
+is decided with that ADR: retention in `ingest` must know how far it got.
 
 ```mermaid
 flowchart LR

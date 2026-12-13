@@ -507,7 +507,7 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
 def build_from_path(path: str, log_id: bytes, start: int) -> Built:
     """`build` over the closed segment file at `path`: what the compaction child runs.
 
-    The child process of `serve` (compactor.py) gets this function, the
+    The child process of `ingest` (compactor.py) gets this function, the
     path of `wal/<start>.seg` and the log's id; it reads the file, builds,
     and sends the `Built` back. Module-level and with plain arguments, so a
     spawned child can unpickle it by name.

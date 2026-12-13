@@ -52,7 +52,7 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
 - **RAM.** After the pass, samples older than `wall clock - TTL` leave the
   registry. Definitions stay, and each series' newest time, so a late
   sample is still refused and a series keeps its ID.
-- **Disk limit, off by default** (`max_disk_bytes`, the user's option B).
+- **Disk limit, off by default** (`max_disk_bytes`, option B).
   Over it, the oldest closed segment is deleted even within its TTL (the
   newest closed one too, the active one never, so it is a target, not a
   quota), like Prometheus' `retention.size` taking precedence over

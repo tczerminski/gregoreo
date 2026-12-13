@@ -40,7 +40,7 @@ has to promise:
 2. **One process, queries on a thread pool with priorities.** Still one
    interpreter (the GIL) and one memory space: a query that runs out of
    memory takes alerting down with it.
-3. **Two processes, one repo** (chosen). `gregoreo serve` writes and
+3. **Two processes, one repo** (chosen). `gregoreo ingest` writes and
    alerts; `gregoreo query` serves dashboards and the query API. The same
    package and codecs, the role chosen at start.
 4. **Two projects in two repos.** The segment and catalog codecs would
@@ -51,12 +51,12 @@ has to promise:
 
 ## Decision
 
-- **Two processes in one repo**: `gregoreo serve` (writes + alerting) and
+- **Two processes in one repo**: `gregoreo ingest` (writes + alerting) and
   `gregoreo query` (dashboards, the Prometheus-compatible query API, and
   later the MCP that explains alerts).
 - **Separate SLAs.**
 
-  | | `serve`: writes + alerting | `query`: dashboards + API |
+  | | `ingest`: writes + alerting | `query`: dashboards + API |
   |---|---|---|
   | Durability | an acknowledged write is never lost | n/a: it reads a projection of the log |
   | Latency | p99 from sample to decision | p99 per `query` and `query_range` |
@@ -68,7 +68,7 @@ has to promise:
   segments, which are immutable, and the active segment read-only up to the
   last complete record. The CRC and the hash chain already tell a complete
   record from a torn one, so the reader needs no lock and no request to
-  `serve`.
+  `ingest`.
 - **It reads through a port**: "the series matching a selector, with their
   points in `[start - lookback, end]`". The local disk is the first
   implementation; cold storage (closed segments in remote storage) is the
@@ -81,7 +81,7 @@ has to promise:
 ## Consequences
 
 - A heavy, failing or out-of-memory query cannot delay or stop alerting.
-- `serve` keeps no query code. The PromQL engine (parser, AST, evaluator,
+- `ingest` keeps no query code. The PromQL engine (parser, AST, evaluator,
   function registry) lives in the query role and grows there.
 - Two processes cost more memory than one. The footprint is still compared
   stack against stack ([performance = total footprint]): VictoriaMetrics +
@@ -105,7 +105,48 @@ start_ts, end_ts)` (lazy, the log's view) and
 applied). A consistent view for a reader in another process, across a
 commit or a retention delete, is still this process's design problem; the
 commit order leaves it open on purpose (the `.seg` is deleted last). The
-compaction itself runs in a child of `serve`, for the GIL reason this ADR
+compaction itself runs in a child of `ingest`, for the GIL reason this ADR
 gives for queries.
 
 [performance = total footprint]: 0014-alerting-cost-against-a-real-stack.md
+
+## Amendment (2026-12-13): `serve` is now `ingest`, and the split goes down to the data structures
+
+**The rename.** The write process's command and role, `serve`, is now
+`ingest`: the roles are `ingest` (write + alerting), `query`, `compact` and
+`verify`. There is no `serve` alias; the project has no users and keeps no
+legacy names, so `python -m gregoreo serve` is an unknown command (argparse,
+exit 2). This ADR's filename keeps `serve` so that links to it keep working.
+
+Why: `serve` is generic, since every process serves something (the query
+process serves too). `ingest` names what this process does: it ingests and
+decides, in the same step, which is the thesis that checks run in the write
+path. Options were:
+
+- **`write`.** Says half of it: the checks, the decisions and the
+  delivery are not writing.
+- **`evaluate`.** Rejected: it suggests periodic, vmalert-style evaluation
+  of rules over stored data, the opposite of the thesis.
+- **`ingest`** (chosen).
+- **`watch`.** Rejected: in a CLI it reads like a file watcher.
+
+The HTTP function `http_ingest.serve(store, host, port, ...)` keeps its
+name: it serves HTTP, in the plain sense. The process is `ingest`; the
+function it calls to answer requests is still `serve`.
+
+**The direction (planned, not built).** Reads and writes are split not only
+into processes but into separate data structures:
+
+- The writer's RAM is O(series + checks), with no historical samples. It
+  keeps what deciding a sample needs (series state, check state, the hot
+  tail of the WAL) and nothing for answering range reads.
+- The query side is a separate, read-optimized application. Its indexes are
+  derived: built from the WAL, the `.col` files and cold storage, and
+  rebuilt from them, so the WAL stays the one source of truth.
+- Compaction becomes its own process (`compact`). `ingest` stays the single
+  WAL writer: it records `SegmentCompacted`, so every change to the set of
+  segments is still a fact in the one log.
+
+Today none of this exists: one process holds the registry's samples and the
+compaction runs in a child of it (ADR 0040). The ADR's decision above, two
+processes with separate SLAs, stands; this is the shape it is heading for.

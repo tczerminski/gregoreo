@@ -74,7 +74,7 @@ event storm: [docs/event-storming.md](docs/event-storming.md).
 ```mermaid
 flowchart LR
   scrapers([Prometheus / vmagent]):::actor --> ingest[append_batch]:::command
-  subgraph serve [writes + alerting, strict SLA, one process today]
+  subgraph ingest [writes + alerting, strict SLA, one process today]
     ingest --> wal[WAL: segments + catalog]:::aggregate
     wal --> checks{{"checks judge every sample in the write path"}}:::policy
     checks --> decisions[AlertTransition]:::event
@@ -268,7 +268,7 @@ Early. What exists today:
   lossless: it expands back to the segment's records byte for byte, at
   the same LSNs, so the hash chain and recovery are unchanged. Real
   node_exporter data went from about 25 bytes per sample in the WAL to
-  1.1 bytes in a `.col`, with 8 MiB segments (ADR 0040, "Measurements"). `serve` builds each
+  1.1 bytes in a `.col`, with 8 MiB segments (ADR 0040, "Measurements"). `ingest` builds each
   `.col` in a child process, so the writer thread never does the CPU
   work; the writer appends it in slices between batches, then commits it
   with a `SegmentCompacted` fact (synced and audited) and deletes the
@@ -336,7 +336,7 @@ mkdir -p config/checks data
 echo '{"retention": "15d"}' > config/tenant.json
 echo '{"type": "threshold", "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9}' \
   > config/checks/cpu_high.json
-uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.1] [--port 8428]
+uv run python -m gregoreo ingest --config config --data data   # [--host 127.0.0.1] [--port 8428]
 ```
 
 - **Two directories.** `--config` is the tenant's config repo
@@ -345,14 +345,14 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
   `wal/<start>.col` compacted segments, `series.<lsn>.catalog` and
   `audit.log`. Both must exist; nothing is
   created for a typo. Other files in `--data` are ignored and never
-  deleted. One `serve` per data directory: a second one is refused (an
+  deleted. One `ingest` per data directory: a second one is refused (an
   `flock` on the directory, no lock file).
 - **Output.** One line on stderr once bound, `gregoreo listening on
   HOST:PORT` (`--port 0` picks a free port and names it), plus a WARNING
   when delivery starts failing, and one when a compaction fails (it names
   the segment and the backlog behind it). From its first compaction on,
-  `serve` has a child process that builds compacted segments; it exits
-  with `serve`.
+  `ingest` has a child process that builds compacted segments; it exits
+  with `ingest`.
 - **Exit codes.** 0 after SIGTERM or SIGINT (the writer drains, the log
   closes). 2 when it can't start with what it was given: a usage error, a
   missing or invalid `--config`, a missing, unreadable or unwritable
@@ -371,7 +371,7 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
   chain hash; without `--config` the newest's are only framed too, and the
   output says so), and
   changes nothing: no lock, no sync, no file created or deleted. Run it beside
-  `serve`, after a disk incident or a restore, or on a timer:
+  `ingest`, after a disk incident or a restore, or on a timer:
 
   ```sh
   uv run python -m gregoreo verify --data data [--config config]
@@ -381,18 +381,18 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
   followed without `--config` by `; check sections checked at the codec
   level only (no --config)`.
   65 on any mismatch, one line on stderr naming the segment and the check.
-  75 (`EX_TEMPFAIL`) when a busy `serve` moved the log under every pass:
+  75 (`EX_TEMPFAIL`) when a busy `ingest` moved the log under every pass:
   nothing was found damaged, run it again later.
   2 for unusable arguments: `--data` missing, not a directory, unreadable
   (a segment included), or holding no log yet (none of its files, or one
   caught mid-creation); a bad `--config`. A data directory that kept its
-  catalog but lost every segment is 65, as for `serve`. 70 for any other
+  catalog but lost every segment is 65, as for `ingest`. 70 for any other
   disk error. 1, with a traceback, for anything else. Beside a busy
-  `serve`, a segment deleted or retired after `verify` opened it is
+  `ingest`, a segment deleted or retired after `verify` opened it is
   accepted when the log's facts say so, without reading again; a pass the
   log moved under in another way is read again, at most three times,
   then 75 (ADR 0042).
-- **No notifier yet, on purpose.** `serve` runs with a notifier that
+- **No notifier yet, on purpose.** `ingest` runs with a notifier that
   refuses every delivery. Alerts are decided, written to the log and the
   audit, and stay pending; `/status` answers 503 with `delivery_failing`.
   Nothing is marked delivered to nobody, so once a real notifier exists,
@@ -432,7 +432,7 @@ sharding.
 
 ### Pointing Prometheus and vmagent at gregoreo
 
-`python -m gregoreo serve` listens on port 8428, VictoriaMetrics' port. In Prometheus:
+`python -m gregoreo ingest` listens on port 8428, VictoriaMetrics' port. In Prometheus:
 
 ```yaml
 remote_write:
@@ -506,7 +506,7 @@ gregoreo/
 │   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, AlertTransition
 ├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), compaction (.col), HTTP ingestion, decoders
 ├── application/       # TimeSeriesStore (the write path), Notifier, Refusing
-└── __main__.py        # python -m gregoreo serve | verify
+└── __main__.py        # python -m gregoreo ingest | verify
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```
@@ -623,7 +623,7 @@ Correctness first, speed later ([ADR 0022](docs/adr/0022-python-prototype-correc
   with rolls, retention and drops; recovery must keep every acknowledged
   sample. It found a real bug: recovery trusted unsynced page-cache data
   (ADR 0039).
-- **Real processes killed, and a real page cache dropped.** `serve` is
+- **Real processes killed, and a real page cache dropped.** `ingest` is
   killed with `kill -9` at random points, and on Linux run over LazyFS,
   which drops unsynced data like a power cut. Every acknowledged batch must
   come back, unless retention deleted it.
@@ -713,10 +713,10 @@ skip into a failure.
 
 Three more markers are left out of the plain run too:
 
-- `process` starts and `kill -9`s real `python -m gregoreo serve`
+- `process` starts and `kill -9`s real `python -m gregoreo ingest`
   processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it
   on Linux and macOS.
-- `lazyfs` runs `serve` over LazyFS in a Linux container and cuts the power
+- `lazyfs` runs `ingest` over LazyFS in a Linux container and cuts the power
   15 times (about 30 s warm, a few minutes for the first image build):
   `uv run pytest -m lazyfs --no-cov`, with `DOCKER_HOST` set as above
   for Podman; see [tests/lazyfs/README.md](tests/lazyfs/README.md). CI runs it

@@ -352,7 +352,7 @@ def test_a_forgotten_fsync_is_caught():
 def test_enospc_fails_the_store_and_recovers(tmp_path, partly):
     # The disk fills up during an append or a roll. ENOSPC
     # is not a power cut: the process lives on, and so does the page cache.
-    # The store must raise (serve's fail-stop, docs/adr/0039), and a new process
+    # The store must raise (ingest's fail-stop, docs/adr/0039), and a new process
     # must recover every acknowledged batch, from the cache as it stands
     # and from what a power cut after it would leave. A full disk refuses
     # the whole call, or does part of it: a short write, or a file created
@@ -387,7 +387,7 @@ def test_enospc_fails_the_store_and_recovers(tmp_path, partly):
 
 
 def _through_writer(journal: Journal, ops: CachingOps, fatal: list[bool]) -> LogFailed | None:
-    """Batches 1.. through a Writer, as serve sends them; the LogFailed that stopped
+    """Batches 1.. through a Writer, as ingest sends them; the LogFailed that stopped
     them, if one did. `journal.opened` is the calls made opening the store."""
     journal.reset()
     clock = Clock(1)
@@ -422,7 +422,7 @@ def test_a_log_failure_fail_stops_the_writer_and_recovers(tmp_path, call, partly
     # where nothing is wrong with the file, or after a failed sync of the
     # audit log, whose poisoned handle refuses only its own appends. Its
     # memory may be half applied, which only the Writer knows to distrust:
-    # it refuses everything after, and exits (serve's exit 70, docs/adr/0039).
+    # it refuses everything after, and exits (ingest's exit 70, docs/adr/0039).
     # At every write (ENOSPC, refused or short) and every fsync (EIO, the
     # bytes durable or not) once the store is open: the failed batch gets
     # LogFailed, a later one is refused at once, on_fatal runs, and a

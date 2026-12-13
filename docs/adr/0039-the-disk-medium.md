@@ -1,4 +1,4 @@
-# 39. The disk medium: a directory of WAL files, one composition root, `python -m gregoreo serve`
+# 39. The disk medium: a directory of WAL files, one composition root, `python -m gregoreo ingest`
 
 - Status: Accepted
 - Date: 2026-12-12
@@ -15,7 +15,7 @@
 
 Segments, snapshots, the series catalog, retention, drops and the audit log
 live in `TenantLog` over the `Medium` port (ADR 0023). Until now the only
-medium was `MemoryMedium`. `serve` ran on something else: `open_store` was
+medium was `MemoryMedium`. `ingest` ran on something else: `open_store` was
 `WalEventLog` over one `WriteAheadLog` file, with no segments, no
 snapshots, no retention, no audit and no catalog. Everything ADRs 0025 to
 0031 promise was proven on the model and absent in production, and two log
@@ -87,7 +87,7 @@ append, cut a torn tail, refuse anything else (ADR 0003).
 - **One writer: an `flock` on the data directory.** `DiskMedium` opens the
   directory `O_RDONLY | O_DIRECTORY` and takes `flock(LOCK_EX | LOCK_NB)`
   on that fd for as long as it is open. A second open raises
-  `DirectoryLocked`; `serve` turns it into exit 2.
+  `DirectoryLocked`; `ingest` turns it into exit 2.
   - No lock file is created. The option was a lock file, which would be
     one more file in the data directory, and one a crash can leave behind.
   - The lock is only on writers. A future compaction child or query
@@ -96,7 +96,7 @@ append, cut a torn tail, refuse anything else (ADR 0003).
     `os._exit(70)`.
 - **Stray files are ignored and never deleted.** `names()` lists only the
   three name patterns above. An editor's swap file, `.DS_Store` or another
-  tool's leftover is invisible to it, so `serve` neither crashes on it nor
+  tool's leftover is invisible to it, so `ingest` neither crashes on it nor
   deletes it. `open()` refuses a name outside the set (`ValueError`), so
   such a file can't be written either, and `../x` can't escape the
   directory. The spec left "ignore or refuse" to the builder; refusing to
@@ -178,7 +178,7 @@ failure.
   | `WalEventLog` behaviour | Fate |
   |---|---|
   | One file at a path (`wal.bin`) | Dropped: the data directory holds `wal/*.seg`, `series.<lsn>.catalog` and `audit.log` |
-  | The file was created if missing | Dropped: `DiskMedium` refuses a missing directory; `serve` exits 2 |
+  | The file was created if missing | Dropped: `DiskMedium` refuses a missing directory; `ingest` exits 2 |
   | Never rolls, no segments | Dropped: a very large `segment_size` gives the same on `TenantLog` |
   | No snapshots, a full replay from no state | Dropped for real logs. The `EventLog` port still allows None (the benchmark's memory log, test fakes), so the store's None paths stay |
   | `next_series_id()` always 0 | Dropped: `TenantLog` derives it from the catalog |
@@ -187,7 +187,7 @@ failure.
   | The torn tail cut in `finish_recovery`, after the reader passed | Already in `TenantLog`; nothing moved |
   | No retention (`open_store` passed none) | Moved to the root: `open_tenant_store` always applies `config.retention` |
   | No lock: two processes could open one file | Replaced by the `flock` |
-  | A default `Silent` notifier | Dropped: a notifier is required, `serve` passes `Refusing` |
+  | A default `Silent` notifier | Dropped: a notifier is required, `ingest` passes `Refusing` |
   | No `MalformedState` translation | Now in the one builder, for every root |
   | Appends accepted before `finish_recovery` with no torn tail (ADR 0038) | Gone with the class; `TenantLog` refuses |
 
@@ -200,7 +200,7 @@ failure.
   state in the instance, so two stores opened with one `Config` object
   share it, and the second store's replay corrupts the first's state (a
   test hit this as a `KeyError` on reopen). Each store needs a fresh
-  `Config` from `load_config`. `serve` loads it once per process, so
+  `Config` from `load_config`. `ingest` loads it once per process, so
   production is fine today. It is a latent hazard for an in-process
   reopen, or for a config reload that reuses check objects. The guard,
   when one is needed: `Config` holds check *specs* (the parsed JSON) or
@@ -210,7 +210,7 @@ failure.
   built). There is no default: the obvious default, `Silent`, is
   permanent (below).
 
-### `serve`'s notifier is `Refusing` (the user's decision, option B)
+### `ingest`'s notifier is `Refusing` (decided, option B)
 
 There is no real notifier in the code yet. `Refusing.notify()` raises
 `NotifierUnavailable("no notifier is configured")`.
@@ -221,7 +221,7 @@ There is no real notifier in the code yet. `Refusing.notify()` raises
 - **With `Refusing`, alerts stay pending**, delivery never skips (ADR
   0006), and `/status` shows `delivery_failing` (ADR 0038). Nothing is
   lost; everything goes out once a real notifier exists.
-- Rejected: refusing to start when the config has checks (then `serve`
+- Rejected: refusing to start when the config has checks (then `ingest`
   is useless with checks), and a minimal webhook now (routing comes later
   in the vision, and would be built twice).
 - **Logging.** A failed delivery round logs "notifier failed; N
@@ -233,7 +233,7 @@ There is no real notifier in the code yet. `Refusing.notify()` raises
   `Refusing` that is every batch once an alert is pending) and rate
   limiting by time (a clock the store otherwise doesn't need).
 
-### `python -m gregoreo serve --config DIR --data DIR [--host 127.0.0.1] [--port 8428]`
+### `python -m gregoreo ingest --config DIR --data DIR [--host 127.0.0.1] [--port 8428]`
 
 `load_config(--config)`, then `DiskMedium(--data, base_of)`, then
 `open_tenant_store(medium, config, Refusing())`, then `serve` (the HTTP
@@ -246,17 +246,17 @@ server and the writer). One tenant per process.
   symlink can't hide it) exits 2 before anything is opened.
 - **`--config` must exist and be a directory.** `load_config` reads a
   missing directory as an empty config, so without the check a typo would
-  serve the defaults with no checks.
+  ingest the defaults with no checks.
 - **Its only output is one line on stderr once bound:** `gregoreo
   listening on HOST:PORT`, flushed; with `--port 0` it names the port
   chosen. (The store's own WARNING lines, above, also go to stderr.)
 - **Exit codes:**
   - **0** after SIGTERM or SIGINT. The handler starts a thread that calls
-    `server.shutdown()`, so `serve` returns normally: the writer drains,
+    `server.shutdown()`, so `ingest` returns normally: the writer drains,
     the store closes, then the medium. Rejected: `SystemExit` from the
-    handler (it can cut `serve`'s cleanup short) and `shutdown()` inline
+    handler (it can cut `ingest`'s cleanup short) and `shutdown()` inline
     (it deadlocks on the `serve_forever` thread).
-  - **2** when `serve` can't start with what it was given, before it
+  - **2** when `ingest` can't start with what it was given, before it
     binds, with one line on stderr and nothing created: argparse's usage
     errors; a missing, unreadable or invalid `--config`; `--data` inside
     `--config`; `data directory in use: PATH`; a port in use (`cannot
@@ -281,7 +281,7 @@ server and the writer). One tenant per process.
   - **65** (`EX_DATAERR`) when recovery finds the log corrupted
     (`WalCorrupted` while the store opens: a bad CRC, a gap between
     segments, segments without a catalog), with one line on stderr naming
-    the data directory and the damage. Decided by the user on 2026-12-12.
+    the data directory and the damage. Decided on 2026-12-12.
     A restart can't repair a corrupted log, so the supervisor must stop
     and page a human. Options were 1 with the traceback (what it was: a
     supervisor that restarts on any nonzero exit loops forever) or 70
@@ -328,12 +328,12 @@ server and the writer). One tenant per process.
    Its limit: what phase 1 left is all durable when phase 2 starts (a power
    cut), so `recover()`'s own sync of page-cache data is not under test
    there; that is a kill's case, level 3.
-3. **`kill -9` of real `serve` processes** (`tests/test_kill9.py`, marker
+3. **`kill -9` of real `ingest` processes** (`tests/test_kill9.py`, marker
    `process`, Linux and macOS in CI). 20 seeded kills, some during startup
    and recovery, with small segments and a 2 s TTL so retention deletes
    all the time, and one threshold check that fires on every host, so the
    kills also land among alert transitions, their audit, `DeliveryFailing`
-   and check-state snapshots (the final `serve` reports 503,
+   and check-state snapshots (the final `ingest` reports 503,
    `delivery_failing`). The LazyFS run below uses the same config. The **acknowledgement rule**: every acknowledged batch is
    present, or missing only as a prefix that retention deleted (stamped
    before `now - TTL`, and older than every acknowledged batch still
@@ -342,7 +342,7 @@ server and the writer). One tenant per process.
    the killed process wrote, so a missing fsync is invisible to it.
 4. **LazyFS in a Linux container** (`tests/lazyfs/`, marker `lazyfs`,
    Linux CI only). LazyFS is a FUSE filesystem with its own page cache for
-   file data. The driver freezes `serve` (SIGSTOP), clears LazyFS's cache,
+   file data. The driver freezes `ingest` (SIGSTOP), clears LazyFS's cache,
    then kills it: a power cut on a real kernel path. 15 cuts per run, the
    same acknowledgement rule. A mutant that syncs a segment only at
    rotation (the classic "sync on roll, not on append" bug) fails it with
@@ -359,9 +359,9 @@ directory sync is caught only by the `CachingOps` sweep** (level 2).
 `tests/lazyfs/README.md` records how to bring the directory mutant back if
 LazyFS ever models directory entries.
 
-**Still untested: a second `serve` during a fail-stop drain.** After a log
-failure, `serve` drains the writer and then calls `os._exit(70)`. A second
-`serve` started during the drain must refuse. By construction it does: the
+**Still untested: a second `ingest` during a fail-stop drain.** After a log
+failure, `ingest` drains the writer and then calls `os._exit(70)`. A second
+`ingest` started during the drain must refuse. By construction it does: the
 medium is never closed by hand, so the `flock` is held until `os._exit`,
 and the kernel releases it only then. A real test would need a filesystem
 that fills up on command, which isn't portable.
@@ -371,7 +371,7 @@ that fills up on command, which isn't portable.
 - One write path. Everything ADRs 0025 to 0031 and 0038 describe now runs
   in production, on disk, and the container tests run on it (HA tests
   included, once each instead of twice).
-- `serve` with checks reports 503 at `/status` as soon as an alert is
+- `ingest` with checks reports 503 at `/status` as soon as an alert is
   pending, until a real notifier exists. That is the intended signal.
 - One extra fsync per non-strict file at each start (the `recover()` fix),
   one `fstat` per append, and directory syncs at every create and delete.

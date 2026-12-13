@@ -93,7 +93,7 @@ class DiskMedium:
     - only names TenantLog writes are listed or opened; anything else in
       the directory is left alone.
 
-    `read_only`: for `gregoreo verify`, beside `serve`. No lock, so it opens
+    `read_only`: for `gregoreo verify`, beside `ingest`. No lock, so it opens
     while a writer holds the directory; no directory sync; `open` opens what
     is there, read-only (a missing name is FileNotFoundError, never created),
     and `delete` raises PermissionError. Every file it opens is a read-only
@@ -102,7 +102,7 @@ class DiskMedium:
     Why a read-only medium rather than verifying a copy of the directory:
     a copy of 30 days of data is the cost the local recovery spec refuses (a
     start that reads it all is what local recovery replaced), and a copy
-    taken while `serve` writes is no more consistent than reading in place.
+    taken while `ingest` writes is no more consistent than reading in place.
     Options were that copy, a snapshot of the file system (not ours to
     take), or this: the same recovery, over files it can only read, with the
     writer's changes under it judged by the log's own facts (verify_log).
@@ -142,7 +142,7 @@ class DiskMedium:
         # question of its own) or flock on the directory itself (this). The
         # kernel drops a flock when the process dies, kill -9 included, so
         # nothing is ever stale. It is advisory: it stops another gregoreo,
-        # not `rm`. Non-blocking: a second serve should refuse at once and
+        # not `rm`. Non-blocking: a second ingest should refuse at once and
         # say why, not hang until the first one exits.
         try:
             self._ops.lock(fd)

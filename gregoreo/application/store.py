@@ -1116,7 +1116,7 @@ class TimeSeriesStore:
             # One WARNING, with the traceback, when delivery starts failing
             # (the round that writes DeliveryFailing); DEBUG for every round
             # that fails after it, until DeliveryRestored. A notifier down
-            # for an hour (or `serve`'s Refusing, which is always down) would
+            # for an hour (or `ingest`'s Refusing, which is always down) would
             # otherwise log a traceback per batch. Options were a traceback
             # every round (what this was: stderr drowned, the one line that
             # says delivery broke lost among thousands), rate-limiting by
@@ -1388,7 +1388,7 @@ class TimeSeriesStore:
         """Which log this store writes: what its builder builds a `.col` with.
 
         Fixed once the log is recovered (the store's constructor does that),
-        so any thread may read it: `serve` hands it to the Compactor before
+        so any thread may read it: `ingest` hands it to the Compactor before
         the writer thread owns the store."""
         return self._log.log_id
 
@@ -1429,7 +1429,7 @@ class TimeSeriesStore:
 
         A record after the `.col`'s end is the caller's bug (ValueError, as
         the log raises it, nothing of the slice written): the records are
-        the builder's, in its order. Under `serve` the slice is a posted
+        the builder's, in its order. Under `ingest` the slice is a posted
         item, and what an item raises is a log failure: the writer
         fail-stops (exit 70) and the restart deletes the partial `.col`.
         Damage in them that the log can't see here is caught by the seal, at

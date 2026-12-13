@@ -15,7 +15,7 @@ Until now a check notified per series: every series of `cpu_high` crossing
 the threshold was its own notification, PENDING moves included. A network
 outage that hits a thousand hosts sent two thousand notifications for one
 problem. Users think of a check as one alert ("CPU is high in the API
-fleet"), sometimes one per cluster or per host. The user decided (spec:
+fleet"), sometimes one per cluster or per host. Decided (spec:
 "A check is one alert; `independent_by` splits it"). docs/checks.md
 explains it with marble diagrams; each one is a test in
 tests/test_alerts.py.

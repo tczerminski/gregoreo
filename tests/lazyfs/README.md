@@ -1,7 +1,7 @@
 # Power cuts over LazyFS
 
 `test_lazyfs.py` builds a Linux image with [LazyFS](https://github.com/dsrhaslab/lazyfs)
-(pinned in `Containerfile`) and runs `driver.py` in it: `python -m gregoreo serve`
+(pinned in `Containerfile`) and runs `driver.py` in it: `python -m gregoreo ingest`
 on a LazyFS mount takes batches, and at seeded random moments the driver stops
 it, tells LazyFS to drop every unsynced byte (`lazyfs::clear-cache`), kills it,
 remounts, and checks that every acknowledged batch is still there.

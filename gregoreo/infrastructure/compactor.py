@@ -1,4 +1,4 @@
-"""Segment compaction in the background of `serve`: built in a child, written by the writer.
+"""Segment compaction in the background of `ingest`: built in a child, written by the writer.
 
 docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
 protocol: build, verify, commit", "Decided with the user" (who builds and
@@ -93,7 +93,7 @@ SLICE_BYTES = 256 << 10
 
 
 def _exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child only)
-    """The pool's initializer, in the child: end it when `serve` ends, however it ends.
+    """The pool's initializer, in the child: end it when `ingest` ends, however it ends.
 
     A pool's worker holds its own end of the call queue, so it never sees
     EOF when its parent dies: after a kill -9, or the fail-stop's os._exit
@@ -107,7 +107,7 @@ def _exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child 
     now, and the writer it would answer is gone.
 
     And SIGINT ignored: a Ctrl-C at the terminal reaches the whole
-    foreground process group. `serve` stops on it, and kills this child as
+    foreground process group. `ingest` stops on it, and kills this child as
     it closes; the child dying of it first would only turn a build in
     flight into a KeyboardInterrupt (or a broken pool) on the writer's side.
     """
@@ -125,12 +125,12 @@ def _exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child 
 def spawn_pool() -> ProcessPoolExecutor:
     """The default executor: one worker process, started by spawn.
 
-    Why a process: the build is CPU work in Python; a thread in `serve`
+    Why a process: the build is CPU work in Python; a thread in `ingest`
     would hold the GIL against the writer (the spec's rejected "background
     thread", ADR 0032's reason). Why one worker: one job runs at a time (a
     store has one compaction open at most), and a second process would only
     hold memory. Why spawn, not fork (or 3.14's default on POSIX,
-    forkserver): a fork copies `serve` mid-flight (its threads' locks, the
+    forkserver): a fork copies `ingest` mid-flight (its threads' locks, the
     store's memory) into the child; spawn starts a fresh interpreter that
     imports only what the build needs. It costs a start of the interpreter
     (some 100 ms) once per pool, not per job: the worker stays for the next
@@ -140,8 +140,8 @@ def spawn_pool() -> ProcessPoolExecutor:
     The start itself happens on the writer thread: the pool starts its
     worker at the first `submit`, which `maybe_start` makes there, once per
     pool (the first job, and after a timeout or a broken pool). It is a
-    fork and exec of `serve`, not the new interpreter's start-up, which
-    runs in the child: some 1.5 ms measured here, more for a large `serve`
+    fork and exec of `ingest`, not the new interpreter's start-up, which
+    runs in the child: some 1.5 ms measured here, more for a large `ingest`
     (a fork copies its page tables). Options were warming the pool at
     start (a process for every store that never compacts, and the respawn
     after a timeout would still be on the writer thread) or accepting this
@@ -221,7 +221,7 @@ class Compactor:
         tenant would never finish its backlog), a timer (work no event
         caused, on a second clock beside the batches), or triggers: a batch's
         end (a roll happens in one), a job's end (the next of a backlog), and
-        serve's start (a backlog left by the last run). So a failed job's
+        ingest's start (a backlog left by the last run). So a failed job's
         retry waits for the first trigger after its delay: a tenant that went
         idle retries when it writes again (docs/gotchas.md).
         """
@@ -264,7 +264,7 @@ class Compactor:
         A job's steps still queued are dropped (they find no job); its
         partial `.col`, if begun, is deleted by the next start's recovery
         (finish_recovery), as after a crash. A build in flight is killed with
-        its process: `serve` must not wait minutes for it to exit."""
+        its process: `ingest` must not wait minutes for it to exit."""
         self._closed = True
         if self._job is not None:
             assert self._job.timer is not None
@@ -417,7 +417,7 @@ class Compactor:
 
 
 def disk_compactor(store: TimeSeriesStore, data: str | os.PathLike) -> Callable[[Post], Compactor]:
-    """`serve`'s Compactor for a store on a DiskMedium in `data`, given the writer's post.
+    """`ingest`'s Compactor for a store on a DiskMedium in `data`, given the writer's post.
 
     The builder reads `<data>/wal/<start>.seg`, the file the medium wrote,
     by an absolute path: the child is another process, and must not depend

@@ -94,7 +94,7 @@ finds belong together.
     what it owed is dropped, not sent before the closing (revises ADR
     0026). A full replay rebuilds owed decisions of every check configured
     today, a snapshot of those configured then; dropping them on both
-    paths is the one rule both can follow, and it is the user's "one
+    paths is the one rule both can follow, and it is the "one
     closing for the whole check". A re-added identity announces afresh;
   - pending is ordered by (LSN; closings first; identity; group — series
     before ADR 0028 made a check one alert), not by

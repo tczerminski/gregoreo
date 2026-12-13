@@ -128,7 +128,7 @@ def _wait_for(semaphore, n):
 
 @contextlib.contextmanager
 def _serving(store, **options):
-    """`serve` on a free port in a thread; shut down and joined on exit.
+    """`ingest` on a free port in a thread; shut down and joined on exit.
 
     `on_fatal` defaults to doing nothing here: a test that fails while it
     holds the writer must fail, not exit the test run (the default)."""

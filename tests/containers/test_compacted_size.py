@@ -2,7 +2,7 @@
 
 A real Prometheus scrapes a real node_exporter every second and remote
 writes to gregoreo, which compacts its closed segments in the background as
-`serve` does. Once enough segments are compacted, the test prints, for each
+`ingest` does. Once enough segments are compacted, the test prints, for each
 `.col`, the bytes per sample of the `.seg` it replaced and of itself: the
 same segment, in both forms, from real traffic.
 

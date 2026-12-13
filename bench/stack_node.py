@@ -87,12 +87,12 @@ def main() -> None:
     notifier = _Fired()
     signal.signal(signal.SIGTERM, _stop)
     try:
-        # The one write path, as `serve` runs it: TenantLog on a DiskMedium in
+        # The one write path, as `ingest` runs it: TenantLog on a DiskMedium in
         # --wal, with the default segment size and TTL unless --segment-size
         # or --ttl-ms say otherwise (timestamps are wall time here, as sent).
         # The bench's own notifier, not Refusing: it records FIRING times,
         # which is what the stack run measures. With the compactor, as
-        # `python -m gregoreo serve` passes it (ADR 0040): the stack compares
+        # `python -m gregoreo ingest` passes it (ADR 0040): the stack compares
         # the whole process with VictoriaMetrics + vmalert, so its spawned
         # builder's CPU and memory, the writer's `.col` syncs and the disk
         # compaction saves are all part of what is measured (ADR 0014,

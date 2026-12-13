@@ -109,7 +109,7 @@ class LogNotCreated(Exception):
     mid-creation, which a start deletes and writes again (TenantLog's
     `read_only`). Nothing in it was ever acknowledged.
 
-    Not WalCorrupted: no damage, and beside `serve` it is either `serve`
+    Not WalCorrupted: no damage, and beside `ingest` it is either `ingest`
     creating the log right now or what its next start repairs. What
     `gregoreo verify` says for it is `--data`'s, as for a directory with no
     log at all (exit 2)."""
@@ -531,7 +531,7 @@ class TenantLog:
         # `verify` reports. Not the active file's `end`, which a torn tail
         # left for finish_recovery leaves unknown until the cut.
         self._replayed_to: int | None = None
-        # A read-only full read only (`verify`, beside `serve`): the segments
+        # A read-only full read only (`verify`, beside `ingest`): the segments
         # it read whole whose file the manifest it ends with lists, yet the
         # medium no longer holds; by start, the name it expected and whether
         # what it read was a `.col`. See `gone`.
@@ -1665,7 +1665,7 @@ class TenantLog:
         # And a `.col` beside an unread `.seg` is compared with the chain hash
         # the manifest lists for it (_read_beside), not with one read.
         chains = {**{s: e.chain_hash for s, e in self._listed.items()}, **chains}
-        # `verify` beside `serve`: a `.col` committed after the listing, its
+        # `verify` beside `ingest`: a `.col` committed after the listing, its
         # fact read by this pass (in the active segment, read last). The
         # `.seg` was read whole through the handle opened before it went;
         # the `.col` is read now, late, as one beside its `.seg` is, so the
@@ -1772,7 +1772,7 @@ class TenantLog:
         Local recovery, "Settled after the builder check" 4. A full read
         opens every file before it reads any (recover) and checks the files
         against its manifest only after the last record (_check_files);
-        beside `serve`, retention and compaction delete files in between,
+        beside `ingest`, retention and compaction delete files in between,
         their facts written to the active segment, often after this read
         passed it, or to a segment it never listed. Options were refusing
         the pass and reading everything again (what this did: a pass longer

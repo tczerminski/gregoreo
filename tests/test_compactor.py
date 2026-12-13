@@ -4,7 +4,7 @@ docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
 protocol: build, verify, commit" and "Compaction work reaches the writer as
 items on its queue, not as a timer". The store's steps (begin, write, commit)
 are tests/test_compaction_store.py's; here the Compactor drives them: a
-build in an executor (a spawn process in `serve`; here mostly inline or a
+build in an executor (a spawn process in `ingest`; here mostly inline or a
 thread, for builds that don't pickle), then one posted writer item per step.
 
 What is pinned:
@@ -56,7 +56,7 @@ from gregoreo.infrastructure.tenant_log import compacted_name, segment_name
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from gregoreo.infrastructure.writer import Writer
 from tests import builds
-from tests.serve_process import ROOT, write
+from tests.ingest_process import ROOT, write
 from tests.stores import compact_inline, open_disk_store, read_segment
 from tests.test_compaction_store import (
     _SEGMENT_SIZE,
@@ -126,7 +126,7 @@ def _compacted_fully(tmp_path: Path) -> bool:
 
 
 def _wired(store, path_of, *, writer_options=None, **options):
-    """A Writer whose `after_batch` starts the Compactor's jobs, as `serve` wires them.
+    """A Writer whose `after_batch` starts the Compactor's jobs, as `ingest` wires them.
 
     `path_of`: a start to the path the build reads (`segment_path`). The
     defaults here are the deterministic ones: an inline executor; a test
@@ -517,7 +517,7 @@ def test_a_build_that_comes_back_as_a_base_exception_is_a_warning(tmp_path, capl
 
 
 def test_a_spawned_worker_ignores_sigint():
-    # Minor 3b: Ctrl-C reaches the whole foreground process group. serve
+    # Minor 3b: Ctrl-C reaches the whole foreground process group. ingest
     # stops on it (and kills its child); the child must not die of it first,
     # nor answer a build with KeyboardInterrupt.
     pool = spawn_pool()
@@ -968,7 +968,7 @@ def test_close_kills_an_idle_spawn_worker():
 
 
 def test_disk_compactor_reads_the_segment_files_of_its_directory(tmp_path):
-    # `serve`'s composition: the path a start maps to is the file the
+    # `ingest`'s composition: the path a start maps to is the file the
     # DiskMedium wrote, absolute (the child need not share our cwd), and a
     # real spawned child builds the `.col` from it.
     store = _disk(tmp_path)
@@ -1083,7 +1083,7 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(tmp_path, monkeypatch):
 
 @pytest.mark.process
 def test_a_worker_dies_with_its_parent(tmp_path):
-    # serve exits by os._exit(70) on a log failure and may be killed -9: its
+    # ingest exits by os._exit(70) on a log failure and may be killed -9: its
     # spawned worker must not live on as an orphan (a pool's worker holds its
     # own end of the call queue, so it never sees EOF). spawn_pool's
     # initializer waits on the parent's sentinel and exits with it. And
@@ -1292,16 +1292,16 @@ def test_time_lapse_through_the_writer_long():
 
 @pytest.mark.process
 def test_serve_writes_col_files(tmp_path):
-    # `python -m gregoreo serve` with tiny segments: `.col` files appear
+    # `python -m gregoreo ingest` with tiny segments: `.col` files appear
     # (the real spawn child builds them, by path) while batches flow.
+    from tests.ingest_process import IngestProcess, series
     from tests.kill_rule import write_config
-    from tests.serve_process import ServeProcess, series
 
     config = tmp_path / "config"
     write_config(config)
     data = tmp_path / "data"
     data.mkdir()
-    process = ServeProcess(config, data)
+    process = IngestProcess(config, data)
     try:
         n = 0
 

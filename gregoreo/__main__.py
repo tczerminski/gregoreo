@@ -1,4 +1,4 @@
-"""`python -m gregoreo serve --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`
+"""`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`
 and `python -m gregoreo verify --data <dir> [--config <dir>]`.
 
 The process's composition (spec 2026-12-12-disk-medium-design.md, "The
@@ -12,7 +12,7 @@ tenant per process.
 Exit codes:
 - 0 after SIGTERM or SIGINT: the server stops, the store and then the
   medium close.
-- 2 when `serve` can't start with what it was given, before it binds:
+- 2 when `ingest` can't start with what it was given, before it binds:
   argparse's code for usage errors, which this is too (a path that doesn't
   work: missing, not a directory, not ours to read or write, a read-only
   file system, a file where `wal/` should be, data inside the config). One
@@ -33,7 +33,7 @@ HOST:PORT`, which says the port when `--port 0` asked for any.
 
 `verify` reads the whole retained log in `--data` as a full-read start
 does (verify_log), on a read-only medium: it writes nothing and takes no
-lock, so it runs beside `serve`. `--config` adds each check's section of
+lock, so it runs beside `ingest`. `--config` adds each check's section of
 the newest snapshot to what is checked (older snapshots' are framed by the
 codec and held by the chain hash); without it the sections are checked at
 the codec level only, and the line says so. Exit codes:
@@ -43,16 +43,16 @@ the codec level only, and the line says so. Exit codes:
 - 65 (EX_DATAERR) on any mismatch: one line on stderr, `data directory D:
   corrupted log: ...`, naming the segment and the check that failed.
 - 75 (EX_TEMPFAIL) when the log changed under every pass (beside a busy
-  `serve`): one line on stderr, `data directory D: the log changed under
+  `ingest`): one line on stderr, `data directory D: the log changed under
   verify N times; run it again (the last pass: ...)`. Nothing was found
   damaged; run it again later.
 - 2 for unusable arguments: `--data` missing, not a directory, not ours to
   read (a segment included), or holding no log (none of its files, or one
   caught mid-creation, with nothing acknowledged); a bad `--config`. One
   line on stderr. A directory that kept the log's catalog but lost every
-  segment is 65, as for `serve`: data was acknowledged and is gone.
-- 70 for any other OSError (EIO), as for `serve`.
-- 1, with Python's traceback, for anything else, as for `serve`: a bug,
+  segment is 65, as for `ingest`: data was acknowledged and is gone.
+- 70 for any other OSError (EIO), as for `ingest`.
+- 1, with Python's traceback, for anything else, as for `ingest`: a bug,
   whose traceback is what a fix needs.
 """
 
@@ -82,7 +82,7 @@ EXIT_TEMPFAIL = 75  # sysexits.h EX_TEMPFAIL: a temporary failure, try again lat
 
 
 class _Refused(Exception):
-    """`serve` can't start: the one line to print, and the code to exit with."""
+    """`ingest` can't start: the one line to print, and the code to exit with."""
 
     def __init__(self, line: str, code: int = EXIT_USAGE) -> None:
         super().__init__(line)
@@ -102,7 +102,7 @@ def main(
     """
     parser = argparse.ArgumentParser(prog="python -m gregoreo")
     commands = parser.add_subparsers(dest="command", required=True)
-    run = commands.add_parser("serve", help="ingest remote write and run the checks")
+    run = commands.add_parser("ingest", help="ingest remote write and run the checks")
     run.add_argument("--config", required=True, help="the tenant's config directory")
     run.add_argument("--data", required=True, help="the data directory; must exist")
     run.add_argument("--host", default="127.0.0.1")
@@ -116,7 +116,7 @@ def main(
             config = None if args.config is None else Path(args.config)
             print(_verify(Path(args.data), config))
         else:
-            _serve(Path(args.config), Path(args.data), args.host, args.port, on_signal)
+            _ingest(Path(args.config), Path(args.data), args.host, args.port, on_signal)
     except _Refused as refusal:
         print(refusal, file=sys.stderr)
         return refusal.code
@@ -135,26 +135,26 @@ def _verify(data: Path, config_dir: Path | None) -> str:
             report = verify_log(medium, config)
         except LogNotCreated as error:
             # No log, or one caught mid-creation (a crash before its first
-            # snapshot, or `serve` creating it now): nothing was acknowledged,
+            # snapshot, or `ingest` creating it now): nothing was acknowledged,
             # so nothing can be damaged. Options were 65 (corruption: a
             # supervisor would page for a state the next start repairs), 70
             # (a disk failure: a retry loop for a state that isn't one) or 2,
             # as for any --data that holds no log to verify (this).
             raise _Refused(f"data directory {data}: {error}") from None
         except LogKeptMoving as error:
-            # Every pass saw `serve` move the log, none found damage on a log
+            # Every pass saw `ingest` move the log, none found damage on a log
             # that stood still: not a verdict on the data. sysexits'
             # EX_TEMPFAIL (75), "try again later", so a timer or supervisor
             # can run it again and page only for 65. Options were 65 (what
-            # this was: a busy `serve` paged as corruption), retrying until a
+            # this was: a busy `ingest` paged as corruption), retrying until a
             # pass finishes (a `verify` that may never return beside a
-            # `serve` that never rests, holding its descriptors meanwhile),
+            # `ingest` that never rests, holding its descriptors meanwhile),
             # or 75 (this), the retry left to whoever runs it.
             raise _Refused(f"data directory {data}: {error}", EXIT_TEMPFAIL) from None
         except OSError as error:
             raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
         except WalCorrupted as error:
-            # As serve reports a log it can't start on (65), with the segment
+            # As ingest reports a log it can't start on (65), with the segment
             # and the check verify_log names.
             raise _Refused(
                 f"data directory {data}: corrupted log: {error}", EXIT_CORRUPTED
@@ -171,7 +171,7 @@ def _verify(data: Path, config_dir: Path | None) -> str:
     return f"{line}; check sections checked at the codec level only (no --config)"
 
 
-def _serve(
+def _ingest(
     config_dir: Path,
     data: Path,
     host: str,
@@ -219,7 +219,7 @@ def _serve(
             # where.
             line = f"data directory {data}: corrupted log: {error}"
             raise _Refused(line, EXIT_CORRUPTED) from None
-        # serve owns the store from here and closes it when it returns; the
+        # ingest owns the store from here and closes it when it returns; the
         # medium (this `with`) closes after it, releasing the directory.
         bound = False
 
@@ -275,7 +275,7 @@ def _config(directory: Path) -> Config:
 
     Missing and not-a-directory are checked here, since `load_config` reads
     a missing directory as an empty config (no tenant.json, no checks): a
-    typo in --config would serve with the defaults and no checks, silently.
+    typo in --config would ingest with the defaults and no checks, silently.
     """
     if not directory.exists():
         raise _Refused(f"config directory {directory}: No such file or directory")
@@ -300,11 +300,11 @@ def _ready(server: HTTPServer, on_signal: Callable[[int, Any], object]) -> None:
     The handler stops the server from a thread of its own. Options were
     raising SystemExit in the handler (as bench/stack_node.py does: it
     unwinds whatever the main thread was doing, which may be inside
-    `serve`'s own cleanup, and the cleanup is then cut short), calling
+    `ingest`'s own cleanup, and the cleanup is then cut short), calling
     `server.shutdown()` in the handler (it waits for `serve_forever` to
     return, but that runs on this very thread, which the handler
     interrupted: a deadlock), or this: the handler starts a thread that
-    asks the server to stop, and `serve` returns the ordinary way, its
+    asks the server to stop, and `ingest` returns the ordinary way, its
     writer drained and its store closed. A second signal asks again, which
     is harmless.
     """

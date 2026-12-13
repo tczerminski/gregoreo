@@ -23,7 +23,7 @@ log" of docs/superpowers/specs/2026-12-11-dropping-series-design.md.
 
 ## Decision
 
-The user's decisions:
+The decisions:
 
 - **A separate file, `audit.log`, on the log's medium**, compact and
   append-only. The only stateful file this project adds.
@@ -45,8 +45,8 @@ The user's decisions:
   (thousands of series nobody named); its closings still name each series
   that was firing, so they read on their own once the catalog has
   forgotten the range.
-- **A leader change is a decision with its cause** (ADR 0034, user's
-  decision of 2026-12-11). It chooses whose data the checks see from then
+- **A leader change is a decision with its cause** (ADR 0034, decided
+  2026-12-11). It chooses whose data the checks see from then
   on, so its entry carries the sample that caused it, as a transition
   does: the series' labels as stored (the replica label removed, ADR
   0035) and the value, bit for bit, NaN included (a staleness marker can

@@ -22,14 +22,14 @@ import time
 from pathlib import Path
 
 from gregoreo.domain.events import SampleAppended, SeriesDefined
-from tests.serve_process import ServeProcess, series
+from tests.ingest_process import IngestProcess, series
 from tests.stores import disk_events
 
 TTL_MS = 2000
 HOSTS = 4
 # Fires on every host from batch 1 on (batch n's value is n), and each
 # phase brings new hosts, so every run between kills writes new alert
-# transitions. With serve's Refusing notifier they stay pending: the kills
+# transitions. With ingest's Refusing notifier they stay pending: the kills
 # land among transition audits, DeliveryFailing facts and check-state
 # snapshots at rolls, not only among samples. Options were no check (what
 # the runs had: none of those records was ever cut) or one that also
@@ -52,7 +52,7 @@ def hosts(phase: int) -> set[str]:
 
 
 def sent_batches(
-    process: ServeProcess, phase: int, first: int, stop: threading.Event, out: dict
+    process: IngestProcess, phase: int, first: int, stop: threading.Event, out: dict
 ) -> None:
     """Send batch after batch until stopped or the process is gone.
 

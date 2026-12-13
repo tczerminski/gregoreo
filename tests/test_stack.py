@@ -96,7 +96,7 @@ def test_gregoreo_node_scales_every_rule_of_the_mixed_set():
 def test_gregoreo_node_serves_with_the_compactor_as_production_does(tmp_path, monkeypatch):
     # "Performance = total footprint": the stack benchmark compares the whole
     # gregoreo process with VictoriaMetrics + vmalert, so its node must run
-    # what `python -m gregoreo serve` runs, compaction included (ADR 0014,
+    # what `python -m gregoreo ingest` runs, compaction included (ADR 0014,
     # "Compacted segments"). Without it the node never compacts, and the
     # disk column measures a store nobody ships.
     import sys

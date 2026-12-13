@@ -36,8 +36,8 @@ the definitions kept somewhere that outlives those pieces.
   bytes in it, even after its last record, are corruption, and the file is
   left untouched. Only the oldest closed segment may be deleted.
 - **The series catalog**, `series.catalog` (since ADR 0030 a sequence of
-  generation files, `series.<LSN>.catalog`), is a second source of truth (the
-  user's choice): every definition with the LSN of its WAL record, in the
+  generation files, `series.<LSN>.catalog`), is a second source of truth (a
+  deliberate choice): every definition with the LSN of its WAL record, in the
   same record format. **WAL first, then the catalog**, each synced, then
   the caller hears of it. The catalog can lag the WAL (a crash between the
   two), never lead it. **Recovery reconciles**: catalog first; definitions
@@ -69,7 +69,7 @@ the definitions kept somewhere that outlives those pieces.
   the limit only sets retention's granularity, so it doesn't need to be
   exact.
 - **Definitions carried forward in each segment's snapshot**, keeping the
-  WAL the only source of truth. Considered and rejected by the user in
+  WAL the only source of truth. Considered and rejected in
   favour of the catalog: one place listing every series, independent of
   snapshots.
 - **Catalog first, then the WAL.** A crash in between would leave the

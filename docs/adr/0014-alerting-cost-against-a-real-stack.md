@@ -172,7 +172,7 @@ CPU in millicores / median detection latency:
 ## Disk medium (2026-12-12)
 
 ADR 0039 replaced the single WAL file under `bench/stack_node.py` with
-the one write path `serve` runs: `open_tenant_store` over a `DiskMedium`.
+the one write path `ingest` runs: `open_tenant_store` over a `DiskMedium`.
 Each process now keeps `wal/*.seg` segments with a snapshot at each
 segment's start, the series catalog and `audit.log`. It also makes the
 directory syncs and the extra syncs ADR 0039 adds. The benchmark is rerun
@@ -291,9 +291,9 @@ per-segment rows are in ADR 0040, "Measurements".
   `F_FULLFSYNC` per segment at the 64 KiB record target, spread over
   slices of at most four records between batches. 16 KiB doubles it, 4 KiB
   makes it about eight times, so 64 KiB stays.
-- **The stack node now compacts, as `serve` does; not rerun yet.**
-  `bench/stack_node.py` passes `disk_compactor` to `serve`, as `python -m
-  gregoreo serve` does, so the benchmarked gregoreo is the one shipped:
+- **The stack node now compacts, as `ingest` does; not rerun yet.**
+  `bench/stack_node.py` passes `disk_compactor` to `ingest`, as `python -m
+  gregoreo ingest` does, so the benchmarked gregoreo is the one shipped:
   its spawned builder, the writer's `.col` syncs, and the disk they save.
   And the meter (`bench/stack.py`, `_Meter`) now counts each measured
   process's whole tree, CPU and RSS, so the builder child (and

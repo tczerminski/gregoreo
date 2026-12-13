@@ -202,7 +202,7 @@ class Writer:
 
         `after_batch` is called on the writer thread after every batch, once
         its requests are answered (so it delays no answer); what it raises is
-        a failure like the batch's own (fail-stop). `serve` passes the
+        a failure like the batch's own (fail-stop). `ingest` passes the
         Compactor's `maybe_start` (see the module docstring).
 
         `before_submit` is a test hook, called at the start of every `submit`:

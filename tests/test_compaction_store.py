@@ -312,7 +312,7 @@ def test_retention_cancels_compaction(how):
 def test_retention_of_an_older_segment_leaves_the_open_job_alone():
     # Retention deletes the oldest segment, a `.col` already, while the next
     # one's job is open: that job is not the deleted segment's, so it goes on
-    # and commits. (serve's Compactor interleaves slices with batches: this is
+    # and commits. (ingest's Compactor interleaves slices with batches: this is
     # the ordinary case, not a corner.) A store that forgot every job at any
     # delete would answer False here and leave the log's job open: an orphan
     # partial `.col`, and compactable() None until a restart.

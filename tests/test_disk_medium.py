@@ -484,7 +484,7 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path):
     assert not [c for c in ops.calls if c[0] == "fsync" and c[1].endswith(".col")]
 
 
-# --- read-only: verify's medium, beside serve -------------------------------------------
+# --- read-only: verify's medium, beside ingest -------------------------------------------
 
 
 def _written_log(root) -> None:

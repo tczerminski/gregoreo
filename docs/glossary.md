@@ -60,12 +60,12 @@ reader of a block checks (`read_block`). Not a record.
 
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
 proving them lossless by expanding them back and comparing byte for byte.
-Done by a child process of `serve` (`compacted.build_from_path`), never by
+Done by a child process of `ingest` (`compacted.build_from_path`), never by
 the writer thread; it only reads.
 → [ADR 0040](adr/0040-compacted-segments.md),
 [`compacted.py`](../gregoreo/infrastructure/compacted.py)
 
-**Builder.** What builds a `.col`: `compacted.build`, run by `serve`'s
+**Builder.** What builds a `.col`: `compacted.build`, run by `ingest`'s
 child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
@@ -149,7 +149,7 @@ expand to the segment, or does not seal. A bug in the builder or the
 slices, never damage on disk (that is `WalCorrupted`). The job is cancelled
 and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**`Compactor`.** What drives compaction in `serve`: after each batch it asks
+**`Compactor`.** What drives compaction in `ingest`: after each batch it asks
 the store for a `compactable` segment, sends the build to its spawn pool,
 and posts the slices and the commit to the writer thread. Enforces
 `TIMEOUT_S` and `RETRY_AFTER_S`. Not the builder; it writes nothing itself.
@@ -251,7 +251,7 @@ transition: those are derived, not written. Every fact but raw data is
 also audited. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [ADR 0038](adr/0038-problems-are-facts.md)
 
-**Fail-stop.** What `serve` does when the log fails at runtime (a failed
+**Fail-stop.** What `ingest` does when the log fails at runtime (a failed
 write or sync): it stops accepting, answers what waits with 503, and exits
 70, so a supervisor restarts it and recovery replays the log. Not retried
 in place: a failed fsync can't be trusted (fsyncgate). Not used for a
@@ -319,6 +319,12 @@ record offset, place within the record, count, time and value ranges. A
 range read finds its blocks here, from `COL_END`, without reading the
 others. `expand` checks it against the blocks. → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
 
+**Ingest (`python -m gregoreo ingest`; code name `_ingest` in `__main__.py`).** The process that ingests, writes,
+runs checks, delivers and compacts, for one tenant. The *write* side of
+ADR 0032; the query process is the other. Called `serve` before 2026-12-13
+(ADR 0032's amendment); the HTTP function `http_ingest.serve` keeps its name.
+→ [ADR 0039](adr/0039-the-disk-medium.md)
+
 **Label normalization (`normalize_labels`).** The one rule every ingest
 path applies to turn labels into a series: an empty value is no label; a
 name sent twice, or no `__name__`, is refused.
@@ -364,7 +370,7 @@ segments*). It never rolls. Its opposite is the *full read*, which
 `gregoreo verify` runs. → [ADR 0042](adr/0042-local-recovery.md), "The local start, step by step"
 
 **`LogKeptMoving`.** What `verify_log` raises when the log moved under every
-one of its passes (a busy `serve`), so none could finish: not a
+one of its passes (a busy `ingest`), so none could finish: not a
 `WalCorrupted`, nothing was found damaged. Its message says to run it
 again and names the last pass's refusal; `gregoreo verify` exits 75
 (`EX_TEMPFAIL`). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
@@ -474,7 +480,7 @@ carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-a
 
 **Query process.** The planned second process (`gregoreo query`): dashboards
 and the Prometheus query API, read-only over the segments, with a looser
-SLA than `serve`. Not built yet. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md)
+SLA than `ingest`. Not built yet. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md)
 
 **Range read.** Reading the samples of some series within a time range,
 `start_ts <= timestamp < end_ts`: what `read_series` does. From a `.col`
@@ -488,7 +494,7 @@ medium takes no lock, syncs nothing, creates nothing and refuses
 `delete`; a WAL file opens `O_RDONLY` and refuses every append, cut and
 truncate; the log raises `LogNotCreated` rather than create or delete
 before a log exists; the store never calls `finish_recovery` and refuses
-every write. So it writes nothing on any medium and runs beside `serve`.
+every write. So it writes nothing on any medium and runs beside `ingest`.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **`read_series`.** The range read: samples of some series within a time
@@ -573,11 +579,6 @@ samples, the hot tail's and each series' newest (eviction by position):
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
-**Serve (`python -m gregoreo serve`).** The process that ingests, writes,
-runs checks, delivers and compacts, for one tenant. The *write* side of
-ADR 0032; the query process is the other.
-→ [ADR 0039](adr/0039-the-disk-medium.md)
-
 **Skim (`compacted.skim`).** Reading a `.col` for what deleting its segment
 needs, without decoding a block: the definitions and drops from
 `COL_RECORDS` and `COL_FRAME`, for the catalog check, on a `.col` this
@@ -607,8 +608,8 @@ it; one without warms up from the hot tail.
 
 **Spawn pool (`spawn_pool`).** The compactor's default executor: one worker
 process, started by spawn (a fresh Python interpreter, not a fork of
-`serve`), so the build's CPU work doesn't hold the GIL against the writer.
-It exits with `serve`. → [ADR 0040](adr/0040-compacted-segments.md)
+`ingest`), so the build's CPU work doesn't hold the GIL against the writer.
+It exits with `ingest`. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Stream (`COL_RECORDS`, `COL_FRAME`).** The `.col`'s non-sample parts, each
 one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
@@ -616,7 +617,7 @@ every record that isn't samples, FRAME says how to interleave them with
 samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Tenant.** One log, one config, one TTL: a data directory and the config
-repo that goes with it. One `serve` per tenant. Two retention policies mean
+repo that goes with it. One `ingest` per tenant. Two retention policies mean
 two tenants. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
@@ -654,7 +655,7 @@ and checks its frames, CRCs and header; its physical hash and chain are
 
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
 a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
-reads every retained segment as a full read, read-only, beside `serve`.
+reads every retained segment as a full read, read-only, beside `ingest`.
 `verify_log(medium, config)` returns `VerifyReport(segments, start, end,
 sections_restored)` or raises `WalCorrupted` naming the segment and the
 check. A segment that goes after the pass opened it (`TenantLog.gone`) is

@@ -4,7 +4,7 @@ Both replicas scrape the same target and send the same series, told apart
 only by `__replica__` in their `external_labels`; both carry
 `gregoreo_cluster: it`. gregoreo keeps one stream per cluster: its leader's.
 
-The log is the one `serve` runs, segments on a disk medium, which keeps
+The log is the one `ingest` runs, segments on a disk medium, which keeps
 an audit and the leaders in each segment's snapshot. Each test also checks
 that the traffic rolled a segment and that the audit agrees with the WAL
 (ADR 0031). The first replica is started alone and waited for, so the

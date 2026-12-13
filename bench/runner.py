@@ -180,13 +180,13 @@ def _store(mode: str, checks, notifier) -> Iterator[TimeSeriesStore]:
     if mode == "memory":
         yield TimeSeriesStore(MemoryEventLog(), checks, notifier)
     elif mode in ("wal", "wal-batch"):
-        # The one write path, as `serve` runs it: segments of the default
+        # The one write path, as `ingest` runs it: segments of the default
         # size and the default TTL, on a DiskMedium in a temporary directory.
         # The clock is pinned at 0, the workload's first data time: the
         # workload's timestamps are data seconds from 0, not wall time, so a
         # wall clock would refuse every sample as older than the TTL. At 0
         # nothing is too old and nothing is deleted, as before with no
-        # retention; options were retention off (not what serve runs) or
+        # retention; options were retention off (not what ingest runs) or
         # this. It also leans on the future margin: at 0, a timestamp must
         # stay below 600_000 (the default 10 min), so a workload's duration
         # must too. A notifier is required by the root; poll runs have none

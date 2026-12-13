@@ -279,7 +279,7 @@ shared with the text endpoint since [0037](0037-labels-normalized-at-ingest.md))
 - A timeout followed by a resend costs one decode and one registry lookup
   per sample. Nothing is written twice, and no check decides twice.
 - The duplicate check needs the retained samples in memory, or an index of
-  (time, value), in the `serve` process (ADR 0032).
+  (time, value), in the `ingest` process (ADR 0032).
 - Requests that arrive while a sync runs share the next one (the writer
   thread, below), so a slow sync no longer holds back every request behind
   it by a sync each.
@@ -297,7 +297,7 @@ request is read and decoded on a thread of its own, and its samples go to
 one writer thread through a bounded queue. The writer thread is the only
 thread that calls the store.
 
-**Options** (spec "Requests in parallel"; the user picked B):
+**Options** (spec "Requests in parallel"; B was picked):
 
 - **A. Threads and a lock around the store.** Each request is its own
   `append_batch`. The simplest, but every request pays a sync of its own,
@@ -360,7 +360,7 @@ thread (a bug in splitting the result, say) is treated the same way: the
 store may have applied part of the batch, and a writer thread that died
 quietly would leave every later request waiting for ever. So the writer
 answers 503 to the batch and to everything queued, refuses whatever comes
-after, and calls `on_fatal`. `serve` then stops accepting, joins the handler
+after, and calls `on_fatal`. `ingest` then stops accepting, joins the handler
 threads so the 503s reach their senders, and exits with status 70.
 
 The exit is bounded. Every handler has a socket timeout (`REQUEST_TIMEOUT`,
@@ -380,11 +380,11 @@ half-applied memory could decide alerts on data the WAL doesn't have. A test
 fails a write in the middle of a merged batch, and checks the 503s, the
 exit, and that a restart plus a resend leaves each sample in the WAL once.
 
-**Shutdown.** `serve` stops the writer before it closes the server. The
+**Shutdown.** `ingest` stops the writer before it closes the server. The
 writer answers 503 to whatever is still queued, lets the batch being written
 finish, and closes the store on its own thread. The server then joins its
 handler threads, within the same deadline: they are not daemons, so no
-answer is cut off, and the deadline keeps a SIGTERM from hanging. `serve`
+answer is cut off, and the deadline keeps a SIGTERM from hanging. `ingest`
 takes the store over: the caller does not close it.
 
 **What the HTTP threads share.** The text parser's label cache is shared by
@@ -458,7 +458,7 @@ said so; where it differs, what changed.
   in flight per vmagent, which gregoreo's writer would merge with the
   others anyway.
 
-  **Decided on 2026-12-11 (the user): option (a), strict order, for
+  **Decided on 2026-12-11: option (a), strict order, for
   now.** Each series stays in strict time order, and vmagent must run
   with `-remoteWrite.queues=1`. With its default queues, retries after a spell
   of 503s reorder a series; gregoreo answers the older samples 400;
