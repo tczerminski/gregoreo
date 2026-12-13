@@ -179,10 +179,25 @@ def _parse_duration(value: object, key: str, path: Path) -> int:
     return ms
 
 
+def _is_zero(value: object) -> bool:
+    """Every way to write "no debounce" that should say "omit the key" instead.
+
+    True for null, the integer 0 (not False, not 0.0: those are wrong types,
+    not zero) and a zero duration in any unit ("0ms", "0s", "0m", "0h"). The
+    grammar refuses a leading 0, so these would otherwise get the generic
+    message, which does not tell the author the fix is to leave the key out.
+    """
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return re.fullmatch(r"0(ms|s|m|h)", value) is not None
+    return _is_int(value) and value == 0
+
+
 def _parse_debounce(value: object, key: str, path: Path) -> Debounce:
     """A JSON integer >= 1 is a sample count, a duration string a data-time wait."""
-    if value == 0 and not isinstance(value, float | bool) or value == "0s":
-        raise ValueError(f"{path}: {key!r} is zero, omit it for no debounce")
+    if _is_zero(value):
+        raise ValueError(f"{path}: {key!r} is zero or null, omit it for no debounce")
     if isinstance(value, str):
         return Duration(_parse_duration(value, key, path))
     if not _is_int(value) or value < 1:  # type: ignore[operator]

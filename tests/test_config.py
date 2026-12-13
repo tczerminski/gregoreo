@@ -292,7 +292,7 @@ def test_near_miss_debounce_values_are_refused(tmp_path, key, bad):
     rejected(tmp_path, GOOD | {key: bad}, match=rf"cpu\.json.*{key}")
 
 
-@pytest.mark.parametrize("bad", [0, "0s"])
+@pytest.mark.parametrize("bad", [0, None, "0s", "0ms", "0m", "0h"])
 def test_zero_debounce_says_to_omit_it(tmp_path, bad):
     rejected(tmp_path, GOOD | {"debounce": bad}, match="omit it for no debounce")
 
