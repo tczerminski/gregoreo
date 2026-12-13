@@ -1,0 +1,77 @@
+"""The shard as a reader sees it: the audit followed into a `ShardView`, and the
+definitions a config gives (docs/adr/0031, 0032).
+
+`gregoreo explain` and `query` each hold one. It writes nothing and takes no
+lock: its audit source reads audit.log read-only (AuditFollower over a
+read-only DiskMedium, put together by `gregoreo.open_explorer`).
+
+Why the source is passed in rather than opened here from a path: the
+application layer imports nothing from infrastructure (the store is built
+the same way, by `open_tenant_store` in gregoreo/__init__.py). Options were
+opening the medium here (an application module that knows the disk) or a
+composition function beside `open_tenant_store` that does (this), which
+also owns the medium and closes it, as the opener of a medium always does.
+"""
+
+from collections.abc import Mapping, Sequence
+from typing import Protocol
+
+from gregoreo.config import Config
+from gregoreo.domain.audit import AuditEntry
+from gregoreo.domain.shard_view import ShardView
+
+
+class AuditSource(Protocol):
+    """Whole audit writes as they arrive: what `AuditFollower` gives."""
+
+    last_offsets: Sequence[int]
+
+    @property
+    def problem(self) -> str | None: ...
+
+    def poll(self) -> list[AuditEntry]: ...
+
+
+class Explorer:
+    """A `ShardView` kept up to date from `source`, and `config`'s definitions.
+
+    `refresh` folds what was appended since the last one; `view` answers.
+    `problem` is why following stopped (the source's), None while it follows:
+    the view then holds what was whole before it, and nothing after.
+    """
+
+    def __init__(self, source: AuditSource, config: Config | None) -> None:
+        self._source = source
+        self.view = ShardView()
+        # identity -> definition, built once: the config is fixed for the
+        # reader's life, and a check's definition() is pure. Options were
+        # asking the config at each answer (a loop over every check per
+        # request) or this map. `definition()` is SeriesCheck's, which every
+        # check a config builds is; the Check protocol doesn't name it.
+        checks = () if config is None else config.checks
+        self._definitions: dict[str, Mapping[str, object]] = {
+            check.identity: check.definition()  # type: ignore[attr-defined]
+            for check in checks
+        }
+
+    @property
+    def problem(self) -> str | None:
+        return self._source.problem
+
+    def refresh(self) -> None:
+        """Fold every whole write appended since the last refresh."""
+        entries = self._source.poll()
+        for entry, offset in zip(entries, self._source.last_offsets, strict=True):
+            self.view.apply(entry, offset)
+
+    def definition(self, identity: str) -> Mapping[str, object] | None:
+        """The definition of the config's check whose identity is `identity`
+        (name@version), None if the config has none (or there is no config).
+
+        By identity, never by name: the version is the hash of the definition,
+        so a match is the definition that decided, and a config that drifted
+        (the same name, another definition) has no match. Which identity to
+        ask for, the one the newest config runs, is the evidence's rule
+        (evidence.py, `_definition`).
+        """
+        return self._definitions.get(identity)

@@ -1,0 +1,147 @@
+"""Audit entries for tests: one builder per entry kind, with the values a test
+doesn't care about fixed, and `CheckedView`, a ShardView that takes only what
+a real audit can hold.
+
+Shared by tests/test_shard_view.py (the fold) and tests/test_evidence.py (what
+the fold's answers say as evidence): a shape built by hand passes the audit
+scanner's ordering rule or the test that builds it fails at once.
+"""
+
+from collections.abc import Sequence
+
+from gregoreo.domain import (
+    CheckQuarantined,
+    ConfigApplied,
+    Delivered,
+    Delivery,
+    DropReason,
+    ErrorValue,
+    HaLeaderChanged,
+    Labels,
+    QuarantineCause,
+)
+from gregoreo.domain.audit import (
+    AuditEntry,
+    CheckQuarantinedEntry,
+    CheckRemovedEntry,
+    ConfigEntry,
+    DecidingSample,
+    DeliveredEntry,
+    DropCause,
+    HaLeaderEntry,
+    TransitionEntry,
+)
+from gregoreo.domain.checks.base import Cause, CheckState
+from gregoreo.domain.shard_view import ShardView
+from gregoreo.infrastructure.audit_log import AuditScanner
+
+WEB = Labels.of({"instance": "web-1"})
+DB = Labels.of({"instance": "db-1"})
+BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
+DOWN = ErrorValue("RuntimeError", "notifier is down")
+
+
+# Builders: one per entry kind, with the values a test doesn't care about fixed.
+
+
+def config(lsn: int, *identities: str) -> ConfigEntry:
+    return ConfigEntry(lsn, ConfigApplied("", tuple(sorted(identities)), 1_000 + lsn))
+
+
+def firing(
+    lsn: int, check: str = "cpu", version: str = "v1", group: Labels = WEB, cause=Cause.SAMPLE
+) -> TransitionEntry:
+    sample = DecidingSample(group, 0.97) if cause is Cause.SAMPLE else None
+    return TransitionEntry(
+        lsn, check, version, group, CheckState.OK, CheckState.FIRING, lsn * 10, cause, sample, None
+    )
+
+
+def resolved(
+    lsn: int, check: str = "cpu", version: str = "v1", group: Labels = WEB, cause=Cause.SAMPLE
+) -> TransitionEntry:
+    sample = DecidingSample(group, 0.12) if cause is Cause.SAMPLE else None
+    drop = DropCause(DropReason.OPERATOR, "gone", group) if cause is Cause.SERIES_DROPPED else None
+    return TransitionEntry(
+        lsn, check, version, group, CheckState.FIRING, CheckState.OK, lsn * 10, cause, sample, drop
+    )
+
+
+def removed(lsn: int, check: str = "cpu", version: str = "v1") -> CheckRemovedEntry:
+    return CheckRemovedEntry(lsn, check, version)
+
+
+def delivery(
+    lsn: int,
+    check: str = "cpu",
+    version: str = "v1",
+    group: Labels | None = WEB,
+    recipient: str = "alice",
+    state: CheckState = CheckState.FIRING,
+    reference: str = "",
+) -> Delivery:
+    return Delivery(
+        check, version, group, lsn, state, recipient, "slack", "#ops", reference, 5_000 + lsn
+    )
+
+
+def delivered(lsn: int, *deliveries: Delivery, up_to: int | None = None) -> DeliveredEntry:
+    return DeliveredEntry(lsn, Delivered(lsn - 1 if up_to is None else up_to, deliveries))
+
+
+def quarantined(lsn: int, identity: str = "cpu@v1", failed_lsn: int | None = None):
+    failed = lsn - 1 if failed_lsn is None else failed_lsn
+    cause = QuarantineCause(WEB, 70, 0.5, failed)
+    return CheckQuarantinedEntry(lsn, CheckQuarantined(identity, failed, cause, BOOM, 2_000 + lsn))
+
+
+def leader(lsn: int, new: str = "b", previous: str | None = "a") -> HaLeaderEntry:
+    change = HaLeaderChanged("eu", previous, new, lsn * 10)
+    return HaLeaderEntry(lsn, change, DecidingSample(Labels.of({"gregoreo_cluster": "eu"}), 1.0))
+
+
+class CheckedView(ShardView):
+    """A ShardView fed only what a real audit can hold: every entry goes through
+    AuditScanner's own ordering rule first (SOURCE_LSN never goes down, at one
+    LSN at most one fact, then only the decisions it caused, closings before
+    announcements, by identity, then group), and one SOURCE_LSN never spans two
+    writes (AuditLog.append: no two writes share one). So a shape the store
+    can't write fails the test that builds it, at once.
+
+    `_order` is the scanner's private rule, called directly: the public path
+    (`feed`) takes encoded records, and the rule is what this guards, not the
+    codec, which tests/test_audit_log.py covers.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._scanner = AuditScanner()
+        self._write_of: dict[int, int] = {}
+
+    def apply(self, entry: AuditEntry, offset: int) -> None:
+        self._scanner._order(entry)
+        assert offset >= self.offset, "writes come in file order"
+        assert self._write_of.setdefault(entry.lsn, offset) == offset, (
+            f"SOURCE_LSN {entry.lsn} split over two writes"
+        )
+        super().apply(entry, offset)
+
+
+def writes(entries: Sequence[AuditEntry], first: int = 100) -> list[tuple[int, AuditEntry]]:
+    """Each entry with the offset of its write: one write per SOURCE_LSN, as the
+    store writes one per store write and never splits an LSN. Offsets count up
+    from `first`; their values only need to be distinct and increasing."""
+    placed: list[tuple[int, AuditEntry]] = []
+    offset = first - 1
+    for entry in entries:
+        if not placed or placed[-1][1].lsn != entry.lsn:
+            offset += 1
+        placed.append((offset, entry))
+    return placed
+
+
+def fold(*entries: AuditEntry) -> ShardView:
+    view = CheckedView()
+    for offset, entry in writes(entries):
+        view.apply(entry, offset)
+    return view

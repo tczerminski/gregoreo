@@ -1,5 +1,6 @@
-"""`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`
-and `python -m gregoreo verify --data <dir> [--config <dir>]`.
+"""`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`,
+`python -m gregoreo verify --data <dir> [--config <dir>]` and
+`python -m gregoreo explain <check> --data <dir> [...]`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 tenant's config from `--config` (`load_config`), its log on a `DiskMedium` in
@@ -57,6 +58,27 @@ the codec level only, and the line says so. Exit codes:
 - 70 for any other OSError (EIO), as for `ingest`.
 - 1, with Python's traceback, for anything else, as for `ingest`: a bug,
   whose traceback is what a fix needs.
+
+`explain CHECK --data DIR [--group KEY [--opened LSN]] [--config DIR] [--json]`
+explains a check's alerts from the audit in `--data` (Explorer, the evidence
+contract in gregoreo/application/evidence.py), read-only and without a
+lock, as `verify` reads: it runs beside `ingest`. Without `--group` it lists
+the check's episodes, newest first, one line each with its group key; with
+`--group` it explains that group's newest episode, or the one that opened
+at `--opened`. `--json` prints the answer the query API serves (the check,
+or the episode's evidence) instead of text. `--config` gives the definition
+of what runs, when its identity is what the newest config names. Exit codes:
+- 0, and the answer on stdout.
+- 1 for a check no fact names, or a group or opening LSN with no episode:
+  one line on stderr. Not 2: the arguments are well formed, the audit
+  just holds no such thing (yet).
+- 2 for unusable arguments: a `--group` that is no group key, `--opened`
+  without `--group`, a `--data` that is missing or not a directory, a bad
+  `--config`. One line on stderr.
+- 65 when audit.log can't be followed (damage, another log, a file that
+  shrank): one line on stderr, nothing on stdout, since an answer from the
+  part before the damage could miss what closed an alert.
+- 70 for any other OSError opening the data (EIO), as for `ingest`.
 """
 
 import argparse
@@ -69,8 +91,12 @@ from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
-from gregoreo import LogKeptMoving, LogNotCreated, open_tenant_store, verify_log
+from gregoreo import LogKeptMoving, LogNotCreated, open_explorer, open_tenant_store, verify_log
+from gregoreo import explain_cli as explain_text
 from gregoreo.application.delivery import Refusing
+from gregoreo.application.evidence import check as check_answer
+from gregoreo.application.evidence import evidence
+from gregoreo.application.explorer import Explorer
 from gregoreo.config import Config, load_config
 from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium
@@ -113,11 +139,20 @@ def main(
     check = commands.add_parser("verify", help="read the whole log and check it, read-only")
     check.add_argument("--data", required=True, help="the data directory")
     check.add_argument("--config", help="the tenant's config: its checks' sections are checked")
+    why = commands.add_parser("explain", help="explain a check's alerts from the audit, read-only")
+    why.add_argument("check", help="the check's name")
+    why.add_argument("--group", help="an episode's group key, as the listing shows it")
+    why.add_argument("--opened", type=int, help="with --group: the LSN the episode opened at")
+    why.add_argument("--data", required=True, help="the data directory")
+    why.add_argument("--config", help="the tenant's config: definitions of what runs")
+    why.add_argument("--json", action="store_true", help="print the answer as JSON")
     args = parser.parse_args(argv)
     try:
         if args.command == "verify":
             config = None if args.config is None else Path(args.config)
             print(_verify(Path(args.data), config))
+        elif args.command == "explain":
+            print(_explain(args))
         else:
             _ingest(Path(args.config), Path(args.data), args.host, args.port, on_signal)
     except _Refused as refusal:
@@ -172,6 +207,70 @@ def _verify(data: Path, config_dir: Path | None) -> str:
     # the tenant's repo, on a host that has only the data), saying nothing
     # (a silent gap), or saying so (this).
     return f"{line}; check sections checked at the codec level only (no --config)"
+
+
+def _explain(args: argparse.Namespace) -> str:
+    """What `explain` prints, or a refusal: 1 for an unknown check or episode,
+    2 for unusable arguments, 65 for an audit that can't be followed, 70 for
+    any other OSError opening the data."""
+    if args.opened is not None and args.group is None:
+        raise _Refused("--opened needs --group: it picks one of a group's episodes")
+    key = None
+    if args.group is not None:
+        try:
+            key = explain_text.parse_group_key(args.group)
+        except ValueError as error:
+            raise _Refused(str(error)) from None
+    config = None if args.config is None else _config(Path(args.config))
+    data = Path(args.data)
+    try:
+        with open_explorer(data, config) as explorer:
+            # Twice: the follower calls damage only when two reads agree (a
+            # writer's restart can show a passing one; audit_follower.py), so
+            # one read could print a prefix as if it were the whole audit. The
+            # second also takes what `ingest` appended meanwhile. Options were
+            # one read (fast, and damage read as "no more facts"), reading
+            # until nothing is new (it may never end beside a busy `ingest`),
+            # or two.
+            explorer.refresh()
+            explorer.refresh()
+            if explorer.problem is not None:
+                raise _Refused(
+                    f"data directory {data}: audit.log can't be followed: {explorer.problem}",
+                    EXIT_CORRUPTED,
+                )
+            return _answer(explorer, data, args.check, key, args.opened, args.json)
+    except OSError as error:
+        # Opening the medium (missing, not a directory, EACCES: 2), or a
+        # read failing under it (EIO: 70). The follower turns its own read
+        # errors into `problem`, so this is mostly the open.
+        raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+
+
+def _answer(
+    explorer: Explorer, data: Path, name: str, key: str | None, opened: int | None, as_json: bool
+) -> str:
+    view = explorer.view
+    found = check_answer(view, name, explorer.definition)
+    if found is None:
+        raise _Refused(
+            f"no check named {name!r} in the audit of {data} (read to LSN {view.lsn})", 1
+        )
+    if key is None:
+        return explain_text.as_json(found) if as_json else explain_text.listing(found)
+    # The newest episode of the group, or the one that opened at --opened.
+    lsns = [e.opening_lsn for e in view.episodes(name) if e.group_key == key]
+    if not lsns:
+        raise _Refused(f"check {name!r} has no episode of group {key} in the audit of {data}", 1)
+    lsn = lsns[-1] if opened is None else opened
+    answer = evidence(view, name, key, lsn, explorer.definition)
+    if answer is None:
+        raise _Refused(
+            f"check {name!r} has no episode of group {key} opened at LSN {opened}"
+            f" in the audit of {data}",
+            1,
+        )
+    return explain_text.as_json(answer) if as_json else explain_text.episode(answer)
 
 
 def _ingest(

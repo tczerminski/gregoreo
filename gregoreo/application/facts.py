@@ -1,0 +1,263 @@
+"""Audit entries as JSON-ready rows: the one place a fact becomes what the
+evidence, check, shard and timeline answers show (gregoreo/application/evidence.py).
+
+The rules every row keeps:
+
+- `kind`, `lsn`, `at`, `clock`, then `position` when the reader has one,
+  then the kind's own fields. Every kind the audit holds has a row, and a
+  new kind is a new row type here, nothing else.
+- **Times say their clock.** `at` is ms since the epoch, and `clock` says
+  which: `"data"`, a sample's timestamp (checks decide in data time), or
+  `"wall"`, the writer's clock when a fact was recorded (a config, a
+  delivery, a quarantine, a drop). A drop's closing is stamped with the
+  drop's wall time. `at` and `clock` are null for a fact that carries no
+  time (a removal, whose config does; a compaction; a delivery round,
+  whose deliveries each have one). Options were one key per clock
+  (`data_at`, `wall_at`, most rows with one of them null) or a bare `at` (a
+  reader would put a drop's wall time on a chart's data axis); `clock`
+  beside `at` keeps one key for the time.
+- **Numbers are JSON numbers**; NaN and the infinities are the strings
+  "NaN", "+Inf" and "-Inf", as `/status` writes them.
+- **Labels are objects** of name to value, `__name__` included.
+- **One shape per key**: a key is always there, null when it has nothing
+  (as `/status`'s `cause`), so a client never tests for a key.
+"""
+
+import math
+
+from gregoreo.domain.audit import (
+    AuditEntry,
+    CheckQuarantinedEntry,
+    CheckRemovedEntry,
+    ConfigEntry,
+    DecidingSample,
+    DeliveredEntry,
+    DeliveryFailingEntry,
+    DeliveryRestoredEntry,
+    DropCause,
+    HaConfigEntry,
+    HaLeaderEntry,
+    OperatorDropEntry,
+    RetentionEntry,
+    SegmentCompactedEntry,
+    TransitionEntry,
+    TtlDropEntry,
+)
+from gregoreo.domain.delivery import Delivery
+from gregoreo.domain.episodes import Position
+from gregoreo.domain.events import ErrorValue
+from gregoreo.domain.labels import Labels
+
+type Json = dict[str, object]
+
+
+def number(value: float) -> float | str:
+    """A finite value as a JSON number; NaN and the infinities as Prometheus writes
+    them, "NaN", "+Inf", "-Inf".
+
+    The same rule as `/status` (infrastructure/status.py, `_value`, which
+    names the options): repeated here rather than imported, because the
+    application layer imports nothing from infrastructure; a test holds the
+    two to the same answers.
+    """
+    if math.isfinite(value):
+        return value
+    if math.isnan(value):
+        return "NaN"
+    return "+Inf" if value > 0 else "-Inf"
+
+
+def labels_object(labels: Labels) -> dict[str, str]:
+    return dict(labels.pairs)
+
+
+def error_text(error: ErrorValue) -> str:
+    """ "Type: message", or the type alone, as `/status` writes an error."""
+    return f"{error.type}: {error.message}" if error.message else error.type
+
+
+def fact(entry: AuditEntry, position: Position | None = None, role: str | None = None) -> Json:
+    """An audit entry as a row: `kind`, `lsn`, `at`, `clock`, then `role` and
+    `position` when given (an episode's facts have a role, see evidence.py;
+    a reader of the file has positions), then the kind's own fields. Every
+    kind the audit holds has a row; a new kind is a new row type here (and
+    its test), nothing else.
+    """
+    at, clock, fields = _fields(entry)
+    row: Json = {"kind": _KINDS[type(entry)], "lsn": entry.lsn, "at": at, "clock": clock}
+    if role is not None:
+        row["role"] = role
+    if position is not None:
+        row["position"] = position_object(position)
+    row.update(fields)
+    return row
+
+
+_KINDS: dict[type, str] = {
+    TransitionEntry: "transition",
+    CheckRemovedEntry: "check_removed",
+    ConfigEntry: "config_applied",
+    OperatorDropEntry: "operator_drop",
+    TtlDropEntry: "ttl_drop",
+    RetentionEntry: "retention_forced",
+    SegmentCompactedEntry: "segment_compacted",
+    DeliveredEntry: "delivered",
+    HaLeaderEntry: "ha_leader_changed",
+    HaConfigEntry: "ha_config_applied",
+    CheckQuarantinedEntry: "check_quarantined",
+    DeliveryFailingEntry: "delivery_failing",
+    DeliveryRestoredEntry: "delivery_restored",
+}
+
+
+def _fields(entry: AuditEntry) -> tuple[int | None, str | None, Json]:
+    """(at, clock, the kind's own fields) of one entry."""
+    match entry:
+        case TransitionEntry():
+            return entry.timestamp, transition_clock(entry), _transition(entry)
+        case CheckRemovedEntry():
+            return None, None, {"version": entry.version}
+        case ConfigEntry(config=applied):
+            return applied.at, "wall", {"sha": applied.sha, "identities": list(applied.identities)}
+        case OperatorDropEntry():
+            series = [labels_object(labels) for labels in entry.labels]
+            return entry.at, "wall", {"note": entry.note, "series": series}
+        case TtlDropEntry():
+            span = {"count": entry.count, "lowest": entry.lowest, "highest": entry.highest}
+            return entry.at, "wall", span
+        case RetentionEntry(forced=forced):
+            return (
+                forced.at,
+                "wall",
+                {"start": forced.start, "end": forced.end, "reason": forced.reason},
+            )
+        case SegmentCompactedEntry(compacted=done):
+            return (
+                None,
+                None,
+                {
+                    "start": done.start,
+                    "end": done.end,
+                    "physical_hash": done.physical_hash.hex(),
+                    "size": done.size,
+                },
+            )
+        case DeliveredEntry(delivered=round_):
+            rows = [_delivered_row(delivery) for delivery in round_.deliveries]
+            return None, None, {"up_to": round_.up_to, "deliveries": rows}
+        case HaLeaderEntry(change=change):
+            return (
+                change.at,
+                "data",
+                {
+                    "cluster": change.cluster,
+                    "previous": change.previous,
+                    "leader": change.leader,
+                    "sample": _sample(entry.sample, change.at),
+                },
+            )
+        case HaConfigEntry(applied=applied):
+            ha = applied.config
+            policy = (
+                None
+                if ha is None
+                else {
+                    "cluster_label": ha.cluster_label,
+                    "replica_label": ha.replica_label,
+                    "failover_timeout_ms": ha.failover_timeout_ms,
+                }
+            )
+            return applied.at, "wall", {"config": policy}
+        case CheckQuarantinedEntry(fact=quarantined):
+            cause = quarantined.cause
+            return (
+                quarantined.at,
+                "wall",
+                {
+                    "identity": quarantined.identity,
+                    "failed_lsn": quarantined.failed_lsn,
+                    "cause": None
+                    if cause is None
+                    else {
+                        "lsn": cause.lsn,
+                        "labels": labels_object(cause.labels),
+                        "timestamp": cause.timestamp,
+                        "value": number(cause.value),
+                    },
+                    "error": error_text(quarantined.error),
+                },
+            )
+        case DeliveryFailingEntry(fact=failing):
+            group = None if failing.group is None else labels_object(failing.group)
+            return (
+                failing.at,
+                "wall",
+                {
+                    "notification": {
+                        "check": failing.check,
+                        "version": failing.version,
+                        "group": group,
+                        "lsn": failing.lsn,
+                    },
+                    "error": error_text(failing.error),
+                },
+            )
+        case _:
+            # The last kind: a DeliveryRestored says when, and nothing else.
+            assert isinstance(entry, DeliveryRestoredEntry)
+            return entry.fact.at, "wall", {}
+
+
+def transition_clock(entry: TransitionEntry) -> str:
+    # A sample's decision and a config's announcement are stamped in data
+    # time (the sample's, the series' newest); a drop's closing with the
+    # drop's own wall time (SeriesCheck.apply), since no sample decided it.
+    return "wall" if entry.drop is not None else "data"
+
+
+def _transition(entry: TransitionEntry) -> Json:
+    return {
+        "version": entry.version,
+        "from": entry.from_state.value,
+        "to": entry.to_state.value,
+        "cause": entry.cause.value,
+        "deciding_sample": deciding_sample(entry),
+        "drop": drop_object(entry.drop),
+    }
+
+
+def deciding_sample(entry: TransitionEntry) -> Json | None:
+    return None if entry.sample is None else _sample(entry.sample, entry.timestamp)
+
+
+def _sample(sample: DecidingSample, timestamp: int) -> Json:
+    return {
+        "labels": labels_object(sample.labels),
+        "value": number(sample.value),
+        "timestamp": timestamp,
+    }
+
+
+def drop_object(drop: DropCause | None) -> Json | None:
+    if drop is None:
+        return None
+    return {"reason": drop.reason.value, "note": drop.note, "series": labels_object(drop.series)}
+
+
+def position_object(position: Position) -> Json:
+    return {"offset": position.offset, "index": position.index}
+
+
+def _delivered_row(delivery: Delivery) -> Json:
+    """One Delivery inside a `delivered` fact (a check's or the timeline's)."""
+    return {
+        "decision_lsn": delivery.lsn,
+        "version": delivery.version,
+        "group": None if delivery.group is None else labels_object(delivery.group),
+        "state": delivery.state.value,
+        "recipient": delivery.recipient,
+        "channel": delivery.channel,
+        "target": delivery.target,
+        "reference": delivery.reference,
+        "at": delivery.at,
+    }

@@ -1,0 +1,79 @@
+"""Stores with something to explain: the checks, notifiers and clock that
+tests/test_evidence.py and tests/test_explain_cli.py drive a real store with.
+
+Checks are stateful (each keeps its series' states): every function here
+returns a fresh one, for one store or one config.
+"""
+
+import math
+
+from gregoreo.application.delivery import NotifierUnavailable
+from gregoreo.config import Config, Retention
+from gregoreo.domain import Labels, SampleAppended
+from gregoreo.domain.checks import ThresholdCheck
+from gregoreo.domain.delivery import Receipt
+
+WALL = 1_765_000_000_000  # the store's wall clock in these tests, ms
+TEMP = {"__name__": "temp"}
+A = {"__name__": "temp", "host": "a"}
+B = {"__name__": "temp", "host": "b"}
+GROUP_A = Labels.of({"host": "a"})
+GROUP_B = Labels.of({"host": "b"})
+
+
+def hot(threshold: float = 0.9) -> ThresholdCheck:
+    """A fresh check (checks are stateful: one per store, one per config)."""
+    return ThresholdCheck("hot", TEMP, threshold, independent_by=["host"])
+
+
+def warm() -> ThresholdCheck:
+    return ThresholdCheck("warm", TEMP, 0.5, independent_by=["host"])
+
+
+def tenant(*checks: ThresholdCheck) -> Config:
+    return Config(Retention(15 * 86_400_000), 64 << 20, checks)
+
+
+class Receipts:
+    """A notifier that tells alice on Slack, with a reference per decision."""
+
+    def notify(self, notification) -> tuple[Receipt, ...]:
+        return (Receipt("alice", "slack", "#ops", f"ref-{notification.lsn}"),)
+
+
+class Nobody:
+    """A notifier that sends each decision to nobody: delivered, with no receipt."""
+
+    def notify(self, notification) -> tuple[Receipt, ...]:
+        return ()
+
+
+class Switch(Receipts):
+    """Receipts while `up`, and NotifierUnavailable while not."""
+
+    def __init__(self, up: bool = False) -> None:
+        self.up = up
+
+    def notify(self, notification) -> tuple[Receipt, ...]:
+        if not self.up:
+            raise NotifierUnavailable("the pager is down")
+        return super().notify(notification)
+
+
+class NanBuggy(ThresholdCheck):
+    """A check with a bug: it raises on a NaN sample (a staleness marker), so its
+    quarantine's cause carries a NaN value. Its definition is `nanny`'s."""
+
+    def __init__(self) -> None:
+        super().__init__("nanny", TEMP, 0.9, independent_by=["host"])
+
+    def apply(self, entry) -> None:
+        event = entry.event
+        if isinstance(event, SampleAppended) and math.isnan(event.sample.value):
+            raise ZeroDivisionError("bug in nanny")
+        super().apply(entry)
+
+
+def nanny() -> ThresholdCheck:
+    """The definition NanBuggy runs: the same identity, without the bug."""
+    return ThresholdCheck("nanny", TEMP, 0.9, independent_by=["host"])

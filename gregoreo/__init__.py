@@ -1,14 +1,19 @@
 import copy
-from collections.abc import Callable, Iterable
+import os
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from gregoreo.application import Notifier, TimeSeriesStore
+from gregoreo.application.explorer import Explorer
 from gregoreo.config import Config, Retention
 from gregoreo.domain import Projection
 from gregoreo.domain.checks import MalformedState
 from gregoreo.domain.ha import HaConfig
+from gregoreo.infrastructure.audit_follower import AuditFollower
+from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.infrastructure.tenant_log import LogNotCreated, TenantLog
+from gregoreo.infrastructure.tenant_log import LogNotCreated, TenantLog, base_of
 from gregoreo.infrastructure.wal import WalCorrupted
 
 
@@ -134,6 +139,22 @@ def _open(
     except BaseException:
         log.close()
         raise
+
+
+@contextmanager
+def open_explorer(data: str | os.PathLike, config: Config | None) -> Iterator[Explorer]:
+    """An `Explorer` of the shard in `data`: its audit followed read-only, beside
+    the `ingest` that writes it or without one.
+
+    A read-only `DiskMedium` (no lock, nothing created or synced, as `verify`
+    opens it) under an `AuditFollower`; the medium is closed when the block
+    ends. Nothing is read until the first `refresh`. `data` must be a
+    directory: missing, or not one, raises the OSError a start would (the
+    medium refuses to create one); a directory with no audit.log yet is an
+    empty shard, which the next refresh may fill.
+    """
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        yield Explorer(AuditFollower(medium), config)
 
 
 class LogKeptMoving(Exception):

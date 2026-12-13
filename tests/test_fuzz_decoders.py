@@ -73,6 +73,7 @@ from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.explain_cli import parse_group_key
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.audit_log import (
     AuditKind,
@@ -2157,3 +2158,26 @@ def test_a_col_reads_selectively_as_it_expands(col, ids, read_range):
     # Undamaged: the selective read against the whole file's expansion, for
     # any series and range (the damaged files above mostly refuse).
     _selected_exactly_or_refused(col, ids, *read_range)
+
+
+# `gregoreo explain --group`: the one argument the command parses itself.
+
+
+@given(
+    st.one_of(
+        st.text(),
+        st.text(alphabet="0123456789abcdefABCDEF \n_+-xX٠", min_size=14, max_size=18),
+    )
+)
+@example("0" * 16)
+def test_a_group_argument_is_a_group_key_exactly_or_refused(text):
+    """Any text: returned as it is when it is 16 lowercase ASCII hex characters,
+    else ValueError naming it, never another exception or a key reshaped."""
+    try:
+        key = parse_group_key(text)
+    except ValueError as error:
+        assert repr(text) in str(error)
+        assert not (len(text) == 16 and all(c in "0123456789abcdef" for c in text))
+    else:
+        assert key == text
+        assert len(key) == 16 and all(c in "0123456789abcdef" for c in key)
