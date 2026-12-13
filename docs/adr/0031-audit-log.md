@@ -262,3 +262,28 @@ Open, for the design:
   kept somewhere the writer of the audit cannot change: in the WAL as a
   fact recorded through `ingest`, in cold storage under object lock, or
   published outside.
+
+Decided with the above: **encryption is not the integrity mechanism.**
+Encryption gives confidentiality. Authenticated encryption, such as
+AES-GCM, also detects changed bytes, but only against someone without the
+key. `ingest` must hold the key to write, so whoever takes over that process
+or its disk can encrypt a forged chunk correctly. That is the same limit a
+hash chain has, and it is solved only by the anchor above. Signing chunks
+(Ed25519, HMAC) has the same limit unless the key lives outside the
+writing process. Options were:
+
+- **Encrypt the audit in the core.** Rejected. The core is standard
+  library only, and Python's has `hashlib` and `hmac` but no AES or
+  Ed25519. Keys would bring rotation, backup and loss (a lost key is a lost
+  audit) to every deployment. Every reader would need the key too: `verify`,
+  the dashboard, an agent over MCP.
+- **Hash chain in the core; tamper evidence and confidentiality in the
+  storage adapter** (chosen). The chain catches a dropped, reordered or
+  foreign chunk. An adapter anchors the newest hash where the writer cannot
+  change it, for example S3 with object lock in compliance mode, under
+  which a closed chunk cannot be changed even by the account's owner. It
+  also gives confidentiality when needed, through server-side encryption
+  (SSE-KMS) or an encrypted disk. The audit's format stays the same either
+  way. Like every output adapter, it brings its dependencies only when it
+  is enabled in config, isolated under its own directory, so the core stays
+  dependency-free.
