@@ -1,13 +1,13 @@
-"""`gregoreo verify`: the full read, read-only, beside `serve`.
+"""`gregoreo verify`: the full read, read-only, beside `ingest`.
 
-The local recovery spec, "Settled after the builder check" 4: a start reads
-the hot tail and checks every older segment by name, form and size only.
-What that leaves unchecked (an older segment's records, its chain hash, a
-`.col`'s physical hash, the catalog against the older segments, every older
-snapshot's HA section and manifest) is read by `verify_log`, which is the
-full-read recovery (`TenantLog(full_read=True)`) under a read-only store,
-on a read-only medium: the tests' oracle, so it accepts exactly what a
-full-read start accepts (the differential below), and changes no byte.
+docs/adr/0042, "`gregoreo verify`": a start reads the hot tail and checks every
+older segment by name, form and size only. What that leaves unchecked (an older
+segment's records, its chain hash, a `.col`'s physical hash, the catalog
+against the older segments, every older snapshot's HA section and manifest) is
+read by `verify_log`, which is the full-read recovery
+(`TenantLog(full_read=True)`) under a read-only store, on a read-only medium:
+the tests' oracle, so it accepts exactly what a full-read start accepts (the
+differential below), and changes no byte.
 """
 
 import dataclasses
@@ -487,7 +487,7 @@ def test_verify_refuses_an_older_col_of_another_history():
     _refuses(m, b.older[1], f"segment {b.older[1]} does not follow the one before it")
 
 
-# --- read-only: no byte changes, beside serve -------------------------------------------
+# --- read-only: no byte changes, beside ingest -------------------------------------------
 
 
 class _Spying(FileOps):
@@ -576,29 +576,29 @@ def test_verify_refuses_a_flipped_byte_on_disk_and_changes_nothing(tmp_path):
     assert _tree(tmp_path) == before
 
 
-def test_verify_runs_beside_serve(tmp_path):
+def test_verify_runs_beside_ingest(tmp_path):
     _disk_log(tmp_path)
     clock = Clock(10**6)
     store = open_disk_store(
         tmp_path, [_hot()], None, clock, segment_size=SIZE, retention=Retention(ttl_ms=TTL)
     )
     try:
-        with pytest.raises(DirectoryLocked):  # serve holds the directory
+        with pytest.raises(DirectoryLocked):  # ingest holds the directory
             DiskMedium(tmp_path, base_of)
         with DiskMedium(tmp_path, base_of, read_only=True) as medium:
             verify_log(medium, _config())
-        store.append(CPU, clock.now, 1.0)  # and serve goes on
+        store.append(CPU, clock.now, 1.0)  # and ingest goes on
     finally:
         store.close()
 
 
 @pytest.fixture
-def beside_serve(monkeypatch):
-    """verify's full reads on disk, with `serve`'s work done at a chosen moment of
+def beside_ingest(monkeypatch):
+    """verify's full reads on disk, with `ingest`'s work done at a chosen moment of
     each pass: `act(moment)` is called with "opened" once a full read has opened
     every file and read none of their records, and with "read" once it has read
     them all, before it checks the files against its manifest. The files are
-    real: what serve deletes, verify still holds open, as on any POSIX disk.
+    real: what ingest deletes, verify still holds open, as on any POSIX disk.
     `passes` counts the full reads begun."""
     state = SimpleNamespace(act=lambda moment: None, passes=0)
 
@@ -622,8 +622,8 @@ def beside_serve(monkeypatch):
     return state
 
 
-def _serve_beside(root) -> tuple[TimeSeriesStore, Clock]:
-    """The history on disk, then `serve` on it again: its clock where the history
+def _ingest_beside(root) -> tuple[TimeSeriesStore, Clock]:
+    """The history on disk, then `ingest` on it again: its clock where the history
     left it, so nothing is past the TTL until a test moves it."""
     built = _disk_log(root)
     clock = Clock(built.now)
@@ -634,7 +634,7 @@ def _serve_beside(root) -> tuple[TimeSeriesStore, Clock]:
 
 
 def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
-    """`serve` rolls, and its retention pass deletes the oldest closed segment:
+    """`ingest` rolls, and its retention pass deletes the oldest closed segment:
     the fact in the new active segment, then the file. Its start."""
     log = store._log
     oldest = log.segments()[0]
@@ -649,19 +649,19 @@ def _retention_deletes_the_oldest(store: TimeSeriesStore, clock: Clock) -> int:
 
 @pytest.mark.parametrize("moment", ["opened", "read"])
 @pytest.mark.parametrize("work", ["retention", "compaction"])
-def test_verify_on_disk_accepts_a_segment_serve_deletes_after_it_was_opened(
-    tmp_path, beside_serve, moment, work
+def test_verify_on_disk_accepts_a_segment_ingest_deletes_after_it_was_opened(
+    tmp_path, beside_ingest, moment, work
 ):
     # A full read opens every file before it reads any, and holds them open:
-    # a segment `serve` deletes (retention) or retires (a compaction commit)
+    # a segment `ingest` deletes (retention) or retires (a compaction commit)
     # after that is still read whole, by its open handle. Its fact is in the
     # active segment, read by the pass ("opened": the compaction's) or
     # written after the pass read it, or into a segment the pass never
     # listed (the rest). Either way the facts, read again at the end, say
     # the segment went: the pass stands, and is not read again. Every pass
-    # beside a busy `serve` meets this: retention and compaction run every
+    # beside a busy `ingest` meets this: retention and compaction run every
     # hour, a full read of a month's log takes longer.
-    store, clock = _serve_beside(tmp_path)
+    store, clock = _ingest_beside(tmp_path)
     done: list[int] = []
 
     def act(when: str) -> None:
@@ -674,23 +674,23 @@ def test_verify_on_disk_accepts_a_segment_serve_deletes_after_it_was_opened(
             assert start is not None
             done.append(start)
 
-    beside_serve.act = act
+    beside_ingest.act = act
     try:
         with DiskMedium(tmp_path, base_of, read_only=True) as medium:
             report = verify_log(medium, _config())
         gone = segment_name(done[0])
         assert not (tmp_path / gone).exists()  # read, then deleted under the pass
-        assert beside_serve.passes == 1 and len(done) == 1
+        assert beside_ingest.passes == 1 and len(done) == 1
         assert report.start <= done[0]
     finally:
         store.close()
 
 
-def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path, beside_serve):
+def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path, beside_ingest):
     # The operator's `rm` of a middle segment, after verify read it: no fact
     # says it went, a local read of the directory as it is now refuses it,
     # and so does verify, at once.
-    store, clock = _serve_beside(tmp_path)
+    store, clock = _ingest_beside(tmp_path)
     middle = segment_name(store._log.segments()[3].start)
     store.close()
 
@@ -698,17 +698,19 @@ def test_verify_on_disk_refuses_an_rm_of_a_segment_it_read(tmp_path, beside_serv
         if when == "read":
             (tmp_path / middle).unlink()
 
-    beside_serve.act = act
+    beside_ingest.act = act
     with (
         DiskMedium(tmp_path, base_of, read_only=True) as medium,
         pytest.raises(WalCorrupted, match=f"{middle}: read, then gone, and no fact says it went"),
     ):
         verify_log(medium, _config())
-    assert beside_serve.passes == 1
+    assert beside_ingest.passes == 1
 
 
 @pytest.mark.parametrize("rolled", [False, True], ids=["busy", "just rolled"])
-def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(tmp_path, beside_serve, rolled):
+def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(
+    tmp_path, beside_ingest, rolled
+):
     # The active segment, removed after the pass read it: no fact deletes an
     # active segment (retention deletes the oldest closed one), and the log
     # as it is now ends before it, so its last records are lost. Refused, as
@@ -716,7 +718,7 @@ def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(tmp_path, be
     # log without it is one a local start accepts (nothing else names its
     # records yet), and its manifest doesn't list it: "unlisted" alone would
     # pass that loss as retention, "below every retained segment" doesn't.
-    store, clock = _serve_beside(tmp_path)
+    store, clock = _ingest_beside(tmp_path)
     log = store._log
     before = log.segments()[-1].start
     while rolled and log.segments()[-1].start == before:
@@ -729,21 +731,21 @@ def test_verify_on_disk_refuses_an_rm_of_the_active_segment_it_read(tmp_path, be
         if when == "read":
             (tmp_path / active).unlink()
 
-    beside_serve.act = act
+    beside_ingest.act = act
     with (
         DiskMedium(tmp_path, base_of, read_only=True) as medium,
         pytest.raises(WalCorrupted, match=f"{active}: read, then gone, and no fact says it went"),
     ):
         verify_log(medium, _config())
-    assert beside_serve.passes == 1
+    assert beside_ingest.passes == 1
 
 
-def test_verify_on_disk_reads_a_col_committed_under_it(tmp_path, beside_serve):
+def test_verify_on_disk_reads_a_col_committed_under_it(tmp_path, beside_ingest):
     # A compaction commits while the pass reads, its fact read by the pass:
     # the `.col` is read then, late, not taken on the fact's word. Damaged
     # (a flipped byte, the same size), it is refused, by this pass and by
     # the next, which lists it.
-    store, clock = _serve_beside(tmp_path)
+    store, clock = _ingest_beside(tmp_path)
     done: list[int] = []
 
     def act(when: str) -> None:
@@ -756,7 +758,7 @@ def test_verify_on_disk_reads_a_col_committed_under_it(tmp_path, beside_serve):
             data[len(data) // 2] ^= 0xFF
             path.write_bytes(data)
 
-    beside_serve.act = act
+    beside_ingest.act = act
     try:
         with (
             DiskMedium(tmp_path, base_of, read_only=True) as medium,
@@ -836,7 +838,7 @@ def full_reads(monkeypatch):
 
 
 def _serving() -> tuple[MemoryMedium, TimeSeriesStore, Clock]:
-    """A live store over a copy of the quiet log: `serve`, beside verify."""
+    """A live store over a copy of the quiet log: `ingest`, beside verify."""
     m = copied(_built().quiet)
     clock = Clock(10**6)
     return m, _memory_store(m, clock), clock
@@ -1062,7 +1064,7 @@ def test_a_full_read_start_refuses_a_file_gone_after_it_was_read():
 
 
 # Files a writer deletes with no change to the manifest, by its own rules
-# (a `serve` restart's finish_recovery deletes the last two, a failed commit
+# (an `ingest` restart's finish_recovery deletes the last two, a failed commit
 # the first): gone while verify reads, they are explained when the manifest
 # read again (a local start of the directory as it is now) accepts the
 # directory.
@@ -1286,7 +1288,7 @@ def test_a_log_that_lost_every_segment_is_corrupted_not_no_log():
 
 def test_a_verify_pass_alone_writes_nothing_to_a_log_mid_creation():
     # The manifest's read comes first and refuses it; the pass must too, for
-    # a directory that changed between the two (serve creating its log).
+    # a directory that changed between the two (ingest creating its log).
     m = _mid_creation()
     before = _files(m)
     with pytest.raises(LogNotCreated):

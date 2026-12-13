@@ -314,13 +314,13 @@ NEVER = {"type": "threshold", "name": "never", "matcher": {"__name__": "up_test"
 class Gregoreo:
     """gregoreo serving on 0.0.0.0 on a free port, in a thread, on a store the test reads back.
 
-    The store is what `serve` runs: `open_tenant_store` over a `DiskMedium`
+    The store is what `ingest` runs: `open_tenant_store` over a `DiskMedium`
     in the test's directory (`data/`, apart from the config, as `--config`
     and `--data` are): segments, the series catalog, a snapshot per
     segment, the hash chain and the audit log, all on real files, fsynced.
     Segments are kept small, so real traffic rolls them. A restart is a new
     `DiskMedium` and store on the same directory, what a new process finds.
-    Still in this process, not `python -m gregoreo serve`, for the hooks
+    Still in this process, not `python -m gregoreo ingest`, for the hooks
     (the request log, `before_submit`, `after_write`, `answer`, the
     `Recorder` notifier, `on_fatal`); the real process has its own
     end-to-end test. Options were the single file and the memory medium
@@ -331,7 +331,7 @@ class Gregoreo:
     read first, as gregoreo does. Used to play a receiver that refuses zstd.
 
     `segment_size`: 2 KiB by default (above). `compact`: run segment
-    compaction in the background as `serve` does (`disk_compactor`: a
+    compaction in the background as `ingest` does (`disk_compactor`: a
     spawned child builds each `.col`, the writer appends and commits it);
     off by default, so the other tests' logs stay plain `.seg` files.
     """

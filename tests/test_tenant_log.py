@@ -578,12 +578,12 @@ def test_compaction_writes_nothing_when_no_definition_can_leave():
 
 # --- compacted segments (.col) ----------------------------------------------
 #
-# docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
-# protocol: build, verify, commit" and "Recovery". The log's half: it writes
-# a `.col` beside the `.seg` (begin, write, seal), the store appends the
-# SegmentCompacted fact (here the tests do, through `append`, as the store
-# appends RetentionForced), and the log retires the `.seg`. Recovery accepts
-# either form, and settles a segment with both by the fact.
+# docs/adr/0040, "Who builds, who writes, who commits" and "Recovery: the fact
+# decides". The log's half: it writes a `.col` beside the `.seg` (begin, write,
+# seal), the store appends the SegmentCompacted fact (here the tests do,
+# through `append`, as the store appends RetentionForced), and the log retires
+# the `.seg`. Recovery accepts either form, and settles a segment with both by
+# the fact.
 
 MEM = {"__name__": "mem"}
 

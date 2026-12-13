@@ -40,10 +40,10 @@ What a bad sample in a batch does:
   batch as a sequence of typed entries, one CRC, one sync. A single `append`
   is a batch of one, so there is one write path. The single-event record
   types 0 and 1 are retired (no logs with them exist, ADR 0009).
-- **The caller closes the batch** (`append_batch`). Chosen by the user on
+- **The caller closes the batch** (`append_batch`). Chosen on
   2026-12-09.
 - **Bad samples are rejected one by one** and reported in `BatchResult`
-  (index and error); the rest are written. Chosen by the user on 2026-12-09.
+  (index and error); the rest are written. Chosen on 2026-12-09.
   Validation happens before anything is written: order against the stored
   series *and* earlier samples of the batch (`RecordBatch`), and whether the
   log can encode it. A definition the log refuses is undone, so later samples

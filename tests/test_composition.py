@@ -1,9 +1,8 @@
 """The composition root: `open_tenant_store` over a medium, from a tenant's config.
 
-docs/superpowers/specs/2026-12-12-disk-medium-design.md, "Composition root"
-and "The notifier". One write path: the same root over a `DiskMedium` (what
-`serve` runs) and a `MemoryMedium` (the model), so a test can hold them
-side by side.
+docs/adr/0039, "One composition root" and "`ingest`'s notifier is `Refusing`".
+One write path: the same root over a `DiskMedium` (what `ingest` runs) and a
+`MemoryMedium` (the model), so a test can hold them side by side.
 """
 
 import pytest
@@ -100,10 +99,10 @@ def test_refusing_raises_notifier_unavailable():
 
 
 def test_refusing_keeps_alerts_pending_and_status_shows_delivery_failing(tmp_path):
-    # The spec's reason for Refusing: Silent would write every transition as
+    # Why Refusing (docs/adr/0039): Silent would write every transition as
     # Delivered to nobody, permanently. Refused, the alert stays pending, the
     # problem is a fact (DeliveryFailing), and /status says so (docs/adr/0038).
-    # A config per process, as `serve` loads it: a check holds its alerts'
+    # A config per process, as `ingest` loads it: a check holds its alerts'
     # state, so a store must never share one with another store.
     def config() -> Config:
         return _config(ThresholdCheck("cpu_high", CPU, 0.9))

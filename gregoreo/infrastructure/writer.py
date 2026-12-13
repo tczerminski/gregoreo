@@ -4,8 +4,8 @@ docs/adr/0033, "Writer thread". HTTP threads decode their requests and
 `submit` the samples; one thread takes everything that waits, makes it one
 `append_batch`, and answers each request with its own part of the result.
 
-Why one writer that merges, and not the other two options (the user picked
-this one, spec "Requests in parallel"):
+Why one writer that merges, and not the other two options (decided in
+docs/adr/0033, "Writer thread"):
 - A lock around the store, each request its own `append_batch`: the simplest,
   but every request pays a sync of its own. With 16 senders that is 16 syncs
   where one would do, and a sync is most of what an append costs.
@@ -24,33 +24,31 @@ retention and the roll, which run inside `append_batch`, the view `/status`
 reads (`status`), the steps of a segment compaction (posted items, below),
 and the final `close()`.
 
-Posted items (`post`; segment compaction spec, "Compaction work reaches the
-writer as items on its queue, not as a timer"): a callable the writer thread
-runs in order with batches, from the same queue. The Compactor posts each
-step of a job (begin, one slice of the `.col`, commit), and each step that
-leaves more to do posts the next, so a request that arrives meanwhile is
-written between two steps. Options were waiting for traffic (an idle tenant
-would never finish a compaction), a timer (work no event caused, and a
-second clock beside the batches) or this: the writer still does only what an
-item on its queue asks. An item that raises is a log failure, as a batch is
-(fail-stop): a step changes the medium, and a failed append or sync there is
-the same disk failing. Items don't count against `max_queue`: that bounds the
-memory waiting requests hold, an item is one closure, and refusing one would
-drop a job's step while blocking would deadlock the writer thread, which posts
-the next step itself. `after_batch` is the other half: called after every
-batch, once its requests are answered, so the Compactor can start a job when a
-roll made a segment compactable.
+Posted items (`post`; docs/adr/0040, "Work reaches the writer as posted items,
+never a timer"): a callable the writer thread runs in order with batches, from
+the same queue. The Compactor posts each step of a job (begin, one slice of the
+`.col`, commit), and each step that leaves more to do posts the next, so a
+request that arrives meanwhile is written between two steps. Options were
+waiting for traffic (an idle tenant would never finish a compaction), a timer
+(work no event caused, and a second clock beside the batches) or this: the
+writer still does only what an item on its queue asks. An item that raises is a
+log failure, as a batch is (fail-stop): a step changes the medium, and a failed
+append or sync there is the same disk failing. Items don't count against
+`max_queue`: that bounds the memory waiting requests hold, an item is one
+closure, and refusing one would drop a job's step while blocking would deadlock
+the writer thread, which posts the next step itself. `after_batch` is the other
+half: called after every batch, once its requests are answered, so the
+Compactor can start a job when a roll made a segment compactable.
 
-`/status` (docs/superpowers/specs/2026-12-11-problems-as-facts-design.md):
-the writer publishes an immutable StatusView in `status` once at start and
-after every batch, by swapping one reference; the HTTP handler reads that
-attribute and never the store. Every delivery round runs inside a batch
-(append_batch ends with deliver()), and the writer runs no store work of its
-own between batches (no timer, no idle round: a posted item is a step of a
-compaction, which runs no delivery round), so "after every batch" is after
-every round as well. A posted item publishes a view too: a compaction's
-commit writes a fact, and the view keeps `as_of_lsn` equal to `durable_lsn`
-while the writer is idle (below). Options were:
+`/status` (docs/adr/0038, "`GET /status`"): the writer publishes an immutable
+StatusView in `status` once at start and after every batch, by swapping one
+reference; the HTTP handler reads that attribute and never the store. Every
+delivery round runs inside a batch (append_batch ends with deliver()), and the
+writer runs no store work of its own between batches (no timer, no idle round:
+a posted item is a step of a compaction, which runs no delivery round), so
+"after every batch" is after every round as well. A posted item publishes a
+view too: a compaction's commit writes a fact, and the view keeps `as_of_lsn`
+equal to `durable_lsn` while the writer is idle (below). Options were:
 - asking through the writer's queue: the answer would be 503 exactly when
   the queue is full, the moment one wants it most, and it would wait behind
   a slow notify();
@@ -202,7 +200,7 @@ class Writer:
 
         `after_batch` is called on the writer thread after every batch, once
         its requests are answered (so it delays no answer); what it raises is
-        a failure like the batch's own (fail-stop). `serve` passes the
+        a failure like the batch's own (fail-stop). `ingest` passes the
         Compactor's `maybe_start` (see the module docstring).
 
         `before_submit` is a test hook, called at the start of every `submit`:

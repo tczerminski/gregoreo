@@ -2,9 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-12
-- Design: [local recovery](../superpowers/specs/2026-12-12-local-recovery-design.md)
-  (stage 1 of cold storage; its "Settled after the builder check" section
-  binds)
+- Scope: stage 1 of cold storage, with no backend and no network; stage
+  2 (backends as output adapters) is a project of its own
 - Refines: [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
   recovery steps; the oldest replayed `PREV_HASH` is anchored by the
   manifest), [0029](0029-retention-ttl-per-tenant.md) (live equals restart
@@ -20,7 +19,7 @@
 
 Cold storage will move closed `.col` segments to remote backends and keep
 locally only the hot tail: the active segment and the newest closed one.
-The user decided that **a restart reads only local state**: fetching the
+Decided: **a restart reads only local state**. Fetching the
 whole TTL window at every start would cost transfer fees and minutes to
 hours of start time. Cold segments are fetched when data is read, and are
 checked then.
@@ -37,7 +36,7 @@ Two things stood in the way, before any backend exists:
    memory grew with the TTL too. The stack benchmark said so: "gregoreo
    keeps every sample in memory" (ADR 0014).
 
-The user's condition for "a start trusts local state" was exhaustive,
+The condition for "a start trusts local state" was exhaustive,
 SQLite-style testing (ADR 0024): crash sweeps on both media, fuzzed
 decoders, refusal tests, an equivalence machine against a full-read
 oracle, live equals restart, a differential for `verify`, time-lapses.
@@ -55,7 +54,7 @@ Options were:
   start reads the catalog, the hot tail and the manifest in the active
   segment's snapshot, and checks every older segment against that manifest
   by name, form and size without reading it. `gregoreo verify` reads
-  everything, read-only, beside `serve`: the counterpart of
+  everything, read-only, beside `ingest`: the counterpart of
   `thanos tools bucket verify`.
 - **(c) Trust each `.col`'s header** (its chain hash, without expanding
   it): ADR 0040's "later optimization". It saves the `.col` decoding but
@@ -101,7 +100,7 @@ default, `TenantLog(..., full_read=False)`):
 
 Segments older than H are opened but not read. The first reader of one
 (`read_series`, `replay` below the hot tail) recovers it strictly then
-(`TenantLog._file`): the spec's "verified when read".
+(`TenantLog._file`): cold segments are verified when read.
 
 ### Two modes, one recovery: `full_read`
 
@@ -126,6 +125,11 @@ as `ManifestEntry(start, end, chain_hash, compacted, physical_hash,
 newest_timestamp, size)` (`Snapshot.manifest`). `TenantLog` keeps the same
 list in memory (`TenantLog.manifest()`), and a roll writes it, plus the
 segment it closes, into the new segment's snapshot.
+
+It is a section of the snapshot, inside the WAL, not a file of its own:
+the project's rule is one source of truth plus derived files (ADR 0018),
+and a manifest file beside the segments would be a second stateful file
+to keep in step with them through every crash.
 
 - **The layout** (MANIFEST, the snapshot's last section): `COUNT u32`, then
   per entry `START u64 | END u64 | CHAIN_HASH 32 | FORM u8 | PHYSICAL_HASH 32
@@ -217,11 +221,12 @@ by time (`evict_before`, the TTL) stays; whichever drops more wins.
   cold), eviction by time (a sample's time says nothing about its segment,
   so a restart would hold other samples than live), or marks set at each
   roll (chosen): O(series) per roll, from memory.
-- **Why four, not the spec's two.** A deletion fact trims every held sample
-  written below its `end` (`SeriesRegistry.apply` of a `RetentionForced`,
-  `Series.forget`). Whether the one sample kept from before H goes with a
-  deleted segment is decided by its own LSN, `old_lsn`, which no mark
-  says. With it the trim is exact, live and on replay alike.
+- **Why four integers, not two marks alone.** A deletion fact trims
+  every held sample written below its `end` (`SeriesRegistry.apply` of a
+  `RetentionForced`, `Series.forget`). Whether the one sample kept from
+  before H goes with a deleted segment is decided by its own LSN,
+  `old_lsn`, which no mark says. With it the trim is exact, live and on
+  replay alike.
 - **The roll comes before retention** in `deliver`: the registry rolls,
   then `_retain` writes the deletion facts. So in the store's own flow no
   deletion lands between a series' new sample and the next roll; a
@@ -252,9 +257,8 @@ series to `(Sample, lsn)`).
   always at its series' newest time, and the encoder refuses one anywhere
   else. Options were a section of its own keyed by series again (8 bytes
   more per series, and a second sorted list to check against the first).
-- **Cost: about 17 bytes per series** (`HAS_SAMPLE` u8 plus two u64), not
-  the spec's estimate of 16: 1 byte for every series, 16 more for one that
-  holds a sample.
+- **Cost: about 17 bytes per series** (`HAS_SAMPLE` u8 plus two u64):
+  1 byte for every series, 16 more for one that holds a sample.
 - **Values as written**: the IEEE bits, so NaN payloads (staleness
   markers), -0.0 and the infinities come back as live had them.
 - **A series can have a time and no sample**: all its samples left with
@@ -299,16 +303,16 @@ where the manifest says, in its form and at its size. It trusts:
 - **a segment older than H replaced by another of the same size and
   form** (refused at start only inside the hot tail, which is read);
 - **the catalog's entries for segments older than H** (stray entries, or
-  entries that disagree with the segments; spec, "Settled after the
-  builder check" 9). The catalog can lag the log only in the active
-  segment, so the start's repair stays local;
+  entries that disagree with the segments; `verify` checks them). The
+  catalog can lag the log only in the active segment, so the start's
+  repair stays local;
 - **the older snapshots' HA sections and manifests** against the replay
   (ADR 0034 checked every one at every start);
-- **the HA seed**: H's snapshot's leader table, as every other snapshot
-  field is (spec, "Settled after the builder check" 5). The option rejected
-  was reading every older snapshot's HA section at start to hold the seed
-  to them, which costs the TTL-sized read this ADR removes; `verify` does
-  it instead;
+- **the HA seed**: H's snapshot's leader table, as it trusts every other
+  snapshot field (option (b) above: the start trusts local state, the full
+  check is a separate command). The option rejected was reading every
+  older snapshot's HA section at start to hold the seed to them, which
+  costs the TTL-sized read this ADR removes; `verify` does it instead;
 - **an unread `.col`'s records**: its physical hash and the chain through
   it. An unread `.col` is trusted to be the one its fact, or the manifest
   entry standing for that fact, names; a `.col` no fact names is refused,
@@ -420,7 +424,7 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   generation); every other repair waits for `finish_recovery`, which a
   read-only store never calls. The store refuses every write
   (`RuntimeError`). So `verify` writes nothing on any medium, the model's
-  included, and runs beside `serve`.
+  included, and runs beside `ingest`.
 - **"No log" is exit 2.** A medium that holds none of the log's files
   (no catalog, no audit log, no segment), or a log caught mid-creation,
   holds nothing acknowledged, so nothing can be damaged. Options were 65
@@ -430,16 +434,16 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   directory that still holds the catalog or the audit log but lost its
   segments (an emptied or unmounted `wal/`) is read by read-only recovery,
   as a start reads it, and a catalog of definitions with no segment to
-  hold them is corruption (65), the words `serve` uses too. An earlier
-  shortcut, "no segment, so no log", said 2 for it, where `serve` said 65:
+  hold them is corruption (65), the words `ingest` uses too. An earlier
+  shortcut, "no segment, so no log", said 2 for it, where `ingest` said 65:
   a wrapper tolerating 2 for a tenant not created yet would have passed
   over the worst loss there is.
-- **Beside `serve`: a segment that goes after the pass opened it.** The
+- **Beside `ingest`: a segment that goes after the pass opened it.** The
   log moves under the read: retention deletes the oldest segment, a
-  compaction retires a `.seg`, a restart of `serve` deletes an aborted
+  compaction retires a `.seg`, a restart of `ingest` deletes an aborted
   `.col` or a stale catalog generation. A pass opens every file before it
   reads any, and checks the files against its manifest only after the last
-  record; on a real disk a file it opened stays readable after `serve`
+  record; on a real disk a file it opened stays readable after `ingest`
   unlinks it. So a segment deleted or retired in between was read whole,
   and its fact is often past what the pass read (written to the active
   segment after the pass read it, or to a segment the pass never listed).
@@ -457,7 +461,7 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   operator's `rm`, of the active segment too (checked for presence by a
   read-only full read alone: a start holds the lock). Not read again: the pass checked every record of it,
   and a full read of a month's log takes longer than the hour between two
-  of `serve`'s deletions, so a rule that read again never finished. A
+  of `ingest`'s deletions, so a rule that read again never finished. A
   compaction committed during the pass, its `SegmentCompacted` read by the
   pass, has a `.col` the listing didn't hold: it is read then, late, as one
   beside its `.seg` is (`_read_beside`: whole, its physical hash against
@@ -465,9 +469,11 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   fact's word. A start never meets either: it holds the directory's lock,
   so a file gone under it is a file lost, refused as before. Options were
   refusing the pass and reading everything again (what this did first:
-  beside a busy `serve` every pass failed, and after three `verify` said
+  beside a busy `ingest` every pass failed, and after three `verify` said
   "corrupted log", exit 65), trusting any file that went (an `rm` would
-  pass), or this, the spec's rule ("Settled after the builder check" 4).
+  pass), or this: a file that vanished or changed form is accepted only
+  when the log's facts, read again at the end, say it was deleted or
+  retired.
 - **The retry rule, for the rest.** A pass that fails (`WalCorrupted`,
   `FileNotFoundError`) is read again when a local read of the manifest,
   made before the pass and again after it, shows the log moved: the two
@@ -475,7 +481,7 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   file and the second local read accepts the directory as it is now (a
   local start would). That is a file gone between the listing and its
   open, a `.col` beside its `.seg` deleted before its late open (a restart
-  of `serve` deleting an aborted `.col`), a compaction's `.col` deleted
+  of `ingest` deleting an aborted `.col`), a compaction's `.col` deleted
   again before the late read. A second read that refuses is no evidence:
   the pass's refusal stands, so an operator's `rm` of a segment the
   manifest lists is still refused. The next pass is compared with the
@@ -484,11 +490,11 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   `LogKeptMoving` says so, tells the operator to run it again and names
   the last pass's refusal; `gregoreo verify` exits 75 (sysexits'
   `EX_TEMPFAIL`), not 65: nothing was found damaged, and a supervisor
-  that pages on 65 must not page for a busy `serve`. Options were 65 (what
+  that pages on 65 must not page for a busy `ingest`. Options were 65 (what
   this was), retrying until a pass finishes (a `verify` that may never
   return) or 75, the retry left to whoever runs it. Options for the
   comparison were the manifest alone (a false 65 beside every restart of
-  `serve`) or this. The cost:
+  `ingest`) or this. The cost:
   an `rm` of a file no fact or manifest entry needs is accepted, a file a
   writer would delete anyway.
 - **Each pass gets its own checks**, deep-copied from the config: a check
@@ -508,10 +514,10 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   |---|---|
   | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
   | 65 | a mismatch; stderr: `data directory D: corrupted log: ...`, naming the segment and the check |
-  | 75 | `EX_TEMPFAIL`: the log changed under every pass (a busy `serve`); stderr: `data directory D: the log changed under verify N times; run it again (the last pass: ...)`. Nothing found damaged: run it again later |
+  | 75 | `EX_TEMPFAIL`: the log changed under every pass (a busy `ingest`); stderr: `data directory D: the log changed under verify N times; run it again (the last pass: ...)`. Nothing found damaged: run it again later |
   | 2 | unusable arguments: `--data` missing, not a directory, not readable (a segment included), or holding no log (none of the log's files, or a log caught mid-creation); a bad `--config` |
-  | 70 | any other `OSError` (EIO), as for `serve` |
-  | 1 | anything else, with Python's traceback, as for `serve`: a bug |
+  | 70 | any other `OSError` (EIO), as for `ingest` |
+  | 1 | anything else, with Python's traceback, as for `ingest`: a bug |
 
 ### The behaviour that changes for users: an old resend is late
 
@@ -528,7 +534,7 @@ within minutes, and the hot tail at 64 MiB covers hours.
 
 Snapshot version 3, and the old `SEGMENT_COMPACTED` payload without
 `SIZE`, are refused by number and by length as corruption (exit 65). No
-reader of an older format is kept (the user's rule; nothing is deployed).
+reader of an older format is kept (the project's rule; nothing is deployed).
 A data directory from before this change must be started fresh.
 
 ### Not in scope: the audit log is still read whole at every start
@@ -540,7 +546,7 @@ into files a start no longer reads belongs with cold storage. The
 benchmark below counts it; its 25 runs show no growth only because their
 audit is small.
 
-### Testing (the user's condition)
+### Testing (the condition set for local recovery)
 
 - **Crash sweeps** on both media (every write of the model; every system
   call on disk) over a roll, a TTL deletion, a forced deletion, a
@@ -631,7 +637,7 @@ that opens the store and writes one more scrape. Each cell is the median of
   hand here (ADR 0014's note).
 - **Limits.**
   - `.seg` files only: the bench drives the store, and compaction runs in
-    `serve`'s writer and child. A start before this change expanded every
+    `ingest`'s writer and child. A start before this change expanded every
     `.col`, so with compacted segments "before" would be slower: the gap
     shown is a lower bound.
   - A warm page cache: every run after the build finds the files cached,
@@ -675,7 +681,7 @@ that opens the store and writes one more scrape. Each cell is the median of
   log without retention.
 - **Snapshots grow** by about 17 bytes per series and 98 per closed
   segment. Codec version 4; older logs are refused.
-- **`verify`** is a second command, read-only, safe beside `serve`.
+- **`verify`** is a second command, read-only, safe beside `ingest`.
 - **A lazy read can raise `WalCorrupted` on a read path.** Today only the
   writer thread reads (`read_series` through the store), and `_file`
   mutates `_unread` as it recovers a segment. Once the query process (ADR

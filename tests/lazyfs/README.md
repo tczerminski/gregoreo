@@ -1,7 +1,7 @@
 # Power cuts over LazyFS
 
 `test_lazyfs.py` builds a Linux image with [LazyFS](https://github.com/dsrhaslab/lazyfs)
-(pinned in `Containerfile`) and runs `driver.py` in it: `python -m gregoreo serve`
+(pinned in `Containerfile`) and runs `driver.py` in it: `python -m gregoreo ingest`
 on a LazyFS mount takes batches, and at seeded random moments the driver stops
 it, tells LazyFS to drop every unsynced byte (`lazyfs::clear-cache`), kills it,
 remounts, and checks that every acknowledged batch is still there.
@@ -35,8 +35,8 @@ no `fsyncdir` (Fusepp leaves it null; the kernel's FUSE answers fsync on a
 directory with success once LazyFS says ENOSYS). So a directory entry is
 durable the moment it is made, and a medium that skips the directory sync
 after a create passes every cut. Checked at the pinned commit and at 0.3.1,
-and by a run (15 cuts, 7814 batches acknowledged, passed; ADR 0039, "A
-correction to the spec").
+and by a run (15 cuts, 7814 batches acknowledged, passed; ADR 0039, "What
+LazyFS does not catch").
 
 There is no test for it here: it would test LazyFS, not gregoreo, for 20 s
 a run. The directory sync is covered by `tests/test_disk_crashes.py`, whose

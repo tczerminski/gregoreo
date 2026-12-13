@@ -2,7 +2,6 @@
 
 - Status: Accepted
 - Date: 2026-12-11
-- Design: [remote write](../superpowers/specs/2026-12-11-remote-write-design.md)
 - Refines: [0015](0015-http-ingestion-prometheus-text.md) (which rejected
   remote write over its two libraries; this keeps zero runtime dependencies
   and adds it), [0013](0013-group-commit-one-record-per-batch.md) (a resent
@@ -14,9 +13,9 @@
 stack, and the scrapers already in front of that stack, Prometheus and
 vmagent, send only remote write. Neither sends the text format that
 `/api/v1/import/prometheus` takes (ADR 0015). Without remote write, gregoreo
-cannot take the place of anything: the user's scrapers would have to change.
-The benchmark has the same need from the other side (ADR 0014): the same
-client must send the same request to both stacks, and that request is
+cannot take the place of anything: the scrapers in front of it would have to
+change. The benchmark has the same need from the other side (ADR 0014): the
+same client must send the same request to both stacks, and that request is
 remote write.
 
 ADR 0015 turned remote write down because it needs protobuf and snappy, two
@@ -56,6 +55,11 @@ gregoreo answers 400 to an undecodable body (below).
    - Remote write 1.0 uses four protobuf messages and three wire types.
    - The decoders are a few hundred lines, and they refuse damage with a
      `ValueError` subclass, never an `IndexError` or a wrong result.
+   - The protobuf reader reads only the fields remote write 1.0 uses, but
+     keeps protobuf's rules for the rest: an unknown field is skipped by
+     its wire type, and fields may come in any order. A sender's newer
+     `.proto` then reads the same, as long as the fields read keep their
+     numbers.
    - The libraries stay as dev-only oracles: the tests round-trip against
      `cramjam` and the official `protobuf` package, and the decoders are
      fuzzed (ADR 0024).
@@ -193,6 +197,12 @@ shared with the text endpoint since [0037](0037-labels-normalized-at-ingest.md))
   several times of one series. Checking only the newest would refuse all but
   one, with a 400.
 - A time that retention evicted is out of order, as before.
+- Since ADR 0042 "retained" means held in memory: the hot tail and each
+  series' newest sample. A resend older than the hot tail's start, other
+  than its series' newest, is refused as late. ADR 0032's amendment of
+  2026-12-13 plans a writer that holds only each series' newest sample;
+  whether a resent batch of several scrapes stays idempotent there, and
+  how, is open.
 
 **vmagent's protocol is zstd.** In VictoriaMetrics'
 `app/vmagent/remotewrite/client.go`:
@@ -279,7 +289,7 @@ shared with the text endpoint since [0037](0037-labels-normalized-at-ingest.md))
 - A timeout followed by a resend costs one decode and one registry lookup
   per sample. Nothing is written twice, and no check decides twice.
 - The duplicate check needs the retained samples in memory, or an index of
-  (time, value), in the `serve` process (ADR 0032).
+  (time, value), in the `ingest` process (ADR 0032).
 - Requests that arrive while a sync runs share the next one (the writer
   thread, below), so a slow sync no longer holds back every request behind
   it by a sync each.
@@ -297,7 +307,7 @@ request is read and decoded on a thread of its own, and its samples go to
 one writer thread through a bounded queue. The writer thread is the only
 thread that calls the store.
 
-**Options** (spec "Requests in parallel"; the user picked B):
+**Options** (B was picked):
 
 - **A. Threads and a lock around the store.** Each request is its own
   `append_batch`. The simplest, but every request pays a sync of its own,
@@ -360,7 +370,7 @@ thread (a bug in splitting the result, say) is treated the same way: the
 store may have applied part of the batch, and a writer thread that died
 quietly would leave every later request waiting for ever. So the writer
 answers 503 to the batch and to everything queued, refuses whatever comes
-after, and calls `on_fatal`. `serve` then stops accepting, joins the handler
+after, and calls `on_fatal`. `ingest` then stops accepting, joins the handler
 threads so the 503s reach their senders, and exits with status 70.
 
 The exit is bounded. Every handler has a socket timeout (`REQUEST_TIMEOUT`,
@@ -380,11 +390,11 @@ half-applied memory could decide alerts on data the WAL doesn't have. A test
 fails a write in the middle of a merged batch, and checks the 503s, the
 exit, and that a restart plus a resend leaves each sample in the WAL once.
 
-**Shutdown.** `serve` stops the writer before it closes the server. The
+**Shutdown.** `ingest` stops the writer before it closes the server. The
 writer answers 503 to whatever is still queued, lets the batch being written
 finish, and closes the store on its own thread. The server then joins its
 handler threads, within the same deadline: they are not daemons, so no
-answer is cut off, and the deadline keeps a SIGTERM from hanging. `serve`
+answer is cut off, and the deadline keeps a SIGTERM from hanging. `ingest`
 takes the store over: the caller does not close it.
 
 **What the HTTP threads share.** The text parser's label cache is shared by
@@ -458,7 +468,7 @@ said so; where it differs, what changed.
   in flight per vmagent, which gregoreo's writer would merge with the
   others anyway.
 
-  **Decided on 2026-12-11 (the user): option (a), strict order, for
+  **Decided on 2026-12-11: option (a), strict order, for
   now.** Each series stays in strict time order, and vmagent must run
   with `-remoteWrite.queues=1`. With its default queues, retries after a spell
   of 503s reorder a series; gregoreo answers the older samples 400;

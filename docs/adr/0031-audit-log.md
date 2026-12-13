@@ -1,7 +1,9 @@
 # 31. The audit log: every domain fact but raw data, kept past retention
 
 - Status: Accepted; one more audited fact, `SegmentCompacted` (kind 12),
-  by [0040](0040-compacted-segments.md)
+  by [0040](0040-compacted-segments.md); amended 2026-12-13 (planned):
+  the audit becomes hash-linked chunks, and every event, decisions
+  included, goes into the WAL, the audit built from it by its own process
 - Date: 2026-12-11
 - Refines: [0018](0018-one-source-of-truth-file-derived-files-allowed.md)
   (a second stateful file, derived from the WAL and never deleted),
@@ -18,12 +20,13 @@ gregoreo did: the `SeriesDropped` that closed an alert, the
 paged, and the samples that decided each FIRING and OK. ADR 0019 left that
 history to archive plugins. For an all-in-one alerting box that is the
 wrong default: "was on-call paged, and why did the alert close?" must have
-an answer after the TTL, without a plugin. Spec: the section "The audit
-log" of docs/superpowers/specs/2026-12-11-dropping-series-design.md.
+an answer after the TTL, without a plugin. It was designed with dropping
+series (ADR 0030), whose record ages out with its segment like every
+other fact in the WAL.
 
 ## Decision
 
-The user's decisions:
+The decisions:
 
 - **A separate file, `audit.log`, on the log's medium**, compact and
   append-only. The only stateful file this project adds.
@@ -45,8 +48,8 @@ The user's decisions:
   (thousands of series nobody named); its closings still name each series
   that was firing, so they read on their own once the catalog has
   forgotten the range.
-- **A leader change is a decision with its cause** (ADR 0034, user's
-  decision of 2026-12-11). It chooses whose data the checks see from then
+- **A leader change is a decision with its cause** (ADR 0034, decided
+  2026-12-11). It chooses whose data the checks see from then
   on, so its entry carries the sample that caused it, as a transition
   does: the series' labels as stored (the replica label removed, ADR
   0035) and the value, bit for bit, NaN included (a staleness marker can
@@ -222,3 +225,131 @@ How it is built:
 - A crash between the WAL and the audit, followed by a start with a config
   that no longer has a check, loses that check's decisions of the last
   write from the audit; its `CheckRemoved` is there, as delivery has it.
+
+## Amendment (2026-12-13): the audit log is chunks linked by hashes (planned)
+
+Decided: the audit log becomes a sequence of chunks, each one's header
+carrying the hash of the chunk before it, as WAL segments do (`PREV_HASH`,
+the SHA-256 of the previous segment's records, ADR 0027). Nothing here is
+built yet. Today `audit.log` is one file whose records carry CRCs and no
+hashes.
+
+Why chunks: three things need a closed, immutable piece of the audit.
+
+- **Cold storage** can take only a file that no longer changes. A file
+  that grows forever can never be shipped whole.
+- **Start** reads and checks the whole audit today, and that grows without
+  bound (Consequences above). With chunks, the process that writes the
+  audit reads at its start only the open one and the closed ones' headers.
+- **Past the TTL** the audit is already the only copy of past decisions,
+  and tiered retention (ADR 0019's amendment of 2026-12-13) would make that
+  so for every decision older than its replay window. Each piece then has
+  to be verifiable on its own.
+
+Why hashes: a CRC catches a torn write or a bad sector. It does not catch a
+chunk that was dropped, reordered, or taken from another copy of the log.
+A chain catches all of those, as it does for segments. Two forks of a log
+share the log id and line up by SOURCE_LSN, but not by hash.
+
+Open, for the design:
+
+- **Where a chunk closes.** One option closes it with each WAL segment
+  roll, so audit chunk N covers WAL segment N. Each pair then ships
+  together, and the chunk can name the segment's chain hash, which ties
+  the audit to the exact WAL it was derived from. The cost is many small
+  objects, because the audit is a small fraction of the WAL. The other
+  option closes a chunk by size or time on its own schedule.
+- **Anchoring.** A chain proves the chunks belong together. It cannot
+  prove nobody rewrote the whole chain, because whoever can write every
+  chunk can recompute every hash. Tamper evidence needs the newest hash
+  kept somewhere the writer of the audit cannot change: in the WAL as a
+  fact recorded through `ingest`, in cold storage under object lock, or
+  published outside.
+
+Decided with the above: **encryption is not the integrity mechanism.**
+Encryption gives confidentiality. Authenticated encryption, such as
+AES-GCM, also detects changed bytes, but only against someone without the
+key. The process that writes the audit must hold the key to write, so
+whoever takes over that process or its disk can encrypt a forged chunk
+correctly. That is the same limit a
+hash chain has, and it is solved only by the anchor above. Signing chunks
+(Ed25519, HMAC) has the same limit unless the key lives outside the
+writing process. Options were:
+
+- **Encrypt the audit in the core.** Rejected. The core is standard
+  library only, and Python's has `hashlib` and `hmac` but no AES or
+  Ed25519. Keys would bring rotation, backup and loss (a lost key is a lost
+  audit) to every deployment. Every reader would need the key too: `verify`,
+  the dashboard, an agent over MCP.
+- **Hash chain in the core; tamper evidence and confidentiality in the
+  storage adapter** (chosen). The chain catches a dropped, reordered or
+  foreign chunk. An adapter anchors the newest hash where the writer cannot
+  change it, for example S3 with object lock in compliance mode, under
+  which a closed chunk cannot be changed even by the account's owner. It
+  also gives confidentiality when needed, through server-side encryption
+  (SSE-KMS) or an encrypted disk. The audit's format stays the same either
+  way. Like every output adapter, it brings its dependencies only when it
+  is enabled in config, isolated under its own directory, so the core stays
+  dependency-free.
+
+## Amendment (2026-12-13): every event goes into the WAL; the audit is built by its own process (planned)
+
+Decided: the WAL holds every event plus the samples. That includes the
+decisions, `AlertTransition` with a reference to its deciding sample, which
+today are derived again on replay and written only to the audit. The audit
+log holds the events and no raw samples. A separate `audit` process builds
+it by reading closed WAL segments and copying the events into its
+hash-linked chunks (the amendment above). Nothing here is built yet.
+
+**Entries still read on their own** (the Decision above). When the audit
+process copies a decision, it resolves the reference to its sample: the
+value and the timestamp from the same WAL record, which holds the sample
+(the decision is written in its batch's record), and the series' labels
+from its definition. It reads segments in log order, so it has read every
+definition before a sample that uses it, or finds an older one in the
+series catalog. The audit entry then carries labels, value and time, never
+a bare series id or an LSN that retention will make dangle. This is done
+before the segment may be deleted, which the cost "Retention waits for the
+audit process" below already requires.
+
+Why: replay rebuilds every decision exactly only with the same code. If a
+later version fixes a check, replaying an old WAL gives decisions that
+differ from what was sent at the time. A decision recorded as an event is
+what happened, whatever code reads it later. On replay, `ingest` still
+recomputes the checks from the samples and compares each result with the
+recorded event. A mismatch is a determinism bug, or a change of behaviour
+between versions, and it shows up instead of passing silently. What
+`ingest` does on a mismatch (refuse to start, quarantine the check as a
+fact, or log it and carry on) is open, for the design.
+
+Options were:
+
+- **The audit written by `ingest`, as today.** One more sync for every
+  write that decided something. `ingest` also carries the audit's file,
+  format and recovery, against ADR 0032's direction that `ingest` knows only
+  segments and facts.
+- **An `audit` process that recomputes the decisions from the WAL's
+  samples.** It needs no WAL change. It doubles the checks' CPU and memory,
+  and it records what its own code would decide, not what was sent.
+- **Decisions as WAL events, and an `audit` process that copies the
+  events** (chosen). A decision is written in the same record as its batch,
+  so it costs no extra sync. The audit process is a cheap pass: it copies
+  the events and, per decision, looks up one sample and one series'
+  labels. It is one more consumer of closed segments beside `compact` and
+  `downsample`.
+
+Costs:
+
+- **The WAL grows by the decisions.** They are rare: a handful of
+  transitions against millions of samples. The deciding sample is a
+  reference (its LSN and its place in the record), since the sample itself
+  is already in the WAL; the audit process resolves it, as above.
+- **Retention waits for the audit process.** Today it waits for
+  `audited_to` inside one process. With a separate process, its progress
+  has to come back to `ingest` as a fact, as `SegmentCompacted` does, before
+  a segment is deleted.
+- **The audit lags the WAL** by what the audit process has not consumed
+  yet. Readers such as MCP or the dashboard read the newest decisions from
+  the WAL's tail, or accept the lag.
+- **The debounce-window samples** (ADR 0019's amendment of 2026-12-13)
+  become WAL events too, not a new `audit.log` format.

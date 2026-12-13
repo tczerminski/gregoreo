@@ -1,7 +1,7 @@
 """Every segment begins with a header and a snapshot; recovery starts from the newest
 (docs/adr/0027).
 
-The spec in one line: a store recovered from a snapshot behaves exactly like
+The rule in one line: a store recovered from a snapshot behaves exactly like
 one that replays the whole log with the same checks configured.
 """
 
@@ -109,7 +109,7 @@ def _down() -> Notifier:
 
 def FullRead(*args, **kwargs) -> TenantLog:
     """A TenantLog that reads every retained segment at its start: the full read,
-    the local start's oracle and `verify`'s read (local recovery, "Recovery").
+    the local start's oracle and `verify`'s read (docs/adr/0042, "The local start, step by step").
 
     For the refusals of damage in a closed segment older than the hot tail,
     which a local start doesn't read: they are the full read's (and so
@@ -122,15 +122,14 @@ class FullReplay(TenantLog):
     """A TenantLog whose recovery ignores the snapshot: the store replays everything,
     into every check too.
 
-    Since checks warm up from the hot tail (segment compaction spec, "Settled
-    after the revisit's builder check", first bullet), a store that replays
-    everything would still hold back from its checks every sample before the
-    newest closed segment, and no longer be the reference a restart from a
-    snapshot is held to: the snapshot's check states carry the whole log's
-    memory. So this log says its hot tail is the whole log. Options were
-    that, or each equivalence test comparing only checks whose memory fits
-    in the hot tail (weaker: a snapshot section that dropped old memory
-    would pass). The rule itself is tested against the real log
+    Since checks warm up from the hot tail (docs/adr/0040, "The hot tail"), a
+    store that replays everything would still hold back from its checks every
+    sample before the newest closed segment, and no longer be the reference a
+    restart from a snapshot is held to: the snapshot's check states carry the
+    whole log's memory. So this log says its hot tail is the whole log. Options
+    were that, or each equivalence test comparing only checks whose memory fits
+    in the hot tail (weaker: a snapshot section that dropped old memory would
+    pass). The rule itself is tested against the real log
     (tests/test_store_checks.py) and in the subject of every equivalence.
     """
 
@@ -151,8 +150,7 @@ class Reference(KeepingLog, FullReplay):
     """The equivalence machines' reference log: it replays everything (FullReplay)
     and takes the subject's compactions without compacting (KeepingLog), so
     it gets the same SegmentCompacted facts at the same LSNs and keeps every
-    segment as WAL (segment compaction spec, "Equivalence with an
-    uncompacted store")."""
+    segment as WAL (docs/adr/0040, "The hot tail")."""
 
 
 def _open(m, checks=None, notifier=None, *, segment_size=32, log_id=LOG_A, log=TenantLog, ha=None):
@@ -551,11 +549,10 @@ def test_a_check_without_a_codec_warms_up():
             return []
 
     # It replays the hot tail: a check warms up from the last two segments
-    # (segment compaction spec, "Settled after the revisit's builder
-    # check", first bullet), and a start reads nothing older (local
-    # recovery, "Recovery"), but the definitions of the series alive below
-    # it, from the catalog. Before, it saw every event the live check had
-    # seen, then everything but the samples before the hot tail.
+    # (docs/adr/0040, "The hot tail"), and a start reads nothing older
+    # (docs/adr/0042), but the definitions of the series alive below it, from
+    # the catalog. Before, it saw every event the live check had seen, then
+    # everything but the samples before the hot tail.
     m = MemoryMedium()
     with _open(m, [Plain()]) as s:
         s.append(CPU, 1, 1.0)
@@ -1250,18 +1247,17 @@ HA_CONFIGS = [
 def _warming_from(check, since: int):
     """The reference's `check`: it ignores every sample before LSN `since`.
 
-    Checks warm up from the hot tail (segment compaction spec, "Settled after
-    the revisit's builder check", first bullet): a check that starts, by a
-    config or a subscribe, sees the samples from the hot tail of that moment
-    on, and a restart from a snapshot carries what it saw since. So the
-    reference, which replays the whole log into every check (FullReplay),
-    must hold back from each check the samples before its own start's hot
-    tail: the simple model of the rule, per check. Options were one LSN for
-    every check (the subject's checks started at different moments, so their
-    memories begin at different LSNs) or comparing only checks whose memory
-    is short (weaker: a section that lost old memory would pass). Wrapped on
-    the instance, so the check keeps its type, its codec and its identity:
-    the two stores' snapshots stay the same bytes.
+    Checks warm up from the hot tail (docs/adr/0040, "The hot tail"): a check
+    that starts, by a config or a subscribe, sees the samples from the hot tail
+    of that moment on, and a restart from a snapshot carries what it saw since.
+    So the reference, which replays the whole log into every check
+    (FullReplay), must hold back from each check the samples before its own
+    start's hot tail: the simple model of the rule, per check. Options were one
+    LSN for every check (the subject's checks started at different moments, so
+    their memories begin at different LSNs) or comparing only checks whose
+    memory is short (weaker: a section that lost old memory would pass).
+    Wrapped on the instance, so the check keeps its type, its codec and its
+    identity: the two stores' snapshots stay the same bytes.
     """
     apply = check.apply
 

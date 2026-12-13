@@ -1,7 +1,7 @@
-"""`python -m gregoreo serve` as a real child process, for the tests that kill one.
+"""`python -m gregoreo ingest` as a real child process, for the tests that kill one.
 
 Imports nothing from pytest. A process is started on port 0 and the port is
-read from the one line `serve` prints once it is bound ("gregoreo listening
+read from the one line `ingest` prints once it is bound ("gregoreo listening
 on HOST:PORT"). Remote write requests are built with the reference encoder
 (tests/rw_reference.py), as a Prometheus would send them.
 """
@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parent.parent
 _LISTENING = re.compile(r"gregoreo listening on (\S+):(\d+)\n")
 
 
-class ServeProcess:
-    """One `serve` child: its process, its URL once bound, and the lines it wrote to stderr."""
+class IngestProcess:
+    """One `ingest` child: its process, its URL once bound, and the lines it wrote to stderr."""
 
     url: str | None = None  # set by the drain thread from the listening line
 
@@ -42,14 +42,14 @@ class ServeProcess:
         """Start it; with `wait`, until it is bound (an AssertionError if it never is).
 
         `wait=False` returns at once, for a kill that should land in startup
-        or recovery. `command` replaces `python -m gregoreo serve` (the
+        or recovery. `command` replaces `python -m gregoreo ingest` (the
         arguments `--config`, `--data` and `--port 0` are appended either
-        way): tests/lazyfs/driver.py starts a serve over a deliberately
+        way): tests/lazyfs/driver.py starts an ingest over a deliberately
         broken medium with it, which must print the same listening line.
         """
         if command is None:
-            command = [sys.executable, "-m", "gregoreo", "serve"]
-        # stdout to DEVNULL: serve writes nothing there, and an unread pipe
+            command = [sys.executable, "-m", "gregoreo", "ingest"]
+        # stdout to DEVNULL: ingest writes nothing there, and an unread pipe
         # could fill and block the child. stderr is drained by a thread for
         # the same reason: besides the listening line, the store logs there.
         self.proc = subprocess.Popen(
@@ -67,7 +67,7 @@ class ServeProcess:
         if wait and (not self._listening.wait(timeout) or self.url is None):
             self.proc.kill()
             self._drain.join(10)
-            raise AssertionError(f"serve did not start: {''.join(self.lines)}")
+            raise AssertionError(f"ingest did not start: {''.join(self.lines)}")
 
     def _read(self) -> None:
         assert self.proc.stderr is not None
@@ -82,7 +82,7 @@ class ServeProcess:
     def kill9(self) -> None:
         """SIGKILL it; it must have been running, and die of the signal, not on its own."""
         assert self.proc.poll() is None, (
-            f"serve exited by itself with {self.proc.returncode}: {''.join(self.lines)}"
+            f"ingest exited by itself with {self.proc.returncode}: {''.join(self.lines)}"
         )
         self.proc.send_signal(signal.SIGKILL)
         assert self.proc.wait(10) == -signal.SIGKILL
@@ -131,10 +131,10 @@ def status(url: str) -> tuple[int, dict]:
         return error.code, json.loads(error.read())
 
 
-def run_serve(config: Path, data: Path, timeout: float = 20.0) -> subprocess.CompletedProcess:
-    """A `serve` expected to refuse before binding: its exit code and output."""
+def run_ingest(config: Path, data: Path, timeout: float = 20.0) -> subprocess.CompletedProcess:
+    """An `ingest` expected to refuse before binding: its exit code and output."""
     return subprocess.run(
-        [sys.executable, "-m", "gregoreo", "serve", "--config", str(config)]
+        [sys.executable, "-m", "gregoreo", "ingest", "--config", str(config)]
         + ["--data", str(data), "--port", "0"],
         cwd=ROOT,
         env={**os.environ, "PYTHONPATH": str(ROOT)},

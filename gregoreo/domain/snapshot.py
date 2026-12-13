@@ -12,8 +12,8 @@ from gregoreo.domain.series import Sample, SeriesId
 @dataclass(frozen=True)
 class ManifestEntry:
     """A closed segment as the snapshot names it, so a start can check its
-    file without reading it (local recovery, "Settled after the builder
-    check" 2).
+    file without reading it (docs/adr/0042, "The manifest: a snapshot
+    section").
 
     `start`/`end`: its LSNs, END exclusive. `chain_hash`: the segment's own
     chain hash (docs/adr/0027), the same in either form. `compacted`: in
@@ -85,8 +85,8 @@ class Snapshot:
     problems live"). Its default, none, is what a store without problems holds.
 
     `newest_samples`: per series, its newest sample still held and the LSN
-    it was written at (local recovery, "Settled after the builder check"
-    1). Why: a start that replays only the hot tail must still answer
+    it was written at (docs/adr/0042, "Each series' newest
+    sample in the snapshot"). Why: a start that replays only the hot tail must still answer
     `latest` for a series whose newest sample lies in an older segment, as
     live does, without reading that segment. Invariants (the codec refuses
     anything else): each series is in `last_timestamps`, its sample is at
@@ -98,8 +98,9 @@ class Snapshot:
 
     `manifest`: the closed segments retained at `lsn`, oldest first, each
     as a ManifestEntry (range, chain hash, form, physical hash of a `.col`,
-    newest sample time, size on its medium); "Settled after the builder
-    check" 2 and 3. Why: a start checks every segment older than the hot
+    newest sample time, size on its medium); docs/adr/0042, "The manifest:
+    a snapshot section" and "Every deletion is a fact before its file goes".
+    Why: a start checks every segment older than the hot
     tail for presence, form and size against it instead of reading it, and
     TTL retention picks what to delete by its newest sample times.
     Invariants: contiguous (one entry's `end` is the next's `start`, as

@@ -2,7 +2,8 @@
 
 - Status: Accepted (direction; the query process is not built yet);
   refined by [0040](0040-compacted-segments.md) (the format and read API
-  it will read)
+  it will read); amended 2026-12-13: `serve` is now `ingest`, and the
+  split goes down to the data structures (planned)
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -40,7 +41,7 @@ has to promise:
 2. **One process, queries on a thread pool with priorities.** Still one
    interpreter (the GIL) and one memory space: a query that runs out of
    memory takes alerting down with it.
-3. **Two processes, one repo** (chosen). `gregoreo serve` writes and
+3. **Two processes, one repo** (chosen). `gregoreo ingest` writes and
    alerts; `gregoreo query` serves dashboards and the query API. The same
    package and codecs, the role chosen at start.
 4. **Two projects in two repos.** The segment and catalog codecs would
@@ -51,12 +52,12 @@ has to promise:
 
 ## Decision
 
-- **Two processes in one repo**: `gregoreo serve` (writes + alerting) and
+- **Two processes in one repo**: `gregoreo ingest` (writes + alerting) and
   `gregoreo query` (dashboards, the Prometheus-compatible query API, and
   later the MCP that explains alerts).
 - **Separate SLAs.**
 
-  | | `serve`: writes + alerting | `query`: dashboards + API |
+  | | `ingest`: writes + alerting | `query`: dashboards + API |
   |---|---|---|
   | Durability | an acknowledged write is never lost | n/a: it reads a projection of the log |
   | Latency | p99 from sample to decision | p99 per `query` and `query_range` |
@@ -68,7 +69,7 @@ has to promise:
   segments, which are immutable, and the active segment read-only up to the
   last complete record. The CRC and the hash chain already tell a complete
   record from a torn one, so the reader needs no lock and no request to
-  `serve`.
+  `ingest`.
 - **It reads through a port**: "the series matching a selector, with their
   points in `[start - lookback, end]`". The local disk is the first
   implementation; cold storage (closed segments in remote storage) is the
@@ -81,7 +82,7 @@ has to promise:
 ## Consequences
 
 - A heavy, failing or out-of-memory query cannot delay or stop alerting.
-- `serve` keeps no query code. The PromQL engine (parser, AST, evaluator,
+- `ingest` keeps no query code. The PromQL engine (parser, AST, evaluator,
   function registry) lives in the query role and grows there.
 - Two processes cost more memory than one. The footprint is still compared
   stack against stack ([performance = total footprint]): VictoriaMetrics +
@@ -105,7 +106,212 @@ start_ts, end_ts)` (lazy, the log's view) and
 applied). A consistent view for a reader in another process, across a
 commit or a retention delete, is still this process's design problem; the
 commit order leaves it open on purpose (the `.seg` is deleted last). The
-compaction itself runs in a child of `serve`, for the GIL reason this ADR
+compaction itself runs in a child of `ingest`, for the GIL reason this ADR
 gives for queries.
 
 [performance = total footprint]: 0014-alerting-cost-against-a-real-stack.md
+
+## Amendment (2026-12-13): `serve` is now `ingest`, and the split goes down to the data structures
+
+**The rename.** The write process's command and role, `serve`, is now
+`ingest`: the roles are `ingest` (write + alerting), `verify`, and the
+planned `query`, `compact`, `downsample` and `audit` (below). There is no `serve` alias; the project has no users and keeps no
+legacy names, so `python -m gregoreo serve` is an unknown command (argparse,
+exit 2). This ADR's filename keeps `serve` so that links to it keep working.
+
+Why: `serve` is generic, since every process serves something (the query
+process serves too). `ingest` names what this process does: it ingests and
+decides, in the same step, which is the thesis that checks run in the write
+path. Options were:
+
+- **`write`.** Says half of it: the checks, the decisions and the
+  delivery are not writing.
+- **`evaluate`.** Rejected: it suggests periodic, vmalert-style evaluation
+  of rules over stored data, the opposite of the thesis.
+- **`ingest`** (chosen).
+- **`watch`.** Rejected: in a CLI it reads like a file watcher.
+
+The HTTP function `http_ingest.serve(store, host, port, ...)` keeps its
+name: it serves HTTP, in the plain sense. The process is `ingest`; the
+function it calls to answer requests is still `serve`.
+
+**The direction (planned, not built).** Reads and writes are split not only
+into processes but into separate data structures:
+
+- The writer's RAM is O(series + checks), with no historical samples. It
+  keeps what deciding a sample needs (series state, check state) and
+  nothing for answering range reads. The hot tail of the WAL stays on disk
+  (and in the page cache), not in `ingest`'s memory.
+- The query side is a separate, read-optimized application. Its indexes are
+  derived: built from the WAL, the `.col` files and cold storage, and
+  rebuilt from them, so the WAL stays the one source of truth.
+- Compaction becomes its own process (`compact`). `ingest` stays the single
+  WAL writer: it records `SegmentCompacted`, so every change to the set of
+  segments is still a fact in the one log. From then on `ingest` knows
+  segments and the facts about them, not how a `.col` encodes samples.
+  Two things it does with a `.col` today stay to be placed. The check at
+  start of each segment's form and size needs only the manifest (ADR
+  0042), not the format. Deleting a `.col` by retention reads its
+  definitions and drops first (`compacted.skim`, for the catalog check,
+  ADR 0040): whether `ingest` keeps that much of the format, or `compact`
+  hands it over, is open.
+- Downsampling is its own process too (`downsample`, ADR 0019's amendment
+  of 2026-12-13). It reads `.col` and writes derived tiers that `query`
+  reads.
+- The audit log is built by its own process too (`audit`, ADR 0031's
+  amendments of 2026-12-13). Every event, decisions included, goes into the
+  WAL. The audit process copies the events, without samples, into
+  hash-linked chunks.
+- Delivery is its own process too (`deliver`, the amendment below), and
+  every process that has something to record reports it to `ingest`, the
+  single writer.
+
+**What `ingest` keeps in memory (the target).** Only what deciding the
+next sample needs, and no samples:
+
+| state | why | size |
+|---|---|---|
+| each check's state per series: phase, when its window started | fire, resolve or wait | per check and matched series |
+| firing count per alert group | the first series in and the last out move the alert | per group |
+| the registry: labels to `series_id` | map an incoming sample to its series; a new one is `SeriesDefined` | per series, the largest item (the labels) |
+| routing: series to the checks that observe it | not every check for every sample | per series and match |
+| each series' newest sample (time and value) | refuse an older one; a resend of the newest is a duplicate, not a conflict | about 17 bytes per series |
+| HA: leader per cluster, newest sample per replica | leader election (ADR 0034) | per cluster and replica |
+| pending notifications | delivery in LSN order | what is not delivered yet |
+| WAL position and the running hash of the active segment | append, and the hash chain | constant |
+| config and quarantines | the rules and their problems | per check |
+| HTTP requests in flight | merged into `append_batch` | bounded by the queue |
+
+That is O(series + checks), with no term for samples or time. `ingest`'s
+memory grows with cardinality. `query`'s grows with range and step. Two
+different curves are one more reason for two processes with their own
+limits. A check is an automaton with an accumulator: it keeps a summary
+that is enough for the next decision, not the samples behind it. That is
+the same idea as state in stream processing. The snapshot at a segment's
+start is built from this list too.
+
+Today the registry also keeps the hot tail's samples (about 410 MiB at
+64 MiB segments, ADR 0042). Two things use them. `read_series` is the read
+path still living in this process; it moves to `query`. The other is
+writing: a resent batch is accepted as duplicates because the registry
+finds each resent sample, at any time it holds, with the same value
+(`SeriesRegistry._is_duplicate`; ADR 0033, "Idempotent retries"). With
+only each series' newest sample in memory, a resend of a sample older than
+its series' newest is refused as late: `OutOfOrderSample`, a 400 for the
+whole request. A sender whose queue fell behind resends batches that span
+several scrapes, so this would refuse retries that are accepted today, as
+a resend older than the hot tail's start already is (ADR 0042, "The
+behaviour that changes for users"). Whether a resent batch of several
+scrapes must stay idempotent, and how, is open, and is decided in the
+writer's own project. The options known now are the hot tail's
+`(series, time) -> value` kept in memory (what costs the 410 MiB, without
+the read path), or a read of the hot tail on disk for a sample at or below
+its series' newest time (a read on the write path, only for resends).
+Once the samples leave memory, the largest remaining item is the labels. A Rust version
+could keep only a 16-byte hash of the labels to `series_id` in memory, with
+the labels on disk in the definitions index, read back only to rule out a
+collision. The Python version keeps the plain map, for readability
+(ADR 0022).
+
+Today none of this exists: one process holds the registry's samples and the
+compaction runs in a child of it (ADR 0040). The ADR's decision above, two
+processes with separate SLAs, stands; this is the shape it is heading for.
+
+## Amendment (2026-12-13): `ingest` is the single writer, and the other processes report events to it (planned)
+
+Nothing here is built yet. Today `ingest` delivers notifications itself,
+and compaction runs in a child of it (ADR 0040).
+
+**Delivery is its own process, `deliver`.** It takes over everything about
+getting an alert to a person: notifiers, routing, and later schedules,
+escalations and acknowledgements. It reads the decisions from the WAL's
+tail, the active segment included, so this needs decisions to be WAL
+events first (ADR 0031's amendment of 2026-12-13).
+
+Why, above all: the clock. `ingest` runs on data time only. Checks take
+time from the samples, so replay gives the same decisions (ADR 0005).
+Delivery and everything planned after it run on the wall clock: "nobody
+acknowledged in 10 minutes, page the next person" is a timer. Timers are
+not allowed in the checks. In one process, the two clocks would mix. With
+`deliver` apart, all of `ingest` stays deterministic and every wall-clock
+timer lives in `deliver`. Also:
+
+- **Failures stay apart.** A slow webhook, TLS, retries or a hung pager
+  service cannot touch the write path.
+- **Adapter dependencies stay apart.** A Slack, PagerDuty or mail adapter
+  may bring libraries, which an adapter gets only when enabled in config.
+  A separate process is the strongest isolation: a bug or a leak in one
+  cannot stop `ingest`.
+- **Memory.** Pending notifications and notifier state leave `ingest`.
+
+The costs:
+
+- **A new record in the active segment needs a wake-up signal** (a pipe, a
+  socket, inotify or kqueue). That adds milliseconds, and the detection
+  latency benchmark must then measure up to the moment `deliver` sends, not
+  up to the moment a check decides.
+- **Decisions as WAL events come first.**
+
+**The single writer.** `ingest` stays the only process that writes the WAL.
+The other processes report events to it, each saying in the past tense
+what has already happened:
+
+| process | reads | reports | fact in the WAL |
+|---|---|---|---|
+| `compact` | closed `.seg` | "the `.col` for segment N is built, hash H" | `SegmentCompacted` |
+| `deliver` | decisions from the WAL's tail | "notification X sent", "the notifier is down", later "a person acknowledged" | `Delivered`, `DeliveryFailing`, later an acknowledgement |
+| `audit` | closed segments | "consumed up to LSN L" | its progress, which retention waits for |
+| a cold-storage adapter | closed `.col` | "segment N uploaded" | the upload, before the local copy is deleted |
+| `downsample` | `.col` | nothing: its tiers are derived (until tiered retention needs its progress) | — |
+| `query`, `verify` | everything | nothing: they only read | — |
+
+**Two logs in; events or derived files out.** Every process reads only the
+WAL (its segments, a `.col` being a segment in another form), the audit, or
+both. `deliver` reads the WAL's tail, because the audit lags. `query` reads
+both: the audit answers "why did it fire" past the TTL. A cold-storage
+adapter ships both. `verify` checks both. What a process produces is either
+an event reported to `ingest` or a derived file, which can always be
+rebuilt from the logs: tiers, query indexes, a `.col` before its
+`SegmentCompacted`. No process asks another one anything, beyond reporting
+to `ingest`. So each can be restarted, replaced or rewritten in Rust on its
+own. The audit itself is built from the WAL. It exists because it
+outlives the TTL and reads on its own, so everything comes from the WAL in
+the end.
+
+An event from another process is not yet a fact in the log. `ingest`
+accepts it as a fact or refuses it, checked against what the log already
+holds, as it does with samples. A sample older than its series' newest
+one did happen, but the log does not take it. Likewise, "the `.col` for
+segment N is built" is true. If retention has deleted N in the meantime,
+`ingest` records no `SegmentCompacted`, the reply says why, and `compact`
+deletes the orphaned `.col`. "Notification X sent" is always accepted.
+Three rules follow:
+
+1. **Accept or refuse, with a reason.** The decision is taken against the
+   log's state, in its one order, so no two facts in the log contradict
+   each other.
+2. **Idempotent.** Each event carries a key (the segment, the notification),
+   because its sender resends after a crash or a timeout. A resend is
+   "already written".
+3. **`ingest` being down delays the fact, never the work.** `deliver` keeps
+   sending, and reports later. Retention waits to delete.
+
+Such events are rare, a few a minute against thousands of samples a
+second, so they share the writer's queue with the batches at no cost to
+throughput. `ingest` knows each event's preconditions, not the other
+processes' formats. For `SegmentCompacted` it records the hash it is sent.
+It does not read the `.col`.
+
+Options were:
+
+- **A log per process** (`deliver.log`, `compact.log`). Rejected: there is
+  no single order then. "Was it acknowledged before the escalation?" would
+  mean merging logs and clocks, against the one-WAL rule.
+- **Several writers to one WAL** (locks, `O_APPEND`). Rejected: the LSNs
+  and the hash chain would have to be agreed between processes, which is
+  distributed consensus on one machine.
+- **One writer that accepts events from the others** (chosen). It gives
+  one order, one chain and one place where facts are checked, and "live
+  equals restart" covers all of it. The cost is a local channel (a socket
+  or an admin endpoint), and that `ingest` knows the preconditions of the
+  others' events.

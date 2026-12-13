@@ -1,4 +1,4 @@
-"""A crash at every step of compacting a segment (segment compaction spec, "The protocol"),
+"""A crash at every step of compacting a segment (docs/adr/0040, the protocol),
 and where compaction meets retention and an abort.
 
 TenantLog's own tests (tests/test_tenant_log.py) put the log in each state
@@ -11,7 +11,7 @@ Each scenario is three rolls, then steps over segment 0: the protocol
 (begin, write in three slices, seal, append SegmentCompacted, retire), or
 a part of it followed by retention's delete or an abort. An unfaulted run
 first notes what the log reads after the rolls and after every step: its
-checkpoints. After each crash the rule is the spec's:
+checkpoints. After each crash the rule is:
 
 - recovery succeeds;
 - the log reads a checkpoint, record for record: the one before the step
@@ -149,7 +149,7 @@ SCENARIOS: dict[str, tuple[Step, ...]] = {
     # The protocol, whole.
     "compact": _COMPACT,
     # Retention meets an open compaction: its fact, then the delete aborts
-    # it, `.col` first, then the `.seg` (the brief's (a)).
+    # it, `.col` first, then the `.seg` (a).
     "delete-open": (_begin, _slice(0), _retention_fact, _delete),
     # Retention meets a committed compaction not yet retired: its fact, then
     # the delete retires it, `.seg` first, then deletes the `.col` (b).
@@ -205,7 +205,7 @@ class State:
 
 
 def _run(m, state: State, observe: Callable[[TenantLog, object], None] | None = None) -> None:
-    """Three rolls, then the plan's steps: a scenario, on either medium."""
+    """Three rolls, then the scenario's steps, on either medium."""
     state.reset()
     log = _log(m)
     store = TimeSeriesStore(log)
@@ -493,7 +493,7 @@ def test_the_protocol_makes_its_durability_calls_in_order(tmp_path):
 
 # --- the mutants: the sweep must fail on the bugs it exists for --------------------
 #
-# The brief's mutant was a seal that skips its sync. There is none to skip:
+# The obvious mutant is a seal that skips its sync. There is none to skip:
 # every `.col` record is synced as it is appended (TenantLog.write_compaction),
 # so seal_compaction only checks. What a skipped sync at the seal would have
 # broken is the order "the `.col` durable, then the fact"; these two mutants

@@ -189,8 +189,7 @@ def test_a_torn_failure_on_a_torn_tail_leaves_one_torn_tail():
 
 # The medium-level contract (names, size, delete, base) over both media: a
 # disk medium is a directory of WriteAheadLog files named as TenantLog names
-# them, with the base taken from the name (docs/superpowers/specs/
-# 2026-12-12-disk-medium-design.md).
+# them, with the base taken from the name (docs/adr/0039).
 SEGMENT = segment_name(1000)
 
 
@@ -604,11 +603,11 @@ def test_a_handle_reads_only_up_to_its_own_end(f_factory):
 
 
 def test_a_closed_handle_refuses_everything_and_changes_nothing(f_factory):
-    # The spec's "a closed handle refusing". On disk a closed handle's fd
+    # A closed handle refuses (docs/adr/0039). On disk a closed handle's fd
     # number is free for the next open, which may be the medium's lock or
     # another file's: a use after close would act on that file. So every
-    # operation raises, and a second close is nothing (the owner and a
-    # cleanup path may both close).
+    # operation raises, and a second close is nothing (the owner and a cleanup
+    # path may both close).
     f = f_factory.open()
     list(f.recover())
     lsn = f.append(1, b"a")

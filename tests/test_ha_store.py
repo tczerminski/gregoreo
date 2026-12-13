@@ -1,7 +1,7 @@
 """HA pairs in the store: decided in the write path, replayed, recovered and checked
 (docs/adr/0034).
 
-The spec in one line: an HA pair gives checks one series and one stream, the
+The rule in one line: an HA pair gives checks one series and one stream, the
 leader's; every leader change and every HA configuration is a fact in the
 log, so a restart, from any crash point and after any retention, leads every
 cluster exactly as the live store did.

@@ -206,7 +206,7 @@ def test_a_quarantined_check_whose_drain_fails_too_is_logged_and_dropped(caplog)
     assert [t.check for t in notifier.sent] == ["cpu_high", "cpu_high"]
 
 
-# --- problems as facts (docs/superpowers/specs/2026-12-11-problems-as-facts-design.md) ---
+# --- problems as facts (docs/adr/0038) ---
 
 
 def _events(medium: MemoryMedium) -> list:
@@ -762,11 +762,10 @@ def test_an_earlier_failed_lsn_is_obeyed_past_its_fact_s_segment():
     # snapshot holds both, or a restart after retention deleted the second
     # would obey the first's L again.
     #
-    # Segments of _WIDE for the first two runs: a check warms up from the
-    # hot tail only (segment compaction spec, "Settled after the revisit's
-    # builder check", first bullet), so replay meets L' only while L' is in
-    # the last two segments. At 64, L' would be two segments back by the
-    # restart and replay would never raise there. The second run's appends
+    # Segments of _WIDE for the first two runs: a check warms up from the hot
+    # tail only (docs/adr/0040, "The hot tail"), so replay meets L' only while
+    # L' is in the last two segments. At 64, L' would be two segments back by
+    # the restart and replay would never raise there. The second run's appends
     # (still _WIDE) roll often enough for retention to delete the facts'
     # segments; the third run only reopens, at 64.
     medium, now = MemoryMedium(), [1]
@@ -793,15 +792,14 @@ def test_an_earlier_failed_lsn_is_obeyed_past_its_fact_s_segment():
 
 
 def test_a_quarantine_older_than_the_hot_tail_is_obeyed_and_not_derived_again():
-    # Quarantine meets the hot tail. The check's L, and samples before it,
-    # are two segments and more back by the restart; the environment is bad
-    # again. A check warms up from the hot tail only (segment compaction
-    # spec, "Settled after the revisit's builder check", first bullet), so
-    # replay feeds it no sample before L where it could raise at an L' and
+    # Quarantine meets the hot tail. The check's L, and samples before it, are
+    # two segments and more back by the restart; the environment is bad again.
+    # A check warms up from the hot tail only (docs/adr/0040, "The hot tail"),
+    # so replay feeds it no sample before L where it could raise at an L' and
     # earn a second fact (as it did when warm-up read the whole log). It is
-    # taken out at L by its fact, writes nothing new, and its problem stays
-    # the one F opened. The medium after the restart is what a restart in a
-    # good environment leaves: nothing but what any restart writes.
+    # taken out at L by its fact, writes nothing new, and its problem stays the
+    # one F opened. The medium after the restart is what a restart in a good
+    # environment leaves: nothing but what any restart writes.
     medium = MemoryMedium()
     store = _open("tenant", medium, [Flaky()], segment_size=64)
     before = [store.append(CPU, t, 0.5) for t in (1, 2)]  # where an L' could be
@@ -943,13 +941,12 @@ def test_a_check_raising_earlier_on_replay_than_its_fact_gets_a_fact_for_there(k
     # Run 1, live: the check decides at L' and after, then raises at L (fact
     # F1). Delivery is down, so its decisions in [L', L) are owed.
     #
-    # Segments of _WIDE for "tenant": a check warms up from the hot tail
-    # only (segment compaction spec, "Settled after the revisit's builder
-    # check", first bullet), so replay meets L' only while L' is in the last
-    # two segments. At _SEGMENT the first batch's delivery facts roll the
-    # log at once, and L' is two segments back by the restart.
-    # Still rolled after L, as at _SEGMENT: the check has no section in the
-    # newest snapshot, so it warms up rather than being restored.
+    # Segments of _WIDE for "tenant": a check warms up from the hot tail only
+    # (docs/adr/0040, "The hot tail"), so replay meets L' only while L' is in
+    # the last two segments. At _SEGMENT the first batch's delivery facts roll
+    # the log at once, and L' is two segments back by the restart. Still rolled
+    # after L, as at _SEGMENT: the check has no section in the newest snapshot,
+    # so it warms up rather than being restored.
     medium = MemoryMedium()
     wide = {"segment_size": _WIDE} if kind == "tenant" else {}
     store = _open(kind, medium, [Flaky()], Down(), **wide)

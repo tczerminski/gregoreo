@@ -1,9 +1,8 @@
 """The Problems projection: the open problems, opened and closed by facts only.
 
-docs/superpowers/specs/2026-12-11-problems-as-facts-design.md, "Where the
-open problems live". A problem opens on a CheckQuarantined or a
-DeliveryFailing, and closes on a DeliveryRestored or on a ConfigApplied that
-no longer lists the quarantined identity. Nothing else moves it.
+docs/adr/0038. A problem opens on a CheckQuarantined or a DeliveryFailing, and
+closes on a DeliveryRestored or on a ConfigApplied that no longer lists the
+quarantined identity. Nothing else moves it.
 """
 
 from gregoreo.domain import (

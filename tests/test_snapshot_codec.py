@@ -493,7 +493,7 @@ def test_the_crafted_ha_section_is_valid():
 
 
 def test_a_snapshot_of_the_format_before_ha_is_refused():
-    # No legacy formats (the user's rule): version 1 had no HA section, and
+    # No legacy formats (the project's rule): version 1 had no HA section, and
     # is refused by its number, not misread as a body cut short.
     with pytest.raises(WalCorrupted, match="unknown snapshot version 1"):
         snapshot_codec.decode(_stream(_body()[: -len(_NO_HA + _ZERO * 3)], version=1))

@@ -410,7 +410,7 @@ class WriteAheadLog:
             # and durability is the writer's business (the next start of the
             # writer syncs it). A sync is a write too, to the drive's cache,
             # which `verify` promises not to make. Options were syncing anyway
-            # (harmless to the data, but a reader beside `serve` would flush
+            # (harmless to the data, but a reader beside `ingest` would flush
             # the drive once per start of its read) or this.
             if not strict and not self._read_only:
                 self._sync()

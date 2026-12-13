@@ -3,7 +3,6 @@
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
   (the pre-pass reads the hot tail)
 - Date: 2026-12-11
-- Design: [problems as facts](../superpowers/specs/2026-12-11-problems-as-facts-design.md)
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
   (delivery still never skips; that it is stuck is now visible),
@@ -226,8 +225,12 @@ problem is open, and 503 with `"degraded"` when at least one is. The body is
 JSON: `durable_lsn`, `as_of_lsn` and the problems sorted by `since`, each
 with `id`, `kind`, `subject`, `since`, `cause`, `error`, `impact` and
 `remedy`. `impact` and `remedy` are computed by the view, never stored. The
-`remedy` lists the actions that would fix the problem, each with
-`"available": false` until it can be run.
+`remedy` lists the actions that would fix the problem, each a name from a
+fixed vocabulary with its parameters, and `"available": false` until it
+can be run, so a client (a person, later an agent) never has to guess.
+Sorting by `since` puts first the problem that is usually the cause of
+those after it. Like the rest of the admin API, `/status` is gregoreo's
+own, not a Prometheus-compatible endpoint.
 
 - **How it reads the state.** Only the writer thread touches the store.
   After the start and after every batch (every delivery round runs inside
@@ -279,7 +282,7 @@ The query process and the later MCP read problems from there.
 - **An entry in the failing record, rejected.** A projection sees a record
   only after it is durable, so nothing can be added to it.
 - **System alerts through the notifier, rejected.** A broken notifier cannot
-  report itself, and `/status` is the channel the user chose, for a monitor
+  report itself, and `/status` is the channel chosen, for a monitor
   outside gregoreo.
 - **A dead letter (skip a notification that always fails), rejected.** It
   would change delivery from "never skips" to "may skip", a decision of its
@@ -323,7 +326,7 @@ The query process and the later MCP read problems from there.
 - **Later, not built:** re-arming a quarantined check, a dead letter, system
   alerts, the no-data problem (one more kind) and MCP actions that fix a
   problem. Every such action will be a fact in the WAL with who acted, and
-  will go through `serve`, the only writer. The problem model is ready for
+  will go through `ingest`, the only writer. The problem model is ready for
   them: `remedy.actions` names the operation, `"available": false`.
 
 ## Amendment (2026-12-12): local recovery

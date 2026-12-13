@@ -4,7 +4,6 @@
   (a start expands no `.col`; `SegmentCompacted` carries the size; the
   rule a range read holds a record to)
 - Date: 2026-12-12
-- Design: [segment compaction](../superpowers/specs/2026-12-12-segment-compaction-design.md)
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
   forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
   and the hash chain, kept through compaction),
@@ -45,7 +44,7 @@ and after every compaction ends, the next older `.seg` is compacted, so a
 backlog (a store opened with many `.seg` files, or a builder slower than
 the rolls) drains in order.
 
-- **Why the hot tail stays WAL.** Checks work on fresh data (the user's
+- **Why the hot tail stays WAL.** Checks work on fresh data (the project's
   framing): they warm up from the hot tail only (below), so alerting never
   decodes a `.col`. And the newest closed segment was already kept for
   warm-up by ADR 0029, so nothing it was promised moves.
@@ -85,6 +84,13 @@ is in the docstring of `gregoreo/infrastructure/compacted.py`.
 **A `.col` is complete once `COL_END` is durable**: the same rule as a
 catalog generation's `CATALOG_END` (ADR 0030). Without it, it is
 unfinished work, which recovery deletes.
+
+**A `.col` replaces its `.seg`; it is not a second source of truth.** It
+is the same segment in another form, holding nothing the WAL didn't, and
+once committed the segment's only copy. So it stays within "one source of
+truth, derived files allowed" (ADR 0018): the WAL is the segments in
+`wal/`, in either form. A `.col` still being written sits beside its
+`.seg` until the commit, and recovery removes whichever form lost.
 
 - **Why a record file.** No new medium capability and no new system call,
   so the system-call sweep, `MemoryMedium` and `for_each_failure` cover the
@@ -139,7 +145,7 @@ CRC) and of sync, the file the unit of the physical hash.
   also refuse a block larger than it: today a block is bounded by the
   record cap, which equals the target.
 
-### The codec: VictoriaMetrics' style, chosen with the user
+### The codec: VictoriaMetrics' style, chosen
 
 Inside a block (`gregoreo/infrastructure/column_codec.py`):
 
@@ -175,7 +181,7 @@ Inside a block (`gregoreo/infrastructure/column_codec.py`):
   `FORMAT_VERSION` 2 candidate, with a reader for both, if real data shows
   the cost.
 
-Rejected, with the user: **Gorilla** (bit-level packing is slow and
+Rejected: **Gorilla** (bit-level packing is slow and
 error-prone in Python, and zstd over it adds little), **OpenZL** (a young C
 library with no stdlib binding: a native dependency, and an external
 contract for data kept for years; it can be measured later against these
@@ -239,7 +245,7 @@ version 1: `build` refuses a segment whose series' samples don't strictly
 increase (`CompactionFailed`, the `.seg` stays), which only a store that
 bypassed its registry could write. A `.col` already on disk that breaks
 the rule is a damaged log like any other: a live read raises `WalCorrupted`
-and serve stops, and recovery refuses to start (exit 65). Options were to
+and ingest stops, and recovery refuses to start (exit 65). Options were to
 skip the bad block (a silent hole in the data) or to accept it (duplicate
 or reordered samples in answers); refusing is the WAL's rule for every
 other damage, and no `.col` that `build` wrote can break it.
@@ -280,7 +286,7 @@ bounded by a constant of the format, checked before decompression:
 
 The protocol (`gregoreo/infrastructure/compactor.py`):
 
-1. **Build, in a child process.** `serve` keeps a one-worker spawn pool.
+1. **Build, in a child process.** `ingest` keeps a one-worker spawn pool.
    The child reads the closed `.seg` by path (it is immutable once
    closed), builds the `.col` records, proves them lossless, and sends them
    back. The child only reads.
@@ -313,11 +319,11 @@ Why each part:
 - **A child process builds.** Its own interpreter, so it doesn't compete
   for the GIL and the writer is never slowed (goal: alert latency
   unaffected). Nothing new to deploy, and a crashed or hung child doesn't
-  take `serve` down. Rejected: building on the writer thread at the roll
-  (seconds of stalled ingestion and checks), a thread in `serve` (GIL
+  take `ingest` down. Rejected: building on the writer thread at the roll
+  (seconds of stalled ingestion and checks), a thread in `ingest` (GIL
   contention, ADR 0032's reason), a separate process that commits on its
   own (a second writer on the medium). Spawn, not fork: a fork copies
-  `serve` mid-flight. In Rust the child becomes a thread, and the protocol
+  `ingest` mid-flight. In Rust the child becomes a thread, and the protocol
   stays.
 - **The child reads by path; the builder is a pure function.** The writer
   sending the segment's records over the pipe would push tens of MiB
@@ -388,8 +394,8 @@ gregoreo doesn't delete data it can't account for (ADR 0039's stray-file
 rule, made strict for a file that looks like ours).
 
 A start is slower: recovery decodes every `.col` (the chain check, the
-catalog, the quarantine pre-pass all read every retained segment). The
-user accepted a slow start; trusting the header's chain hash without
+catalog, the quarantine pre-pass all read every retained segment). A slow
+start was accepted; trusting the header's chain hash without
 decoding every block is a later optimization.
 
 ### The hot tail: checks warm up from the newest closed segment on (narrows ADR 0029)
@@ -405,7 +411,7 @@ in.
   had got, and a compacted store would decide unlike an uncompacted one.
   By position, decisions are the same with and without compaction. It
   changes decisions for any store with more than two segments, compacted
-  or not: that is what the user decided ("checks work on fresh data").
+  or not: that is what was decided ("checks work on fresh data").
 - **Only samples are held back.** Series definitions, drops, HA leader
   changes and quarantine facts still come from the whole log: a literal
   read from the hot tail would lose series defined earlier.
@@ -432,7 +438,7 @@ in.
 
 ### The read API
 
-The spec's "series and time range in, samples out", in two layers:
+Series and time range in, samples out, in two layers:
 
 - **`TenantLog.read_series(series_ids, start_ts, end_ts) ->
   Iterator[tuple[int, int, float]]`**: `(series_id, timestamp, value)` of
@@ -458,6 +464,13 @@ Options rejected:
   shows, but a `.col` would then be read as a k-way merge of every
   asked series' blocks rather than one pass over its index; a caller that
   wants time order sorts the samples it asked for.
+
+Dropped series (ADR 0030) stay in a `.col`'s blocks until their segment
+is deleted, as they stay in a `.seg`; the store's read leaves them out
+through the registry. The read API runs in-process for now. A consistent
+view for a reader in another process (the query process) during a commit
+or a retention delete is that process's design problem; the commit order
+leaves it open by deleting the `.seg` last.
 
 How each form is read:
 
@@ -490,8 +503,8 @@ bringing a series back). A `.seg` gives both by reading it. A `.col` gave
 both by `expand`, which decodes every block: 1.66 s for an 8 MiB segment,
 against 0.31 s for the same segment as a `.seg` (see "Measurements"). Every
 deleted segment is a `.col` now, so every TTL or disk-limit deletion
-stalled ingestion and checks that long, the spec's anti-goal (a late
-alert).
+stalled ingestion and checks that long: a late alert, which compaction
+must never cause.
 
 So a `.col` is **skimmed** (`compacted.skim`): the newest time per series
 comes from the index (each series' last block's `MAX_TS`; a series' blocks
@@ -518,14 +531,14 @@ blocks, and so the chain hash, which is over the rebuilt records.
   damaged files: it may accept one `expand` refuses (a block forged past
   the hash), never refuse one `expand` accepts, and on those it agrees.
 
-### `serve` binds before its writer starts
+### `ingest` binds before its writer starts
 
-`serve` posts one `maybe_start` as it starts, for a backlog the last run
+`ingest` posts one `maybe_start` as it starts, for a backlog the last run
 left, so the writer can run a posted item before any request reaches it.
 A failure there (a disk error creating the `.col`) is a log failure, and
 the fail-stop shuts the server down; with the server not bound yet, there
 was none to shut down, and the process stayed up, failed, answering 503,
-never exiting 70. So `serve` binds its server first, then starts the
+never exiting 70. So `ingest` binds its server first, then starts the
 writer, then posts. Options were a fail-stop that handles a missing server
 by exiting on its own (a second exit path, which would skip answering
 what waits and joining the handlers) or this, one order. Connections that
@@ -560,7 +573,7 @@ the process (ADR 0036's amendment: data-oriented design):
 `tests/containers/test_compacted_size.py`: a real Prometheus (v3.17.0)
 scrapes a real node_exporter (v1.13.1, 641 series of the Podman VM's
 Linux host, counters and gauges as a machine has them) every second and
-remote writes to gregoreo, which compacts in the background as `serve`
+remote writes to gregoreo, which compacts in the background as `ingest`
 does. For each `.col`, the test prints the `.seg` it replaced and itself:
 the same segment in both forms. The `.seg`'s bytes are `end - start`; the
 `.col`'s are its file size; both whole files, head and snapshot included.
@@ -586,7 +599,8 @@ over few samples, and the head and streams are about a fifth of the file.
   below the 8 MiB figure. Not measured at 64 MiB: a segment takes about
   70 minutes to fill at this rate, and the first `.col` needs three.
 - **In the range of Prometheus' and VictoriaMetrics' 1 to 2 bytes per
-  sample**, the target the spec named, losslessly, NaN payloads included.
+  sample**, the target set for compaction, losslessly, NaN payloads
+  included.
 - **The all-raw value mode isn't needed here.** For every block of the
   8 MiB run, an all-raw encoding (8 bytes a value, the same timestamps,
   zstd) would be smaller for 317 of 1,923 blocks and save 0.7% of the
@@ -687,8 +701,8 @@ from this description):
   thread**: a spawn of a fresh Python interpreter, about 1.5 ms measured,
   once per pool (the first job, and after a timeout or a broken pool).
 - **A start decodes every `.col`.** Slower starts, accepted.
-- **`serve` runs a second Python process** from its first compaction on;
-  it exits with `serve`, a `kill -9` included (it waits on its parent).
+- **`ingest` runs a second Python process** from its first compaction on;
+  it exits with `ingest`, a `kill -9` included (it waits on its parent).
 - **Checks warm up from the hot tail only**, for every store with more
   than two segments (above, and docs/gotchas.md).
 - **A stuck segment holds back the whole backlog**, visible only in the

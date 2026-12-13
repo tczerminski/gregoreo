@@ -30,8 +30,8 @@ checkout first on `sys.path`, whatever PYTHONPATH says: `gregoreo` in the
 line is how to tell which code was measured.
 
 What it leaves out, and why:
-- `.seg` segments only, never compacted: compaction runs in `serve`'s
-  writer and child (application/compactor.py), not in the store, and the
+- `.seg` segments only, never compacted: compaction runs in `ingest`'s
+  writer and child (gregoreo/infrastructure/compactor.py), not in the store, and the
   bench drives the store alone. A start before local recovery expands
   every `.col` it reads, so compacted segments would cost it more, not
   less: the numbers here are its lower bound.

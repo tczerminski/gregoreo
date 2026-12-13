@@ -1,6 +1,6 @@
 """The audit log: every domain fact but raw data, kept past retention (docs/adr/0031).
 
-The spec in one line: whatever the WAL ages out, `audit()` still says what
+The rule in one line: whatever the WAL ages out, `audit()` still says what
 was decided, dropped, configured, forced and delivered, with labels, never
 bare IDs; and a crash between the WAL and the audit loses nothing and
 repeats nothing.

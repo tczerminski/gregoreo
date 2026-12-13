@@ -22,12 +22,12 @@ def open_tenant_store(
 ) -> TimeSeriesStore:
     """The composition root: a tenant's store over a medium, recovered on construction.
 
-    `TenantLog` over `medium` (a `DiskMedium` in production, docs/superpowers/
-    specs/2026-12-12-disk-medium-design.md): segments of `config.segment_size`,
-    the series catalog, a snapshot at each segment's start and the audit log
-    (docs/adr/0025, 0027, 0031). `config.retention` is the TTL and disk limit
-    (docs/adr/0029), `config.ha` the HA pairs policy (docs/adr/0034), and
-    `config.checks` the projections the store runs, before `projections`.
+    `TenantLog` over `medium` (a `DiskMedium` in production, docs/adr/0039):
+    segments of `config.segment_size`, the series catalog, a snapshot at each
+    segment's start and the audit log (docs/adr/0025, 0027, 0031).
+    `config.retention` is the TTL and disk limit (docs/adr/0029), `config.ha`
+    the HA pairs policy (docs/adr/0034), and `config.checks` the projections
+    the store runs, before `projections`.
 
     A config other than the one the log last applied recovers as on the
     model: the store writes a ConfigApplied for changed checks, and a new
@@ -38,7 +38,7 @@ def open_tenant_store(
     `Silent` as the default (what `TimeSeriesStore` does for tests), None
     passed through to it, or neither (this): `Silent` marks every decision
     delivered to nobody, which is permanent, so the root makes the caller
-    say what delivers (`serve` passes `Refusing`, application/delivery.py).
+    say what delivers (`ingest` passes `Refusing`, application/delivery.py).
 
     A `Config`'s checks are stateful (each check keeps its series' states,
     `SeriesCheck._states`, and its alerts): a store replays the log into
@@ -54,7 +54,7 @@ def open_tenant_store(
     flag points), or this: one rule, the opener closes, as for any file.
     """
     if notifier is None:
-        raise TypeError("open_tenant_store needs a notifier; serve uses Refusing")
+        raise TypeError("open_tenant_store needs a notifier; ingest uses Refusing")
     return _open(
         medium,
         [*config.checks, *projections],
@@ -143,7 +143,7 @@ class LogKeptMoving(Exception):
     refusal (a damage hiding behind the movement is still named).
 
     Not a WalCorrupted: nothing is known to be damaged, and a caller that
-    treats WalCorrupted as "page a human" must not page for a busy `serve`.
+    treats WalCorrupted as "page a human" must not page for a busy `ingest`.
     """
 
 
@@ -180,7 +180,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     """Read the whole retained log as a full-read start does, changing nothing;
     WalCorrupted, naming the segment and the check, on any mismatch.
 
-    `gregoreo verify` (local recovery, "Settled after the builder check" 4).
+    `gregoreo verify` (docs/adr/0042, "`gregoreo verify`").
     A start reads the hot tail and checks every older segment by name, form
     and size only; this reads every one: its records, its chain hash, a
     `.col`'s physical hash, the catalog against them, every snapshot's HA
@@ -194,7 +194,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     read-only store, so it accepts exactly what a full-read start accepts.
 
     `medium`: a read-only `DiskMedium` in production, which writes nothing
-    and takes no lock, so this runs beside `serve`. The logs it opens are
+    and takes no lock, so this runs beside `ingest`. The logs it opens are
     read-only too, so no medium is written, the model's included.
     LogNotCreated when there is no log to verify: a medium that holds none
     of the log's files (no catalog, no audit log, no segment), or a log
@@ -203,8 +203,8 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     medium that holds the log's other files but lost its segments is a log
     that lost data: WalCorrupted, as a start of it says.
 
-    Beside `serve`, the log moves under the read: retention deletes the
-    oldest segment, a compaction retires a `.seg`, a restart of `serve`
+    Beside `ingest`, the log moves under the read: retention deletes the
+    oldest segment, a compaction retires a `.seg`, a restart of `ingest`
     deletes an aborted `.col` or a stale catalog generation. Two rules:
 
     - A segment the pass opened, so read whole (an open file stays readable
@@ -213,7 +213,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
       of the directory as it is) says a fact made it go: the segment lies
       below every one the log retains now (a RetentionForced deletes the
       oldest), or it is listed compacted where the pass read its `.seg` (a
-      SegmentCompacted). Not read again: every pass beside a busy `serve`
+      SegmentCompacted). Not read again: every pass beside a busy `ingest`
       meets this, retention and compaction run every hour, and a full read
       of a month's log takes longer than that. If that second read meets a
       file listed and then gone (a deletion in progress, `_MOVING`), it has
@@ -230,7 +230,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
 
     Options were trusting any segment that vanished (an operator's `rm`
     would pass as retention), refusing every pass that met a deletion
-    (verify could never finish beside a busy `serve`), or these: a segment
+    (verify could never finish beside a busy `ingest`), or these: a segment
     the manifest lists is accepted as gone only when a durable fact says it
     went, and a file no manifest entry or fact needs only when a local start
     would accept the directory without it.
@@ -242,7 +242,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     # recovery decides, as a start would: a directory that lost every
     # segment beside a catalog of definitions is corruption (65) to both.
     # Options were "no segment" (what this was: `verify` said "no log",
-    # exit 2, where `serve` refused the same directory as corrupted, so a
+    # exit 2, where `ingest` refused the same directory as corrupted, so a
     # wrapper tolerating 2 for tenants not created yet passed over the
     # worst loss there is) or this.
     if not medium.names():
@@ -279,12 +279,12 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         #   directory as it is now: a local start would. That is a writer
         #   deleting by its own rules without changing the manifest (a
         #   retire whose fact was read already, an aborted compaction's
-        #   `.col`, a stale catalog generation; a restart of `serve` during
+        #   `.col`, a stale catalog generation; a restart of `ingest` during
         #   verify deletes the last two). An operator's `rm` of a file the
         #   manifest lists is still refused, by that second read.
         # A second read that refuses is no evidence: the pass's refusal
         # stands. Options for the missing file were the manifest alone (what
-        # this did: a false corruption beside every restart of `serve`),
+        # this did: a false corruption beside every restart of `ingest`),
         # also comparing the catalog generation (it misses the `.col` and
         # the retire) or this, at the cost of accepting an `rm` of a file no
         # fact or manifest entry needs, which a writer would delete anyway.
@@ -301,7 +301,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
                 f"{failure.filename}: listed, then missing when read, and no fact says it went"
             ) from failure
         raise failure
-    # With the last refusal: beside a busy `serve` every pass may see the log
+    # With the last refusal: beside a busy `ingest` every pass may see the log
     # move, and a real damage must still be named.
     raise LogKeptMoving(
         f"the log changed under verify {retries} times; run it again (the last pass: {failure})"

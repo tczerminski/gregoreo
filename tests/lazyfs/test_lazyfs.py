@@ -1,4 +1,4 @@
-"""Power cuts over LazyFS, in a Linux container (spec 2026-12-12-disk-medium-design.md).
+"""Power cuts over LazyFS, in a Linux container (docs/adr/0039).
 
 How to run (deselected by default: `addopts` has `-m "not ... lazyfs"`):
 

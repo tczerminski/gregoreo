@@ -172,7 +172,7 @@ CPU in millicores / median detection latency:
 ## Disk medium (2026-12-12)
 
 ADR 0039 replaced the single WAL file under `bench/stack_node.py` with
-the one write path `serve` runs: `open_tenant_store` over a `DiskMedium`.
+the one write path `ingest` runs: `open_tenant_store` over a `DiskMedium`.
 Each process now keeps `wal/*.seg` segments with a snapshot at each
 segment's start, the series catalog and `audit.log`. It also makes the
 directory syncs and the extra syncs ADR 0039 adds. The benchmark is rerun
@@ -291,9 +291,9 @@ per-segment rows are in ADR 0040, "Measurements".
   `F_FULLFSYNC` per segment at the 64 KiB record target, spread over
   slices of at most four records between batches. 16 KiB doubles it, 4 KiB
   makes it about eight times, so 64 KiB stays.
-- **The stack node now compacts, as `serve` does; not rerun yet.**
+- **The stack node compacts, as `ingest` does.**
   `bench/stack_node.py` passes `disk_compactor` to `serve`, as `python -m
-  gregoreo serve` does, so the benchmarked gregoreo is the one shipped:
+  gregoreo ingest` does, so the benchmarked gregoreo is the one shipped:
   its spawned builder, the writer's `.col` syncs, and the disk they save.
   And the meter (`bench/stack.py`, `_Meter`) now counts each measured
   process's whole tree, CPU and RSS, so the builder child (and
@@ -303,5 +303,65 @@ per-segment rows are in ADR 0040, "Measurements".
   child that exits inside the window undercounts. The quick preset writes
   only about 0.65 MB, which never rolls at the default 64 MiB, so its
   disk column stays all `.seg` until a run long enough to fill three
-  default segments; the next CI run on master measures the rest. Not
-  rerun locally.
+  default segments. The CI run on master at `b8cd80e` (STACK.md as
+  published by `b1f7113`) is the first with the compactor; it wrote at
+  most 123.5 MiB per configuration, so no run closed more than one 64 MiB
+  segment, the hot tail kept it as WAL, and nothing was compacted: its
+  disk and CPU columns hold the compactor's cost when idle, not a
+  compaction's.
+
+## Where ingest's CPU goes (2026-12-13)
+
+The stack run at `b8cd80e` (STACK.md as published by `b1f7113`) splits
+gregoreo's CPU in two. At N=100,000 series and K=100 checks, alerting adds
+64.7 millicores to gregoreo against vmalert's 79.7 on VictoriaMetrics: the
+checks in the write path cost less than a poller. The gap between the
+stacks is ingest: gregoreo stores the same input at 251 millicores with no
+checks (K=0), VictoriaMetrics at 11.2. So the question was where ingest's
+CPU goes.
+
+**How it was measured.** `python -m bench.ingest_profile` (defaults: 20,000
+series of 4 labels, 10 scrapes, 2,000 series per request, so 100 remote
+write requests and 200,000 samples). It encodes the bodies as Prometheus
+does (protobuf in snappy, `bench/remote_write_client.py`), then under
+cProfile does what `ingest`'s handler does with each, minus HTTP:
+`decode_write_request`, then `append_batch` on a store over a `DiskMedium`
+in a temporary directory, with no checks. The store's clock is set past
+every scrape: with the wall clock the samples, stamped in 2027, would be
+refused as from the future, and a refusal is cheaper than a write (that
+mistake makes decoding look like 91% and protobuf like 85%). Apple M3 Pro,
+36 GiB, macOS, Python 3.14.5; 12.8 s wall under the profiler.
+
+| part (cumulative, so they overlap) | share of profiled time |
+|---|---|
+| `decode_write_request`, whole | 67.4% |
+| of it, the protobuf decoded by hand (`remote_write.decode`) | 62.4% |
+| of it, snappy (`snappy.decompress`) | 2.7% |
+| of it, label normalization (`to_samples`) | 2.3% |
+| `append_batch` (series, WAL encoding, sync, registry) | 35.3% |
+
+The top of the profile by own time is the protobuf decoder's small
+functions: `varint` (6.2 million calls), `_label`, `_time_series`,
+`length_delimited`, `_take`, `field`, `at_end`.
+
+**cProfile's caveat.** It adds a fixed cost to every Python call, so code
+made of many small calls looks heavier than it is, and the hand-written
+decoder is exactly that. Its attribution is not exact either: decode and
+`append_batch`, which never call each other, sum to 103%. The shares are a
+map of where the calls go, within a few percent, not a stopwatch.
+
+**Conclusion.** Alerting is not where gregoreo loses to the Go stack;
+ingest is, and about two thirds of ingest is decoding remote write, nearly
+all of it the protobuf decoded by hand in Python. Snappy and the label
+rules are small. Options, none taken here (ADR 0022: the Python version is
+the readable reference, not the fast one):
+
+- **A label cache keyed by the raw label bytes.** A series resent every
+  scrape has the same bytes each time, so its labels would be decoded once
+  and looked up after, as the text parser's cache already does for its
+  lines.
+- **Remote write 2.0's symbol table.** Each label string is sent once per
+  request and referenced by number, so far fewer strings are decoded.
+  gregoreo answers 2.0 with 415 today (ADR 0033).
+- **A decoder in Rust** (ADR 0036), where a varint is a few instructions,
+  not a Python call.

@@ -1,11 +1,10 @@
 """The open problems of a store: a projection fed by the problem facts.
 
-docs/superpowers/specs/2026-12-11-problems-as-facts-design.md. A problem is
-opened by a fact in the log (CheckQuarantined, DeliveryFailing) and closed by
-one (DeliveryRestored, or the ConfigApplied that drops a quarantined
-identity), live and on replay alike, so a restarted store has the problems
-the log says it has. Nothing here reads a clock or decides anything: `/status`
-and the audit are views of what these facts say.
+docs/adr/0038. A problem is opened by a fact in the log (CheckQuarantined,
+DeliveryFailing) and closed by one (DeliveryRestored, or the ConfigApplied that
+drops a quarantined identity), live and on replay alike, so a restarted store
+has the problems the log says it has. Nothing here reads a clock or decides
+anything: `/status` and the audit are views of what these facts say.
 """
 
 from collections.abc import Iterable, Mapping
@@ -140,7 +139,7 @@ class Problems:
                 # The quarantine of an identity the config no longer runs is
                 # over: the check is gone. Its frozen alerts are closed by
                 # the same config's CheckRemoved, so no closing fact of its
-                # own is needed (the spec: "no new closing fact").
+                # own is needed (docs/adr/0038).
                 kept = set(identities)
                 self._open = {
                     key: problem

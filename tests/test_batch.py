@@ -237,9 +237,9 @@ def test_a_sample_the_log_cannot_encode_leaves_its_series_clock_alone():
     assert latest == Sample(7, 0.5)
 
 
-# Idempotent retries (docs/superpowers/specs/2026-12-11-remote-write-design.md,
-# "Idempotent retries"): Prometheus resends a whole batch after a timeout or a
-# 5xx, so a sample already written must be accepted again without a trace.
+# Idempotent retries (docs/adr/0033, "Idempotent retries"): Prometheus resends
+# a whole batch after a timeout or a 5xx, so a sample already written must be
+# accepted again without a trace.
 
 STALE_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]
 OTHER_NAN = struct.unpack("<d", struct.pack("<Q", 0x7FF8000000000001))[0]

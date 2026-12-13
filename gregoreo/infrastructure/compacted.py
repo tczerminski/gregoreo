@@ -1,12 +1,11 @@
 """The `.col` format: a closed WAL segment as columns, and back (segment compaction).
 
-docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
-compacted segment" and "Lossless, proven by the builder". Pure functions
-over records: `build` turns a closed segment's records into a `.col` file's
-records, `expand` turns those back into the segment's records, byte for
-byte and at their LSNs. Writing them to a medium, and when, is the log's
-business (tenant_log), not this module's: it imports nothing from tenant_log,
-which will import it.
+docs/adr/0040, "The `.col` is a record file, appended by the writer" and
+"Lossless, proven by the builder". Pure functions over records: `build` turns a
+closed segment's records into a `.col` file's records, `expand` turns those
+back into the segment's records, byte for byte and at their LSNs. Writing them
+to a medium, and when, is the log's business (tenant_log), not this module's:
+it imports nothing from tenant_log, which will import it.
 
 A `.col` is a record file like a segment, every record under the same CRC
 and the same 64 KiB cap (MAX_PAYLOAD_SIZE). Its offsets are its own, from 0;
@@ -118,7 +117,7 @@ MAX_BLOCK_SAMPLES = 4096
 #   own per kind of file, where the WAL keeps MAX_PAYLOAD_SIZE as its safety
 #   cap (LEN is a u32; the cap bounds what recovery allocates for one record);
 # - a medium capability for unsynced appends (2 fsyncs a file): a new medium
-#   capability, which the spec rules out; deferred.
+#   capability, which the record-file form exists to avoid; deferred.
 # Why 64 KiB was chosen, measured on real data (docs/adr/0040,
 # "Measurements"): an 8 MiB segment of node_exporter samples makes a `.col`
 # of 13 to 14 records, 33 to 41 ms of fsyncs per roll on an M3 Pro
@@ -398,7 +397,7 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
     last. ValueError if it is not the segment of `log_id` at `start`;
     WalCorrupted if its records don't decode; CompactionFailed if the
     result doesn't expand to exactly `records` (the builder's own check,
-    the spec's "Lossless, proven by the builder").
+    docs/adr/0040, "Lossless, proven by the builder").
     """
     # As tuples of bytes, whatever sequence and buffer type the caller read
     # them as: the check at the end compares with ==, and a list or a
@@ -507,7 +506,7 @@ def build(log_id: bytes, start: int, records: Sequence[tuple[int, int, bytes]]) 
 def build_from_path(path: str, log_id: bytes, start: int) -> Built:
     """`build` over the closed segment file at `path`: what the compaction child runs.
 
-    The child process of `serve` (compactor.py) gets this function, the
+    The child process of `ingest` (compactor.py) gets this function, the
     path of `wal/<start>.seg` and the log's id; it reads the file, builds,
     and sends the `Built` back. Module-level and with plain arguments, so a
     spawned child can unpickle it by name.
@@ -519,8 +518,8 @@ def build_from_path(path: str, log_id: bytes, start: int) -> Built:
     opens the file read-write (and creates it if retention deleted it in
     the meantime), and whose non-strict recover syncs (docs/adr/0039): a
     second process that may write or sync a segment is a second writer on
-    the medium, which the spec rules out ("Only the writer thread changes
-    the medium"). Or this.
+    the medium, which docs/adr/0040 rules out (only the writer thread
+    changes the medium). Or this.
 
     Read whole: a segment is at most `segment_size` (64 MiB by default), in
     the child's memory, not the writer's; the records are then held once
@@ -660,15 +659,14 @@ def read_tail(read: ReadFrom, end: int) -> ColIndex:
     records it points at, and COL_HEADER. WalCorrupted if they aren't there
     or don't decode.
 
-    What a selective read reads before any block: the header, the index and
-    the end, never the blocks or the other streams. The spec left open how
-    the last record is found ("by scanning or by a fixed-size COL_END read
-    from the file's end"). Options were scanning the file to its end (every
-    record read, blocks included, to find the last: the whole file per
-    query), keeping every `.col`'s index in memory from recovery on (a few
-    MiB per 100k series per segment, and a second place the index lives),
-    or this: COL_END is fixed-size, so its offset is the file's end minus
-    its size, and the medium reads from an offset.
+    What a selective read reads before any block: the header, the index and the
+    end, never the blocks or the other streams. Options for finding the last
+    record were scanning the file to its end (every record read, blocks
+    included, to find the last: the whole file per query), keeping every
+    `.col`'s index in memory from recovery on (a few MiB per 100k series per
+    segment, and a second place the index lives), or this: COL_END is
+    fixed-size, so its offset is the file's end minus its size, and the medium
+    reads from an offset.
 
     Checked as `read_index` checks it (no physical hash: a selective read
     checks what it reads by its records' CRCs), with one bound of its own:
@@ -874,7 +872,7 @@ def skim(col: Iterable[tuple[int, int, bytes]]) -> Skimmed:
     334,720 samples), where deleting the same segment as a `.seg` takes
     0.31 s and skimming its `.col` 0.12 s (docs/adr/0040, "Measurements").
     Retention runs between batches, so that was a writer stall per deleted
-    segment, which the spec rules out.
+    segment, and compaction must never stall the writer (docs/adr/0040).
 
     Checked, as `expand` checks them: the file (complete, each record at its
     offset, the physical hash, the header against the segment's), its

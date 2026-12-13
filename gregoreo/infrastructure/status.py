@@ -1,6 +1,6 @@
 """`GET /status`: the open problems as JSON, 200 when there are none, 503 when any.
 
-docs/superpowers/specs/2026-12-11-problems-as-facts-design.md, "`GET /status`".
+docs/adr/0038, "`GET /status`".
 `/health` says whether the process is up; `/status` whether gregoreo is doing
 its job. The admin API is our own, not Prometheus-compatible.
 
@@ -31,9 +31,9 @@ _DELIVERY_REMEDY = (
 def render_status(view: StatusView) -> tuple[int, bytes]:
     """(HTTP status, body): 200 and "ok" with no problem, 503 and "degraded" with any.
 
-    Keys in the spec's order (dicts keep insertion order, and json.dumps
-    writes them so). The problems in the view's order, which is by `since`
-    (Problems.open): the first is usually the cause of those after it.
+    Keys in the order docs/adr/0038 lists them (dicts keep insertion order, and
+    json.dumps writes them so). The problems in the view's order, which is by
+    `since` (Problems.open): the first is usually the cause of those after it.
     """
     body = {
         "status": "degraded" if view.problems else "ok",
@@ -55,7 +55,7 @@ def _problem(problem: Problem, view: StatusView) -> dict[str, object]:
         impact = f"the check is blind; {_count(frozen, 'open alert')} frozen"
         # rearm_check has no implementation yet: listed, so a person (and
         # later an agent, through MCP) knows what would fix it, and marked
-        # unavailable, so a client never has to guess (the spec, "remedy").
+        # unavailable, so a client never has to guess (docs/adr/0038).
         remedy = {
             "text": _QUARANTINE_REMEDY,
             "actions": [{"action": "rearm_check", "check": problem.subject, "available": False}],
@@ -97,7 +97,7 @@ def _count(n: int, noun: str) -> str:
 
 
 def _iso(wall_ms: int) -> str:
-    """ISO-8601 UTC, to the second, `Z` for UTC: the spec's form. Cut, not rounded:
+    """ISO-8601 UTC, to the second, `Z` for UTC (2026-12-11T14:02:11Z). Cut, not rounded:
     a time shown is never later than the fact's. A time datetime cannot show
     (before year 1, after 9999) is the stored ms, as a decimal string."""
     # The fact's `at` is the writer's clock, an int64 the log keeps as given:
@@ -120,14 +120,13 @@ def _value(value: float) -> float | str:
     them, "NaN", "+Inf", "-Inf".
 
     JSON has no NaN (and a sample's value may be one: a staleness marker is).
-    Options were null (then null means both "no value" and NaN, and which
-    NaN it was is lost anyway), null plus a second field with the text (two
-    keys for one value), always a string, as Prometheus' query API does
-    (every client would parse a number out of "0.42", and the spec shows a
-    number), or a number when it is one and Prometheus' string when it is
-    not (this): the common case as the spec shows it, and the rare one in
-    the spelling a Prometheus user knows. Which bits a NaN had is not shown;
-    the fact keeps them (QuarantineCause).
+    Options were null (then null means both "no value" and NaN, and which NaN
+    it was is lost anyway), null plus a second field with the text (two keys
+    for one value), always a string, as Prometheus' query API does (every
+    client would parse a number out of "0.42"), or a number when it is one and
+    Prometheus' string when it is not (this): the common case as a number, and
+    the rare one in the spelling a Prometheus user knows. Which bits a NaN had
+    is not shown; the fact keeps them (QuarantineCause).
     """
     if math.isfinite(value):
         return value

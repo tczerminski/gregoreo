@@ -1,4 +1,4 @@
-"""The disk medium: TenantLog's files in a directory (spec 2026-12-12-disk-medium).
+"""The disk medium: TenantLog's files in a directory (docs/adr/0039).
 
 What the shared contract (test_medium_contract.py) can't say, because the
 model has no directory: which directory entries are synced and when, the
@@ -484,7 +484,7 @@ def test_a_compacted_segment_on_disk_is_recovered_strict_and_unsynced(tmp_path):
     assert not [c for c in ops.calls if c[0] == "fsync" and c[1].endswith(".col")]
 
 
-# --- read-only: verify's medium, beside serve -------------------------------------------
+# --- read-only: verify's medium, beside ingest -------------------------------------------
 
 
 def _written_log(root) -> None:

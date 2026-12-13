@@ -128,7 +128,7 @@ def _wait_for(semaphore, n):
 
 @contextlib.contextmanager
 def _serving(store, **options):
-    """`serve` on a free port in a thread; shut down and joined on exit.
+    """`ingest` on a free port in a thread; shut down and joined on exit.
 
     `on_fatal` defaults to doing nothing here: a test that fails while it
     holds the writer must fail, not exit the test run (the default)."""
@@ -363,7 +363,7 @@ def test_a_batch_takes_what_waits_up_to_the_cap():
 def test_the_defaults():
     writer = Writer(open_memory_store(MemoryMedium()))
     assert (writer.max_queue, writer.max_batch_samples) == (MAX_QUEUE, MAX_BATCH_SAMPLES)
-    assert (MAX_QUEUE, MAX_BATCH_SAMPLES) == (64, 50_000)  # the brief's values
+    assert (MAX_QUEUE, MAX_BATCH_SAMPLES) == (64, 50_000)  # the values writer.py argues for
     writer.stop()
 
 
@@ -948,8 +948,7 @@ def test_concurrent_parses_share_the_cache_safely():
 #
 # `Writer.post` queues an item the writer thread runs in order with batches:
 # what the Compactor uses to write a `.col` between batches with no timer
-# (docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "Compaction
-# work reaches the writer as items on its queue").
+# (docs/adr/0040: work reaches the writer as posted items, never a timer).
 
 
 class _Calls:

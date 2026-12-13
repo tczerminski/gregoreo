@@ -1,10 +1,9 @@
 """The Compactor: a closed segment built in a child, written by the writer between batches.
 
-docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
-protocol: build, verify, commit" and "Compaction work reaches the writer as
-items on its queue, not as a timer". The store's steps (begin, write, commit)
-are tests/test_compaction_store.py's; here the Compactor drives them: a
-build in an executor (a spawn process in `serve`; here mostly inline or a
+docs/adr/0040, "Who builds, who writes, who commits", with the work reaching
+the writer as posted items, never a timer. The store's steps (begin, write,
+commit) are tests/test_compaction_store.py's; here the Compactor drives them: a
+build in an executor (a spawn process in `ingest`; here mostly inline or a
 thread, for builds that don't pickle), then one posted writer item per step.
 
 What is pinned:
@@ -56,7 +55,7 @@ from gregoreo.infrastructure.tenant_log import compacted_name, segment_name
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from gregoreo.infrastructure.writer import Writer
 from tests import builds
-from tests.serve_process import ROOT, write
+from tests.ingest_process import ROOT, write
 from tests.stores import compact_inline, open_disk_store, read_segment
 from tests.test_compaction_store import (
     _SEGMENT_SIZE,
@@ -126,7 +125,7 @@ def _compacted_fully(tmp_path: Path) -> bool:
 
 
 def _wired(store, path_of, *, writer_options=None, **options):
-    """A Writer whose `after_batch` starts the Compactor's jobs, as `serve` wires them.
+    """A Writer whose `after_batch` starts the Compactor's jobs, as `ingest` wires them.
 
     `path_of`: a start to the path the build reads (`segment_path`). The
     defaults here are the deterministic ones: an inline executor; a test
@@ -200,7 +199,7 @@ def _warnings(caplog) -> list[str]:
 
 
 def test_the_defaults():
-    # The brief's values (task 8): ten minutes for a build, a minute before a
+    # The values compactor.py argues for: ten minutes for a build, a minute before a
     # retry, 256 KiB of `.col` per gap between batches.
     assert (TIMEOUT_S, RETRY_AFTER_S, SLICE_BYTES) == (600.0, 60.0, 256 << 10)
 
@@ -333,7 +332,7 @@ def test_one_job_at_a_time(tmp_path):
 
 
 def test_child_blocks_writer_answers(tmp_path):
-    # The spec's "No writer stall": a build that never returns. Every batch
+    # No writer stall (docs/adr/0040): a build that never returns. Every batch
     # is answered while it still blocks (the gate is opened only at the
     # end), and the segment stays a `.seg`. No clock: the order proves it.
     gate, entered = threading.Event(), threading.Event()
@@ -517,7 +516,7 @@ def test_a_build_that_comes_back_as_a_base_exception_is_a_warning(tmp_path, capl
 
 
 def test_a_spawned_worker_ignores_sigint():
-    # Minor 3b: Ctrl-C reaches the whole foreground process group. serve
+    # Minor 3b: Ctrl-C reaches the whole foreground process group. ingest
     # stops on it (and kills its child); the child must not die of it first,
     # nor answer a build with KeyboardInterrupt.
     pool = spawn_pool()
@@ -968,7 +967,7 @@ def test_close_kills_an_idle_spawn_worker():
 
 
 def test_disk_compactor_reads_the_segment_files_of_its_directory(tmp_path):
-    # `serve`'s composition: the path a start maps to is the file the
+    # `ingest`'s composition: the path a start maps to is the file the
     # DiskMedium wrote, absolute (the child need not share our cwd), and a
     # real spawned child builds the `.col` from it.
     store = _disk(tmp_path)
@@ -1083,7 +1082,7 @@ def test_a_posted_item_that_fails_at_start_is_fail_stop(tmp_path, monkeypatch):
 
 @pytest.mark.process
 def test_a_worker_dies_with_its_parent(tmp_path):
-    # serve exits by os._exit(70) on a log failure and may be killed -9: its
+    # ingest exits by os._exit(70) on a log failure and may be killed -9: its
     # spawned worker must not live on as an orphan (a pool's worker holds its
     # own end of the call queue, so it never sees EOF). spawn_pool's
     # initializer waits on the parent's sentinel and exits with it. And
@@ -1292,16 +1291,16 @@ def test_time_lapse_through_the_writer_long():
 
 @pytest.mark.process
 def test_serve_writes_col_files(tmp_path):
-    # `python -m gregoreo serve` with tiny segments: `.col` files appear
+    # `python -m gregoreo ingest` with tiny segments: `.col` files appear
     # (the real spawn child builds them, by path) while batches flow.
+    from tests.ingest_process import IngestProcess, series
     from tests.kill_rule import write_config
-    from tests.serve_process import ServeProcess, series
 
     config = tmp_path / "config"
     write_config(config)
     data = tmp_path / "data"
     data.mkdir()
-    process = ServeProcess(config, data)
+    process = IngestProcess(config, data)
     try:
         n = 0
 

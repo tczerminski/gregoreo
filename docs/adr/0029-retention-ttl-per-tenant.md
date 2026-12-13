@@ -17,8 +17,9 @@ possible to delete old log without losing what it decided: the catalog
 keeps every series, the newest snapshot keeps check states, owed and
 delivered notifications, open alerts and each series' newest time. What
 was missing is the policy: what goes, when, and what keeps data time from
-fooling it. Spec: "Retention" in
-docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
+fooling it. The rules it must keep: retention changes no decision of a
+check that runs throughout (see "Consequences"), and nothing is deleted
+before its TTL without a record of it in the log.
 
 ## Decision
 
@@ -37,6 +38,9 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
   (deliveries, configs only) holds no data the TTL protects and goes with
   its neighbours. Each segment's newest sample time is tracked as samples
   are written and read back on recovery (`SegmentInfo.newest_timestamp`).
+- **Owed notifications don't block a deletion.** They are in the
+  snapshot (ADR 0027), so a notifier that is down for a week needs no old
+  segment; this is the reason they are in the snapshot.
 - **Wall clock against data time.** Retention compares a segment's newest
   sample (data time) with the wall clock. Checks keep deciding in data
   time only (ADR 0005): retention is an operational policy, not a
@@ -52,7 +56,7 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
 - **RAM.** After the pass, samples older than `wall clock - TTL` leave the
   registry. Definitions stay, and each series' newest time, so a late
   sample is still refused and a series keeps its ID.
-- **Disk limit, off by default** (`max_disk_bytes`, the user's option B).
+- **Disk limit, off by default** (`max_disk_bytes`, option B).
   Over it, the oldest closed segment is deleted even within its TTL (the
   newest closed one too, the active one never, so it is a target, not a
   quota), like Prometheus' `retention.size` taking precedence over
@@ -78,6 +82,10 @@ docs/superpowers/specs/2026-12-10-retention-snapshots-design.md.
 - **The forced deletion's record.** After the delete (a crash in between
   deletes data with no trace of why) or before it, completed on recovery
   (chosen: the WAL's own discipline, intent first).
+- **Rolling a segment by age as well as by size.** Rejected: it brings
+  nothing without a "deleted within N days" guarantee to go with it, and
+  can be added later. Segments roll by size only, hence "Eviction happens
+  only at a roll" below.
 - **Tracking a segment's newest sample.** In its header (known only once
   the segment is closed, and a header can't be rewritten without breaking
   the hash chain), rereading the segment when retention asks (a decode of

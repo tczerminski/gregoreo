@@ -1,5 +1,5 @@
 """A crash at every write where a segment is rolled, deleted or compacted, and the
-manifest still matches the files (local recovery, "Settled after the builder check" 3).
+manifest still matches the files (docs/adr/0042, "Every deletion is a fact before its file goes").
 
 The scenarios run a store through steps: writes (some of which roll, and
 at a roll retention deletes, a TTL's or a disk limit's), clock moves and a
@@ -16,7 +16,7 @@ the store's answers after each step. After each crash the rule is:
   refused), decided without writing it.
 
 The restart's log is a parameter (RESTARTS): the full read, and the local
-start (local recovery, "Recovery"), which reads the hot tail alone and is
+start (docs/adr/0042, "The local start, step by step"), which reads the hot tail alone and is
 held to the same sweeps, and, at every crash point, to the full read's
 answers on a copy of the crashed medium or directory.
 """

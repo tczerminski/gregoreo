@@ -1,6 +1,6 @@
 """Retention: a tenant keeps its data for a TTL, then segments go (docs/adr/0029).
 
-The spec in one line: retention changes no decision but one. A store that
+The rule in one line: retention changes no decision but one. A store that
 deletes segments past its TTL notifies exactly what a store that keeps
 everything does, and restarts into the same state; the exception is a TTL
 drop (docs/adr/0030), which closes the alert of a series that went quiet,
@@ -271,8 +271,8 @@ def test_without_retention_nothing_is_deleted():
         s.append(CPU, 3, 1.0)
         assert len(s._log.segments()) == 4
         assert [x.timestamp for _, _, x in s.read_series(CPU, 0, 10)] == [1, 2, 3]
-        # Memory is the hot tail all the same (local recovery, "Design
-        # (decided)" 1): the newest closed segment holds 3, the log the rest.
+        # Memory is the hot tail all the same (docs/adr/0042, "Memory is the
+        # hot tail"): the newest closed segment holds 3, the log the rest.
         assert [x.timestamp for x in s._registry.get(Labels.of(CPU)).samples] == [3]
 
 
@@ -1339,11 +1339,10 @@ def test_a_nan_value_keeps_a_check_s_memory_past_the_ttl():
     # snapshot section carries it. A new check's warm-up can't see that
     # sample. Not a bug, the limit of warm-up.
     #
-    # Before, that limit was the TTL: without retention the new check
-    # replayed the 99 and fired. Checks now warm up from the hot tail
-    # (segment compaction spec, "Settled after the revisit's builder
-    # check", first bullet), so the limit is the last two segments, the same
-    # with or without retention: retention never deletes them.
+    # Before, that limit was the TTL: without retention the new check replayed
+    # the 99 and fired. Checks now warm up from the hot tail (docs/adr/0040,
+    # "The hot tail"), so the limit is the last two segments, the same with or
+    # without retention: retention never deletes them.
     values = [99.0, math.nan, math.nan, math.nan, math.nan, math.nan]
     states = []
     for retention in (None, Retention(ttl_ms=2)):

@@ -15,10 +15,12 @@ commands from `TimeSeriesStore`.
 | 🟩 green | read model: what you can ask | `latest`, `pending`, `audit` |
 | 🧍 pale yellow | actor | Prometheus / vmagent, operator, receiver |
 
-A dashed border means planned, not built yet: escalations, downsampling
-and the whole query side (ADR 0032).
+A dashed border means planned, not built yet: escalations, cold storage,
+the `compact`, `downsample`, `audit` and `deliver` processes reporting events to `ingest`, decisions recorded as
+WAL events, hash-linked audit chunks, and the whole query side (ADR 0032,
+ADR 0019 and ADR 0031, amendments of 2026-12-13).
 
-The big picture, both processes on one page, is in the README.
+The big picture, every process on one page, is in the [README](../README.md#architecture).
 
 ```mermaid
 flowchart LR
@@ -102,6 +104,10 @@ flowchart LR
 
 At least once (ADR 0006). Who was told, how, where and when is a domain
 fact (ADR 0017), so delivery progress lives in the log, not in a file.
+Planned: delivery moves to its own `deliver` process, which reads decisions
+from the WAL's tail and reports `Delivered` back to `ingest`, the single
+writer. That keeps every wall-clock timer (retries, later escalations) out
+of `ingest`, which runs on data time (ADR 0032's amendment of 2026-12-13).
 
 ```mermaid
 flowchart LR
@@ -217,6 +223,12 @@ items on its queue, between batches, never on a timer. The order on the
 medium is the invariant: the `.col` complete and synced, then the fact,
 then the `.seg`'s delete.
 
+Planned (ADR 0032's amendment of 2026-12-13): compaction moves out of
+`ingest` into a `compact` process of its own, which builds the `.col`
+from the closed `.seg` on disk. `ingest` stays the only WAL writer and
+records its `SegmentCompacted`, so every change to the set of segments is
+still a fact in the one log.
+
 ```mermaid
 flowchart LR
   roll[roll]:::command --> next{{"after a batch or a job's end: an older .seg than the newest closed one → compact it, oldest first, one at a time"}}:::policy
@@ -234,6 +246,8 @@ flowchart LR
   recovery([restart]):::actor --> settle{{"a durable fact, or the manifest standing for it → the .col holds; no fact → the .seg holds; the other form goes in finish_recovery; a .col older than the hot tail is not read"}}:::policy
   cold[cold storage uploads the .col]:::planned
   compacted -.-> cold
+  compactp[gregoreo compact: its own process builds the .col; ingest records SegmentCompacted]:::planned
+  compactp -.-> compacted
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -256,6 +270,15 @@ exists, is in by default). The store writes it after the WAL, synced,
 before the caller hears; after a crash, recovery derives the missing
 entries again from the log and appends those the audit lacks.
 
+Planned (ADR 0031's amendments of 2026-12-13): every event goes into the
+WAL, decisions included, each `AlertTransition` with a reference to its
+deciding sample in the same record. A separate `audit` process reads
+closed segments and copies the events, without samples, into audit chunks
+linked by hashes; for each decision it resolves the reference to the
+sample's labels, value and time, so entries still read on their own. Its
+progress comes back to `ingest` as a fact, and retention waits for it. On
+replay, `ingest` compares each recomputed decision with the recorded one.
+
 ```mermaid
 flowchart LR
   facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · HaLeaderChanged · HaConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
@@ -265,6 +288,9 @@ flowchart LR
   auditlog --> audit[audit]:::read
   auditor([auditor]):::actor --> audit
   hold{{"a segment the audit hasn't reached is never deleted"}}:::policy --> auditlog
+  walev[AlertTransition in the WAL, with a reference to its sample]:::planned -.-> auditp[gregoreo audit: copies the events, resolves each sample]:::planned
+  auditp -.-> chunks[audit chunks, each with the hash of the one before]:::planned
+  auditp -.->|progress as a fact| hold
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -317,7 +343,7 @@ manifest without reading it, repairs the medium once nothing can refuse it
 any more, and only then writes: first what replay owes the audit and
 retention, then the missing facts, then this start's configs, then the first
 delivery round, with no roll (`TimeSeriesStore.__init__`, in this order).
-`gregoreo verify` reads everything a start skips, read-only, beside `serve`:
+`gregoreo verify` reads everything a start skips, read-only, beside `ingest`:
 
 ```mermaid
 flowchart LR
@@ -347,19 +373,18 @@ flowchart LR
 ## 9. Downsample (planned)
 
 Dashboards over a quarter or a year read aggregates, not raw samples
-(spec 2026-12-10, "Later"; ADR 0019, 0029). The downsampler is an internal
-consumer of closed segments, like the audit: retention waits for it. Its
-blocks outlive raw segments, so they become a source of truth of their
-own and get their own ADR. Which process runs it, `serve` or `query`,
-is decided with that ADR: retention in `serve` must know how far it got.
+(ADR 0019's amendment of 2026-12-13). The aggregates are built by their
+own process, `downsample`, from closed segments' `.col`. `query` reads them,
+and `ingest` never knows they exist. They are derived data: rebuilt from the
+raw segments while retention keeps those, so they hold no retention back.
+Checks never read stored data, so nothing here can change an alert.
 
 ```mermaid
 flowchart LR
-  roll[roll]:::command --> log[TenantLog: a segment closes]:::aggregate
-  log --> down{{"closed segment → aggregate into tiers, e.g. 5 min and 1 h"}}:::planned
-  down --> blocks[aggregate blocks: min, max, sum, count, a TTL per tier]:::planned
-  hold{{"a segment the downsampler hasn't consumed is never deleted"}}:::planned --> log
-  blocks --> long[long-range dashboards]:::planned
+  col[a closed segment's .col, local or cold]:::read --> down[gregoreo downsample]:::planned
+  down --> tiers[tiers, e.g. 5 min and 1 h: min, max, sum, count, last; counter-aware]:::planned
+  tiers --> query[gregoreo query: long-range dashboards]:::planned
+  rebuild{{"rebuilt from the raw segments while they exist: derived, ADR 0018"}}:::planned --> tiers
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -384,7 +409,7 @@ flowchart LR
   engine --> port{{"series matching a selector, points in the window plus lookback"}}:::planned
   port --> segments[segments: .col through its index, .seg by scanning, the active one read-only]:::read
   port --> cold[cold storage]:::planned
-  port --> blocks[downsampled blocks]:::planned
+  port --> blocks[downsampled tiers]:::planned
   agent([AI agent]):::actor --> mcp[MCP: why was it sent, why escalated]:::planned
   mcp --> audit[audit]:::read
   classDef event fill:#ff9f43,stroke:#b35900,color:#000

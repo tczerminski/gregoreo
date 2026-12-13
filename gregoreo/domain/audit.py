@@ -166,7 +166,7 @@ class OperatorDropEntry:
 class TtlDropEntry:
     """`count` series past the TTL were dropped, IDs `lowest` to `highest`.
 
-    Compact on purpose (the user's call): a TTL sweep after an outage can
+    Compact on purpose (decided, docs/adr/0031): a TTL sweep after an outage can
     drop thousands of series nobody named, and their labels would make the
     audit as big as the catalog it outlives. The IDs say which sweep and how
     many; who they were is in the catalog while it keeps them.
@@ -238,7 +238,7 @@ class HaConfigEntry:
 
 @dataclass(frozen=True, slots=True)
 class CheckQuarantinedEntry:
-    """A check was quarantined (docs/superpowers/specs/2026-12-11-problems-as-facts-design.md):
+    """A check was quarantined (docs/adr/0038):
     its identity, the LSN it failed at, the sample it was applying, the error.
 
     Wraps the fact whole, as ConfigEntry does, and not a copy of its fields:

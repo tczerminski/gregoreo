@@ -22,7 +22,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Why:** checks replay deterministically only over ordered input. Storing a
   late sample but keeping it out of checks (watermark semantics) is a
   candidate for later, not scheduled.
-- **Where:** README ("remote write"), ADR [0033](adr/0033-remote-write-ingestion.md).
+- **Where:** [docs/features.md](features.md#pointing-prometheus-and-vmagent-at-gregoreo), ADR [0033](adr/0033-remote-write-ingestion.md).
 
 ### A resend older than the hot tail is refused as late
 
@@ -51,7 +51,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What happens:** bad samples (out of order, an empty label value, labels the
   log can't encode) are rejected one by one and reported in the result. The
   rest of the batch is written.
-- **Where:** README ("Group commit"), ADR [0013](adr/0013-group-commit-one-record-per-batch.md),
+- **Where:** [docs/features.md](features.md#group-commit), ADR [0013](adr/0013-group-commit-one-record-per-batch.md),
   [0037](adr/0037-labels-normalized-at-ingest.md).
 
 ## Checks
@@ -261,8 +261,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What to do:** run `gregoreo verify` after anything that touched the disk
   (a restore, a disk error, a copy).
 - **Why:** start time and memory no longer grow with the TTL, and once old
-  segments are in cold storage a start fetches none of them. The user chose
-  this (option (b)) on condition of exhaustive testing; a local start is
+  segments are in cold storage a start fetches none of them. Decided: option (b), on condition of exhaustive testing; a local start is
   held to a full read at every step of an equivalence machine.
 - **Where:** `TenantLog.recover`, `_check_files`; ADR [0042](adr/0042-local-recovery.md)
   ("What a local start trusts"); `test_a_same_size_replacement_outside_the_hot_tail_is_caught_by_verify_alone`.
@@ -314,7 +313,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   catalog, the audit log, the lock), a start or the next roll fails with
   `EMFILE` (exit 70). Linux's default soft limit, 1,024, is reached at
   about 1,000 samples/s kept a month in 64 MiB segments.
-- **What to do:** raise the limit for `serve` (systemd: `LimitNOFILE=`)
+- **What to do:** raise the limit for `ingest` (systemd: `LimitNOFILE=`)
   above the segments the TTL retains, with room to spare.
 - **Why:** older segments are opened once and read on demand through the
   open file; opening them on demand instead is a change of its own, due
@@ -386,7 +385,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 ### A data directory from before local recovery is refused
 
-- **What happens:** `serve` and `verify` exit 65 on a log whose snapshots are
+- **What happens:** `ingest` and `verify` exit 65 on a log whose snapshots are
   version 3 or older ("unknown snapshot version 3"), or whose
   `SegmentCompacted` has no size. No reader of an older format is kept.
 - **What to do:** start such a tenant from an empty data directory.
@@ -400,7 +399,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What happens:** retention deletes the segment anyway, with the `.col` being
   written. The store's next `compaction_write` or `compaction_commit` for that
   segment returns False, and the caller drops the job. The store raises
-  nothing; `serve`'s Compactor logs the dropped job as a WARNING, as it logs
+  nothing; `ingest`'s Compactor logs the dropped job as a WARNING, as it logs
   every job it gives up, and starts the next segment at once (see "A failed
   compaction is retried quietly" below).
 - **Why:** a disk limit exists for when the disk is filling up; a slow builder
@@ -429,7 +428,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 ### A failed compaction is retried quietly, and an idle tenant retries only when it writes
 
-- **You might expect:** a compaction that fails stops `serve`, shows on
+- **You might expect:** a compaction that fails stops `ingest`, shows on
   `/status`, or is retried on a timer until it works.
 - **What happens:** a build that raises, a child that dies, a build past the
   10-minute timeout (its child is killed), a pool that can't be started, or
@@ -458,27 +457,27 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   disk failing, and it is fail-stop (exit 70) like any other.
 - **Where:** `gregoreo/infrastructure/compactor.py` (`TIMEOUT_S`,
   `RETRY_AFTER_S`, `maybe_start`, `_given_up`), ADR [0040](adr/0040-compacted-segments.md) ("Who builds, who
-  writes, who commits"), segment compaction spec
-  ("The protocol", "Compaction work reaches the writer as items on its
-  queue"); `test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay`.
+  writes, who commits": the protocol, and work reaching the writer as
+  posted items, never a timer);
+  `test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay`.
 
-### `serve` runs a second Python process
+### `ingest` runs a second Python process
 
-- **What happens:** from its first compaction on, `serve` has a child process
+- **What happens:** from its first compaction on, `ingest` has a child process
   (`python -c "from multiprocessing.spawn import spawn_main; ..."`, beside
   multiprocessing's resource tracker). It reads closed segments and builds
   their `.col`; it never writes. It stays for the next job, and exits with
-  `serve`: on SIGTERM, after a fail-stop, and after a `kill -9` too (it waits
+  `ingest`: on SIGTERM, after a fail-stop, and after a `kill -9` too (it waits
   on its parent and exits once it's gone). A build stuck past the timeout is
   killed, and a new child is spawned for the next job. The child ignores
-  Ctrl-C (SIGINT reaches the whole foreground process group): `serve` stops
+  Ctrl-C (SIGINT reaches the whole foreground process group): `ingest` stops
   on it and kills the child as it closes, so a build in flight never turns
   into an error on the writer's side.
-- **Why:** building a `.col` is CPU work in Python; on a thread of `serve` it
+- **Why:** building a `.col` is CPU work in Python; on a thread of `ingest` it
   would hold the GIL against the writer, which would make alerts late. A
-  fork would copy `serve` mid-flight; spawn starts a clean interpreter.
-- **Where:** `gregoreo/infrastructure/compactor.py` (`spawn_pool`), segment
-  compaction spec ("Who builds and who commits"), ADR [0040](adr/0040-compacted-segments.md).
+  fork would copy `ingest` mid-flight; spawn starts a clean interpreter.
+- **Where:** `gregoreo/infrastructure/compactor.py` (`spawn_pool`), ADR
+  [0040](adr/0040-compacted-segments.md) ("Who builds, who writes, who commits").
 
 ### Every append is synced, and a compacted segment costs one fsync per record
 
@@ -568,7 +567,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   record of 1,722 one-sample blocks). Every `.col` is checked whole, index
   against blocks included (`compacted.expand`), by its builder before it is
   committed, and afterwards by `gregoreo verify`: a start no longer reads
-  it. While `serve` runs, bit rot in what a read touches is caught by each
+  it. While `ingest` runs, bit rot in what a read touches is caught by each
   record's CRC; changed bytes under a CRC that still matches are a forgery
   (see below), not rot.
 - **Where:** `compacted.read_tail`, `compacted.select` and `compacted.read_block`
@@ -591,15 +590,15 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 ### A `.col` that belongs to another log is refused, not deleted
 
 - **What happens:** if `wal/` holds a `.col` whose log id isn't this log's (for
-  example, copied from another tenant), `serve` refuses to start and leaves the
+  example, copied from another tenant), `ingest` refuses to start and leaves the
   file alone. It never deletes data it can't account for.
 - **Where:** ADR [0040](adr/0040-compacted-segments.md) ("Recovery").
 
 ## Operations
 
-### A corrupted log exits 65, and `serve` won't repair it
+### A corrupted log exits 65, and `ingest` won't repair it
 
-- **What happens:** `serve` exits with 65 (`EX_DATAERR`) and one line on stderr.
+- **What happens:** `ingest` exits with 65 (`EX_DATAERR`) and one line on stderr.
   A torn tail (an interrupted last write) is repaired silently; corruption
   anywhere else is refused, so nothing is lost by guessing.
 - **Exit codes:**
@@ -607,7 +606,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   | code | meaning |
   |---|---|
   | 0 | stopped by SIGTERM or SIGINT |
-  | 2 | refused at start: bad arguments or config, or the data directory is locked by another `serve` |
+  | 2 | refused at start: bad arguments or config, or the data directory is locked by another `ingest` |
   | 65 | corrupted log |
   | 70 | the disk failed (EIO, ENOSPC), at start or while running; the same as fail-stop |
   | 1 | anything else |
@@ -615,7 +614,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** ADR [0003](adr/0003-sync-every-record-and-torn-tail-recovery.md),
   [0039](adr/0039-the-disk-medium.md).
 
-### `gregoreo verify` is the full check a start skips, and runs beside `serve`
+### `gregoreo verify` is the full check a start skips, and runs beside `ingest`
 
 - **What happens:** `python -m gregoreo verify --data DIR [--config DIR]`
   reads every retained segment as a full-read start does and writes
@@ -626,15 +625,15 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   |---|---|
   | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
   | 65 | a mismatch, naming the segment and the check (`segment S: ...`) |
-  | 75 | the log changed under every pass (a busy `serve`): nothing found damaged, run it again later |
-  | 2 | unusable arguments, an unreadable segment (EACCES), or no log: none of the log's files, or one caught mid-creation, which holds nothing acknowledged. A catalog and audit log whose segments are all gone is 65, as for `serve` |
+  | 75 | the log changed under every pass (a busy `ingest`): nothing found damaged, run it again later |
+  | 2 | unusable arguments, an unreadable segment (EACCES), or no log: none of the log's files, or one caught mid-creation, which holds nothing acknowledged. A catalog and audit log whose segments are all gone is 65, as for `ingest` |
   | 70 | any other disk error (EIO) |
   | 1 | anything else, with a traceback: a bug |
 
-- **Beside `serve`, files go while it reads.** Retention deletes, a
-  compaction retires a `.seg`, a restart of `serve` deletes an aborted
+- **Beside `ingest`, files go while it reads.** Retention deletes, a
+  compaction retires a `.seg`, a restart of `ingest` deletes an aborted
   `.col` or a stale catalog generation. A pass opens every file before it
-  reads any, and a file it opened stays readable after `serve` unlinks it:
+  reads any, and a file it opened stays readable after `ingest` unlinks it:
   a segment that goes after that was read whole, and is accepted, without
   reading anything again, when the manifest read afresh at the end says a
   fact deleted or retired it. One no fact explains (an operator's `rm`,
@@ -646,7 +645,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   between the listing and its open, a late `.col` deleted before it was
   opened) is read again, up to 3 passes, when a fresh local read of the
   manifest shows the log moved or accepts the directory as it is now. "The
-  log changed under verify 3 times" means a busy `serve` kept moving it
+  log changed under verify 3 times" means a busy `ingest` kept moving it
   that way: exit 75, not 65; run it again (the message names the last
   pass's refusal).
 - **Without `--config`** no check's snapshot section is decoded by its check
@@ -671,7 +670,7 @@ test here, and to the Rust port, which is tested against this version.
 
 ### A sleep is a lower bound, never a margin
 
-- **What happened:** a kill meant to land before `serve` bound slept up to
+- **What happened:** a kill meant to land before `ingest` bound slept up to
   20 ms after start, on the reasoning that a start takes longer. A loaded
   macOS CI runner overslept it past the bind, and the test failed.
 - **Rule:** a test must not depend on the scheduler being fast. Make the
@@ -695,7 +694,7 @@ test here, and to the Rust port, which is tested against this version.
   parent (or `os._exit`, which fail-stop uses) left the worker and
   multiprocessing's resource tracker running, orphaned, waiting for work
   for ever. The worker holds its own end of the call queue, so it never
-  sees EOF. Every restart of `serve` would have leaked one. It was found by
+  sees EOF. Every restart of `ingest` would have leaked one. It was found by
   hand while writing the Compactor; no test had killed a parent with a
   live pool.
 - **Rule:** a test that kills a process with children checks that the

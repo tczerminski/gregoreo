@@ -42,7 +42,7 @@ class Series:
     Checks measure time (e.g. debounce durations) from sample timestamps, so a
     sample older than one already seen would move a check's clock backwards.
 
-    The marks (local recovery, "Settled after the builder check" 7) say where
+    The marks (docs/adr/0042, "Memory is the hot tail") say where
     the hot tail begins in `samples`, so the registry evicts by position at
     a roll and trims by a deletion fact's LSN, from memory alone:
     - `samples[:tail]` lie before the registry's hot tail start H; at most
@@ -54,15 +54,15 @@ class Series:
       with the newest sample), and `old_lsn` that of `samples[0]` while
       `tail` is 1.
 
-    Why marks: the options for knowing which segment a held sample came
-    from were the LSN of every sample (eight bytes per sample, the memory
-    this exists to bound), reading the segment that leaves the hot tail
-    (I/O on the writer thread at every roll, and a remote read once old
-    segments move to cold storage), or these four ints per series. The spec
-    estimated two (one mark per boundary); the two LSNs make the trim by a
-    deletion fact exact ("every held sample with an LSN below its end"),
-    live and on replay alike: whether the one sample kept before H goes
-    with a deleted segment is decided by its own LSN, which no mark says.
+    Why marks: the options for knowing which segment a held sample came from
+    were the LSN of every sample (eight bytes per sample, the memory this
+    exists to bound), reading the segment that leaves the hot tail (I/O on the
+    writer thread at every roll, and a remote read once old segments move to
+    cold storage), or these four ints per series. Two marks alone (one per
+    boundary) would not do; the two LSNs make the trim by a deletion fact exact
+    ("every held sample with an LSN below its end"), live and on replay alike:
+    whether the one sample kept before H goes with a deleted segment is decided
+    by its own LSN, which no mark says.
     """
 
     id: SeriesId
@@ -93,7 +93,7 @@ class Series:
         in time order, so a binary search: a resent batch holds several
         timestamps per series, not only the newest. It searches what is
         held, the hot tail and the newest sample: a resend older than that
-        is late (local recovery, "The behaviour that changes for users").
+        is late (docs/adr/0042, "The behaviour that changes for users").
         """
         i = bisect_left(self.samples, timestamp, key=lambda s: s.timestamp)
         if i < len(self.samples) and self.samples[i].timestamp == timestamp:

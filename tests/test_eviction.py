@@ -1,15 +1,15 @@
 """The registry evicts by position: memory is the hot tail, plus each series' newest.
 
-The local recovery spec, "Design (decided)" 1 and 2, and "Settled after the
-builder check" 7: at each roll every series drops the samples older than
-the new hot tail's start (the newest closed segment's), keeping its newest
-sample; a deletion fact drops every held sample written before the end of
-the segment it deletes. Both from marks kept per series, so no segment is
-read on the writer thread. A restart replays from a segment start, seeded
-with each series' newest sample from that segment's snapshot, and rolls at
-every later start: it then holds what the live registry holds, so the two
-decide every resend alike ("The behaviour that changes for users": a resend
-older than the hot tail, other than a series' newest, is late).
+docs/adr/0042, "Memory is the hot tail: eviction by position": at each roll
+every series drops the samples older than the new hot tail's start (the newest
+closed segment's), keeping its newest sample; a deletion fact drops every held
+sample written before the end of the segment it deletes. Both from marks kept
+per series, so no segment is read on the writer thread. A restart replays from
+a segment start, seeded with each series' newest sample from that segment's
+snapshot, and rolls at every later start: it then holds what the live registry
+holds, so the two decide every resend alike ("The behaviour that changes for
+users": a resend older than the hot tail, other than a series' newest, is
+late).
 """
 
 import dataclasses
@@ -567,7 +567,7 @@ def test_a_newest_sample_of_an_undefined_series_is_corruption():
 @pytest.mark.parametrize("full_read", [True, False])
 def test_replay_starts_are_the_replayed_segments_once_recovered(full_read):
     # Every retained segment with a full read; the hot tail, H and A, in a
-    # local start (local recovery, "Recovery").
+    # local start (docs/adr/0042, "The local start, step by step").
     m = MemoryMedium()
     store = _store(m)
     for t in (1, 2, 3):

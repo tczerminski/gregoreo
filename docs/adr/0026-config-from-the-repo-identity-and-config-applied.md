@@ -55,7 +55,7 @@ taken from.
     a snapshot and a full replay owe the same). The notifier gets
     it through `Notifier.notify` like a transition; the Delivered record
     stores it as a delivery with no series and state OK, so its dedup key
-    is (check, version, no series, lsn). *Revised with the user after the
+    is (check, version, no series, lsn). *Revised after the
     first implementation, which closed per series (see Options).*
   - **Receiver contract**: a receiver closes whatever it holds open for
     the identity, and **ignores a closing for which it holds nothing**. A
@@ -103,8 +103,7 @@ taken from.
 - **Not announcing new identities.** Editing a check while its problem is
   happening would send "resolved" for the old identity and then nothing.
 - **Closing per series** (the first implementation): a transition to OK
-  for each series whose newest decided state was not OK. Rejected by the
-  user: a removed check is gone with its matcher, so the store knows its
+  for each series whose newest decided state was not OK. Rejected: a removed check is gone with its matcher, so the store knows its
   series only from Delivered records, and a FIRING notified just before a
   crash may have none; that alert stayed open forever. Its closings also
   depended on which check objects were configured at replay (with the

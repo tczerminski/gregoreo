@@ -1,6 +1,6 @@
 """HA pairs: one leader per cluster, decided from sample timestamps (docs/adr/0034).
 
-Terms (the spec's, exactly):
+Terms (docs/adr/0034's, exactly):
 - cluster: a group of interchangeable scrapers, the value of the cluster
   label, the same on every member; kept on the series;
 - replica: one member, the value of the replica label, different on every

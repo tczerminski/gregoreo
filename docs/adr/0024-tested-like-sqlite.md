@@ -6,7 +6,7 @@
 
 ## Context
 
-Retention, snapshots and segments are next (plan of 2026-12-10). They
+Retention, snapshots and segments are next (ADRs 0025 to 0029). They
 delete data, so a bug there loses acknowledged samples or alert history
 for good. Today's suite tests behaviour well, but 8% of the branches of
 `gregoreo/` never ran, and nothing ran a scenario through a failure at

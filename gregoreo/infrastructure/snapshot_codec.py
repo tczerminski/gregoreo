@@ -69,8 +69,8 @@ from gregoreo.infrastructure.event_log import (
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
-# (problems as facts), 4 since the newest samples and the manifest (local
-# recovery). Bumped, not appended to: an older snapshot is refused
+# (docs/adr/0038), 4 since the newest samples and the manifest
+# (docs/adr/0042). Bumped, not appended to: an older snapshot is refused
 # by its number, plainly, rather than as a body that stops short of a
 # section. No reader of an older version is kept (no legacy formats, the
 # user's rule); nothing is deployed, so no log with one is meant to exist.
@@ -84,8 +84,8 @@ _U64 = struct.Struct("<Q")
 _I64 = struct.Struct("<q")
 # LAST_TIMESTAMPS: per series, ascending, SERIES_ID|TIMESTAMP|HAS_SAMPLE,
 # then VALUE_BITS|LSN when HAS_SAMPLE is 1: its newest sample still held, and
-# the LSN it was written at (local recovery, "Settled after the builder
-# check" 1). The sample's time is TIMESTAMP: the registry's newest held
+# the LSN it was written at (docs/adr/0042, "Each series' newest sample in
+# the snapshot"). The sample's time is TIMESTAMP: the registry's newest held
 # sample is always at its series' newest time, so one time serves both, and
 # the encoder refuses a sample anywhere else. Options were a section of its
 # own keyed by series again (8 bytes more per series, and a second sorted

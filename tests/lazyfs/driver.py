@@ -3,30 +3,29 @@
     python tests/lazyfs/driver.py run [--seed N] [--cuts N]
     GREGOREO_LAZYFS_MUTANT=skip-segment-fsync python tests/lazyfs/driver.py run
 
-spec 2026-12-12-disk-medium-design.md, Testing, "LazyFS in a container".
-tests/test_kill9.py kills a real `serve`, but a kill leaves the page cache,
-so data written and not synced survives it. LazyFS (a FUSE filesystem with
-a page cache of its own) drops it on command: `lazyfs::clear-cache` through
-its faults FIFO. Each cut:
+docs/adr/0039, "Four test levels", level 4. tests/test_kill9.py kills a real
+`ingest`, but a kill leaves the page cache, so data written and not synced
+survives it. LazyFS (a FUSE filesystem with a page cache of its own) drops it
+on command: `lazyfs::clear-cache` through its faults FIFO. Each cut:
 
 1. mount LazyFS over a root directory that outlives the mounts;
 2. check the log left by the previous cut (as test_kill9 does: every
    acknowledged batch present, unless retention may have deleted it as a
    prefix; nothing unsent), with a fresh mount, so nothing cached survives;
-3. start `python -m gregoreo serve` with --data on the mount, send batches
+3. start `python -m gregoreo ingest` with --data on the mount, send batches
    (rolls of 1 KiB segments and a 2 s retention, as test_kill9);
-4. at a seeded random moment, cut the power: SIGSTOP serve, clear LazyFS's
-   cache and wait for LazyFS to say it is done, then SIGKILL serve;
+4. at a seeded random moment, cut the power: SIGSTOP ingest, clear LazyFS's
+   cache and wait for LazyFS to say it is done, then SIGKILL ingest;
 5. unmount.
 
 Segment compaction runs as in production (a spawned child builds each
-closed segment's `.col`, serve appends and commits it), so cuts land in
+closed segment's `.col`, ingest appends and commits it), so cuts land in
 its writes and syncs too. The cuts in COL_CUTS first wait until a `.col`
 is on the mount that the previous cut didn't find (a condition, as in
 tests/test_kill9.py), and the run must have cut at least once with such a
 new `.col` present. The child is not stopped by
 the cut's SIGSTOP: it only reads closed segments, and exits on its own
-once serve is killed (compactor.spawn_pool); the unmount waits for it.
+once ingest is killed (compactor.spawn_pool); the unmount waits for it.
 
 Why stop the process before the clear, not kill it after: a power cut stops
 the process and loses the cache at the same instant. Options were clearing
@@ -41,8 +40,8 @@ SIGSTOP freezes every thread on its way back from the kernel: a request
 already in LazyFS completes (as a disk completes a write in flight), but
 no thread runs another line, so no acknowledgement leaves after the clear.
 
-The mutants (GREGOREO_LAZYFS_MUTANT, read here only): serve's composition
-run in this file's `serve` command over a `FileOps` subclass that skips one
+The mutants (GREGOREO_LAZYFS_MUTANT, read here only): ingest's composition
+run in this file's `ingest` command over a `FileOps` subclass that skips one
 durability step, to show whether LazyFS catches the bug. No production code
 is patched; the variable is not read by gregoreo.
 
@@ -88,13 +87,13 @@ from gregoreo.infrastructure.compactor import disk_compactor  # noqa: E402
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.infrastructure.http_ingest import serve  # noqa: E402
 from gregoreo.infrastructure.tenant_log import base_of  # noqa: E402
+from tests.ingest_process import IngestProcess  # noqa: E402
 from tests.kill_rule import check, recovered, sent_batches, write_config  # noqa: E402
-from tests.serve_process import ServeProcess  # noqa: E402
 
 LAZYFS = "/opt/lazyfs/lazyfs"
 MUTANT = "GREGOREO_LAZYFS_MUTANT"
 CUTS = 15
-# Cut while serve starts (importing, recovering, just bound), not after it
+# Cut while ingest starts (importing, recovering, just bound), not after it
 # has bound and taken batches: a power cut in recovery, which truncates a
 # torn tail and syncs, must leave a log the next start recovers too.
 STARTUP_CUTS = {4, 10}
@@ -156,13 +155,13 @@ class SkipSegmentFsync(FileOps):
 MUTANTS: dict[str, type[FileOps]] = {"skip-segment-fsync": SkipSegmentFsync}
 
 
-def serve_mutant(argv: list[str]) -> None:
-    """`python -m gregoreo serve`'s composition over the mutant named in MUTANT.
+def ingest_mutant(argv: list[str]) -> None:
+    """`python -m gregoreo ingest`'s composition over the mutant named in MUTANT.
 
     Not `gregoreo.__main__.main`: its DiskMedium takes no FileOps, and
     patching it would be patching production code. The refusals and exit
     codes of __main__ are left out; a mutant run only needs the store, the
-    server, the listening line ServeProcess waits for and the stop on SIGTERM.
+    server, the listening line IngestProcess waits for and the stop on SIGTERM.
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
@@ -259,7 +258,7 @@ class LazyFS:
                 answer += os.read(self._done, 4096)
 
     def close(self) -> None:
-        # Until it succeeds: a killed serve's compaction child may hold a
+        # Until it succeeds: a killed ingest's compaction child may hold a
         # segment open for the moment it takes to notice its parent is gone
         # (EBUSY). A condition with a deadline, not a sleep before one try.
         _until(
@@ -302,10 +301,10 @@ def _stopped(pid: int) -> bool:
     return True
 
 
-def power_cut(process: ServeProcess, lazyfs: LazyFS) -> None:
+def power_cut(process: IngestProcess, lazyfs: LazyFS) -> None:
     """Stop the process, drop LazyFS's unsynced data, then kill the process (see the top)."""
     os.kill(process.proc.pid, signal.SIGSTOP)
-    _until(lambda: _stopped(process.proc.pid), "serve stopped")
+    _until(lambda: _stopped(process.proc.pid), "ingest stopped")
     lazyfs.clear_cache()
     process.kill9()
 
@@ -317,7 +316,7 @@ def run(seed: int, cuts: int) -> int:
     mutant = os.environ.get(MUTANT)
     if mutant is not None and mutant not in MUTANTS:
         raise SystemExit(f"{MUTANT}={mutant}: one of {sorted(MUTANTS)}")
-    command = None if mutant is None else [sys.executable, __file__, "serve"]
+    command = None if mutant is None else [sys.executable, __file__, "ingest"]
     print(f"seed {seed}, {cuts} cuts, medium: {mutant or 'DiskMedium'}", flush=True)
     work = Path(tempfile.mkdtemp(prefix="lazyfs-"))
     config = work / "config"
@@ -348,7 +347,7 @@ def run(seed: int, cuts: int) -> int:
                     flush=True,
                 )
             if cut == cuts:
-                final = ServeProcess(config, data, command=command)
+                final = IngestProcess(config, data, command=command)
                 # 503: the check fired and its alerts are pending (Refusing);
                 # from /status, as tests/test_kill9.py, since the TTL deletes
                 # the segment of the one DeliveryFailing fact.
@@ -361,7 +360,7 @@ def run(seed: int, cuts: int) -> int:
                 # 20 ms of Popen, before the interpreter can reach the bind,
                 # so `unbound_cuts` below can't flake; the others within
                 # the time the last start took (as tests/test_kill9.py).
-                process = ServeProcess(config, data, wait=False, command=command)
+                process = IngestProcess(config, data, wait=False, command=command)
                 first = cut == min(STARTUP_CUTS)
                 time.sleep(rng.uniform(0.0, 0.02 if first else startup))
                 power_cut(process, lazyfs)
@@ -370,7 +369,7 @@ def run(seed: int, cuts: int) -> int:
                 unbound_cuts += process.url is None
             else:
                 started = time.monotonic()
-                process = ServeProcess(config, data, command=command)
+                process = IngestProcess(config, data, command=command)
                 startup = time.monotonic() - started
                 stop = threading.Event()
                 sender = threading.Thread(
@@ -414,8 +413,8 @@ def run(seed: int, cuts: int) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if argv[:1] == ["serve"]:
-        serve_mutant(argv[1:])
+    if argv[:1] == ["ingest"]:
+        ingest_mutant(argv[1:])
         return 0
     parser = argparse.ArgumentParser(prog="driver.py")
     commands = parser.add_subparsers(dest="command", required=True)

@@ -33,17 +33,42 @@ replay makes the same ones again. One kind of *notification*.
 → [ADR 0028](adr/0028-a-check-is-one-alert.md),
 [`checks/base.py`](../gregoreo/domain/checks/base.py)
 
+**Anchoring (audit, planned).** Keeping the newest audit chunk's hash
+where the process that writes the audit cannot change it: in the WAL as a
+fact recorded through `ingest`, in cold storage under object lock, or
+published outside. A hash chain proves the chunks belong together, not
+that nobody rewrote all of them; an anchor does. Which of these is open.
+→ [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-the-audit-log-is-chunks-linked-by-hashes-planned)
+
 **At-least-once delivery.** Every notification is delivered, possibly more
 than once (after a crash, or a failed round), never lost. Receivers
 deduplicate on `(check, version, group, lsn)`. Not exactly-once.
 → [ADR 0006](adr/0006-at-least-once-delivery.md)
 
+**Audit chunk (planned).** A closed, immutable piece of the audit log whose
+header carries the hash of the chunk before it, as a segment carries
+`PREV_HASH`. Lets cold storage ship the audit, a start read only the open
+chunk and the closed ones' headers, and each piece be checked on its own.
+Where a chunk closes (with each segment roll, or by size or time) is open.
+Today `audit.log` is one file with a CRC per record and no hashes.
+→ [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-the-audit-log-is-chunks-linked-by-hashes-planned)
+
 **Audit log (`audit.log`).** A second file beside the segments, holding
 every domain fact except raw data (samples, definitions), each decision
 with the sample that caused it. Written after the WAL, never deleted by
 retention, so the history outlives the TTL. Derived from the WAL, not a
-second source of truth: recovery appends what it lacks.
+second source of truth: recovery appends what it lacks. Written by `ingest`
+today; planned: hash-linked *audit chunks* built by the *audit process*
+from decisions recorded in the WAL.
 → [ADR 0031](adr/0031-audit-log.md)
+
+**Audit process (`audit`, planned).** A process of its own that builds the
+audit log from closed WAL segments: it copies every event but the samples
+into *audit chunks*, and resolves each decision's reference to its deciding
+sample into labels, value and time, so entries still read on their own.
+Its progress comes back to `ingest` as a fact, and retention waits for it.
+Today `ingest` writes `audit.log` itself, and decisions are not in the WAL.
+→ [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)
 
 **Backlog (compaction).** The closed segments, older than the newest closed
 one, that are still `.seg`: waiting to be compacted, oldest first. Normal
@@ -60,12 +85,12 @@ reader of a block checks (`read_block`). Not a record.
 
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
 proving them lossless by expanding them back and comparing byte for byte.
-Done by a child process of `serve` (`compacted.build_from_path`), never by
+Done by a child process of `ingest` (`compacted.build_from_path`), never by
 the writer thread; it only reads.
 → [ADR 0040](adr/0040-compacted-segments.md),
 [`compacted.py`](../gregoreo/infrastructure/compacted.py)
 
-**Builder.** What builds a `.col`: `compacted.build`, run by `serve`'s
+**Builder.** What builds a `.col`: `compacted.build`, run by `ingest`'s
 child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
@@ -123,6 +148,15 @@ is one fsync on the writer thread, so this sets how many fsyncs a
 compaction costs. Not the block size (`MAX_BLOCK_SAMPLES`).
 → [ADR 0040](adr/0040-compacted-segments.md), "Packed records"
 
+**Cold-storage adapter (optional, planned).** A plugin that moves closed
+segments (and later audit chunks) to remote storage, S3 first, with its own
+dependencies kept out of the core. Optional: without one every segment
+stays local, and only retention deletes. With one, the local disk holds
+only the hot tail, and a segment leaves it only once its upload is a fact
+in the WAL. `query` and `downsample` read it back through the same port as
+local files. Not an archive plugin: it holds data within the TTL.
+→ [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)
+
 **Column codec (`column_codec`).** The encoding of one block: timestamps
 and values as delta-of-delta, one decimal exponent per block (a raw float
 fallback when a value has none), zigzag varints, then zstd. Lossless,
@@ -133,6 +167,12 @@ encoding: no records, no medium. → [ADR 0040](adr/0040-compacted-segments.md),
 seal, then the `SegmentCompacted` fact (synced, audited), then retire the
 `.seg`. If the seal or the builder's hash disagrees, the job is aborted
 instead and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Compact process (`compact`, planned).** Compaction as a process of its
+own, reading closed `.seg` files and writing `.col`s; `ingest` stays the
+only WAL writer and records each `SegmentCompacted`. Today compaction runs
+in a child of `ingest`, driven by its `Compactor`.
+→ [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-serve-is-now-ingest-and-the-split-goes-down-to-the-data-structures), [ADR 0040](adr/0040-compacted-segments.md)
 
 **`compactable`.** The oldest segment that may be compacted now: closed,
 older than the newest closed one (the hot tail), not compacted yet, within
@@ -149,7 +189,7 @@ expand to the segment, or does not seal. A bug in the builder or the
 slices, never damage on disk (that is `WalCorrupted`). The job is cancelled
 and the `.seg` stays. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**`Compactor`.** What drives compaction in `serve`: after each batch it asks
+**`Compactor`.** What drives compaction in `ingest`: after each batch it asks
 the store for a `compactable` segment, sends the build to its spawn pool,
 and posts the slices and the commit to the writer thread. Enforces
 `TIMEOUT_S` and `RETRY_AFTER_S`. Not the builder; it writes nothing itself.
@@ -193,7 +233,9 @@ went out. A restart resumes delivery after it.
 
 **Delivery.** Handing pending notifications to the notifier, in LSN order,
 in rounds (after each batch, and at start). A failing notifier stops the
-round and never fails ingestion. → [ADR 0006](adr/0006-at-least-once-delivery.md)
+round and never fails ingestion. Planned: its own `deliver` process, so
+that wall-clock timers stay out of `ingest`.
+→ [ADR 0006](adr/0006-at-least-once-delivery.md)
 
 **Delivery problem (`DeliveryFailing`, `DeliveryRestored`).** Facts written
 when delivery starts failing (the first failed round after a good one) and
@@ -205,6 +247,13 @@ disk. Over it, the oldest closed segment is deleted even within its TTL,
 recorded first as a `RetentionForced`. A target, not a quota: the active
 segment is never deleted. Off by default.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+
+**Downsampling (`downsample`, planned).** Aggregating raw samples into
+tiers (for example 5 min and 1 h) of min, max, sum, count and last per
+window, for long-range dashboards. A process of its own reads closed
+segments' `.col` files and writes the tiers as derived files, which `query`
+reads. `ingest` never sees them, and checks never read them. It never
+deletes raw data: that is retention's job. See *tier*. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md)
 
 **Dropped series (`SeriesDropped`, `drop_series`).** A series forgotten for
 good: by an operator (`store.drop_series(matcher, note)`) or by retention
@@ -251,7 +300,7 @@ transition: those are derived, not written. Every fact but raw data is
 also audited. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [ADR 0038](adr/0038-problems-are-facts.md)
 
-**Fail-stop.** What `serve` does when the log fails at runtime (a failed
+**Fail-stop.** What `ingest` does when the log fails at runtime (a failed
 write or sync): it stops accepting, answers what waits with 503, and exits
 70, so a supervisor restarts it and recovery replays the log. Not retried
 in place: a failed fsync can't be trusted (fsyncgate). Not used for a
@@ -319,6 +368,20 @@ record offset, place within the record, count, time and value ranges. A
 range read finds its blocks here, from `COL_END`, without reading the
 others. `expand` checks it against the blocks. → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
 
+**Ingest (`python -m gregoreo ingest`; code name `_ingest` in `__main__.py`).** The process that ingests, writes,
+runs checks, delivers and compacts, for one tenant. The *write* side of
+ADR 0032; the query process is the other. Called `serve` before 2026-12-13
+(ADR 0032's amendment); the HTTP function `http_ingest.serve` keeps its name.
+Its memory is meant to be O(series + checks) with no samples: check
+states, the registry, routing and each series' newest sample. The hot
+tail's samples it holds today serve `read_series`, which leaves for
+`query`, and the duplicate check of a resent batch: with only the newest
+sample held, a resend older than it would be refused as late. Whether a
+resent batch of several scrapes stays idempotent there is open (ADR 0032's
+amendment, "What `ingest` keeps in memory"). The hot tail itself stays on
+disk.
+→ [ADR 0039](adr/0039-the-disk-medium.md)
+
 **Label normalization (`normalize_labels`).** The one rule every ingest
 path applies to turn labels into a series: an empty value is no label; a
 name sent twice, or no `__name__`, is refused.
@@ -364,7 +427,7 @@ segments*). It never rolls. Its opposite is the *full read*, which
 `gregoreo verify` runs. → [ADR 0042](adr/0042-local-recovery.md), "The local start, step by step"
 
 **`LogKeptMoving`.** What `verify_log` raises when the log moved under every
-one of its passes (a busy `serve`), so none could finish: not a
+one of its passes (a busy `ingest`), so none could finish: not a
 `WalCorrupted`, nothing was found damaged. Its message says to run it
 again and names the last pass's refusal; `gregoreo verify` exits 75
 (`EX_TEMPFAIL`). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
@@ -472,9 +535,9 @@ out of dispatch at that LSN, by a fact, so a restart quarantines it at the
 same place; its open alerts stay open, frozen. Other checks and ingestion
 carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-are-facts.md)
 
-**Query process.** The planned second process (`gregoreo query`): dashboards
+**Query process.** A planned process (`gregoreo query`): dashboards
 and the Prometheus query API, read-only over the segments, with a looser
-SLA than `serve`. Not built yet. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md)
+SLA than `ingest`. Not built yet. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md)
 
 **Range read.** Reading the samples of some series within a time range,
 `start_ts <= timestamp < end_ts`: what `read_series` does. From a `.col`
@@ -488,7 +551,7 @@ medium takes no lock, syncs nothing, creates nothing and refuses
 `delete`; a WAL file opens `O_RDONLY` and refuses every append, cut and
 truncate; the log raises `LogNotCreated` rather than create or delete
 before a log exists; the store never calls `finish_recovery` and refuses
-every write. So it writes nothing on any medium and runs beside `serve`.
+every write. So it writes nothing on any medium and runs beside `ingest`.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **`read_series`.** The range read: samples of some series within a time
@@ -573,10 +636,11 @@ samples, the hot tail's and each series' newest (eviction by position):
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
-**Serve (`python -m gregoreo serve`).** The process that ingests, writes,
-runs checks, delivers and compacts, for one tenant. The *write* side of
-ADR 0032; the query process is the other.
-→ [ADR 0039](adr/0039-the-disk-medium.md)
+**Single writer.** `ingest` is the only process that writes the WAL. The
+others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
+what has already happened to them as events. `ingest` accepts each as a fact
+or refuses it, checked against the log, as it does with samples. Events
+are idempotent by key. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)
 
 **Skim (`compacted.skim`).** Reading a `.col` for what deleting its segment
 needs, without decoding a block: the definitions and drops from
@@ -607,8 +671,8 @@ it; one without warms up from the hot tail.
 
 **Spawn pool (`spawn_pool`).** The compactor's default executor: one worker
 process, started by spawn (a fresh Python interpreter, not a fork of
-`serve`), so the build's CPU work doesn't hold the GIL against the writer.
-It exits with `serve`. → [ADR 0040](adr/0040-compacted-segments.md)
+`ingest`), so the build's CPU work doesn't hold the GIL against the writer.
+It exits with `ingest`. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Stream (`COL_RECORDS`, `COL_FRAME`).** The `.col`'s non-sample parts, each
 one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
@@ -616,9 +680,19 @@ every record that isn't samples, FRAME says how to interleave them with
 samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 
 **Tenant.** One log, one config, one TTL: a data directory and the config
-repo that goes with it. One `serve` per tenant. Two retention policies mean
-two tenants. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
+repo that goes with it. One `ingest` per tenant. Two retention policies mean
+two tenants. Later, not decided: several tenants behind one endpoint, one
+directory each, the tenant chosen at ingestion by an HTTP path or a header
+such as `X-Scope-OrgID`. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+
+**Tier, tiered retention (planned).** A tier is one resolution of
+aggregates (for example 5 min or 1 h) that `downsample` writes and `query`
+reads: derived files, rebuilt from the raw segments while those exist.
+Tiered retention is a per-tenant option, not the default: raw data kept
+for a replay window of N days, the tiers longer. Past the window what is
+lost is replaying old samples through other rules; the audit log still
+holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)
 
 **Time-lapse (test).** A scenario test that drives a store through
 simulated days on a fake clock (scrapes, rolls, compactions, retention,
@@ -654,7 +728,7 @@ and checks its frames, CRCs and header; its physical hash and chain are
 
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
 a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
-reads every retained segment as a full read, read-only, beside `serve`.
+reads every retained segment as a full read, read-only, beside `ingest`.
 `verify_log(medium, config)` returns `VerifyReport(segments, start, end,
 sections_restored)` or raises `WalCorrupted` naming the segment and the
 check. A segment that goes after the pass opened it (`TenantLog.gone`) is

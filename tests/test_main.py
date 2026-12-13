@@ -1,10 +1,10 @@
-"""`python -m gregoreo serve`: the entry point (spec 2026-12-12-disk-medium-design.md).
+"""`python -m gregoreo ingest`: the entry point (docs/adr/0039).
 
 Two kinds of test. Those that call `main(argv)` in this process run in the
 coverage gate and reach every branch of gregoreo/__main__.py; the signal
 handler is captured instead of installed (pytest owns this process's
 signals), and called by the test. Those marked `process` start the real
-`python -m gregoreo serve` and kill it; they are slower and run in CI's own
+`python -m gregoreo ingest` and kill it; they are slower and run in CI's own
 step (`pytest -m process`, .github/workflows/ci.yml).
 """
 
@@ -29,7 +29,7 @@ from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, parse_records
-from tests.serve_process import ServeProcess, run_serve, series, status, write
+from tests.ingest_process import IngestProcess, run_ingest, series, status, write
 from tests.stores import open_disk_store
 
 CHECK = {"type": "threshold", "name": "hot", "matcher": {"__name__": "temp"}, "threshold": 0.9}
@@ -67,8 +67,8 @@ def refused(capsys, argv: list[str], code: int = 2) -> str:
     return err
 
 
-def serve_argv(config: Path, data: Path) -> list[str]:
-    return ["serve", "--config", str(config), "--data", str(data), "--port", "0"]
+def ingest_argv(config: Path, data: Path) -> list[str]:
+    return ["ingest", "--config", str(config), "--data", str(data), "--port", "0"]
 
 
 # --- Refusals before binding: one line naming the path, exit 2, nothing created --
@@ -76,7 +76,7 @@ def serve_argv(config: Path, data: Path) -> list[str]:
 
 def test_missing_config_directory_exits_2_and_creates_nothing(capsys, tmp_path, data):
     before = tree(tmp_path)
-    err = refused(capsys, serve_argv(tmp_path / "nowhere", data))
+    err = refused(capsys, ingest_argv(tmp_path / "nowhere", data))
     assert str(tmp_path / "nowhere") in err
     assert tree(tmp_path) == before
 
@@ -84,7 +84,7 @@ def test_missing_config_directory_exits_2_and_creates_nothing(capsys, tmp_path, 
 def test_config_that_is_a_file_exits_2_and_creates_nothing(capsys, tmp_path, data):
     (tmp_path / "config.json").write_text("{}")
     before = tree(tmp_path)
-    err = refused(capsys, serve_argv(tmp_path / "config.json", data))
+    err = refused(capsys, ingest_argv(tmp_path / "config.json", data))
     assert str(tmp_path / "config.json") in err
     assert tree(tmp_path) == before
 
@@ -94,7 +94,7 @@ def test_invalid_config_exits_2_and_creates_nothing(capsys, tmp_path, config, da
         '{"type": "threshold", "name": "x", "treshold": 1}'
     )
     before = tree(tmp_path)
-    err = refused(capsys, serve_argv(config, data))
+    err = refused(capsys, ingest_argv(config, data))
     assert str(config / "checks" / "typo.json") in err
     assert tree(tmp_path) == before
 
@@ -105,7 +105,7 @@ def test_unreadable_config_exits_2_and_creates_nothing(capsys, tmp_path, config,
     (config / "tenant.json").chmod(0)
     try:
         before = tree(tmp_path)
-        err = refused(capsys, serve_argv(config, data))
+        err = refused(capsys, ingest_argv(config, data))
         assert str(config / "tenant.json") in err
         assert tree(tmp_path) == before
     finally:
@@ -115,7 +115,7 @@ def test_unreadable_config_exits_2_and_creates_nothing(capsys, tmp_path, config,
 def test_bad_data_directory_exits_2_and_creates_nothing(capsys, tmp_path, config):
     # Missing: never created (a typo in --data must not become an empty log).
     before = tree(tmp_path)
-    err = refused(capsys, serve_argv(config, tmp_path / "nowhere"))
+    err = refused(capsys, ingest_argv(config, tmp_path / "nowhere"))
     assert str(tmp_path / "nowhere") in err
     assert tree(tmp_path) == before
 
@@ -123,7 +123,7 @@ def test_bad_data_directory_exits_2_and_creates_nothing(capsys, tmp_path, config
 def test_data_that_is_a_file_exits_2_and_creates_nothing(capsys, tmp_path, config):
     (tmp_path / "data").write_text("not a directory")
     before = tree(tmp_path)
-    err = refused(capsys, serve_argv(config, tmp_path / "data"))
+    err = refused(capsys, ingest_argv(config, tmp_path / "data"))
     assert str(tmp_path / "data") in err
     assert tree(tmp_path) == before
 
@@ -134,7 +134,7 @@ def test_unwritable_data_directory_exits_2_and_creates_nothing(capsys, tmp_path,
     data.chmod(0o500)
     try:
         before = tree(tmp_path)
-        err = refused(capsys, serve_argv(config, data))
+        err = refused(capsys, ingest_argv(config, data))
         assert str(data) in err
         assert tree(tmp_path) == before
     finally:
@@ -146,7 +146,7 @@ def test_unreadable_data_directory_exits_2_and_creates_nothing(capsys, tmp_path,
     data.chmod(0)
     try:
         before = tree(tmp_path)
-        err = refused(capsys, serve_argv(config, data))
+        err = refused(capsys, ingest_argv(config, data))
         assert str(data) in err
         assert tree(tmp_path) == before
     finally:
@@ -159,16 +159,33 @@ def test_data_directory_in_use_exits_2_and_changes_nothing(capsys, tmp_path, con
         open_tenant_store(medium, load_config(config), Refusing()),
     ):
         before = tree(tmp_path)
-        err = refused(capsys, serve_argv(config, data))
+        err = refused(capsys, ingest_argv(config, data))
         assert tree(tmp_path) == before
     assert err == f"data directory in use: {data}\n"
 
 
 def test_usage_error_is_argparse_exit_2(capsys):
     with pytest.raises(SystemExit) as exit_:
-        main(["serve", "--config", "c"])  # no --data
+        main(["ingest", "--config", "c"])  # no --data
     assert exit_.value.code == 2
     assert "--data" in capsys.readouterr().err
+
+
+def test_serve_is_no_longer_a_command(capsys):
+    """The command was `serve` until 2026-12-13 (ADR 0032's amendment). The project
+    keeps no legacy names and has no users, so there is no alias: argparse refuses it
+    as it does any unknown command, with its usage error (exit 2)."""
+    with pytest.raises(SystemExit) as exit_:
+        main(["serve", "--config", "c", "--data", "d"])
+    assert exit_.value.code == 2
+    assert "invalid choice: 'serve'" in capsys.readouterr().err
+
+
+def test_ingest_is_the_command_serve_was(capsys, config, data):
+    """The same arguments that `serve` took reach the process, and an unusable one
+    is refused as before: exit 2, one line naming the path."""
+    err = refused(capsys, ["ingest", "--config", str(config), "--data", str(data / "missing")])
+    assert str(data / "missing") in err
 
 
 def test_module_runs_main(monkeypatch, capsys):
@@ -208,7 +225,7 @@ def test_a_system_call_failing_while_the_store_opens_exits_70(
 ):
     """A log failure, as under a batch: fail-stop's code, one line, never "None"."""
     monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(error))
-    err = refused(capsys, serve_argv(config, data), code=70)
+    err = refused(capsys, ingest_argv(config, data), code=70)
     assert err == f"data directory {data}: {line}\n"
 
 
@@ -222,7 +239,7 @@ def test_an_io_error_while_the_medium_opens_exits_70(capsys, monkeypatch, tmp_pa
 
     monkeypatch.setattr("gregoreo.infrastructure.disk_medium.FileOps.sync_directory", failing)
     before = tree(tmp_path)
-    err = refused(capsys, serve_argv(config, data), code=70)
+    err = refused(capsys, ingest_argv(config, data), code=70)
     assert err == f"data directory {data}: Input/output error\n"
     assert tree(tmp_path) == before
 
@@ -235,7 +252,7 @@ def test_a_read_only_data_directory_exits_2(capsys, monkeypatch, config, data, w
     error = OSError(errno.EROFS, "Read-only file system")
     target = "DiskMedium" if where == "medium" else "open_tenant_store"
     monkeypatch.setattr(f"gregoreo.__main__.{target}", _raises(error))
-    err = refused(capsys, serve_argv(config, data))
+    err = refused(capsys, ingest_argv(config, data))
     assert err == f"data directory {data}: Read-only file system\n"
 
 
@@ -248,7 +265,7 @@ def test_a_file_named_wal_in_the_data_directory_exits_2_and_creates_nothing(
     # Refused before recovery creates anything (a first catalog generation).
     (data / "wal").write_bytes(b"not a directory")
     before = tree(tmp_path)
-    err = refused(capsys, serve_argv(config, data))
+    err = refused(capsys, ingest_argv(config, data))
     assert err.startswith(f"data directory {data}: Not a directory")
     assert tree(tmp_path) == before
 
@@ -268,7 +285,7 @@ def test_data_in_the_config_directory_exits_2_and_creates_nothing(capsys, tmp_pa
         data = tmp_path / "link"
         data.symlink_to(config / "data")
     before = tree(tmp_path)
-    err = refused(capsys, serve_argv(config, data))
+    err = refused(capsys, ingest_argv(config, data))
     assert err == f"data directory {data} is inside the config directory {config}\n"
     assert tree(tmp_path) == before
 
@@ -277,19 +294,19 @@ def test_a_corrupted_log_exits_65_with_one_line(monkeypatch, capsys, config, dat
     # EX_DATAERR, not 70: a restart can't repair it, so a supervisor must
     # be able to tell it from a disk failure and stop (ADR 0039).
     monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(WalCorrupted("bad CRC")))
-    err = refused(capsys, serve_argv(config, data), code=65)
+    err = refused(capsys, ingest_argv(config, data), code=65)
     assert err == f"data directory {data}: corrupted log: bad CRC\n"
     with DiskMedium(data, base_of):  # the medium was closed: the lock is free
         pass
 
 
-def test_serve_lets_an_unexpected_error_through(monkeypatch, config, data):
+def test_ingest_lets_an_unexpected_error_through(monkeypatch, config, data):
     # Not an OSError, not the log's: a bug, with its traceback, which Python
     # turns into exit 1 (the module docstring's "anything else"). The medium
     # is closed on the way out: the directory's lock is free again.
     monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(RuntimeError("a bug")))
     with pytest.raises(RuntimeError, match="a bug"):
-        main(serve_argv(config, data))
+        main(ingest_argv(config, data))
     with DiskMedium(data, base_of):
         pass
 
@@ -298,7 +315,7 @@ def test_a_real_corrupted_data_directory_exits_65(capsys, config, data):
     # No mock: recovery itself meets a segment it can't trust.
     (data / "wal").mkdir()
     (data / "wal" / f"{0:020d}.seg").write_bytes(b"not a log" * 8)
-    err = refused(capsys, serve_argv(config, data), code=65)
+    err = refused(capsys, ingest_argv(config, data), code=65)
     assert err.startswith(f"data directory {data}: corrupted log: ")
 
 
@@ -307,7 +324,7 @@ def contents(path: Path) -> dict[str, bytes]:
     return {str(p.relative_to(path)): p.read_bytes() for p in path.rglob("*") if p.is_file()}
 
 
-def test_serve_exits_65_on_a_missing_middle_segment_and_changes_nothing(capsys, config, data):
+def test_ingest_exits_65_on_a_missing_middle_segment_and_changes_nothing(capsys, config, data):
     # A start reads the hot tail alone (local recovery), yet checks every
     # older segment against the manifest without reading it: one gone from
     # the middle is refused, and the directory left as found.
@@ -322,12 +339,12 @@ def test_serve_exits_65_on_a_missing_middle_segment_and_changes_nothing(capsys, 
     assert middle < hot and len(older) > 2
     (data / "wal" / f"{middle:020d}.seg").unlink()
     before = contents(data)
-    err = refused(capsys, serve_argv(config, data), code=65)
+    err = refused(capsys, ingest_argv(config, data), code=65)
     assert err.startswith(f"data directory {data}: corrupted log: segment {middle}: ")
     assert contents(data) == before
 
 
-# --- `verify`: the full read, read-only (local recovery, "verify") ------------------------
+# --- `verify`: the full read, read-only (docs/adr/0042, "`gregoreo verify`") ------------
 
 
 def _written(data: Path, segments: int = 5) -> list[int]:
@@ -404,7 +421,7 @@ def test_verify_of_a_log_caught_mid_creation_exits_2_and_changes_nothing(capsys,
     assert contents(data) == before
 
 
-def test_verify_of_a_log_that_lost_every_segment_exits_65_as_serve_does(capsys, config, data):
+def test_verify_of_a_log_that_lost_every_segment_exits_65_as_ingest_does(capsys, config, data):
     # wal/ emptied (or not mounted), the catalog and the audit log still
     # there: everything acknowledged is gone. Not "no log" (2), which a
     # wrapper may tolerate for a tenant not created yet: corruption, in the
@@ -416,7 +433,7 @@ def test_verify_of_a_log_that_lost_every_segment_exits_65_as_serve_does(capsys, 
     err = refused(capsys, ["verify", "--data", str(data)], code=65)
     corrupted = f"data directory {data}: corrupted log: catalog holds definitions the log doesn't"
     assert err.startswith(corrupted)
-    assert refused(capsys, serve_argv(config, data), code=65).startswith(corrupted)
+    assert refused(capsys, ingest_argv(config, data), code=65).startswith(corrupted)
     assert contents(data) == before
 
 
@@ -443,7 +460,7 @@ def test_a_data_directory_of_an_older_snapshot_format_exits_65_and_is_left_as_fo
         file.close()
     before = contents(data)
     older = f"data directory {data}: corrupted log: "
-    err = refused(capsys, serve_argv(config, data), code=65)
+    err = refused(capsys, ingest_argv(config, data), code=65)
     assert err.startswith(older) and "unknown snapshot version 3" in err
     assert contents(data) == before
     err = refused(capsys, ["verify", "--data", str(data)], code=65)
@@ -453,7 +470,7 @@ def test_a_data_directory_of_an_older_snapshot_format_exits_65_and_is_left_as_fo
 
 def test_verify_lets_an_unexpected_error_through(monkeypatch, data):
     # Not an OSError, not the log's: a bug, with its traceback (Python's 1),
-    # as for serve.
+    # as for ingest.
     _written(data)
     monkeypatch.setattr("gregoreo.__main__.verify_log", _raises(RuntimeError("a bug")))
     with pytest.raises(RuntimeError, match="a bug"):
@@ -471,9 +488,9 @@ def test_verify_with_a_bad_config_exits_2(capsys, tmp_path, config, data):
     assert tree(tmp_path) == before
 
 
-def test_verify_runs_beside_serve(capsys, config, data):
+def test_verify_runs_beside_ingest(capsys, config, data):
     _written(data)
-    with DiskMedium(data, base_of):  # serve's lock
+    with DiskMedium(data, base_of):  # ingest's lock
         assert main(["verify", "--data", str(data)]) == 0
     assert capsys.readouterr().out.startswith("verified 5 segments")
 
@@ -517,7 +534,7 @@ def test_a_port_in_use_exits_2(capsys, config, data):
         taken.bind(("127.0.0.1", 0))
         taken.listen()
         port = taken.getsockname()[1]
-        argv = [*serve_argv(config, data)[:-1], str(port)]
+        argv = [*ingest_argv(config, data)[:-1], str(port)]
         err = refused(capsys, argv)
     assert err.startswith(f"cannot listen on 127.0.0.1:{port}: ")
     with DiskMedium(data, base_of):  # serve closed the store, main the medium
@@ -537,10 +554,10 @@ def test_an_os_error_after_binding_is_not_a_usage_error(monkeypatch, config, dat
 
     monkeypatch.setattr("gregoreo.__main__.serve", serve)
     with pytest.raises(OSError, match="Bad file descriptor"):
-        main(serve_argv(config, data), on_signal=lambda number, handler: None)
+        main(ingest_argv(config, data), on_signal=lambda number, handler: None)
 
 
-# --- Serving, in this process ---------------------------------------------------
+# --- Ingest, in this process --------------------------------------------------
 
 
 class Signals:
@@ -561,11 +578,11 @@ def test_sigterm_closes_store_and_medium_and_returns_0(capsys, config, data, num
     signals = Signals()
     result: list[int] = []
     thread = threading.Thread(
-        target=lambda: result.append(main(serve_argv(config, data), on_signal=signals)),
+        target=lambda: result.append(main(ingest_argv(config, data), on_signal=signals)),
         daemon=True,
     )
     thread.start()
-    assert signals.installed.wait(10), "serve did not bind within 10 s"
+    assert signals.installed.wait(10), "ingest did not bind within 10 s"
     assert set(signals.handlers) == {signal.SIGTERM, signal.SIGINT}
     err = capsys.readouterr().err
     assert err.startswith("gregoreo listening on 127.0.0.1:") and err.count("\n") == 1
@@ -592,11 +609,11 @@ def test_sigterm_closes_store_and_medium_and_returns_0(capsys, config, data, num
 
 
 @pytest.mark.process
-def test_serve_end_to_end(config, data):
+def test_ingest_end_to_end(config, data):
     """Write, kill -9, restart: /status agrees, and every 204'd sample is in the log."""
     now = int(time.time() * 1000)
     sent = [({"__name__": "temp", "host": f"h{i}"}, now + i, 0.5 + i / 10) for i in range(6)]
-    first = ServeProcess(config, data)
+    first = IngestProcess(config, data)
     try:
         for labels, timestamp, value in sent:
             assert first.write([series(labels, timestamp, value)]) == 204
@@ -608,7 +625,7 @@ def test_serve_end_to_end(config, data):
     assert code == 503
     assert [p["kind"] for p in before["problems"]] == ["delivery_failing"]
 
-    second = ServeProcess(config, data)
+    second = IngestProcess(config, data)
     try:
         code, after = second.status()
         assert code == 503
@@ -631,11 +648,11 @@ def test_serve_end_to_end(config, data):
 
 
 @pytest.mark.process
-def test_second_serve_on_the_same_data_exits_2(tmp_path, config, data):
-    first = ServeProcess(config, data)
+def test_second_ingest_on_the_same_data_exits_2(tmp_path, config, data):
+    first = IngestProcess(config, data)
     try:
         before = tree(tmp_path)
-        second = run_serve(config, data)
+        second = run_ingest(config, data)
         assert tree(tmp_path) == before
         assert first.status()[0] == 200  # the first one serves on
     finally:
@@ -651,7 +668,7 @@ def test_second_serve_on_the_same_data_exits_2(tmp_path, config, data):
 @pytest.mark.process
 def test_bad_data_directory_exits_2_in_a_real_process(tmp_path, config):
     before = tree(tmp_path)
-    result = run_serve(config, tmp_path / "nowhere")
+    result = run_ingest(config, tmp_path / "nowhere")
     assert result.returncode == 2
     assert result.stderr.count("\n") == 1 and str(tmp_path / "nowhere") in result.stderr
     assert tree(tmp_path) == before

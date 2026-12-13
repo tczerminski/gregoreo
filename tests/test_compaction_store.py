@@ -1,4 +1,4 @@
-"""The store runs compactions (docs/superpowers/specs/2026-12-12-segment-compaction-design.md).
+"""The store runs compactions (docs/adr/0040).
 
 TenantLog has the `.col` protocol (tests/test_tenant_log.py, and every crash
 of it in tests/test_compaction_crashes.py). Here the store drives it:
@@ -7,12 +7,12 @@ appends the SegmentCompacted fact (synced and audited, like RetentionForced)
 and retires the `.seg`, and `compaction_abort`. Each returns False once the
 job is cancelled: retention deleted its segment, or another is open.
 
-The claim under test is the spec's anti-goal "a second source of truth":
-compaction changes nothing observable. So besides the protocol's own
-tests, a never-compacting twin (tests/stores.py's KeepingLog) runs the
-same script, and a long time-lapse drives rolls, compaction, retention,
-drops, a check added mid-run and restarts together under a fake clock,
-checking at every simulated hour against a plain list of samples.
+The claim under test is that a `.col` is no second source of truth: compaction
+changes nothing observable. So besides the protocol's own tests, a
+never-compacting twin (tests/stores.py's KeepingLog) runs the same script, and
+a long time-lapse drives rolls, compaction, retention, drops, a check added
+mid-run and restarts together under a fake clock, checking at every simulated
+hour against a plain list of samples.
 """
 
 import copy
@@ -312,7 +312,7 @@ def test_retention_cancels_compaction(how):
 def test_retention_of_an_older_segment_leaves_the_open_job_alone():
     # Retention deletes the oldest segment, a `.col` already, while the next
     # one's job is open: that job is not the deleted segment's, so it goes on
-    # and commits. (serve's Compactor interleaves slices with batches: this is
+    # and commits. (ingest's Compactor interleaves slices with batches: this is
     # the ordinary case, not a corner.) A store that forgot every job at any
     # delete would answer False here and leave the log's job open: an orphan
     # partial `.col`, and compactable() None until a restart.
