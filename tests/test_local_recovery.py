@@ -432,14 +432,20 @@ def test_refuses_a_hot_tail_whose_manifest_does_not_end_at_it():
 
 def test_replay_starts_at_a_segment_or_below_the_log():
     # What recover read and checked is what the store replays; below the
-    # oldest segment, the whole retained log, as `read` gives it; a start
-    # inside a segment is no start.
+    # oldest segment, the whole retained log, as a full read recovers it; a
+    # start inside a segment is no start.
     base = _base()
+    full = TenantLog(copied(base.m), SIZE, full_read=True)
+    try:
+        every = list(full.recover()[1])
+    finally:
+        full.close()
     log = TenantLog(copied(base.m), SIZE)
     try:
         events = list(log.recover()[1])
         assert list(log.replay(base.hot)) == events
-        assert list(log.replay(0)) == list(log.replay(0))
+        assert len(every) > len(events)
+        assert list(log.replay(0)) == every
         with pytest.raises(ValueError, match=f"no segment starts at {base.hot + 1}"):
             next(log.replay(base.hot + 1))
     finally:

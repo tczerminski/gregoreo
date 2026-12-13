@@ -490,8 +490,15 @@ def test_a_corrupt_deleted_segment_stops_the_store_and_a_local_restart_deletes_i
     assert compacted_name(oldest) in m.names()
     m = m.crash()
     full = functools.partial(TenantLog, full_read=True)
+    copy = _copy_medium(m)
+    # And a torn tail, as a kill mid-append leaves: a repair, cut only once
+    # nothing refused the log.
+    copy.tear(copy_active := max(n for n in copy.names() if n.endswith(".seg")))
+    before = _files(copy)
+    assert before[copy_active] != _files(m)[copy_active]
     with pytest.raises(WalCorrupted):
-        _store(_copy_medium(m), clock=Clock(0), retention=Retention(ttl_ms=10**12), log=full)
+        _store(copy, clock=Clock(0), retention=Retention(ttl_ms=10**12), log=full)
+    assert _files(copy) == before  # refused before any repair
     _store(m, clock=Clock(0), retention=Retention(ttl_ms=10**12)).close()
     assert compacted_name(oldest) not in m.names()
 

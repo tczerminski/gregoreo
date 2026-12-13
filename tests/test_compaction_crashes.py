@@ -47,6 +47,7 @@ from tests.disk_faults import CachingOps, for_each_syscall_failure
 from tests.faults import for_each_failure
 from tests.stores import forget
 from tests.test_disk_crashes import (
+    ForgetsUnlinkSync,
     _copy,
     _is_segment,
     _second_write_after_create,
@@ -553,6 +554,21 @@ def test_the_compaction_sweep_catches_a_col_not_durable_before_its_fact(mutant):
     state = State(_plan("compact"))
     with pytest.raises(AssertionError, match="recovery failed"):
         for_each_syscall_failure(_on_disk(state), _disk_check(state), ops=mutant)
+
+
+@pytest.mark.parametrize("name", ["delete-open", "delete-committed", "delete-retired"])
+def test_the_delete_sweep_catches_a_forgotten_unlink_sync(name, ops=ForgetsUnlinkSync):
+    # A delete that returned is durable: without its directory sync a cut
+    # brings the segment back, and the log alone (before any store's
+    # _delete_up_to repairs it by the fact) reads samples a durable
+    # RetentionForced removed: a state behind a checkpoint the run passed.
+    # A store's start deletes it again (test_disk_crashes,
+    # test_a_forgotten_unlink_sync_is_repaired_by_its_deletion_fact); the
+    # sync is for every reader of the log before that start (`verify`, a
+    # tool).
+    state = State(_plan(name))
+    with pytest.raises(AssertionError, match="the log reads no checkpoint around the cut"):
+        for_each_syscall_failure(_on_disk(state), _disk_check(state), ops=ops)
 
 
 def test_the_delete_sweep_catches_a_committed_col_deleted_first(monkeypatch):

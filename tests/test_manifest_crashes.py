@@ -244,7 +244,13 @@ class Models:
     And before each roll: a start never rolls (docs/adr/0029, "live equals
     restart"), so a crash after a batch is durable and before its roll
     leaves a log a restart serves unrolled, as the live store stood just
-    before that roll; it rolls at the restart's next batch."""
+    before that roll; it rolls at the restart's next batch.
+
+    So the sweep can't tell a restart that left the segment unrolled from
+    one that rolled it at its start: both lie in the window. "A start never
+    rolls" is held by LocalEqualsFullRead and by
+    test_a_restart_after_facts_filled_the_segment_answers_as_live
+    (tests/test_local_recovery.py), not here."""
 
     answers: list[Answers] = field(default_factory=list)
     ends: list[int] = field(default_factory=lambda: [0])
