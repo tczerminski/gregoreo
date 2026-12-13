@@ -644,9 +644,11 @@ and checks its frames, CRCs and header; its physical hash and chain are
 **Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
 a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
 reads every retained segment as a full read, read-only, beside `serve`.
-`verify_log(medium, config)` returns `VerifyReport(segments, start, end)`
-or raises `WalCorrupted` naming the segment and the check; a pass the log
-moved under is read again (at most 3). Exits 0, 65 (a mismatch), 2 (bad
+`verify_log(medium, config)` returns `VerifyReport(segments, start, end,
+sections_restored)` or raises `WalCorrupted` naming the segment and the
+check; a pass the log moved under is read again (at most 3). Without
+`--config` the check sections are checked at the codec level only
+(`sections_restored` False), and its output line says so. Exits 0, 65 (a mismatch), 2 (bad
 arguments, an unreadable segment, no log), 70 (another disk error), 1 (a
 bug). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 

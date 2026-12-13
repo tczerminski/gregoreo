@@ -336,8 +336,14 @@ def test_verify_exits_0_and_prints_the_range(capsys, config, data):
     end = starts[-1] + (data / "wal" / f"{starts[-1]:020d}.seg").stat().st_size
     assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
     out, err = capsys.readouterr()
-    assert (out, err) == (f"verified {len(starts)} segments, LSN [{starts[0]}, {end})\n", "")
-    assert main(["verify", "--data", str(data)]) == 0  # the config is optional
+    line = f"verified {len(starts)} segments, LSN [{starts[0]}, {end})"
+    assert (out, err) == (f"{line}\n", "")
+    # The config is optional, and its absence said: no check decoded its
+    # section, so the sections were checked by the codec alone. Still one line.
+    assert main(["verify", "--data", str(data)]) == 0
+    out, err = capsys.readouterr()
+    note = "; check sections checked at the codec level only (no --config)"
+    assert (out, err) == (f"{line}{note}\n", "")
     assert contents(data) == before
 
 

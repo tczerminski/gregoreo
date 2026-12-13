@@ -365,15 +365,18 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
 - **`verify`: the full check a start skips.** A start reads only the hot
   tail ("Local recovery" above); `verify` reads every retained segment, its
   records, its chain hash, each `.col`'s physical hash, the catalog, every
-  snapshot, and with `--config` each check's saved state, and changes
-  nothing: no lock, no sync, no file created or deleted. Run it beside
+  snapshot, and with `--config` each check's saved state (without it, only
+  the snapshot codec frames those sections, and the output says so), and
+  changes nothing: no lock, no sync, no file created or deleted. Run it beside
   `serve`, after a disk incident or a restore, or on a timer:
 
   ```sh
   uv run python -m gregoreo verify --data data [--config config]
   ```
 
-  Exit codes: 0, with `verified N segments, LSN [START, END)` on stdout.
+  Exit codes: 0, with `verified N segments, LSN [START, END)` on stdout,
+  followed without `--config` by `; check sections checked at the codec
+  level only (no --config)`.
   65 on any mismatch, one line on stderr naming the segment and the check.
   2 for unusable arguments: `--data` missing, not a directory, unreadable
   (a segment included), or holding no log yet; a bad `--config`. 70 for

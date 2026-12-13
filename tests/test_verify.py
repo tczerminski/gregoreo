@@ -335,8 +335,11 @@ def _refuses(m: MemoryMedium, segment: int, match: str) -> None:
 def test_verify_accepts_the_built_log():
     b = _built()
     report = verify_log(copied(b.quiet), _config())
-    assert report == VerifyReport(len(b.older) + 2, b.older[0], report.end)
+    assert report == VerifyReport(len(b.older) + 2, b.older[0], report.end, sections_restored=True)
     assert report.end == b.active + b.quiet.size(segment_name(b.active))
+    # Without a config no check restores its section: the report says so.
+    bare = verify_log(copied(b.quiet), None)
+    assert bare == dataclasses.replace(report, sections_restored=False)
 
 
 def test_verify_reports_the_valid_end_before_a_torn_tail():

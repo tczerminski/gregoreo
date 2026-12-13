@@ -142,11 +142,24 @@ class VerifyReport:
 
     `end` is where the valid records end: a torn tail (a crash's, which the
     next start cuts) is accepted and not counted.
+
+    `sections_restored`: True when a config was given, so every check it
+    configures restored its section of the snapshots, as a start does
+    (sections of checks it doesn't configure are none of its checks', at a
+    start too). False without one: the sections were checked at the codec
+    level only, their framing and not their contents. On the report, not
+    only in the CLI's line, so every caller learns what was checked from
+    what it gets back. Options were a bool (this: what the caller chose,
+    which decides what a start of that tenant would check), the config
+    itself (a report would then hold stateful checks) or the number of
+    sections restored (it says more, but ties the report to the store's
+    insides for what the caller needs as yes or no).
     """
 
     segments: int
     start: int
     end: int
+    sections_restored: bool
 
 
 def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> VerifyReport:
@@ -159,7 +172,9 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     `.col`'s physical hash, the catalog against them, every snapshot's HA
     section and manifest against the replay up to it, the audit not leading
     the log, and, with `config`, each check's snapshot section (the store
-    restores them; None: no check, so no section is decoded). It is the
+    restores them). With None no check decodes its section: the sections
+    are checked at the codec level only (their framing), and the report
+    says so (`sections_restored`). It is the
     full read (`TenantLog(full_read=True)`, the tests' oracle) under a
     read-only store, so it accepts exactly what a full-read start accepts.
 
@@ -268,7 +283,9 @@ def _verify_pass(medium: Medium, config: Config | None) -> VerifyReport:
     try:
         TimeSeriesStore(log, checks, read_only=True)
         starts = log.replay_starts()
-        return VerifyReport(len(starts), starts[0], log.replayed_to())
+        return VerifyReport(
+            len(starts), starts[0], log.replayed_to(), sections_restored=config is not None
+        )
     except MalformedState as error:
         # As the composition root reports it (_open): damage in a snapshot.
         raise WalCorrupted(f"snapshot: {error}") from error

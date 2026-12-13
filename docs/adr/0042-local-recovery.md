@@ -363,7 +363,7 @@ state the live store was in just before that roll.
 retained log as a full-read start does and changes nothing:
 `verify_log(medium, config)` runs a read-only `TimeSeriesStore` over a
 read-only `TenantLog(full_read=True)` over a read-only `DiskMedium`, and
-returns a `VerifyReport(segments, start, end)`.
+returns a `VerifyReport(segments, start, end, sections_restored)`.
 
 - **It is the oracle's code.** Options were verifying a copy of the data
   directory (a copy of 30 days of data, the cost this ADR removes from the
@@ -374,11 +374,21 @@ returns a `VerifyReport(segments, start, end)`.
   catalog against the segments, the lineage, every snapshot's HA section
   and manifest against the replay, the audit not leading the log, and,
   with `--config`, each check's snapshot section as its check type decodes
-  it. Without `--config` there is no check, so a section is held only to
-  the snapshot codec's framing, as opaque bytes, and the output line does
-  not say so. It accepts
-  exactly what a full-read start accepts (a differential test holds it to
-  that).
+  it. It accepts exactly what a full-read start accepts (a differential
+  test holds it to that).
+- **Without `--config`, the check sections are checked at the codec level
+  only, and the output says so.** No check, so a section is held only to
+  the snapshot codec's framing, as opaque bytes. The success line on
+  stdout then ends `; check sections checked at the codec level only (no
+  --config)`, and the report's `sections_restored` is False. Options were
+  requiring `--config` (`verify` could not run without the tenant's repo,
+  on a host that has only the data), skipping silently (an operator reads
+  "verified" as "everything was checked") or saying so (chosen). On the
+  same line and on stdout: the note qualifies a success, it reports no
+  failure, and the output stays one line a script can read. On the
+  report too, as a bool, so a caller of `verify_log` learns it from what
+  it gets back. `--data` is required: it is what is verified, and a
+  default directory would verify the wrong one without a word.
 - **Read-only, three layers.** `DiskMedium(read_only=True)` takes no
   `flock`, syncs no directory, creates no `wal/`, opens read-only and
   refuses `delete`. `WriteAheadLog(read_only=True)` opens `O_RDONLY`,
@@ -429,7 +439,7 @@ returns a `VerifyReport(segments, start, end)`.
 
   | code | meaning |
   |---|---|
-  | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)` |
+  | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
   | 65 | a mismatch; stderr: `data directory D: corrupted log: ...`, naming the segment and the check |
   | 2 | unusable arguments: `--data` missing, not a directory, not readable (a segment included), or holding no log; a bad `--config` |
   | 70 | any other `OSError` (EIO), as for `serve` |

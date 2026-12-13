@@ -34,8 +34,11 @@ HOST:PORT`, which says the port when `--port 0` asked for any.
 `verify` reads the whole retained log in `--data` as a full-read start
 does (verify_log), on a read-only medium: it writes nothing and takes no
 lock, so it runs beside `serve`. `--config` adds each check's snapshot
-section to what is checked. Exit codes:
-- 0, and one line on stdout, `verified N segments, LSN [START, END)`.
+section to what is checked; without it the sections are checked at the
+codec level only, and the line says so. Exit codes:
+- 0, and one line on stdout, `verified N segments, LSN [START, END)`,
+  followed without `--config` by `; check sections checked at the codec
+  level only (no --config)`.
 - 65 (EX_DATAERR) on any mismatch: one line on stderr, `data directory D:
   corrupted log: ...`, naming the segment and the check that failed.
 - 2 for unusable arguments: `--data` missing, not a directory, not ours to
@@ -139,7 +142,16 @@ def _verify(data: Path, config_dir: Path | None) -> str:
             raise _Refused(
                 f"data directory {data}: corrupted log: {error}", EXIT_CORRUPTED
             ) from None
-    return f"verified {report.segments} segments, LSN [{report.start}, {report.end})"
+    line = f"verified {report.segments} segments, LSN [{report.start}, {report.end})"
+    if report.sections_restored:
+        return line
+    # Said, not left out: an operator reads "verified" as "everything was
+    # checked". On the same line, so the output stays one line a script can
+    # read, and on stdout with it: it qualifies the success, it reports no
+    # failure. Options were requiring --config (verify then can't run without
+    # the tenant's repo, on a host that has only the data), saying nothing
+    # (a silent gap), or saying so (this).
+    return f"{line}; check sections checked at the codec level only (no --config)"
 
 
 def _serve(
