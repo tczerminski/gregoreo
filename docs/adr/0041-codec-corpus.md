@@ -211,6 +211,18 @@ pairs that hold any), never the target as if it were measured.
 VictoriaMetrics gets the whole corpus once: its size does not depend on
 gregoreo's segment size.
 
+**The headline is the full segments.** Every segment but the last is cut
+by the segment size; the last is cut by the corpus' end, and holds fewer
+samples a series (at the 4,096 target, 112 or 408 of a corpus' 4,200 or
+4,496). Its small blocks would pass for the target's, so the report heads
+with the full segments, each figure over its own samples, and gives the
+all-segments figures beside them; gregoreo must still hold every corpus
+sample over all segments. Options were cutting each corpus to a multiple
+of each target (four corpora from one) or dropping the last segment's
+samples (the denominator check would no longer hold); the cut at
+measurement (this) needs neither. With a single segment the row says
+there is no full one, rather than present a remainder as one.
+
 ### How each side is measured
 
 - **gregoreo, in process:** a fresh store on a `DiskMedium` with no checks
@@ -236,8 +248,29 @@ gregoreo's segment size.
   `sum(vm_data_size_bytes{type=~"storage/.*"})` over the samples sent;
   `indexdb` (the series index) is a separate column, the counterpart of a
   `.col`'s definitions stream rather than of its blocks.
-- **Not asserted:** no ratio between the two. VictoriaMetrics' number
-  depends on its version, and this measures, it does not gate.
+- **VictoriaMetrics, read back:** after its size is read, every sample is
+  exported again (`/api/v1/export`, JSON lines, the whole replayed
+  window), matched to its corpus series by the full label set and to its
+  sample by exact timestamp (the replay's shift undone for the report),
+  and compared as float64 bits. gregoreo's `.col` needs no such check: its
+  builder decodes what it wrote and refuses a block that does not give back
+  every bit (ADR 0040). The export is exact for every finite value: its
+  template writes a float with Go's `strconv.AppendFloat(f, 'f', -1, 64)`,
+  the shortest decimal that parses back to the same float64 (an integral
+  value as an integer). Two things it cannot show are counted apart as
+  unchecked: a NaN's payload (every NaN is written `null`, so a stale
+  marker and a plain NaN look the same) and the sign of -0.0 (written
+  `0`). The committed corpora hold neither. Options were the native
+  export (bit-exact, but VictoriaMetrics' own block format, which its docs
+  say may change between releases: a decoder of ours to keep in step) or
+  `query_range` (resamples to a step: not a read-back). Bitwise, not with
+  a tolerance: the question is lossless or not, and the largest absolute
+  and relative differences are reported for the size of any loss. It adds
+  about 2.5 s per corpus.
+- **Not asserted:** no ratio between the two, and no bit-exactness of
+  VictoriaMetrics. Its numbers depend on its version, and this measures,
+  it does not gate. The nightly test asserts only that every sample sent
+  comes back, compared or counted missing.
 
 ### Where it runs, and how to regenerate a corpus
 
@@ -269,77 +302,101 @@ gregoreo's segment size.
 ## Measurements
 
 `python -m bench corpus compare` on both committed corpora, 2026-12-13,
-Podman 5.5.2 on an Apple M3 Pro, macOS 26.6.2. `now` was
-2026-12-13T15:00:00Z for `node-15s` and 16:00:00Z for `node-1s`; both
-sides held every sample sent (`vm_rows` equals the corpus' count, and so
-do the `.col` indexes). B/sample is bytes over the samples sent.
+Podman 5.5.2 on an Apple M3 Pro, macOS 26.6.2, `now` 2026-12-13T16:00:00Z
+for both. Both sides held every sample sent (`vm_rows` equals the corpus'
+count, and so do the `.col` indexes). B/sample is bytes over the samples
+sent; the full-segment figures divide by the full segments' own samples.
 
 **node-15s** (641 series, 2,692,200 samples, 15 s):
 
-| target | measured samples/series | segments | blocks B/sample | `.col` B/sample |
-|---|---|---|---|---|
-| 26 | 25.9 | 162 | 3.033 | 5.265 |
-| 64 | 63.6 | 66 | 2.078 | 2.876 |
-| 512 | 466.7 | 9 | 1.233 | 1.330 |
-| 4096 | 2,100.0 | 2 | 1.061 | 1.079 |
-| 4096, full segment only | 4,088 | 1 | 1.043 | 1.051 |
-| **VictoriaMetrics** | | | storage **0.459** | with indexdb 0.498 |
+| target | full segments: samples/series | blocks B/sample | `.col` B/sample | all segments: samples/series | blocks | `.col` |
+|---|---|---|---|---|---|---|
+| 26 | 26.0 (161 of 162) | 3.030 | 5.254 | 25.9 | 3.033 | 5.265 |
+| 64 | 63.9 (65 of 66) | 2.075 | 2.867 | 63.6 | 2.079 | 2.877 |
+| 512 | 511.5 (8 of 9) | 1.219 | 1.307 | 466.7 | 1.232 | 1.329 |
+| 4096 | 4,088.0 (1 of 2) | 1.043 | **1.050** | 2,100.0 | 1.061 | 1.079 |
+| **VictoriaMetrics** | | | storage **0.459**, with indexdb 0.498 | | | |
 
 **node-1s** (641 series, 2,881,936 samples, 1 s):
 
-| target | measured samples/series | segments | blocks B/sample | `.col` B/sample |
-|---|---|---|---|---|
-| 26 | 25.8 | 174 | 2.943 | 5.216 |
-| 64 | 63.3 | 71 | 2.019 | 2.825 |
-| 512 | 499.6 | 9 | 1.152 | 1.242 |
-| 4096 | 2,248.0 | 2 | 0.969 | 0.986 |
-| 4096, full segment only | 4,088 | 1 | 0.940 | 0.947 |
-| **VictoriaMetrics** | | | storage **0.407** | with indexdb 0.425 |
+| target | full segments: samples/series | blocks B/sample | `.col` B/sample | all segments: samples/series | blocks | `.col` |
+|---|---|---|---|---|---|---|
+| 26 | 26.0 (173 of 174) | 2.937 | 5.194 | 25.8 | 2.943 | 5.216 |
+| 64 | 63.9 (70 of 71) | 2.012 | 2.810 | 63.3 | 2.019 | 2.825 |
+| 512 | 511.5 (8 of 9) | 1.142 | 1.229 | 499.6 | 1.152 | 1.242 |
+| 4096 | 4,088.0 (1 of 2) | 0.940 | **0.947** | 2,248.0 | 0.969 | 0.986 |
+| **VictoriaMetrics** | | | storage **0.407**, with indexdb 0.425 | | | |
 
-- **The 4096 row is not 4,096 samples a series.** A corpus holds 4,200
-  (15 s) or 4,496 (1 s) samples a series, so the target's segment size
-  gives one full segment (4,088 a series) and a remainder segment (112 or
-  408 a series), and the measured average is about half the target. The
-  same holds less visibly at 512 (8 full segments and a short one at
-  15 s). The "full segment only" rows measure the first segment of the
-  same replay alone, outside the report: the replay repeated with the same
-  `now` into a kept work directory (`measure_gregoreo` with `work`; the
-  total matched the report's to the byte), then that one segment's `.col`
-  measured by the same function. That is the default 64 MiB segment with
-  641 series, the figure to set against VictoriaMetrics. A longer corpus,
-  or one cut to a multiple of the target, would remove the remainder; the
-  report shows the measured average, as intended, so nothing is hidden,
-  but the row's label overstates it.
+**Read back from VictoriaMetrics:**
+
+| corpus | compared | values that differ | largest difference, absolute / relative | missing, extra, moved timestamps | metrics with a difference | read-back time |
+|---|---|---|---|---|---|---|
+| node-15s | 2,692,200 | 54,237 (2.0%) | 2.38e-06 / 9.98e-13 | 0, 0, 0 | 17 | 2.4 s |
+| node-1s | 2,881,936 | 54,491 (1.9%) | 2.38e-06 / 9.97e-13 | 0, 0, 0 | 14 | 2.6 s |
+
+Examples (node-1s; corpus value, then what VictoriaMetrics gave back):
+
+| series | corpus bits | VictoriaMetrics bits | corpus value | VictoriaMetrics value |
+|---|---|---|---|---|
+| `go_memstats_last_gc_time_seconds` | `41da556e404106f5` | `41da556e404106f7` | 1767225601.0160496 | 1767225601.01605 |
+| `go_memstats_last_gc_time_seconds` | `41da556e40c074ec` | `41da556e40c074eb` | 1767225603.0071363 | 1767225603.007136 |
+| `go_memstats_last_gc_time_seconds` | `41da556e4100fa88` | `41da556e4100fa83` | 1767225604.0152912 | 1767225604.01529 |
+
+The values that differ are in series whose values carry many significant
+digits: wall-clock seconds (`node_time_seconds`,
+`process_start_time_seconds`, `go_memstats_last_gc_time_seconds`),
+accumulated seconds counters (`node_schedstat_*_seconds_total`, 31,583
+and 31,801 of the differences; `node_pressure_*`,
+`node_disk_*_time_seconds_total`), and every sample of
+`process_start_time_seconds` and `node_timex_frequency_adjustment_ratio`. Each comes back as the nearest value with fewer decimal
+digits (17 significant digits become 15 or 16 in the examples). Timestamps
+all came back exactly; no sample is missing or extra.
+
 - **gregoreo stores about 2.3 times VictoriaMetrics' bytes on the same
-  samples**, at its best case: 1.051 against 0.459 at 15 s, 0.947 against
-  0.407 at 1 s (`.col` against VictoriaMetrics' storage; 2.1 and 2.2 times
-  against storage with indexdb). The codec alone (blocks) is 1.043 and
-  0.940. So ADR 0040's target of 1 to 2 bytes a sample (taken from
-  published figures) holds for gregoreo, but VictoriaMetrics on the same
-  input stores under half a byte.
+  samples, but the two are not the same kind of storage.** At full blocks
+  the `.col` is 1.050 against 0.459 at 15 s and 0.947 against 0.407 at 1 s
+  (2.1 and 2.2 times VictoriaMetrics with indexdb). gregoreo's `.col` gives
+  back every bit; VictoriaMetrics gave back about 2% of these samples
+  changed, at most about one part in 10^12. So the figure compares
+  **lossless storage with lossy storage**, and holds with that qualifier
+  only: how much of VictoriaMetrics' advantage the rounding buys is not
+  measured. The four series the anonymization shifted are among those that
+  differ, but a raw capture has the same 17-digit epoch values, so the
+  anonymization does not explain the differences.
+- **Why VictoriaMetrics' codec is smaller is not measured.** The split that
+  would tell is timestamp bytes against value bytes on each side: gregoreo
+  could report its block streams apart, VictoriaMetrics reports neither
+  (its parts keep timestamps and values in separate files, which a later
+  measurement could size). Rounding, timestamp encoding and value encoding
+  are all candidates; none is shown.
+- **ADR 0040's target of 1 to 2 bytes a sample** (taken from published
+  figures) holds for gregoreo; VictoriaMetrics on the same input stores
+  under half a byte, with the loss above.
 - **Where per-block overhead dominates: below a few hundred samples per
-  series per segment.** Blocks-only bytes per sample nearly triple from
-  full blocks to 26 a series (1.04 to 3.03 at 15 s): each block pays the
-  first, undeltaed timestamp and value, its 12-byte head and a zstd frame
-  over few samples. The whole `.col` adds the per-segment head, streams and
-  index on top: 0.01 B/sample at a full segment, 0.1 at 512, 0.8 at 64 and
-  2.2 at 26. At 512 the blocks are within 20% of full blocks; at 64 they
-  are twice. A tenant with 40,000 to 100,000 series in a 64 MiB segment
-  pays 2.7 to 5 times the `.col` bytes per sample of a small one, while
-  VictoriaMetrics, which merges parts across time, does not.
-- **15 s costs more than 1 s**, by about 10% (1.043 against 0.940 blocks):
-  likely because a counter moves further, and less regularly, between two
-  scrapes 15 s apart, so its value deltas are larger (not measured per
-  series). Not the timestamps: both corpora have millisecond jitter, with
-  77% (15 s) and 78% (1 s) of timestamp delta-of-deltas non-zero, and the
-  15 s corpus' two gaps are two irregular steps per series among 4,088.
+  series per segment.** Full-segment blocks-only bytes per sample nearly
+  triple from full blocks to 26 a series (1.043 to 3.030 at 15 s): each
+  block pays the first, undeltaed timestamp and value, its 12-byte head and
+  a zstd frame over few samples. At 512 the blocks cost 17% (15 s) and 21%
+  (1 s) more than full ones, at 64 twice, at 26 three times. The whole
+  `.col` adds the per-segment head, streams and index: 0.01 B/sample at a
+  full segment, 0.09 at 512, 0.8 at 64 and 2.2 at 26. A tenant with 40,000
+  to 100,000 series in a 64 MiB segment pays 2.7 to 5 times the `.col`
+  bytes per sample of a small one, while VictoriaMetrics, which merges
+  parts across time, does not.
+- **15 s costs more than 1 s**, by about 11% (1.043 against 0.940
+  blocks), likely because a counter moves further, and less regularly,
+  between two scrapes 15 s apart, so its value deltas are larger (not
+  measured per series). Not the timestamps: both corpora have millisecond
+  jitter, with 77% (15 s) and 78% (1 s) of timestamp delta-of-deltas
+  non-zero, and the 15 s corpus' two gaps are two irregular steps per
+  series among 4,088.
 - **What this decides, and what it does not.** Two levers are measured:
-  the codec (2.3 times VictoriaMetrics at full blocks) and the block length
-  (up to 3 times more at small tenants' segment shares). Merging `.col`
-  files across segments into longer blocks addresses the second, a format
-  version 2 codec the first; which comes first is decided on these numbers,
-  outside this ADR. One run of each corpus, one host; VictoriaMetrics'
-  figure is for v1.158.0.
+  the codec (2.3 times VictoriaMetrics at full blocks, lossless against
+  lossy) and the block length (up to 3 times more at small tenants'
+  segment shares). Merging `.col` files across segments into longer blocks
+  addresses the second, a format version 2 codec the first; which comes
+  first is decided on these numbers, outside this ADR. One run of each
+  corpus, one host; VictoriaMetrics' figures are for v1.158.0.
 
 ## Consequences
 
@@ -351,5 +408,8 @@ do the `.col` indexes). B/sample is bytes over the samples sent.
 - **About 5.6 MB of binary in the repo**, replaced only by a new
   recording.
 - **A nightly job of up to 90 minutes** with a container runtime.
+- **The comparison is lossless against lossy**: every report reads
+  VictoriaMetrics' samples back and says how many came back changed, and
+  a size figure is quoted with that qualifier.
 - **The figures are for node_exporter only**: one exporter's mix of
   counters and gauges. Another workload may compress differently.

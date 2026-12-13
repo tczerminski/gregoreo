@@ -5,9 +5,10 @@ this runs it against the pinned single node, to see that the endpoints the
 stub imitates exist and mean what the code assumes.
 
 No ratio is asserted (ADR 0041: no number is asserted); what is asserted is
-that VictoriaMetrics took the data and has a size. If it stores a different
-number of rows than were sent, the test prints the difference and does not
-fail: "reported, not hidden". Run `-s` to see the numbers:
+that VictoriaMetrics took the data, has a size and accounts for every sample
+in the read-back. If it stores a different number of rows than were sent,
+or gives values back changed, the test prints it and does not fail:
+"reported, not hidden". Run `-s` to see the numbers:
 
     uv run pytest -m containers --no-cov -s tests/containers/test_codec_corpus.py
 """
@@ -28,6 +29,15 @@ def test_victoria_metrics_stores_the_corpus(host_alias):
     row = measure_vm(corpus)
     assert row.samples_sent == 15_000
     assert row.storage_bytes > 0
+    # The read-back reaches the real export: every sent sample is accounted
+    # for, compared or missing. Whether values differ is reported, not asserted.
+    back = row.read_back
+    assert back is not None and back.compared + back.missing == row.samples_sent
+    print(
+        f"\nread back: {back.compared} compared, {back.values_differ} differ, "
+        f"{back.missing} missing, {back.extra} extra, "
+        f"{back.nan_payloads_unchecked} NaN payloads unchecked, {back.seconds:.1f} s"
+    )
     print(
         f"\nVictoriaMetrics: sent {row.samples_sent}, rows {row.rows} "
         f"(difference {row.samples_sent - row.rows}); storage {row.storage_bytes} B, "

@@ -48,16 +48,17 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from heapq import merge
 from itertools import repeat
 from pathlib import Path
 
-from bench.corpus import Corpus, corpus_digest, read_corpus, value_of
-from bench.corpus_collect import PodmanOrDockerRuntime
+from bench.corpus import Corpus, bits_of, corpus_digest, read_corpus, value_of
+from bench.corpus_collect import PodmanOrDockerRuntime, series_key
 from bench.images import VICTORIA_METRICS_IMAGE
 from bench.remote_write_client import HEADERS, encode_write_request
 from gregoreo import open_tenant_store
@@ -204,17 +205,43 @@ def segment_size_for(corpus: Corpus, samples_per_series: int) -> int:
     return samples_per_series * len(corpus.series) * _SEG_BYTES_PER_SAMPLE
 
 
+@dataclass(frozen=True)
+class SegmentTotals:
+    """What one segment's `.col` holds: samples, (series) that have any, and bytes."""
+
+    samples: int
+    series: int
+    block_bytes: int
+    col_bytes: int
+
+
 @dataclass
 class GregoreoRow:
-    """One swept target's result.
+    """One swept target's result, over every segment and over the full segments only.
 
-    `segments`: `.col` files built (every segment on disk). `samples`: the
-    samples their indexes count, which equal the corpus' (the run fails
-    otherwise). `measured_samples_per_series`: `samples` divided by the
-    (segment, series) pairs that hold any, the average a series actually got
-    a segment. `block_bytes`: the COL_BLOCK records' payloads, the codec's
-    output; `col_bytes`: the `.col` files' sizes, codec plus head, streams,
-    index and every record's header.
+    Every segment: `segments` `.col` files built (every segment on disk),
+    `samples` their indexes count, which equal the corpus' (the run fails
+    otherwise), `measured_samples_per_series` = `samples` over the (segment,
+    series) pairs that hold any, `block_bytes` the COL_BLOCK records'
+    payloads (the codec's output), `col_bytes` the files' sizes (codec plus
+    head, streams, index and every record's header).
+
+    The full segments (`full_*`): every segment but the last, when there is
+    more than one. The last is the only segment cut by the corpus' end
+    rather than by the segment size: a corpus of 4,200 samples a series at a
+    target of 4,096 leaves a last segment of about a hundred a series, and
+    its small blocks would pull the average toward a block length the target
+    never asked for. Options were cutting the corpus to a multiple of each
+    target (four corpora out of one, and the cut lands mid-scrape), dropping
+    the last segment's samples from the run (then gregoreo would not hold
+    every corpus sample, the check that keeps the denominator honest) or
+    measuring both and heading with the full segments (this): the all-
+    segments figure stays beside it, and each figure divides its own bytes
+    by its own samples. The last segment is left out even when it happens to
+    be as full as the others: nothing tells the cases apart cheaply, and one
+    segment fewer only costs precision. With a single segment there is no
+    full one, `full_segments` is 0 and the `full_*` figures are None: a
+    remainder is never presented as a full segment.
     """
 
     target: int
@@ -224,6 +251,11 @@ class GregoreoRow:
     samples: int
     block_bytes: int
     col_bytes: int
+    full_segments: int = 0
+    full_measured_samples_per_series: float | None = None
+    full_samples: int = 0
+    full_block_bytes: int = 0
+    full_col_bytes: int = 0
 
     @property
     def block_b_per_sample(self) -> float:
@@ -232,6 +264,47 @@ class GregoreoRow:
     @property
     def col_b_per_sample(self) -> float:
         return self.col_bytes / self.samples
+
+    @property
+    def full_block_b_per_sample(self) -> float | None:
+        return self.full_block_bytes / self.full_samples if self.full_samples else None
+
+    @property
+    def full_col_b_per_sample(self) -> float | None:
+        return self.full_col_bytes / self.full_samples if self.full_samples else None
+
+
+def gregoreo_row(target: int, segment_size: int, per_segment: list[SegmentTotals]) -> GregoreoRow:
+    """Sum `per_segment` (in log order) over every segment and over the full ones."""
+
+    def summed(totals: list[SegmentTotals]) -> tuple[float | None, int, int, int]:
+        samples = sum(s.samples for s in totals)
+        pairs = sum(s.series for s in totals)
+        per_series = samples / pairs if pairs else None
+        return (
+            per_series,
+            samples,
+            sum(s.block_bytes for s in totals),
+            sum(s.col_bytes for s in totals),
+        )
+
+    full = per_segment[:-1]
+    per_series, samples, blocks, col = summed(per_segment)
+    full_per_series, full_samples, full_blocks, full_col = summed(full)
+    return GregoreoRow(
+        target=target,
+        segment_size=segment_size,
+        measured_samples_per_series=per_series or 0.0,
+        segments=len(per_segment),
+        samples=samples,
+        block_bytes=blocks,
+        col_bytes=col,
+        full_segments=len(full),
+        full_measured_samples_per_series=full_per_series,
+        full_samples=full_samples,
+        full_block_bytes=full_blocks,
+        full_col_bytes=full_col,
+    )
 
 
 def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
@@ -287,10 +360,9 @@ def _replay(corpus: Corpus, segment_size: int, data: Path) -> None:
 
 
 def _measure(target: int, segment_size: int, wal: Path) -> GregoreoRow:
-    """Build a `.col` for every segment in `wal/` and sum what they hold."""
-    segments = sorted(wal.glob("*.seg"))
-    samples = blocks = col = pairs = 0
-    for path in segments:
+    """Build a `.col` for every segment in `wal/` and total what each holds."""
+    per_segment = []
+    for path in sorted(wal.glob("*.seg")):
         start = base_of(f"wal/{path.name}")
         # The log's id is in the segment's header, its first record; the
         # first record alone is read the strict way the builder reads.
@@ -301,26 +373,23 @@ def _measure(target: int, segment_size: int, wal: Path) -> GregoreoRow:
         for _, payload in built.records:
             offsets.append(at)
             at += HEADER_SIZE + len(payload)
-        # A `.col` is its records back to back from offset 0 (base_of gives
-        # it 0), so its file size is the records' sizes, headers included.
-        col += at
-        blocks += sum(len(p) for t, p in built.records if t == RecordType.COL_BLOCK)
         index = compacted.read_index(
             (o, t, p) for o, (t, p) in zip(offsets, built.records, strict=True)
         )
-        samples += sum(b.count for b in index.blocks)
-        # A series with more than MAX_BLOCK_SAMPLES in a segment has more
-        # than one block: count series per segment, not blocks.
-        pairs += len({b.series_id for b in index.blocks})
-    return GregoreoRow(
-        target=target,
-        segment_size=segment_size,
-        measured_samples_per_series=samples / pairs if pairs else 0.0,
-        segments=len(segments),
-        samples=samples,
-        block_bytes=blocks,
-        col_bytes=col,
-    )
+        per_segment.append(
+            SegmentTotals(
+                samples=sum(b.count for b in index.blocks),
+                # A series with more than MAX_BLOCK_SAMPLES in a segment has
+                # more than one block: count series, not blocks.
+                series=len({b.series_id for b in index.blocks}),
+                block_bytes=sum(len(p) for t, p in built.records if t == RecordType.COL_BLOCK),
+                # A `.col` is its records back to back from offset 0 (base_of
+                # gives it 0), so its file size is the records' sizes, headers
+                # included.
+                col_bytes=at,
+            )
+        )
+    return gregoreo_row(target, segment_size, per_segment)
 
 
 def measure_gregoreo(
@@ -443,13 +512,15 @@ class VmRow:
     reports storing (`vm_rows`); fewer than sent means it dropped or merged
     some (duplicates, ...), and the report shows both and hides neither.
     `storage_bytes`: the sample parts' bytes after the merge; `indexdb_bytes`:
-    the series index's.
+    the series index's. `read_back`: every sample exported again and compared
+    with the corpus, bit for bit (`ReadBack`).
     """
 
     samples_sent: int
     rows: int
     storage_bytes: int
     indexdb_bytes: int
+    read_back: ReadBack | None = None
 
     @property
     def b_per_sample(self) -> float:
@@ -505,6 +576,166 @@ def _wait_settled(
 # goroutine, so the counter rises within a poll or two when there is work;
 # 10 s is generous for that and short against a nightly's minutes.
 _MERGE_START_GRACE_S = 10
+
+
+# --- Reading VictoriaMetrics' samples back --------------------------------------------
+#
+# gregoreo's `.col` is lossless by construction: its builder decodes what it
+# wrote and refuses a block that does not give back every bit (ADR 0040).
+# VictoriaMetrics stores a float as a decimal mantissa and exponent, so
+# whether it gives back every bit is a question with an answer, and the size
+# comparison means something different if it does not (lossless against lossy
+# storage). So every sample is exported again and compared.
+#
+# Options for reading back:
+# - `/api/v1/export` (JSON lines, this). Values are written by quicktemplate's
+#   `{%f= v %}` (app/vmselect/prometheus/export.qtpl at v1.158.0): an integral
+#   value as an integer, anything else as strconv.AppendFloat(f, 'f', -1, 64),
+#   the shortest decimal that parses back to the same float64. So every finite
+#   value round-trips, with two exceptions: -0.0 is integral and comes out as
+#   `0` (its sign is lost by the export, not necessarily by the storage), and
+#   every NaN comes out as `null` (its payload, which tells a stale marker from
+#   a plain NaN, is lost). Both are counted apart below, never as a match or a
+#   difference of the storage. The committed corpora hold neither.
+# - `/api/v1/export/native`: bit-exact, but VictoriaMetrics' own block format,
+#   which "may change between releases" (its docs): a second decoder to write
+#   and keep in step, for the two cases above.
+# - `/api/v1/query_range` or `/api/v1/export?format=promapi`: values as
+#   strings, but query_range resamples to a step, which is not a read-back.
+#
+# Why bitwise and not with a tolerance: the question is "lossless or not", and
+# any tolerance answers a different one ("close enough for what?"). The
+# largest absolute and relative differences are reported so a reader can
+# judge the size of a loss, if there is one.
+
+_EXAMPLES = 5
+
+
+@dataclass
+class ReadBack:
+    """Every sample exported from VictoriaMetrics, compared with the corpus.
+
+    `compared`: samples present on both sides at the same series and
+    timestamp. `values_differ`: of those, values whose float64 bits differ
+    (`by_metric` counts them per `__name__`; `examples` shows a few, each
+    with the series, the corpus' timestamp, both bit patterns in hex and
+    both values). `max_abs_diff`, `max_rel_diff`: over the differing values
+    (relative to the larger magnitude). `missing`: corpus samples with no
+    exported sample at their series and timestamp; `extra`: exported samples
+    with no corpus sample there. A timestamp that moved shows as one missing
+    and one extra; `timestamps_differ` is the smaller of the two counts per
+    series, summed, the number of such pairs at most. `nan_payloads_unchecked`:
+    NaNs on both sides, equal as NaN but their payloads unknown (the export
+    writes `null`); `negative_zeros_unchecked`: corpus -0.0 exported as 0 (the
+    export drops the sign). `seconds`: how long the export and the comparison
+    took.
+    """
+
+    compared: int = 0
+    values_differ: int = 0
+    max_abs_diff: float = 0.0
+    max_rel_diff: float = 0.0
+    by_metric: dict[str, int] = field(default_factory=dict)
+    examples: list[dict] = field(default_factory=list)
+    missing: int = 0
+    extra: int = 0
+    timestamps_differ: int = 0
+    nan_payloads_unchecked: int = 0
+    negative_zeros_unchecked: int = 0
+    seconds: float = 0.0
+
+
+def _exported_value(raw: object) -> float:
+    """A value as the JSON export writes it: a number, null (NaN) or "Infinity"."""
+    if raw is None:
+        return math.nan
+    if raw == "Infinity":
+        return math.inf
+    if raw == "-Infinity":
+        return -math.inf
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"an exported value that is not a number: {raw!r}")
+    # An int is exact as a float here: the export writes an integer only for
+    # a float64 that equals it.
+    return float(raw)
+
+
+def read_back(shifted: Corpus, lines: Iterator[bytes], unshift_ms: int = 0) -> ReadBack:
+    """Compare the export's JSON lines with the corpus they should hold.
+
+    `shifted` is the corpus as replayed; `unshift_ms` (the replay's shift)
+    is subtracted from every timestamp in examples, so they read as the
+    corpus file's own times. Series are matched by their full label set,
+    samples by exact timestamp. A series may come in several lines; they are
+    merged.
+    """
+    exported: dict[tuple[tuple[str, str], ...], dict[int, float]] = {}
+    for line in lines:
+        if not line.strip():
+            continue
+        obj = json.loads(line)
+        key = tuple(sorted(obj["metric"].items()))
+        samples = exported.setdefault(key, {})
+        for t, raw in zip(obj["timestamps"], obj["values"], strict=True):
+            samples[int(t)] = _exported_value(raw)
+    result = ReadBack()
+    for series in shifted.series:
+        got = exported.pop(series.labels, {})
+        name = dict(series.labels).get("__name__", "")
+        missing = 0
+        for t, bits in zip(series.timestamps, series.bits, strict=True):
+            if t not in got:
+                missing += 1
+                continue
+            value = got.pop(t)
+            result.compared += 1
+            expected = value_of(bits)
+            if math.isnan(expected) and math.isnan(value):
+                result.nan_payloads_unchecked += 1
+                continue
+            if bits == bits_of(-0.0) and bits_of(value) == bits_of(0.0):
+                result.negative_zeros_unchecked += 1
+                continue
+            if bits_of(value) == bits:
+                continue
+            result.values_differ += 1
+            result.by_metric[name] = result.by_metric.get(name, 0) + 1
+            diff = abs(value - expected)
+            scale = max(abs(value), abs(expected))
+            # A NaN on one side only has no size: counted, not measured.
+            if not math.isnan(diff):
+                relative = math.inf if math.isinf(diff) else diff / scale if scale else 0.0
+                result.max_abs_diff = max(result.max_abs_diff, diff)
+                result.max_rel_diff = max(result.max_rel_diff, relative)
+            if len(result.examples) < _EXAMPLES:
+                result.examples.append(
+                    {
+                        "series": series_key(series.labels),
+                        "t": t - unshift_ms,
+                        "corpus_hex": f"{bits:016x}",
+                        "vm_hex": f"{bits_of(value):016x}",
+                        "corpus": repr(expected),
+                        "vm": repr(value),
+                    }
+                )
+        result.missing += missing
+        result.extra += len(got)
+        result.timestamps_differ += min(missing, len(got))
+    result.extra += sum(len(samples) for samples in exported.values())
+    return result
+
+
+def _vm_export(base: str, start_ms: int, end_ms: int) -> Iterator[bytes]:
+    """Every series' samples between the two times (inclusive), as JSON lines."""
+    query = urllib.parse.urlencode(
+        {
+            "match[]": '{__name__!=""}',
+            "start": f"{start_ms / 1000:.3f}",
+            "end": f"{end_ms / 1000:.3f}",
+        }
+    )
+    with urllib.request.urlopen(f"{base}/api/v1/export?{query}", timeout=600) as answer:
+        yield from answer
 
 
 def _vm_post(base: str, path: str) -> None:
@@ -614,7 +845,15 @@ def measure_vm(
 
         text = _wait_settled(merged, "the merge", 5, 300, clock, sleep)
         rows, storage, index = parse_vm_metrics(text)
-        return VmRow(corpus.samples(), rows, storage, index)
+        # After the size is read: the export reads parts, and must not be
+        # able to change what was measured.
+        began = time.monotonic()
+        first = min(s.timestamps[0] for s in shifted.series)
+        last = max(s.timestamps[-1] for s in shifted.series)
+        unshift = last - max(s.timestamps[-1] for s in corpus.series)
+        back = read_back(shifted, _vm_export(base, first, last), unshift)
+        back.seconds = time.monotonic() - began
+        return VmRow(corpus.samples(), rows, storage, index, back)
     except TimeoutError:
         raise  # a wait's own timeout already carries the last /metrics
     except OSError as error:
@@ -728,6 +967,8 @@ def compare_corpus(
                 | {
                     "block_b_per_sample": row.block_b_per_sample,
                     "col_b_per_sample": row.col_b_per_sample,
+                    "full_block_b_per_sample": row.full_block_b_per_sample,
+                    "full_col_b_per_sample": row.full_col_b_per_sample,
                 }
             )
         vm = measure_vm(corpus, now_ms=now_ms)
@@ -749,6 +990,54 @@ def compare_corpus(
     }
 
 
+def _render_read_back(back: dict | None) -> list[str]:
+    """The read-back section: what VictoriaMetrics gave back, against the corpus."""
+    lines = ["## Read back from VictoriaMetrics", ""]
+    if back is None:
+        return [*lines, "Not read back.", ""]
+    lines.append(
+        f"Every sample was exported again (`/api/v1/export`) and compared with the corpus, "
+        f"values as float64 bits and timestamps exactly: {back['compared']} compared, "
+        f"{back['values_differ']} values differ, {back['missing']} missing, "
+        f"{back['extra']} extra, {back['timestamps_differ']} moved timestamps; "
+        f"{back['nan_payloads_unchecked']} NaN payloads and "
+        f"{back['negative_zeros_unchecked']} negative zeros unchecked (the export writes "
+        f"`null` and `0`). The read-back took {back['seconds']:.1f} s."
+    )
+    lines.append("")
+    if back["values_differ"] or back["missing"] or back["extra"]:
+        lines.append(
+            "**VictoriaMetrics did not give back every sample bit for bit**, so its "
+            "figure is lossy storage set against gregoreo's lossless `.col`: different "
+            "categories, compared here by size only."
+        )
+    else:
+        lines.append(
+            "**Every sample VictoriaMetrics gave back is bit-identical to the corpus**: "
+            "on this corpus both sides are lossless."
+        )
+    lines.append("")
+    if back["values_differ"]:
+        lines.append(
+            f"Largest difference: {back['max_abs_diff']:.6g} absolute, "
+            f"{back['max_rel_diff']:.6g} relative. Values that differ, per metric: "
+            + ", ".join(f"`{name}` {n}" for name, n in sorted(back["by_metric"].items()))
+            + "."
+        )
+        lines += [
+            "",
+            "| series | corpus t (ms) | corpus bits | VM bits | corpus value | VM value |",
+            "|---|---|---|---|---|---|",
+        ]
+        lines += [
+            f"| `{e['series']}` | {e['t']} | `{e['corpus_hex']}` | `{e['vm_hex']}` "
+            f"| {e['corpus']} | {e['vm']} |"
+            for e in back["examples"]
+        ]
+        lines.append("")
+    return lines
+
+
 def render(result: dict) -> str:
     """The Markdown report: what was measured, the table, and what it does not say."""
     c, vm = result["corpus"], result["victoria_metrics"]
@@ -766,13 +1055,23 @@ def render(result: dict) -> str:
         f"minute before `now` = {result['now']} ({result['now_ms']} ms), or, when the "
         f"window would cross the start of a UTC month, a minute before that month's start.",
         "",
-        "| target | measured samples/series | segments | blocks B/sample | .col B/sample "
+        "| target | full segments: samples/series | full segments: blocks B/sample "
+        "| full segments: .col B/sample | all segments: samples/series "
+        "| all segments: blocks B/sample | all segments: .col B/sample "
         "| VM storage B/sample | VM with indexdb B/sample | VM rows vs sent |",
-        "|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in result["gregoreo"]:
+        if row["full_segments"]:
+            full = (
+                f"{row['full_measured_samples_per_series']:.1f} "
+                f"({row['full_segments']} of {row['segments']} segments) "
+                f"| {row['full_block_b_per_sample']:.3f} | {row['full_col_b_per_sample']:.3f}"
+            )
+        else:
+            full = "none: one segment, cut by the corpus' end | |"
         lines.append(
-            f"| {row['target']} | {row['measured_samples_per_series']:.1f} | {row['segments']} "
+            f"| {row['target']} | {full} | {row['measured_samples_per_series']:.1f} "
             f"| {row['block_b_per_sample']:.3f} | {row['col_b_per_sample']:.3f} | | | |"
         )
     rows_vs_sent = (
@@ -781,7 +1080,7 @@ def render(result: dict) -> str:
         else f"{vm['rows']} of {vm['samples_sent']}"
     )
     lines.append(
-        f"| VictoriaMetrics | | | | | {vm['b_per_sample']:.3f} "
+        f"| VictoriaMetrics | | | | | | | {vm['b_per_sample']:.3f} "
         f"| {vm['b_per_sample_with_index']:.3f} | {rows_vs_sent} |"
     )
     lines += [
@@ -791,6 +1090,11 @@ def render(result: dict) -> str:
         "- The headline is storage bytes divided by the samples sent, on both sides. "
         "It is not divided by the rows VictoriaMetrics reports storing: a row it "
         "dropped or merged would otherwise make it look cheaper.",
+        "- gregoreo's headline is the full segments: every segment but the last, which "
+        "is the only one cut by the corpus' end rather than by the segment size, and "
+        "holds fewer samples per series than the target. The all-segments columns "
+        "include it. Each figure divides its own bytes by its own samples; every "
+        "segment together holds every corpus sample, or the run fails.",
         "- VictoriaMetrics' indexdb (the series index) is reported separately in the "
         "`with indexdb` column; the headline column leaves it out.",
         "- gregoreo's two figures: `blocks` is the codec's output alone (the COL_BLOCK "
@@ -800,12 +1104,18 @@ def render(result: dict) -> str:
         "and the overhead is paid for each. The `.col` total may also drift by a few "
         "bytes with `now`, because absolute timestamps sit in headers and varints.",
         "",
+        *_render_read_back(vm.get("read_back")),
         "## What this does not measure",
         "",
         "- CPU, memory, latency or query speed, on either side. The replay times are "
         "not a benchmark of either system.",
         "- VictoriaMetrics' deduplication or retention: retention is set to 100 years "
         "so it cannot drop samples; the `VM rows vs sent` column shows any difference.",
+        "- NaN payloads and the sign of -0.0 on VictoriaMetrics' side: its JSON export "
+        "writes every NaN as `null` and -0.0 as `0`, so the read-back counts them as "
+        "unchecked, not as kept or lost.",
+        "- Why the two codecs differ in size: timestamp bytes and value bytes are not "
+        "measured apart on either side.",
         "- Anything but this one corpus: another workload may compress differently.",
         "",
     ]

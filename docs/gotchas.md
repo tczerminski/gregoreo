@@ -1009,19 +1009,39 @@ test here, and to the Rust port, which is tested against this version.
 - **Where:** [`bench/corpus/README.md`](../bench/corpus/README.md), ADR
   [0041](adr/0041-codec-corpus.md).
 
-### The corpus comparison's 4096 row averages about 2,100 samples a series, not 4,096
+### The corpus comparison heads with the full segments, not every segment
 
-- **What you might expect:** the `4096` target row of `CORPUS.md` is the
-  default 64 MiB segment at 641 series, one full block a series.
-- **What happens instead:** its measured column says 2,100.0 (15 s) or
-  2,248.0 (1 s). A committed corpus holds 4,200 or 4,496 samples a series,
-  so the target's segment size gives one full segment (4,088 a series) and
-  a short remainder (112 or 408), and the row averages both. The remainder's
-  small blocks raise the row's bytes per sample (1.079 against 1.051 for the
-  full segment alone, at 15 s). The same happens, less visibly, at 512.
-- **Why it is left so:** the report shows the measured average, never the
-  target as if measured, so nothing is hidden; cutting the corpus to a
-  multiple of each target would make four corpora out of one. ADR 0041
-  gives the full segment's own figure beside the row.
-- **Where:** `bench/corpus_compare.py` (`segment_size_for`, `_measure`), ADR
+- **What you might expect:** `CORPUS.md`'s figures for a target cover every
+  segment the replay made.
+- **What happens instead:** the headline columns cover the full segments
+  only, every segment but the last, and the all-segments columns sit beside
+  them. The last segment is the only one cut by the corpus' end rather than
+  by the segment size: at a target of 4,096 a committed corpus (4,200 or
+  4,496 samples a series) leaves a last segment of 112 or 408 a series, and
+  its small blocks would pass for the 4,096 the target asked for. The cut
+  is made at measurement, so no corpus has to be cut to a multiple of a
+  target; with a single segment the row says there is no full one.
+- **Where:** `bench/corpus_compare.py` (`GregoreoRow`, `gregoreo_row`), ADR
+  [0041](adr/0041-codec-corpus.md) ("Measurements").
+
+### VictoriaMetrics gives some values back changed, so the byte comparison is lossless against lossy
+
+- **What you might expect:** both databases in the corpus comparison give
+  back exactly the floats they were sent, so their bytes per sample compare
+  like for like.
+- **What happens instead:** the read-back exports every sample from
+  VictoriaMetrics and compares it bitwise with the corpus. About 2% of the
+  node_exporter values come back changed (54,237 of 2,692,200 at 15 s),
+  all in series with many significant digits (wall-clock seconds,
+  accumulated seconds counters, `node_timex_frequency_adjustment_ratio`),
+  by at most about one part in 10^12. Timestamps all come back exactly.
+  gregoreo's `.col` gives back every bit (its builder checks).
+- **What it means:** the 2.3 times more bytes gregoreo stores is lossless
+  storage set against lossy storage; how much of VictoriaMetrics' smaller
+  size the rounding buys is not measured.
+- **What the read-back cannot see:** the JSON export writes every NaN as
+  `null` and -0.0 as `0`, so a NaN payload (a stale marker against a plain
+  NaN) and the sign of zero are counted as unchecked. The committed corpora
+  hold neither.
+- **Where:** `bench/corpus_compare.py` (`read_back`), ADR
   [0041](adr/0041-codec-corpus.md) ("Measurements").

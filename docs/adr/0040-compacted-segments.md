@@ -29,9 +29,12 @@ wrong for the two readers to come:
   storage and keeps them for years. Whatever format a closed segment has is
   the format paid for, per byte, for that long.
 
-Prometheus and VictoriaMetrics store about 1 to 2 bytes per sample by
-keeping each series' samples together (columnar) and encoding times and
-values for what they are. The goal here was the same, with gregoreo's
+Prometheus and VictoriaMetrics store about 1 to 2 bytes per sample (the
+figures they publish, for their own workloads; on the same samples as
+gregoreo, VictoriaMetrics stores 0.41 to 0.46, and gives about 2% of the
+values back changed in their last digits, ADR [0041](0041-codec-corpus.md))
+by keeping each series' samples together
+(columnar) and encoding times and values for what they are. The goal here was the same, with gregoreo's
 rules kept: the WAL stays the only source of truth, compaction is lossless
 down to every bit and every LSN, alert latency doesn't move, and every
 crash leaves exactly one valid form of each segment.
@@ -607,8 +610,8 @@ over few samples, and the head and streams are about a fifth of the file.
 - **Within the 1 to 2 bytes per sample set as compaction's target**,
   losslessly, NaN payloads included. That target came from the figures
   Prometheus and VictoriaMetrics publish for their own workloads; on the
-  same samples, VictoriaMetrics stores less than half of gregoreo's bytes
-  (below).
+  same samples, VictoriaMetrics stores less than half of gregoreo's bytes,
+  and gives about 2% of the values back changed (below).
 - **The all-raw value mode isn't needed here.** For every block of the
   8 MiB run, an all-raw encoding (8 bytes a value, the same timestamps,
   zstd) would be smaller for 317 of 1,923 blocks and save 0.7% of the
@@ -625,34 +628,44 @@ over few samples, and the head and streams are about a fifth of the file.
 ADR [0041](0041-codec-corpus.md): two committed node_exporter corpora
 (641 series; 15 s and 1 s scrapes) replayed into gregoreo, once per
 segment size, and into VictoriaMetrics v1.158.0, the same samples on both
-sides; bytes over the samples sent. `.col` is the whole files; "full
-segment" is the default 64 MiB segment's share at 641 series (4,088
-samples a series, one block each). Podman 5.5.2 on an Apple M3 Pro,
+sides. gregoreo's figures are over the full segments (every one but the
+last, which the corpus' end cuts short), each over its own samples;
+VictoriaMetrics' over the samples sent. `.col` is the whole files; at
+4,088 samples a series, a full segment is the default 64 MiB segment's
+share at 641 series, one block a series. Podman 5.5.2 on an Apple M3 Pro,
 2026-12-13.
 
-| samples per series per segment (measured) | 15 s: blocks | 15 s: `.col` | 1 s: blocks | 1 s: `.col` |
+| samples per series per segment (full segments) | 15 s: blocks | 15 s: `.col` | 1 s: blocks | 1 s: `.col` |
 |---|---|---|---|---|
-| about 26 (25.9; 25.8) | 3.033 | 5.265 | 2.943 | 5.216 |
-| about 64 (63.6; 63.3) | 2.078 | 2.876 | 2.019 | 2.825 |
-| about 512 (466.7; 499.6) | 1.233 | 1.330 | 1.152 | 1.242 |
-| full segment (4,088) | 1.043 | **1.051** | 0.940 | **0.947** |
+| 26.0 | 3.030 | 5.254 | 2.937 | 5.194 |
+| 63.9 | 2.075 | 2.867 | 2.012 | 2.810 |
+| 511.5 | 1.219 | 1.307 | 1.142 | 1.229 |
+| 4,088 | 1.043 | **1.050** | 0.940 | **0.947** |
 | VictoriaMetrics storage (with indexdb) | | **0.459** (0.498) | | **0.407** (0.425) |
 
 - **At full blocks, gregoreo stores about 2.3 times VictoriaMetrics'
-  bytes** (2.1 to 2.2 times its storage with indexdb). The codec, not the
-  file's overhead, makes the difference: the blocks alone are 1.043 and
-  0.940.
+  bytes** (2.1 to 2.2 times its storage with indexdb), **lossless against
+  lossy**: every sample was read back from VictoriaMetrics and compared
+  bitwise, and about 2% of them came back changed (54,237 of 2,692,200 at
+  15 s, 54,491 of 2,881,936 at 1 s; at most about one part in 10^12, in
+  values with many significant digits: wall-clock and accumulated-seconds
+  series). gregoreo's `.col` gives back every bit. The ratio holds with
+  that qualifier only.
+- **Why VictoriaMetrics is smaller is not measured.** The codec, not the
+  `.col`'s overhead, makes the difference (the blocks alone are 1.043 and
+  0.940); splitting timestamp bytes from value bytes on each side would
+  tell which part, and how much the rounding buys.
 - **Per-block overhead dominates below a few hundred samples per series
-  per segment.** At 512 the blocks are within 20% of full ones; at 64 they
-  cost twice, at 26 three times (the first, undeltaed timestamp and value,
-  the block head and a zstd frame, over few samples), and the whole `.col`
-  adds its per-segment head, streams and index: 0.1 B/sample at 512, 0.8 at
-  64, 2.2 at 26. A tenant with 40,000 to 100,000 series in a 64 MiB
-  segment pays 2.7 to 5 times a small tenant's bytes per sample;
+  per segment.** At 512 the blocks cost 17% (15 s) and 21% (1 s) more than
+  full ones; at 64 twice, at 26 three times (the first, undeltaed timestamp
+  and value, the block head and a zstd frame, over few samples), and the
+  whole `.col` adds its per-segment head, streams and index: 0.09 B/sample
+  at 512, 0.8 at 64, 2.2 at 26. A tenant with 40,000 to 100,000 series in
+  a 64 MiB segment pays 2.7 to 5 times a small tenant's bytes per sample;
   VictoriaMetrics merges parts across time and does not.
 - Both are inputs to the next decision (a format version 2 codec, or
   merging `.col` files across segments into longer blocks), not part of
-  this ADR. The sweep's rows, the replay and its limits: ADR 0041,
+  this ADR. Every row, the read-back and the replay's limits: ADR 0041,
   "Measurements".
 
 ### The writer's fsyncs per roll

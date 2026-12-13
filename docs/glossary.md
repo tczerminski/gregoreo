@@ -645,6 +645,15 @@ before a log exists; the store never calls `finish_recovery` and refuses
 every write. So it writes nothing on any medium and runs beside `ingest`.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
+**Read-back (`corpus_compare.read_back`, `ReadBack`).** In the corpus
+comparison, every sample exported again from VictoriaMetrics after its
+size was measured, matched to the corpus by labels and timestamp, and
+compared as float64 bits: how many differ, by how much, in which metrics,
+and how many are missing or extra. It says whether a size figure is
+lossless or lossy storage. NaN payloads and the sign of -0.0 are
+unchecked (the export writes `null` and `0`).
+→ [ADR 0041](adr/0041-codec-corpus.md)
+
 **`read_series`.** The range read: samples of some series within a time
 range. `TenantLog.read_series` takes series ids and is lazy (not held
 across a write); `TimeSeriesStore.read_series` takes labels, returns a
@@ -706,7 +715,7 @@ first, so newer segments wait behind it (head-of-line blocking).
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
 
-**Samples per series per segment (`samples_per_series`, `measured_samples_per_series`).**
+**Samples per series per segment (`samples_per_series`, `measured_samples_per_series`, `full_measured_samples_per_series`).**
 How many samples one series has in one segment, and so the most one of its
 `.col` blocks can hold (at most `MAX_BLOCK_SAMPLES`). It is what decides a
 block's per-block overhead: the first, undeltaed timestamp and value and
@@ -714,7 +723,8 @@ the zstd frame are paid once per block. It depends on how many series share
 a segment: 641 series in a 64 MiB segment get about 4,000 each, 100,000
 series about 26. The corpus comparison sweeps it by segment size (targets
 26, 64, 512, 4096; `segment_size_for`) and reports the measured average,
-never the target, as the figure. → [ADR 0041](adr/0041-codec-corpus.md),
+never the target, as the figure: over the full segments (every one but the
+last, which the corpus' end cuts short) and over all of them. → [ADR 0041](adr/0041-codec-corpus.md),
 [ADR 0040](adr/0040-compacted-segments.md)
 
 **Seal (`seal_compaction`).** A check before a compaction commits: the `.col`

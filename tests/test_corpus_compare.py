@@ -8,10 +8,12 @@ production.
 """
 
 import json
+import math
 import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
@@ -20,19 +22,23 @@ import cramjam
 import pytest
 
 import bench.corpus_compare as corpus_compare
-from bench.corpus import Corpus, CorpusSeries, bits_of, corpus_digest, write_corpus
+from bench.corpus import Corpus, CorpusSeries, bits_of, corpus_digest, value_of, write_corpus
 from bench.corpus_collect import _WRITE_REQUEST
 from bench.corpus_compare import (
     CompareError,
     GregoreoRow,
+    ReadBack,
+    SegmentTotals,
     VmRow,
     _wall_clock_hour_ms,
     compare,
+    gregoreo_row,
     load,
     measure_gregoreo,
     measure_vm,
     parse_vm_activity,
     parse_vm_metrics,
+    read_back,
     render,
     requests,
     segment_size_for,
@@ -187,6 +193,66 @@ def test_measure_gregoreo_holds_every_corpus_sample(tmp_path, no_fsync):
     assert 0 < row.block_bytes < row.col_bytes
     assert row.block_b_per_sample == row.block_bytes / row.samples
     assert row.col_b_per_sample == row.col_bytes / row.samples
+    # The full segments are every segment but the last, and divide by their own samples.
+    assert row.full_segments == row.segments - 1
+    assert 0 < row.full_samples < row.samples
+    assert row.full_block_b_per_sample == row.full_block_bytes / row.full_samples
+    assert row.full_col_b_per_sample == row.full_col_bytes / row.full_samples
+
+
+def test_measure_gregoreo_of_one_segment_has_no_full_segment(tmp_path, no_fsync):
+    corpus = synthetic(4, 40)
+    row = measure_gregoreo(corpus, 4096, tmp_path)
+    assert row.segments == 1 and row.samples == corpus.samples()
+    assert row.full_segments == 0 and row.full_samples == 0
+    assert row.full_measured_samples_per_series is None
+    assert row.full_block_b_per_sample is None and row.full_col_b_per_sample is None
+
+
+def test_gregoreo_row_of_one_segment_presents_no_remainder_as_full():
+    row = gregoreo_row(4096, 100, [SegmentTotals(400, 4, 300, 500)])
+    assert (row.segments, row.samples, row.measured_samples_per_series) == (1, 400, 100.0)
+    assert (row.block_bytes, row.col_bytes) == (300, 500)
+    assert row.full_segments == 0 and row.full_samples == 0
+    assert row.full_measured_samples_per_series is None
+    assert row.full_block_b_per_sample is None and row.full_col_b_per_sample is None
+
+
+def test_gregoreo_row_leaves_the_last_of_several_segments_out_of_the_full_figure():
+    full = [SegmentTotals(4000, 10, 1000, 1100), SegmentTotals(4000, 10, 1200, 1300)]
+    remainder = SegmentTotals(100, 10, 400, 600)
+    row = gregoreo_row(512, 7, [*full, remainder])
+    # Every segment: the corpus check and the all-segments columns.
+    assert (row.segments, row.samples) == (3, 8100)
+    assert (row.block_bytes, row.col_bytes) == (2600, 3000)
+    assert row.measured_samples_per_series == 8100 / 30
+    # The full segments: their own bytes over their own samples.
+    assert (row.full_segments, row.full_samples) == (2, 8000)
+    assert (row.full_block_bytes, row.full_col_bytes) == (2200, 2400)
+    assert row.full_measured_samples_per_series == 400.0
+    assert row.full_block_b_per_sample == 2200 / 8000
+    assert row.full_col_b_per_sample == 2400 / 8000
+    assert row.full_col_b_per_sample < row.col_b_per_sample  # the remainder costs more
+
+
+def test_gregoreo_row_of_an_exact_multiple_still_leaves_the_last_segment_out():
+    # A corpus that ends exactly where a segment fills: the last segment is
+    # as full as the others, and still left out (nothing tells it apart cheaply).
+    same = SegmentTotals(40960, 10, 1000, 1100)  # 4,096 a series
+    row = gregoreo_row(4096, 7, [same, same, same])
+    assert (row.full_segments, row.full_samples) == (2, 81920)
+    assert row.full_measured_samples_per_series == 4096.0
+    assert row.full_col_b_per_sample == row.col_b_per_sample  # costs only precision
+    # And an empty active segment after the last roll is the one left out.
+    row = gregoreo_row(4096, 7, [same, same, SegmentTotals(0, 0, 0, 120)])
+    assert (row.full_segments, row.full_samples, row.full_col_bytes) == (2, 81920, 2200)
+    assert row.measured_samples_per_series == 4096.0  # the empty one holds no series
+
+
+def test_gregoreo_row_of_no_segment_is_empty():
+    row = gregoreo_row(26, 7, [])
+    assert (row.segments, row.samples, row.measured_samples_per_series) == (0, 0, 0.0)
+    assert row.full_segments == 0 and row.full_measured_samples_per_series is None
 
 
 def test_measure_gregoreo_fails_when_a_sample_is_missing(tmp_path, no_fsync, monkeypatch):
@@ -287,8 +353,12 @@ class StubVictoriaMetrics:
         merges: bool = True,
         fail_write: bool = False,
         fail_scrape_after: int | None = None,
+        exported: Callable[[float], float] = lambda value: value,
     ):
         self.calls: list[str] = []
+        self.samples: dict[tuple, dict[int, float]] = {}
+        self.exported = exported
+        self.export_queries: list[str] = []
         self.received = 0
         self.flushed = False
         self.merge_called = False
@@ -306,7 +376,10 @@ class StubVictoriaMetrics:
             def do_POST(self):
                 body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 if self.path == "/api/v1/write":
-                    stub.received += len(decode(body))
+                    samples = decode(body)
+                    stub.received += len(samples)
+                    for key, ts, bits in samples:  # the recorder's decoder gives raw bits
+                        stub.samples.setdefault(key, {})[ts] = value_of(bits)
                     stub.calls.append("write")
                     stub.headers = dict(self.headers)
                     if stub.fail_write:
@@ -322,6 +395,23 @@ class StubVictoriaMetrics:
                 self.end_headers()
 
             def do_GET(self):
+                if self.path.startswith("/api/v1/export?"):
+                    # What VictoriaMetrics' JSON export writes: NaN as null,
+                    # floats as the shortest round-trip decimal (Python's
+                    # json writes repr, the same digits).
+                    stub.calls.append("export")
+                    stub.export_queries.append(self.path)
+                    self.send_response(200)
+                    self.end_headers()
+                    for key, samples in sorted(stub.samples.items()):
+                        values = [stub.exported(v) for v in samples.values()]
+                        line = {
+                            "metric": dict(key),
+                            "values": [None if math.isnan(v) else v for v in values],
+                            "timestamps": list(samples),
+                        }
+                        self.wfile.write(json.dumps(line).encode() + b"\n")
+                    return
                 stub.calls.append(self.path)
                 stub.scrapes += 1
                 if stub.fail_scrape_after is not None and stub.scrapes > stub.fail_scrape_after:
@@ -420,7 +510,12 @@ def test_measure_vm_sends_everything_flushes_then_merges_then_reads(stub):
     s = stub(sizes=[100, 300, 300])
     corpus = synthetic(3, 20)
     row, runtime = run_vm(corpus, s)
-    assert row == VmRow(samples_sent=60, rows=60, storage_bytes=300, indexdb_bytes=40)
+    assert (row.samples_sent, row.rows, row.storage_bytes, row.indexdb_bytes) == (60, 60, 300, 40)
+    # Read back after the size was read: every sample, bit for bit; the
+    # synthetic series end in a stale marker, which the export writes as null.
+    back = row.read_back
+    assert (back.compared, back.values_differ, back.missing, back.extra) == (60, 0, 0, 0)
+    assert back.nan_payloads_unchecked == 3 and back.seconds >= 0
     assert runtime.removed
     image, exposed, command = runtime.started[0]
     assert image == VICTORIA_METRICS_IMAGE and exposed == 8428
@@ -431,7 +526,15 @@ def test_measure_vm_sends_everything_flushes_then_merges_then_reads(stub):
     assert names == ["write"] * len(list(requests(corpus))) + [
         "/internal/force_flush",
         "/internal/force_merge",
+        "export",
     ]
+    # The export asks for every series over the whole replayed window.
+    (query,) = s.export_queries
+    shifted = shift(corpus, _wall_clock_hour_ms())
+    first = min(x.timestamps[0] for x in shifted.series)
+    last = max(x.timestamps[-1] for x in shifted.series)
+    assert "match%5B%5D=%7B__name__%21%3D%22%22%7D" in query
+    assert f"start={first / 1000:.3f}" in query and f"end={last / 1000:.3f}" in query
     assert s.calls.index("/internal/force_flush") < s.calls.index("/internal/force_merge")
 
 
@@ -510,6 +613,122 @@ def test_measure_vm_removes_its_container_when_a_write_is_refused(stub):
     with pytest.raises(OSError):
         measure_vm(synthetic(2, 5), runtime=runtime, clock=time_.clock, sleep=time_.sleep)
     assert runtime.removed
+
+
+def test_measure_vm_reports_values_the_export_gives_back_rounded(stub):
+    s = stub(exported=lambda v: v if math.isnan(v) or v == int(v) else float(f"{v:.1f}"))
+    corpus = synthetic(3, 20)  # gauges of quarters: 0.25 and 0.75 come back changed
+    row, _ = run_vm(corpus, s)
+    back = row.read_back
+    assert back.compared == 60 and back.values_differ > 0
+    assert set(back.by_metric) <= {"m00", "m02"}  # the gauges; the counter is integral
+    assert sum(back.by_metric.values()) == back.values_differ
+    assert back.max_abs_diff == pytest.approx(0.05)
+    assert len(back.examples) == 5
+
+
+def corpus_of(*series):
+    return Corpus({}, tuple(sorted(series, key=lambda s: s.labels)))
+
+
+def lines(*objects):
+    return iter(json.dumps(o).encode() + b"\n" for o in objects)
+
+
+def test_read_back_of_an_exact_export_finds_nothing():
+    a = CorpusSeries(labels("a", job="node"), (1000, 2000), (bits_of(0.1), bits_of(1e300)))
+    back = read_back(
+        corpus_of(a),
+        lines(
+            {
+                "metric": {"__name__": "a", "job": "node"},
+                "values": [0.1, 1e300],
+                "timestamps": [1000, 2000],
+            }
+        ),
+    )
+    assert back == ReadBack(compared=2)
+
+
+def test_read_back_compares_bits_not_closeness():
+    near = 0.1 + 2**-56  # the next float64 above 0.1: equal under any tolerance
+    a = CorpusSeries(labels("a", job="node"), (1000, 2000), (bits_of(0.1), bits_of(-2.0)))
+    back = read_back(
+        corpus_of(a),
+        lines(
+            {"metric": {"__name__": "a", "job": "node"}, "values": [near], "timestamps": [1000]},
+            # A series may come in several lines; they are merged.
+            {"metric": {"__name__": "a", "job": "node"}, "values": [-3], "timestamps": [2000]},
+        ),
+        unshift_ms=500,
+    )
+    assert (back.compared, back.values_differ, back.by_metric) == (2, 2, {"a": 2})
+    assert back.max_abs_diff == 1.0 and back.max_rel_diff == pytest.approx(1 / 3)
+    first, second = back.examples
+    assert first == {
+        "series": '{__name__="a",job="node"}',
+        "t": 500,
+        "corpus_hex": f"{bits_of(0.1):016x}",
+        "vm_hex": f"{bits_of(near):016x}",
+        "corpus": "0.1",
+        "vm": repr(near),
+    }
+    assert (second["corpus"], second["vm"]) == ("-2.0", "-3.0")
+
+
+def test_read_back_counts_missing_extra_and_moved_samples():
+    a = CorpusSeries(labels("a", job="node"), (1000, 2000, 3000), (bits_of(1.0),) * 3)
+    b = CorpusSeries(labels("b", job="node"), (1000,), (bits_of(1.0),))  # never exported
+    back = read_back(
+        corpus_of(a, b),
+        lines(
+            # 2000 moved to 2001; 3000 is missing.
+            {
+                "metric": {"__name__": "a", "job": "node"},
+                "values": [1, 1],
+                "timestamps": [1000, 2001],
+            },
+            {"metric": {"__name__": "z", "job": "node"}, "values": [5, 6], "timestamps": [1, 2]},
+        ),
+    )
+    assert (back.compared, back.missing, back.extra, back.timestamps_differ) == (1, 3, 3, 1)
+    assert back.values_differ == 0
+
+
+def test_read_back_leaves_what_the_export_cannot_show_unchecked():
+    values = (STALE, bits_of(-0.0), bits_of(math.inf), bits_of(-math.inf), bits_of(1.0))
+    a = CorpusSeries(labels("a", job="node"), (1, 2, 3, 4, 5), values)
+    exported = {
+        "metric": {"__name__": "a", "job": "node"},
+        "values": [None, 0, "Infinity", "-Infinity", None],
+        "timestamps": [1, 2, 3, 4, 5],
+    }
+    back = read_back(corpus_of(a), iter([b"\n", json.dumps(exported).encode()]))  # blank skipped
+    assert (back.nan_payloads_unchecked, back.negative_zeros_unchecked) == (1, 1)
+    # 1.0 came back as NaN: a difference, but one with no size.
+    assert (back.compared, back.values_differ, back.by_metric) == (5, 1, {"a": 1})
+    assert (back.max_abs_diff, back.max_rel_diff) == (0.0, 0.0)
+    assert back.examples[0]["vm"] == "nan"
+
+
+def test_read_back_sizes_an_infinite_difference_and_one_between_zeros():
+    a = CorpusSeries(labels("a", job="node"), (1, 2), (bits_of(1.0), bits_of(0.0)))
+    exported = {"metric": {"__name__": "a", "job": "node"}, "values": ["Infinity", -0.0]}
+    back = read_back(corpus_of(a), lines(exported | {"timestamps": [1, 2]}))
+    assert back.values_differ == 2  # +0.0 given back as -0.0 differs in its bits
+    assert (back.max_abs_diff, back.max_rel_diff) == (math.inf, math.inf)
+    back = read_back(corpus_of(a), lines(exported | {"values": [1, -0.0], "timestamps": [1, 2]}))
+    assert (back.values_differ, back.max_abs_diff, back.max_rel_diff) == (1, 0.0, 0.0)
+
+
+@pytest.mark.parametrize("raw", ["1.5", True, [1]])
+def test_read_back_refuses_a_value_that_is_not_a_number(raw):
+    a = CorpusSeries(labels("a", job="node"), (1,), (bits_of(1.5),))
+    with pytest.raises(ValueError, match="not a number"):
+        read_back(
+            corpus_of(a),
+            lines({"metric": {"__name__": "a", "job": "node"}, "values": [raw], "timestamps": [1]}),
+        )
 
 
 # --- compare, render and the CLI: the two measurements are stubbed ---------------------
@@ -617,12 +836,19 @@ def result_for_render(**corpus_changes):
             "target": t,
             "segment_size": 1,
             "measured_samples_per_series": t * 0.9,
-            "segments": 5,
+            "segments": 5 if t == 26 else 1,
             "samples": 4_080_000,
             "block_bytes": 1,
             "col_bytes": 2,
+            "full_segments": 4 if t == 26 else 0,
+            "full_measured_samples_per_series": 25.5 if t == 26 else None,
+            "full_samples": 3_000_000 if t == 26 else 0,
+            "full_block_bytes": 1 if t == 26 else 0,
+            "full_col_bytes": 2 if t == 26 else 0,
             "block_b_per_sample": 1.1 + t / 1e4,
             "col_b_per_sample": 1.5 + t / 1e4,
+            "full_block_b_per_sample": 1.05 if t == 26 else None,
+            "full_col_b_per_sample": 1.25 if t == 26 else None,
         }
         for t in (26, 4096)
     ]
@@ -633,6 +859,29 @@ def result_for_render(**corpus_changes):
         "indexdb_bytes": 1,
         "b_per_sample": 0.75,
         "b_per_sample_with_index": 0.8,
+        "read_back": {
+            "compared": 4_079_000,
+            "values_differ": 2,
+            "max_abs_diff": 1.1102230246251565e-16,
+            "max_rel_diff": 1.1102230246251565e-16,
+            "by_metric": {"node_load1": 2},
+            "examples": [
+                {
+                    "series": '{__name__="node_load1"}',
+                    "t": 1767225600000,
+                    "corpus_hex": "3fb999999999999a",
+                    "vm_hex": "3fb9999999999999",
+                    "corpus": "0.1",
+                    "vm": "0.09999999999999999",
+                }
+            ],
+            "missing": 1000,
+            "extra": 0,
+            "timestamps_differ": 0,
+            "nan_payloads_unchecked": 357,
+            "negative_zeros_unchecked": 0,
+            "seconds": 12.34,
+        },
     }
     return {
         "now_ms": 1_700_000_000_000,
@@ -646,15 +895,17 @@ def result_for_render(**corpus_changes):
 
 
 def test_render_has_one_row_per_target_and_one_for_victoria_metrics():
-    text = render(result_for_render())
+    text = render(result_for_render()).split("## Read back")[0]  # not the examples' table
     table = [line for line in text.splitlines() if line.startswith("|")]
     header, rule, *body = table
     for column in (
         "target",
-        "measured samples/series",
-        "segments",
-        "blocks B/sample",
-        ".col B/sample",
+        "full segments: samples/series",
+        "full segments: blocks B/sample",
+        "full segments: .col B/sample",
+        "all segments: samples/series",
+        "all segments: blocks B/sample",
+        "all segments: .col B/sample",
         "VM storage B/sample",
         "VM with indexdb B/sample",
         "VM rows vs sent",
@@ -665,6 +916,8 @@ def test_render_has_one_row_per_target_and_one_for_victoria_metrics():
     assert body[2].startswith("| VictoriaMetrics")
     assert "0.750" in body[2] and "0.800" in body[2] and "4079000 of 4080000" in body[2]
     assert "1.103" in body[0] and "1.503" in body[0]  # gregoreo's two figures, three decimals
+    assert "25.5 (4 of 5 segments) | 1.050 | 1.250" in body[0]  # the full segments first
+    assert "none: one segment, cut by the corpus' end" in body[1]  # never a remainder as full
 
 
 def test_render_states_the_corpus_nan_and_stale_marker_counts():
@@ -769,24 +1022,54 @@ Corpus: 1000 series, 4080000 samples, scrape interval 15 s, 12 NaN and 345 stale
 
 Both sides were fed the same samples, shifted by one constant so the newest lands at 2023-11-14T22:12:20+00:00 (1699999940000 ms). That is a minute before `now` = 2023-11-14T22:13:20+00:00 (1700000000000 ms), or, when the window would cross the start of a UTC month, a minute before that month's start.
 
-| target | measured samples/series | segments | blocks B/sample | .col B/sample | VM storage B/sample | VM with indexdb B/sample | VM rows vs sent |
-|---|---|---|---|---|---|---|---|
-| 26 | 23.4 | 5 | 1.103 | 1.503 | | | |
-| 4096 | 3686.4 | 5 | 1.510 | 1.910 | | | |
-| VictoriaMetrics | | | | | 0.750 | 0.800 | 4079000 of 4080000 |
+| target | full segments: samples/series | full segments: blocks B/sample | full segments: .col B/sample | all segments: samples/series | all segments: blocks B/sample | all segments: .col B/sample | VM storage B/sample | VM with indexdb B/sample | VM rows vs sent |
+|---|---|---|---|---|---|---|---|---|---|
+| 26 | 25.5 (4 of 5 segments) | 1.050 | 1.250 | 23.4 | 1.103 | 1.503 | | | |
+| 4096 | none: one segment, cut by the corpus' end | | | 3686.4 | 1.510 | 1.910 | | | |
+| VictoriaMetrics | | | | | | | 0.750 | 0.800 | 4079000 of 4080000 |
 
 ## What this measures
 
 - The headline is storage bytes divided by the samples sent, on both sides. It is not divided by the rows VictoriaMetrics reports storing: a row it dropped or merged would otherwise make it look cheaper.
+- gregoreo's headline is the full segments: every segment but the last, which is the only one cut by the corpus' end rather than by the segment size, and holds fewer samples per series than the target. The all-segments columns include it. Each figure divides its own bytes by its own samples; every segment together holds every corpus sample, or the run fails.
 - VictoriaMetrics' indexdb (the series index) is reported separately in the `with indexdb` column; the headline column leaves it out.
 - gregoreo's two figures: `blocks` is the codec's output alone (the COL_BLOCK records' payloads); `.col` is the whole file, which adds the head, the streams, the index and every record's header, so it carries per-segment overhead. That overhead is why the target matters: a small target means many small segments and the overhead is paid for each. The `.col` total may also drift by a few bytes with `now`, because absolute timestamps sit in headers and varints.
+
+## Read back from VictoriaMetrics
+
+Every sample was exported again (`/api/v1/export`) and compared with the corpus, values as float64 bits and timestamps exactly: 4079000 compared, 2 values differ, 1000 missing, 0 extra, 0 moved timestamps; 357 NaN payloads and 0 negative zeros unchecked (the export writes `null` and `0`). The read-back took 12.3 s.
+
+**VictoriaMetrics did not give back every sample bit for bit**, so its figure is lossy storage set against gregoreo's lossless `.col`: different categories, compared here by size only.
+
+Largest difference: 1.11022e-16 absolute, 1.11022e-16 relative. Values that differ, per metric: `node_load1` 2.
+
+| series | corpus t (ms) | corpus bits | VM bits | corpus value | VM value |
+|---|---|---|---|---|---|
+| `{__name__="node_load1"}` | 1767225600000 | `3fb999999999999a` | `3fb9999999999999` | 0.1 | 0.09999999999999999 |
 
 ## What this does not measure
 
 - CPU, memory, latency or query speed, on either side. The replay times are not a benchmark of either system.
 - VictoriaMetrics' deduplication or retention: retention is set to 100 years so it cannot drop samples; the `VM rows vs sent` column shows any difference.
+- NaN payloads and the sign of -0.0 on VictoriaMetrics' side: its JSON export writes every NaN as `null` and -0.0 as `0`, so the read-back counts them as unchecked, not as kept or lost.
+- Why the two codecs differ in size: timestamp bytes and value bytes are not measured apart on either side.
 - Anything but this one corpus: another workload may compress differently.
 """.replace("ABABAB", "ab" * 32)
+
+
+def test_render_says_plainly_when_every_sample_came_back_bit_identical():
+    result = result_for_render()
+    back = result["victoria_metrics"]["read_back"]
+    back.update(values_differ=0, missing=0, by_metric={}, examples=[])
+    text = render(result)
+    assert "**Every sample VictoriaMetrics gave back is bit-identical to the corpus**" in text
+    assert "lossy" not in text and "Largest difference" not in text
+
+
+def test_render_of_a_result_without_a_read_back_says_so():
+    result = result_for_render()
+    result["victoria_metrics"]["read_back"] = None
+    assert "## Read back from VictoriaMetrics\n\nNot read back.\n" in render(result)
 
 
 def test_render_matches_the_golden_report():

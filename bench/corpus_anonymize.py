@@ -5,7 +5,7 @@ kernel, firmware and hardware vendor, a MAC address, the port a test ran on,
 and (through every timestamp) when the machine was awake and when it slept.
 `anonymize` removes those and changes nothing the codec comparison measures:
 sample counts, gaps, every delta between timestamps and every value except
-three wall-clock gauges (below).
+four wall-clock gauges (below).
 
 Labels (what is replaced, and with what):
 - `instance` on every series: `node-exporter:9100`. It held the address and an
