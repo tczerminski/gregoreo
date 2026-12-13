@@ -293,6 +293,9 @@ footer names the commit and machine. Full reports:
 [push vs poll](docs/bench/push-poll/SUMMARY.md),
 [gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/STACK.md). How to
 run them: [docs/development.md](docs/development.md#running-the-benchmarks).
+Compacted storage against VictoriaMetrics on the same real samples (bytes
+per sample, from committed node_exporter corpora):
+[ADR 0041](docs/adr/0041-codec-corpus.md#measurements).
 
 ![Detection latency, gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/charts/stack-latency.svg)
 ![CPU of the whole stack, gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/charts/stack-cpu.svg)

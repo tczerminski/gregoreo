@@ -5,7 +5,7 @@ node_exporter and Prometheus in containers, lets Prometheus scrape the first
 and remote-write to a recorder in this process, and keeps what arrived as a
 corpus: the real samples, bit for bit, that the codec comparison replays into
 gregoreo and into VictoriaMetrics
-(docs/superpowers/specs/2026-12-12-codec-corpus-design.md).
+(docs/adr/0041-codec-corpus.md).
 
 Why record the remote write and not read Prometheus' TSDB or query it back:
 the remote write is what both systems under test receive in production, so

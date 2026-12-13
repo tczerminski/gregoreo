@@ -957,3 +957,71 @@ test here, and to the Rust port, which is tested against this version.
   can differ a little from a raw capture of the same machine. The replay moves
   the corpus to "now" anyway, so the fixed epoch changes no measurement.
 - **Where:** `bench/corpus_anonymize.py`.
+
+### The corpus comparison replays the samples at "now", not when they were recorded
+
+- **What you might expect:** `python -m bench corpus compare` replays a
+  corpus at its own timestamps (2026-01-01 for the committed ones).
+- **What happens instead:** `corpus_compare.shift` moves every timestamp by
+  one constant so the newest sample lands a minute before `now`, the wall
+  clock floored to the hour, and both databases get the same shifted
+  samples. A window that would cross the start of a UTC month moves back to
+  end before it (VictoriaMetrics partitions by month, and two partitions
+  would be another number). The report records `now` and where the newest
+  sample landed.
+- **Why:** gregoreo's TTL counts from the wall clock and would refuse
+  samples as old as the recording (pinning `now` to the corpus' own end was
+  tried and refused with 400s), and VictoriaMetrics' retention would drop
+  them too. One constant keeps every delta and delta-of-delta.
+- **The cost:** two runs in different hours write different absolute
+  timestamps, so the `.col` total can differ by a few bytes (absolute times
+  sit in headers and varints). Runs within one hour are byte-repeatable.
+- **Where:** `bench/corpus_compare.py`, ADR [0041](adr/0041-codec-corpus.md).
+
+### Both sides of the corpus comparison divide by the samples sent, not by what they stored
+
+- **What you might expect:** VictoriaMetrics' bytes per sample is its
+  storage size over its own `vm_rows`, as its sizing guide computes it.
+- **What happens instead:** both headlines divide by the corpus' sample
+  count, the samples sent. `vm_rows` is printed beside it (`VM rows vs
+  sent`), and gregoreo's run fails unless its `.col` indexes count exactly
+  the corpus' samples.
+- **Why:** a database that dropped or merged rows would look cheaper per
+  stored row. The question is what it costs to keep this input; the same
+  denominator on both sides answers it. On the committed corpora the two
+  agree (VictoriaMetrics stores every row sent), so today the choice
+  changes no number, only what a future difference would mean.
+- **Where:** `bench/corpus_compare.py` (`render`, `measure_gregoreo`), ADR
+  [0041](adr/0041-codec-corpus.md).
+
+### The committed 15 s corpus has two holes in every series, from a sleeping laptop
+
+- **What you might expect:** a 17.5-hour recording at 15 s spans 17.5
+  hours, with a sample every 15 s.
+- **What happens instead:** `node-15s.jsonl.zst` spans 18 h 23 min, and
+  every series has the same two holes (about 38 and 16 minutes, listed in
+  `meta.gaps`), where the recording machine slept. The count is still
+  complete, 4,200 samples a series: the collector's duration runs on a
+  monotonic clock, which stops while the machine sleeps.
+- **Why it is kept:** a gap is real data (a restarted Prometheus leaves
+  one), both databases get the same gaps, and it costs each codec two
+  irregular delta-of-delta steps per series among 4,200 regular ones.
+- **Where:** [`bench/corpus/README.md`](../bench/corpus/README.md), ADR
+  [0041](adr/0041-codec-corpus.md).
+
+### The corpus comparison's 4096 row averages about 2,100 samples a series, not 4,096
+
+- **What you might expect:** the `4096` target row of `CORPUS.md` is the
+  default 64 MiB segment at 641 series, one full block a series.
+- **What happens instead:** its measured column says 2,100.0 (15 s) or
+  2,248.0 (1 s). A committed corpus holds 4,200 or 4,496 samples a series,
+  so the target's segment size gives one full segment (4,088 a series) and
+  a short remainder (112 or 408), and the row averages both. The remainder's
+  small blocks raise the row's bytes per sample (1.079 against 1.051 for the
+  full segment alone, at 15 s). The same happens, less visibly, at 512.
+- **Why it is left so:** the report shows the measured average, never the
+  target as if measured, so nothing is hidden; cutting the corpus to a
+  multiple of each target would make four corpora out of one. ADR 0041
+  gives the full segment's own figure beside the row.
+- **Where:** `bench/corpus_compare.py` (`segment_size_for`, `_measure`), ADR
+  [0041](adr/0041-codec-corpus.md) ("Measurements").

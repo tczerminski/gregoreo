@@ -3,7 +3,9 @@
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
   (a start expands no `.col`; `SegmentCompacted` carries the size; the
   rule a range read holds a record to); noted 2026-12-13: `threshold` is
-  the only check type ([0043](0043-one-check-type.md))
+  the only check type ([0043](0043-one-check-type.md)); measured
+  2026-12-13 against VictoriaMetrics on the same samples
+  ([0041](0041-codec-corpus.md))
 - Date: 2026-12-12
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
   forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
@@ -599,11 +601,14 @@ over few samples, and the head and streams are about a fifth of the file.
 - **Bytes per sample fall as samples per series per block grow.** At the
   default 64 MiB a series has about 4,000 samples per segment, one block
   (`MAX_BLOCK_SAMPLES` = 4096) each, so the default should land at or
-  below the 8 MiB figure. Not measured at 64 MiB: a segment takes about
-  70 minutes to fill at this rate, and the first `.col` needs three.
-- **In the range of Prometheus' and VictoriaMetrics' 1 to 2 bytes per
-  sample**, the target set for compaction, losslessly, NaN payloads
-  included.
+  below the 8 MiB figure. Not measured here at 64 MiB (a segment takes
+  about 70 minutes to fill at this rate, and the first `.col` needs
+  three); the corpus replay below measured it: 0.947 at 1 s.
+- **Within the 1 to 2 bytes per sample set as compaction's target**,
+  losslessly, NaN payloads included. That target came from the figures
+  Prometheus and VictoriaMetrics publish for their own workloads; on the
+  same samples, VictoriaMetrics stores less than half of gregoreo's bytes
+  (below).
 - **The all-raw value mode isn't needed here.** For every block of the
   8 MiB run, an all-raw encoding (8 bytes a value, the same timestamps,
   zstd) would be smaller for 317 of 1,923 blocks and save 0.7% of the
@@ -614,6 +619,41 @@ over few samples, and the head and streams are about a fifth of the file.
 - **One run of each size, one host.** The ratio depends on the data:
   full-precision gauges compress less than counters (see the codec's weak
   spot above).
+
+### Bytes per sample against VictoriaMetrics, on the same samples (corpus replay)
+
+ADR [0041](0041-codec-corpus.md): two committed node_exporter corpora
+(641 series; 15 s and 1 s scrapes) replayed into gregoreo, once per
+segment size, and into VictoriaMetrics v1.158.0, the same samples on both
+sides; bytes over the samples sent. `.col` is the whole files; "full
+segment" is the default 64 MiB segment's share at 641 series (4,088
+samples a series, one block each). Podman 5.5.2 on an Apple M3 Pro,
+2026-12-13.
+
+| samples per series per segment (measured) | 15 s: blocks | 15 s: `.col` | 1 s: blocks | 1 s: `.col` |
+|---|---|---|---|---|
+| about 26 (25.9; 25.8) | 3.033 | 5.265 | 2.943 | 5.216 |
+| about 64 (63.6; 63.3) | 2.078 | 2.876 | 2.019 | 2.825 |
+| about 512 (466.7; 499.6) | 1.233 | 1.330 | 1.152 | 1.242 |
+| full segment (4,088) | 1.043 | **1.051** | 0.940 | **0.947** |
+| VictoriaMetrics storage (with indexdb) | | **0.459** (0.498) | | **0.407** (0.425) |
+
+- **At full blocks, gregoreo stores about 2.3 times VictoriaMetrics'
+  bytes** (2.1 to 2.2 times its storage with indexdb). The codec, not the
+  file's overhead, makes the difference: the blocks alone are 1.043 and
+  0.940.
+- **Per-block overhead dominates below a few hundred samples per series
+  per segment.** At 512 the blocks are within 20% of full ones; at 64 they
+  cost twice, at 26 three times (the first, undeltaed timestamp and value,
+  the block head and a zstd frame, over few samples), and the whole `.col`
+  adds its per-segment head, streams and index: 0.1 B/sample at 512, 0.8 at
+  64, 2.2 at 26. A tenant with 40,000 to 100,000 series in a 64 MiB
+  segment pays 2.7 to 5 times a small tenant's bytes per sample;
+  VictoriaMetrics merges parts across time and does not.
+- Both are inputs to the next decision (a format version 2 codec, or
+  merging `.col` files across segments into longer blocks), not part of
+  this ADR. The sweep's rows, the replay and its limits: ADR 0041,
+  "Measurements".
 
 ### The writer's fsyncs per roll
 

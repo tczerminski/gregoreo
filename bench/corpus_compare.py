@@ -1,6 +1,6 @@
 """Replays a corpus (bench/corpus.py) into gregoreo and measures the `.col` files it makes.
 
-The question (docs/superpowers/specs/2026-12-12-codec-corpus-design.md): how
+The question (docs/adr/0041-codec-corpus.md): how
 many bytes a sample gregoreo's `.col` codec (ADR 0040) needs on real
 samples, compared with VictoriaMetrics on exactly the same samples. This
 module is gregoreo's half: the corpus goes in through the production ingest
@@ -29,7 +29,7 @@ off (`compactor=None`): the hot-tail rule keeps the newest closed segment a
 once, after the run, by the same function the Compactor's child calls.
 
 Why gregoreo must hold every corpus sample (the run fails otherwise): the
-spec's denominator is the corpus' sample count on both sides. A sample
+denominator (ADR 0041) is the corpus' sample count on both sides. A sample
 dropped on the way in (by the TTL, the future margin, strict order, a lost
 request) would make the bytes per sample look better than they are, so the
 `.col` indexes' sample count must equal the corpus' or the measurement is
@@ -550,7 +550,7 @@ def measure_vm(
        but which is checked rather than assumed.
     3. `/internal/force_merge`: a fresh node holds many small parts, a
        node that ran for days merged ones; the merge makes the size
-       comparable to a steady state, and the spec asks for it.
+       comparable to a steady state (ADR 0041).
     4. Wait for the merge. The endpoint returns immediately and merges in
        the background (VictoriaMetrics docs), and a merged part is written
        to a temporary directory, so a flat `vm_data_size_bytes` proves

@@ -1,0 +1,355 @@
+# 41. The codec corpus: `.col` against VictoriaMetrics on the same real samples
+
+- Status: Accepted
+- Date: 2026-12-13
+- Refines: [0040](0040-compacted-segments.md) (its Measurements: the
+  comparison with VictoriaMetrics is now on the same samples, not against
+  published figures)
+
+## Context
+
+ADR 0040 measured 1.135 bytes a sample for a `.col`, on a node_exporter
+scraped every second, and set that beside the 1 to 2 bytes a sample that
+Prometheus and VictoriaMetrics publish. Two things kept that from
+answering "is the codec good?":
+
+- **Different samples.** A published figure comes from another workload.
+  Bytes per sample depend on the data (round counters compress to almost
+  nothing, full-precision gauges do not), so two numbers from two
+  workloads compare nothing.
+- **One data shape.** A 1 s scrape is the easy case: regular timestamps
+  and slowly moving values. The usual production interval is 15 s.
+
+The question decides what comes next: whether to work on the codec below
+about a byte a sample (a format version 2 with a per-block exception list,
+or ALP or Chimp for floats) before cold storage. The figure that counts is
+the `.col`'s size, the format cold storage will keep for years; the whole
+footprint on disk (the hot tail kept as `.seg`) is a different question,
+answered by `bench stack`.
+
+## Decision
+
+### A corpus and a replay (approach B)
+
+Real samples are recorded once, kept in the repo, and replayed into both
+databases through the same input path (Prometheus remote write 1.0, ADR
+0033). Both sides get exactly the same samples, every time.
+
+| option | for | against |
+|---|---|---|
+| **A. Live side by side**: one Prometheus remote-writes to gregoreo and VictoriaMetrics at once | no file to keep; the real sending path, retries included | the two can see different windows (one starts later, one refuses a request); every run needs hours of wall clock (17 h for 4,096 samples a series at 15 s); a codec change can't be measured on yesterday's input |
+| **B. A corpus and a replay** (this) | the same samples on both sides by construction; repeatable in minutes; a codec change shows as a changed number; the Rust port gets the same input | a file to keep and document (about 3 MB each); a replay is not Prometheus' own sending (its batching and retries happen once, at collection) |
+| C. Published figures (ADR 0040 before this) | free | different samples: compares workloads, not codecs |
+
+Costs of B, accepted: the collection takes as long as the data it holds
+(75 minutes at 1 s, 17.5 hours at 15 s), once. The replay re-batches the
+samples (one scrape per request, not Prometheus' queue), which does not
+change what a `.col` holds: the builder groups samples by series whatever
+requests they came in.
+
+### Two corpora, committed to the repo
+
+Decided: **the corpora live in the repo**, under
+[`bench/corpus/`](../../bench/corpus/README.md). They need no network and
+no extra tools, every clone and every CI run has them, and the Rust port
+reads the same files. Each is about 3 MB (zstd), far below the 15 to 40
+MB first estimated.
+
+- `node-15s.jsonl.zst`: node_exporter scraped every 15 s, 641 series,
+  4,200 samples each.
+- `node-1s.jsonl.zst`: the same exporter every 1 s, 641 series, 4,496
+  samples each: ADR 0040's data shape, for continuity.
+
+Both recorded long enough for every series to pass 4,096 samples
+(`MAX_BLOCK_SAMPLES`, one full block). Pinned images (by version and
+digest): Prometheus v3.17.0, node_exporter v1.13.1, VictoriaMetrics
+v1.158.0; the digests are in each file's `meta` and in
+[`bench/corpus/README.md`](../../bench/corpus/README.md).
+
+**The 15 s corpus has two gaps in every series.** The recording machine
+slept twice: every series has one step of 2,294.5 s and one of 954.5 s
+(1,282 entries in `meta.gaps`). The count is still complete, 4,200 a
+series, because the collector times its duration on a monotonic clock that
+stops while the machine sleeps. The gaps are kept: a gap is real data (a
+restarted Prometheus leaves one), both databases get the same gaps, and
+each costs a codec two irregular delta-of-delta steps per series among
+4,200 regular ones. Checked after the recording: 0 duplicates, no series
+starting late or ending early, the same two gap lengths in all 641 series,
+0 NaN and 0 stale markers in either corpus.
+
+**Anonymized before commit.** A capture from a personal machine tells its
+hardware and when it ran: host name, kernel build, firmware and vendor
+strings, MAC addresses, an ephemeral port in `instance`, and, through the
+timestamps and the sleep gaps' positions, when the machine was awake.
+`python -m bench corpus anonymize` (`bench/corpus_anonymize.py`) replaced
+those labels with constants (`redacted`, `node`, `node-exporter:9100`, a
+locally administered MAC), moved every timestamp by one constant so the
+first sample is at 2026-01-01T00:00:00Z, and moved the values of the four
+wall-clock series (`node_time_seconds`, `node_boot_time_seconds`,
+`process_start_time_seconds`, `go_memstats_last_gc_time_seconds`) by the
+same offset in seconds.
+
+- Options were keeping the raw capture (it identifies the machine and its
+  owner's hours), hashing the labels (a MAC or a kernel string is guessed
+  from a short list, so a hash hides nothing) or constants (this, which
+  carry no information; `anonymize` refuses to merge two series that
+  differed only in such a label).
+- What stays exact: every sample count, every timestamp delta (the gaps'
+  lengths too) and every other value, bit for bit.
+- The cost: the four shifted series' float bits differ from a raw capture,
+  so they compress a little differently. Both databases get the same
+  shifted values, so the comparison is unaffected; an absolute figure can
+  differ slightly from a raw capture of the same machine.
+
+### The format: JSON lines in one zstd frame, values as bit patterns
+
+One zstd frame of UTF-8 JSON lines: a header `{"corpus": 1, "meta": {...}}`,
+then one line per series with its sorted labels, its timestamps (int64
+milliseconds, strictly increasing) and its values as float64 bit patterns
+in 16 lowercase hex digits. The full rules a reader must enforce, and the
+digest's byte layout, are in `bench/corpus.py`'s docstring. One series
+line, pretty-printed:
+
+```json
+{
+  "labels": {
+    "__name__": "up",
+    "instance": "node-exporter:9100",
+    "job": "node"
+  },
+  "t": [
+    1767225600000,
+    1767225615000
+  ],
+  "v": [
+    "3ff0000000000000",
+    "3ff0000000000000"
+  ]
+}
+```
+
+- **Bit patterns, not JSON numbers:** Prometheus' stale marker is a NaN
+  with one exact payload, JSON has no NaN, and a decimal float can lose a
+  NaN payload or the sign of -0.0. A comparison that quietly rewrote its
+  input would measure the wrong thing.
+- **Options for the container:** JSON lines in zstd (this: readable with
+  the standard library alone, by the Rust port with two common crates, and
+  by a human with `zstd -dc | head`; hex doubles the value bytes before
+  zstd, which takes most of it back); a binary layout (smaller and faster,
+  but a second format to specify, port and fuzz); gregoreo's WAL or `.col`
+  (rejected: the codec under test would read its own output format, and a
+  codec bug could hide in the corpus).
+- **`corpus_digest`:** a sha256 over a canonical byte layout of the
+  samples, `meta` left out. Two readers in two languages show they read
+  the same corpus by computing the same digest; `bench/corpus/README.md`
+  records each corpus' digest.
+- The reader refuses every deviation (`CorpusError`), the writer refuses
+  what the reader would, and the reader is fuzzed, as every decoder
+  (ADR 0024).
+
+### The replay shift
+
+Replayed at their recorded times, the samples would be as old as the
+collection (and the committed ones are dated 2026-01-01): gregoreo's TTL
+counts from the wall clock and would refuse them, and VictoriaMetrics'
+retention would drop them. So `corpus_compare.shift` moves every timestamp
+by **one constant**, so the newest sample lands a minute before `now`.
+
+- One constant keeps every delta and delta-of-delta exactly; values are not
+  touched. Rejected: re-stamping each scrape at replay time (the deltas
+  would become the replay's jitter, another input).
+- **`now` is the wall clock floored to the hour**, the same value for both
+  databases, recorded in the report with where the newest sample landed.
+  Options were the corpus' own end plus a minute (byte-repeatable, but
+  gregoreo's TTL runs on the wall clock and refused those samples with
+  400s, reproduced), the exact clock at each call (the two sides would be
+  shifted by different constants and nothing would repeat), or the hour
+  (this). Runs within one hour are byte-repeatable; between hours the
+  `.col` total can drift by a few bytes, because absolute timestamps sit in
+  headers and varints.
+- **The month rule:** VictoriaMetrics partitions by UTC month, and a window
+  across a month's start would be stored as two partitions merged
+  separately, another number. Such a window moves back to end a minute
+  before that month's start; a corpus too long for one month is refused.
+
+### The denominator: the samples sent, on both sides
+
+Both headlines are storage bytes divided by the **corpus' sample count**,
+what it costs to keep this input.
+
+- gregoreo must hold every corpus sample: the run fails unless the `.col`
+  indexes count exactly the corpus' samples, since a sample lost on the way
+  in (TTL, strict order, a lost request) would make the bytes per sample
+  look better.
+- VictoriaMetrics' own `vm_rows` is printed beside it (`VM rows vs sent`),
+  not used as the divisor: a row dropped or merged would otherwise make it
+  look cheaper. Its sizing guide divides by `vm_rows`; on these corpora
+  the two are equal, so the choice changes no figure today.
+- Stale markers and NaNs are samples too, in every count, and the report
+  counts them separately so a reader can see whether they flatter a codec.
+  Both committed corpora have none.
+
+### gregoreo's two figures, and the sweep over samples per series per segment
+
+- **blocks:** the `COL_BLOCK` records' payloads, the codec's output alone.
+- **`.col`:** the whole files, codec plus head, streams, index and every
+  record's header: per-segment overhead included.
+
+A block holds one series' samples within one segment, at most
+`MAX_BLOCK_SAMPLES` (4,096). How many it gets depends on how many series
+share a segment: 641 series in a 64 MiB segment get about 4,000 each, a
+tenant with 100,000 series about 26. VictoriaMetrics' blocks are not
+bounded by a segment (it merges parts over time), so comparing at 641
+series alone would flatter gregoreo. Decided: **the sweep is kept**. Each
+corpus is replayed into gregoreo at four segment sizes (`segment_size_for`:
+target × series × 25 bytes, a `.seg` sample entry's fixed size), aiming at
+**26, 64, 512 and 4,096** samples per series per segment, the default 64
+MiB at roughly 100k, 40k, 5k and 641 series. The sweep varies the segment
+size only: duplicating series to reach 100k would be invented data. The
+report shows the **measured** average (samples over the (segment, series)
+pairs that hold any), never the target as if it were measured.
+VictoriaMetrics gets the whole corpus once: its size does not depend on
+gregoreo's segment size.
+
+### How each side is measured
+
+- **gregoreo, in process:** a fresh store on a `DiskMedium` with no checks
+  and the compactor off, served by the production HTTP ingest (`serve`);
+  every request POSTed in time order; then a `.col` built for every segment
+  on disk, the active one included, by `compacted.build_from_path`, the
+  function the Compactor's child calls. The hot-tail rule (the newest
+  closed segment stays a `.seg`) does not apply: the question is the
+  codec. The TTL is twice the corpus' span plus a day, so retention
+  deletes nothing during the replay. The replay runs **with the normal
+  syncs**: they cost about 10% of the replay's time (measured: 134 to 146 s
+  per target on a 4.08 M-sample synthetic corpus), so a seam to turn
+  fsync off was not worth adding; what is measured is bytes, not speed.
+- **VictoriaMetrics, in a container:** single node v1.158.0, pinned by
+  digest, flags `-retentionPeriod=100y` and nothing else. Its default
+  retention (one month) could drop samples of a window the month rule
+  moved back; retention is not what is measured, so it is made not to
+  apply. No deduplication (`-dedup.minScrapeInterval` unset, the default).
+  The same request bodies, then `/internal/force_flush` (and a wait for
+  `vm_pending_rows` 0), `/internal/force_merge` (and a wait until a merge
+  was seen or 10 s passed with none, `vm_active_merges` is 0, and the size
+  held for 5 s), then `/metrics`. The headline is
+  `sum(vm_data_size_bytes{type=~"storage/.*"})` over the samples sent;
+  `indexdb` (the series index) is a separate column, the counterpart of a
+  `.col`'s definitions stream rather than of its blocks.
+- **Not asserted:** no ratio between the two. VictoriaMetrics' number
+  depends on its version, and this measures, it does not gate.
+
+### Where it runs, and how to regenerate a corpus
+
+- By hand: `uv run python -m bench corpus compare bench/corpus/node-15s.jsonl.zst`
+  (Podman or Docker for VictoriaMetrics). It writes `CORPUS.md` and
+  `corpus.json` under `bench/results/<UTC time>/`.
+- Nightly (`.github/workflows/nightly.yml`, job `codec-corpus`):
+  `tests/containers/test_codec_corpus.py` runs the full four-target sweep
+  on both corpora and asserts only that both sides hold every sample; the
+  reports are kept as a CI artifact. Timeout 90 minutes: about 20 minutes
+  of replay plus VictoriaMetrics' waits on a Mac, a CI runner perhaps
+  twice as slow. Where CI requires a runtime, a missing corpus fails the
+  job rather than skipping it.
+- **Regenerate** (only when the data shape should change, since a new
+  corpus resets every comparison made on the old one):
+
+      uv run python -m bench corpus collect --interval 15 --duration 1050m --out raw-15s.jsonl.zst
+      uv run python -m bench corpus anonymize raw-15s.jsonl.zst bench/corpus/node-15s.jsonl.zst
+
+  `collect` runs the pinned Prometheus and node_exporter in containers and
+  records Prometheus' remote write with a decoder of its own (protobuf and
+  cramjam, not gregoreo's: what is measured must not be decoded by the
+  hands that encode it). It fails on a dead exporter, a killed flush or a
+  refused request, and writes `duplicates`, `gaps` and `ragged_edges` into
+  `meta`. Then record the new digest in `bench/corpus/README.md`, and check
+  the counts (every series past 4,096 samples) before committing. Keep the
+  raw capture out of the repo.
+
+## Measurements
+
+`python -m bench corpus compare` on both committed corpora, 2026-12-13,
+Podman 5.5.2 on an Apple M3 Pro, macOS 26.6.2. `now` was
+2026-12-13T15:00:00Z for `node-15s` and 16:00:00Z for `node-1s`; both
+sides held every sample sent (`vm_rows` equals the corpus' count, and so
+do the `.col` indexes). B/sample is bytes over the samples sent.
+
+**node-15s** (641 series, 2,692,200 samples, 15 s):
+
+| target | measured samples/series | segments | blocks B/sample | `.col` B/sample |
+|---|---|---|---|---|
+| 26 | 25.9 | 162 | 3.033 | 5.265 |
+| 64 | 63.6 | 66 | 2.078 | 2.876 |
+| 512 | 466.7 | 9 | 1.233 | 1.330 |
+| 4096 | 2,100.0 | 2 | 1.061 | 1.079 |
+| 4096, full segment only | 4,088 | 1 | 1.043 | 1.051 |
+| **VictoriaMetrics** | | | storage **0.459** | with indexdb 0.498 |
+
+**node-1s** (641 series, 2,881,936 samples, 1 s):
+
+| target | measured samples/series | segments | blocks B/sample | `.col` B/sample |
+|---|---|---|---|---|
+| 26 | 25.8 | 174 | 2.943 | 5.216 |
+| 64 | 63.3 | 71 | 2.019 | 2.825 |
+| 512 | 499.6 | 9 | 1.152 | 1.242 |
+| 4096 | 2,248.0 | 2 | 0.969 | 0.986 |
+| 4096, full segment only | 4,088 | 1 | 0.940 | 0.947 |
+| **VictoriaMetrics** | | | storage **0.407** | with indexdb 0.425 |
+
+- **The 4096 row is not 4,096 samples a series.** A corpus holds 4,200
+  (15 s) or 4,496 (1 s) samples a series, so the target's segment size
+  gives one full segment (4,088 a series) and a remainder segment (112 or
+  408 a series), and the measured average is about half the target. The
+  same holds less visibly at 512 (8 full segments and a short one at
+  15 s). The "full segment only" rows measure the first segment of the
+  same replay alone, outside the report: the replay repeated with the same
+  `now` into a kept work directory (`measure_gregoreo` with `work`; the
+  total matched the report's to the byte), then that one segment's `.col`
+  measured by the same function. That is the default 64 MiB segment with
+  641 series, the figure to set against VictoriaMetrics. A longer corpus,
+  or one cut to a multiple of the target, would remove the remainder; the
+  report shows the measured average, as intended, so nothing is hidden,
+  but the row's label overstates it.
+- **gregoreo stores about 2.3 times VictoriaMetrics' bytes on the same
+  samples**, at its best case: 1.051 against 0.459 at 15 s, 0.947 against
+  0.407 at 1 s (`.col` against VictoriaMetrics' storage; 2.1 and 2.2 times
+  against storage with indexdb). The codec alone (blocks) is 1.043 and
+  0.940. So ADR 0040's target of 1 to 2 bytes a sample (taken from
+  published figures) holds for gregoreo, but VictoriaMetrics on the same
+  input stores under half a byte.
+- **Where per-block overhead dominates: below a few hundred samples per
+  series per segment.** Blocks-only bytes per sample nearly triple from
+  full blocks to 26 a series (1.04 to 3.03 at 15 s): each block pays the
+  first, undeltaed timestamp and value, its 12-byte head and a zstd frame
+  over few samples. The whole `.col` adds the per-segment head, streams and
+  index on top: 0.01 B/sample at a full segment, 0.1 at 512, 0.8 at 64 and
+  2.2 at 26. At 512 the blocks are within 20% of full blocks; at 64 they
+  are twice. A tenant with 40,000 to 100,000 series in a 64 MiB segment
+  pays 2.7 to 5 times the `.col` bytes per sample of a small one, while
+  VictoriaMetrics, which merges parts across time, does not.
+- **15 s costs more than 1 s**, by about 10% (1.043 against 0.940 blocks):
+  likely because a counter moves further, and less regularly, between two
+  scrapes 15 s apart, so its value deltas are larger (not measured per
+  series). Not the timestamps: both corpora have millisecond jitter, with
+  77% (15 s) and 78% (1 s) of timestamp delta-of-deltas non-zero, and the
+  15 s corpus' two gaps are two irregular steps per series among 4,088.
+- **What this decides, and what it does not.** Two levers are measured:
+  the codec (2.3 times VictoriaMetrics at full blocks) and the block length
+  (up to 3 times more at small tenants' segment shares). Merging `.col`
+  files across segments into longer blocks addresses the second, a format
+  version 2 codec the first; which comes first is decided on these numbers,
+  outside this ADR. One run of each corpus, one host; VictoriaMetrics'
+  figure is for v1.158.0.
+
+## Consequences
+
+- **Every codec change has a fixed benchmark**: two committed corpora and
+  one command, on the same samples as VictoriaMetrics.
+- **The Rust port reads the same files**, as its codec's input and as the
+  shared input of the Rust-against-Python differential tests, and proves
+  it read them with `corpus_digest`.
+- **About 5.6 MB of binary in the repo**, replaced only by a new
+  recording.
+- **A nightly job of up to 90 minutes** with a container runtime.
+- **The figures are for node_exporter only**: one exporter's mix of
+  counters and gauges. Another workload may compress differently.

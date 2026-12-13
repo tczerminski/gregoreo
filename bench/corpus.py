@@ -2,7 +2,7 @@
 
 A corpus is what a Prometheus sent over some hours, kept so the same samples
 can be replayed into gregoreo and into VictoriaMetrics and the compressed
-sizes compared on identical input (docs/superpowers/specs/2026-12-12-codec-corpus-design.md).
+sizes compared on identical input (docs/adr/0041-codec-corpus.md).
 This module is only the file format: no recording, no replay.
 
 Layout: one zstd frame of UTF-8 JSON lines.

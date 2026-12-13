@@ -4,7 +4,7 @@
 this runs it against the pinned single node, to see that the endpoints the
 stub imitates exist and mean what the code assumes.
 
-No ratio is asserted (the spec: no number is asserted); what is asserted is
+No ratio is asserted (ADR 0041: no number is asserted); what is asserted is
 that VictoriaMetrics took the data and has a size. If it stores a different
 number of rows than were sent, the test prints the difference and does not
 fail: "reported, not hidden". Run `-s` to see the numbers:
@@ -71,7 +71,7 @@ def test_the_committed_corpora_replay_completely(host_alias, tmp_path):
     `measure_gregoreo` already raises when a `.col` index counts fewer
     samples than the corpus has; this asserts it again from the result, so
     a refactor that dropped that check cannot go unseen. No ratio is
-    asserted (the spec: no number is asserted).
+    asserted (ADR 0041: no number is asserted).
     """
     corpora = sorted(CORPUS_DIR.glob("*.jsonl.zst"))
     if not corpora:
