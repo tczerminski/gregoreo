@@ -33,18 +33,20 @@ HOST:PORT`, which says the port when `--port 0` asked for any.
 
 `verify` reads the whole retained log in `--data` as a full-read start
 does (verify_log), on a read-only medium: it writes nothing and takes no
-lock, so it runs beside `serve`. `--config` adds each check's snapshot
-section to what is checked; without it the sections are checked at the
-codec level only, and the line says so. Exit codes:
+lock, so it runs beside `serve`. `--config` adds each check's section of
+the newest snapshot to what is checked (older snapshots' are framed by the
+codec and held by the chain hash); without it the sections are checked at
+the codec level only, and the line says so. Exit codes:
 - 0, and one line on stdout, `verified N segments, LSN [START, END)`,
   followed without `--config` by `; check sections checked at the codec
   level only (no --config)`.
 - 65 (EX_DATAERR) on any mismatch: one line on stderr, `data directory D:
   corrupted log: ...`, naming the segment and the check that failed.
 - 2 for unusable arguments: `--data` missing, not a directory, not ours to
-  read (a segment included), or holding no log (none, or one caught
-  mid-creation, with nothing acknowledged); a bad `--config`. One line on
-  stderr.
+  read (a segment included), or holding no log (none of its files, or one
+  caught mid-creation, with nothing acknowledged); a bad `--config`. One
+  line on stderr. A directory that kept the log's catalog but lost every
+  segment is 65, as for `serve`: data was acknowledged and is gone.
 - 70 for any other OSError (EIO), as for `serve`.
 - 1, with Python's traceback, for anything else, as for `serve`: a bug,
   whose traceback is what a fix needs.

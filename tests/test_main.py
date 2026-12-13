@@ -26,6 +26,7 @@ from gregoreo.__main__ import main
 from gregoreo.application.delivery import Refusing
 from gregoreo.config import load_config
 from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted, parse_records
 from tests.serve_process import ServeProcess, run_serve, series, status, write
@@ -282,6 +283,17 @@ def test_a_corrupted_log_exits_65_with_one_line(monkeypatch, capsys, config, dat
         pass
 
 
+def test_serve_lets_an_unexpected_error_through(monkeypatch, config, data):
+    # Not an OSError, not the log's: a bug, with its traceback, which Python
+    # turns into exit 1 (the module docstring's "anything else"). The medium
+    # is closed on the way out: the directory's lock is free again.
+    monkeypatch.setattr("gregoreo.__main__.open_tenant_store", _raises(RuntimeError("a bug")))
+    with pytest.raises(RuntimeError, match="a bug"):
+        main(serve_argv(config, data))
+    with DiskMedium(data, base_of):
+        pass
+
+
 def test_a_real_corrupted_data_directory_exits_65(capsys, config, data):
     # No mock: recovery itself meets a segment it can't trust.
     (data / "wal").mkdir()
@@ -389,6 +401,53 @@ def test_verify_of_a_log_caught_mid_creation_exits_2_and_changes_nothing(capsys,
     before = contents(data)
     err = refused(capsys, ["verify", "--data", str(data)])
     assert err.startswith(f"data directory {data}: the log is not created yet: ")
+    assert contents(data) == before
+
+
+def test_verify_of_a_log_that_lost_every_segment_exits_65_as_serve_does(capsys, config, data):
+    # wal/ emptied (or not mounted), the catalog and the audit log still
+    # there: everything acknowledged is gone. Not "no log" (2), which a
+    # wrapper may tolerate for a tenant not created yet: corruption, in the
+    # words a start uses, and the directory left as found.
+    _written(data)
+    for segment in (data / "wal").iterdir():
+        segment.unlink()
+    before = contents(data)
+    err = refused(capsys, ["verify", "--data", str(data)], code=65)
+    corrupted = f"data directory {data}: corrupted log: catalog holds definitions the log doesn't"
+    assert err.startswith(corrupted)
+    assert refused(capsys, serve_argv(config, data), code=65).startswith(corrupted)
+    assert contents(data) == before
+
+
+def test_a_data_directory_of_an_older_snapshot_format_exits_65_and_is_left_as_found(
+    capsys, config, data
+):
+    # A directory written by an older gregoreo: its newest snapshot of
+    # codec version 3 (no reader of an older version is kept). Both commands
+    # refuse it as corrupted, and neither changes a byte of it.
+    starts = _written(data)
+    name = f"wal/{starts[-1]:020d}.seg"
+    with DiskMedium(data, base_of) as medium:
+        file = medium.open(name, starts[-1])
+        records = list(file.recover())
+        file.close()
+        medium.delete(name)
+        file = medium.open(name, starts[-1])
+        list(file.recover())
+        first = True
+        for _, rtype, payload in records:
+            if rtype == RecordType.SNAPSHOT and first:
+                payload, first = bytes([3]) + payload[1:], False
+            file.append(rtype, payload)
+        file.close()
+    before = contents(data)
+    older = f"data directory {data}: corrupted log: "
+    err = refused(capsys, serve_argv(config, data), code=65)
+    assert err.startswith(older) and "unknown snapshot version 3" in err
+    assert contents(data) == before
+    err = refused(capsys, ["verify", "--data", str(data)], code=65)
+    assert err.startswith(older) and "unknown snapshot version 3" in err
     assert contents(data) == before
 
 

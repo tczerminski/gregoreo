@@ -953,6 +953,16 @@ def test_a_fact_naming_a_segment_with_no_form_is_refused():
     _refused_as_found(m, "segment 5: no closed segment in the manifest")
 
 
+def _sealed_unchecked(log: TenantLog, m: MemoryMedium, start: int, built) -> tuple[bytes, int]:
+    """The open `.col` sealed without the seal's check of its header against the
+    manifest, which refuses a `.col` of another segment: the state a `.col`
+    replaced on disk after its commit leaves, what recovery must still refuse."""
+    c = log._compaction
+    assert c is not None and c.start == start
+    c.sealed = built.physical_hash
+    return built.physical_hash, m.size(compacted_name(start))
+
+
 def test_a_col_that_is_not_its_segment_is_refused():
     # Whole and hashing to its fact, yet another segment than the `.seg`
     # beside it: its chain hash is not the `.seg`'s.
@@ -962,7 +972,9 @@ def test_a_col_that_is_not_its_segment_is_refused():
     built = compacted.build(log.log_id, 0, _records(m, 0)[:-1])
     log.begin_compaction(0)
     log.write_compaction(built.records)
-    _fact(log, 0, log.seal_compaction())
+    with pytest.raises(CompactionFailed, match="another segment"):
+        log.seal_compaction()
+    _fact(log, 0, _sealed_unchecked(log, m, 0, built))
     m = m.crash()
     _refused_as_found(m, "is not the segment")
 
@@ -1376,6 +1388,54 @@ def test_seal_refuses_an_end_that_is_not_the_records_written(end):
         log.seal_compaction()
 
 
+def _ended(records: list[tuple[int, bytes]], end: bytes) -> list[tuple[int, bytes]]:
+    """`records` (a `.col`'s, without its COL_END) and a COL_END hashing them as
+    written from offset 0, its index fields `end`'s: a file whose seal checks
+    pass up to its header."""
+    digest, offset = hashlib.sha256(), 0
+    for rtype, payload in records:
+        hash_record(digest, offset, rtype, payload)
+        offset += HEADER_SIZE + len(payload)
+    index_offset, count, _ = compacted._COL_END.unpack(end)
+    return [
+        *records,
+        (RecordType.COL_END, compacted._COL_END.pack(index_offset, count, digest.digest())),
+    ]
+
+
+@pytest.mark.parametrize("header", ["not a header", "another chain"])
+def test_seal_refuses_a_col_whose_header_is_not_the_manifest_s_segment(header):
+    # The end hashes what was written, so only the header can tell: the
+    # chain hash it carries must be the one the manifest lists for the
+    # segment (the builder read another segment), and it must be a header.
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    (rtype, payload), *rest, (_, end) = built.records
+    if header == "not a header":
+        rtype = RecordType.COL_INDEX
+    else:
+        payload = payload[:-32] + bytes(32)  # the chain hash, its last field
+        assert compacted.read_header((0, rtype, payload)).chain_hash == bytes(32)
+    log.begin_compaction(0)
+    log.write_compaction(_ended([(rtype, payload), *rest], end))
+    with pytest.raises(CompactionFailed, match="of segment 0"):
+        log.seal_compaction()
+
+
+def test_seal_refuses_a_segment_retention_removed_since_begin():
+    m = MemoryMedium()
+    _rolled(m)
+    log = _recovered(m)
+    built = compacted.build(log.log_id, 0, _records(m, 0))
+    log.begin_compaction(0)
+    log.write_compaction(built.records)
+    _forget(log, 0)
+    with pytest.raises(CompactionFailed, match="left the manifest"):
+        log.seal_compaction()
+
+
 def test_retire_needs_the_durable_fact_of_this_col():
     m = MemoryMedium()
     seg = _rolled(m)
@@ -1465,7 +1525,9 @@ def test_a_col_only_segment_that_breaks_the_chain_is_refused():
     built = compacted.build(log.log_id, 0, records)
     log.begin_compaction(0)
     log.write_compaction(built.records)
-    _fact(log, 0, log.seal_compaction())
+    with pytest.raises(CompactionFailed, match="another segment"):
+        log.seal_compaction()
+    _fact(log, 0, _sealed_unchecked(log, m, 0, built))
     log.retire_segment(0)
     log.close()
     _refused_as_found(m, "does not follow", full_read=True)

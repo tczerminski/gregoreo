@@ -144,10 +144,13 @@ class VerifyReport:
     next start cuts) is accepted and not counted.
 
     `sections_restored`: True when a config was given, so every check it
-    configures restored its section of the snapshots, as a start does
+    configures restored its section of the newest snapshot, as a start does
     (sections of checks it doesn't configure are none of its checks', at a
-    start too). False without one: the sections were checked at the codec
-    level only, their framing and not their contents. On the report, not
+    start too). An older snapshot's sections no check decodes, here or at
+    a start: they are held to the codec's framing and, with the rest of
+    their segment, to the chain hash. False without a config: the newest
+    snapshot's sections were checked at the codec level only too, their
+    framing and not their contents. On the report, not
     only in the CLI's line, so every caller learns what was checked from
     what it gets back. Options were a bool (this: what the caller chose,
     which decides what a start of that tenant would check), the config
@@ -171,46 +174,85 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     and size only; this reads every one: its records, its chain hash, a
     `.col`'s physical hash, the catalog against them, every snapshot's HA
     section and manifest against the replay up to it, the audit not leading
-    the log, and, with `config`, each check's snapshot section (the store
-    restores them). With None no check decodes its section: the sections
-    are checked at the codec level only (their framing), and the report
-    says so (`sections_restored`). It is the
+    the log, and, with `config`, each check's section of the newest
+    snapshot (the store restores them; an older snapshot's are framed by
+    the codec and held by the chain hash). With None no check decodes its
+    section: the sections are checked at the codec level only (their
+    framing), and the report says so (`sections_restored`). It is the
     full read (`TenantLog(full_read=True)`, the tests' oracle) under a
     read-only store, so it accepts exactly what a full-read start accepts.
 
     `medium`: a read-only `DiskMedium` in production, which writes nothing
     and takes no lock, so this runs beside `serve`. The logs it opens are
     read-only too, so no medium is written, the model's included.
-    LogNotCreated for a medium with no segment, or a log caught mid-creation
-    (segment 0 without a complete snapshot): there is no log to verify.
+    LogNotCreated when there is no log to verify: a medium that holds none
+    of the log's files (no catalog, no audit log, no segment), or a log
+    caught mid-creation (segment 0 without a complete snapshot, or a
+    catalog and an audit log and no segment, with nothing cataloged). A
+    medium that holds the log's other files but lost its segments is a log
+    that lost data: WalCorrupted, as a start of it says.
 
     Beside `serve`, the log moves under the read: retention deletes the
     oldest segment, a compaction retires a `.seg`, a restart of `serve`
-    deletes an aborted `.col` or a stale catalog generation. A pass that
-    fails with WalCorrupted or FileNotFoundError is read again only if the
-    manifest, read locally before the pass and again after it, changed in
-    presence or form (the log's own facts then say the segment went: a
-    RetentionForced, a SegmentCompacted), or a file went while it was read
-    again, or the pass missed a file and the second local read accepts the
-    directory as it is now (see the loop). After `retries` such passes,
-    WalCorrupted saying so, with the last pass's refusal. Options were
-    trusting any segment that vanished (an operator's `rm` would pass as
-    retention), refusing every pass that met a deletion (verify could never
-    finish beside a busy `serve`), or this: a segment the manifest lists is
-    accepted as gone only when a durable fact says it went, and a file no
-    manifest entry or fact needs only when a local start would accept the
-    directory without it.
+    deletes an aborted `.col` or a stale catalog generation. Two rules:
+
+    - A segment the pass opened, so read whole (an open file stays readable
+      after its name goes), and whose file is gone at the end (the log's
+      `gone`): the pass stands if the manifest read again now (a local read
+      of the directory as it is) no longer lists it, or lists it compacted
+      where the pass read its `.seg`. A fact said it went: a
+      RetentionForced, a SegmentCompacted. Otherwise WalCorrupted at once:
+      no fact explains it (an operator's `rm`). Not read again: every pass
+      beside a busy `serve` meets this, retention and compaction run every
+      hour, and a full read of a month's log takes longer than that.
+    - A pass that fails with WalCorrupted or FileNotFoundError is read again
+      only if the manifest, read locally before the pass and again after
+      it, changed in presence or form, or a file went while it was read
+      again, or the pass missed a file and the second local read accepts
+      the directory as it is now (see the loop). After `retries` such
+      passes, WalCorrupted saying so, with the last pass's refusal.
+
+    Options were trusting any segment that vanished (an operator's `rm`
+    would pass as retention), refusing every pass that met a deletion
+    (verify could never finish beside a busy `serve`), or these: a segment
+    the manifest lists is accepted as gone only when a durable fact says it
+    went, and a file no manifest entry or fact needs only when a local start
+    would accept the directory without it.
     """
     if retries < 1:
         raise ValueError(f"retries must be at least 1, not {retries}")
-    if not any(name.startswith("wal/") for name in medium.names()):
-        raise LogNotCreated("no log: the medium holds no segment")
+    # Nothing of the log at all: no log, and nothing acknowledged to lose. Any
+    # file of the log there (its catalog, its audit log) and read-only
+    # recovery decides, as a start would: a directory that lost every
+    # segment beside a catalog of definitions is corruption (65) to both.
+    # Options were "no segment" (what this was: `verify` said "no log",
+    # exit 2, where `serve` refused the same directory as corrupted, so a
+    # wrapper tolerating 2 for tenants not created yet passed over the
+    # worst loss there is) or this.
+    if not medium.names():
+        raise LogNotCreated("no log: the medium holds none of the log's files")
     before = _layout(medium)
     for _ in range(retries):
         try:
-            return _verify_pass(medium, config)
+            report, gone = _verify_pass(medium, config)
         except (WalCorrupted, FileNotFoundError) as error:
             failure = error
+        else:
+            if not gone:
+                return report
+            after = _layout(medium)
+            first = gone[min(gone)][0]
+            if after is not _MOVING:
+                if after is not None and _went(gone, after):
+                    return report
+                raise WalCorrupted(f"{first}: read, then gone, and no fact says it went")
+            # A deletion in progress as the manifest was read again: no
+            # answer yet, so the pass is retried like one the log moved
+            # under. Options were reading the manifest again alone (a loop
+            # of its own, for the window of one unlink) or this.
+            failure = WalCorrupted(f"{first}: read, then gone while the log moved")
+            before = after
+            continue
         after = _layout(medium)
         # Explained, so read again, when:
         # - a file went while the manifest was read again (a deletion in
@@ -232,6 +274,10 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
         # fact or manifest entry needs, which a writer would delete anyway.
         missed = isinstance(failure, FileNotFoundError)
         if after is _MOVING or (after is not None and (after != before or missed)):
+            # The next pass is compared with the log as it is now, not as it
+            # was before this one: a pass that then fails on a log that
+            # stood still is damage, raised by its own refusal at once, not
+            # read a third time and reported as a log that kept moving.
             before = after
             continue
         if isinstance(failure, FileNotFoundError):
@@ -243,6 +289,18 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     # move, and a real damage must still be named.
     raise WalCorrupted(
         f"the log changed under verify {retries} times; run it again (the last pass: {failure})"
+    )
+
+
+def _went(gone: dict[int, tuple[str, bool]], layout: tuple[tuple[int, bool], ...]) -> bool:
+    """Whether the manifest as it is now (`layout`) explains every file a pass read
+    and then found gone: the segment left it (a RetentionForced), or the pass
+    read its `.seg` and it is compacted now (a SegmentCompacted, then the
+    retire)."""
+    listed = dict(layout)
+    return all(
+        start not in listed or (listed[start] and not read_col)
+        for start, (_, read_col) in gone.items()
     )
 
 
@@ -272,8 +330,11 @@ def _layout(medium: Medium) -> tuple[tuple[int, bool], ...] | object | None:
         log.close()
 
 
-def _verify_pass(medium: Medium, config: Config | None) -> VerifyReport:
-    """One full read under a read-only store: the report, or what refused it."""
+def _verify_pass(
+    medium: Medium, config: Config | None
+) -> tuple[VerifyReport, dict[int, tuple[str, bool]]]:
+    """One full read under a read-only store: the report and the segments it read
+    whose file went since (TenantLog.gone), or what refused it."""
     # Fresh checks for each pass: a check is stateful (see open_tenant_store),
     # and a pass that failed half way has fed them. Options were asking for a
     # config per pass (a factory in the signature, for what a copy does) or
@@ -283,9 +344,10 @@ def _verify_pass(medium: Medium, config: Config | None) -> VerifyReport:
     try:
         TimeSeriesStore(log, checks, read_only=True)
         starts = log.replay_starts()
-        return VerifyReport(
+        report = VerifyReport(
             len(starts), starts[0], log.replayed_to(), sections_restored=config is not None
         )
+        return report, log.gone()
     except MalformedState as error:
         # As the composition root reports it (_open): damage in a snapshot.
         raise WalCorrupted(f"snapshot: {error}") from error

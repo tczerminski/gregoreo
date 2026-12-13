@@ -161,7 +161,8 @@ class KeepingLog(TenantLog):
 
     `begin_compaction` takes the same segments (the compactable one) and
     creates no file; `write_compaction` only feeds the physical hash, at the
-    offsets the `.col` would have given; `seal_compaction` is TenantLog's,
+    offsets the `.col` would have given, and keeps the first record (the
+    header, whose chain hash the seal checks); `seal_compaction` is TenantLog's,
     so it returns that hash (and the `.col`'s size) or refuses as it would;
     the SegmentCompacted fact is checked and appended as TenantLog does, so
     the manifest says `.col` and its size as the subject's does;
@@ -207,6 +208,8 @@ class KeepingLog(TenantLog):
             # The size the `.col` would have, kept where TenantLog keeps it:
             # its seal returns it, and the fact carries it.
             c.size = self._col_sizes[c.start] = offset + HEADER_SIZE + len(payload)
+            if c.first is None:  # the header its seal checks, as TenantLog keeps it
+                c.first = (offset, rtype, payload)
             if rtype == RecordType.COL_END:
                 c.end = payload
             else:

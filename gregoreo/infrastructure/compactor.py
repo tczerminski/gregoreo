@@ -333,9 +333,11 @@ class Compactor:
     def _commit(self, job: _Job) -> None:
         assert job.built is not None
         if not self._store.compaction_commit(job.start, job.built.physical_hash):
-            # Retention deleted the segment, or the `.col` did not seal to the
-            # builder's hash (the store aborted the job then: `.col` deleted,
-            # `.seg` kept).
+            # Retention deleted the segment, or the `.col` did not seal: not
+            # to the builder's hash, or its header's chain hash is not the
+            # one the manifest lists (the `.seg` the child read is not the
+            # segment). The store aborted the job then: `.col` deleted,
+            # `.seg` kept.
             self._given_up(job.start, "was cancelled at its commit")
             return
         self._job = None
@@ -358,9 +360,15 @@ class Compactor:
         """Drop the job: a WARNING, the retry delay if the same segment is next, then
         the next trigger.
 
-        A WARNING, never a fail-stop: the `.seg` is still whole and valid,
-        and the WAL has nothing of the job but, maybe, a partial `.col` the
-        store already deleted (a cancelled job's) or the next recovery will.
+        A WARNING, never a fail-stop: the `.seg` is as it was before the job
+        (the job wrote only its `.col`), and the WAL has nothing of the job
+        but, maybe, a partial `.col` the store already deleted (a cancelled
+        job's) or the next recovery will. As it was is not always valid: a
+        `.seg` older than the hot tail that a local start never read may be
+        the damage the build failed on, which then repeats at every retry
+        until retention deletes the segment; `gregoreo verify` names it
+        (docs/gotchas.md, "A damaged `.seg` older than the hot tail holds up
+        compaction, not the start").
         Options were an ERROR (nothing is lost, and nobody must act unless
         it repeats; a monitor can count these lines) or silence (a segment
         that never compacts would go unnoticed: the disk it costs is the

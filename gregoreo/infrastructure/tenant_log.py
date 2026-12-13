@@ -194,7 +194,9 @@ class _Compaction:
     are written, as the active segment's chain hash is; `end`: the COL_END
     payload once appended; `sealed`: the physical hash, once seal checked it;
     `size`: the bytes appended so far, as the medium counts them (each
-    record's header and payload), what its SegmentCompacted says.
+    record's header and payload), what its SegmentCompacted says; `first`:
+    the first record appended, (offset, type, payload), its COL_HEADER if
+    the builder's records are right.
     """
 
     def __init__(self, start: int, file: RecordFile) -> None:
@@ -203,6 +205,7 @@ class _Compaction:
         self.end: bytes | None = None
         self.sealed: bytes | None = None
         self.size = 0
+        self.first: tuple[int, int, bytes] | None = None
 
 
 @dataclass(frozen=True)
@@ -528,6 +531,11 @@ class TenantLog:
         # `verify` reports. Not the active file's `end`, which a torn tail
         # left for finish_recovery leaves unknown until the cut.
         self._replayed_to: int | None = None
+        # A read-only full read only (`verify`, beside `serve`): the segments
+        # it read whole whose file the manifest it ends with lists, yet the
+        # medium no longer holds; by start, the name it expected and whether
+        # what it read was a `.col`. See `gone`.
+        self._gone: dict[int, tuple[str, bool]] = {}
 
     @staticmethod
     def encode(events: Sequence[DomainEvent]) -> Encoded:
@@ -906,6 +914,8 @@ class TenantLog:
         for rtype, payload in records:
             offset = c.file.append(rtype, payload)
             c.size += HEADER_SIZE + len(payload)
+            if c.first is None:
+                c.first = (offset, rtype, payload)
             # The physical hash over every record before COL_END, as written
             # (compacted.py): kept here, from the offsets this file gave, so
             # the seal checks the file without reading it back.
@@ -937,6 +947,33 @@ class TenantLog:
             ) from None
         if stored != c.hash.digest():
             raise CompactionFailed(f"the .col of segment {c.start} does not hash to its end")
+        # The segment the builder read is the one the manifest lists: its
+        # chain hash, which the `.col`'s header carries, is the entry's. A
+        # local start never read a segment older than the hot tail (it
+        # checked name, form and size), and the builder's child is often its
+        # first reader: a same-size replacement (another history's segment)
+        # would otherwise be committed as this segment and its `.seg`
+        # deleted, the damage then found only by `verify`. Refused, the job
+        # is aborted and the `.seg` stays, for `verify` to name. Options
+        # were checking at the fact's append (_check_compacted: a caller's
+        # bug there, a ValueError, where this is the data's), leaving it to
+        # `verify` (what this did) or this, with both hashes at hand.
+        assert c.first is not None  # c.end was appended, so something was
+        try:
+            chain = compacted.read_header(c.first).chain_hash
+        except WalCorrupted as error:
+            raise CompactionFailed(f"the .col of segment {c.start}: {error}") from None
+        listed = self._manifest.get(c.start)
+        if listed is None:
+            # A RetentionForced removed it since begin: the store cancels the
+            # job with the delete (TimeSeriesStore._delete_segment), so only
+            # a caller driving the log alone gets here.
+            raise CompactionFailed(f"segment {c.start} left the manifest: nothing to commit")
+        if chain != listed.chain_hash:
+            raise CompactionFailed(
+                f"the .col of segment {c.start} is of another segment: "
+                "its chain hash is not the one the manifest lists"
+            )
         c.sealed = stored
         return stored, c.size
 
@@ -1396,6 +1433,19 @@ class TenantLog:
             self._first = head
         return snapshot, self._replay(catalog)
 
+    def gone(self) -> dict[int, tuple[str, bool]]:
+        """Once a read-only full read was read whole: each segment it read whose
+        file went after it was opened, by start: the name the manifest it ended
+        with expects, and whether what it read was the segment's `.col`.
+
+        Not refused here: the read checked every record of it (a file opened
+        stays readable after its name goes), so the log lost nothing it read.
+        Whether a fact explains the deletion is for the caller to ask the log
+        as it is now (`verify_log`, which reads the manifest again): the facts
+        that explain it may lie past what this read reached.
+        """
+        return dict(self._gone)
+
     def first_snapshot(self) -> Snapshot:
         """Once recover was called: the first replayed segment's snapshot, H's in a
         local start, the oldest retained segment's with `full_read`."""
@@ -1615,12 +1665,34 @@ class TenantLog:
         # And a `.col` beside an unread `.seg` is compared with the chain hash
         # the manifest lists for it (_read_beside), not with one read.
         chains = {**{s: e.chain_hash for s, e in self._listed.items()}, **chains}
+        # `verify` beside `serve`: a `.col` committed after the listing, its
+        # fact read by this pass (in the active segment, read last). The
+        # `.seg` was read whole through the handle opened before it went;
+        # the `.col` is read now, late, as one beside its `.seg` is, so the
+        # fact is held to a file and not taken on its word. A start never
+        # meets it (it holds the lock, nothing commits under it). Options
+        # were refusing (every compaction during a pass then failed it) or
+        # trusting the fact unread (the `.col` would go unchecked until the
+        # next verify), or this. Gone by now too (retention, right after):
+        # refused below as missing, and the caller's retry rule sees the
+        # log moved.
+        late: set[int] = set()
+        if self._read_only:
+            listed_now = set(self._medium.names())
+            late = {
+                start
+                for start in named
+                if start in segs
+                and start not in self._beside
+                and start not in self._found
+                and compacted_name(start) in listed_now
+            }
         for start in sorted({*named, *self._found, *self._beside, *unread_cols}):
             fact = named.get(start)
             col, file = self._found.get(start), None
             if start in unread_cols and fact is not None:
                 col = ColFound(fact.physical_hash)
-            if start in self._beside:
+            if start in self._beside or start in late:
                 col, file = self._read_beside(start, fact, chains.get(start))
             form = self._resolve_compacted(start, start in segs, col, fact)
             if form == "col" and file is not None:
@@ -1655,7 +1727,9 @@ class TenantLog:
         Called after the replay. With `full_read`, a retained entry's range,
         chain hash and newest time are the read's by construction (each was
         built from the read, and every later snapshot had to agree), and
-        what is left to the files is presence and size. A local start read
+        what is left to the files is presence and size; read-only too
+        (`verify`), a file it read whole and that is gone now goes to `gone`
+        instead (_read_whole_beside_a_writer). A local start read
         only the hot tail, so for an older segment presence, form and size
         are all it checks: a segment replaced by another of the same size
         and form passes, and `verify` (the full read) catches it.
@@ -1663,6 +1737,9 @@ class TenantLog:
         names = set(self._medium.names())
         for entry in self._manifest.values():
             name, size = self._expected_file(entry)
+            if name not in names and self._read_whole_beside_a_writer(entry.start):
+                self._gone[entry.start] = (name, entry.start in self._cols)
+                continue
             if name not in names or self._medium.size(name) != size:
                 raise WalCorrupted(
                     f"segment {entry.start}: the manifest lists {name} of {size} bytes, "
@@ -1675,6 +1752,27 @@ class TenantLog:
                     f"segment {start} is on the medium, yet the manifest doesn't list it "
                     "and no fact in the active segment deletes it"
                 )
+
+    def _read_whole_beside_a_writer(self, start: int) -> bool:
+        """Whether this is `verify`'s read (read-only, full) and it opened, so read
+        whole, segment `start`: a file of it gone since is no damage to what
+        was read, and goes to `gone` rather than refused here.
+
+        Local recovery, "Settled after the builder check" 4. A full read
+        opens every file before it reads any (recover) and checks the files
+        against its manifest only after the last record (_check_files);
+        beside `serve`, retention and compaction delete files in between,
+        their facts written to the active segment, often after this read
+        passed it, or to a segment it never listed. Options were refusing
+        the pass and reading everything again (what this did: a pass longer
+        than the hour between two deletions never finished, and after three
+        `verify` said "corrupted log"), trusting any file that went (an
+        operator's `rm` would pass), or this: the pass stands, and the
+        caller holds each such file to the facts read again at the end.
+        Never for a start, which holds the directory's lock: nothing else
+        deletes under it, so a file gone is a file lost.
+        """
+        return self._read_only and self._full_read and start in self._files
 
     def _read_beside(
         self, start: int, fact: SegmentCompacted | None, chain: bytes | None
