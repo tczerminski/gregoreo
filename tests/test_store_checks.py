@@ -11,6 +11,7 @@ from gregoreo.domain.checks import (
     CheckState,
     Duration,
     NOfMCheck,
+    Samples,
     ThresholdCheck,
 )
 from gregoreo.domain.ha import HaConfig
@@ -447,8 +448,10 @@ _PAIR = {"__name__": "cpu", "gregoreo_cluster": "c1"}
 
 
 def _twins(checkpoint: int) -> list:
-    """The checks the time-lapse warms up: a timed threshold and an n-of-m,
-    one alert per host, so each decides from more than its last sample.
+    """The checks the time-lapse warms up: a timed threshold, a counted one and
+    an n-of-m, one alert per host, so each decides from more than its last
+    sample. The counted one waits 1 to 4 samples by checkpoint, so the warm-up
+    meets count windows of every length the generators draw.
 
     Named by checkpoint: a check subscribed at one checkpoint gets a section
     in every snapshot after, so the same identity restarted later would be
@@ -460,6 +463,14 @@ def _twins(checkpoint: int) -> list:
             threshold=0.9,
             debounce=Duration(300),
             resolve_debounce=Duration(200),
+            independent_by=["host"],
+        ),
+        ThresholdCheck(
+            f"cpu_counted_{checkpoint}",
+            CPU,
+            threshold=0.9,
+            debounce=Samples(checkpoint % 4 + 1),
+            resolve_debounce=Samples(4 - checkpoint % 4),
             independent_by=["host"],
         ),
         NOfMCheck(f"cpu_often_{checkpoint}", CPU, threshold=0.9, n=3, m=5, independent_by=["host"]),

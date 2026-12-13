@@ -59,6 +59,7 @@ from tests.ingest_process import ROOT, write
 from tests.stores import compact_inline, open_disk_store, read_segment
 from tests.test_compaction_store import (
     _SEGMENT_SIZE,
+    DEBOUNCES,
     LIMITS,
     LOG,
     TimeLapse,
@@ -1251,10 +1252,10 @@ def test_time_lapse_through_the_writer():
     # longer reaches the idle and near-idle tenants) or this.
     reached: list[tuple[int, bool]] = []
 
-    @given(hours=hours_drawn(), limit=LIMITS)
+    @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
     @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-    def run(hours, limit):
-        lapse = _drawn(hours, limit, _WriterLapse)
+    def run(hours, limit, debounces):
+        lapse = _drawn(hours, limit, _WriterLapse, debounces)
         reached.append((lapse.compactions, lapse.retained_deleted))
         event("compacted" if lapse.compactions else "compacted nothing")
         event("retention deleted" if lapse.retained_deleted else "retention deleted nothing")

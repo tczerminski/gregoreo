@@ -944,11 +944,20 @@ def test_any_threshold_state_decodes_exactly_or_is_refused(data):
 
 @st.composite
 def _threshold_state_bytes(draw):
-    """19 bytes with every field drawn around its valid values."""
+    """23 bytes (PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN) with every
+    field drawn around its valid values: a count of 0, 1 or the most, so
+    both mixes of count and since that are refused are drawn too."""
     flag = st.integers(0, 2)
     value = st.sampled_from([0, 1, 2**64 - 1]) | _U64
+    count = st.sampled_from([0, 1, 2, 2**32 - 1]) | st.integers(0, 2**32 - 1)
     return struct.pack(
-        "<BBQBQ", draw(st.integers(0, 4)), draw(flag), draw(value), draw(flag), draw(value)
+        "<BBQIBQ",
+        draw(st.integers(0, 4)),
+        draw(flag),
+        draw(value),
+        draw(count),
+        draw(flag),
+        draw(value),
     )
 
 
@@ -998,7 +1007,7 @@ def _check_snapshot_bytes(draw):
     return data[:cut] if draw(st.booleans()) else data
 
 
-_THRESHOLD_STATE = ThresholdCheck.decode_state(bytes(19))
+_THRESHOLD_STATE = ThresholdCheck.decode_state(bytes(23))
 
 
 @given(st.binary(max_size=64) | _check_snapshot_bytes())

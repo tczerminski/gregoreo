@@ -41,6 +41,7 @@ from gregoreo.domain.checks import (
     Duration,
     MalformedState,
     NOfMCheck,
+    Samples,
     ThresholdCheck,
 )
 from gregoreo.domain.ha import HaConfig
@@ -372,6 +373,49 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed):
         delete_oldest(log)
     log.close()
     assert reopened(b, 512) == expected
+
+
+def test_restart_mid_count_window_equals_live():
+    # A count of 2 of 3 in the snapshot, a restart, one more sample above:
+    # it fires on exactly that sample, as the store that never stopped does.
+    # Each append rolls (32-byte segments), and the MEM samples after the
+    # count push both CPU samples out of the hot tail: the restart can only
+    # know the count from the snapshot, not by replaying them.
+    def checks() -> list:
+        return [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(3))]
+
+    def history(s) -> None:
+        s.append(CPU, 1, 60.0)
+        s.append(CPU, 2, 60.0)
+        for t in range(3, 7):
+            s.append(MEM, t, 1.0)
+
+    live_m, restarted_m = MemoryMedium(), MemoryMedium()
+    live, restarted = Notifier(), Notifier()
+    with _open(live_m, checks(), live) as s:
+        history(s)
+        s.append(CPU, 7, 60.0)
+    with _open(restarted_m, checks(), restarted) as s:
+        history(s)
+    hot = checks()
+    with _open(restarted_m, hot, restarted) as s:
+        events = list(s._log.replay(0))
+        [cpu] = [
+            r.event.series_id
+            for r in events
+            if isinstance(r.event, SeriesDefined) and r.event.labels == Labels.of(CPU)
+        ]
+        cpu_samples = [
+            r.lsn
+            for r in events
+            if isinstance(r.event, SampleAppended) and r.event.series_id == cpu
+        ]
+        assert len(cpu_samples) == 2 and max(cpu_samples) < s._log.hot_tail_start()
+        [state] = hot[0].states().values()
+        assert (state.since, state.count) == (1, 2)
+        s.append(CPU, 7, 60.0)
+    assert [_plain(n) for n in restarted.sent] == [_plain(n) for n in live.sent]
+    assert [(n.check, n.to_state) for n in live.sent] == [("hot", CheckState.FIRING)]
 
 
 # --- the frame ---------------------------------------------------------------
@@ -1221,6 +1265,21 @@ CONFIGS = [
     ],
     # A check that raises in a bad environment (problems as facts).
     lambda: [ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1)), Fragile()],
+    # Debounces counted in samples, 1 to 4 to fire and 4 to 1 to resolve,
+    # one alert per host: a restart lands inside count windows of each length.
+    *(
+        lambda k=k: [
+            ThresholdCheck(
+                "hot",
+                CPU,
+                50.0,
+                debounce=Samples(k),
+                resolve_debounce=Samples(5 - k),
+                independent_by=["host"],
+            )
+        ]
+        for k in range(1, 5)
+    ),
 ]
 
 
