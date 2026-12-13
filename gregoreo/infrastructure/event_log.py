@@ -103,8 +103,8 @@ class RecordType(IntEnum):
     # A closed segment now lives as a compacted `.col` file (segment
     # compaction, docs/superpowers/specs/2026-12-12-segment-compaction-design.md):
     # a fact in a later segment, like RETENTION_FORCED, so the switch of form
-    # is in the log. Its payload: START u64|END u64|PHYSICAL_HASH 32s
-    # (encode_segment_compacted).
+    # is in the log. Its payload: START u64|END u64|SIZE u64|PHYSICAL_HASH
+    # 32s (encode_segment_compacted).
     SEGMENT_COMPACTED = 21
     # The records of a `.col` file (infrastructure/compacted.py), only there,
     # in this order. Record types of their own, not a second record format:

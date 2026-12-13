@@ -722,9 +722,10 @@ def _check_index_order(blocks: Sequence[BlockEntry]) -> None:
     alone, so it decodes nothing. Options were checking it in `select`, as
     blocks are decoded (a duplicate whose first copy was skipped by its
     range would still pass), or checking nothing (`expand` catches it, but
-    only at build and at recovery, and a read between them would return the
-    wrong data); this leaves one lie a range read can't see: an entry left
-    out, or a range that sends the read past its block.
+    only at build and in a full read, `gregoreo verify`, and a read between
+    them would return the wrong data); this leaves one lie a range read
+    can't see: an entry left out, or a range that sends the read past its
+    block.
     """
     for before, after in itertools.pairwise(blocks):
         if (before.series_id, before.min_ts) >= (after.series_id, after.min_ts) or (
@@ -754,7 +755,8 @@ def select(
     The index picks the blocks, and a block's range decides by its entry:
     a block whose entry is wrong is either skipped (a read can't know
     without decoding it, which is what the index saves; `expand` checks the
-    whole file against its index, and recovery runs it) or decoded, and then
+    whole file against its index, and `gregoreo verify`, the full read, runs
+    it: a local start reads no `.col`) or decoded, and then
     held to its entry here. Options were trusting a decoded block too (an
     index that lies would then send a read the wrong series or times
     silently) or checking every field (the value range too: no read
@@ -785,8 +787,8 @@ def select(
             # file a full read refuses. Damage elsewhere (a sibling block
             # of this record that doesn't decode, blocks out of series
             # order, a wrong value range, the packing rule, records the read
-            # never touches) is found by the full read, `verify` and
-            # recovery, not here.
+            # never touches) is found by the full read, `gregoreo verify`,
+            # not here: a local start reads no `.col`.
             #
             # Options were: checking nothing more (a range read could return
             # bytes that are no block of the file); decoding every block of

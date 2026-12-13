@@ -1649,7 +1649,8 @@ class TenantLog:
         a whole snapshot (recover); none of them is in `_files` as a segment's
         form. Anything else extra or missing is not a crash of ours: a
         segment deleted without its fact (the front cut a chain of hashes
-        can't see, as its oldest PREV_HASH is unchecked), or one put back.
+        can't see: the oldest file's PREV_HASH names the cut segment's hash
+        as it names any deleted one's), or one put back.
 
         Called after the replay. With `full_read`, a retained entry's range,
         chain hash and newest time are the read's by construction (each was

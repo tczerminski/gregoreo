@@ -170,16 +170,21 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     (segment 0 without a complete snapshot): there is no log to verify.
 
     Beside `serve`, the log moves under the read: retention deletes the
-    oldest segment, a compaction retires a `.seg`. A pass that fails with
-    WalCorrupted or FileNotFoundError is read again only if the manifest,
-    read locally before the pass and again after it, changed in presence or
-    form (or a file went while it was read again): the log's own facts then
-    say the segment went (a RetentionForced, a SegmentCompacted), and the
-    next pass reads the log they describe. After `retries` such passes,
-    WalCorrupted saying so. Options were trusting any segment that vanished
-    (an operator's `rm` would pass as retention), refusing every pass that
-    met a deletion (verify could never finish beside a busy `serve`), or
-    this: what went is accepted only when a durable fact says it went.
+    oldest segment, a compaction retires a `.seg`, a restart of `serve`
+    deletes an aborted `.col` or a stale catalog generation. A pass that
+    fails with WalCorrupted or FileNotFoundError is read again only if the
+    manifest, read locally before the pass and again after it, changed in
+    presence or form (the log's own facts then say the segment went: a
+    RetentionForced, a SegmentCompacted), or a file went while it was read
+    again, or the pass missed a file and the second local read accepts the
+    directory as it is now (see the loop). After `retries` such passes,
+    WalCorrupted saying so, with the last pass's refusal. Options were
+    trusting any segment that vanished (an operator's `rm` would pass as
+    retention), refusing every pass that met a deletion (verify could never
+    finish beside a busy `serve`), or this: a segment the manifest lists is
+    accepted as gone only when a durable fact says it went, and a file no
+    manifest entry or fact needs only when a local start would accept the
+    directory without it.
     """
     if retries < 1:
         raise ValueError(f"retries must be at least 1, not {retries}")
