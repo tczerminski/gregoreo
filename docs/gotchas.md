@@ -958,15 +958,22 @@ test here, and to the Rust port, which is tested against this version.
   The replay moves the corpus to "now" anyway, so the fixed epoch changes no
   measurement.
 - **Where it does matter:** the read-back of VictoriaMetrics' samples. The
-  committed corpora were shifted in binary float, which gave
-  `process_start_time_seconds` seventeen-digit values its raw capture never
-  had, and VictoriaMetrics gives every one of them back changed: 4,200 and
-  4,496 of the read-back's differences are most likely an artifact of the
-  shift, not of the database. The report counts differences in the shifted
-  series apart (`WALL_CLOCK_SECONDS`), and the lossy verdict rests on the
-  others. The anonymizer now shifts in decimal (next entry); the committed
-  corpora stay as they are, since the raw captures are gone.
-- **Where:** `bench/corpus_anonymize.py`, ADR
+  committed corpora were shifted in binary float, which left
+  `process_start_time_seconds` one ulp off its three decimals
+  (1767225592.5640001), and VictoriaMetrics gave every one of those values
+  back changed (4,200 and 4,496). The series was then repaired
+  (`python -m bench corpus round`, `round_series`: back to three decimals,
+  refused beyond 2 ulp, recorded in `meta.rounded`), and the re-run
+  measured it: VictoriaMetrics now gives every value back bit for bit. So
+  those differences were the shift's, not the database's. The report still
+  counts differences in the shifted series apart (`WALL_CLOCK_SECONDS`):
+  `node_time_seconds` and `go_memstats_last_gc_time_seconds` keep the
+  binary shift's bits, and the lossy verdict rests on the other series.
+  The anonymizer now shifts in decimal (next entry).
+- **And the files are dated anyway:** they carry no identifier and no
+  absolute time, but the commit that added them is dated, so the gaps'
+  wall-clock times can be bounded from the repository's history.
+- **Where:** `bench/corpus_anonymize.py`, `bench/corpus/README.md`, ADR
   [0041](adr/0041-codec-corpus.md) ("Measurements").
 
 ### A shift of a float value must be decimal, not a binary float add
@@ -977,10 +984,11 @@ test here, and to the Rust port, which is tested against this version.
   rounded to binary, so a value with three decimals can come out with
   seventeen significant digits: 1797177592.564 moved back by
   29,951,991.999 s becomes 1767225600.5649998, not 1767225600.565 (the
-  committed corpora hold values such as 1767225592.5640001 this way). The
-  value now has digits no
-  exporter wrote: it compresses worse, and a database that keeps about 15
-  significant digits "loses" digits the shift invented.
+  committed corpora held values such as 1767225592.5640001 this way, until
+  repaired). The value now has digits no exporter wrote: it compresses
+  worse, and a database that gives back a short decimal's double instead
+  (VictoriaMetrics did, for every such value: 1767225592.564) is blamed
+  for "losing" digits the shift invented.
 - **What to do:** add in decimal and round once:
   `float(Decimal(repr(value)) + Decimal(offset_ms) / 1000)`. `repr` is the
   shortest decimal that reads back as the same double, the offset in

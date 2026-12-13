@@ -1,0 +1,277 @@
+{
+  "now_ms": 1797181200000,
+  "now": "2026-12-13T17:00:00+00:00",
+  "shifted_end_ms": 1797181140000,
+  "shifted_end": "2026-12-13T16:59:00+00:00",
+  "corpus": {
+    "file": "node-15s.jsonl.zst",
+    "digest": "f0c402256023a650d3200222258f19814230c27885b15215e71c233d7211353e",
+    "series": 641,
+    "samples": 2692200,
+    "nans": 0,
+    "stale_markers": 0,
+    "interval_s": 15
+  },
+  "gregoreo": [
+    {
+      "target": 26,
+      "segment_size": 416650,
+      "measured_samples_per_series": 25.925925925925927,
+      "segments": 162,
+      "samples": 2692200,
+      "block_bytes": 8165770,
+      "col_bytes": 14173958,
+      "full_segments": 161,
+      "full_measured_samples_per_series": 25.981366459627328,
+      "full_samples": 2681303,
+      "full_block_bytes": 8123465,
+      "full_col_bytes": 14086666,
+      "block_b_per_sample": 3.033121610578709,
+      "col_b_per_sample": 5.264823564371146,
+      "full_block_b_per_sample": 3.029670648934492,
+      "full_col_b_per_sample": 5.253664356471462
+    },
+    {
+      "target": 64,
+      "segment_size": 1025600,
+      "measured_samples_per_series": 63.63636363636363,
+      "segments": 66,
+      "samples": 2692200,
+      "block_bytes": 5595844,
+      "col_bytes": 7744040,
+      "full_segments": 65,
+      "full_measured_samples_per_series": 63.93846153846154,
+      "full_samples": 2663996,
+      "full_block_bytes": 5525439,
+      "full_col_bytes": 7637829,
+      "block_b_per_sample": 2.0785394844365204,
+      "col_b_per_sample": 2.876472773196642,
+      "full_block_b_per_sample": 2.074116853028308,
+      "full_col_b_per_sample": 2.867057232818668
+    },
+    {
+      "target": 512,
+      "segment_size": 8204800,
+      "measured_samples_per_series": 466.6666666666667,
+      "segments": 9,
+      "samples": 2692200,
+      "block_bytes": 3316405,
+      "col_bytes": 3577435,
+      "full_segments": 8,
+      "full_measured_samples_per_series": 511.5,
+      "full_samples": 2622972,
+      "full_block_bytes": 3195931,
+      "full_col_bytes": 3426596,
+      "block_b_per_sample": 1.2318568457023995,
+      "col_b_per_sample": 1.328814724017532,
+      "full_block_b_per_sample": 1.218438854856247,
+      "full_col_b_per_sample": 1.306379175988154
+    },
+    {
+      "target": 4096,
+      "segment_size": 65638400,
+      "measured_samples_per_series": 2100.0,
+      "segments": 2,
+      "samples": 2692200,
+      "block_bytes": 2856418,
+      "col_bytes": 2905319,
+      "full_segments": 1,
+      "full_measured_samples_per_series": 4088.0,
+      "full_samples": 2620408,
+      "full_block_bytes": 2733299,
+      "full_col_bytes": 2752484,
+      "block_b_per_sample": 1.060997697050739,
+      "col_b_per_sample": 1.0791616521803729,
+      "full_block_b_per_sample": 1.043081459070496,
+      "full_col_b_per_sample": 1.0504028380313295
+    }
+  ],
+  "victoria_metrics": {
+    "samples_sent": 2692200,
+    "rows": 2692200,
+    "storage_bytes": 1235455,
+    "indexdb_bytes": 98098,
+    "read_back": {
+      "compared": 2692200,
+      "values_differ": 50037,
+      "values_differ_in_shifted": 6377,
+      "max_abs_diff": 2.384185791015625e-06,
+      "max_rel_diff": 9.98107448083828e-13,
+      "largest": {
+        "series": "{__name__=\"node_schedstat_waiting_seconds_total\",cpu=\"3\",instance=\"node-exporter:9100\",job=\"node\"}",
+        "t": 1767234345000,
+        "corpus_hex": "40bb65a7885ffe76",
+        "vm_hex": "40bb65a7885fe065",
+        "corpus": "7013.654424667",
+        "vm": "7013.65442466"
+      },
+      "by_metric": {
+        "go_memstats_last_gc_time_seconds": 3143,
+        "node_disk_flush_requests_time_seconds_total": 605,
+        "node_disk_io_time_seconds_total": 618,
+        "node_disk_io_time_weighted_seconds_total": 448,
+        "node_disk_read_time_seconds_total": 1,
+        "node_disk_write_time_seconds_total": 394,
+        "node_pressure_cpu_waiting_seconds_total": 1101,
+        "node_pressure_io_stalled_seconds_total": 1134,
+        "node_pressure_io_waiting_seconds_total": 1030,
+        "node_pressure_irq_stalled_seconds_total": 1062,
+        "node_pressure_memory_stalled_seconds_total": 987,
+        "node_pressure_memory_waiting_seconds_total": 497,
+        "node_schedstat_running_seconds_total": 13277,
+        "node_schedstat_waiting_seconds_total": 18306,
+        "node_time_seconds": 3234,
+        "node_timex_frequency_adjustment_ratio": 4200
+      },
+      "examples": [
+        {
+          "series": "{__name__=\"node_disk_flush_requests_time_seconds_total\",device=\"vda\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225645000,
+          "corpus_hex": "4077d8f9db22d0e6",
+          "vm_hex": "4077d8f9db22d0e5",
+          "corpus": "381.56100000000004",
+          "vm": "381.561"
+        },
+        {
+          "series": "{__name__=\"node_disk_io_time_seconds_total\",device=\"vda\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225750000,
+          "corpus_hex": "4089adf9db22d0e6",
+          "vm_hex": "4089adf9db22d0e5",
+          "corpus": "821.7470000000001",
+          "vm": "821.747"
+        },
+        {
+          "series": "{__name__=\"node_disk_io_time_weighted_seconds_total\",device=\"vda\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225765000,
+          "corpus_hex": "40b30181cac08313",
+          "vm_hex": "40b30181cac08312",
+          "corpus": "4865.5070000000005",
+          "vm": "4865.507"
+        },
+        {
+          "series": "{__name__=\"node_disk_read_time_seconds_total\",device=\"vda\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767272024534,
+          "corpus_hex": "406da4189374bc6b",
+          "vm_hex": "406da4189374bc6a",
+          "corpus": "237.12800000000001",
+          "vm": "237.128"
+        },
+        {
+          "series": "{__name__=\"node_disk_write_time_seconds_total\",device=\"vda\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225615000,
+          "corpus_hex": "40b07a389374bc6b",
+          "vm_hex": "40b07a389374bc6a",
+          "corpus": "4218.2210000000005",
+          "vm": "4218.221"
+        },
+        {
+          "series": "{__name__=\"node_pressure_cpu_waiting_seconds_total\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225735000,
+          "corpus_hex": "407775f1d712a0ed",
+          "vm_hex": "407775f1d712a0ec",
+          "corpus": "375.37154300000003",
+          "vm": "375.371543"
+        },
+        {
+          "series": "{__name__=\"node_pressure_io_stalled_seconds_total\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225690000,
+          "corpus_hex": "405842a58b3f63c4",
+          "vm_hex": "405842a58b3f63c3",
+          "corpus": "97.04135400000001",
+          "vm": "97.041354"
+        },
+        {
+          "series": "{__name__=\"node_pressure_io_waiting_seconds_total\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225600000,
+          "corpus_hex": "40591b14163779e9",
+          "vm_hex": "40591b14163779ea",
+          "corpus": "100.42310099999999",
+          "vm": "100.423101"
+        },
+        {
+          "series": "{__name__=\"node_pressure_irq_stalled_seconds_total\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225645000,
+          "corpus_hex": "409117830014f8b5",
+          "vm_hex": "409117830014f8b6",
+          "corpus": "1093.8779299999999",
+          "vm": "1093.87793"
+        },
+        {
+          "series": "{__name__=\"node_pressure_memory_stalled_seconds_total\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767248550000,
+          "corpus_hex": "4013daafbc1acde1",
+          "vm_hex": "4013daafbc1acde2",
+          "corpus": "4.9635609999999994",
+          "vm": "4.963561"
+        },
+        {
+          "series": "{__name__=\"node_pressure_memory_waiting_seconds_total\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767245520009,
+          "corpus_hex": "40145afa7221858b",
+          "vm_hex": "40145afa7221858c",
+          "corpus": "5.088845999999999",
+          "vm": "5.088846"
+        },
+        {
+          "series": "{__name__=\"node_schedstat_running_seconds_total\",cpu=\"0\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225630000,
+          "corpus_hex": "40a2f80982206765",
+          "vm_hex": "40a2f80982205637",
+          "corpus": "2428.018570912",
+          "vm": "2428.01857091"
+        },
+        {
+          "series": "{__name__=\"node_schedstat_waiting_seconds_total\",cpu=\"0\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225600000,
+          "corpus_hex": "40acd3227b4d3980",
+          "vm_hex": "40acd3227b4d5345",
+          "corpus": "3689.567346967",
+          "vm": "3689.56734697"
+        },
+        {
+          "series": "{__name__=\"node_timex_frequency_adjustment_ratio\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225600000,
+          "corpus_hex": "3ff000024228997c",
+          "vm_hex": "3ff0000242288f0a",
+          "corpus": "1.0000021538085937",
+          "vm": "1.000002153808"
+        },
+        {
+          "series": "{__name__=\"go_memstats_last_gc_time_seconds\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225645000,
+          "corpus_hex": "41da556e4781672c",
+          "vm_hex": "41da556e4781672d",
+          "corpus": "1767225630.021922",
+          "vm": "1767225630.0219223"
+        },
+        {
+          "series": "{__name__=\"node_time_seconds\",instance=\"node-exporter:9100\",job=\"node\"}",
+          "t": 1767225600000,
+          "corpus_hex": "41da556e4000f059",
+          "vm_hex": "41da556e4000f05a",
+          "corpus": "1767225600.0146697",
+          "vm": "1767225600.01467"
+        }
+      ],
+      "missing": 0,
+      "extra": 0,
+      "timestamps_differ": 0,
+      "duplicate_timestamps": 0,
+      "nan_payloads_unchecked": 0,
+      "negative_zeros_unchecked": 0,
+      "seconds": 2.6580216250149533
+    },
+    "merges_before": 16,
+    "merges_after": 17,
+    "merge_wait_ended": "merge seen",
+    "parts": {
+      "indexdb/file": 1,
+      "indexdb/inmemory": 0,
+      "storage/big": 0,
+      "storage/inmemory": 0,
+      "storage/small": 1
+    },
+    "b_per_sample": 0.4589016417799569,
+    "b_per_sample_with_index": 0.49533949929425747
+  }
+}

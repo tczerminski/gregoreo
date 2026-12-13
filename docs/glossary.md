@@ -243,7 +243,10 @@ patterns as hex, bit-exact (stale markers included). Benchmark input, not
 gregoreo state: no WAL, no `.col`. `corpus_digest` is a sha256 over a
 canonical byte layout, so two readers (Python, later Rust) can show they
 read the same samples. The two committed corpora are anonymized captures of
-a node_exporter. → [ADR 0041](adr/0041-codec-corpus.md),
+a node_exporter, with one series repaired after anonymizing
+(`round_series`, `python -m bench corpus round`: rounded back to the
+decimals its exporter wrote, refused beyond 2 ulp, recorded in
+`meta.rounded`). → [ADR 0041](adr/0041-codec-corpus.md),
 [`bench/corpus/README.md`](../bench/corpus/README.md)
 
 **Crash sweep.** A test that cuts a scenario at every write (or every
@@ -649,9 +652,10 @@ every write. So it writes nothing on any medium and runs beside `ingest`.
 comparison, every sample exported again from VictoriaMetrics after its
 size was measured, matched to the corpus by labels and timestamp, and
 compared as float64 bits: how many differ, by how much, in which metrics,
-and how many are missing or extra. It says whether a size figure is
-lossless or lossy storage. NaN payloads and the sign of -0.0 are
-unchecked (the export writes `null` and `0`).
+and how many are missing, extra or at a timestamp the export repeated.
+Examples are one per metric that differs, unshifted series first. It
+says whether a size figure is lossless or lossy storage. NaN payloads and
+the sign of -0.0 are unchecked (the export writes `null` and `0`).
 → [ADR 0041](adr/0041-codec-corpus.md)
 
 **`read_series`.** The range read: samples of some series within a time

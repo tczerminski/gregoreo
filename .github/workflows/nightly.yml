@@ -53,7 +53,7 @@ jobs:
     # the pinned image runs as it does under Podman locally. Outside the
     # coverage gate (--no-cov): it exercises bench/, which is not measured.
     runs-on: ubuntu-latest
-    # 90 minutes. The estimate: on a Mac with the normal syncs on, one
+    # 90 minutes. The estimate: on an ARM64 laptop with the normal syncs on, one
     # replay of a synthetic 4.08 M-sample, 1000-series corpus (17 h at 15 s)
     # took 146 s at 26 samples per series and 140 s at 4096. Two corpora of
     # that size times four targets is about 20 minutes of replay, plus
