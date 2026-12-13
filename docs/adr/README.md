@@ -44,7 +44,8 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0037 | [Labels are normalized by one rule on every ingest path, and the store refuses an empty value](0037-labels-normalized-at-ingest.md) | Accepted |
 | 0038 | [Problems are facts: in the log, in the audit, and at `/status`](0038-problems-are-facts.md) | Accepted; amended 2026-12-12: the pre-pass reads the hot tail (0042) |
 | 0039 | [The disk medium: a directory of WAL files, one composition root, `python -m gregoreo ingest`](0039-the-disk-medium.md) | Accepted; supersedes the single-file mode; `WalCorrupted`'s exit code open |
-| 0040 | [Compacted segments: closed history as columns, built in a child, committed by a fact](0040-compacted-segments.md) | Accepted; amended 2026-12-12: a start expands no `.col`, `SegmentCompacted` carries the size, a range read frames its record (0042); amended 2026-12-13: `threshold` is the only check type (0043) |
+| 0040 | [Compacted segments: closed history as columns, built in a child, committed by a fact](0040-compacted-segments.md) | Accepted; amended 2026-12-12: a start expands no `.col`, `SegmentCompacted` carries the size, a range read frames its record (0042); amended 2026-12-13: `threshold` is the only check type (0043); measured against VictoriaMetrics on the same samples (0041) |
+| 0041 | [The codec corpus: `.col` against VictoriaMetrics on the same real samples](0041-codec-corpus.md) | Accepted |
 | 0042 | [Local recovery: a start reads the hot tail, memory is the hot tail, `gregoreo verify` reads the rest](0042-local-recovery.md) | Accepted |
 | 0043 | [One check type: `threshold`, debounced by a count of samples or a duration](0043-one-check-type.md) | Accepted; removes `n_of_m` |
 | 0044 | [The check language and the config compiler](0044-the-check-language-and-the-config-compiler.md) | Accepted as direction; every part planned |
