@@ -120,6 +120,10 @@ def test_durations_have_a_unit(tmp_path, text, ms):
         {"future_margin": "0m"},
         {"future_margin": "10"},
         {"future_margin": None},
+        # More digits than int() converts (4300): refused naming the file,
+        # not with Python's own error.
+        {"retention": "1" * 4301 + "d"},
+        '{"segment_size": ' + "1" * 4301 + "}",  # json.dumps can't write it either
     ],
 )
 def test_bad_tenant_file_is_rejected_with_the_file_name(tmp_path, tenant):
@@ -308,6 +312,26 @@ def test_count_too_large_to_ever_fire_says_so(tmp_path):
 def test_duration_over_the_timestamp_range_says_so(tmp_path):
     assert loaded(tmp_path, debounce=f"{2**63 - 1}ms").debounce == Duration(2**63 - 1)
     rejected(tmp_path, GOOD | {"max_gap": f"{2**63}ms"}, match="too large")
+    # One digit more than the most, in the largest unit too.
+    rejected(tmp_path, GOOD | {"max_gap": f"{10**19}ms"}, match=r"cpu\.json.*max_gap.*too large")
+    rejected(tmp_path, GOOD | {"max_gap": f"{10**19}h"}, match=r"cpu\.json.*max_gap.*too large")
+
+
+def test_a_duration_with_more_digits_than_int_converts_names_file_and_key(tmp_path):
+    # int() refuses a string of over 4300 digits with an error of its own,
+    # which names neither the file nor the key.
+    huge = "1" * 4301 + "ms"
+    rejected(tmp_path, GOOD | {"debounce": huge}, match=r"cpu\.json.*'debounce'.*too large")
+
+
+def test_a_count_with_more_digits_than_int_converts_names_the_file(tmp_path):
+    rejected(tmp_path, '{"type": "threshold", "debounce": ' + "1" * 4301 + "}")
+
+
+@pytest.mark.parametrize("bad", [False, 0.0])
+def test_false_and_zero_point_zero_are_wrong_types_not_zero(tmp_path, bad):
+    # Not "omit it": the fix for `false` or `0.0` is not to leave the key out.
+    rejected(tmp_path, GOOD | {"debounce": bad}, match="whole number of samples")
 
 
 @pytest.mark.parametrize(
@@ -315,3 +339,7 @@ def test_duration_over_the_timestamp_range_says_so(tmp_path):
 )
 def test_old_keys_are_refused_with_their_replacement(tmp_path, old, new):
     rejected(tmp_path, GOOD | {old: 30}, match=rf"cpu\.json.*{old}.*{new}")
+    # The old keys held milliseconds: renamed by hand, 30000 would be samples.
+    rejected(
+        tmp_path, GOOD | {old: 30}, match="an integer is now a count of samples, not milliseconds"
+    )

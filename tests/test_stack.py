@@ -39,6 +39,11 @@ def test_promql_rule_omits_for_when_one_sample_is_enough():
     assert "for" not in promql_rule(Rule(check, {}), scrape_s=10)
 
 
+def test_promql_rule_omits_keep_firing_for_when_one_sample_is_enough():
+    check = ThresholdCheck("c2", {}, threshold=0.9, resolve_debounce=Samples(1))
+    assert "keep_firing_for" not in promql_rule(Rule(check, {}), scrape_s=10)
+
+
 def test_promql_rule_counts_a_resolve_count_debounce_in_scrapes():
     check = ThresholdCheck("c2", {}, threshold=0.9, resolve_debounce=Samples(3))
     assert promql_rule(Rule(check, {}), scrape_s=10)["keep_firing_for"] == "20s"

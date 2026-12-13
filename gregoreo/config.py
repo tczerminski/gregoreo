@@ -1,9 +1,19 @@
 """A tenant's configuration, read from a directory of JSON files.
 
-    <dir>/tenant.json     {"retention": "15d", "max_disk_bytes": null, "segment_size": 67108864,
-                           "future_margin": "10m",
-                           "ha": {"cluster_label": "gregoreo_cluster",
-                                  "replica_label": "__replica__", "failover_timeout": "30s"}}
+    <dir>/tenant.json     the tenant's settings, every key optional:
+
+        {
+          "retention": "15d",
+          "max_disk_bytes": null,
+          "segment_size": 67108864,
+          "future_margin": "10m",
+          "ha": {
+            "cluster_label": "gregoreo_cluster",
+            "replica_label": "__replica__",
+            "failover_timeout": "30s"
+          }
+        }
+
     <dir>/checks/*.json   one check per file
 
 Why JSON files and not code or one big file: a repo of small files shows in
@@ -27,8 +37,16 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeIs
 
-from gregoreo.domain.checks import Check, Debounce, Duration, Samples, ThresholdCheck
+from gregoreo.domain.checks import (
+    MAX_SAMPLES,
+    Check,
+    Debounce,
+    Duration,
+    Samples,
+    ThresholdCheck,
+)
 from gregoreo.domain.ha import HaConfig
 
 DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
@@ -116,7 +134,11 @@ def _ha(value: object, path: Path) -> HaConfig:
 def _read_object(path: Path) -> dict[str, object]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+    # ValueError, not only JSONDecodeError (one of its subclasses): json
+    # turns a number of over 4300 digits into an int, and int() refuses it
+    # with a plain ValueError (Python's guard against quadratic-time
+    # conversion), which would otherwise escape naming no file.
+    except (ValueError, UnicodeDecodeError) as e:
         raise ValueError(f"{path}: not valid JSON ({e})") from None
     if not isinstance(value, dict):
         raise ValueError(f"{path}: expected a JSON object")
@@ -129,8 +151,12 @@ def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
         raise ValueError(f"{path}: unknown key {', '.join(map(repr, unknown))}")
 
 
-def _is_int(value: object) -> bool:
+def _is_int(value: object) -> TypeIs[int]:
     # bool is an int in Python; "threshold": true is a mistake, not a 1.
+    # TypeIs, not bool: a caller that has asked knows `value` is an int, so
+    # it compares and returns it without a cast. Options were `TypeGuard`
+    # (narrows only where the answer is True, not after `if not _is_int`)
+    # or `# type: ignore` at every use (hides real type errors too).
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -139,7 +165,13 @@ def _duration(value: object, path: Path) -> int:
     if isinstance(value, str):
         for unit in sorted(_UNITS_MS, key=len, reverse=True):  # "ms" before "s"
             number = value.removesuffix(unit)
-            if number != value and number.isascii() and number.isdigit() and int(number) > 0:
+            if (
+                number != value
+                and number.isascii()
+                and number.isdigit()
+                and len(number) <= _DIGITS_MAX  # before int(): see _DIGITS_MAX
+                and int(number) > 0
+            ):
                 return int(number) * _UNITS_MS[unit]
     raise ValueError(f"{path}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
 
@@ -160,9 +192,13 @@ def _duration(value: object, path: Path) -> int:
 #   unit ("90s", not "1m30s"), and days are not offered (use "24h").
 _DURATION = re.compile(r"([1-9][0-9]*)(ms|s|m|h)")
 _DURATION_MS_MAX = 2**63 - 1  # timestamps are u64/i64 ms
-# threshold.py keeps a count in a u32 and saturates it: a larger target would
-# never be reached, so a check with it could never fire.
-_SAMPLE_COUNT_MAX = 2**32 - 1
+# The most digits a duration's number can have and still fit, in any unit.
+# Counted before int(): int() refuses a string of over 4300 digits with an
+# error of its own, naming no file and no key. Options were catching that
+# error (it depends on a runtime setting, sys.set_int_max_str_digits) or
+# counting digits first (chosen): a number with more digits than the
+# largest duration is too large whatever it is, and the count is cheap.
+_DIGITS_MAX = len(str(_DURATION_MS_MAX))
 
 
 def _parse_duration(value: object, key: str, path: Path) -> int:
@@ -173,8 +209,9 @@ def _parse_duration(value: object, key: str, path: Path) -> int:
             f'{path}: {key!r} must be a duration string like "500ms", "60s", "5m" or '
             f'"1h" (one number, one unit), not {value!r}'
         )
-    ms = int(found[1]) * _UNITS_MS[found[2]]
-    if ms > _DURATION_MS_MAX:
+    digits, unit = found[1], found[2]
+    ms = int(digits) * _UNITS_MS[unit] if len(digits) <= _DIGITS_MAX else None
+    if ms is None or ms > _DURATION_MS_MAX:
         raise ValueError(f"{path}: {key!r} is too large, the most is {_DURATION_MS_MAX} ms")
     return ms
 
@@ -200,23 +237,24 @@ def _parse_debounce(value: object, key: str, path: Path) -> Debounce:
         raise ValueError(f"{path}: {key!r} is zero or null, omit it for no debounce")
     if isinstance(value, str):
         return Duration(_parse_duration(value, key, path))
-    if not _is_int(value) or value < 1:  # type: ignore[operator]
+    if not _is_int(value) or value < 1:
         raise ValueError(
             f"{path}: {key!r} must be a whole number of samples (>= 1) or a duration "
             f'string like "30s", not {value!r}'
         )
-    if value > _SAMPLE_COUNT_MAX:  # type: ignore[operator]
-        raise ValueError(f"{path}: {key!r} count is too large, the most is {_SAMPLE_COUNT_MAX}")
-    return Samples(value)  # type: ignore[arg-type]
+    # Checked here as well as by Samples, to name the file and the key.
+    if value > MAX_SAMPLES:
+        raise ValueError(f"{path}: {key!r} count is too large, the most is {MAX_SAMPLES}")
+    return Samples(value)
 
 
 def _optional_positive_int(values: Mapping[str, object], key: str, path: Path) -> int | None:
     value = values.get(key)
     if value is None:
         return None
-    if not _is_int(value) or value <= 0:  # type: ignore[operator]
+    if not _is_int(value) or value <= 0:
         raise ValueError(f"{path}: {key!r} must be a positive integer")
-    return value  # type: ignore[return-value]
+    return value
 
 
 def _build_check(path: Path) -> Check:
@@ -236,7 +274,13 @@ def _build_check(path: Path) -> Check:
     build, required, optional = spec
     for old, new in _RENAMED_KEYS.items():
         if old in values:
-            raise ValueError(f'{path}: {old!r} was renamed, use {new!r} (a count or e.g. "30s")')
+            # The old keys held milliseconds as a bare integer; the new ones
+            # read a bare integer as a count. Said here because a rename by
+            # hand loads without an error (docs/gotchas.md).
+            raise ValueError(
+                f'{path}: {old!r} was renamed, use {new!r} (a count or e.g. "30s"); '
+                "an integer is now a count of samples, not milliseconds"
+            )
     _only(values, {"type", "name", "matcher", *required, *optional}, path)
     for key in ("name", "matcher", *required):
         if key not in values:
@@ -256,7 +300,7 @@ def _build_check(path: Path) -> Check:
             params[key] = _PARSERS[key](values[key], key, path) if key in _PARSERS else values[key]
     try:
         return build(name, matcher, **params)
-    except ValueError as e:  # the check's own rules, e.g. 1 <= n <= m
+    except ValueError as e:  # the check's own rules, e.g. a label listed twice in independent_by
         raise ValueError(f"{path}: {e}") from None
 
 
