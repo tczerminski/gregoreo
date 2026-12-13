@@ -939,3 +939,21 @@ test here, and to the Rust port, which is tested against this version.
 - **Where:** `tests/test_eviction.py`
   (`test_old_newest_then_new_sample_then_delete_live_equals_restart`,
   `test_a_roll_reads_no_segment`).
+
+### The committed corpora are anonymized, so four series' bits differ from a raw capture
+
+- **What you might expect:** `bench/corpus/*.jsonl.zst` is exactly what
+  Prometheus received from node_exporter.
+- **What happens instead:** `python -m bench corpus anonymize` replaced host
+  labels (`instance`, uname, DMI, MAC) and moved every timestamp by one
+  constant so the first sample is at 2026-01-01T00:00:00Z. The values of
+  `node_time_seconds`, `node_boot_time_seconds`, `process_start_time_seconds`
+  and `go_memstats_last_gc_time_seconds` are wall-clock seconds, so they were
+  shifted by the same offset: their float bits, and so how well they compress,
+  differ slightly from a raw capture. Every other value, every delta between
+  timestamps and every sample count is bit-identical.
+- **Why it does not matter:** both databases are fed the same anonymized
+  input, so the comparison between them is fair; the absolute bytes per sample
+  can differ a little from a raw capture of the same machine. The replay moves
+  the corpus to "now" anyway, so the fixed epoch changes no measurement.
+- **Where:** `bench/corpus_anonymize.py`.

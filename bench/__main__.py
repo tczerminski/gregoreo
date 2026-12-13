@@ -77,6 +77,11 @@ def main() -> None:
         action="append",
         help="samples per series per segment, repeatable (default: 26 64 512 4096)",
     )
+    anonymize_p = corpus_sub.add_parser(
+        "anonymize", help="write a copy of a corpus without host-identifying labels and times"
+    )
+    anonymize_p.add_argument("source", metavar="IN", type=Path, help="the corpus to read")
+    anonymize_p.add_argument("target", metavar="OUT", type=Path, help="the corpus file to write")
     args = parser.parse_args()
 
     if args.command == "run":
@@ -129,6 +134,15 @@ def main() -> None:
             parser.error(f"{args.corpus}: {error}")
         result = corpus_compare.compare_corpus(corpus, args.corpus.name, targets)
         print(corpus_compare.write_report(result) / "CORPUS.md")
+    elif args.command == "corpus" and args.action == "anonymize":
+        from bench.corpus import CorpusError
+        from bench.corpus_anonymize import anonymize_file
+
+        try:
+            anonymized = anonymize_file(args.source, args.target)
+        except (OSError, CorpusError, ValueError) as error:
+            parser.error(f"{args.source}: {error}")
+        print(f"{args.target}: {len(anonymized.series)} series, {anonymized.samples()} samples")
     elif args.command == "corpus":
         from bench.corpus_collect import collect, parse_duration
 
