@@ -244,6 +244,16 @@ timer lives in `deliver`. Also:
   cannot stop `ingest`.
 - **Memory.** Pending notifications and notifier state leave `ingest`.
 
+Note (2026-12-13): timers live in `deliver`, but the check side never
+runs one. `deliver` reports wall-clock ticks to `ingest` as events ("the
+wall clock read T", for example every 10 s per tenant), and escalation is
+a check over delivery facts timed by those ticks, not a timer in
+`deliver` (ADR [0044](0044-the-check-language-and-the-config-compiler.md),
+"Decision 5: wall-clock ticks"). So `ingest` still knows no wall clock,
+and replay and backtest of escalation stay deterministic. The principle:
+anything that influences a decision is a fact in the log, the wall clock
+included.
+
 The costs:
 
 - **A new record in the active segment needs a wake-up signal** (a pipe, a

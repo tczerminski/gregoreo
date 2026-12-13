@@ -451,8 +451,9 @@ _PAIR = {"__name__": "cpu", "gregoreo_cluster": "c1"}
 def _twins(checkpoint: int) -> list:
     """The checks the time-lapse warms up: a timed threshold, a counted one and
     one that waits 3 samples (once an n-of-m, ADR 0043), one alert per host,
-    so each decides from more than its last sample. The counted one waits 1 to 4 samples by checkpoint, so the warm-up
-    meets count windows of every length the generators draw.
+    so each decides from more than its last sample. The counted one waits 1
+    to 4 samples by checkpoint, so the warm-up meets count windows of every
+    length the generators draw.
 
     Named by checkpoint: a check subscribed at one checkpoint gets a section
     in every snapshot after, so the same identity restarted later would be

@@ -122,7 +122,8 @@ flowchart LR
   delivered --> open[OpenAlerts]:::aggregate
   notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round; the first failed round also writes DeliveryFailing (section 7)"}}:::policy
   retry --> deliver
-  delivered --> escalate{{"no ack in time → escalate"}}:::planned
+  delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
+  ticks[WallClockTick, reported by deliver]:::planned --> escalate
   escalate --> escalated[Escalated]:::planned
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
@@ -425,13 +426,14 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-## 11. Check language, watermark and config compiler (planned, ADR 0044)
+## 11. Check language, watermark, wall-clock ticks and config compiler (planned, ADR 0044)
 
 Nothing here is built. A check becomes a pipeline of operators over log
 events, not only samples, ending in the one threshold phase machine (ADR
-0043). Time comes only from samples and the watermark, a fact in the log
-that says how far the tenant's data time has reached, so `absent`,
-escalation timeouts and late samples replay the same. Configs go through
+0043). Time comes only from facts in the log: samples; the watermark,
+which says how much data has arrived (late samples, `absent`); and
+wall-clock ticks, which `deliver` reports and which say how much time
+has passed for people (escalation). So all of them replay the same. Configs go through
 an analyzer that returns every diagnostic at once; `ingest` refuses
 through it, CI runs it, and a backtest replays the WAL with a proposed
 config to show which decisions would change.
@@ -441,6 +443,7 @@ flowchart LR
   appended[SampleAppended]:::event --> ops[operators: increase / rate, ratio by key, absent; state per key declared]:::planned
   facts[AlertTransition · Delivered · CheckQuarantined · ConfigApplied · SeriesDropped]:::event --> ops
   watermark[Watermark: tenant data time reached T]:::planned --> ops
+  ticks[WallClockTick: the wall clock read T, reported by deliver]:::planned --> ops
   ops --> stale{{"series silent past stale_after in data time → leaves the aggregate, named in the evidence"}}:::planned
   ops --> machine[threshold phase machine, debounce]:::aggregate
   machine --> transition[AlertTransition with evidence]:::event

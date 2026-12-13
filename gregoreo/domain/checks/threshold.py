@@ -105,7 +105,8 @@ def _held(debounce: Debounce | None, since: int, count: int, now: int) -> bool:
 
 
 def _describe(debounce: Debounce | None) -> dict[str, int] | None:
-    """The debounce as JSON: null, {"samples": n} or {"ms": ms}.
+    """The debounce as JSON: null for none, otherwise an object with one
+    key, `samples` (the count n) or `ms` (the duration).
 
     The key names the measure, so two checks differing only in the measure
     (3 samples vs 3 ms) get different definitions and so different identities.

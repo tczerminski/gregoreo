@@ -9,7 +9,8 @@
   decidable in data time, through the watermark),
   [0032](0032-serve-and-query-are-separate-processes.md) (PromQL lives
   only in `query`; the analyzer's data-aware level is a process of its own;
-  escalation timeouts become checks over delivery facts),
+  escalation timeouts become checks over delivery facts, timed by
+  wall-clock ticks that `deliver` reports),
   [0033](0033-remote-write-ingestion.md) and the strict order of samples
   per series (late samples, through the watermark)
 - Related: 0045 (planned: explain and the shard explorer, which fixes the
@@ -43,6 +44,11 @@ events:
   move without data;
 - escalation timeouts: "not acknowledged in 15 min" needs time to pass
   while nothing arrives.
+
+They are not the same time, though. The first two are about how much
+*data* has arrived (data time); the third is about how much time has
+passed *for people* (the wall clock). Decisions 4 and 5 answer them with
+two distinct facts in the log.
 
 And config validation is a list of checks that each raise on the first
 error (`gregoreo/config.py`). Once checks are programs (operators over
@@ -97,7 +103,7 @@ is the debounce.
 | property of gregoreo | rule of the language |
 |---|---|
 | evaluation on sample arrival | the language says what happens when an event arrives: closer to complex event processing (CEP) than to queries |
-| data time and deterministic replay (ADR 0005) | no wall-clock functions; time comes only from samples and the watermark |
+| data time and deterministic replay (ADR 0005) | no wall-clock functions; time comes only from samples, the watermark and wall-clock ticks, all facts in the log |
 | decisions are facts with evidence | every operator produces evidence in the explain format (ADR 0045, planned) |
 | bounded writer memory | every operator declares its state per key, so a check's cost is known at load and a check over budget is refused |
 | identity = content hash (ADR 0026) | a canonical expression tree, whose normalized hash is the check's identity |
@@ -121,6 +127,11 @@ The starting operator set:
 - `ratio` with a key (the SLO error ratio);
 - `absent`.
 
+Later, **smoothing** (for example a dip tolerance, "n of the last m
+samples above") is an operator too: a derived series a threshold reads,
+not a second check semantics. That is where the tolerance `n_of_m` had
+goes (ADR 0043, option 3).
+
 Options were a text syntax first (friendlier to write, but its grammar,
 its error messages and its formatting all come before a single operator
 is proven) or the tree first (chosen: the tree is the contract every
@@ -136,6 +147,12 @@ A check's input can be any event in the log, not only samples:
 - **problems** (`CheckQuarantined`, `DeliveryFailing`, ADR 0038) let
   gregoreo alert on itself;
 - **`ConfigApplied` and `SeriesDropped`** give change audits.
+
+Options were escalation, inhibition and self-alerting as separate
+mechanisms, each with its own rules, state and tests (the usual split
+between a rule engine and an alert manager), or checks over facts
+(chosen): one phase machine, one evidence format, one replay, and
+escalation becomes something a backtest can show.
 
 Consequences that come with it:
 
@@ -187,13 +204,12 @@ smooths transient spikes such skew can cause.
 reached T; no samples older than T minus the allowed lateness are
 expected".
 
-It answers the single question behind three problems, time passing
-without events:
+It answers how much *data* has arrived, the question behind two
+problems:
 
 - late and out-of-order samples (today: strict order, vmagent with
   `queues=1`);
-- absent();
-- escalation timeouts.
+- absent().
 
 Because the watermark is a fact in the WAL, replay stays deterministic:
 a replay sees time advance at exactly the records where live did. The
@@ -203,7 +219,47 @@ Its own ADR and a benchmark are planned: vmagent with `queues>1` against
 503s, measuring refused samples, changed decisions, and latency against
 the allowed lateness.
 
-## Decision 5: the config compiler (analyzer) and its process
+## Decision 5: wall-clock ticks
+
+Escalation ("nobody acknowledged in 15 min, page the next person") is
+about how much time has passed for people, which data time does not
+measure: a tenant whose senders stopped has no data time moving at all,
+and that is exactly when someone must be paged.
+
+**Definition:** a fact in the log saying "the wall clock read T". The
+wall clock lives only in `deliver` (ADR 0032's amendment of 2026-12-13);
+`deliver` reports a tick to `ingest` periodically, for example every 10 s
+per tenant, and `ingest` writes it like any reported event. Escalation is
+a check over delivery facts whose time comes from these ticks, never from
+a timer.
+
+Options:
+
+- **A timer in `deliver`.** Simple, and where the clock already is. But
+  an escalation decided by a timer is not in the log, so it cannot be
+  replayed, backtested or explained like any other decision, and
+  escalation would be a second mechanism next to checks.
+- **Escalation timed by the data-time watermark.** One fact kind fewer,
+  but the wrong clock: no samples is not the same as no time. A silent
+  tenant would never escalate.
+- **Wall-clock ticks as facts (chosen).** `ingest` still knows no wall
+  clock (ADR 0032 holds); escalation is a check with phases and evidence
+  (Decision 2 holds); replay and backtest of escalation are deterministic,
+  because the ticks are in the WAL. The cost is small extra WAL records,
+  about one per 10 s per tenant, and an escalation's precision is one
+  tick interval.
+
+So there are two distinct facts about time:
+
+| fact | measures | used by |
+|---|---|---|
+| watermark | how much data has arrived (data time) | late samples, `absent` |
+| wall-clock tick | how much time has passed for people (wall clock) | escalation, "nobody acknowledged" |
+
+The principle behind both: anything that influences a decision is a fact
+in the log, the wall clock included.
+
+## Decision 6: the config compiler (analyzer) and its process
 
 Validation becomes program analysis: cycles, the state budget, staleness,
 checks that can never fire. That is a compiler's job.
@@ -268,9 +324,10 @@ differential testing turned toward operators.
 - ADR 0005's "a series stopped reporting is not a check" holds until the
   watermark exists; with it, absence is decided in data time, from a fact
   in the log, and replays the same.
-- Escalation, placed as a wall-clock timer in `deliver` by ADR 0032's
-  amendment of 2026-12-13, becomes a check over delivery facts timed by
-  the watermark; `deliver` still sends.
+- Escalation becomes a check over delivery facts, timed by the
+  wall-clock ticks `deliver` reports (Decision 5); `deliver` still sends
+  and still holds the only wall clock (ADR 0032's amendment of
+  2026-12-13, with its note of the same day).
 - Strict order per series (ADR 0033, docs/gotchas.md) stays until the
   watermark's own ADR decides allowed lateness.
 - Checks are not portable to or from Prometheus as written; a translator

@@ -296,8 +296,9 @@ gap rule a stretch of NaNs is the same as silence. The registry
 still stores NaN samples; this only concerns checks.
 
 **One alert per check.** A check evaluates every series on its own (state,
-`debounce`/`resolve_debounce` windows), but tells the world about one alert: it fires when
-its first series fires and resolves when its last firing series stops.
+`debounce`/`resolve_debounce` windows), but tells the world about one
+alert: it fires when its first series fires and resolves when its last
+firing series stops.
 `independent_by: ["cluster"]` makes it one alert per value of the listed
 labels. Explained with marble diagrams in [docs/checks.md](checks.md) (ADR
 [0028](adr/0028-a-check-is-one-alert.md)).
@@ -412,7 +413,7 @@ unknown check type refuses the whole config and names the file.
 | `name` | yes | the check's name, unique in the config |
 | `matcher` | yes | an object of label names to values |
 | `threshold` | yes | a finite number; a sample above it is "above" |
-| `debounce` | no | the wait before firing: an integer >= 1, a count of samples per series (at most 2^32 - 1), or a duration string `<int><ms\|s\|m\|h>` such as `"30s"`; absent means fire on the first sample above |
+| `debounce` | no | the wait before firing: an integer >= 1, a count of samples per series (at most 2^32 - 1), or a duration string matching `^[1-9][0-9]*(ms\|s\|m\|h)$` (no leading zero) such as `"30s"`; absent means fire on the first sample above |
 | `resolve_debounce` | no | the wait before resolving, in the same two forms; absent means resolve on the first sample at or below |
 | `max_gap` | no | a duration string only; a sample after a longer silence restarts a running wait |
 | `independent_by` | no | a list of label names: one alert per combination of their values |

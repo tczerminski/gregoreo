@@ -28,8 +28,9 @@ tests/test_alerts.py.
   3: a state shared by the series would add samples of different series
   into a duration no series held). (2026-12-13: the keys are now
   `debounce` / `resolve_debounce`, a count or a duration, and a count is
-  per series for the same reason; ADR [0043](0043-one-check-type.md).) The alert is per check: FIRING when
-  its first series enters FIRING, OK when its last firing series leaves.
+  per series for the same reason; ADR [0043](0043-one-check-type.md).)
+  The alert is per check: FIRING when its first series enters FIRING, OK
+  when its last firing series leaves.
   Series joining or leaving a firing alert send nothing. A PENDING series
   opens nothing.
 - **`independent_by`**: a list of label names; one alert per combination

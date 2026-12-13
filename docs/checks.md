@@ -159,8 +159,8 @@ returns to `ok`:
 b's first sample above + b's debounce  <  a's first sample below + a's resolve_debounce
 ```
 
-Here 40 + 10 < 40 + 20 (both debounces as durations; a count stands for
-its samples' span). If both happen at the same timestamp, the order in
+Here 40 + 10 < 40 + 20 (both debounces as durations; a count of n
+samples stands for (n-1) scrapes). If both happen at the same timestamp, the order in
 which the samples are written decides (previous section). So to keep
 an alert open across a handover, set `resolve_debounce` to at least the
 time between the old series recovering and the new one breaking, plus
@@ -240,8 +240,9 @@ at almost any moment some series has a short spike, and the spikes overlap.
 So "some series above 90" holds all the time, and a shared `debounce`
 would let it through, although no host has a problem. Per series,
 `debounce` filters spikes the same way for two series or for two
-thousand, whether it counts samples or measures time. That is also how Prometheus counts `for`: per alert instance,
-before Alertmanager groups the instances into one notification.
+thousand, whether it counts samples or measures time. That is also how
+Prometheus counts `for`: per alert instance, before Alertmanager groups
+the instances into one notification.
 
 ## A removed or changed check
 

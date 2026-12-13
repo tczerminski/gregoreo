@@ -522,8 +522,8 @@ directory, every append synced. The core sees only the protocol.
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
 sample and the LSN it was written at, in every snapshot (since codec
-version 4, about 17 bytes per series), so `latest` answers after a start that read
-only the hot tail. A replay seeds the registry with it at its first
+version 4, about 17 bytes per series), so `latest` answers after a start
+that read only the hot tail. A replay seeds the registry with it at its first
 segment (`SeriesRegistry.restore_newest`); live, a snapshot takes it from
 `SeriesRegistry.newest_samples()`. A series can have a newest time and no
 newest sample, once all its samples left. → [ADR 0042](adr/0042-local-recovery.md)
@@ -806,14 +806,25 @@ discarded, not delivered; a config-added check then announces where it
 ended. → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail";
 [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
+**Wall-clock tick (planned).** A fact in the log that says "the wall clock
+read T", reported to `ingest` by `deliver` (the only process with a wall
+clock), for example every 10 s per tenant. Escalation ("nobody
+acknowledged in 15 min") is a check over delivery facts timed by these
+ticks, never by a timer, so it replays and backtests like any decision.
+Not the *watermark*: a tick measures how much time has passed for people,
+the watermark how much data has arrived; a silent tenant still gets
+ticks. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 5: wall-clock ticks"
+
 **Watermark (planned).** A fact in the log that says a tenant's data time
 has reached T, so no samples older than T minus the allowed lateness are
-expected. It is how gregoreo can tell that time passed with no events
-arriving, which `absent`, escalation timeouts and late samples all depend
-on. Deterministic, because it is in the WAL: a replay sees time advance at
-the same records live did. Today there is none: samples must arrive in
-strict order per series (vmagent with `-remoteWrite.queues=1`). Its own
-ADR is planned. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 4: the watermark"
+expected. It is how gregoreo can tell that data time passed with no
+samples arriving, which `absent` and late samples depend on.
+Deterministic, because it is in the WAL: a replay sees time advance at
+the same records live did. Not the *wall-clock tick*: the watermark
+measures how much data has arrived, a tick how much time has passed for
+people (escalation). Today there is none: samples must arrive in strict
+order per series (vmagent with `-remoteWrite.queues=1`). Its own ADR is
+planned. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 4: the watermark"
 
 **Writer thread.** The one thread that calls the store: it merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between
