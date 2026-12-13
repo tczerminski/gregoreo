@@ -48,9 +48,13 @@ exits with status 70, so recovery from the WAL rebuilds memory that may
 be half applied.
 
 A resent sample (ADR 0033, "Idempotent retries"): the same series, time
-and value, bit for bit, as a retained sample is accepted as a duplicate.
-It writes nothing and makes no event, and no check sees it. Another
-value at that time is refused as `SampleConflict`, naming both.
+and value, bit for bit, as a sample the registry still holds is accepted
+as a duplicate. It writes nothing and makes no event, and no check sees
+it. Another value at that time is refused as `SampleConflict`, naming
+both. The registry holds the hot tail (the newest closed segment and the
+active one) and each series' newest sample (ADR 0042), so a resend of an
+older sample is refused as late (`OutOfOrderSample`), live and after a
+restart alike.
 
 HA pairs (ADR 0034): before the registry sees a sample, `HaLeaders`
 decides whether it is its cluster's leader's. A non-leader's is dropped and
@@ -75,7 +79,7 @@ flowchart LR
   open --> haconfig[HaConfigApplied]:::event
   haconfig --> leaders
   ha --> registry[SeriesRegistry]:::aggregate
-  registry --> resend{{"same series, time and value, bit for bit, as a retained sample → duplicate: accepted, nothing written, no event; another value → SampleConflict"}}:::policy
+  registry --> resend{{"same series, time and value, bit for bit, as a held sample (hot tail, or the series' newest) → duplicate: accepted, nothing written, no event; another value → SampleConflict; older than the hot tail → late (OutOfOrderSample)"}}:::policy
   registry --> defined[SeriesDefined]:::event
   registry --> appended[SampleAppended]:::event
   appended --> route{{"route the sample to the checks that observe its series"}}:::policy
@@ -170,16 +174,25 @@ flowchart LR
 ## 5. Roll a segment: retention
 
 Everything here happens at a roll, after the new segment's snapshot is
-durable (ADR 0027, 0029, 0030). The order inside one pass is the order
-of the policies below, top to bottom.
+durable (ADR 0027, 0029, 0030). The snapshot carries each series' newest
+sample and the manifest of the closed segments (ADR 0042). The registry
+rolls first, then retention runs; the order inside one pass is the order
+of the policies below, top to bottom. Every deletion is a
+`RetentionForced` before its file goes, for the TTL as for the disk limit,
+and it removes the oldest segment from the manifest.
 
 ```mermaid
 flowchart LR
   full{{"active segment full → roll"}}:::policy --> roll[roll]:::command
+  roll --> snap[snapshot: newest samples, manifest]:::read
+  roll --> registry[SeriesRegistry]:::aggregate
+  registry --> position{{"a segment began → each series drops its samples older than the new hot tail, keeps its newest"}}:::policy
   roll --> log[TenantLog]:::aggregate
-  log --> ttl{{"closed segment past the TTL → delete it"}}:::policy
-  log --> limit{{"over max_disk_bytes → delete the oldest, record why first"}}:::policy
-  limit --> forced[RetentionForced]:::event
+  log --> ttl{{"closed segment past the TTL → record why first (reason ttl), then delete it"}}:::policy
+  log --> limit{{"over max_disk_bytes → record why first (reason max_disk_bytes), then delete the oldest"}}:::policy
+  ttl --> forced[RetentionForced]:::event
+  limit --> forced
+  forced --> trim{{"dispatch → the registry drops what was written below the segment's end; the manifest drops its entry"}}:::policy
   log --> stale{{"series with no sample within the TTL → drop it"}}:::policy
   stale --> dropped[SeriesDropped, reason = ttl]:::event
   dropped --> resolve[AlertTransition, cause = series_dropped]:::event
@@ -218,7 +231,7 @@ flowchart LR
   compacted --> audit[audit kind 12]:::read
   ttl{{"retention deletes a segment under an open job → the job is cancelled"}}:::policy --> begin
   log[TenantLog]:::aggregate --> readseries[read_series: a .col through its index, a .seg by scanning]:::read
-  recovery([restart]):::actor --> settle{{"a durable fact → the .col holds; no fact → the .seg holds; the other form goes in finish_recovery"}}:::policy
+  recovery([restart]):::actor --> settle{{"a durable fact, or the manifest standing for it → the .col holds; no fact → the .seg holds; the other form goes in finish_recovery; a .col older than the hot tail is not read"}}:::policy
   cold[cold storage uploads the .col]:::planned
   compacted -.-> cold
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
@@ -298,15 +311,19 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-Recovery (ADR 0038) reads the log twice, repairs the medium once nothing can
-refuse it any more, and only then writes: first what replay owes the audit and
+Recovery (ADR 0038, 0042) reads the hot tail twice (the newest closed
+segment and the active one), checks every older segment against the
+manifest without reading it, repairs the medium once nothing can refuse it
+any more, and only then writes: first what replay owes the audit and
 retention, then the missing facts, then this start's configs, then the first
-delivery round (`TimeSeriesStore.__init__`, in this order):
+delivery round, with no roll (`TimeSeriesStore.__init__`, in this order).
+`gregoreo verify` reads everything a start skips, read-only, beside `serve`:
 
 ```mermaid
 flowchart LR
-  start([start]):::actor --> prepass[pre-pass: read the log, collect the CheckQuarantined in force, earliest failed LSN per identity]:::command
-  prepass --> replay[replay: quarantine each check at its L before dispatching L, never append]:::command
+  start([start]):::actor --> local[read the catalog and the hot tail; older segments: name, form and size against the manifest, unread]:::command
+  local --> prepass[pre-pass over the hot tail and the snapshot's problems: the CheckQuarantined in force, earliest failed LSN per identity]:::command
+  prepass --> replay[replay from the hot tail, the registry seeded with each series' newest sample: quarantine each check at its L before dispatching L, never append]:::command
   replay -. the store refuses .-> refused{{"refused log: nothing was repaired, the medium is as found"}}:::policy
   replay --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
   finish --> live[live mode: the store may write from here on]:::aggregate
@@ -314,7 +331,9 @@ flowchart LR
   settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up → append CheckQuarantined"}}:::policy
   missing --> ha[HaConfigApplied, if the HA config changed]:::event
   ha --> config[ConfigApplied, if the identities changed or something must close]:::event
-  config --> deliver[first deliver: the round, its delivery fact, a roll]:::command
+  config --> deliver[first delivery round and its fact; no roll, as live]:::command
+  operator([operator]):::actor --> verify[gregoreo verify: the full read, read-only, every segment, chain, .col hash, catalog, snapshots]:::command
+  verify --> verdict{{"0 checks out; 65 a mismatch naming the segment; the log moved under it → read again"}}:::policy
   unconfigured{{"a fact for an identity not configured → no-op; this start's ConfigApplied closes it"}}:::policy --> replay
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000

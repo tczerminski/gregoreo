@@ -62,7 +62,8 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   repairable.
 - **A drop whose segment is gone is no event at all.** Its series'
   definition came before it, so it was deleted too: at the first retained
-  LSN the series doesn't exist. Recovery and `read()` replay neither its
+  LSN the series doesn't exist. Recovery and `read()` (now `replay(start)`,
+  ADR 0042) replay neither its
   catalog definition nor its drop, so the registry, the checks and every
   projection never hear of it, which is the truth of the log from there
   on. The `SERIES_DROPPED` record aged out with its segment, as a

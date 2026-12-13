@@ -1,6 +1,8 @@
 # 34. HA pairs: a leader per cluster, recorded in the log; label names
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
+  (the seed is the hot tail's snapshot; the check of every snapshot moves
+  to `verify`)
 - Date: 2026-12-11
 - Design: [remote write](../superpowers/specs/2026-12-11-remote-write-design.md)
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
@@ -215,3 +217,31 @@ never stored is `__x__`.
   - a leader change whose `previous` is not the leader at that point;
   - a snapshot whose leader table or HA configuration disagrees with the
     replayed log.
+
+## Amendment (2026-12-12): local recovery
+
+ADR [0042](0042-local-recovery.md). A start now reads only the hot tail
+(the newest closed segment H and the active one), so two decisions above
+change:
+
+- **The seed is H's snapshot**, not the oldest retained one's.
+  `first_snapshot()` is the first *replayed* segment's snapshot: H's in a
+  local start, the oldest retained one's in a full read. The store seeds
+  the leaders from it and replays every change and sample after it, as
+  before. The seed is **trusted**, as every other snapshot field is (spec,
+  "Settled after the builder check" 5): nothing a local start reads can
+  contradict it, because the changes that led to it are in segments it
+  doesn't read.
+- **The check of every snapshot against the replay moves to `gregoreo
+  verify`.** A local start decodes A's and H's snapshots and holds the
+  hot tail's leader changes to the seed, as before; the snapshots older
+  than H are not read. The full read (`TenantLog(full_read=True)`, which
+  `verify` runs read-only) still decodes every retained snapshot and
+  compares its HA section, and now its manifest, with the replay. So the
+  writer bug this check finds (a well-formed snapshot whose leaders
+  disagree with its own log) is found by `verify` while its log still
+  exists, not by the next start.
+
+The recovery checks under "Consequences" keep their refusal tests, now run
+on the full read; the local start's own refusals have theirs
+(`tests/test_local_recovery.py`).

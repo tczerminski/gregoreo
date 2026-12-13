@@ -224,13 +224,24 @@ that runs random sequences of operations on two things that must agree,
 and checks they do after every step: a store and the same store
 recovered (`LiveAndRecovered`), a store with snapshots and one replaying
 the whole log (`SnapshotEquivalence`, `RetentionEquivalence`), merged and
-sequential batches (`MergedEqualsSequential`).
-→ [ADR 0024](adr/0024-tested-like-sqlite.md)
+sequential batches (`MergedEqualsSequential`), a local start, a full-read
+start and the live store (`LocalEqualsFullRead`).
+→ [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0042](adr/0042-local-recovery.md)
+
+**Eviction by position (`SeriesRegistry.roll`).** What keeps memory at the
+hot tail: at every roll each series drops its samples older than the new
+hot tail's start, keeping its newest sample. Four ints per series say
+where (`Series.tail`, `active`, `lsn`, `old_lsn`), and the registry keeps
+the hot tail's start and the active segment's (`_hot`, `_active`, H and
+A). A deletion fact trims by LSN instead (`Series.forget`). Not eviction
+by time (`evict_before`, the TTL), which still runs too.
+→ [ADR 0042](adr/0042-local-recovery.md), "Memory is the hot tail"
 
 **`expand`.** Rebuilds a segment's records from its `.col`, byte for byte,
 checking everything on the way: CRCs, physical hash, chain hash, format
 bounds, the index against the blocks, the canonical packing. Used by the
-builder to prove its output and by every recovery. Strict: any deviation is
+builder to prove its output and by the full read (`gregoreo verify`); a
+local start expands no `.col`. Strict: any deviation is
 `WalCorrupted`. → [ADR 0040](adr/0040-compacted-segments.md), "Lossless, proven by the builder"
 
 **Fact (domain fact).** A domain event written to the WAL: something that
@@ -253,10 +264,28 @@ compaction's other form deleted) happen here, so a refused start leaves
 the medium exactly as found. The log takes writes only after it.
 → [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0040](adr/0040-compacted-segments.md), "Recovery"
 
+**Form (of a segment).** Which file holds a closed segment: a `.seg` (WAL
+records) or the `.col` it was compacted into; the same records either way.
+The manifest records it (`ManifestEntry.compacted`, FORM 0 or 1).
+→ [ADR 0040](adr/0040-compacted-segments.md), [ADR 0042](adr/0042-local-recovery.md)
+
 **`FORMAT_VERSION`.** The `.col` format's version (1), the first byte of
 `COL_HEADER`. A reader refuses any other. Changing the format (a
 constant like `COL_RECORD_TARGET` included) means a new version or a
 migration. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Framing (of a `COL_BLOCK` record, `_framed_blocks`).** Reading a block
+record as blocks head to head that fill it exactly, by their 12-byte heads,
+without decoding them. `expand` frames every record; a range read frames
+each record it decodes from, and refuses an index entry that is not one
+of its blocks. → [ADR 0040](adr/0040-compacted-segments.md), amendment
+
+**Full read (`TenantLog(full_read=True)`).** Recovery that reads every
+retained segment, oldest first, checking the chain, every `.col`'s
+physical hash and every snapshot against the replay: what every start did
+before local recovery. Kept as the tests' oracle (`open_full_read_store`)
+and as `gregoreo verify`'s read. Not an oracle for how a plain projection
+warms up. Its opposite is a *local start*. → [ADR 0042](adr/0042-local-recovery.md)
 
 **Group commit.** Writing a whole batch (a scrape, a remote-write request)
 as one WAL record with one sync; a batch over 64 KiB is cut into several
@@ -273,10 +302,17 @@ segment whose build fails every time holds back every newer one until
 retention deletes it. Accepted and made visible: each WARNING names the
 stuck segment and the backlog. → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Held samples (`SeriesRegistry.held()`).** The samples the registry holds
+in memory, all series summed: what eviction by position bounds, at most
+the hot tail's samples plus one per series.
+→ [ADR 0042](adr/0042-local-recovery.md)
+
 **Hot tail.** The active segment and the newest closed one, always plain
-`.seg`. Checks warm up from it, not from everything retained. Defined by
+`.seg` (`hot_tail_start()` is the newest closed segment's start). Checks
+and plain projections warm up from it, a local start reads only it, and
+memory holds only its samples (plus each series' newest). Defined by
 position (which segments), not by time.
-→ [ADR 0040](adr/0040-compacted-segments.md), "The hot tail"
+→ [ADR 0040](adr/0040-compacted-segments.md), "The hot tail"; [ADR 0042](adr/0042-local-recovery.md)
 
 **Index (`COL_INDEX`).** The `.col`'s table of blocks: per block its series,
 record offset, place within the record, count, time and value ranges. A
@@ -306,16 +342,49 @@ State, not a label; every change is a `HaLeaderChanged` fact, decided from
 sample timestamps (another replica takes over after the leader is silent
 for `failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
 
+**Leftover (segment).** A closed segment still on the medium although a
+durable `RetentionForced` deleted it: a crash between the fact and the
+unlink. Accepted at start only when the fact is in the active segment;
+the start completes the deletion (`_delete_up_to`), unread. Anything else
+on the medium that the manifest doesn't list is corruption.
+→ [ADR 0042](adr/0042-local-recovery.md), "Every deletion is a fact"
+
 **Live equals restart.** The rule that whatever the running store answers
 is what a store restarted at that moment would answer, because the WAL is
-the only truth. Tested at every checkpoint of the time-lapse tests.
+the only truth: `latest`, `read_series`, check states, problems, pending,
+the durable LSN and whether a resend is a duplicate or late. Why a start
+never rolls. Tested at every checkpoint of the time-lapse tests and at
+every step of `LocalEqualsFullRead`.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md), amendment
+
+**Local start.** How a start reads the log by default: the catalog, the
+hot tail and its snapshots, and every older segment checked against the
+manifest by name, form and size without being read (they are *unread
+segments*). It never rolls. Its opposite is the *full read*, which
+`gregoreo verify` runs. → [ADR 0042](adr/0042-local-recovery.md), "The local start, step by step"
+
+**`LogNotCreated`.** What a read-only log raises where recovery would
+create or delete a file before a log exists: no segment, segment 0
+without a whole snapshot, a partial first catalog generation. Nothing was
+acknowledged there, so `gregoreo verify` exits 2 ("no log"), not 65.
+→ [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **LSN.** A record's log sequence number: its byte offset in the log
 (`.seg` files are named by their first LSN). Each sample in a group-committed
 record has its own LSN, its entry's offset. In a `.col` the LSNs are
 stored inside; its own offsets are not LSNs.
 → [ADR 0002](adr/0002-wal-record-format.md)
+
+**Manifest (`Snapshot.manifest`, `ManifestEntry`, `TenantLog.manifest()`).**
+The closed segments retained at a snapshot's LSN, oldest first, each a
+`ManifestEntry`: `start`, `end`, `chain_hash`, `compacted` (its form),
+`physical_hash` (a `.col`'s), `newest_timestamp` (what TTL retention
+deletes by) and `size` (its file's bytes). The snapshot's last section,
+98 bytes per entry. At any LSN it is the snapshot's manifest advanced by
+the facts after it (`_advance`: `SegmentCompacted` changes a form,
+`RetentionForced` removes the oldest); a fact that can't follow it is
+refused (`_manifest_refusal`). A local start checks the older segments'
+files against it. → [ADR 0042](adr/0042-local-recovery.md), "The manifest"
 
 **`MAX_BLOCK_SAMPLES`.** At most 4096 samples per block; a block that would
 still be over `COL_RECORD_TARGET` is halved until it fits. A format bound,
@@ -338,6 +407,14 @@ can simulate crashes and torn writes); `DiskMedium` is files under the data
 directory, every append synced. The core sees only the protocol.
 → [ADR 0023](adr/0023-core-first-over-a-storage-medium.md),
 [ADR 0039](adr/0039-the-disk-medium.md)
+
+**Newest sample (`Snapshot.newest_samples`).** Each series' newest held
+sample and the LSN it was written at, in every snapshot (codec version 4,
+about 17 bytes per series), so `latest` answers after a start that read
+only the hot tail. A replay seeds the registry with it at its first
+segment (`SeriesRegistry.restore_newest`); live, a snapshot takes it from
+`SeriesRegistry.newest_samples()`. A series can have a newest time and no
+newest sample, once all its samples left. → [ADR 0042](adr/0042-local-recovery.md)
 
 **Notification (`Notification`).** What the store hands the notifier: an
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
@@ -365,6 +442,12 @@ thread, run in order between batches. How compaction's slices and commit
 reach the log without a lock. Never refused for a full queue; dropped once
 the writer stopped. → [ADR 0040](adr/0040-compacted-segments.md), [`writer.py`](../gregoreo/infrastructure/writer.py)
 
+**Predecessor check (`_predecessor`).** The first replayed segment's
+`PREV_HASH` must equal the chain hash its own snapshot's manifest lists
+last (no hash for the log's first segment): the oldest link of the chain,
+anchored though the segment before it is gone or not read.
+→ [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), amendment
+
 **Problem (`/status`).** Something that keeps gregoreo from doing its job,
 recorded as a fact: a quarantined check (`check_quarantined`) or a
 delivery that keeps failing (`delivery_failing`). `/status` answers 503
@@ -386,9 +469,18 @@ SLA than `serve`. Not built yet. → [ADR 0032](adr/0032-serve-and-query-are-sep
 
 **Range read.** Reading the samples of some series within a time range,
 `start_ts <= timestamp < end_ts`: what `read_series` does. From a `.col`
-it reads only the index and the blocks the index picks. Not a whole read
-(`TenantLog.read`, every event in log order).
+it reads only the index and the blocks the index picks. Not a replay
+(`TenantLog.replay`, every event from a segment's start in log order).
 → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
+
+**Read-only (`DiskMedium`, `WriteAheadLog`, `TenantLog`, `TimeSeriesStore`,
+`read_only=True`).** The mode `gregoreo verify` opens everything in: the
+medium takes no lock, syncs nothing, creates nothing and refuses
+`delete`; a WAL file opens `O_RDONLY` and refuses every append, cut and
+truncate; the log raises `LogNotCreated` rather than create or delete
+before a log exists; the store never calls `finish_recovery` and refuses
+every write. So it writes nothing on any medium and runs beside `serve`.
+→ [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **`read_series`.** The range read: samples of some series within a time
 range. `TenantLog.read_series` takes series ids and is lazy (not held
@@ -401,18 +493,32 @@ seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a t
 `.col`, catalog, audit) is a sequence of records.
 → [ADR 0002](adr/0002-wal-record-format.md)
 
+**Replay (`TenantLog.replay(start)`, `replay_starts()`, `replayed_to()`).**
+The catalog's definitions and drops below `start`, then every event from
+`start`, a segment's start. `replay_starts()` lists the starts a start's
+replay crosses: H and A locally, every retained one in a full read; the
+store replays from the first, and the registry rolls at the others.
+`replayed_to()` is where the valid records end (a torn tail not counted),
+what `verify` reports. It replaced `TenantLog.read()`.
+→ [ADR 0042](adr/0042-local-recovery.md)
+
 **Replica (HA).** One member of an HA cluster, named by the replica label
 (`__replica__` by default), which gregoreo strips before storing.
 → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
 
 **Retention.** Deleting old data at each roll: closed segments whose newest
 sample is past the TTL, oldest first (never the newest closed one), and
-over a disk limit the oldest ones regardless. `.col` and `.seg` alike.
-→ [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+over a disk limit the oldest ones regardless. `.col` and `.seg` alike,
+each deletion a `RetentionForced` fact before its file goes
+(`TimeSeriesStore._forget`). → [ADR 0029](adr/0029-retention-ttl-per-tenant.md), [ADR 0042](adr/0042-local-recovery.md)
 
-**`RetentionForced` (forced deletion).** The fact written before a disk limit
-deletes a segment within its TTL, so the log says why the data is gone.
-→ [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+**`RetentionForced`.** The fact written before retention deletes a segment,
+for every deletion: `reason` `"ttl"` (its newest sample passed the TTL) or
+`"max_disk_bytes"` (a disk limit forced it within the TTL). Each names
+exactly one segment, the oldest in the manifest, and is audited. Its
+dispatch trims the registry's samples written below the segment's end.
+The name is older than the TTL reason: once it was written only for forced
+deletions. → [ADR 0029](adr/0029-retention-ttl-per-tenant.md), [ADR 0042](adr/0042-local-recovery.md)
 
 **Retire (`retire_segment`).** The last step of a compaction: once its
 `SegmentCompacted` is durable, reads switch to the `.col` and the `.seg` is
@@ -441,7 +547,8 @@ deleted whole. Stored as a `.seg` or, once compacted, a `.col`; the same
 records either way. → [ADR 0025](adr/0025-segments-and-series-catalog.md)
 
 **`SegmentCompacted`.** The fact that commits a compaction: segment
-`[start, end)` now lives as the `.col` with this physical hash. Synced and
+`[start, end)` now lives as the `.col` with this physical hash and `size`
+(its bytes, which the manifest records). Synced and
 audited (audit kind 12) before the `.seg` is deleted; at recovery it
 decides which form holds. → [ADR 0040](adr/0040-compacted-segments.md)
 
@@ -450,8 +557,10 @@ decides which form holds. → [ADR 0040](adr/0040-compacted-segments.md)
 not even after a drop. → [ADR 0004](adr/0004-series-definitions-and-ids.md)
 
 **`SeriesRegistry`.** The aggregate of all series and their in-memory
-samples: `record` decides which events a command produces, `apply` is the
-only place state changes, live and at recovery alike. → [ADR 0004](adr/0004-series-definitions-and-ids.md)
+samples, the hot tail's and each series' newest (eviction by position):
+`record` decides which events a command produces, `apply` is the only
+place state changes, live and at recovery alike.
+→ [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
 **Serve (`python -m gregoreo serve`).** The process that ingests, writes,
 runs checks, delivers and compacts, for one tenant. The *write* side of
@@ -459,8 +568,9 @@ ADR 0032; the query process is the other.
 → [ADR 0039](adr/0039-the-disk-medium.md)
 
 **Skim (`compacted.skim`).** Reading a `.col` for what deleting its segment
-needs, without decoding a block: each series' newest sample time from the
-index, the definitions and drops from `COL_RECORDS` and `COL_FRAME`. It
+needs, without decoding a block: the definitions and drops from
+`COL_RECORDS` and `COL_FRAME`, for the catalog check, on a `.col` this
+process read (one a local start skipped is deleted unread). It
 checks the file (the physical hash included) but not the blocks, so not
 the chain hash. Not `expand`, which rebuilds every record.
 → [ADR 0040](adr/0040-compacted-segments.md), "Retention deletes a `.col`
@@ -472,9 +582,11 @@ waits behind a whole segment's writes. → [ADR 0040](adr/0040-compacted-segment
 
 **Snapshot.** The store's derived state, written at the start of every
 segment: check states, pending notifications, the delivery position, each
-series' newest time, the last config, HA leaders, open problems. A restart
-starts from the newest one and replays only the segment after it.
-Samples are not in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
+series' newest time and newest sample, the last config, HA leaders, open
+problems, and the manifest of closed segments (codec version 4). A restart
+restores checks from the newest one and replays the hot tail; no other
+sample is in it. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
+[ADR 0042](adr/0042-local-recovery.md)
 
 **Snapshot section.** One check identity's part of a snapshot: the bytes of
 its state, from its type's codec. A check with a section is restored from
@@ -502,7 +614,10 @@ simulated days on a fake clock (scrapes, rolls, compactions, retention,
 drops, restarts), checking it at every simulated hour against a trivially
 simple model and against a twin that keeps every `.seg`. `TimeLapse`, with
 fixed scripts and drawn ones; `_WriterLapse` runs the same through a
-`Writer` and a `Compactor`. → [ADR 0024](adr/0024-tested-like-sqlite.md),
+`Writer` and a `Compactor`. Every restart is a local start, compared at
+once with a full-read start on a copy of the medium, and the held samples are
+checked against their bound every hour; `verify_log` runs at the end.
+→ [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0042](adr/0042-local-recovery.md),
 [`tests/test_compaction_store.py`](../tests/test_compaction_store.py)
 
 **`TIMEOUT_S`.** How long (600 s) a build may run before its process is
@@ -519,6 +634,21 @@ refuses (`WalCorrupted`, exit 65) and changes nothing.
 default (`"retention"` in `tenant.json`). Samples older than the wall clock
 minus the TTL are refused at ingestion, skipped by reads, and deleted with
 their segments at a roll. → [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+
+**Unread segment (`TenantLog._unread`, `_file`).** A retained segment a
+local start opened but didn't read (older than the hot tail). Its first
+reader (`read_series`, `replay` below the hot tail) recovers it strictly
+and checks its frames, CRCs and header; its physical hash and chain are
+`verify`'s. Retention deletes one unread. → [ADR 0042](adr/0042-local-recovery.md)
+
+**Verify (`gregoreo verify`, `verify_log`, `VerifyReport`).** The full check
+a local start skips: `python -m gregoreo verify --data DIR [--config DIR]`
+reads every retained segment as a full read, read-only, beside `serve`.
+`verify_log(medium, config)` returns `VerifyReport(segments, start, end)`
+or raises `WalCorrupted` naming the segment and the check; a pass the log
+moved under is read again (at most 3). Exits 0, 65 (a mismatch), 2 (bad
+arguments, an unreadable segment, no log), 70 (another disk error), 1 (a
+bug). → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
 **WAL (write-ahead log).** The log of every record, synced before anything
 is acknowledged: the single source of truth. Everything else (checks,

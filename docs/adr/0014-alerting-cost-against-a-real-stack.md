@@ -67,7 +67,12 @@ process.
   vmalert's. This is stated next to the numbers.
 - gregoreo keeps every sample in memory and its WAL is uncompressed;
   VictoriaMetrics keeps compressed data on disk. The totals show the cost
-  of that, and it grows with time.
+  of that, and it grows with time. These stack numbers predate local
+  recovery (ADR 0042, 2026-12-12): since then the registry holds only the
+  hot tail (the newest closed segment and the active one) plus each
+  series' newest sample, so its memory no longer grows with the TTL. The
+  numbers below are not rerun here; the next stack run measures the
+  bounded registry.
 - A full run takes about 1 h 40 min.
 - Measured, fed the text format (run stack-20261209T141008Z, commit
   34534bf, M3 Pro; whole stack: CPU in millicores / median RSS in MiB /

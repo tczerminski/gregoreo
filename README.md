@@ -239,7 +239,7 @@ Early. What exists today:
   The log is cut into
   segments, each beginning with a snapshot of the store's state; a
   restart starts from the newest one, and every series lives on in a
-  catalog (ADR 0025, 0027). A tenant keeps its data for a TTL
+  catalog (ADR 0025, 0027; what a restart reads: "Local recovery" below). A tenant keeps its data for a TTL
   (`Retention(ttl_ms)`; `load_config` defaults to 15 days, while a store
   opened without a `Retention` keeps everything): at every segment roll,
   closed segments whose newest sample is older than `wall clock - TTL`
@@ -247,8 +247,9 @@ Early. What exists today:
   memory, and samples older than the TTL or more than a margin in the
   future (10 min by default, `future_margin` in tenant.json) are refused
   at ingestion. An optional disk limit
-  (`max_disk_bytes`) deletes earlier and records each such deletion as a
-  `RetentionForced` event. Retention never changes a decision of a check
+  (`max_disk_bytes`) deletes earlier. Every deletion, by the TTL or the
+  limit, is a `RetentionForced` fact in the log (and the audit) before its
+  file goes. Retention never changes a decision of a check
   that runs throughout; a check that starts (new, or warming up) sees only
   the retained window (ADR 0029). Series can be dropped, by an operator
   (`store.drop_series(matcher, note)`) or by retention once they are quiet
@@ -278,6 +279,26 @@ Early. What exists today:
   `(series_id, labels, sample)` for live series, the TTL applied; a `.col`
   is read through its index, decoding only the blocks in range
   (ADR 0040).
+
+- **Local recovery** — a restart reads only local state: the catalog, the
+  hot tail (the newest closed segment and the active one) and its
+  snapshots. Every older segment is checked against a **manifest** of the
+  closed segments, which every snapshot carries, by name, form (`.seg` or
+  `.col`) and size, without being read; a segment missing, extra, of the
+  other form or of another size is refused (exit 65). So start time and
+  memory no longer grow with the TTL: at 40 closed 1 MiB segments a start
+  went from 6.0 s to 0.17 s, and its peak RSS from 266 to 36 MiB (ADR
+  0042, "Measurements"). **Memory is the hot tail**: at every roll the
+  series registry drops each series' samples older than the hot tail,
+  keeping its newest sample, which the snapshot also carries, so `latest`
+  answers after a restart as it did live. The log and `read_series` keep
+  everything retained. A resend of a sample older than the hot tail
+  (other than its series' newest) is refused as late (400), where it used
+  to be a duplicate. A start never rolls: the live store and a restart
+  at the same moment answer the same. What a start doesn't read (an older
+  segment's records, a `.col`'s hash, the catalog and snapshots below the
+  hot tail), `gregoreo verify` checks (below). Data directories from
+  before this are refused (exit 65); no older format is read (ADR 0042).
 
 - **Audit log** — `audit.log`, next to the segments, keeps every domain
   fact but raw data past retention, and gregoreo never deletes it: every
@@ -341,6 +362,24 @@ uv run python -m gregoreo serve --config config --data data   # [--host 127.0.0.
   corrupted: a restart can't fix it, so tell the supervisor not to restart
   on 65 (systemd: `RestartPreventExitStatus=65`) and look at the data
   directory (ADR 0039). 1, with a traceback, for anything else.
+- **`verify`: the full check a start skips.** A start reads only the hot
+  tail ("Local recovery" above); `verify` reads every retained segment, its
+  records, its chain hash, each `.col`'s physical hash, the catalog, every
+  snapshot, and with `--config` each check's saved state, and changes
+  nothing: no lock, no sync, no file created or deleted. Run it beside
+  `serve`, after a disk incident or a restore, or on a timer:
+
+  ```sh
+  uv run python -m gregoreo verify --data data [--config config]
+  ```
+
+  Exit codes: 0, with `verified N segments, LSN [START, END)` on stdout.
+  65 on any mismatch, one line on stderr naming the segment and the check.
+  2 for unusable arguments: `--data` missing, not a directory, unreadable
+  (a segment included), or holding no log yet; a bad `--config`. 70 for
+  any other disk error. 1, with a traceback, for anything else. Beside a
+  busy `serve` a pass that saw the log move (a retention deletion, a
+  retired `.seg`) is read again, at most three times (ADR 0042).
 - **No notifier yet, on purpose.** `serve` runs with a notifier that
   refuses every delivery. Alerts are decided, written to the log and the
   audit, and stay pending; `/status` answers 503 with `delivery_failing`.
@@ -455,9 +494,9 @@ gregoreo/
 │   └── checks/        # Check, SeriesCheck, ThresholdCheck, NOfMCheck, AlertTransition
 ├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), compaction (.col), HTTP ingestion, decoders
 ├── application/       # TimeSeriesStore (the write path), Notifier, Refusing
-└── __main__.py        # python -m gregoreo serve
+└── __main__.py        # python -m gregoreo serve | verify
 bench/                 # benchmarks, not part of the package
-docs/bench/            # the latest master's benchmark charts, committed by CI
+docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```
 
 ## Benchmarks
@@ -527,6 +566,18 @@ interval. It reports the whole stack (CPU, RSS, disk, detection latency)
 first, and storage alone and alerting alone as a breakdown, in `STACK.md`
 (ADR 0014).
 
+What a start costs, by how many closed segments the log holds (the numbers
+in ADR 0042, "Measurements"; their raw lines in
+[docs/bench/recovery](docs/bench/recovery/)):
+
+```sh
+uv run python -m bench.recovery --closed 40 --series 200 --repeat 5
+```
+
+It prints one JSON line: start time, time to the first acknowledged write,
+peak RSS and bytes read, median and spread, and the `gregoreo` it imported
+(the working directory decides which checkout that is).
+
 ## Testing
 
 gregoreo is a database whose WAL is the source of truth: a bug in it loses
@@ -574,7 +625,10 @@ Correctness first, speed later ([ADR 0022](docs/adr/0022-python-prototype-correc
   writes, crashes, rolls, restarts and retention, and checks that a store
   recovered from a snapshot is indistinguishable from one replayed from
   the whole log: the same state, the same alerts, the same audit, the same
-  bytes on disk.
+  bytes on disk. Another holds a local start (the hot tail only) to a
+  full-read start and to the live store at every step, a resend at the
+  hot tail's boundary included; `gregoreo verify` is held to the full read
+  by a differential over drawn damage.
 - **Checked against references and real senders.** The hand-written
   remote write decoders are compared with `protobuf` and `cramjam` on the
   same inputs. In a separate CI job, real Prometheus and vmagent containers
@@ -598,8 +652,9 @@ Why gregoreo is shaped this way, including the options it didn't take, is in
 [docs/adr](docs/adr/README.md), one record per decision.
 
 Behaviour that is deliberate but likely to surprise you (late samples refused,
-checks warming up from the hot tail only, notifications that can arrive twice,
-exit codes) is collected in [docs/gotchas.md](docs/gotchas.md), each entry
+an old resend refused as late, checks warming up from the hot tail only, what
+a start trusts without reading, notifications that can arrive twice, exit
+codes) is collected in [docs/gotchas.md](docs/gotchas.md), each entry
 with what to expect, why, and the ADR behind it. gregoreo's own terms
 (segment, hot tail, fact, check identity, ...) are defined, each with a
 link to where it is decided, in [docs/glossary.md](docs/glossary.md).

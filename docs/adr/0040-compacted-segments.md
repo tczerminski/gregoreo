@@ -1,6 +1,8 @@
 # 40. Compacted segments: closed history as columns, built in a child, committed by a fact
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
+  (a start expands no `.col`; `SegmentCompacted` carries the size; the
+  rule a range read holds a record to)
 - Date: 2026-12-12
 - Design: [segment compaction](../superpowers/specs/2026-12-12-segment-compaction-design.md)
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
@@ -296,7 +298,8 @@ The protocol (`gregoreo/infrastructure/compactor.py`):
    - **appends the fact** `SegmentCompacted(start, end, physical_hash)`,
      synced, dispatched to projections and audited (audit kind 12; its body
      is the fact's WAL payload, `START u64 | END u64 | PHYSICAL_HASH 32s`,
-     as a `RetentionForced`'s body is its payload);
+     as a `RetentionForced`'s body is its payload; `SIZE u64` after `END`
+     since the amendment below);
    - **retires** the `.seg`: the log switches the segment to its `.col`,
      then deletes the `.seg`.
 
@@ -465,8 +468,11 @@ How each form is read:
   must match its entry (series, count, first and last time), and its times
   must strictly increase. What a range read can't see is an omission (an
   entry left out, or a time range that makes it skip its block): that is
-  caught by `expand` at build and at every recovery, which check the index
-  against the blocks.
+  caught by `expand` at build, and afterwards found by `gregoreo verify`
+  (the full read), which checks the index against the blocks. A start no
+  longer expands a `.col` (ADR 0042, and the amendment below).
+- **The record a range read decodes from must frame exactly as `expand`
+  frames it**, and the entry must be one of its blocks (amendment below).
 - **A `.seg` is scanned**: every record decoded. These are the hot tail,
   plus any backlog the builder hasn't reached, which can be more than two
   segments under head-of-line blocking or with no compactor at all.
@@ -689,3 +695,80 @@ from this description):
 - **Not yet:** cold storage and the hash-chain anchor against retention
   (the next project), the query process, a faster start that trusts the
   header, and a per-block all-raw value mode if real data needs it.
+
+## Amendment (2026-12-12): local recovery, and what a range read checks
+
+ADR [0042](0042-local-recovery.md).
+
+**A start expands no `.col`.** "Recovery: the fact decides, after the whole
+log is read" above, and the consequence "a start decodes every `.col`",
+now describe the full read only (`TenantLog(full_read=True)`, the tests'
+oracle, and `gregoreo verify`'s read). A local start reads the hot tail,
+which is never compacted, and checks every older segment against the
+manifest in the active segment's snapshot by name, form and size. An
+unread `.col` is trusted to be the one its `SegmentCompacted` (or the
+manifest entry standing for it) names; a `.col` no fact names is refused,
+as before. Its physical hash and the chain through it are checked by
+`verify`, and its frames, CRCs and header by its first reader. Start time
+no longer includes expanding every `.col`: "a faster start that trusts the
+header" under "Not yet" is done another way: the history is not read at
+all, only its names and sizes checked. A `.col` beside a `.seg` (a crash
+inside a commit) is still read whole and compared, as before. The
+hash-chain anchor against retention under "Not yet" is the manifest (ADR
+0042).
+
+**`SegmentCompacted` carries the size.** Its payload is `START | END |
+SIZE` plus the physical hash: the sealed `.col`'s bytes, which `append`
+checks against the sealed file, so the manifest knows a `.col`'s size
+without opening it. A log with the old payload is refused by its length
+(exit 65).
+
+**Retention's delete no longer feeds memory.** "Retention deletes a `.col`
+without decoding a block" above gave the delete two jobs: each series'
+newest time ("the store trims memory by it") and the catalog check. The
+first is gone: the deletion's `RetentionForced` trims memory by LSN on
+dispatch (ADR 0042, eviction by position), and `skim` returns the events
+other than samples alone (`Skimmed.newest` is removed). The forged-index
+argument there ("would trim a series' samples in memory by a wrong time
+until the next start, which expands every `.col`") no longer applies: the
+index trims nothing, and no start expands the file. A segment a start
+never read is deleted by its fact without being read at all; `skim` runs
+only on a `.col` this process read.
+
+**What a range read checks: the record frames, the entry is one of its
+blocks.** A bug found on this branch, present on master since compaction
+was merged: `select` read the block an index entry names with
+`read_block`, which checks that block's head and bounds, and never looked
+at the rest of its record. So a `COL_BLOCK` record with bytes past its
+last block (resealed: the physical hash is unkeyed) gave a range read a
+whole first block that `expand` refused ("a block runs past its record"),
+and an entry naming bytes inside a block that happen to decode as a block
+of their own was read as one. Hypothesis found it
+(`test_a_damaged_col_reads_selectively_exactly_or_is_corruption`); the
+input is pinned as an `@example` on
+`test_any_col_records_read_selectively_exactly_or_are_corruption`.
+
+- **The rule.** Each record a range read decodes from is framed with the
+  same `_framed_blocks` `expand` uses (blocks head to head that fill it
+  exactly), and every entry it reads, `(within, length)`, must be one of
+  those blocks; otherwise `WalCorrupted`. So whatever a range read returns
+  is correct data: a block of the file as `expand` reads it, decoded and
+  held to its entry.
+- **What it is not.** A successful range read is no proof the file is
+  whole. Damage elsewhere passes it: a sibling block of the same record
+  whose zstd doesn't decode, blocks out of series order, a wrong value
+  range, the packing rule, records the read never touches, and omissions
+  (above). Those are found by the full read, `gregoreo verify`. Sibling
+  blocks are not decoded because that is the cost the index exists to
+  save.
+- **The cost.** The framing walks the record's 12-byte block heads, no
+  zstd, once per record read. A few microseconds for a record of a few
+  long blocks (busy series); in the worst case, one block wanted from a
+  64 KiB record of 1,722 one-sample blocks (3,500 series of one sample
+  each), about 335 µs against about 9 µs to decode the block: some 35
+  times one block's decode.
+- **Options** were checking nothing more (a range read could return bytes
+  that are no block of the file), decoding every block of the record (all
+  its zstd to return one block), framing only up to the entry (blind to
+  the bytes past the last block, which is what the bug was), caching the
+  framing per record (read-path state), or walking the heads (chosen).
