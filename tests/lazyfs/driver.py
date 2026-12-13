@@ -3,11 +3,10 @@
     python tests/lazyfs/driver.py run [--seed N] [--cuts N]
     GREGOREO_LAZYFS_MUTANT=skip-segment-fsync python tests/lazyfs/driver.py run
 
-spec 2026-12-12-disk-medium-design.md, Testing, "LazyFS in a container".
-tests/test_kill9.py kills a real `ingest`, but a kill leaves the page cache,
-so data written and not synced survives it. LazyFS (a FUSE filesystem with
-a page cache of its own) drops it on command: `lazyfs::clear-cache` through
-its faults FIFO. Each cut:
+docs/adr/0039, "Four test levels", level 4. tests/test_kill9.py kills a real
+`ingest`, but a kill leaves the page cache, so data written and not synced
+survives it. LazyFS (a FUSE filesystem with a page cache of its own) drops it
+on command: `lazyfs::clear-cache` through its faults FIFO. Each cut:
 
 1. mount LazyFS over a root directory that outlives the mounts;
 2. check the log left by the previous cut (as test_kill9 does: every

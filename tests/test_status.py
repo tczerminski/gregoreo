@@ -1,8 +1,8 @@
 """`GET /status`: the open problems, as the writer last published them.
 
-docs/superpowers/specs/2026-12-11-problems-as-facts-design.md, "`GET /status`".
+docs/adr/0038, "`GET /status`".
 What is pinned here:
-- the JSON, key by key and in the spec's order, for each problem kind, from a
+- the JSON, key by key and in the ADR's order, for each problem kind, from a
   view built by hand (render_status) and from a real server on port 0;
 - 200 with no problem, 503 with any;
 - what the store puts in a view (status_view): frozen alerts per quarantined
@@ -40,7 +40,7 @@ from tests.stores import memory_events
 
 WAIT = 10  # seconds: only ever reached when a test is already failing
 POISON = 666.0
-# 2026-12-11T14:02:11Z, the spec's example, in wall ms.
+# 2026-12-11T14:02:11Z, in wall ms.
 AT = 1_796_997_731_000
 LATENCY = {"__name__": "latency", "job": "api"}
 BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
@@ -89,7 +89,7 @@ def test_no_problem_is_200_ok():
     )
 
 
-def test_a_quarantine_is_503_with_the_spec_s_fields_in_the_spec_s_order():
+def test_a_quarantine_is_503_with_the_adr_s_fields_in_the_adr_s_order():
     status, body = _rendered(_view([_quarantine()], {"high_latency@3f9a1c": 2}))
     assert status == 503
     assert list(body) == ["status", "durable_lsn", "as_of_lsn", "problems"]

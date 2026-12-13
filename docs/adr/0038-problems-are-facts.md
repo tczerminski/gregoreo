@@ -3,7 +3,6 @@
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
   (the pre-pass reads the hot tail)
 - Date: 2026-12-11
-- Design: [problems as facts](../superpowers/specs/2026-12-11-problems-as-facts-design.md)
 - Refines: [0007](0007-quarantine.md) (a quarantine is now written in the
   log, and replay obeys it), [0006](0006-at-least-once-delivery.md)
   (delivery still never skips; that it is stuck is now visible),
@@ -226,8 +225,12 @@ problem is open, and 503 with `"degraded"` when at least one is. The body is
 JSON: `durable_lsn`, `as_of_lsn` and the problems sorted by `since`, each
 with `id`, `kind`, `subject`, `since`, `cause`, `error`, `impact` and
 `remedy`. `impact` and `remedy` are computed by the view, never stored. The
-`remedy` lists the actions that would fix the problem, each with
-`"available": false` until it can be run.
+`remedy` lists the actions that would fix the problem, each a name from a
+fixed vocabulary with its parameters, and `"available": false` until it
+can be run, so a client (a person, later an agent) never has to guess.
+Sorting by `since` puts first the problem that is usually the cause of
+those after it. Like the rest of the admin API, `/status` is gregoreo's
+own, not a Prometheus-compatible endpoint.
 
 - **How it reads the state.** Only the writer thread touches the store.
   After the start and after every batch (every delivery round runs inside

@@ -21,8 +21,7 @@ disappeared, its alert would either stay FIRING forever (nothing samples
 the series again) or, as in Prometheus, resolve as if the problem were
 fixed: a host that died at 100% CPU looks healthy. A receiver and an
 auditor must be able to tell "closed because the series was dropped" from
-"the value went back to normal". Spec:
-docs/superpowers/specs/2026-12-11-dropping-series-design.md.
+"the value went back to normal".
 
 ## Decision
 
@@ -209,6 +208,11 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
   highest dropped ID out again; a `Delivered`, a snapshot or a reader
   holding the old ID would then mean another series. The labels of a
   dropped series may be defined again, as a new series with a new ID.
+- **Forgetting a dropped series' newest time is safe**, though it was the
+  out-of-order guard for those labels. A drop by TTL needs that newest
+  sample to be past the TTL, and ingestion already refuses anything past
+  it (ADR 0029); after an operator's drop, a returning series is a new
+  series with a new ID, with no history to be out of order against.
 - **Recovery refuses a log that contradicts this** (`WalCorrupted`, the
   medium left as found): a definition whose ID is below one handed out
   before; a definition repeating the labels of a series not dropped before
@@ -244,7 +248,7 @@ docs/superpowers/specs/2026-12-11-dropping-series-design.md.
 - **The catalog entry's content.** The whole record (reason, note, time: a
   second copy of the audit trail, which ADR 0019's plugins are for) or
   which series and where (chosen): enough to keep them dropped.
-- **How the catalog shrinks.** Three options, from the spec:
+- **How the catalog shrinks.** Three options:
   - **Generations (chosen).** A new file with what is still needed,
     closed by an end marker; once it is durable the old file goes, and
     recovery takes the newest complete one. The pattern of `SNAPSHOT_END`,

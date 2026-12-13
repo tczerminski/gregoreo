@@ -1,9 +1,8 @@
 """The disk medium: TenantLog's record files in one data directory.
 
 The `Medium` port over real files (docs/adr/0023 said "a disk medium comes
-later"; spec 2026-12-12-disk-medium-design.md). Each name is a
-WriteAheadLog file at that path under the directory: `wal/<start>.seg`,
-`series.<lsn>.catalog` and `audit.log`.
+later"; docs/adr/0039). Each name is a WriteAheadLog file at that path under
+the directory: `wal/<start>.seg`, `series.<lsn>.catalog` and `audit.log`.
 """
 
 import contextlib
@@ -99,13 +98,13 @@ class DiskMedium:
     and `delete` raises PermissionError. Every file it opens is a read-only
     WriteAheadLog, so no byte of the directory changes through it.
 
-    Why a read-only medium rather than verifying a copy of the directory:
-    a copy of 30 days of data is the cost the local recovery spec refuses (a
-    start that reads it all is what local recovery replaced), and a copy
-    taken while `ingest` writes is no more consistent than reading in place.
-    Options were that copy, a snapshot of the file system (not ours to
-    take), or this: the same recovery, over files it can only read, with the
-    writer's changes under it judged by the log's own facts (verify_log).
+    Why a read-only medium rather than verifying a copy of the directory: a
+    copy of 30 days of data is the cost local recovery refuses (a start that
+    reads it all is what local recovery replaced), and a copy taken while
+    `ingest` writes is no more consistent than reading in place. Options were
+    that copy, a snapshot of the file system (not ours to take), or this: the
+    same recovery, over files it can only read, with the writer's changes under
+    it judged by the log's own facts (verify_log).
     """
 
     def __init__(

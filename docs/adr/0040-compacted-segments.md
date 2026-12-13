@@ -4,7 +4,6 @@
   (a start expands no `.col`; `SegmentCompacted` carries the size; the
   rule a range read holds a record to)
 - Date: 2026-12-12
-- Design: [segment compaction](../superpowers/specs/2026-12-12-segment-compaction-design.md)
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
   forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
   and the hash chain, kept through compaction),
@@ -85,6 +84,13 @@ is in the docstring of `gregoreo/infrastructure/compacted.py`.
 **A `.col` is complete once `COL_END` is durable**: the same rule as a
 catalog generation's `CATALOG_END` (ADR 0030). Without it, it is
 unfinished work, which recovery deletes.
+
+**A `.col` replaces its `.seg`; it is not a second source of truth.** It
+is the same segment in another form, holding nothing the WAL didn't, and
+once committed the segment's only copy. So it stays within "one source of
+truth, derived files allowed" (ADR 0018): the WAL is the segments in
+`wal/`, in either form. A `.col` still being written sits beside its
+`.seg` until the commit, and recovery removes whichever form lost.
 
 - **Why a record file.** No new medium capability and no new system call,
   so the system-call sweep, `MemoryMedium` and `for_each_failure` cover the
@@ -432,7 +438,7 @@ in.
 
 ### The read API
 
-The spec's "series and time range in, samples out", in two layers:
+Series and time range in, samples out, in two layers:
 
 - **`TenantLog.read_series(series_ids, start_ts, end_ts) ->
   Iterator[tuple[int, int, float]]`**: `(series_id, timestamp, value)` of
@@ -458,6 +464,13 @@ Options rejected:
   shows, but a `.col` would then be read as a k-way merge of every
   asked series' blocks rather than one pass over its index; a caller that
   wants time order sorts the samples it asked for.
+
+Dropped series (ADR 0030) stay in a `.col`'s blocks until their segment
+is deleted, as they stay in a `.seg`; the store's read leaves them out
+through the registry. The read API runs in-process for now. A consistent
+view for a reader in another process (the query process) during a commit
+or a retention delete is that process's design problem; the commit order
+leaves it open by deleting the `.seg` last.
 
 How each form is read:
 
@@ -490,8 +503,8 @@ bringing a series back). A `.seg` gives both by reading it. A `.col` gave
 both by `expand`, which decodes every block: 1.66 s for an 8 MiB segment,
 against 0.31 s for the same segment as a `.seg` (see "Measurements"). Every
 deleted segment is a `.col` now, so every TTL or disk-limit deletion
-stalled ingestion and checks that long, the spec's anti-goal (a late
-alert).
+stalled ingestion and checks that long: a late alert, which compaction
+must never cause.
 
 So a `.col` is **skimmed** (`compacted.skim`): the newest time per series
 comes from the index (each series' last block's `MAX_TS`; a series' blocks
@@ -586,7 +599,8 @@ over few samples, and the head and streams are about a fifth of the file.
   below the 8 MiB figure. Not measured at 64 MiB: a segment takes about
   70 minutes to fill at this rate, and the first `.col` needs three.
 - **In the range of Prometheus' and VictoriaMetrics' 1 to 2 bytes per
-  sample**, the target the spec named, losslessly, NaN payloads included.
+  sample**, the target set for compaction, losslessly, NaN payloads
+  included.
 - **The all-raw value mode isn't needed here.** For every block of the
   8 MiB run, an all-raw encoding (8 bytes a value, the same timestamps,
   zstd) would be smaller for 317 of 1,923 blocks and save 0.7% of the

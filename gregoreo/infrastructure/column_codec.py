@@ -1,13 +1,12 @@
 """The column codec: one series' timestamps and values as compact streams (segment compaction).
 
 A closed WAL segment holds about 25 bytes per sample. A compacted segment
-(docs/superpowers/specs/2026-12-12-segment-compaction-design.md) holds each
-series' samples as a block of two columns, and this module encodes them.
-It is pure encoding: no medium, no records. The `.col` file format builds
-on it.
+(docs/adr/0040) holds each series' samples as a block of two columns, and this
+module encodes them. It is pure encoding: no medium, no records. The `.col`
+file format builds on it.
 
-Why the VictoriaMetrics style, and not the alternatives (the spec's
-"Encoding in the VictoriaMetrics style", decided with the user):
+Why the VictoriaMetrics style, and not the alternatives (docs/adr/0040,
+"The codec: VictoriaMetrics' style, chosen"):
 - **Decimal floats, deltas, zigzag, byte-aligned varints, then zstd**
   (chosen). Each step is a few lines with a plain rule, so it is simple to
   get right in Python and to port 1:1 to Rust (ADR 0036), and zstd comes
@@ -220,8 +219,7 @@ def encode_values(values: Sequence[float]) -> bytes:
     The cost: a mantissa scaled to that exponent may not fit in int64 (1.5
     next to 1e-300), and that value is then stored raw. It stays exact, only
     larger. Choosing a better exponent (dropping outliers) would be a search
-    and a second rule for a rare case; raw is the plain fallback the spec
-    names.
+    and a second rule for a rare case; raw is the plain fallback.
 
     Why a bitmap for the raw flags, not runs: one bit per value, always, and
     its zeros (no raw values, the usual case) shrink to nothing under zstd.

@@ -1,9 +1,9 @@
 """The `.col` format: a closed segment compacted, and expanded back byte for byte.
 
-docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
-compacted segment" and "Lossless, proven by the builder". Segments here are
-real ones, written through TenantLog on a MemoryMedium and rolled, so the
-builder sees exactly what a closed segment holds.
+docs/adr/0040, "The `.col` is a record file, appended by the writer" and
+"Lossless, proven by the builder". Segments here are real ones, written through
+TenantLog on a MemoryMedium and rolled, so the builder sees exactly what a
+closed segment holds.
 """
 
 import dataclasses

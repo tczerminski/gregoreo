@@ -1,15 +1,15 @@
 """The registry evicts by position: memory is the hot tail, plus each series' newest.
 
-The local recovery spec, "Design (decided)" 1 and 2, and "Settled after the
-builder check" 7: at each roll every series drops the samples older than
-the new hot tail's start (the newest closed segment's), keeping its newest
-sample; a deletion fact drops every held sample written before the end of
-the segment it deletes. Both from marks kept per series, so no segment is
-read on the writer thread. A restart replays from a segment start, seeded
-with each series' newest sample from that segment's snapshot, and rolls at
-every later start: it then holds what the live registry holds, so the two
-decide every resend alike ("The behaviour that changes for users": a resend
-older than the hot tail, other than a series' newest, is late).
+docs/adr/0042, "Memory is the hot tail: eviction by position": at each roll
+every series drops the samples older than the new hot tail's start (the newest
+closed segment's), keeping its newest sample; a deletion fact drops every held
+sample written before the end of the segment it deletes. Both from marks kept
+per series, so no segment is read on the writer thread. A restart replays from
+a segment start, seeded with each series' newest sample from that segment's
+snapshot, and rolls at every later start: it then holds what the live registry
+holds, so the two decide every resend alike ("The behaviour that changes for
+users": a resend older than the hot tail, other than a series' newest, is
+late).
 """
 
 import dataclasses

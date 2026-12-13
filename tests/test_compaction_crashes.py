@@ -1,4 +1,4 @@
-"""A crash at every step of compacting a segment (segment compaction spec, "The protocol"),
+"""A crash at every step of compacting a segment (docs/adr/0040, the protocol),
 and where compaction meets retention and an abort.
 
 TenantLog's own tests (tests/test_tenant_log.py) put the log in each state
@@ -11,7 +11,7 @@ Each scenario is three rolls, then steps over segment 0: the protocol
 (begin, write in three slices, seal, append SegmentCompacted, retire), or
 a part of it followed by retention's delete or an abort. An unfaulted run
 first notes what the log reads after the rolls and after every step: its
-checkpoints. After each crash the rule is the spec's:
+checkpoints. After each crash the rule is:
 
 - recovery succeeds;
 - the log reads a checkpoint, record for record: the one before the step

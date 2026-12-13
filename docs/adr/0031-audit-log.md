@@ -18,8 +18,9 @@ gregoreo did: the `SeriesDropped` that closed an alert, the
 paged, and the samples that decided each FIRING and OK. ADR 0019 left that
 history to archive plugins. For an all-in-one alerting box that is the
 wrong default: "was on-call paged, and why did the alert close?" must have
-an answer after the TTL, without a plugin. Spec: the section "The audit
-log" of docs/superpowers/specs/2026-12-11-dropping-series-design.md.
+an answer after the TTL, without a plugin. It was designed with dropping
+series (ADR 0030), whose record ages out with its segment like every
+other fact in the WAL.
 
 ## Decision
 

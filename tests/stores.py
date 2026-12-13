@@ -144,16 +144,16 @@ def fd_path(fd: int) -> str:
 
 # --- segment compaction: a reference log that never compacts --------------------
 #
-# docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "Equivalence
-# with an uncompacted store": the reference store takes the same compaction
-# calls and gets the same SegmentCompacted facts at the same LSNs, but its
-# log keeps every segment as WAL. Why the facts too, and not a reference
-# that simply never compacts: a fact takes space in the active segment, so
-# a log without them rolls at other samples, its hot tail starts elsewhere,
-# and its checks warm up from other samples (docs/gotchas.md, "Where the hot
-# tail starts depends on where segments rolled"). With the facts, both logs
-# hold the same records at the same LSNs, and only the form of the older
-# segments differs: exactly what compaction is claimed not to change.
+# docs/adr/0040 ("Hot tails agree across stores only where their segment
+# boundaries do"): the reference store takes the same compaction calls and gets
+# the same SegmentCompacted facts at the same LSNs, but its log keeps every
+# segment as WAL. Why the facts too, and not a reference that simply never
+# compacts: a fact takes space in the active segment, so a log without them
+# rolls at other samples, its hot tail starts elsewhere, and its checks warm up
+# from other samples (docs/gotchas.md, "Where the hot tail starts depends on
+# where segments rolled"). With the facts, both logs hold the same records at
+# the same LSNs, and only the form of the older segments differs: exactly what
+# compaction is claimed not to change.
 
 
 class KeepingLog(TenantLog):

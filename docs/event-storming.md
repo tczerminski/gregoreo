@@ -347,7 +347,7 @@ flowchart LR
 ## 9. Downsample (planned)
 
 Dashboards over a quarter or a year read aggregates, not raw samples
-(spec 2026-12-10, "Later"; ADR 0019, 0029). The downsampler is an internal
+(ADR 0019, 0029). The downsampler is an internal
 consumer of closed segments, like the audit: retention waits for it. Its
 blocks outlive raw segments, so they become a source of truth of their
 own and get their own ADR. Which process runs it, `ingest` or `query`,

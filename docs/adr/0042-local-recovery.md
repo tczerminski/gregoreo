@@ -2,9 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-12
-- Design: [local recovery](../superpowers/specs/2026-12-12-local-recovery-design.md)
-  (stage 1 of cold storage; its "Settled after the builder check" section
-  binds)
+- Scope: stage 1 of cold storage, with no backend and no network; stage
+  2 (backends as output adapters) is a project of its own
 - Refines: [0027](0027-snapshot-at-the-start-of-each-segment.md) (the
   recovery steps; the oldest replayed `PREV_HASH` is anchored by the
   manifest), [0029](0029-retention-ttl-per-tenant.md) (live equals restart
@@ -101,7 +100,7 @@ default, `TenantLog(..., full_read=False)`):
 
 Segments older than H are opened but not read. The first reader of one
 (`read_series`, `replay` below the hot tail) recovers it strictly then
-(`TenantLog._file`): the spec's "verified when read".
+(`TenantLog._file`): cold segments are verified when read.
 
 ### Two modes, one recovery: `full_read`
 
@@ -126,6 +125,11 @@ as `ManifestEntry(start, end, chain_hash, compacted, physical_hash,
 newest_timestamp, size)` (`Snapshot.manifest`). `TenantLog` keeps the same
 list in memory (`TenantLog.manifest()`), and a roll writes it, plus the
 segment it closes, into the new segment's snapshot.
+
+It is a section of the snapshot, inside the WAL, not a file of its own:
+the project's rule is one source of truth plus derived files (ADR 0018),
+and a manifest file beside the segments would be a second stateful file
+to keep in step with them through every crash.
 
 - **The layout** (MANIFEST, the snapshot's last section): `COUNT u32`, then
   per entry `START u64 | END u64 | CHAIN_HASH 32 | FORM u8 | PHYSICAL_HASH 32
@@ -217,11 +221,12 @@ by time (`evict_before`, the TTL) stays; whichever drops more wins.
   cold), eviction by time (a sample's time says nothing about its segment,
   so a restart would hold other samples than live), or marks set at each
   roll (chosen): O(series) per roll, from memory.
-- **Why four, not the spec's two.** A deletion fact trims every held sample
-  written below its `end` (`SeriesRegistry.apply` of a `RetentionForced`,
-  `Series.forget`). Whether the one sample kept from before H goes with a
-  deleted segment is decided by its own LSN, `old_lsn`, which no mark
-  says. With it the trim is exact, live and on replay alike.
+- **Why four integers, not two marks alone.** A deletion fact trims
+  every held sample written below its `end` (`SeriesRegistry.apply` of a
+  `RetentionForced`, `Series.forget`). Whether the one sample kept from
+  before H goes with a deleted segment is decided by its own LSN,
+  `old_lsn`, which no mark says. With it the trim is exact, live and on
+  replay alike.
 - **The roll comes before retention** in `deliver`: the registry rolls,
   then `_retain` writes the deletion facts. So in the store's own flow no
   deletion lands between a series' new sample and the next roll; a
@@ -252,9 +257,8 @@ series to `(Sample, lsn)`).
   always at its series' newest time, and the encoder refuses one anywhere
   else. Options were a section of its own keyed by series again (8 bytes
   more per series, and a second sorted list to check against the first).
-- **Cost: about 17 bytes per series** (`HAS_SAMPLE` u8 plus two u64), not
-  the spec's estimate of 16: 1 byte for every series, 16 more for one that
-  holds a sample.
+- **Cost: about 17 bytes per series** (`HAS_SAMPLE` u8 plus two u64):
+  1 byte for every series, 16 more for one that holds a sample.
 - **Values as written**: the IEEE bits, so NaN payloads (staleness
   markers), -0.0 and the infinities come back as live had them.
 - **A series can have a time and no sample**: all its samples left with
@@ -299,16 +303,16 @@ where the manifest says, in its form and at its size. It trusts:
 - **a segment older than H replaced by another of the same size and
   form** (refused at start only inside the hot tail, which is read);
 - **the catalog's entries for segments older than H** (stray entries, or
-  entries that disagree with the segments; spec, "Settled after the
-  builder check" 9). The catalog can lag the log only in the active
-  segment, so the start's repair stays local;
+  entries that disagree with the segments; `verify` checks them). The
+  catalog can lag the log only in the active segment, so the start's
+  repair stays local;
 - **the older snapshots' HA sections and manifests** against the replay
   (ADR 0034 checked every one at every start);
-- **the HA seed**: H's snapshot's leader table, as every other snapshot
-  field is (spec, "Settled after the builder check" 5). The option rejected
-  was reading every older snapshot's HA section at start to hold the seed
-  to them, which costs the TTL-sized read this ADR removes; `verify` does
-  it instead;
+- **the HA seed**: H's snapshot's leader table, as it trusts every other
+  snapshot field (option (b) above: the start trusts local state, the full
+  check is a separate command). The option rejected was reading every
+  older snapshot's HA section at start to hold the seed to them, which
+  costs the TTL-sized read this ADR removes; `verify` does it instead;
 - **an unread `.col`'s records**: its physical hash and the chain through
   it. An unread `.col` is trusted to be the one its fact, or the manifest
   entry standing for that fact, names; a `.col` no fact names is refused,
@@ -467,7 +471,9 @@ returns a `VerifyReport(segments, start, end, sections_restored)`.
   refusing the pass and reading everything again (what this did first:
   beside a busy `ingest` every pass failed, and after three `verify` said
   "corrupted log", exit 65), trusting any file that went (an `rm` would
-  pass), or this, the spec's rule ("Settled after the builder check" 4).
+  pass), or this: a file that vanished or changed form is accepted only
+  when the log's facts, read again at the end, say it was deleted or
+  retired.
 - **The retry rule, for the rest.** A pass that fails (`WalCorrupted`,
   `FileNotFoundError`) is read again when a local read of the manifest,
   made before the pass and again after it, shows the log moved: the two

@@ -1,13 +1,12 @@
 """`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`
 and `python -m gregoreo verify --data <dir> [--config <dir>]`.
 
-The process's composition (spec 2026-12-12-disk-medium-design.md, "The
-entry point"): the tenant's config from `--config` (`load_config`), its log
-on a `DiskMedium` in `--data`, the store over both (`open_tenant_store`)
-with the `Refusing` notifier, the HTTP server (`serve`), and the segment
-compaction in the background (`disk_compactor`: a spawned child builds,
-the writer writes; spec 2026-12-12-segment-compaction-design.md). One
-tenant per process.
+The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
+tenant's config from `--config` (`load_config`), its log on a `DiskMedium` in
+`--data`, the store over both (`open_tenant_store`) with the `Refusing`
+notifier, the HTTP server (`serve`), and the segment compaction in the
+background (`disk_compactor`: a spawned child builds, the writer writes;
+docs/adr/0040). One tenant per process.
 
 Exit codes:
 - 0 after SIGTERM or SIGINT: the server stops, the store and then the

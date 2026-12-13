@@ -54,15 +54,15 @@ class Series:
       with the newest sample), and `old_lsn` that of `samples[0]` while
       `tail` is 1.
 
-    Why marks: the options for knowing which segment a held sample came
-    from were the LSN of every sample (eight bytes per sample, the memory
-    this exists to bound), reading the segment that leaves the hot tail
-    (I/O on the writer thread at every roll, and a remote read once old
-    segments move to cold storage), or these four ints per series. The spec
-    estimated two (one mark per boundary); the two LSNs make the trim by a
-    deletion fact exact ("every held sample with an LSN below its end"),
-    live and on replay alike: whether the one sample kept before H goes
-    with a deleted segment is decided by its own LSN, which no mark says.
+    Why marks: the options for knowing which segment a held sample came from
+    were the LSN of every sample (eight bytes per sample, the memory this
+    exists to bound), reading the segment that leaves the hot tail (I/O on the
+    writer thread at every roll, and a remote read once old segments move to
+    cold storage), or these four ints per series. Two marks alone (one per
+    boundary) would not do; the two LSNs make the trim by a deletion fact exact
+    ("every held sample with an LSN below its end"), live and on replay alike:
+    whether the one sample kept before H goes with a deleted segment is decided
+    by its own LSN, which no mark says.
     """
 
     id: SeriesId

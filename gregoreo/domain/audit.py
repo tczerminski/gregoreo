@@ -238,7 +238,7 @@ class HaConfigEntry:
 
 @dataclass(frozen=True, slots=True)
 class CheckQuarantinedEntry:
-    """A check was quarantined (docs/superpowers/specs/2026-12-11-problems-as-facts-design.md):
+    """A check was quarantined (docs/adr/0038):
     its identity, the LSN it failed at, the sample it was applying, the error.
 
     Wraps the fact whole, as ConfigEntry does, and not a copy of its fields:

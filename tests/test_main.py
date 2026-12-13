@@ -1,4 +1,4 @@
-"""`python -m gregoreo ingest`: the entry point (spec 2026-12-12-disk-medium-design.md).
+"""`python -m gregoreo ingest`: the entry point (docs/adr/0039).
 
 Two kinds of test. Those that call `main(argv)` in this process run in the
 coverage gate and reach every branch of gregoreo/__main__.py; the signal

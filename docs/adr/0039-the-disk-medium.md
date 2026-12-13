@@ -2,7 +2,6 @@
 
 - Status: Accepted
 - Date: 2026-12-12
-- Design: [the disk medium](../superpowers/specs/2026-12-12-disk-medium-design.md)
 - Refines: [0023](0023-core-first-over-a-storage-medium.md) (the disk
   medium it promised, and the crash model it is tested against),
   [0024](0024-tested-like-sqlite.md) (two more test levels below the
@@ -21,6 +20,23 @@ snapshots, no retention, no audit and no catalog. Everything ADRs 0025 to
 0031 promise was proven on the model and absent in production, and two log
 implementations had to be kept in step. The next projects (compacted
 segments, then cold storage) need real files.
+
+## Options
+
+- **A directory of `WriteAheadLog` files behind `Medium` (chosen).** What
+  the port was shaped for (ADR 0023): `WriteAheadLog` is already a disk
+  `RecordFile` with the memory one's rules.
+- **One big file with segments inside.** Retention could not delete
+  files, and freeing space in the middle of a file is a filesystem feature
+  gregoreo would have to rebuild.
+- **An embedded engine (SQLite, LMDB).** A second source of truth beside
+  the WAL, with a crash model that is not ours to test.
+- **`mmap` for writes.** When bytes become durable is then the kernel's
+  choice, not an explicit sync's, which breaks "acknowledged means
+  durable".
+
+POSIX only (create, unlink, directory fsync, `flock`): macOS and Linux run
+in CI; Windows is out of scope.
 
 ## Decision
 
@@ -99,8 +115,8 @@ append, cut a torn tail, refuse anything else (ADR 0003).
   tool's leftover is invisible to it, so `ingest` neither crashes on it nor
   deletes it. `open()` refuses a name outside the set (`ValueError`), so
   such a file can't be written either, and `../x` can't escape the
-  directory. The spec left "ignore or refuse" to the builder; refusing to
-  start would make a `.DS_Store` an outage.
+  directory. The option was refusing to start on one, which would make a
+  `.DS_Store` an outage.
 - **A closed handle refuses every call.** `close()` on a `WriteAheadLog`
   marks it closed before closing the fd, a second `close()` does nothing,
   and `end`, `append`, `read`, `recover` and `cut_tail` raise
@@ -348,9 +364,9 @@ server and the writer). One tenant per process.
    rotation (the classic "sync on roll, not on append" bug) fails it with
    "acknowledged batch N is gone", so LazyFS plus the rule have teeth.
 
-**A correction to the spec.** The spec said LazyFS "catches what the
-sweep above can't: how a real filesystem treats an unsynced directory
-entry". It does not. LazyFS models file data only: its `create`, `unlink`
+**What LazyFS does not catch.** It was expected to catch what the sweep
+above can't: how a real filesystem treats an unsynced directory entry. It
+does not. LazyFS models file data only: its `create`, `unlink`
 and `mkdir` pass straight through to the underlying filesystem, and it has
 no `fsyncdir` (FUSE turns the missing handler into success). A directory
 entry is durable the moment it is made, so a missing directory sync can't

@@ -1,9 +1,8 @@
 """The Compactor: a closed segment built in a child, written by the writer between batches.
 
-docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
-protocol: build, verify, commit" and "Compaction work reaches the writer as
-items on its queue, not as a timer". The store's steps (begin, write, commit)
-are tests/test_compaction_store.py's; here the Compactor drives them: a
+docs/adr/0040, "Who builds, who writes, who commits", with the work reaching
+the writer as posted items, never a timer. The store's steps (begin, write,
+commit) are tests/test_compaction_store.py's; here the Compactor drives them: a
 build in an executor (a spawn process in `ingest`; here mostly inline or a
 thread, for builds that don't pickle), then one posted writer item per step.
 
@@ -333,7 +332,7 @@ def test_one_job_at_a_time(tmp_path):
 
 
 def test_child_blocks_writer_answers(tmp_path):
-    # The spec's "No writer stall": a build that never returns. Every batch
+    # No writer stall (docs/adr/0040): a build that never returns. Every batch
     # is answered while it still blocks (the gate is opened only at the
     # end), and the segment stays a `.seg`. No clock: the order proves it.
     gate, entered = threading.Event(), threading.Event()

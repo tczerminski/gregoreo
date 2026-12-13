@@ -70,7 +70,7 @@ default-groups = ["dev", "bench"]
 
 [tool.ruff]
 line-length = 100
-# Plans and specs quote code; it is prose, not part of the build.
+# The docs quote code; it is prose, not part of the build.
 extend-exclude = ["docs"]
 
 [tool.ruff.lint]

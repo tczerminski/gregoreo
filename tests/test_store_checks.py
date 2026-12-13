@@ -209,13 +209,12 @@ def test_duplicate_check_names_are_rejected(path):
         store.subscribe(check())
 
 
-# Checks warm up from the hot tail (segment compaction spec, "Settled after
-# the revisit's builder check", first bullet: "'Hot tail' is by position,
-# and a restart follows the same rule"). A check warming up, by subscribe
-# or on a restart without a snapshot section, gets the samples of the last
-# two segments only: from `hot_tail_start()`, the newest closed segment's
-# start. Every definition and drop still reaches it, from wherever it is:
-# they say which series exist, not what they did.
+# Checks warm up from the hot tail (docs/adr/0040, "The hot tail": by position,
+# and a restart follows the same rule). A check warming up, by subscribe or on
+# a restart without a snapshot section, gets the samples of the last two
+# segments only: from `hot_tail_start()`, the newest closed segment's start.
+# Every definition and drop still reaches it, from wherever it is: they say
+# which series exist, not what they did.
 
 HOST_A = {"__name__": "cpu", "host": "a"}
 _SEGMENT = 160  # bytes of events per segment: four samples each

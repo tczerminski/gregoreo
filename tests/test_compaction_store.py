@@ -1,4 +1,4 @@
-"""The store runs compactions (docs/superpowers/specs/2026-12-12-segment-compaction-design.md).
+"""The store runs compactions (docs/adr/0040).
 
 TenantLog has the `.col` protocol (tests/test_tenant_log.py, and every crash
 of it in tests/test_compaction_crashes.py). Here the store drives it:
@@ -7,12 +7,12 @@ appends the SegmentCompacted fact (synced and audited, like RetentionForced)
 and retires the `.seg`, and `compaction_abort`. Each returns False once the
 job is cancelled: retention deleted its segment, or another is open.
 
-The claim under test is the spec's anti-goal "a second source of truth":
-compaction changes nothing observable. So besides the protocol's own
-tests, a never-compacting twin (tests/stores.py's KeepingLog) runs the
-same script, and a long time-lapse drives rolls, compaction, retention,
-drops, a check added mid-run and restarts together under a fake clock,
-checking at every simulated hour against a plain list of samples.
+The claim under test is that a `.col` is no second source of truth: compaction
+changes nothing observable. So besides the protocol's own tests, a
+never-compacting twin (tests/stores.py's KeepingLog) runs the same script, and
+a long time-lapse drives rolls, compaction, retention, drops, a check added
+mid-run and restarts together under a fake clock, checking at every simulated
+hour against a plain list of samples.
 """
 
 import copy

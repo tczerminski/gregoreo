@@ -382,7 +382,7 @@ class RecordBatch:
         False if its series has no sample at that time, in this batch or
         retained: then it is out of order, as before.
         """
-        # Why any retained time, not only the newest (the remote-write spec,
+        # Why any retained time, not only the newest (docs/adr/0033,
         # "Idempotent retries"): Prometheus resends a batch it got no 2xx
         # for, and a queue that is behind sends up to max_samples_per_send
         # (2000) samples covering several scrapes, so a resent batch holds

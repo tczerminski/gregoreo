@@ -1,6 +1,6 @@
 """Dropping series on an operator's command (docs/adr/0030).
 
-The spec in one line: a dropped series is gone from reads, checks and every
+The rule in one line: a dropped series is gone from reads, checks and every
 restart, and an alert it held open is closed by the drop, which says so.
 """
 

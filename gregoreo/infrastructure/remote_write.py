@@ -11,13 +11,13 @@ Fields read (everything else is skipped by wire type, see below):
     Label         name = 1, value = 2 (strings)
     Sample        value = 1 (fixed64, a double), timestamp = 2 (varint, int64)
 
-Why everything else is skipped, not refused: protobuf is made so that a
-reader ignores fields it does not know, by their wire type, and a sender may
-add fields at any time (Prometheus did: metadata = 3 on WriteRequest, exemplars
-= 3 on TimeSeries). Refusing them would break at the first new Prometheus.
-Native histograms (4) are counted, not decoded: the caller can tell the client
-how many were dropped, and decoding them would be code with no user (the spec
-lists them as out of scope).
+Why everything else is skipped, not refused: protobuf is made so that a reader
+ignores fields it does not know, by their wire type, and a sender may add
+fields at any time (Prometheus did: metadata = 3 on WriteRequest, exemplars = 3
+on TimeSeries). Refusing them would break at the first new Prometheus. Native
+histograms (4) are counted, not decoded: the caller can tell the client how
+many were dropped, and decoding them would be code with no user (docs/adr/0033
+lists them as not supported).
 
 Why hand-written, and not the `protobuf` package:
 - It is a runtime dependency the project does not have, and its full runtime

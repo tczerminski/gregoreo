@@ -1,13 +1,13 @@
 """`gregoreo verify`: the full read, read-only, beside `ingest`.
 
-The local recovery spec, "Settled after the builder check" 4: a start reads
-the hot tail and checks every older segment by name, form and size only.
-What that leaves unchecked (an older segment's records, its chain hash, a
-`.col`'s physical hash, the catalog against the older segments, every older
-snapshot's HA section and manifest) is read by `verify_log`, which is the
-full-read recovery (`TenantLog(full_read=True)`) under a read-only store,
-on a read-only medium: the tests' oracle, so it accepts exactly what a
-full-read start accepts (the differential below), and changes no byte.
+docs/adr/0042, "`gregoreo verify`": a start reads the hot tail and checks every
+older segment by name, form and size only. What that leaves unchecked (an older
+segment's records, its chain hash, a `.col`'s physical hash, the catalog
+against the older segments, every older snapshot's HA section and manifest) is
+read by `verify_log`, which is the full-read recovery
+(`TenantLog(full_read=True)`) under a read-only store, on a read-only medium:
+the tests' oracle, so it accepts exactly what a full-read start accepts (the
+differential below), and changes no byte.
 """
 
 import dataclasses

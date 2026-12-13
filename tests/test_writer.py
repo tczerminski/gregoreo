@@ -948,8 +948,7 @@ def test_concurrent_parses_share_the_cache_safely():
 #
 # `Writer.post` queues an item the writer thread runs in order with batches:
 # what the Compactor uses to write a `.col` between batches with no timer
-# (docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "Compaction
-# work reaches the writer as items on its queue").
+# (docs/adr/0040: work reaches the writer as posted items, never a timer).
 
 
 class _Calls:

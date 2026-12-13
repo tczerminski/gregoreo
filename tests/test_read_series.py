@@ -1,20 +1,19 @@
 """The read API: a series over a time range, from segments in either form.
 
-docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The read
-API". `TenantLog.read_series(series_ids, start_ts, end_ts)` reads the
-retained segments oldest first: a `.seg` by scanning it, a `.col` through
-its index, decoding only the blocks whose time range overlaps the read's.
-`TimeSeriesStore.read_series(matcher, start_ts, end_ts)` resolves the
-matcher through the registry (dropped series are not in it) and answers
-what a store restarted now would: nothing past the TTL (live equals
-restart, ADR 0029).
+docs/adr/0040, "The read API". `TenantLog.read_series(series_ids, start_ts,
+end_ts)` reads the retained segments oldest first: a `.seg` by scanning it, a
+`.col` through its index, decoding only the blocks whose time range overlaps
+the read's. `TimeSeriesStore.read_series(matcher, start_ts, end_ts)` resolves
+the matcher through the registry (dropped series are not in it) and answers
+what a store restarted now would: nothing past the TTL (live equals restart,
+ADR 0029).
 
-The claim under test is the spec's anti-goal "a second source of truth":
-the form a segment is in changes no read. So the differential below is
-three-way, so that it doesn't only compare the read code
-with itself: the same store before and after compacting, the store
-against its never-compacting twin (tests/stores.py's KeepingLog), and both
-against a plain list of the samples written.
+The claim under test is that a `.col` is no second source of truth: the form a
+segment is in changes no read. So the differential below is three-way, so that
+it doesn't only compare the read code with itself: the same store before and
+after compacting, the store against its never-compacting twin
+(tests/stores.py's KeepingLog), and both against a plain list of the samples
+written.
 """
 
 import dataclasses

@@ -22,12 +22,12 @@ def open_tenant_store(
 ) -> TimeSeriesStore:
     """The composition root: a tenant's store over a medium, recovered on construction.
 
-    `TenantLog` over `medium` (a `DiskMedium` in production, docs/superpowers/
-    specs/2026-12-12-disk-medium-design.md): segments of `config.segment_size`,
-    the series catalog, a snapshot at each segment's start and the audit log
-    (docs/adr/0025, 0027, 0031). `config.retention` is the TTL and disk limit
-    (docs/adr/0029), `config.ha` the HA pairs policy (docs/adr/0034), and
-    `config.checks` the projections the store runs, before `projections`.
+    `TenantLog` over `medium` (a `DiskMedium` in production, docs/adr/0039):
+    segments of `config.segment_size`, the series catalog, a snapshot at each
+    segment's start and the audit log (docs/adr/0025, 0027, 0031).
+    `config.retention` is the TTL and disk limit (docs/adr/0029), `config.ha`
+    the HA pairs policy (docs/adr/0034), and `config.checks` the projections
+    the store runs, before `projections`.
 
     A config other than the one the log last applied recovers as on the
     model: the store writes a ConfigApplied for changed checks, and a new

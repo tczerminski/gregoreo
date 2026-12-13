@@ -1,11 +1,11 @@
 """A start reads only local state: the catalog, the audit and the hot tail.
 
-The local recovery spec, "Recovery" (Design 4): a start replays from the
-hot tail's start (the newest closed segment, H), reads only H and the
-active segment (A), and checks every older segment against the manifest
-in A's snapshot, advanced by the facts after it, by name, form and size,
-without reading it. What it can't see without reading (a segment replaced
-by another of the same size, outside the hot tail) is `verify`'s job.
+docs/adr/0042, "The local start, step by step": a start replays from the hot
+tail's start (the newest closed segment, H), reads only H and the active
+segment (A), and checks every older segment against the manifest in A's
+snapshot, advanced by the facts after it, by name, form and size, without
+reading it. What it can't see without reading (a segment replaced by another of
+the same size, outside the hot tail) is `verify`'s job.
 
 The oracle is the full read (`TenantLog(full_read=True)`): today's
 recovery, which reads every retained segment. A local start answers as it

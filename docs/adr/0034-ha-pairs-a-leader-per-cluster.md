@@ -4,7 +4,6 @@
   (the seed is the hot tail's snapshot; the check of every snapshot moves
   to `verify`)
 - Date: 2026-12-11
-- Design: [remote write](../superpowers/specs/2026-12-11-remote-write-design.md)
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (a second configuration recorded in the log),
   [0027](0027-snapshot-at-the-start-of-each-segment.md) (the snapshot carries
@@ -60,7 +59,12 @@ None of these is a Kubernetes cluster, a replica or shard of gregoreo itself
 How a cluster label without a replica label is treated, while HA is on:
 
 - **(a) Rejected (chosen).** Every accepted sample that carries the cluster
-  label then came through the HA filter.
+  label then came through the HA filter. That is what replay needs:
+  `last_seen` is in no event (only in the snapshot's leader table), and
+  replay moves it by the accepted samples whose series carry the cluster
+  label, so they must be exactly the samples the live path counted. It is
+  also why the cluster label stays on the series and only the replica
+  label is removed.
 - **(b) Let through, with HA series marked in the log.** This is a flag in
   the series definition: a change to the catalog format, more decoders and
   more refusals.
@@ -166,8 +170,7 @@ never stored is `__x__`.
   replays every event after it**, never restoring them from the newest
   snapshot as it does checks. Options were the newest (faster, but
   `last_seen` would still need the samples before it, and nothing would
-  check that the log's changes lead to it) or the oldest (chosen, the
-  spec's): one path, `apply` and `observe`, live and on replay. The cost is
+  check that the log's changes lead to it) or the oldest (chosen): one path, `apply` and `observe`, live and on replay. The cost is
   an `observe` per replayed sample. The `EventLog` port gained
   `first_snapshot()`, valid once `recover()` was called; a log without
   snapshots (the single-file WAL, removed by ADR 0039; the benchmark's) gives None and replays
@@ -228,8 +231,8 @@ change:
   `first_snapshot()` is the first *replayed* segment's snapshot: H's in a
   local start, the oldest retained one's in a full read. The store seeds
   the leaders from it and replays every change and sample after it, as
-  before. The seed is **trusted**, as every other snapshot field is (spec,
-  "Settled after the builder check" 5): nothing a local start reads can
+  before. The seed is **trusted**, as every other snapshot field is (ADR
+  0042, "What a local start trusts"): nothing a local start reads can
   contradict it, because the changes that led to it are in segments it
   doesn't read. The option rejected was reading every older snapshot's HA
   section at start to hold the seed to them: the TTL-sized read local

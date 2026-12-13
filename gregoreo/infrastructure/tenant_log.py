@@ -58,8 +58,8 @@ from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrup
 
 _SEGMENT_PREFIX, _SEGMENT_SUFFIX = "wal/", ".seg"
 # A compacted segment: the same segment in its other form, beside the `.seg`
-# only while it is written and committed (segment compaction spec, "The
-# compacted segment replaces the WAL segment file").
+# only while it is written and committed (docs/adr/0040: a `.col` replaces
+# its `.seg`, it is not a second source of truth).
 _COL_SUFFIX = ".col"
 _CATALOG_PREFIX, _CATALOG_SUFFIX = "series.", ".catalog"
 # A catalog entry: WAL_LSN, then the definition as the WAL stores it
@@ -444,13 +444,12 @@ class TenantLog:
         # refuse to delete it. Only the writer knows it has audited a write
         # that had nothing to audit.
         self._audited = 0
-        # Segment compaction (docs/superpowers/specs/2026-12-12-segment-
-        # compaction-design.md). `_files` holds each retained segment's file
-        # in whichever form holds it; `_cols`, the starts held as a `.col`.
-        # Options were a second dict of `.col` files (every reader would look
-        # in two places, and the order of segments would live in two dicts)
-        # or one file per segment plus this set: what reads a segment asks
-        # its form once (_logical).
+        # Segment compaction (docs/adr/0040). `_files` holds each retained
+        # segment's file in whichever form holds it; `_cols`, the starts held
+        # as a `.col`. Options were a second dict of `.col` files (every reader
+        # would look in two places, and the order of segments would live in two
+        # dicts) or one file per segment plus this set: what reads a segment
+        # asks its form once (_logical).
         self._cols: set[int] = set()
         # Retained segments a durable SegmentCompacted names: compacted for
         # good, so never compactable again, whichever form holds them (a
@@ -511,18 +510,17 @@ class TenantLog:
         # called: every retained segment with `full_read`, else [H, A]
         # ([A] with no closed segment). What `replay_starts` gives the store.
         self._replayed: list[int] = []
-        # Retained segments opened but never read: those a local start
-        # skips. Their file is recovered (strictly, as a closed segment) the
-        # first time anything reads it (_file): `replay` below the hot tail,
-        # read_series. Not retention's delete, which deletes it unread.
-        # Options were reading them at the start anyway (what a local start
-        # exists not to do), seeding each file's end from the manifest (a
-        # second way to know where a file ends, trusted where the medium's
-        # own read checks every record) or this, "verified when read" (the
-        # spec's Intent): damage to its frames, CRCs or header is found by
-        # the first reader, as WalCorrupted, rather than at the start; to
-        # its contents past that (a `.col`'s physical hash, the chain), by
-        # `verify` alone.
+        # Retained segments opened but never read: those a local start skips.
+        # Their file is recovered (strictly, as a closed segment) the first
+        # time anything reads it (_file): `replay` below the hot tail,
+        # read_series. Not retention's delete, which deletes it unread. Options
+        # were reading them at the start anyway (what a local start exists not
+        # to do), seeding each file's end from the manifest (a second way to
+        # know where a file ends, trusted where the medium's own read checks
+        # every record) or this, "verified when read" (docs/adr/0042): damage
+        # to its frames, CRCs or header is found by the first reader, as
+        # WalCorrupted, rather than at the start; to its contents past that (a
+        # `.col`'s physical hash, the chain), by `verify` alone.
         self._unread: set[int] = set()
         # Recovery only, local: the active snapshot's manifest entries of the
         # segments it doesn't read, what _settle_forms trusts their form by.
@@ -833,8 +831,8 @@ class TenantLog:
 
     def hot_tail_start(self) -> int:
         """The start of the newest closed segment, or of the active one if none is
-        closed: the hot tail, what checks warm up from (segment compaction spec,
-        "Hot tail is by position")."""
+        closed: the hot tail, what checks warm up from (docs/adr/0040, "The hot
+        tail": by position)."""
         starts = list(self._files)
         return starts[-2] if len(starts) > 1 else starts[-1]
 
@@ -896,12 +894,14 @@ class TenantLog:
         """Append (type, payload) records, as the builder made them, to the open `.col`.
 
         In slices, between batches, so no batch waits behind a whole
-        segment's writes (the spec's protocol, step 3). Nothing after
+        segment's writes (docs/adr/0040, "Who builds, who writes, who
+        commits"). Nothing after
         COL_END: ValueError, before anything of the slice is written.
 
         Each append is synced, as every append on the medium is (one sync
         per record, docs/adr/0003): the medium has no unsynced append, and
-        the spec's "no new medium capability" keeps it so. Options were an
+        the `.col` is a record file so as to need no new medium capability
+        (docs/adr/0040). Options were an
         unsynced append plus one sync at the seal (a capability both media,
         FileOps and the sweeps would have to model) or this, which costs a
         sync per `.col` record: 13 to 14 for an 8 MiB segment of real data
@@ -983,8 +983,8 @@ class TenantLog:
         through its `.col` (compacted.expand) from then on. ValueError, deleting
         nothing, otherwise.
 
-        The spec's order, which every crash point must survive: the `.col`
-        complete and synced, then the fact, then the delete. Checked here,
+        The order (docs/adr/0040), which every crash point must survive: the
+        `.col` complete and synced, then the fact, then the delete. Checked here,
         not left to the caller: a `.seg` deleted before its fact is durable
         leaves a `.col` that recovery refuses (no fact says it holds).
         """
@@ -1090,15 +1090,14 @@ class TenantLog:
         # bring its series back from the catalog's definitions (docs/adr/0030).
         #
         # A `.col` is skimmed, not expanded (compacted.skim): its definitions
-        # and drops from RECORDS and FRAME, no block decoded. Retention runs
-        # on the writer thread, and deleting an 8 MiB segment's `.col` took
-        # 1.66 s there expanded, 0.12 s skimmed, and 0.31 s as a `.seg`
-        # (docs/adr/0040, "Measurements").
-        # Options were expanding it (every block checked, at that stall per
-        # deleted segment: the spec's anti-goal, a late alert) or this: the
-        # physical hash still catches damage anywhere in the file, and a
-        # block that is forged past it is deleted here anyway (see
-        # compacted.skim for what that leaves).
+        # and drops from RECORDS and FRAME, no block decoded. Retention runs on
+        # the writer thread, and deleting an 8 MiB segment's `.col` took 1.66 s
+        # there expanded, 0.12 s skimmed, and 0.31 s as a `.seg`
+        # (docs/adr/0040, "Measurements"). Options were expanding it (every
+        # block checked, at that stall per deleted segment: a late alert, which
+        # compaction must never cause) or this: the physical hash still catches
+        # damage anywhere in the file, and a block that is forged past it is
+        # deleted here anyway (see compacted.skim for what that leaves).
         #
         # A `.seg` is streamed, and only its events other than samples are
         # kept: a list of every decoded sample would take some 264 bytes
@@ -1137,13 +1136,13 @@ class TenantLog:
             raise RuntimeError(
                 f"segment {start} has definitions or drops the catalog lacks: {uncataloged}"
             )
-        # Retention wins over compaction (spec, "Every closed segment but
-        # the newest is compacted"). Both forms go, in the order recovery
-        # accepts after a crash between the two deletes: the form that
-        # doesn't hold the segment first. Without its fact that is the
-        # `.col` (a `.col` left alone, no fact, is refused); with the fact
-        # durable but the `.seg` not yet retired, the `.seg` (a fact left
-        # without its `.col` is refused), so it is retired first.
+        # Retention wins over compaction (docs/adr/0040, "Retention cancels an
+        # open job"). Both forms go, in the order recovery accepts after a
+        # crash between the two deletes: the form that doesn't hold the segment
+        # first. Without its fact that is the `.col` (a `.col` left alone, no
+        # fact, is refused); with the fact durable but the `.seg` not yet
+        # retired, the `.seg` (a fact left without its `.col` is refused), so
+        # it is retired first.
         c = self._compaction
         if c is not None and c.start == start:
             if start in self._facts:
@@ -1403,7 +1402,7 @@ class TenantLog:
         # `full_read=True`) does: an older segment's records (its frames,
         # its chain hash, a `.col`'s physical hash), so one replaced by
         # another of the same size passes the start; the catalog against
-        # the older segments (spec, "Settled after the builder check" 9);
+        # the older segments (docs/adr/0042, "What a local start trusts");
         # and every older snapshot's HA section and manifest against the
         # replay (docs/adr/0034). The hot tail's are checked as before.
         retained = list(self._files)
@@ -1421,8 +1420,8 @@ class TenantLog:
         # newest sample from it before it replays, and _replay checks every
         # leader change from it. Strictly, as _replay reads a closed segment;
         # only its head is read here. In a local start that is H's: the HA
-        # seed is trusted as every other snapshot field is (spec, "Settled
-        # after the builder check" 5), and `verify` checks it against the
+        # seed is trusted as every other snapshot field is (docs/adr/0042,
+        # "What a local start trusts"), and `verify` checks it against the
         # snapshots before it.
         first = self._replayed[0]
         if first == next(reversed(self._files)):
@@ -1833,7 +1832,7 @@ class TenantLog:
     ) -> str:
         """Which form holds segment `start`: "seg" or "col"; WalCorrupted if neither may.
 
-        The spec's "Recovery": a durable SegmentCompacted says the `.col`
+        docs/adr/0040, "Recovery": a durable SegmentCompacted says the `.col`
         holds, and then it must be there, whole and the one the fact names (its
         physical hash); without one, the `.seg` holds, and a `.col` without a
         `.seg` is what no crash of ours leaves (the `.seg` goes only after the
@@ -2167,7 +2166,7 @@ class TenantLog:
         retained segments with `start_ts <= timestamp < end_ts` (empty when
         `start_ts >= end_ts`): segments oldest first; within a segment by
         series id ascending, a series' samples in log order. The read API of
-        the segment compaction spec, whatever form each segment is in.
+        docs/adr/0040, whatever form each segment is in.
 
         A `.col` is read through its index (compacted.read_tail): only the
         blocks of these series whose time range overlaps the read's are read

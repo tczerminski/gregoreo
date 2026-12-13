@@ -1,11 +1,11 @@
 """`kill -9` a real `ingest` at seeded random moments; every restart must recover.
 
-spec 2026-12-12-disk-medium-design.md, "Crash tests by killing a process".
-One sender POSTs batches, one at a time, while the process rolls tiny
-segments (`segment_size` 1024) and runs retention after each roll (a TTL of
-2 s, so segments are deleted while the test runs). At a random moment the
-process is killed with SIGKILL, and started again: recovery must succeed (it
-binds and answers), and the log must keep the acknowledgement rule:
+docs/adr/0039, "Four test levels", level 3. One sender POSTs batches, one at a
+time, while the process rolls tiny segments (`segment_size` 1024) and runs
+retention after each roll (a TTL of 2 s, so segments are deleted while the test
+runs). At a random moment the process is killed with SIGKILL, and started
+again: recovery must succeed (it binds and answers), and the log must keep the
+acknowledgement rule:
 
 - every batch that got a 204 is present, unless retention may have deleted
   it: then it is stamped before the TTL, and the missing ones are a prefix;
@@ -22,16 +22,16 @@ mid-retention, and (the kills in STARTUP_KILLS, which land before ingest is
 bound) mid-recovery. Each phase sends to series of its own (`h{phase}-{h}`),
 so older ones age out and retention drops them.
 
-Segment compaction runs as in production: a spawned child builds each
-closed segment's `.col`, the writer appends it between batches and commits
-it (segment compaction spec). With 1 KiB segments every few batches roll,
-so kills land mid-build, mid-slice, mid-commit and among `.col` files
-retention deletes; recovery must accept every one of those states. The
-kills in COL_KILLS wait until a `.col` is on disk that the previous kill
-did not find, so a compaction committed (or began) in this very run: a
-condition, not a sleep, since a spawned child's start takes as long as the
-machine makes it. `kills_with_new_col` counts the kills that found such a
-`.col`; a `.col` left over from an earlier run proves nothing.
+Segment compaction runs as in production: a spawned child builds each closed
+segment's `.col`, the writer appends it between batches and commits it
+(docs/adr/0040). With 1 KiB segments every few batches roll, so kills land
+mid-build, mid-slice, mid-commit and among `.col` files retention deletes;
+recovery must accept every one of those states. The kills in COL_KILLS wait
+until a `.col` is on disk that the previous kill did not find, so a compaction
+committed (or began) in this very run: a condition, not a sleep, since a
+spawned child's start takes as long as the machine makes it.
+`kills_with_new_col` counts the kills that found such a `.col`; a `.col` left
+over from an earlier run proves nothing.
 
 Not tested with a real process: a second ingest started while the first
 drains after a fail-stop. It needs a filesystem that fills up on command,

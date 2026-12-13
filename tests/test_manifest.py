@@ -1,12 +1,12 @@
 """Every deletion is a fact first; the manifest of closed segments is derivable at every LSN.
 
-The local recovery spec, "Settled after the builder check" 2 and 3: each
-segment's snapshot names the closed segments retained when it was written
-(the manifest), and every deletion of a segment (TTL, a disk limit, the
-retire of a compacted `.seg`) is a durable fact before the file goes. So
-at any LSN the manifest is the newest snapshot's, advanced by the facts
-after it, and it matches the files on the medium. A start can then check
-the files against it instead of reading them; recovery here still reads
+docs/adr/0042, "The manifest: a snapshot section" and "Every deletion is a fact
+before its file goes": each segment's snapshot names the closed segments
+retained when it was written (the manifest), and every deletion of a segment
+(TTL, a disk limit, the retire of a compacted `.seg`) is a durable fact before
+the file goes. So at any LSN the manifest is the newest snapshot's, advanced by
+the facts after it, and it matches the files on the medium. A start can then
+check the files against it instead of reading them; recovery here still reads
 everything, and refuses a log whose manifest, facts and files disagree.
 """
 

@@ -1,9 +1,7 @@
 """Segment compaction in the background of `ingest`: built in a child, written by the writer.
 
-docs/superpowers/specs/2026-12-12-segment-compaction-design.md, "The
-protocol: build, verify, commit", "Decided with the user" (who builds and
-who commits) and "Compaction work reaches the writer as items on its queue,
-not as a timer".
+docs/adr/0040, "Who builds, who writes, who commits", including why the work
+reaches the writer as posted items, never a timer.
 
 A job, for the segment `store.compactable()` names:
 
@@ -81,14 +79,13 @@ TIMEOUT_S = 600.0
 # that backlog.
 RETRY_AFTER_S = 60.0
 
-# How much of a `.col` one posted item appends: what a batch may wait
-# behind (the spec's "a few hundred KiB per gap between batches"). Each
-# record is synced on its own (ADR 0039: every append is), so 256 KiB is
-# four 64 KiB records, four fsyncs between two batches (a few ms each on
-# Linux, more with F_FULLFSYNC on macOS). Smaller: a batch waits less, and
-# a `.col` takes more gaps (and more queue round trips) to write; larger:
-# fewer gaps, a longer wait for whoever comes next. A slice holds at least
-# one record, so any value makes progress.
+# How much of a `.col` one posted item appends: what a batch may wait behind (a
+# few hundred KiB per gap between batches). Each record is synced on its own
+# (ADR 0039: every append is), so 256 KiB is four 64 KiB records, four fsyncs
+# between two batches (a few ms each on Linux, more with F_FULLFSYNC on macOS).
+# Smaller: a batch waits less, and a `.col` takes more gaps (and more queue
+# round trips) to write; larger: fewer gaps, a longer wait for whoever comes
+# next. A slice holds at least one record, so any value makes progress.
 SLICE_BYTES = 256 << 10
 
 
@@ -125,17 +122,17 @@ def _exit_with_parent() -> None:  # pragma: no cover (runs in the spawned child 
 def spawn_pool() -> ProcessPoolExecutor:
     """The default executor: one worker process, started by spawn.
 
-    Why a process: the build is CPU work in Python; a thread in `ingest`
-    would hold the GIL against the writer (the spec's rejected "background
-    thread", ADR 0032's reason). Why one worker: one job runs at a time (a
+    Why a process: the build is CPU work in Python; a thread in `ingest` would
+    hold the GIL against the writer (a background thread was rejected for ADR
+    0032's reason, docs/adr/0040). Why one worker: one job runs at a time (a
     store has one compaction open at most), and a second process would only
-    hold memory. Why spawn, not fork (or 3.14's default on POSIX,
-    forkserver): a fork copies `ingest` mid-flight (its threads' locks, the
-    store's memory) into the child; spawn starts a fresh interpreter that
-    imports only what the build needs. It costs a start of the interpreter
-    (some 100 ms) once per pool, not per job: the worker stays for the next
-    one. Options were `subprocess` with a pipe of our own framing (one
-    interpreter start per job, and a protocol to write) or this.
+    hold memory. Why spawn, not fork (or 3.14's default on POSIX, forkserver):
+    a fork copies `ingest` mid-flight (its threads' locks, the store's memory)
+    into the child; spawn starts a fresh interpreter that imports only what the
+    build needs. It costs a start of the interpreter (some 100 ms) once per
+    pool, not per job: the worker stays for the next one. Options were
+    `subprocess` with a pipe of our own framing (one interpreter start per job,
+    and a protocol to write) or this.
 
     The start itself happens on the writer thread: the pool starts its
     worker at the first `submit`, which `maybe_start` makes there, once per

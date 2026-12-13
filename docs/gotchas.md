@@ -457,9 +457,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   disk failing, and it is fail-stop (exit 70) like any other.
 - **Where:** `gregoreo/infrastructure/compactor.py` (`TIMEOUT_S`,
   `RETRY_AFTER_S`, `maybe_start`, `_given_up`), ADR [0040](adr/0040-compacted-segments.md) ("Who builds, who
-  writes, who commits"), segment compaction spec
-  ("The protocol", "Compaction work reaches the writer as items on its
-  queue"); `test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay`.
+  writes, who commits": the protocol, and work reaching the writer as
+  posted items, never a timer);
+  `test_a_segment_that_always_fails_holds_back_the_backlog_with_a_warning_per_delay`.
 
 ### `ingest` runs a second Python process
 
@@ -476,8 +476,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Why:** building a `.col` is CPU work in Python; on a thread of `ingest` it
   would hold the GIL against the writer, which would make alerts late. A
   fork would copy `ingest` mid-flight; spawn starts a clean interpreter.
-- **Where:** `gregoreo/infrastructure/compactor.py` (`spawn_pool`), segment
-  compaction spec ("Who builds and who commits"), ADR [0040](adr/0040-compacted-segments.md).
+- **Where:** `gregoreo/infrastructure/compactor.py` (`spawn_pool`), ADR
+  [0040](adr/0040-compacted-segments.md) ("Who builds, who writes, who commits").
 
 ### Every append is synced, and a compacted segment costs one fsync per record
 

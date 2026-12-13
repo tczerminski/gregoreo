@@ -1,4 +1,4 @@
-"""A power cut at every system call of a store on disk (spec 2026-12-12-disk-medium).
+"""A power cut at every system call of a store on disk (docs/adr/0039).
 
 The memory model's sweeps (tests/faults.py) prove TenantLog's rules over
 MemoryMedium; they can't see DiskMedium's own calls: a create whose
