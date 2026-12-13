@@ -10,8 +10,9 @@ set does:
 - the rest per job and metric (1/200 of the series);
 
 and of those, 60% plain thresholds (0.9, 0.95 or 1.2), 25% thresholds with
-for_duration and resolve_for of 5, 15 or 30 s, 15% 3-of-5 checks. The first
-check, c000, is always a global threshold at 0.9 with for_duration=0: latency
+debounce and resolve_debounce of 5, 15 or 30 s, 15% thresholds with a
+debounce of 3 samples (they fire on the 3rd one in a row). The first
+check, c000, is always a global threshold at 0.9 with no debounce: latency
 and misses are read from it, so they stay pure detection in every scenario.
 """
 
@@ -20,7 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from bench.workload import JOBS, METRICS, THRESHOLD, Workload
-from gregoreo.domain.checks import NOfMCheck, SeriesCheck, ThresholdCheck
+from gregoreo.domain.checks import Duration, Samples, SeriesCheck, ThresholdCheck
 
 MATCHER = {"job": "bench"}
 REFERENCE_CHECK = "c000"
@@ -38,7 +39,7 @@ class Rule:
 
 
 def make_checks(k: int) -> list[ThresholdCheck]:
-    """K identical checks matching every series, for_duration=0."""
+    """K identical checks matching every series, no debounce."""
     return [
         ThresholdCheck(f"c{i:03d}", MATCHER, threshold=THRESHOLD, independent_by=PER_SERIES)
         for i in range(k)
@@ -76,13 +77,17 @@ def make_rules(workload: Workload, k: int) -> list[Rule]:
                 name,
                 matcher,
                 threshold=THRESHOLD,
-                for_duration=hold,
-                resolve_for=hold,
+                debounce=Duration(hold),
+                resolve_debounce=Duration(hold),
                 independent_by=PER_SERIES,
             )
         else:
-            check = NOfMCheck(
-                name, matcher, threshold=THRESHOLD, n=3, m=5, independent_by=PER_SERIES
+            check = ThresholdCheck(
+                name,
+                matcher,
+                threshold=THRESHOLD,
+                debounce=Samples(3),
+                independent_by=PER_SERIES,
             )
         rules.append(Rule(check, matcher))
     return rules

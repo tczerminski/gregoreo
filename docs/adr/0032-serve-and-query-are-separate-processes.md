@@ -228,13 +228,15 @@ escalations and acknowledgements. It reads the decisions from the WAL's
 tail, the active segment included, so this needs decisions to be WAL
 events first (ADR 0031's amendment of 2026-12-13).
 
-Why, above all: the clock. `ingest` runs on data time only. Checks take
-time from the samples, so replay gives the same decisions (ADR 0005).
+Why, above all: the clock. Checks in `ingest` run on data time only: they
+take time from the samples, so replay gives the same decisions (ADR 0005).
+The wall clock may decide only which facts are written to the log (ADR
+0044, "Decision 5"); a check sees wall time only as a fact's content.
 Delivery and everything planned after it run on the wall clock: "nobody
 acknowledged in 10 minutes, page the next person" is a timer. Timers are
 not allowed in the checks. In one process, the two clocks would mix. With
-`deliver` apart, all of `ingest` stays deterministic and every wall-clock
-timer lives in `deliver`. Also:
+`deliver` apart, the checks in `ingest` stay deterministic and every
+wall-clock timer lives in `deliver`. Also:
 
 - **Failures stay apart.** A slow webhook, TLS, retries or a hung pager
   service cannot touch the write path.
@@ -243,6 +245,37 @@ timer lives in `deliver`. Also:
   A separate process is the strongest isolation: a bug or a leak in one
   cannot stop `ingest`.
 - **Memory.** Pending notifications and notifier state leave `ingest`.
+
+Note (2026-12-13): timers live in `deliver`, but the check side never
+runs one. `deliver` reports wall-clock ticks to `ingest` as events ("the
+wall clock read T", for example every 10 s per tenant), and escalation is
+a check over delivery facts timed by those ticks, not a timer in
+`deliver` (ADR [0044](0044-the-check-language-and-the-config-compiler.md),
+"Decision 5: wall-clock ticks"). In three layers:
+
+- **Principle:** the wall clock may decide only which facts are written
+  to the log: admitting a sample at the gate (ADR 0029), a TTL
+  `SeriesDropped`, a wall-clock tick from `deliver`. Every decision
+  computed from the log (check phases, alerts, notifications) reads no
+  clock; a check sees wall time only as the content of a fact, such as
+  the `at` of a `SeriesDropped`, never as a clock reading. The read-side
+  retention bound and RAM eviction read the clock too, but they are
+  storage, not decisions.
+- **Today:** the TTL series drop is still decided inside `ingest` at a
+  roll, by the wall clock, and it can resolve a firing alert
+  (`Cause.SERIES_DROPPED`); the same pass deletes segments by the TTL,
+  and `ingest` evicts RAM by the clock. A temporary exception.
+- **Target (planned, 2026-12-13):** TTL series drops, segment deletion
+  and RAM eviction move to `compact`, which reports the drops to
+  `ingest` to record as `SeriesDropped`, as with `deliver`'s ticks; the
+  read-side bound goes to `query`. `ingest` keeps the admission gate and
+  the `at` stamp on the facts it writes; otherwise the wall clock lives
+  only in the edge processes, `deliver` for human time and `compact` for
+  storage time (ADR 0044, "Decision 5").
+
+Replay and backtest of escalation stay deterministic. The principle:
+anything that influences a decision is a fact in the log, the wall clock
+included.
 
 The costs:
 

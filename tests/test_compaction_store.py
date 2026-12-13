@@ -27,7 +27,7 @@ from hypothesis import strategies as st
 from gregoreo import open_memory_store, open_tenant_store, verify_log
 from gregoreo.config import Config, Retention
 from gregoreo.domain import RetentionForced, SampleAppended, SegmentCompacted
-from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Debounce, Duration, Samples, ThresholdCheck
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import (
     AUDIT,
@@ -643,16 +643,27 @@ def _value(host: int, t: int) -> float:
     return ((t // _SCRAPE + 17 * host) % 240) * 0.5
 
 
-def _hot():
+# The hot check's debounces in the fixed runs: two scrapes to fire, one to
+# resolve, in data time. The drawn runs draw them (DEBOUNCES).
+_HOT_DEBOUNCES: tuple[Debounce, Debounce] = (Duration(_SCRAPE * 2), Duration(_SCRAPE))
+
+
+def _hot(debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES):
+    debounce, resolve_debounce = debounces
     return ThresholdCheck(
-        "hot", CPU, 110.0, for_duration=_SCRAPE * 2, resolve_for=_SCRAPE, independent_by=["host"]
+        "hot",
+        CPU,
+        110.0,
+        debounce=debounce,
+        resolve_debounce=resolve_debounce,
+        independent_by=["host"],
     )
 
 
 def _flap():
     # The check added mid-run: it warms up from the hot tail, with every
     # older segment compacted.
-    return NOfMCheck("flap", CPU, 115.0, n=2, m=3, independent_by=["host"])
+    return ThresholdCheck("flap", CPU, 115.0, debounce=Samples(2), independent_by=["host"])
 
 
 class Forced:
@@ -686,6 +697,7 @@ class TimeLapse:
         max_disk_bytes: int | None = None,
         seed: int = 0,
         reopen_every: int = 1,
+        debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES,
     ) -> None:
         self.ttl = ttl
         # Every how many checkpoints `latest` is compared with a store reopened
@@ -706,7 +718,7 @@ class TimeLapse:
         # The same seed: both fail on the same calls, as long as both are
         # called alike, which the equal pending lists below check.
         self.notifiers = [snap.Notifier(seed, rate=0.02), snap.Notifier(seed, rate=0.02)]
-        self.checks = [_hot]
+        self.checks = [functools.partial(_hot, debounces)]
         self.model: dict[tuple, list[tuple[int, float]]] = {}
         # Every segment the subject ever had, by start, as last seen: what
         # retention may have deleted since.
@@ -1327,30 +1339,45 @@ LIMITS = st.one_of(
 )
 
 
-@given(hours=hours_drawn(), limit=LIMITS)
+# The hot check's (debounce, resolve_debounce), each drawn from the fixed
+# runs' data time or a count of 1 to 4 samples: every restart, compaction and
+# deletion then also meets count windows, carried across restarts in the
+# snapshot. A count of 1 is the same as no wait, so it is drawn as well.
+_DEBOUNCE = st.one_of(st.sampled_from(_HOT_DEBOUNCES), st.integers(1, 4).map(Samples))
+DEBOUNCES = st.tuples(_DEBOUNCE, _DEBOUNCE)
+
+
+@given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_time_lapse_drawn(hours, limit):
+def test_time_lapse_drawn(hours, limit, debounces):
     # The time-lapse under drawn scripts: a TTL of two hours and 16 KiB
     # segments, so eight hours hold four TTLs and some thirty rolls; and a
     # disk limit, when drawn, small enough to force deletions within the
     # TTL (each a RetentionForced the twin must write alike). Fifteen examples
     # of eight hours keep it to a few seconds; the fixed run above is the
     # long one, and the long variant below draws more.
-    _drawn(hours, limit)
+    _drawn(hours, limit, debounces=debounces)
 
 
 @_LONG
-@given(hours=hours_drawn(), limit=LIMITS)
+@given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-def test_time_lapse_drawn_long(hours, limit):
+def test_time_lapse_drawn_long(hours, limit, debounces):
     # The same scripts, some 200 of them, for the nightly run (its time: _LONG).
-    _drawn(hours, limit)
+    _drawn(hours, limit, debounces=debounces)
 
 
-def _drawn(hours: list[Hour], limit: int | None, lapse_type: type[TimeLapse] = TimeLapse):
+def _drawn(
+    hours: list[Hour],
+    limit: int | None,
+    lapse_type: type[TimeLapse] = TimeLapse,
+    debounces: tuple[Debounce, Debounce] = _HOT_DEBOUNCES,
+):
     """One drawn script on `lapse_type` (tests/test_compactor.py runs it through
-    a Writer and a Compactor); the lapse, closed."""
-    lapse = lapse_type(ttl=2 * _HOUR, segment_size=16 << 10, max_disk_bytes=limit, seed=1)
+    a Writer and a Compactor), with the hot check's `debounces`; the lapse, closed."""
+    lapse = lapse_type(
+        ttl=2 * _HOUR, segment_size=16 << 10, max_disk_bytes=limit, seed=1, debounces=debounces
+    )
     try:
         _run(lapse, hours)
         event("forced deletion, then a resend" if lapse.resent_after_forced else "no forced resend")

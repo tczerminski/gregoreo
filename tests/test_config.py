@@ -7,7 +7,7 @@ import pytest
 from gregoreo import open_memory_store
 from gregoreo.config import Config, Retention, load_config
 from gregoreo.domain import Delivered
-from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Duration, Samples, ThresholdCheck
 from gregoreo.domain.delivery import Receipt
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -24,24 +24,23 @@ def write(directory, relative, content):
 
 
 def test_version_ignores_how_the_check_was_written():
-    a = ThresholdCheck("cpu", {"host": "a", "__name__": "cpu"}, 0.9, for_duration=30)
-    b = ThresholdCheck("cpu", {"__name__": "cpu", "host": "a"}, 0.90, for_duration=30)
+    a = ThresholdCheck("cpu", {"host": "a", "__name__": "cpu"}, 0.9, debounce=Duration(30))
+    b = ThresholdCheck("cpu", {"__name__": "cpu", "host": "a"}, 0.90, debounce=Duration(30))
     assert a.version == b.version and a.identity == f"cpu@{a.version}"
     assert len(a.version) == 16
     assert ThresholdCheck("c", CPU, 1).version == ThresholdCheck("c", CPU, 1.0).version
-    assert NOfMCheck("c", CPU, 1, 1, 1).version == NOfMCheck("c", CPU, 1.0, 1, 1).version
 
 
 def test_any_parameter_change_is_a_new_version():
     assert ThresholdCheck("cpu", CPU, 0.9).version != ThresholdCheck("cpu", CPU, 0.95).version
-    assert ThresholdCheck("cpu", CPU, 0.9).version != NOfMCheck("cpu", CPU, 0.9, 1, 1).version
     base = ThresholdCheck("cpu", CPU, 0.9)
     for changed in (
         ThresholdCheck("cpu2", CPU, 0.9),
         ThresholdCheck("cpu", {"host": "a"}, 0.9),
-        ThresholdCheck("cpu", CPU, 0.9, for_duration=1),
-        ThresholdCheck("cpu", CPU, 0.9, resolve_for=1),
+        ThresholdCheck("cpu", CPU, 0.9, debounce=Duration(1)),
+        ThresholdCheck("cpu", CPU, 0.9, resolve_debounce=Duration(1)),
         ThresholdCheck("cpu", CPU, 0.9, max_gap=1),
+        ThresholdCheck("cpu", CPU, 0.9, debounce=Samples(3)),
     ):
         assert changed.version != base.version
 
@@ -55,22 +54,22 @@ def test_loaded_check_has_the_version_of_the_same_check_built_in_code(tmp_path):
             "name": "cpu",
             "matcher": {"host": "a", "__name__": "cpu"},
             "threshold": 0.90,
-            "for_duration": 30,
-            "max_gap": 60,
+            "debounce": "30ms",
+            "max_gap": "60ms",
         },
     )
     write(
         tmp_path,
         "checks/flap.json",
-        '{"type": "n_of_m", "name": "flap", "matcher": {}, "threshold": 1, "n": 2, "m": 3}',
+        '{"type": "threshold", "name": "flap", "matcher": {}, "threshold": 1, "debounce": 3}',
     )
     config = load_config(tmp_path)
     cpu, flap = config.checks
     built = ThresholdCheck(
-        "cpu", {"__name__": "cpu", "host": "a"}, 0.9, for_duration=30, max_gap=60
+        "cpu", {"__name__": "cpu", "host": "a"}, 0.9, debounce=Duration(30), max_gap=60
     )
     assert cpu.version == built.version
-    assert flap.version == NOfMCheck("flap", {}, 1.0, 2, 3).version
+    assert flap.version == ThresholdCheck("flap", {}, 1.0, debounce=Samples(3)).version
 
 
 def test_tenant_defaults(tmp_path):
@@ -121,6 +120,10 @@ def test_durations_have_a_unit(tmp_path, text, ms):
         {"future_margin": "0m"},
         {"future_margin": "10"},
         {"future_margin": None},
+        # More digits than int() converts (4300): refused naming the file,
+        # not with Python's own error.
+        {"retention": "1" * 4301 + "d"},
+        '{"segment_size": ' + "1" * 4301 + "}",  # json.dumps can't write it either
     ],
 )
 def test_bad_tenant_file_is_rejected_with_the_file_name(tmp_path, tenant):
@@ -203,7 +206,7 @@ def test_unknown_type_is_rejected_with_the_file_name(tmp_path):
 def test_wrongly_typed_parameter_is_rejected(tmp_path):
     rejected(tmp_path, GOOD | {"threshold": "0.9"})
     rejected(tmp_path, GOOD | {"threshold": True})
-    rejected(tmp_path, GOOD | {"for_duration": 1.5})
+    rejected(tmp_path, GOOD | {"debounce": 1.5})
     rejected(tmp_path, GOOD | {"max_gap": "1"})
     rejected(tmp_path, GOOD | {"name": 3})
     rejected(tmp_path, GOOD | {"matcher": {"host": 1}})
@@ -222,8 +225,12 @@ def test_missing_parameter_is_rejected(tmp_path):
 
 
 def test_a_check_that_refuses_its_parameters_is_rejected_with_the_file_name(tmp_path):
-    rejected(tmp_path, {**GOOD, "type": "n_of_m", "n": 4, "m": 3})
-    rejected(tmp_path, GOOD | {"for_duration": -1})
+    rejected(tmp_path, GOOD | {"debounce": -1})
+
+
+def test_n_of_m_type_is_refused_with_a_hint(tmp_path):
+    old = {**GOOD, "type": "n_of_m", "n": 3, "m": 5}
+    rejected(tmp_path, old, match=r'cpu\.json.*n_of_m.*removed.*"threshold".*"debounce": <count>')
 
 
 def test_two_files_with_one_check_name_are_rejected(tmp_path):
@@ -256,3 +263,83 @@ def test_transitions_and_deliveries_carry_the_version():
     log = TenantLog(medium)
     delivered = [r.event for r in log.recover()[1] if isinstance(r.event, Delivered)]
     assert [d.version for e in delivered for d in e.deliveries] == [check.version]
+
+
+def loaded(tmp_path, **extra):
+    write(tmp_path, "checks/cpu.json", GOOD | extra)
+    (check,) = load_config(tmp_path).checks
+    return check
+
+
+def test_debounce_integer_is_a_count(tmp_path):
+    check = loaded(tmp_path, debounce=3, resolve_debounce=2)
+    assert check.debounce == Samples(3) and check.resolve_debounce == Samples(2)
+    assert loaded(tmp_path).debounce is None and loaded(tmp_path).resolve_debounce is None
+
+
+@pytest.mark.parametrize(
+    ("text", "ms"), [("30s", 30_000), ("500ms", 500), ("5m", 300_000), ("1h", 3_600_000)]
+)
+def test_debounce_string_is_a_duration(tmp_path, text, ms):
+    check = loaded(tmp_path, debounce=text, resolve_debounce=text)
+    assert check.debounce == Duration(ms) and check.resolve_debounce == Duration(ms)
+
+
+def test_max_gap_is_a_duration_string(tmp_path):
+    assert loaded(tmp_path, max_gap="60s").max_gap == 60_000
+    assert loaded(tmp_path).max_gap is None
+    rejected(tmp_path, GOOD | {"max_gap": 60}, match=r"cpu\.json.*max_gap.*\"60s\"")
+
+
+@pytest.mark.parametrize("key", ["debounce", "resolve_debounce"])
+@pytest.mark.parametrize(
+    "bad", [True, 3.0, "3", "30 s", "-5s", "5x", 0, "0s", "1m30s", None, 2**32, f"{2**63}ms"]
+)
+def test_near_miss_debounce_values_are_refused(tmp_path, key, bad):
+    rejected(tmp_path, GOOD | {key: bad}, match=rf"cpu\.json.*{key}")
+
+
+@pytest.mark.parametrize("bad", [0, None, "0s", "0ms", "0m", "0h"])
+def test_zero_debounce_says_to_omit_it(tmp_path, bad):
+    rejected(tmp_path, GOOD | {"debounce": bad}, match="omit it for no debounce")
+
+
+def test_count_too_large_to_ever_fire_says_so(tmp_path):
+    assert loaded(tmp_path, debounce=2**32 - 1).debounce == Samples(2**32 - 1)
+    rejected(tmp_path, GOOD | {"debounce": 2**32}, match="too large")
+
+
+def test_duration_over_the_timestamp_range_says_so(tmp_path):
+    assert loaded(tmp_path, debounce=f"{2**63 - 1}ms").debounce == Duration(2**63 - 1)
+    rejected(tmp_path, GOOD | {"max_gap": f"{2**63}ms"}, match="too large")
+    # One digit more than the most, in the largest unit too.
+    rejected(tmp_path, GOOD | {"max_gap": f"{10**19}ms"}, match=r"cpu\.json.*max_gap.*too large")
+    rejected(tmp_path, GOOD | {"max_gap": f"{10**19}h"}, match=r"cpu\.json.*max_gap.*too large")
+
+
+def test_a_duration_with_more_digits_than_int_converts_names_file_and_key(tmp_path):
+    # int() refuses a string of over 4300 digits with an error of its own,
+    # which names neither the file nor the key.
+    huge = "1" * 4301 + "ms"
+    rejected(tmp_path, GOOD | {"debounce": huge}, match=r"cpu\.json.*'debounce'.*too large")
+
+
+def test_a_count_with_more_digits_than_int_converts_names_the_file(tmp_path):
+    rejected(tmp_path, '{"type": "threshold", "debounce": ' + "1" * 4301 + "}")
+
+
+@pytest.mark.parametrize("bad", [False, 0.0])
+def test_false_and_zero_point_zero_are_wrong_types_not_zero(tmp_path, bad):
+    # Not "omit it": the fix for `false` or `0.0` is not to leave the key out.
+    rejected(tmp_path, GOOD | {"debounce": bad}, match="whole number of samples")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"), [("for_duration", "debounce"), ("resolve_for", "resolve_debounce")]
+)
+def test_old_keys_are_refused_with_their_replacement(tmp_path, old, new):
+    rejected(tmp_path, GOOD | {old: 30}, match=rf"cpu\.json.*{old}.*{new}")
+    # The old keys held milliseconds: renamed by hand, 30000 would be samples.
+    rejected(
+        tmp_path, GOOD | {old: 30}, match="an integer is now a count of samples, not milliseconds"
+    )

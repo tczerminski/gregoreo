@@ -5,7 +5,14 @@ import pytest
 
 from gregoreo import open_memory_store
 from gregoreo.domain import HaLeaderChanged, Labels, SampleAppended, SeriesId
-from gregoreo.domain.checks import AlertTransition, Cause, CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import (
+    AlertTransition,
+    Cause,
+    CheckState,
+    Duration,
+    Samples,
+    ThresholdCheck,
+)
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
@@ -29,8 +36,12 @@ class RecordingNotifier:
 def make_checks():
     # One alert per host (docs/adr/0028), so each host's decisions are heard.
     return [
-        ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30, independent_by=["host"]),
-        NOfMCheck("cpu_flapping", CPU, threshold=0.9, n=2, m=3, independent_by=["host"]),
+        ThresholdCheck(
+            "cpu_high", CPU, threshold=0.9, debounce=Duration(30), independent_by=["host"]
+        ),
+        ThresholdCheck(
+            "cpu_flapping", CPU, threshold=0.9, debounce=Samples(3), independent_by=["host"]
+        ),
     ]
 
 
@@ -78,7 +89,9 @@ def test_every_transition_can_be_replayed_from_its_lsn(path):
     notifier = RecordingNotifier()
     with open_disk_store(path, projections=make_checks(), notifier=notifier) as store:
         write_history(store)
-    assert len(notifier.sent) >= 2  # cpu_flapping, once per host
+    # cpu_flapping fires and resolves for each host; cpu_high's 30 ms is
+    # never held (10 ms apart, 3 samples above), so it sends nothing.
+    assert len(notifier.sent) >= 2
 
     entries = disk_events(path)
     for transition in notifier.sent:
@@ -95,7 +108,7 @@ def test_subscribe_warms_up_from_history_without_notifying(path):
     notifier = RecordingNotifier()
     with open_disk_store(path, notifier=notifier) as store:
         write_history(store)  # no checks yet
-        late = ThresholdCheck("cpu_high", CPU, threshold=0.9, for_duration=30)
+        late = ThresholdCheck("cpu_high", CPU, threshold=0.9, debounce=Duration(30))
         store.subscribe(late)
         assert notifier.sent == []
         # Warmed up: the last sample (0.95 at t=50) left both hosts pending.
@@ -126,8 +139,8 @@ def test_restart_reproduces_debounce_resolve_and_gap_state(path):
                 "cpu_high",
                 CPU,
                 threshold=0.9,
-                for_duration=30,
-                resolve_for=20,
+                debounce=Duration(30),
+                resolve_debounce=Duration(20),
                 max_gap=60,
                 independent_by=["host"],
             )
@@ -227,7 +240,7 @@ class SeenCheck(ThresholdCheck):
     def __init__(self, name: str = "cpu_long", **kwargs) -> None:
         # Fires only after 600 s above 0.9: more than the hot tail holds in
         # the histories below (300 s), less than the whole log does (1100 s).
-        kwargs.setdefault("for_duration", 600)
+        kwargs.setdefault("debounce", Duration(600))
         super().__init__(name, CPU, threshold=0.9, **kwargs)
         self.seen: list[int] = []
 
@@ -438,8 +451,11 @@ _PAIR = {"__name__": "cpu", "gregoreo_cluster": "c1"}
 
 
 def _twins(checkpoint: int) -> list:
-    """The checks the time-lapse warms up: a timed threshold and an n-of-m,
-    one alert per host, so each decides from more than its last sample.
+    """The checks the time-lapse warms up: a timed threshold, a counted one and
+    one that waits 3 samples (once an n-of-m, ADR 0043), one alert per host,
+    so each decides from more than its last sample. The counted one waits 1
+    to 4 samples by checkpoint, so the warm-up meets count windows of every
+    length the generators draw.
 
     Named by checkpoint: a check subscribed at one checkpoint gets a section
     in every snapshot after, so the same identity restarted later would be
@@ -449,11 +465,25 @@ def _twins(checkpoint: int) -> list:
             f"cpu_held_{checkpoint}",
             CPU,
             threshold=0.9,
-            for_duration=300,
-            resolve_for=200,
+            debounce=Duration(300),
+            resolve_debounce=Duration(200),
             independent_by=["host"],
         ),
-        NOfMCheck(f"cpu_often_{checkpoint}", CPU, threshold=0.9, n=3, m=5, independent_by=["host"]),
+        ThresholdCheck(
+            f"cpu_counted_{checkpoint}",
+            CPU,
+            threshold=0.9,
+            debounce=Samples(checkpoint % 4 + 1),
+            resolve_debounce=Samples(4 - checkpoint % 4),
+            independent_by=["host"],
+        ),
+        ThresholdCheck(
+            f"cpu_often_{checkpoint}",
+            CPU,
+            threshold=0.9,
+            debounce=Samples(3),
+            independent_by=["host"],
+        ),
     ]
 
 

@@ -53,7 +53,7 @@ from gregoreo.domain.checks import (
     Cause,
     CheckRemoved,
     CheckState,
-    NOfMCheck,
+    Samples,
     ThresholdCheck,
 )
 from gregoreo.domain.checks.base import STATE_CODE
@@ -309,7 +309,7 @@ def test_the_audit_outlives_the_segments_and_the_catalog_entries():
 # --- crashes ------------------------------------------------------------------------
 
 _CONFIGS = {
-    "both": lambda: [_hot(), NOfMCheck("flap", CPU, 50.0, 2, 3)],
+    "both": lambda: [_hot(), ThresholdCheck("flap", CPU, 50.0, debounce=Samples(2))],
     "hot": lambda: [_hot()],
 }
 

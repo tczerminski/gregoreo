@@ -26,7 +26,7 @@ from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
 from gregoreo import open_tenant_store
 from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
-from gregoreo.domain.checks import CheckState, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import CheckState, Debounce, Duration, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DiskMedium
@@ -45,6 +45,17 @@ class _Fired:
         return ()
 
 
+def _in_ms(debounce: Debounce | None, ms_per_scrape: int) -> Debounce | None:
+    """A debounce given in scrapes, as the milliseconds it takes.
+
+    A sample count is already in scrapes (one sample per series per scrape), so
+    only a Duration is scaled.
+    """
+    if isinstance(debounce, Duration):
+        return Duration(debounce.ms * ms_per_scrape)
+    return debounce
+
+
 def scaled(rule: Rule, ms_per_scrape: int):
     """The rule's check with durations in milliseconds instead of scrapes."""
     check = rule.check
@@ -53,13 +64,11 @@ def scaled(rule: Rule, ms_per_scrape: int):
             check.name,
             rule.matcher,
             threshold=check.threshold,
-            for_duration=check.for_duration * ms_per_scrape,
-            resolve_for=check.resolve_for * ms_per_scrape,
+            debounce=_in_ms(check.debounce, ms_per_scrape),
+            resolve_debounce=_in_ms(check.resolve_debounce, ms_per_scrape),
             max_gap=None if check.max_gap is None else check.max_gap * ms_per_scrape,
             independent_by=check.independent_by,
         )
-    if isinstance(check, NOfMCheck):
-        return check  # counts samples, not time
     raise TypeError(f"cannot scale {type(check).__name__}")
 
 

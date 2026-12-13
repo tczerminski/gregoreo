@@ -64,8 +64,9 @@ from gregoreo.domain.checks import (
     Cause,
     CheckRemoved,
     CheckState,
+    Duration,
     MalformedState,
-    NOfMCheck,
+    Samples,
     ThresholdCheck,
 )
 from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
@@ -933,49 +934,57 @@ def test_any_catalog_drops_record_decodes_exactly_or_is_corruption(payload, rtyp
 # --- check state and snapshots (docs/adr/0026) --------------------------------
 
 
-@given(st.binary(max_size=40))
-def test_any_threshold_state_decodes_exactly_or_is_refused(data):
+# One check per debounce form: a decoded state must be one the machine can
+# carry on from, whichever form the check that restores it uses. Decoding
+# exactly is not enough: a PENDING state without a window round-trips, and
+# only the next sample under a Duration debounce finds out it has no start.
+_ONE_OF_EACH_DEBOUNCE = [
+    ThresholdCheck("c", {}, 1.0, debounce=d, resolve_debounce=d, max_gap=60)
+    for d in (Samples(3), Duration(30))
+]
+
+
+def _threshold_state_holds(data, timestamp, value):
     try:
         state = ThresholdCheck.decode_state(data)
     except MalformedState:
         return
     assert ThresholdCheck.encode_state(state) == data
+    for check in _ONE_OF_EACH_DEBOUNCE:
+        after = check.evaluate(state, Sample(timestamp, value))
+        assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(after)) == after
+
+
+_NEXT_VALUE = st.sampled_from([0.5, 1.0, 2.0])  # below, at and above the threshold
+
+
+@given(st.binary(max_size=40), _U64, _NEXT_VALUE)
+def test_any_threshold_state_decodes_exactly_or_is_refused(data, timestamp, value):
+    _threshold_state_holds(data, timestamp, value)
 
 
 @st.composite
 def _threshold_state_bytes(draw):
-    """19 bytes with every field drawn around its valid values."""
+    """23 bytes (PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN) with every
+    field drawn around its valid values: a count of 0, 1 or the most, so
+    both mixes of count and since that are refused are drawn too."""
     flag = st.integers(0, 2)
     value = st.sampled_from([0, 1, 2**64 - 1]) | _U64
+    count = st.sampled_from([0, 1, 2, 2**32 - 1]) | st.integers(0, 2**32 - 1)
     return struct.pack(
-        "<BBQBQ", draw(st.integers(0, 4)), draw(flag), draw(value), draw(flag), draw(value)
+        "<BBQIBQ",
+        draw(st.integers(0, 4)),
+        draw(flag),
+        draw(value),
+        draw(count),
+        draw(flag),
+        draw(value),
     )
 
 
-@given(_threshold_state_bytes())
-def test_threshold_shaped_state_decodes_exactly_or_is_refused(data):
-    test_any_threshold_state_decodes_exactly_or_is_refused.hypothesis.inner_test(data)
-
-
-@given(st.binary(max_size=24))
-def test_any_n_of_m_state_decodes_exactly_or_is_refused(data):
-    try:
-        state = NOfMCheck.decode_state(data)
-    except MalformedState:
-        return
-    assert NOfMCheck.encode_state(state) == data
-
-
-@st.composite
-def _n_of_m_state_bytes(draw):
-    body = draw(st.lists(st.integers(0, 2), max_size=6))
-    count = draw(st.integers(0, 7) | st.just(len(body)))
-    return struct.pack("<BI", draw(st.integers(0, 3)), count) + bytes(body)
-
-
-@given(_n_of_m_state_bytes())
-def test_n_of_m_shaped_state_decodes_exactly_or_is_refused(data):
-    test_any_n_of_m_state_decodes_exactly_or_is_refused.hypothesis.inner_test(data)
+@given(_threshold_state_bytes(), st.sampled_from([0, 1, 100, 2**64 - 1]) | _U64, _NEXT_VALUE)
+def test_threshold_shaped_state_decodes_exactly_or_is_refused(data, timestamp, value):
+    _threshold_state_holds(data, timestamp, value)
 
 
 class _AllLabels(dict):
@@ -998,7 +1007,7 @@ def _check_snapshot_bytes(draw):
     return data[:cut] if draw(st.booleans()) else data
 
 
-_THRESHOLD_STATE = ThresholdCheck.decode_state(bytes(19))
+_THRESHOLD_STATE = ThresholdCheck.decode_state(bytes(23))
 
 
 @given(st.binary(max_size=64) | _check_snapshot_bytes())

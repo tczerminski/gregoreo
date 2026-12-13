@@ -1,6 +1,7 @@
 # 28. A check is one alert; `independent_by` splits it
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-13 by [0043](0043-one-check-type.md)
+  (one check type; debounce a count or a duration, per series)
 - Date: 2026-12-10
 - Refines: [0026](0026-config-from-the-repo-identity-and-config-applied.md)
   (announcements and closings per alert; runtime-subscribed checks are
@@ -25,8 +26,11 @@ tests/test_alerts.py.
 - **Two levels.** Evaluation stays per series: state, `for_duration` /
   `resolve_for` clocks and warm-up belong to one series' history (diagram
   3: a state shared by the series would add samples of different series
-  into a duration no series held). The alert is per check: FIRING when
-  its first series enters FIRING, OK when its last firing series leaves.
+  into a duration no series held). (2026-12-13: the keys are now
+  `debounce` / `resolve_debounce`, a count or a duration, and a count is
+  per series for the same reason; ADR [0043](0043-one-check-type.md).)
+  The alert is per check: FIRING when its first series enters FIRING, OK
+  when its last firing series leaves.
   Series joining or leaving a firing alert send nothing. A PENDING series
   opens nothing.
 - **`independent_by`**: a list of label names; one alert per combination
@@ -114,3 +118,12 @@ tests/test_alerts.py.
   delivery rounds is a plain projection.
 - PENDING moves are not notified any more; they were per-series noise
   receivers never acted on.
+
+## Amendment (2026-12-13): one check type, and a count is per series too
+
+`threshold` is the only check type, and its debounce (`debounce`,
+`resolve_debounce`) is a count of samples or a duration (ADR
+[0043](0043-one-check-type.md)). A count is per series for the reason
+diagram 3 gives for a duration: three samples of one series above the
+threshold, not three samples of the alert's series together. The alert
+level is unchanged.

@@ -26,8 +26,8 @@ from gregoreo.domain.checks import (
     Cause,
     CheckRemoved,
     CheckState,
-    NOfMCheck,
-    NOfMState,
+    Duration,
+    Samples,
     ThresholdCheck,
     ThresholdPhase,
     ThresholdState,
@@ -61,32 +61,76 @@ class AnyLabels(dict):
     "state",
     [
         ThresholdState(),
-        ThresholdState(ThresholdPhase.PENDING, 5, 9),
-        ThresholdState(ThresholdPhase.RESOLVING, 0, 2**64 - 1),
-        ThresholdState(ThresholdPhase.FIRING, None, 7),
+        ThresholdState(ThresholdPhase.PENDING, 5, 1, 9),
+        ThresholdState(ThresholdPhase.RESOLVING, 0, 3, 2**64 - 1),
+        ThresholdState(ThresholdPhase.FIRING, None, 0, 7),
     ],
 )
 def test_threshold_state_round_trips(state):
     assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(state)) == state
 
 
+@pytest.mark.parametrize("count", [1, 2, 2**32 - 1])
+def test_state_codec_round_trips_count(count):
+    # The count goes with its window's start: both of a PENDING or RESOLVING
+    # window, so a restart in the middle of one carries on counting.
+    for phase in (ThresholdPhase.PENDING, ThresholdPhase.RESOLVING):
+        state = ThresholdState(phase, 40, count, 50)
+        assert ThresholdCheck.decode_state(ThresholdCheck.encode_state(state)) == state
+
+
 @pytest.mark.parametrize(
-    "state",
+    "has_since, count",
+    [(1, 0), (0, 1), (0, 2**32 - 1)],
+    ids=["since without a count", "count without since", "big count without since"],
+)
+def test_state_decoder_refuses_inconsistent_count(has_since, count):
+    # PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN: a window has a
+    # start and at least one sample, and no window has neither. Both other
+    # mixes would decode to a state evaluate never makes.
+    data = struct.pack("<BBQIBQ", 1, has_since, 0, count, 1, 5)
+    with pytest.raises(MalformedState, match="count"):
+        ThresholdCheck.decode_state(data)
+
+
+@pytest.mark.parametrize(
+    "phase, has_since, count",
     [
-        NOfMState(),
-        NOfMState(FIRING, (True, False, True)),
-        NOfMState(PENDING, (False,) * 40),
+        (ThresholdPhase.PENDING, 0, 0),
+        (ThresholdPhase.RESOLVING, 0, 0),
+        (ThresholdPhase.OK, 1, 1),
+        (ThresholdPhase.FIRING, 1, 1),
+    ],
+    ids=[
+        "PENDING without a window",
+        "RESOLVING without a window",
+        "OK with a window",
+        "FIRING with a window",
     ],
 )
-def test_n_of_m_state_round_trips(state):
-    assert NOfMCheck.decode_state(NOfMCheck.encode_state(state)) == state
+def test_state_decoder_refuses_a_window_its_phase_does_not_have(phase, has_since, count):
+    # PENDING and RESOLVING wait out a debounce, so they always carry a
+    # window; OK and FIRING never do. A PENDING state without a window would
+    # crash the next Duration evaluate (now - None), and an OK state with one
+    # would be a second encoding of OK.
+    code = {
+        ThresholdPhase.OK: 0,
+        ThresholdPhase.PENDING: 1,
+        ThresholdPhase.FIRING: 2,
+        ThresholdPhase.RESOLVING: 3,
+    }[phase]
+    data = struct.pack("<BBQIBQ", code, has_since, 0, count, 1, 5)
+    with pytest.raises(MalformedState, match="window"):
+        ThresholdCheck.decode_state(data)
 
 
 def test_none_and_zero_are_different_states():
-    # None is encoded explicitly: a clock that started at 0 is not no clock.
-    none = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.PENDING, None, None))
-    zero = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.PENDING, 0, 0))
+    # None is encoded explicitly: a sample last seen at 0 is not no sample seen.
+    none = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.OK, None, 0, None))
+    zero = ThresholdCheck.encode_state(ThresholdState(ThresholdPhase.OK, None, 0, 0))
     assert none != zero
+    for data in (none, zero):  # both are states evaluate can make, so both decode
+        ThresholdCheck.decode_state(data)
 
 
 @pytest.mark.parametrize(
@@ -95,14 +139,9 @@ def test_none_and_zero_are_different_states():
         (ThresholdCheck.decode_state, b""),
         (ThresholdCheck.decode_state, ThresholdCheck.encode_state(ThresholdState())[:-1]),
         (ThresholdCheck.decode_state, ThresholdCheck.encode_state(ThresholdState()) + b"x"),
-        (ThresholdCheck.decode_state, b"\x09" + bytes(18)),  # unknown phase
-        (ThresholdCheck.decode_state, b"\x00\x02" + bytes(17)),  # a flag that is neither 0 nor 1
-        (ThresholdCheck.decode_state, b"\x00\x00" + b"\x01" + bytes(16)),  # None with a value
-        (NOfMCheck.decode_state, b""),
-        (NOfMCheck.decode_state, b"\x07" + struct.pack("<I", 0)),  # unknown state
-        (NOfMCheck.decode_state, b"\x00" + struct.pack("<I", 3) + b"\x01"),  # cut short
-        (NOfMCheck.decode_state, b"\x00" + struct.pack("<I", 1) + b"\x02"),  # not a bool
-        (NOfMCheck.decode_state, b"\x00" + struct.pack("<I", 0) + b"x"),  # trailing
+        (ThresholdCheck.decode_state, b"\x09" + bytes(22)),  # unknown phase
+        (ThresholdCheck.decode_state, b"\x00\x02" + bytes(21)),  # a flag that is neither 0 nor 1
+        (ThresholdCheck.decode_state, b"\x00\x00" + b"\x01" + bytes(20)),  # None with a value
     ],
 )
 def test_malformed_check_state_is_refused(decode, data):
@@ -130,10 +169,16 @@ def _events(rng: random.Random, series=(1, 2, 3), count=120):
 @pytest.mark.parametrize(
     "make",
     [
-        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, for_duration=40, resolve_for=25),
-        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, 40, 25, max_gap=20),
-        lambda: NOfMCheck("hot", {"__name__": "cpu"}, 5.0, n=3, m=5),
-        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, 40, independent_by=["id"]),
+        lambda: ThresholdCheck(
+            "hot", {"__name__": "cpu"}, 5.0, debounce=Duration(40), resolve_debounce=Duration(25)
+        ),
+        lambda: ThresholdCheck(
+            "hot", {"__name__": "cpu"}, 5.0, Duration(40), Duration(25), max_gap=20
+        ),
+        lambda: ThresholdCheck("hot", {"__name__": "cpu"}, 5.0, Samples(3)),
+        lambda: ThresholdCheck(
+            "hot", {"__name__": "cpu"}, 5.0, Duration(40), independent_by=["id"]
+        ),
     ],
 )
 @pytest.mark.parametrize("seed", range(5))
@@ -442,7 +487,7 @@ _LABELS_NONE = _ZERO
 _NO_HA = b"\x00"
 
 
-def _stream(body: bytes, version: int = 4) -> list[bytes]:
+def _stream(body: bytes, version: int = 5) -> list[bytes]:
     return [struct.pack("<BQI", version, len(body), zlib.crc32(body)) + body]
 
 
@@ -930,6 +975,13 @@ def test_decode_refuses_version_3():
     # Version 3 had no newest samples and no manifest: refused by its number.
     with pytest.raises(WalCorrupted, match="unknown snapshot version 3"):
         snapshot_codec.decode(_stream(_body()[: -len(_ZERO)], version=3))
+
+
+def test_decode_refuses_version_4():
+    # Version 4's threshold states had no COUNT: refused by its number, not
+    # misread as a state of the wrong size.
+    with pytest.raises(WalCorrupted, match="unknown snapshot version 4"):
+        snapshot_codec.decode(_stream(_body(), version=4))
 
 
 def _entry(start, end, form=0, physical=bytes(32), has=0, newest=0, size=None, chain=_HASH):

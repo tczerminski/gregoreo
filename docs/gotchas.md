@@ -19,9 +19,11 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What to do:** run vmagent with `-remoteWrite.queues=1`. With several queues,
   blocks held back by a 503 or a slow write are retried by several workers at
   once, and a newer block can overtake an older one.
-- **Why:** checks replay deterministically only over ordered input. Storing a
-  late sample but keeping it out of checks (watermark semantics) is a
-  candidate for later, not scheduled.
+- **Why:** checks replay deterministically only over ordered input. Late
+  samples are planned through a watermark, a fact in the log saying how far
+  a tenant's data time has reached, with its own ADR and benchmark (ADR
+  [0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision
+  4: the watermark").
 - **Where:** [docs/features.md](features.md#pointing-prometheus-and-vmagent-at-gregoreo), ADR [0033](adr/0033-remote-write-ingestion.md).
 
 ### A resend older than the hot tail is refused as late
@@ -58,13 +60,63 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 ### A check measures time from sample timestamps, never the wall clock
 
-- **You might expect:** `for_duration: 5m` means five minutes on the clock.
+- **You might expect:** `"debounce": "5m"` means five minutes on the clock.
 - **What happens:** it means five minutes between sample timestamps. A series
   that stops reporting never fires or resolves a check on its own: absence of
-  data is not a check, and belongs to a wall-clock system alert. A NaN sample
-  counts as no sample (Prometheus uses NaN as a staleness marker).
+  data is not a check today (planned as `absent`, decided in data time
+  through a watermark, ADR
+  [0044](adr/0044-the-check-language-and-the-config-compiler.md)). A NaN
+  sample counts as no sample (Prometheus uses NaN as a staleness marker).
 - **Why:** so replaying the log reproduces every decision exactly.
 - **Where:** ADR [0005](adr/0005-data-time-in-checks.md).
+
+### A count debounce is a duration that depends on the scrape interval
+
+- **You might expect:** `"debounce": 3` is a fixed wait, or counts samples
+  across all the series the check matches.
+- **What happens:** it counts samples **per series**: the third sample in a
+  row above the threshold *of that series*, so 3 scrapes of it. The sample
+  that opens the wait counts as the first, so at a 15 s scrape it fires 30 s
+  after the first sample above, at a 1 s scrape 2 s after. The real time
+  changes with everything that changes how often a series is sampled:
+  - **an HA pair** whose replicas both get through (no `ha` config, ADR
+    [0034](adr/0034-ha-pairs-a-leader-per-cluster.md)): two interleaved
+    streams fill the count about twice as fast, on values from two
+    sources;
+  - **a changed scrape interval**: the same file fires sooner or later.
+- **Also:** `"debounce": 1` (`Samples(1)`) behaves exactly like no debounce:
+  both fire on the first sample above. It is a different definition, so a
+  different check identity. `0` is refused: omit the key instead.
+- **NaN:** a NaN sample neither counts nor breaks a count. `▲ NaN ▲ ▲`
+  with `"debounce": 3` fires on the last sample. A gap longer than `max_gap`
+  restarts the count at 1.
+- **What to do:** use a duration (`"debounce": "30s"`) when wall time
+  matters; a count when "this many observations" is the point, whatever
+  their spacing.
+- **See it:** the marble diagrams of
+  [the phase machine](checks.md#the-phase-machine-drawn) show the dip, the
+  NaN, the gap and `debounce 1`; a test runs each of them.
+- **Where:** `Samples` and `Duration` in
+  [`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
+  [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py) (`_held`),
+  ADR [0043](adr/0043-one-check-type.md).
+
+### Renaming `for_duration` to `debounce` by hand turns milliseconds into samples
+
+- **You might expect:** an old check file with `"for_duration": 30000` is
+  fixed by renaming the key: `"debounce": 30000`.
+- **What happens:** the old keys held milliseconds as a bare integer; a
+  bare integer in `debounce` is now a **count of samples**. The renamed
+  file loads without an error and waits for 30,000 samples in a row: over
+  5 days at a 15 s scrape, so in practice the check never fires.
+- **Why it is not refused:** 30,000 is a valid count, and a loader can't
+  tell a migrated value from an intended one. The old keys themselves are
+  refused, and their message says that an integer is now a count of
+  samples, not milliseconds.
+- **What to do:** write the old value as a duration string:
+  `"debounce": "30s"` (or `"30000ms"`).
+- **Where:** `_RENAMED_KEYS` and `_parse_debounce` in
+  [`config.py`](../gregoreo/config.py), ADR [0043](adr/0043-one-check-type.md).
 
 ### A check warms up from the hot tail only, not from all retained data
 
@@ -76,7 +128,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   Series definitions and drops below the hot tail come from the catalog,
   HA leaders from the hot tail's snapshot, and both then from the hot tail
   itself. A check restored from a snapshot keeps its saved memory.
-- **Consequence:** a check with a long window (say `for_duration` longer than a
+- **Consequence:** a check with a long window (say a `debounce` longer than a
   segment's span) may start without the history that would let it fire at
   once. It fires once enough new samples arrive.
 - **Why:** checks work on fresh data, and compacted history (`.col`) never has
@@ -388,6 +440,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What happens:** `ingest` and `verify` exit 65 on a log whose snapshots are
   version 3 or older ("unknown snapshot version 3"), or whose
   `SegmentCompacted` has no size. No reader of an older format is kept.
+  Since one check type (2026-12-13, ADR [0043](adr/0043-one-check-type.md):
+  the threshold state carries a sample count) the snapshot is version 5, so
+  a version-4 log is refused the same way ("unknown snapshot version 4").
 - **What to do:** start such a tenant from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](adr/0042-local-recovery.md)
   ("Older logs are refused").
@@ -776,7 +831,18 @@ test here, and to the Rust port, which is tested against this version.
   oldest retained segment instead of the hot tail. Every test stayed green:
   the check was an N-of-M over its last 3 samples, so warming it on more
   history ends in the same state. It is an equivalent mutant there, not a
-  missed bug.
+  missed bug. (2026-12-13: N-of-M is removed, ADR
+  [0043](adr/0043-one-check-type.md); the time-lapse's check (`_flap`) now
+  waits 2 samples in a row, where the same reasoning holds: its state
+  depends on its last few samples only.)
+- **Another:** `count == debounce.n` in place of `count >= debounce.n` in
+  `_held` ([`checks/threshold.py`](../gregoreo/domain/checks/threshold.py))
+  survives every test, and is equivalent: a `Samples(n)` window starts at
+  1, grows by one a sample, and leaves its phase at the sample that
+  reaches n, so its count never passes n. A gap restarts it at 1, and a
+  restored count comes from a snapshot of the same definition (the same
+  identity, so the same n). `>=` stays because it states the rule ("at
+  least n") rather than relying on that argument.
 - **Rule:** before adding a test for a surviving mutant, ask whether any
   input can tell it apart; if none can for that check type, record why
   rather than write a test that can't fail.

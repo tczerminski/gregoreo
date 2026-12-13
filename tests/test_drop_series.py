@@ -25,7 +25,7 @@ from gregoreo.domain import (
     SeriesId,
     SeriesRegistry,
 )
-from gregoreo.domain.checks import Cause, CheckState, ThresholdCheck
+from gregoreo.domain.checks import Cause, CheckState, Duration, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash
@@ -173,8 +173,8 @@ def test_a_series_without_samples_in_ram_is_selected_too():
 def test_the_same_labels_after_a_drop_are_a_new_series():
     # The same labels after a drop are a new series: a new ID, the check
     # starts it from initial(), and its alert opens again after
-    # for_duration, as for any new series.
-    hot = ThresholdCheck("hot", CPU, 50.0, for_duration=2)
+    # debounce, as for any new series.
+    hot = ThresholdCheck("hot", CPU, 50.0, debounce=Duration(2))
     notifier = snap.Notifier()
     with _store(MemoryMedium(), Clock(), [hot], notifier) as s:
         s.append(host("a"), 1, 99.0)

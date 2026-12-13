@@ -32,7 +32,7 @@ import pytest
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
-from gregoreo.domain.checks import ThresholdCheck
+from gregoreo.domain.checks import Duration, ThresholdCheck
 from gregoreo.domain.series import (
     OutOfOrderSample,
     Sample,
@@ -63,7 +63,7 @@ CPU = {"__name__": "cpu"}
 def _checks() -> list:
     # A check, and a notifier that is always down: `pending` then holds
     # what the store owes, which a restart must owe alike.
-    return [ThresholdCheck("hot", CPU, threshold=0.5, for_duration=0, resolve_for=1)]
+    return [ThresholdCheck("hot", CPU, threshold=0.5, resolve_debounce=Duration(1))]
 
 
 class _BadSnapshot(TimeSeriesStore):

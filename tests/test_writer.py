@@ -32,7 +32,7 @@ import gregoreo.infrastructure.wal as wal_module
 from gregoreo import open_memory_store
 from gregoreo.application.store import BatchResult
 from gregoreo.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
-from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Samples, ThresholdCheck
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, handler, serve
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -54,7 +54,7 @@ WAIT = 10  # seconds: only ever reached when a test is already failing
 def _checks():
     return [
         ThresholdCheck("hot", CPU, 70.0, independent_by=["host"]),
-        NOfMCheck("late", CPU, 50.0, 2, 3),
+        ThresholdCheck("late", CPU, 50.0, debounce=Samples(2)),
     ]
 
 

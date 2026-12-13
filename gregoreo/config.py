@@ -1,9 +1,19 @@
 """A tenant's configuration, read from a directory of JSON files.
 
-    <dir>/tenant.json     {"retention": "15d", "max_disk_bytes": null, "segment_size": 67108864,
-                           "future_margin": "10m",
-                           "ha": {"cluster_label": "gregoreo_cluster",
-                                  "replica_label": "__replica__", "failover_timeout": "30s"}}
+    <dir>/tenant.json     the tenant's settings, every key optional:
+
+        {
+          "retention": "15d",
+          "max_disk_bytes": null,
+          "segment_size": 67108864,
+          "future_margin": "10m",
+          "ha": {
+            "cluster_label": "gregoreo_cluster",
+            "replica_label": "__replica__",
+            "failover_timeout": "30s"
+          }
+        }
+
     <dir>/checks/*.json   one check per file
 
 Why JSON files and not code or one big file: a repo of small files shows in
@@ -23,11 +33,20 @@ check (SeriesCheck.version), so reformatting a file is not a new version.
 
 import json
 import math
-from collections.abc import Callable, Mapping
+import re
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeIs
 
-from gregoreo.domain.checks import Check, NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import (
+    MAX_SAMPLES,
+    Check,
+    Debounce,
+    Duration,
+    Samples,
+    ThresholdCheck,
+)
 from gregoreo.domain.ha import HaConfig
 
 DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
@@ -115,7 +134,11 @@ def _ha(value: object, path: Path) -> HaConfig:
 def _read_object(path: Path) -> dict[str, object]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+    # ValueError, not only JSONDecodeError (one of its subclasses): json
+    # turns a number of over 4300 digits into an int, and int() refuses it
+    # with a plain ValueError (Python's guard against quadratic-time
+    # conversion), which would otherwise escape naming no file.
+    except (ValueError, UnicodeDecodeError) as e:
         raise ValueError(f"{path}: not valid JSON ({e})") from None
     if not isinstance(value, dict):
         raise ValueError(f"{path}: expected a JSON object")
@@ -128,8 +151,12 @@ def _only(values: Mapping[str, object], allowed: set[str], path: Path) -> None:
         raise ValueError(f"{path}: unknown key {', '.join(map(repr, unknown))}")
 
 
-def _is_int(value: object) -> bool:
+def _is_int(value: object) -> TypeIs[int]:
     # bool is an int in Python; "threshold": true is a mistake, not a 1.
+    # TypeIs, not bool: a caller that has asked knows `value` is an int, so
+    # it compares and returns it without a cast. Options were `TypeGuard`
+    # (narrows only where the answer is True, not after `if not _is_int`)
+    # or `# type: ignore` at every use (hides real type errors too).
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -138,27 +165,122 @@ def _duration(value: object, path: Path) -> int:
     if isinstance(value, str):
         for unit in sorted(_UNITS_MS, key=len, reverse=True):  # "ms" before "s"
             number = value.removesuffix(unit)
-            if number != value and number.isascii() and number.isdigit() and int(number) > 0:
+            if (
+                number != value
+                and number.isascii()
+                and number.isdigit()
+                and len(number) <= _DIGITS_MAX  # before int(): see _DIGITS_MAX
+                and int(number) > 0
+            ):
                 return int(number) * _UNITS_MS[unit]
     raise ValueError(f"{path}: {value!r} is not a duration like '15d' (units ms, s, m, h, d)")
+
+
+# Why one strict grammar for a check's durations, `<int><ms|s|m|h>`.
+# Options considered:
+# - ISO 8601 ("PT30S"): a standard, but unreadable to most people on call
+#   and with calendar units (months, years) that data time has no use for.
+# - Combined units ("1m30s", as Go and Prometheus write them): flexible, but
+#   one value then has several spellings ("90s" and "1m30s"), and the parser
+#   is a loop instead of one pattern.
+# - A plain int of milliseconds (what the files held before): shortest to
+#   parse, but `30` says nothing about its unit, and it can't be told apart
+#   from a sample count, which is now also written as an int.
+# - One number and one unit (chosen): "90s" is the only spelling of 90
+#   seconds, and a string can never be mistaken for a count. The price: a
+#   duration that isn't a whole number of one unit is written in the smaller
+#   unit ("90s", not "1m30s"), and days are not offered (use "24h").
+_DURATION = re.compile(r"([1-9][0-9]*)(ms|s|m|h)")
+_DURATION_MS_MAX = 2**63 - 1  # timestamps are u64/i64 ms
+# The most digits a duration's number can have and still fit, in any unit.
+# Counted before int(): int() refuses a string of over 4300 digits with an
+# error of its own, naming no file and no key. Options were catching that
+# error (it depends on a runtime setting, sys.set_int_max_str_digits) or
+# counting digits first (chosen): a number with more digits than the
+# largest duration is too large whatever it is, and the count is cheap.
+_DIGITS_MAX = len(str(_DURATION_MS_MAX))
+
+
+def _parse_duration(value: object, key: str, path: Path) -> int:
+    """`"<int><ms|s|m|h>"` as milliseconds, for `max_gap` and the debounces."""
+    found = _DURATION.fullmatch(value) if isinstance(value, str) else None
+    if found is None:
+        raise ValueError(
+            f'{path}: {key!r} must be a duration string like "500ms", "60s", "5m" or '
+            f'"1h" (one number, one unit), not {value!r}'
+        )
+    digits, unit = found[1], found[2]
+    ms = int(digits) * _UNITS_MS[unit] if len(digits) <= _DIGITS_MAX else None
+    if ms is None or ms > _DURATION_MS_MAX:
+        raise ValueError(f"{path}: {key!r} is too large, the most is {_DURATION_MS_MAX} ms")
+    return ms
+
+
+def _is_zero(value: object) -> bool:
+    """Every way to write "no debounce" that should say "omit the key" instead.
+
+    True for null, the integer 0 (not False, not 0.0: those are wrong types,
+    not zero) and a zero duration in any unit ("0ms", "0s", "0m", "0h"). The
+    grammar refuses a leading 0, so these would otherwise get the generic
+    message, which does not tell the author the fix is to leave the key out.
+    """
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return re.fullmatch(r"0(ms|s|m|h)", value) is not None
+    return _is_int(value) and value == 0
+
+
+def _parse_debounce(value: object, key: str, path: Path) -> Debounce:
+    """A JSON integer >= 1 is a sample count, a duration string a data-time wait."""
+    if _is_zero(value):
+        raise ValueError(f"{path}: {key!r} is zero or null, omit it for no debounce")
+    if isinstance(value, str):
+        return Duration(_parse_duration(value, key, path))
+    if not _is_int(value) or value < 1:
+        raise ValueError(
+            f"{path}: {key!r} must be a whole number of samples (>= 1) or a duration "
+            f'string like "30s", not {value!r}'
+        )
+    # Checked here as well as by Samples, to name the file and the key.
+    if value > MAX_SAMPLES:
+        raise ValueError(f"{path}: {key!r} count is too large, the most is {MAX_SAMPLES}")
+    return Samples(value)
 
 
 def _optional_positive_int(values: Mapping[str, object], key: str, path: Path) -> int | None:
     value = values.get(key)
     if value is None:
         return None
-    if not _is_int(value) or value <= 0:  # type: ignore[operator]
+    if not _is_int(value) or value <= 0:
         raise ValueError(f"{path}: {key!r} must be a positive integer")
-    return value  # type: ignore[return-value]
+    return value
 
 
 def _build_check(path: Path) -> Check:
     values = _read_object(path)
     kind = values.get("type")
     spec = _CHECK_TYPES.get(kind) if isinstance(kind, str) else None
+    if kind == "n_of_m":
+        # Options: refuse as any unknown type (the list of types alone does not
+        # say where "3 of 5" went), or name the way out (chosen): an old file
+        # is a silent upgrade trap otherwise.
+        raise ValueError(
+            f'{path}: check type "n_of_m" was removed, use "threshold" '
+            'with "debounce": <count> (consecutive samples above the threshold)'
+        )
     if spec is None:
         raise ValueError(f"{path}: unknown check type {kind!r} (one of {', '.join(_CHECK_TYPES)})")
     build, required, optional = spec
+    for old, new in _RENAMED_KEYS.items():
+        if old in values:
+            # The old keys held milliseconds as a bare integer; the new ones
+            # read a bare integer as a count. Said here because a rename by
+            # hand loads without an error (docs/gotchas.md).
+            raise ValueError(
+                f'{path}: {old!r} was renamed, use {new!r} (a count or e.g. "30s"); '
+                "an integer is now a count of samples, not milliseconds"
+            )
     _only(values, {"type", "name", "matcher", *required, *optional}, path)
     for key in ("name", "matcher", *required):
         if key not in values:
@@ -175,10 +297,10 @@ def _build_check(path: Path) -> Check:
         if key in values:
             if not ok(values[key]):
                 raise ValueError(f"{path}: {key!r} has the wrong type")
-            params[key] = values[key]
+            params[key] = _PARSERS[key](values[key], key, path) if key in _PARSERS else values[key]
     try:
         return build(name, matcher, **params)
-    except ValueError as e:  # the check's own rules, e.g. 1 <= n <= m
+    except ValueError as e:  # the check's own rules, e.g. a label listed twice in independent_by
         raise ValueError(f"{path}: {e}") from None
 
 
@@ -188,27 +310,56 @@ def _is_number(value: object) -> bool:
     return _is_int(value) or (isinstance(value, float) and math.isfinite(value))
 
 
+def _anything(value: object) -> bool:
+    # Stands in for a type test where the parser (_PARSERS) gives a better message.
+    return True
+
+
 def _is_label_names(value: object) -> bool:
     # A list of strings; a label listed twice is refused by the check itself
     # (SeriesCheck), with a message saying so rather than "wrong type".
     return isinstance(value, list) and all(isinstance(name, str) for name in value)
 
 
+def _threshold_check(
+    name: str,
+    matcher: dict[str, str],
+    threshold: float,
+    debounce: Debounce | None = None,
+    resolve_debounce: Debounce | None = None,
+    max_gap: int | None = None,
+    independent_by: Sequence[str] = (),
+) -> ThresholdCheck:
+    # Parameters are declared, not passed as **rest, so the types stay checked.
+    return ThresholdCheck(
+        name,
+        matcher,
+        threshold,
+        debounce=debounce,
+        resolve_debounce=resolve_debounce,
+        max_gap=max_gap,
+        independent_by=independent_by,
+    )
+
+
+# Keys read by a parser that names the key and file, in place of a type test.
+_PARSERS: dict[str, Callable[[object, str, Path], object]] = {
+    "debounce": _parse_debounce,
+    "resolve_debounce": _parse_debounce,
+    "max_gap": _parse_duration,
+}
+_RENAMED_KEYS = {"for_duration": "debounce", "resolve_for": "resolve_debounce"}
+
 # type -> (constructor, required parameters, optional ones), each with its type test.
 _CHECK_TYPES: dict[str, tuple[Callable[..., Check], dict, dict]] = {
     "threshold": (
-        ThresholdCheck,
+        _threshold_check,
         {"threshold": _is_number},
         {
-            "for_duration": _is_int,
-            "resolve_for": _is_int,
-            "max_gap": _is_int,
+            "debounce": _anything,
+            "resolve_debounce": _anything,
+            "max_gap": _anything,
             "independent_by": _is_label_names,
         },
-    ),
-    "n_of_m": (
-        NOfMCheck,
-        {"threshold": _is_number, "n": _is_int, "m": _is_int},
-        {"independent_by": _is_label_names},
     ),
 }

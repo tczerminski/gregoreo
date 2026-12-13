@@ -38,8 +38,9 @@ from gregoreo.domain.checks import (
     Cause,
     CheckRemoved,
     CheckState,
+    Duration,
     MalformedState,
-    NOfMCheck,
+    Samples,
     ThresholdCheck,
 )
 from gregoreo.domain.ha import HaConfig
@@ -77,8 +78,10 @@ LOG_A, LOG_B = bytes(16), bytes([1]) * 16
 
 def _checks() -> list:
     return [
-        ThresholdCheck("hot", CPU, threshold=50.0, for_duration=2, resolve_for=2),
-        NOfMCheck("flappy", CPU, threshold=50.0, n=2, m=3),
+        ThresholdCheck(
+            "hot", CPU, threshold=50.0, debounce=Duration(2), resolve_debounce=Duration(2)
+        ),
+        ThresholdCheck("flappy", CPU, threshold=50.0, debounce=Samples(2)),
     ]
 
 
@@ -316,9 +319,14 @@ def _per_host() -> list:
     hundreds of decisions, not the two of one alert per check."""
     return [
         ThresholdCheck(
-            "hot", CPU, threshold=50.0, for_duration=2, resolve_for=2, independent_by=["host"]
+            "hot",
+            CPU,
+            threshold=50.0,
+            debounce=Duration(2),
+            resolve_debounce=Duration(2),
+            independent_by=["host"],
         ),
-        NOfMCheck("flappy", CPU, threshold=50.0, n=2, m=3, independent_by=["host"]),
+        ThresholdCheck("flappy", CPU, threshold=50.0, debounce=Samples(2), independent_by=["host"]),
     ]
 
 
@@ -366,13 +374,59 @@ def test_restoring_from_snapshots_equals_replaying_everything(seed):
     assert reopened(b, 512) == expected
 
 
+def test_restart_mid_count_window_equals_live():
+    # A count of 2 of 3 in the snapshot, a restart, one more sample above:
+    # it fires on exactly that sample, as the store that never stopped does.
+    # Each append rolls (32-byte segments), and the MEM samples after the
+    # count push both CPU samples out of the hot tail: the restart can only
+    # know the count from the snapshot, not by replaying them.
+    def checks() -> list:
+        return [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(3))]
+
+    def history(s) -> None:
+        s.append(CPU, 1, 60.0)
+        s.append(CPU, 2, 60.0)
+        for t in range(3, 7):
+            s.append(MEM, t, 1.0)
+
+    live_m, restarted_m = MemoryMedium(), MemoryMedium()
+    live, restarted = Notifier(), Notifier()
+    with _open(live_m, checks(), live) as s:
+        history(s)
+        s.append(CPU, 7, 60.0)
+    with _open(restarted_m, checks(), restarted) as s:
+        history(s)
+    hot = checks()
+    with _open(restarted_m, hot, restarted) as s:
+        events = list(s._log.replay(0))
+        [cpu] = [
+            r.event.series_id
+            for r in events
+            if isinstance(r.event, SeriesDefined) and r.event.labels == Labels.of(CPU)
+        ]
+        cpu_samples = [
+            r.lsn
+            for r in events
+            if isinstance(r.event, SampleAppended) and r.event.series_id == cpu
+        ]
+        assert len(cpu_samples) == 2 and max(cpu_samples) < s._log.hot_tail_start()
+        [state] = hot[0].states().values()
+        assert (state.since, state.count) == (1, 2)
+        s.append(CPU, 7, 60.0)
+    assert [_plain(n) for n in restarted.sent] == [_plain(n) for n in live.sent]
+    assert [(n.check, n.to_state) for n in live.sent] == [("hot", CheckState.FIRING)]
+
+
 # --- the frame ---------------------------------------------------------------
 
 
 def test_new_segment_begins_with_a_complete_snapshot():
     m = MemoryMedium()
     # Checks that fire at once, so the sample's decisions are owed in the snapshot.
-    checks = [ThresholdCheck("hot", CPU, 50.0), NOfMCheck("flappy", CPU, 50.0, n=1, m=1)]
+    checks = [
+        ThresholdCheck("hot", CPU, 50.0),
+        ThresholdCheck("flappy", CPU, 50.0, debounce=Samples(1)),
+    ]
     with _open(m, checks, notifier=_down()) as s:
         first = s.append(CPU, 1, 99.0)  # rolls: the record is past 64 bytes
         identities = sorted(c.identity for c in s._checks)
@@ -1198,15 +1252,42 @@ def test_a_refusal_keeps_the_partial_newest_segment():
 # --- the equivalence, as a state machine -------------------------------------
 
 CONFIGS = [
-    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1)],
-    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1), NOfMCheck("flap", CPU, 50.0, 2, 3)],
-    lambda: [ThresholdCheck("hot", CPU, 70.0), NOfMCheck("flap", CPU, 50.0, 2, 3)],
-    lambda: [ThresholdCheck("hot", CPU, 70.0), NOfMCheck("late", CPU, 50.0, 1, 2)],
+    lambda: [ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1))],
+    lambda: [
+        ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1)),
+        ThresholdCheck("flap", CPU, 50.0, debounce=Samples(2)),
+    ],
+    lambda: [
+        ThresholdCheck("hot", CPU, 70.0),
+        ThresholdCheck("flap", CPU, 50.0, debounce=Samples(2)),
+    ],
+    lambda: [
+        ThresholdCheck("hot", CPU, 70.0),
+        ThresholdCheck("late", CPU, 50.0, debounce=Samples(1)),
+    ],
     lambda: [],
     # One alert per host (docs/adr/0028), and the subscribed check configured.
-    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1, independent_by=["host"]), _sub()],
+    lambda: [
+        ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1), independent_by=["host"]),
+        _sub(),
+    ],
     # A check that raises in a bad environment (problems as facts).
-    lambda: [ThresholdCheck("hot", CPU, 50.0, for_duration=1), Fragile()],
+    lambda: [ThresholdCheck("hot", CPU, 50.0, debounce=Duration(1)), Fragile()],
+    # Debounces counted in samples, 1 to 4 to fire and 4 to 1 to resolve,
+    # one alert per host: a restart lands inside count windows of each length.
+    *(
+        lambda k=k: [
+            ThresholdCheck(
+                "hot",
+                CPU,
+                50.0,
+                debounce=Samples(k),
+                resolve_debounce=Samples(5 - k),
+                independent_by=["host"],
+            )
+        ]
+        for k in range(1, 5)
+    ),
 ]
 
 

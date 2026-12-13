@@ -9,6 +9,7 @@ from gregoreo.domain.checks.base import (
     SeriesCheck,
     finite_threshold,
 )
+from gregoreo.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration
 from gregoreo.domain.series import Sample
 
 
@@ -35,8 +36,24 @@ _PUBLIC = {
 
 @dataclass(frozen=True, slots=True)
 class ThresholdState:
+    """One series' place in the automaton, with its running window.
+
+    The window of a PENDING or RESOLVING phase is `since` (the data time of
+    its first sample) and `count` (how many samples it holds, the latest
+    included). OK and FIRING have no window: `since` is None and `count` 0.
+    So `count` is 0 exactly when `since` is None, which the codec checks.
+
+    Both are kept whatever the debounce measures. Options were keeping only
+    the one the check's debounce needs (`since` for Duration, `count` for
+    Samples), or both. Both: a phase has one state shape whatever the
+    definition says, so the state codec needs no definition to read a
+    state, and a state never has to be migrated because the debounce form
+    of a check changed. The price is 4 bytes per series in a snapshot.
+    """
+
     phase: ThresholdPhase = ThresholdPhase.OK
-    since: int | None = None  # when the clock of a PENDING/RESOLVING phase started
+    since: int | None = None  # when the window of a PENDING/RESOLVING phase started
+    count: int = 0  # samples in that window, this one included; 0 without a window
     last_seen: int | None = None  # previous sample of the series, for the gap rule
 
     @property
@@ -52,29 +69,83 @@ _PHASE_CODE = {
     ThresholdPhase.RESOLVING: 3,
 }
 _CODE_PHASE = {code: phase for phase, code in _PHASE_CODE.items()}
-# PHASE|HAS_SINCE|SINCE|HAS_LAST_SEEN|LAST_SEEN. None is a flag byte with a
-# zero value, not a sentinel number: every u64 is a real timestamp, 0 too.
-_STATE = struct.Struct("<BBQBQ")
+# PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN. None is a flag byte
+# with a zero value, not a sentinel number: every u64 is a real timestamp, 0
+# too. COUNT sits right after SINCE because the two are one value, the
+# window: the decoder checks them together (a start without samples, or
+# samples without a start, is refused), and a reader of the bytes sees them
+# side by side. Options were COUNT at the end (appended fields read as
+# optional extras, which this one isn't) or a flag of its own (redundant:
+# HAS_SINCE already says whether there is a window).
+_STATE = struct.Struct("<BBQIBQ")
+# The most samples a window counts, the largest u32 COUNT holds. A Samples(n)
+# window never passes n (it fires at n), but a Duration window keeps counting
+# for as long as the value holds, so its count saturates here instead of
+# overflowing COUNT. The ceiling is debounce.MAX_SAMPLES, which Samples and
+# the config loader use too; the trade-off is written there.
+_COUNT_MAX = MAX_SAMPLES
+# The phases that wait out a debounce, and so the only ones with a window.
+_WINDOWED = frozenset({ThresholdPhase.PENDING, ThresholdPhase.RESOLVING})
+
+
+def _held(debounce: Debounce | None, since: int, count: int, now: int) -> bool:
+    """Whether a window that started at `since` and holds `count` samples (the
+    one at `now` included) has waited out `debounce`.
+
+    None (no wait) holds at once, so the windowed phase is skipped without a
+    special case in the machine. Samples counts the window's first sample
+    as 1, so Samples(1) holds at once too: the same as no debounce.
+    """
+    match debounce:
+        case None:
+            return True
+        case Duration(ms):
+            return now - since >= ms
+        case _:  # Samples; the last case is a wildcard so the match always ends in a case
+            return count >= debounce.n
+
+
+def _describe(debounce: Debounce | None) -> dict[str, int] | None:
+    """The debounce as JSON: null for none, otherwise an object with one
+    key, `samples` (the count n) or `ms` (the duration).
+
+    The key names the measure, so two checks differing only in the measure
+    (3 samples vs 3 ms) get different definitions and so different identities.
+    """
+    match debounce:
+        case None:
+            return None
+        case Duration(ms):
+            return {"ms": ms}
+        case _:  # Samples
+            return {"samples": debounce.n}
 
 
 class ThresholdCheck(SeriesCheck[ThresholdState]):
-    """Fires once the value has stayed above `threshold` for `for_duration`,
-    and resolves once it has stayed at or below it for `resolve_for`.
+    """Fires once the value has stayed above `threshold` for `debounce`,
+    and resolves once it has stayed at or below it for `resolve_debounce`.
 
-             above            held ≥ for              below            held ≥ resolve_for
+             above          held ≥ debounce           below        held ≥ resolve_debounce
         OK ────────▶ PENDING ────────────▶ FIRING ──────────▶ RESOLVING ──────────────────▶ OK
          ▲              │                    ▲                    │
          └──── below ───┘                    └────── above ───────┘
 
-    With a zero duration the timed phase is skipped (OK -> FIRING, FIRING -> OK).
+    With no debounce (`None`) the windowed phase is skipped (OK -> FIRING, FIRING -> OK).
+
+    A debounce is held in samples or in data time. `Samples(n)`: the n-th
+    sample in a row on the same side, the one that opened the window counted
+    as the first. `Duration(ms)`: a sample at least `ms` after the window's
+    first. Either is counted per series: each series has its own window.
 
     Time is data time: durations are measured between sample timestamps, so
     replaying the log reproduces exactly the same decisions. With `max_gap`
     set, a sample arriving more than `max_gap` after the previous one restarts
-    a running clock at that sample: nobody knows what the value did during the
-    silence, so it can't count towards a duration. A gap never changes the
-    phase by itself; noticing that data stopped arriving altogether is a job
-    for a wall-clock based system alert.
+    a running window at that sample, its count at 1: nobody knows what the
+    value did during the silence, so it can't count towards a debounce. A gap
+    never changes the phase by itself; noticing that data stopped arriving
+    altogether is a job for a wall-clock based system alert. A NaN sample is
+    no sample (SeriesCheck.apply drops it before `evaluate`): it neither
+    counts in a window nor breaks one.
     """
 
     def __init__(
@@ -82,19 +153,17 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         name: str,
         matcher: Mapping[str, str],
         threshold: float,
-        for_duration: int = 0,
-        resolve_for: int = 0,
+        debounce: Debounce | None = None,
+        resolve_debounce: Debounce | None = None,
         max_gap: int | None = None,
         independent_by: Sequence[str] = (),
     ) -> None:
-        if for_duration < 0 or resolve_for < 0:
-            raise ValueError("durations must not be negative")
         if max_gap is not None and max_gap <= 0:
             raise ValueError("max_gap must be positive")
         super().__init__(name, matcher, independent_by)
         self.threshold = finite_threshold(threshold)
-        self.for_duration = for_duration
-        self.resolve_for = resolve_for
+        self.debounce = debounce
+        self.resolve_debounce = resolve_debounce
         self.max_gap = max_gap
 
     def definition(self) -> dict[str, object]:
@@ -104,8 +173,8 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             "matcher": dict(self._matcher),
             # float(): 1 and 1.0 are the same threshold but different JSON.
             "threshold": float(self.threshold),
-            "for_duration": self.for_duration,
-            "resolve_for": self.resolve_for,
+            "debounce": _describe(self.debounce),
+            "resolve_debounce": _describe(self.resolve_debounce),
             "max_gap": self.max_gap,
             **self._grouping(),
         }
@@ -120,6 +189,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             _PHASE_CODE[state.phase],
             since is not None,
             since or 0,
+            state.count,
             last_seen is not None,
             last_seen or 0,
         )
@@ -128,7 +198,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
     def decode_state(data: bytes) -> ThresholdState:
         if len(data) != _STATE.size:
             raise MalformedState("threshold state has the wrong size")
-        code, has_since, since, has_last, last_seen = _STATE.unpack(data)
+        code, has_since, since, count, has_last, last_seen = _STATE.unpack(data)
         if code not in _CODE_PHASE:
             raise MalformedState(f"unknown threshold phase {code}")
         # A flag is 0 or 1, and a missing value is 0: one encoding per state.
@@ -139,8 +209,26 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             or (not has_last and last_seen)
         ):
             raise MalformedState("bad optional field in threshold state")
+        # A window has a start and at least one sample; no window has neither.
+        # Either mix is a state evaluate never makes: a restart from it would
+        # fire or resolve on a count nobody counted.
+        if bool(has_since) != (count > 0):
+            raise MalformedState("threshold state's count and since disagree")
+        # And a window belongs to a waiting phase: PENDING and RESOLVING have
+        # one, OK and FIRING never. A PENDING state without a window would
+        # decode, then crash the next sample under a Duration debounce
+        # (now - None); an OK state with one is a second encoding of OK.
+        # Options were letting evaluate repair such a state (it would hide a
+        # bad snapshot instead of refusing it, and the repair is a guess) or
+        # refusing it here (chosen): one encoding per state, as for the flags.
+        phase = _CODE_PHASE[code]
+        if bool(has_since) != (phase in _WINDOWED):
+            raise MalformedState(f"threshold state's window does not fit phase {phase.name}")
         return ThresholdState(
-            _CODE_PHASE[code], since if has_since else None, last_seen if has_last else None
+            phase,
+            since if has_since else None,
+            count,
+            last_seen if has_last else None,
         )
 
     def evaluate(self, current: ThresholdState, sample: Sample) -> ThresholdState:
@@ -151,28 +239,46 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             and current.last_seen is not None
             and now - current.last_seen > self.max_gap
         )
-        running = now if gap else current.since  # a running clock, restarted after a gap
+        # The running window with this sample in it. A gap restarts it here,
+        # start and count alike: the samples before the silence can't vouch
+        # for it, whichever measure the debounce uses. Only used by the two
+        # cases that continue a window; the others open one at (now, 1).
+        if gap:
+            since, count = now, 1
+        else:
+            since, count = current.since, min(current.count + 1, _COUNT_MAX)
 
         match current.phase, above:
             case ThresholdPhase.OK, True:
                 return self._wait(
-                    ThresholdPhase.PENDING, now, now, self.for_duration, then=ThresholdPhase.FIRING
+                    ThresholdPhase.PENDING, now, 1, now, self.debounce, then=ThresholdPhase.FIRING
                 )
             case ThresholdPhase.PENDING, True:
                 return self._wait(
                     ThresholdPhase.PENDING,
-                    running,
+                    since,
+                    count,
                     now,
-                    self.for_duration,
+                    self.debounce,
                     then=ThresholdPhase.FIRING,
                 )
             case ThresholdPhase.FIRING, False:
                 return self._wait(
-                    ThresholdPhase.RESOLVING, now, now, self.resolve_for, then=ThresholdPhase.OK
+                    ThresholdPhase.RESOLVING,
+                    now,
+                    1,
+                    now,
+                    self.resolve_debounce,
+                    then=ThresholdPhase.OK,
                 )
             case ThresholdPhase.RESOLVING, False:
                 return self._wait(
-                    ThresholdPhase.RESOLVING, running, now, self.resolve_for, then=ThresholdPhase.OK
+                    ThresholdPhase.RESOLVING,
+                    since,
+                    count,
+                    now,
+                    self.resolve_debounce,
+                    then=ThresholdPhase.OK,
                 )
             case ((ThresholdPhase.OK | ThresholdPhase.PENDING), False):
                 return ThresholdState(ThresholdPhase.OK, last_seen=now)
@@ -187,9 +293,14 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
 
     @staticmethod
     def _wait(
-        phase: ThresholdPhase, since: int, now: int, duration: int, then: ThresholdPhase
+        phase: ThresholdPhase,
+        since: int,
+        count: int,
+        now: int,
+        debounce: Debounce | None,
+        then: ThresholdPhase,
     ) -> ThresholdState:
-        """Stay in a timed phase until `duration` has passed since `since`, then move on."""
-        if now - since >= duration:
+        """Stay in a windowed phase until the window has waited out `debounce`, then move on."""
+        if _held(debounce, since, count, now):
             return ThresholdState(then, last_seen=now)
-        return ThresholdState(phase, since, now)
+        return ThresholdState(phase, since, count, now)

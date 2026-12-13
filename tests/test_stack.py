@@ -11,11 +11,13 @@ from bench.stack import (
     run_plan,
 )
 from bench.workload import Anomaly, Workload
-from gregoreo.domain.checks import NOfMCheck, ThresholdCheck
+from gregoreo.domain.checks import Duration, Samples, ThresholdCheck
 
 
 def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds():
-    check = ThresholdCheck("c1", {"job": "j01"}, threshold=0.9, for_duration=3, resolve_for=5)
+    check = ThresholdCheck(
+        "c1", {"job": "j01"}, threshold=0.9, debounce=Duration(3), resolve_debounce=Duration(5)
+    )
     rule = promql_rule(Rule(check, {"job": "j01", "metric": "m2"}), scrape_s=10)
     assert rule == {
         "alert": "c1",
@@ -25,10 +27,26 @@ def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds():
     }
 
 
-def test_n_of_m_rule_counts_over_m_scrapes():
-    check = NOfMCheck("c2", {}, threshold=0.9, n=3, m=5)
+def test_promql_rule_translates_a_count_debounce():
+    # The third sample fires, so vmalert waits for two more scrapes after the first true one.
+    check = ThresholdCheck("c2", {}, threshold=0.9, debounce=Samples(3))
     rule = promql_rule(Rule(check, {}), scrape_s=10)
-    assert rule == {"alert": "c2", "expr": "count_gt_over_time(bench_value{}[50s], 0.9) >= 3"}
+    assert rule == {"alert": "c2", "expr": "bench_value{} > 0.9", "for": "20s"}
+
+
+def test_promql_rule_omits_for_when_one_sample_is_enough():
+    check = ThresholdCheck("c2", {}, threshold=0.9, debounce=Samples(1))
+    assert "for" not in promql_rule(Rule(check, {}), scrape_s=10)
+
+
+def test_promql_rule_omits_keep_firing_for_when_one_sample_is_enough():
+    check = ThresholdCheck("c2", {}, threshold=0.9, resolve_debounce=Samples(1))
+    assert "keep_firing_for" not in promql_rule(Rule(check, {}), scrape_s=10)
+
+
+def test_promql_rule_counts_a_resolve_count_debounce_in_scrapes():
+    check = ThresholdCheck("c2", {}, threshold=0.9, resolve_debounce=Samples(3))
+    assert promql_rule(Rule(check, {}), scrape_s=10)["keep_firing_for"] == "20s"
 
 
 def test_rules_yaml_has_one_rule_per_check():
@@ -74,16 +92,18 @@ def test_plans_measure_a_baseline_for_every_n():
 def test_gregoreo_node_scales_durations_to_milliseconds():
     from bench.stack_node import scaled
 
-    check = ThresholdCheck("c1", {"job": "j01"}, threshold=0.9, for_duration=3, resolve_for=5)
+    check = ThresholdCheck(
+        "c1", {"job": "j01"}, threshold=0.9, debounce=Duration(3), resolve_debounce=Duration(5)
+    )
     out = scaled(Rule(check, {"job": "j01"}), 10_000)
-    assert (out.name, out.threshold, out.for_duration, out.resolve_for) == (
+    assert (out.name, out.threshold, out.debounce, out.resolve_debounce) == (
         "c1",
         0.9,
-        30_000,
-        50_000,
+        Duration(30_000),
+        Duration(50_000),
     )
-    n_of_m = NOfMCheck("c2", {}, threshold=0.9, n=3, m=5)
-    assert scaled(Rule(n_of_m, {}), 10_000) is n_of_m
+    counted = ThresholdCheck("c2", {}, threshold=0.9, debounce=Samples(3))
+    assert scaled(Rule(counted, {}), 10_000).debounce == Samples(3)  # samples, not time
 
 
 def test_gregoreo_node_scales_every_rule_of_the_mixed_set():

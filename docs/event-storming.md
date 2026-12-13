@@ -17,8 +17,9 @@ commands from `TimeSeriesStore`.
 
 A dashed border means planned, not built yet: escalations, cold storage,
 the `compact`, `downsample`, `audit` and `deliver` processes reporting events to `ingest`, decisions recorded as
-WAL events, hash-linked audit chunks, and the whole query side (ADR 0032,
-ADR 0019 and ADR 0031, amendments of 2026-12-13).
+WAL events, hash-linked audit chunks, the whole query side (ADR 0032,
+ADR 0019 and ADR 0031, amendments of 2026-12-13), and the check language
+with its watermark and config compiler (ADR 0044).
 
 The big picture, every process on one page, is in the [README](../README.md#architecture).
 
@@ -40,7 +41,10 @@ A batch is one WAL record and one sync when it fits in 64 KiB. A larger
 one, as a batch merged from several requests often is, is cut between
 samples into records of at most 64 KiB, each synced before the next (ADR
 0013, ADR 0033). Checks judge every sample in the write path, so a
-decision has the LSN of the sample that caused it.
+decision has the LSN of the sample that caused it. There is one check
+type, `threshold` (ADR 0043): each series waits out its own debounce, a
+count of its samples or a duration in data time, before it fires or
+resolves.
 
 The writer thread (ADR 0033, "Writer thread") is the only caller of
 `append_batch`: requests decoded on their own HTTP threads wait in its
@@ -85,7 +89,7 @@ flowchart LR
   registry --> defined[SeriesDefined]:::event
   registry --> appended[SampleAppended]:::event
   appended --> route{{"route the sample to the checks that observe its series"}}:::policy
-  route --> check[check: threshold / n-of-m]:::aggregate
+  route --> check[check: threshold, per series: debounce as a count of samples or a duration]:::aggregate
   check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy
   group --> transition[AlertTransition, cause = sample]:::event
   check -. raised .-> quarantine{{"a projection that raises is quarantined, the store goes on; a check also gets a CheckQuarantined fact (section 7)"}}:::policy
@@ -106,8 +110,10 @@ At least once (ADR 0006). Who was told, how, where and when is a domain
 fact (ADR 0017), so delivery progress lives in the log, not in a file.
 Planned: delivery moves to its own `deliver` process, which reads decisions
 from the WAL's tail and reports `Delivered` back to `ingest`, the single
-writer. That keeps every wall-clock timer (retries, later escalations) out
-of `ingest`, which runs on data time (ADR 0032's amendment of 2026-12-13).
+writer. That keeps every wall-clock timer (retries) out of `ingest`,
+whose checks run on data time (ADR 0032's amendment of 2026-12-13);
+later escalations are checks timed by the wall-clock ticks `deliver`
+reports (ADR 0044).
 
 ```mermaid
 flowchart LR
@@ -118,7 +124,8 @@ flowchart LR
   delivered --> open[OpenAlerts]:::aggregate
   notifier -. failed .-> retry{{"not delivered → stays pending, sent again next round; the first failed round also writes DeliveryFailing (section 7)"}}:::policy
   retry --> deliver
-  delivered --> escalate{{"no ack in time → escalate"}}:::planned
+  delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
+  ticks[WallClockTick, reported by deliver]:::planned --> escalate
   escalate --> escalated[Escalated]:::planned
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
@@ -412,6 +419,41 @@ flowchart LR
   port --> blocks[downsampled tiers]:::planned
   agent([AI agent]):::actor --> mcp[MCP: why was it sent, why escalated]:::planned
   mcp --> audit[audit]:::read
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 11. Check language, watermark, wall-clock ticks and config compiler (planned, ADR 0044)
+
+Nothing here is built. A check becomes a pipeline of operators over log
+events, not only samples, ending in the one threshold phase machine (ADR
+0043). Time comes only from facts in the log: samples; the watermark,
+which says how much data has arrived (late samples, `absent`); and
+wall-clock ticks, which `deliver` reports and which say how much time
+has passed for people (escalation). So all of them replay the same.
+Configs go through an analyzer that returns every diagnostic at once;
+`ingest` refuses through it, CI runs it, and a backtest replays the WAL
+with a proposed config to show which decisions would change.
+
+```mermaid
+flowchart LR
+  appended[SampleAppended]:::event --> ops[operators: increase / rate, ratio by key, absent; state per key declared]:::planned
+  facts[AlertTransition · Delivered · CheckQuarantined · ConfigApplied · SeriesDropped]:::event --> ops
+  watermark[Watermark: tenant data time reached T]:::planned --> ops
+  ticks[WallClockTick: the wall clock read T, reported by deliver]:::planned --> ops
+  ops --> stale{{"series silent past stale_after in data time → leaves the aggregate, named in the evidence"}}:::planned
+  ops --> machine[threshold phase machine, debounce]:::aggregate
+  machine --> transition[AlertTransition with evidence]:::event
+  dag{{"the check graph is a DAG: a cycle is refused at load; a batch is evaluated in topological order"}}:::planned --> ops
+  repo([config repo, pull request]):::actor --> analyzer[analyzer: every diagnostic at once, code, severity, location, hint]:::planned
+  analyzer --> sarif[SARIF, exit code, PR comment]:::planned
+  analyzer --> backtest[backtest: replay the WAL with the proposed config, diff the decisions]:::planned
+  analyzer --> load[ingest refuses an invalid config at load]:::command
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000

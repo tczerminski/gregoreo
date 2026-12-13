@@ -70,11 +70,18 @@ from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 # 2 since the HA section (docs/adr/0034), 3 since the problems section
 # (docs/adr/0038), 4 since the newest samples and the manifest
-# (docs/adr/0042). Bumped, not appended to: an older snapshot is refused
-# by its number, plainly, rather than as a body that stops short of a
-# section. No reader of an older version is kept (no legacy formats, the
-# user's rule); nothing is deployed, so no log with one is meant to exist.
-_VERSION = 4
+# (docs/adr/0042), 5 since a threshold state holds COUNT, the samples in its
+# running window (checks/threshold.py). That one changes no section of this
+# codec: a check's state is bytes its own codec writes inside the check
+# section. Why bump on every format change, this one included: an older
+# snapshot is then refused by its number, plainly. Options were appending a
+# section (an older body would be refused as one that stops short of it) or,
+# for this change, no bump (a version 4 threshold state would be refused as
+# the wrong size, as damage to one check's section: a format change misnamed
+# as corruption of that segment). No reader of an older version is kept (no
+# legacy formats, the project's rule); nothing is deployed, so no log with
+# one is meant to exist.
+_VERSION = 5
 _HEAD = struct.Struct("<BQI")  # VERSION|BODY_LENGTH|BODY_CRC32
 _POSITIONS = struct.Struct("<qq")  # LSN|DELIVERED
 _COUNT = struct.Struct("<I")
