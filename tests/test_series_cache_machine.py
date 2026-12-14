@@ -41,6 +41,7 @@ from gregoreo.domain import Labels
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.series_follower import LogFollower
 from gregoreo.infrastructure.tenant_log import base_of
+from tests.hypothesis_profiles import examples
 from tests.stores import compact_inline, open_disk_store
 from tests.test_retention import Clock
 
@@ -254,8 +255,10 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             restarted.close()
 
 
+# 25 in the fast gate, where a unit test guards each race found at more
+# examples; the deep run (tests/hypothesis_profiles.py) runs 300 or more.
 SeriesCacheMachine.TestCase.settings = settings(
-    max_examples=25,
+    max_examples=examples(25),
     stateful_step_count=40,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],

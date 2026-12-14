@@ -455,3 +455,50 @@ def test_the_bytes_counted_are_the_bytes_held(data):
             assert 0.75 * cold <= cache.cold_bytes <= 1.25 * cold
     finally:
         tracemalloc.stop()
+
+
+# --- what a chart reads, as the history grows: operation counts -----------------------
+
+
+def _chart_preads(data: Path, history: int) -> tuple[int, tuple[int, int, int]]:
+    """The compacted segments of a store of `history` ms of scrapes, every closed
+    segment compacted; and the preads of one cold chart (a window in its
+    oldest `.col`), of the same chart again, and of a chart in the hot tail,
+    over a cache folded from it."""
+    clock = Clock()
+    with _ingest(data, clock, retention=False, segment_size=2_000) as store:
+        _fill(store, clock, range(0, history, 10))
+        while compact_inline(store) is not None:
+            pass
+        compacted = sum(s.compacted for s in store._log.segments())
+    ops = _Counting()
+    medium, follower = _follower(data, ops)
+    with medium:
+        cache = SeriesCache(follower)
+        cache.poll()
+        ops.preads = 0
+        cold = _cached(cache, A, 100, 200)
+        assert [t for t, _ in cold["points"]] == list(range(100, 200, 10))
+        first, ops.preads = ops.preads, 0
+        assert _cached(cache, A, 100, 200) == cold
+        again, ops.preads = ops.preads, 0
+        hot = _cached(cache, A, history - 50, history)
+        assert hot["points"]
+        return compacted, (first, again, ops.preads)
+
+
+def test_a_chart_reads_its_window_not_the_history(tmp_path):
+    """Op counts, which carry over to another machine and to the Rust version,
+    where milliseconds would not (published measures are bytes, I/O
+    operations and scaling curves). One chart of a fixed window in an old
+    `.col`: the same preads beside 1 000 ms of history as beside 4 000 (four
+    times the segments, every one compacted), so a chart's cost is its
+    window, not the log. The same chart again reads nothing (the blocks it
+    decoded are kept), nor does a chart in the hot tail (in memory)."""
+    few, short = _chart_preads(tmp_path / "short", 1_000)
+    many, long = _chart_preads(tmp_path / "long", 4_000)
+    assert few >= 2 and many >= 3 * few, (few, many)
+    assert short == long, (short, long)
+    first, again, hot = short
+    assert first > 0
+    assert (again, hot) == (0, 0)

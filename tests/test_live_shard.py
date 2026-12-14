@@ -7,6 +7,7 @@ over real data directories, written by a store or by an AuditLog in
 `tmp_path`, and poll by hand (`tick`) unless a test is about the poller.
 """
 
+import errno
 import json
 import logging
 import math
@@ -19,18 +20,24 @@ from pathlib import Path
 from gregoreo import open_explorer, open_live_shard, open_series_log
 from gregoreo.application.chart import episode_chart
 from gregoreo.application.evidence import check, evidence, shard, timeline
+from gregoreo.application.explorer import Explorer
 from gregoreo.application.live_shard import (
     LiveShard,
 )
+from gregoreo.application.series_cache import SeriesCache
 from gregoreo.domain import DeliveryRestored, Labels
 from gregoreo.domain.audit import Audited
 from gregoreo.domain.episodes import group_key
+from gregoreo.infrastructure.audit_follower import AuditFollower
 from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
+from gregoreo.infrastructure.series_follower import LogFollower
+from gregoreo.infrastructure.tenant_log import base_of
 from tests.explain_store import WALL, A, B, Receipts, hot, tenant
 from tests.stores import open_disk_store
 
 KEY_A = group_key(Labels.of({"host": "a"}))
+KEY_B = group_key(Labels.of({"host": "b"}))
 
 
 @contextmanager
@@ -374,3 +381,56 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
             live.tick()
     assert [chart["note"] for chart in charts] == [None]
     assert [chart["points"] for chart in charts] == [[[2_000, 0.99]]]
+
+
+# A series poll that fails once: the chart says why it has no points.
+
+
+class _FailingReads(FileOps):
+    """A reader's FileOps whose next `fail` preads raise EIO."""
+
+    def __init__(self) -> None:
+        self.fail = 0
+
+    def pread(self, fd, n, offset):
+        if self.fail:
+            self.fail -= 1
+            raise OSError(errno.EIO, "Input/output error")
+        return super().pread(fd, n, offset)
+
+
+def test_a_chart_says_the_series_log_is_unreadable_while_a_series_poll_failed(tmp_path):
+    """A tick whose series poll fails at its first read folds the audit anyway:
+    an alert opened on a series the cache has not read yet. Its chart must
+    not say "no series" (the series exists; the log could not be read), and
+    the failure is not `series_problem` yet (a failure is believed on the
+    second look, as the follower's rule has it). The chart says the series
+    log is unreadable, with the error; the next clean tick charts it."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.1)
+    reads = _FailingReads()
+    with (
+        DiskMedium(data, base_of, read_only=True) as audit_medium,
+        DiskMedium(data, base_of, read_only=True, ops=reads) as series_medium,
+    ):
+        cache = SeriesCache(LogFollower(series_medium))
+        cache.poll()
+        live = LiveShard(Explorer(AuditFollower(audit_medium), tenant(hot())), cache)
+        live.tick()
+        with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+            opened = store.append(B, 2_000, 0.99)
+        reads.fail = 1
+        live.tick()  # the audit folds hot{host="b"}; the series poll fails
+        [alert] = live.shard()["open_alerts"]
+        assert (alert["group_key"], alert["opened"]["lsn"]) == (KEY_B, opened)
+        assert live.shard()["reader"]["series_problem"] is None
+        chart = live.series("hot", KEY_B, opened)
+        assert chart["points"] == []
+        assert "no series" not in chart["note"], chart["note"]
+        assert "the series log is unreadable" in chart["note"], chart["note"]
+        assert "[Errno 5] Input/output error" in chart["note"], chart["note"]
+        live.tick()  # a clean poll reads what the failed one missed
+        chart = live.series("hot", KEY_B, opened)
+        assert chart["note"] is None
+        assert chart["points"] == [[2_000, 0.99]]
