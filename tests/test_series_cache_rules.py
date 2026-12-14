@@ -6,10 +6,13 @@ inside a read). The same answers on real stores: tests/test_series_cache.py.
 """
 
 import threading
+import time
 from array import array
+from dataclasses import replace
 
 import pytest
 
+from gregoreo.application import series_cache
 from gregoreo.application.chart import Layout, LogMoved, LogRefused, Selector, series_window
 from gregoreo.application.series_cache import (
     DEFAULT_CACHE_BYTES,
@@ -69,6 +72,7 @@ class Script:
         self.heads: dict[int, dict[int, int]] = {}
         self.calls: list[tuple[str, int]] = []
         self.during: dict[str, object] = {}  # call name -> what to do while in it
+        self.wanted: list = []  # the series each `columns` call asked for
 
     def poll(self):
         queued, self.queued = self.queued, []
@@ -82,11 +86,13 @@ class Script:
         if action is not None:
             action()
 
-    def columns(self, start):
+    def columns(self, start, series_ids=None):
         self._call("columns", start)
+        self.wanted.append(series_ids)
         return {
             sid: (array("Q", [t for t, _ in rows]), array("d", [v for _, v in rows]))
             for sid, rows in self.segs[start].items()
+            if series_ids is None or sid in series_ids
         }
 
     def blocks(self, start):
@@ -94,7 +100,17 @@ class Script:
         found = {}
         for sid, blocks in self.cols[start].items():
             found[sid] = tuple(
-                Block(sid, sid, i, 0, len(rows), rows[0][0], rows[-1][0])
+                Block(
+                    sid,
+                    sid,
+                    i,
+                    0,
+                    len(rows),
+                    rows[0][0],
+                    rows[-1][0],
+                    min(v for _, v in rows),
+                    max(v for _, v in rows),
+                )
                 for i, rows in enumerate(blocks)
             )
         return found
@@ -332,3 +348,162 @@ def test_reads_between_polls_from_another_thread_see_whole_polls():
         thread.join()
     assert errors == []
     assert len(_points(cache, "a", 0, 10**9)) == 2_003
+
+
+def _read_meanwhile() -> tuple[threading.Thread, list]:
+    """A read from another thread, started now; what it answered, once it did."""
+    answered: list = []
+
+    def read() -> None:
+        answered.append(_points(cache_under_test[0], "a"))
+
+    thread = threading.Thread(target=read)
+    thread.start()
+    return thread, answered
+
+
+cache_under_test: list[SeriesCache] = []
+
+
+class _Slow(Script):
+    """A feed whose poll lets a read from another thread run while it streams."""
+
+    def poll(self):
+        queued, self.queued = self.queued, []
+        for change in queued:
+            yield change
+            thread, answered = _read_meanwhile()
+            thread.join(timeout=5)
+            self.meanwhile.append(list(answered))
+
+    meanwhile: list
+
+
+def _slow() -> tuple[_Slow, SeriesCache]:
+    script = _Slow()
+    script.meanwhile = []
+    base, cache = _scripted()
+    script.segs, script.cols, script.heads = base.segs, base.cols, base.heads
+    cache._feed = script
+    cache_under_test[:] = [cache]
+    return script, cache
+
+
+def test_a_poll_streams_without_the_lock_and_applies_at_once():
+    script, cache = _slow()
+    script.queued = [_sample(120, 0, 4, 4.0), _sample(130, 0, 5, 5.0)]
+    cache.poll()
+    whole = [[1, 1.0], [2, 2.0], [3, 3.0]]
+    # Answered while the poll streamed, and from before it: never half a poll.
+    assert script.meanwhile == [[whole], [whole]]
+    assert _points(cache, "a") == [*whole, [4, 4.0], [5, 5.0]]
+
+
+def test_a_refold_is_built_aside_and_swapped_in():
+    script, cache = _slow()
+    script.heads[200] = {}
+    script.queued = [
+        Reset(),
+        Cataloged(((5, 0, Labels.of(A)),), (), fresh=True),
+        Rolled(200, ()),
+        _sample(210, 0, 7, 7.0),
+    ]
+    cache.poll()
+    whole = [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert script.meanwhile == [[whole]] * 4  # the old log, while the new one is built
+    assert _points(cache, "a") == [[7, 7.0]]
+    assert cache.layout() == Layout((), 200)
+
+
+def test_concurrent_first_readers_wait_for_one_load():
+    script, cache = _scripted()
+    script.during["columns"] = lambda: time.sleep(0.2)
+    answers: list = []
+    threads = [
+        threading.Thread(target=lambda: answers.append(_points(cache, "a"))) for _ in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert script.calls == [("columns", 0)]
+    assert answers == [[[1, 1.0], [2, 2.0], [3, 3.0]]] * 8
+
+
+def test_a_failed_load_is_every_waiting_readers_failure():
+    script, cache = _scripted()
+
+    def fail() -> None:
+        time.sleep(0.2)
+        raise LogRefused("segment 0 corrupted at LSN 3")
+
+    script.during["columns"] = fail
+    script.during["head"] = None
+    answers: list = []
+    threads = [
+        threading.Thread(target=lambda: answers.append(_cached(cache, A, 0, 100))) for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    # One load failed for all four, each read once more (the rule's second
+    # pass): the second load succeeds.
+    assert all(a["points"] == [[1, 1.0], [2, 2.0], [3, 3.0]] for a in answers)
+    assert script.calls.count(("columns", 0)) == 2
+
+
+def test_a_seg_bigger_than_the_budget_is_read_for_one_series_at_a_time():
+    script, cache = _scripted(cache_bytes=50)  # below segment 0's 100 bytes
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "b") == [[1, 9.0]]
+    assert script.wanted == [{0}, {1}]
+    calls = len(script.calls)
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert len(script.calls) - calls <= 1  # kept, if it fits; never the whole segment
+
+
+def test_a_seg_that_fits_is_read_whole_once():
+    script, cache = _scripted(cache_bytes=10**6)
+    _points(cache, "a")
+    _points(cache, "b")
+    assert script.wanted == [None]
+
+
+def test_a_seg_read_in_part_grows_by_the_series_asked_for():
+    # Bigger on disk than the budget, so read a series at a time, each kept
+    # while it fits: a series asked for again is not read again.
+    script, cache = _scripted(cache_bytes=10_000)
+    big = ManifestEntry(0, 100, bytes(32), False, None, 2, 100)
+    script.queued = [Rolled(100, (replace(big, size=10**6),)), _sample(110, 0, 3, 3.0)]
+    cache.poll()
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "b") == [[1, 9.0]]
+    assert _cached(cache, C, 0, 100)["note"] is not None  # no such series: not read
+    calls = len(script.calls)
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "b") == [[1, 9.0]]
+    assert script.calls[calls:] == []
+    assert script.wanted == [{0}, {1}]
+    assert 0 < cache.cold_bytes <= 10_000
+
+
+def test_a_fold_is_applied_without_the_lock(monkeypatch):
+    # Built aside: a refold's changes go into the new state as they stream,
+    # the lock only taken to swap it in; a fold of 2 x 64 MiB takes seconds.
+    script, cache = _scripted()
+    held: list[bool] = []
+    apply = series_cache._State.apply
+
+    def watched(state, change):
+        held.append(cache._lock.locked())
+        apply(state, change)
+
+    monkeypatch.setattr(series_cache._State, "apply", watched)
+    script.heads[200] = {}
+    script.queued = [Reset(), Rolled(200, ()), _sample(210, 0, 7, 7.0)]
+    cache.poll()
+    assert held == [False, False]
+    script.queued = [_sample(220, 0, 8, 8.0)]
+    cache.poll()
+    assert held == [False, False, True]  # a poll's changes, applied at once

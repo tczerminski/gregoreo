@@ -1576,7 +1576,7 @@ class TenantLog:
             for lsn in generations:
                 self._medium.delete(catalog_name(lsn))
             return {}
-        header, catalog = _read_generation(lsn, records)
+        header, catalog = read_generation(lsn, records)
         self._log_id = header.log_id
         # The stale older ones too, read only for their header: those are
         # deleted at the end of _replay as well. Only the header, not to the
@@ -2590,10 +2590,14 @@ def _stray(lsn: int, entry: SeriesDefined | CatalogDrop) -> WalCorrupted:
     return WalCorrupted(f"catalog holds {kind} the log doesn't (LSN {lsn})")
 
 
-def _read_generation(
+def read_generation(
     lsn: int, records: Sequence[tuple[int, int, bytes]]
 ) -> tuple[CatalogHeader, dict[int, SeriesDefined | CatalogDrop]]:
-    """A complete generation's header and entries, checked (docs/adr/0030).
+    """A complete generation's header and entries, checked (docs/adr/0030):
+    `records` read whole from its header on, its CATALOG_END among them.
+
+    Public for a reader beside the log (series_follower.py), so a generation
+    is decoded and checked by one function whoever reads it.
 
     Its end must count and hash the base records exactly, and its header's
     next ID must be above every ID the base holds. Only the base: entries
@@ -2618,7 +2622,7 @@ def _read_generation(
     for index, (_, rtype, payload) in enumerate(records):
         if index in (0, end):
             continue
-        for entry_lsn, entry in _catalog_entries(rtype, payload):
+        for entry_lsn, entry in catalog_record_entries(rtype, payload):
             if entry_lsn in catalog:
                 raise WalCorrupted(f"catalog defines LSN {entry_lsn} twice")
             catalog[entry_lsn] = entry
@@ -2642,7 +2646,7 @@ def _generation_entries(
             (lsn, entry)
             for _, rtype, payload in rest
             if rtype != RecordType.CATALOG_END
-            for lsn, entry in _catalog_entries(rtype, payload)
+            for lsn, entry in catalog_record_entries(rtype, payload)
         ),
         key=lambda e: e[0],
     )
@@ -2755,8 +2759,12 @@ def _decode_all(records: Iterable[tuple[int, int, bytes]]) -> Iterator[Recorded[
             yield from decode_record(lsn, rtype, payload)
 
 
-def _catalog_entries(rtype: int, payload: bytes) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
-    """The (LSN, event) entries of one catalog record, definitions or a drop."""
+def catalog_record_entries(
+    rtype: int, payload: bytes
+) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
+    """The (LSN, event) entries of one catalog record, definitions or a drop;
+    WalCorrupted for a record of another type or one that doesn't decode.
+    Public for a reader that follows the catalog by offset (series_follower.py)."""
     if rtype == RecordType.CATALOG_DROPS:
         lsn, series_ids = decode_catalog_drops(rtype, payload)
         return [(lsn, CatalogDrop(series_ids))]

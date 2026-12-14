@@ -49,12 +49,11 @@ read (frames, CRCs, header, whole), as a local start's first read of it is.
 """
 
 import contextlib
-import math
 from array import array
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 
 from gregoreo.application.chart import LogMoved, LogRefused
-from gregoreo.application.series_cache import Block, Cataloged, Change, Columns, Reset, Rolled
+from gregoreo.application.series_feed import Block, Cataloged, Change, Columns, Reset, Rolled
 from gregoreo.domain import SampleAppended, SeriesDefined
 from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType, SegmentHeader, decode_record
@@ -63,10 +62,10 @@ from gregoreo.infrastructure.tenant_log import (
     FRAMING,
     CatalogDrop,
     SegmentReader,
-    _catalog_entries,
-    _read_generation,
     catalog_name,
+    catalog_record_entries,
     compacted_name,
+    read_generation,
     segment_name,
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
@@ -186,11 +185,15 @@ class LogFollower:
             if not (yield from self._enter(next_start)):
                 break
 
-    def _check_log_id(self, log_id: bytes, what: str) -> None:
+    def _check_log_id(self, log_id: bytes, what: str, refusal: type[Exception] = _Changed) -> None:
+        """The log id of a file read, against the one followed. Another log is
+        _Changed while following (a problem at once), and WalCorrupted in a
+        cold read (`refusal`): that is the read's refusal, a note for that
+        chart, never an exception of this module's leaving the feed."""
         if self._log_id is None:
             self._log_id = log_id
         elif log_id != self._log_id:
-            raise _Changed(f"{what} belongs to another log")
+            raise refusal(f"{what} belongs to another log")
 
     def _after(self, name: str, base: int, anchor: Record, what: str) -> Iterator[Record]:
         """The records of file `name` after `anchor`, the last one read of it;
@@ -223,7 +226,7 @@ class LogFollower:
                 file.close()
             if not any(rtype == RecordType.CATALOG_END for _, rtype, _ in records[1:]):
                 continue
-            header, entries = _read_generation(generation, records)
+            header, entries = read_generation(generation, records)
             self._check_log_id(header.log_id, f"catalog generation {generation}")
             self._generation, self._catalog_anchor = generation, records[-1]
             yield _cataloged(sorted(entries.items()), fresh=True)
@@ -234,7 +237,7 @@ class LogFollower:
         what = f"catalog generation {self._generation}"
         entries = []
         for record in self._after(name, 0, self._catalog_anchor, what):
-            entries += _catalog_entries(record[1], record[2])
+            entries += catalog_record_entries(record[1], record[2])
             self._catalog_anchor = record
         if entries:
             yield _cataloged(entries, fresh=False)
@@ -299,17 +302,23 @@ class LogFollower:
             yield from events
             self._anchor = record
 
-    def _check_header(self, header: SegmentHeader, start: int) -> None:
-        self._check_log_id(header.log_id, f"segment {start}")
+    def _check_header(
+        self, header: SegmentHeader, start: int, refusal: type[Exception] = _Changed
+    ) -> None:
+        self._check_log_id(header.log_id, f"segment {start}", refusal)
         if header.start != start:
             raise WalCorrupted(f"segment {start} says it starts at {header.start}")
 
     # Cold reads: what the cache reads of a segment older than the hot tail.
 
-    def columns(self, start: int) -> Mapping[int, Columns]:
-        """Closed `.seg` `start` read whole: every series' samples. It must be
-        whole: invalid bytes where a torn tail would be are damage in a
-        segment that rolled (the writer cut its tail before the roll)."""
+    def columns(
+        self, start: int, series_ids: Collection[int] | None = None
+    ) -> Mapping[int, Columns]:
+        """Closed `.seg` `start` read whole: the samples of `series_ids` in it
+        (None: every series). It must be whole: invalid bytes where a torn tail
+        would be are damage in a segment that rolled (the writer cut its tail
+        before the roll). Every record is decoded either way: a `.seg` has no
+        index; only the arrays kept are fewer."""
         found: dict[int, Columns] = {}
         name = segment_name(start)
         with _translated():
@@ -320,7 +329,9 @@ class LogFollower:
                 for record in reader.rest():
                     for recorded in decode_record(*record):
                         event = recorded.event
-                        if isinstance(event, SampleAppended):
+                        if isinstance(event, SampleAppended) and (
+                            series_ids is None or event.series_id in series_ids
+                        ):
                             columns = found.get(event.series_id)
                             if columns is None:
                                 columns = found[event.series_id] = (array("Q"), array("d"))
@@ -337,7 +348,7 @@ class LogFollower:
         if not reader.read_head():
             raise WalCorrupted(f"segment {start} has no complete snapshot")
         assert reader.header is not None
-        self._check_header(reader.header, start)
+        self._check_header(reader.header, start, WalCorrupted)
         return reader
 
     def _col_header(self, record: Record | None, start: int) -> None:
@@ -363,15 +374,24 @@ class LogFollower:
                 file.close()
         found: dict[int, list[Block]] = {}
         for e in index.blocks:
-            block = Block(e.series_id, e.offset, e.within, e.length, e.count, e.min_ts, e.max_ts)
+            block = Block(
+                e.series_id,
+                e.offset,
+                e.within,
+                e.length,
+                e.count,
+                e.min_ts,
+                e.max_ts,
+                e.min_value,
+                e.max_value,
+            )
             found.setdefault(e.series_id, []).append(block)
         return {series_id: tuple(blocks) for series_id, blocks in found.items()}
 
     def block(self, start: int, block: Block) -> Columns:
         """One block, decoded and held to its entry by `compacted.select`, the
-        read a `.col`'s range read makes. The entry is made again from the
-        block's fields; its value range is not kept, and `select` never reads
-        it (it holds a block to its series, count and time range)."""
+        read a `.col`'s range read makes; the entry is the index's, made again
+        from the block's fields."""
         entry = compacted.BlockEntry(
             block.series_id,
             block.offset,
@@ -380,8 +400,8 @@ class LogFollower:
             block.count,
             block.min_ts,
             block.max_ts,
-            math.nan,
-            math.nan,
+            block.min_value,
+            block.max_value,
         )
         with _translated():
             file = self._medium.open(compacted_name(start))

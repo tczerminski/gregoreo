@@ -1,17 +1,21 @@
 """The series cache against the oracle, after every step of a random history on a
 real disk store: samples, rolls, compaction, retention, drops and re-adds,
 restarts of the writer, and torn tails (a crash's, which the next start cuts).
+A history draws its retention: by age only, or with a disk limit that deletes
+segments while they are still the hot tail's; and the live cache may be polled
+inside the writer, between a roll's RetentionForced and its delete.
 
 After every step, polled once, three readers must agree with a fresh read
 (`series_window` over `open_series_log`, Task 4's local start per chart):
 
-- the long-lived cache, followed since the first step (live);
+- the long-lived cache, followed since the first step (live; a `sleep` lets
+  the writer go on for many segments unpolled, so it folds again);
 - a cache folded from the files now (restart): live equals restart;
 - a long-lived cache whose budget holds nothing (eviction changes no answer).
 
 Each for exact labels, a check's group selections, and at LSNs the history
 passed (a series dropped and written again is named by its LSN), over
-windows the rules draw.
+windows the rules draw, inverted ones too.
 """
 
 import shutil
@@ -67,14 +71,20 @@ class Cached:
 
 
 class SeriesCacheMachine(RuleBasedStateMachine):
-    @initialize()
-    def start(self) -> None:
+    @initialize(disk_limit=st.sampled_from([None, 600, 1]), poll_in_retention=st.booleans())
+    def start(self, disk_limit, poll_in_retention) -> None:
+        self.retention = Retention(ttl_ms=TTL, max_disk_bytes=disk_limit)
+        self.poll_in_retention = poll_in_retention
         self.root = Path(tempfile.mkdtemp(prefix="series-cache-"))
         self.data = self.root / "data"
         self.data.mkdir()
         self.clock = Clock(1_000)
         self.store = None
         self.lsns: list[int] = [0]
+        # LSNs at which a series lived only briefly (defined, then dropped
+        # right away): asked for at every step after, as its segment rolls,
+        # leaves the hot tail and is deleted, and the catalog forgets it.
+        self.brief: list[int] = []
         self.windows: list[tuple[int, int]] = [(0, 10**6)]
         self.live = Cached(self.data, 256 << 20)
         self.tiny = Cached(self.data, 0)
@@ -97,8 +107,17 @@ class SeriesCacheMachine(RuleBasedStateMachine):
                 None,
                 self.clock,
                 segment_size=SIZE,
-                retention=Retention(ttl_ms=TTL),
+                retention=self.retention,
             )
+            if self.poll_in_retention:
+                retain = self.store._retain
+
+                def polled(settings, retain=retain):
+                    # Inside the writer: its roll is written, its retention not yet.
+                    self.live.cache.poll()
+                    return retain(settings)
+
+                self.store._retain = polled
         return self.store
 
     @rule(
@@ -114,6 +133,25 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             store.append_batch(
                 [(dict(_labels(h).pairs), t, t / 7 + i) for i, h in enumerate(hosts)]
             )
+        self.lsns.append(store._log.segments()[-1].end)
+
+    @rule(steps=st.integers(5, 30), host=st.sampled_from(HOSTS))
+    def sleep(self, steps, host) -> None:
+        # Many scrapes while the live cache doesn't poll: the segment it
+        # followed may be gone by the next poll, which folds again.
+        store = self._open()
+        for _ in range(steps):
+            self.clock.now += 97
+            store.append_batch([(dict(_labels(host).pairs), self.clock.now, 1.0)])
+        self.lsns.append(store._log.segments()[-1].end)
+
+    @rule(host=st.sampled_from(HOSTS))
+    def live_briefly(self, host) -> None:
+        store = self._open()
+        self.clock.now += 1
+        store.append_batch([(dict(_labels(host).pairs), self.clock.now, 2.0)])
+        self.brief.append(store._log.segments()[-1].end)
+        store.drop_series({"host": host}, "machine")
         self.lsns.append(store._log.segments()[-1].end)
 
     @rule(all_of_them=st.booleans())
@@ -151,7 +189,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         with open(self.data / name, "ab") as tail:
             tail.write(b"\x00" + garbage)
 
-    @rule(start=st.integers(-100, 40_000), width=st.integers(0, 6_000), at=st.integers(0, 3))
+    @rule(start=st.integers(-100, 40_000), width=st.integers(-3_000, 6_000), at=st.integers(0, 3))
     def window(self, start, width, at) -> None:
         # Around now too, where the hot tail is.
         if at == 0:
@@ -160,7 +198,11 @@ class SeriesCacheMachine(RuleBasedStateMachine):
 
     @invariant()
     def the_cache_answers_as_a_fresh_read(self) -> None:
+        before = self.live.cache._state
         self.live.cache.poll()
+        event(
+            f"live folded again: {before.active is not None and self.live.cache._state is not before}"
+        )
         self.tiny.cache.poll()
         assert self.live.cache.problem is None
         assert self.tiny.cache.cold_bytes == 0
@@ -168,10 +210,12 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         try:
             restarted.cache.poll()
             with open_series_log(self.data) as log:
-                as_of = [None, self.lsns[len(self.lsns) // 2], self.lsns[-1]]
+                # The newest LSNs too: a series defined and dropped in the
+                # segments just rolled or retained is asked for there.
+                as_of = [None, self.lsns[len(self.lsns) // 2], *self.lsns[-3:], *self.brief[-2:]]
                 for selector in SELECTORS:
                     for start, end in self.windows:
-                        for lsn in as_of[: 3 if selector.group is None else 1]:
+                        for lsn in as_of:
                             oracle = series_window(log, selector, start, end, as_of_lsn=lsn)
                             for cache in (self.live.cache, restarted.cache, self.tiny.cache):
                                 got = series_window(cache, selector, start, end, as_of_lsn=lsn)
@@ -179,7 +223,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             layout = self.live.cache.layout()
             assert restarted.cache.layout() == layout
             # What the history reached, for --hypothesis-show-statistics.
-            event(f"segments deleted: {layout.entries and layout.entries[0][0] > 0}")
+            event(f"segments deleted: {bool(layout.entries) and layout.entries[0][0] > 0}")
             event(f"compacted: {any(c for _, c in layout.entries)}")
         finally:
             restarted.close()
