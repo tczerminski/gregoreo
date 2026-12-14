@@ -767,6 +767,52 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   newest sample of the whole log is the closest data-time "now" there is.
 - **Where:** `chart_window` in `gregoreo/application/chart.py`.
 
+### Two clocks on one page are labelled, never merged
+
+- **You might expect:** one timeline of everything, in time order, on an
+  alert's or the shard's page.
+- **What happens:** every time on screen says its clock: `10:42:00 data`
+  (the sample's own time) or `10:42:05 wall` (the writer's, when it wrote
+  the fact), each with an icon and the whole ISO time in its title. Lists
+  stay in audit order (LSN); nothing sorts a data time against a wall
+  time.
+- **Why:** the two clocks can lie a year apart on a backfilled shard (the
+  board's own test store does this). A list sorted by "time" across both,
+  or a time shown without its clock, reads as one timeline and puts a
+  config applied today before samples written for last year.
+- **Where:** `time_html` in `gregoreo/application/page_parts.py`; a test
+  reads every `<time>` and every visible run for an unlabelled time.
+
+### An alert page's chart is fitted to the episode; the API's window is wider
+
+- **You might expect:** the alert page to draw the window `/api/series`
+  answers (five minutes of lead, five minutes past the closing).
+- **What happens:** the page fits it to the episode: a lead-in back to the
+  last sample at or below the threshold (where the wait began), and at
+  least half the episode and a second; a tail of half the episode (a
+  second at least) past the closing; an open episode's to the newest
+  sample. The API keeps its window, and the marble diagram folds the
+  API's samples, which reach further back.
+- **Why:** a five-second episode in a ten-minute window is a sliver a few
+  pixels wide, and the samples that decided it are one dot. Fitted, the
+  episode fills the chart and the lead-in shows what came before.
+- **Where:** `fitted` in `gregoreo/application/pages.py`.
+
+### A marble diagram starts at the last OK sample, not at the series' first
+
+- **You might expect:** an alert page's marble diagram to replay the series
+  from its first sample, as the docs' engine does.
+- **What happens:** it folds the check's machine from the last sample at
+  or below the threshold before the opening (or the last above it before
+  the resolving), whose state is known without the series' history: OK
+  (FIRING) with no window. That sample's own notification is the decision
+  recorded at its time, if any: on a flapping series it is the closing of
+  the episode before, linked to its fact. A test holds the rows equal to
+  the engine's over the series' every sample.
+- **Why:** a replay from the first sample reads the series' whole history
+  for every page view.
+- **Where:** `fold` and `_start` in `gregoreo/application/marbles.py`.
+
 ### The shard timeline shows only the shard's own facts
 
 - **You might expect:** every audit entry on the shard page.
@@ -790,9 +836,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 - **You might expect:** "firing for 12 min" on a card, and how many series a
   check watches.
-- **What happens:** a card says when it opened (data time) and how many
-  notifications were sent; a check page says how long each closed episode
-  lasted. No count of series per check.
+- **What happens:** an open alert's row says when it opened (with its
+  clock) and whether its decisions were sent (✓ or ✗); a check page says
+  how long each closed episode lasted. No count of series per check.
 - **Why:** a duration needs a "now" in data time, which moves only when a
   sample arrives, and samples reach the page through no audit entry: a
   card's "for 12 min" would stand still and be wrong. The audit holds no

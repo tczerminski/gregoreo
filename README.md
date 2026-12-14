@@ -204,7 +204,10 @@ pending     recorded from the next release
 Every line is a fact from the audit, with its LSN, or a claim derived
 from one that names it ("blocked … derived from the fact at LSN 300").
 `--json` prints the same answer as JSON. The same answers, live in a
-browser, with a chart of the series that decided:
+browser, as a status board: the shard's problems first with how many
+alerts they left unnotified, each check's state and history, and per
+alert why it fired, who knows, a chart of the series that decided, and
+the check's machine sample by sample:
 
 ```sh
 uv run python -m gregoreo query --data data --config config   # http://127.0.0.1:9091

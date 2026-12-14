@@ -562,7 +562,8 @@ true answers says what is known and what is not.
 ### The page: server-rendered HTML, htmx and SSE
 
 The page is HTML rendered by the server (`application/fragments.py`,
-`pages.py`, `strips.py`, `svg.py`) from the same answers the API gives.
+`pages.py`, `page_parts.py`, `marbles.py`, `strips.py`, `svg.py`) from the
+same answers the API gives.
 The live stream is Server-Sent Events: each tick that folded live changes
 keeps a delta; an event carries the page's fragments that the delta can
 change, swapped by htmx out of band. An event's id is the position of the
@@ -581,8 +582,10 @@ Options for the page:
   facts are interpreted once, in Python, and the page, the API, `explain`
   and later the MCP server all show that one interpretation. The browser
   only swaps HTML; the page's own script (`static/shard.js`) is a few dozen
-  lines: it moves the stream's URL to each event's id, and drops an older
-  timeline page that a delta made stale.
+  lines: it moves the stream's URL to each event's id, drops an older
+  timeline page that a delta made stale, and marks a row a delta changed
+  for a moment. The alert page's (`static/chart.js`) shows the chart's
+  readout and replays the marble diagram, from what the server wrote.
 
 Options for the stream were polling each section every 2 s (every client
 asks whether anything changed or not, up to 2 s late), WebSocket (two-way,
@@ -597,6 +600,18 @@ held to these hashes by a test:
 |---|---|---|---|---|
 | `htmx.min.js` | `htmx.org` | 2.0.11 | `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717` | 0BSD |
 | `sse.js` | `htmx-ext-sse` | 2.2.4 | `3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2` | 0BSD |
+| `icons.svg` | `lucide-static` | 1.91.0 | `9084547a75efc58f76ada30b61f128e10657cdc709115a4cfb7aa6c20d1f0e03` | ISC (Lucide Icons and Contributors) |
+
+`icons.svg` is a subset of the release's `package/sprite.svg`: the 23
+symbols the pages use, each copied unchanged, under the release's licence
+comment and a line naming them. The hash is the subset's. An icon is
+`<svg class="i" aria-hidden="true"><use href="/static/icons.svg?v=1.91.0#name"/></svg>`,
+always beside the words it stands for. Its URL is one constant
+(`page_parts.ICONS`), not the page's versioned assets: an icon sits inside
+fragments the stream sends, and a delta must equal a fresh render byte for
+byte, while the stream's renderers are built without the page's assets.
+`query` serves the sprite under its vendored version, the one in the
+constant.
 
 Vendored, not fetched from a CDN: the page must work on a host with no way
 out, and must run exactly the bytes that were reviewed. The page's
@@ -604,6 +619,97 @@ Content-Security-Policy allows only this server's own files, no inline
 script and no eval (htmx runs with `allowEval: false`); static files are
 served with a year's `immutable` cache under a `?v=` that changes with
 their content.
+
+### The pages are a status board: one question each
+
+Decided: each page answers one question at first glance, and every picture
+tells the truth about the model.
+
+- **The shard page: is anything wrong, and does anyone know?** First after
+  the header, a banner per open problem with its impact counted from the
+  very rows the page lists below it (a failing delivery: how many open
+  alerts were not notified; a quarantine: how many alerts it froze), its
+  age, its error and a link to its fact. Then a checks table (a row per
+  check: its state as a badge with its count of open alerts, its history
+  strip, how many of its open alerts were notified), the open alerts (each
+  with its value against its threshold, since when, and "sent ✓" or "not
+  sent ✗"), and the shard timeline, newest first.
+- **A check's page: how is this check behaving?** Its state as the
+  header's badge (FIRING with its count, FROZEN, dead, OK), a row per
+  series it fired for (its state and its history strip, agreeing by
+  construction: the badge is the strip's last segment), its episodes (open
+  ones first; a closed one is "resolved", never a green OK, since OK is a
+  check's state and a closed alert is no check), its definitions
+  collapsed, its own facts newest first.
+- **An alert's page: why did it happen, and who knows?** Its badges, a card
+  of four (why: the deciding value against the threshold and the LSN;
+  since: the opening with its clock; who knows: each delivery with its
+  wall time, or "not sent ✗" since the first decision that waits; the
+  check), a chart fitted to the episode, its time strip with a legend of
+  exactly the states it draws, a marble diagram per edge, and its facts in
+  audit order.
+
+The rules every page keeps:
+
+- **A state is colour plus an icon plus a word.** A badge is never colour
+  alone, and an icon is never alone (it is `aria-hidden`; the words are
+  what a screen reader reads).
+- **Every time says its clock.** `10:42:00 data` or `10:42:05 wall`, in a
+  `<time>` whose title holds the ISO time; two clocks are labelled, never
+  merged (docs/gotchas.md).
+- **No sentence on screen**, outside tooltips and empty states: labels,
+  numbers and states, the explanations in titles. A test reads every
+  visible run of text for one.
+- **No full hash on screen**: a version or a group key is cut to four
+  digits, whole in the title.
+- **No motion on load**, none under `prefers-reduced-motion`, and none that
+  loops: a row a delta changed flashes once, and a swap cross-fades each
+  keyed row (htmx's view transitions).
+- **A phone gets its own layout**, not a scaled-down one: nothing is fixed
+  wider than 375 px, and the alert page carries a second chart laid out
+  at 343 units, whose 11-unit text is 11 px on a phone (the wide chart
+  scaled to that width would draw it at 5 px).
+- **The chart is fitted to the episode**: a lead-in back to where the wait
+  began (the last sample at or below the threshold) and at least half the
+  episode, a tail of half the episode past its closing, an open one's to
+  the newest sample. A five-second episode drawn in a ten-minute window is
+  a sliver (docs/gotchas.md). Its y ticks are round numbers (1, 2, 2.5 or 5
+  times a power of ten, computed in decimals: 0.3, not
+  0.30000000000000004), the threshold line says `> 0.9`, the opening
+  decision says FIRING, and a hover or the keyboard shows the value and
+  time of the nearest plotted point: the server writes each vertex's time
+  and value (`data-t`, `data-v`), and `static/chart.js` shows them as
+  text, computing nothing.
+
+**The marble diagram is the docs' notation**, on the page. The rows the
+docs draw a check's behaviour in (docs/checks.md; tests/marble.py runs
+them) are the rows an alert's page draws around each edge (its opening,
+and its resolving when a sample closed it): the samples' values, the
+check as an operator in a check file's words, the window's count, the
+phase (OK, PEND, FIRE, RESOLV), and what was notified (● FIRING, ○ OK,
+✗ a decision not sent). The page folds the check's own `evaluate` over
+the chart's samples, from a sample whose state is known without the
+series' history (the last one at or below the threshold before an
+opening, the last one above it before a resolving), and a test holds the
+rows equal to the docs' engine over the series' every sample. A replay
+button reveals the columns one at a time; each decision links to its
+fact. Options were a state diagram of the automaton (true of every check,
+so it explains no one alert), a table of the samples (the same numbers,
+without the machine's rows) or this.
+
+**Layout B was rejected.** The alternative laid each page out as a
+dashboard of equal tiles (counts, a chart, lists side by side). It
+answered no question first: a failing delivery's banner and a quiet
+check's tile had the same weight, and the reader had to compose the
+answer from tiles. Layout A (this) puts the answer first and the evidence
+under it.
+
+**No doubt marker on the board.** A doubted series poll (see "While a
+series poll is in doubt", above) could mark every row the poll might
+touch. Decided against: the doubt is the reader's, not the
+shard's; it clears on the next poll; and a marker on every row would say
+"something may be wrong" where nothing is. The reader's state is in the
+header (caught up, catching up, or why it stopped), once.
 
 ### How it is measured: only what transfers
 

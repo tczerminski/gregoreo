@@ -1,13 +1,19 @@
 """The shard explorer's static pages: an alert's episode and a check, each as of
-the LSN it was rendered at (the shard page, live, is fragments.py's).
+the LSN it was rendered at (the shard page, live, is fragments.py's). Each
+answers one question (docs/adr/0045, the status board):
 
-- an alert's episode (`episode_page`): its chart, its time strip, its
-  facts in audit order, its deliveries and its definitions;
-- a check (`check_page`): its history strip, definitions, episodes and
-  its own facts newest first.
+- an alert (`episode_page`): why did it happen, and who knows? Its state
+  as badges, a card (why, since, who knows, which check), a chart fitted to
+  the episode (`fitted`) in a wide and a phone layout, its time strip, the
+  check's machine around each edge as a marble diagram (marbles.py), and
+  its facts in audit order;
+- a check (`check_page`): how is it behaving? Its state as a badge with its
+  open alerts' count, a row per series it fired for (state, history strip),
+  its episodes (open ones first, runs of resolved ones of one series
+  collapsed), its definitions collapsed, its own facts newest first.
 
 Pure functions, dicts in and HTML out, every value through `esc`, built
-from fragments.py's parts so a fact, a badge and a link read the same on
+from page_parts.py's parts so a fact, a badge and a link read the same on
 every page.
 
 Why these pages are not live: each is the evidence as of one LSN, and its
@@ -16,10 +22,12 @@ per page (a second kind of delta, for pages read once) or this.
 """
 
 import json
+from collections.abc import Mapping
 
 from gregoreo.application.fact_text import title, words
 from gregoreo.application.facts import Json
-from gregoreo.application.fragments import (
+from gregoreo.application.marbles import diagrams
+from gregoreo.application.page_parts import (
     BARE,
     Assets,
     alert_href,
@@ -29,43 +37,116 @@ from gregoreo.application.fragments import (
     fact_row,
     group_text,
     header,
+    icon,
+    screen_text,
     time_html,
 )
-from gregoreo.application.strips import episode_strip, history_strip, placed, version_spans
+from gregoreo.application.strips import (
+    episode_strip,
+    groups,
+    history_spans,
+    placed,
+    row_strip,
+    state_spans,
+    version_spans,
+)
 from gregoreo.application.svg import chart_svg, esc
 
 CHART_WIDTH = 800
 CHART_HEIGHT = 220
-
-
-def clock_key(order: str, more: str = "") -> str:
-    """What a list's times say: its order, and each clock's initial."""
-    return (
-        f'<p class="sub clocks">{esc(order)} · <abbr title="data clock: the sample\'s own'
-        ' time">d</abbr> data clock, <abbr title="wall clock: the writer\'s time when it'
-        f' wrote the fact">w</abbr> wall clock.{esc(more)}</p>'
-    )
-
-
-_PLACED = (
-    " The strip is in data time: a wall-clock fact is placed on it in audit order, at the"
-    " data time of the fact before it (a dashed tick)."
-)
+PHONE_WIDTH = 343
+"""The phone layout's chart width: a 375 px screen less the body's padding.
+Drawn at its own width, its 11-unit text is 11 px on that screen; the wide
+chart scaled down to it would be 5 px."""
+PHONE_HEIGHT = 180
+ROW_STRIP = 240
+"""A series row's history strip, in its own units: drawn at the cell's width."""
+MIN_RUN = 3
+"""Resolved episodes of one series shown as one collapsed line from this many:
+two read as two lines; past that, a flapping series fills the page."""
+STATES = ("ok", "pending", "firing", "resolving", "frozen", "removed", "dead")
+"""The legend's order: the automaton's, then what holds or ends it."""
 
 
 def _definitions(definitions: Json) -> str:
+    """Each definition, collapsed: its identity on the line that opens it (the
+    version cut, whole in the title), the JSON inside."""
     items = []
     for identity, entry in definitions.items():
         if entry["definition"] is None:
-            body = f'<p class="note">{esc(entry["note"])}</p>'
+            body = f'<p class="note" data-empty="">{esc(entry["note"])}</p>'
         else:
             text = json.dumps(entry["definition"], indent=2, ensure_ascii=False)
-            body = f'<pre>{esc(text)}</pre><p class="sub">from the {esc(entry["source"])}</p>'
-        items.append(f"<li><b>{esc(identity)}</b>{body}</li>")
-    return f'<section id="definitions"><h2>Definitions</h2><ul>{"".join(items)}</ul></section>'
+            body = f'<pre>{esc(text)}</pre><div class="sub">{esc(entry["source"])}</div>'
+        items.append(
+            f'<li><details><summary title="{esc(identity)}">{icon("settings")}'
+            f"{esc(screen_text(identity))}</summary>{body}</details></li>"
+        )
+    return (
+        f'<section id="definitions"><h2>definitions · {len(items)}</h2>'
+        f'<ul class="defs">{"".join(items)}</ul></section>'
+    )
 
 
-def _chart_marks(evidence: Json, start: int, end: int):
+def _as_of(assets: Assets, lsn: int) -> str:
+    return header(
+        assets, f'<a class="up" href="/">← shard</a> <span class="sub">as of LSN {esc(lsn)}</span>'
+    )
+
+
+# The alert page.
+
+
+def episode_state(evidence: Json) -> list[str]:
+    """The episode's badges: FIRING while open (FROZEN beside it while a
+    quarantine holds it now), or how it closed: resolved, or removed. Never
+    OK: OK is a check's state, and a closed alert is not a check."""
+    closed = evidence["closed"]
+    frozen = evidence["frozen_since"]
+    if closed is None:
+        held = frozen is not None and frozen["until"] is None
+        return ["firing"] + (["frozen"] if held else [])
+    return ["removed" if closed["cause"] == "removed" else "resolved"]
+
+
+def _threshold(evidence: Json) -> float | None:
+    definition = evidence["definitions"].get(evidence["opened"]["identity"], {}).get("definition")
+    value = None if definition is None else definition.get("threshold")
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def fitted(evidence: Json, chart: Json, newest: int | None = None) -> tuple[int, int]:
+    """The chart's window, fitted to the episode: [start, end) of data time.
+
+    The chart answer (chart.py) reaches minutes back and to the newest
+    sample, so a five-second episode would be a sliver of a ten-minute
+    picture. Fitted: the episode's length D (to its closing, or to the
+    newest sample while open), a lead-in back to where the wait began (the
+    last sample at or below the threshold) and at least D/2 and a second,
+    and a tail of D/2 (a second at least) past the closing; an open
+    episode's ends at the newest sample the log holds (`newest`; the
+    answer's end, which may reach past it, when not given). Never past the
+    answer's own window. An episode closed by a removal (no data time) keeps the
+    answer's window: there is no closing to fit to.
+    """
+    opened, closed = evidence["opened"]["at"], evidence["closed"]
+    if closed is not None and closed["clock"] != "data":
+        return chart["start"], chart["end"]
+    now = chart["end"] - 1 if newest is None else newest
+    until = now if closed is None else closed["at"]
+    lasted = until - opened
+    threshold = _threshold(evidence)
+    waits = [
+        t
+        for t, v in chart["points"]
+        if t < opened and isinstance(v, int | float) and threshold is not None and v <= threshold
+    ]
+    lead = max([lasted // 2, 1_000] + [opened - t for t in waits[-1:]])
+    end = now + 1 if closed is None else min(until + max(lasted // 2, 1_000), chart["end"])
+    return max(opened - lead, chart["start"]), end
+
+
+def _chart_marks(evidence: Json, end: int):
     """The chart's threshold lines (per version band, when its definition
     records one) and its decision dots (inputs with a finite value)."""
     facts = placed(evidence)
@@ -89,79 +170,129 @@ def _chart_marks(evidence: Json, start: int, end: int):
     return thresholds, markers, (evidence["opened"]["at"], until)
 
 
-def episode_state(evidence: Json) -> list[str]:
-    """The episode's badges: FIRING while open (FROZEN beside it while a
-    quarantine holds it), or how it closed."""
-    closed = evidence["closed"]
-    frozen = evidence["frozen_since"]
-    if closed is None:
-        return ["firing"] + (["frozen"] if frozen is not None else [])
-    return ["removed" if closed["cause"] == "removed" else "ok"]
+def _charts(evidence: Json, chart: Json, start: int, end: int) -> str:
+    """The chart twice, laid out for a wide screen and for a phone (shard.css
+    shows one): one picture scaled to a phone has unreadable text."""
+    window = {**chart, "start": start, "end": end}
+    window["points"] = [p for p in chart["points"] if start <= p[0] < end]
+    thresholds, markers, shade = _chart_marks(evidence, end)
+    marks = {"thresholds": thresholds, "markers": markers, "shade": shade}
+    wide = chart_svg(window, CHART_WIDTH, CHART_HEIGHT, ident="chart-wide", **marks)
+    narrow = chart_svg(window, PHONE_WIDTH, PHONE_HEIGHT, ident="chart-narrow", **marks)
+    return (
+        f'<section id="chart"><div class="chart-wide">{wide}</div>'
+        f'<div class="chart-narrow">{narrow}</div></section>'
+    )
 
 
-def _legend(evidence: Json) -> str:
-    states = ["ok", "firing", "frozen"]
-    seen = {row.get("to") for row in evidence["facts"]}
-    states += [state for state in ("pending", "resolving") if state in seen]
-    return '<p class="legend">' + " ".join(badge(state) for state in states) + "</p>"
+def _legend(evidence: Json, start: int, end: int) -> str:
+    """The badges of exactly the states the strip draws."""
+    drawn = {span.kind for span in state_spans(evidence, placed(evidence), start, end)}
+    shown = "".join(badge(state) for state in STATES if state in drawn)
+    return f'<div class="legend" data-legend="">{shown}</div>'
 
 
-def _as_of(assets: Assets, lsn: int) -> str:
-    return header(assets, f' <a href="/">← shard</a> <span class="sub">as of LSN {esc(lsn)}</span>')
+def _why(evidence: Json, page: str) -> str:
+    """Why it opened: its decision's LSN, and each deciding value against the
+    threshold."""
+    opened = evidence["opened"]
+    threshold = _threshold(evidence)
+    values = [
+        f"{sample['value']} > {threshold:g}" if threshold is not None else str(sample["value"])
+        for sample in opened["inputs"]
+    ]
+    said = "".join(f'<div class="v">{esc(v)}</div>' for v in values) or (
+        f'<div class="v">{esc(opened["cause"])}</div>'
+    )
+    return (
+        f'<div class="card" data-card="why"><h2>why</h2>{said}'
+        f'<a href="{esc(page)}#d-{esc(opened["lsn"])}">LSN {esc(opened["lsn"])}</a></div>'
+    )
 
 
-def episode_page(evidence: Json, chart: Json, assets: Assets = BARE) -> str:
-    """An alert's episode: why it fired, what it did, what happened to it."""
+def _since(evidence: Json) -> str:
     opened, closed = evidence["opened"], evidence["closed"]
+    until = (
+        ""
+        if closed is None
+        else f'<div class="v">until {time_html(closed["at"], closed["clock"])}</div>'
+    )
+    return (
+        f'<div class="card" data-card="since"><h2>since</h2>'
+        f'<div class="v">{time_html(opened["at"], opened["clock"])}</div>{until}</div>'
+    )
+
+
+def _who_knows(evidence: Json, page: str) -> str:
+    """Who was told, and when (each delivery, its wall time); or that its
+    decisions were not sent, since the first that waits, and the failing
+    delivery's fact."""
+    told = [
+        f'<div class="v" title="{esc(words({**d, "kind": "delivery"}))}">{icon("mail")}'
+        f"{esc(d['recipient'])} · {esc(d['channel'])} {time_html(d['at'], d['clock'])}</div>"
+        for d in evidence["deliveries"]
+    ]
+    blocked = evidence["blocked_by"]
+    if blocked is not None:
+        first = next(row for row in evidence["facts"] if row["lsn"] in blocked["decisions"])
+        told.append(
+            f'<div class="v no">{icon("x")}not sent ✗ {time_html(first["at"], first["clock"])}'
+            f' · <a href="{esc(page)}#d-{esc(first["lsn"])}">LSN {esc(blocked["fact"])}</a></div>'
+        )
+    body = "".join(told) or f'<div class="v">{icon("bell-off")}nobody</div>'
+    return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{body}</div>'
+
+
+def _check_card(evidence: Json) -> str:
+    return (
+        f'<div class="card" data-card="check"><h2>check</h2>'
+        f'<a href="{esc(check_href(evidence["check"]))}" title="{esc(evidence["identity"])}">'
+        f"{esc(evidence['check'])}</a></div>"
+    )
+
+
+def _fact(row: Json) -> str:
+    # A decision's row is where the marble diagram's decisions link to.
+    return fact_row(row, f"d-{row['lsn']}" if row["kind"] == "transition" else None)
+
+
+def episode_page(
+    evidence: Json,
+    chart: Json,
+    assets: Assets = BARE,
+    decisions: Mapping[int, int] = {},
+    newest: int | None = None,
+) -> str:
+    """An alert's episode: why it fired, who knows, what happened to it.
+    `decisions`: its series' other decisions, by data time (marbles.py's
+    `decisions_of`), for the diagram's neighbours; `newest`: the newest
+    sample time the log holds, where an open episode's chart ends."""
+    href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
     heading = (
-        f'<h1><a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>'
-        f" · {esc(group_text(evidence['group']))} "
+        f'<h1><span class="name" title="{esc(evidence["identity"])}">{esc(evidence["check"])}'
+        f" · {esc(screen_text(group_text(evidence['group'])))}</span>"
         + "".join(badge(state) for state in episode_state(evidence))
         + "</h1>"
     )
-    when = [
-        ("opened", f"LSN {esc(opened['lsn'])} · {time_html(opened['at'], opened['clock'])}"),
-        ("by", esc(f"{opened['cause']} · {opened['identity']}")),
-    ]
-    if closed is not None:
-        closing = time_html(closed["at"], closed["clock"])
-        when.append(("closed", f"LSN {esc(closed['lsn'])} · {closing}"))
-        when.append(("by", esc(f"{closed['cause']} · {closed['identity']}")))
-    derived = []
-    if evidence["frozen_since"] is not None:
-        f = evidence["frozen_since"]
-        derived.append(
-            f"frozen from LSN {f['failed_lsn']}"
-            + ("" if f["until"] is None else f" until LSN {f['until']}")
-            + f" (derived from the quarantine at LSN {f['fact']})"
-        )
-    if evidence["blocked_by"] is not None:
-        b = evidence["blocked_by"]
-        lsns = ", ".join(str(lsn) for lsn in b["decisions"])
-        derived.append(f"decisions {lsns} wait behind the failing delivery at LSN {b['fact']}")
-    thresholds, markers, shade = _chart_marks(evidence, chart["start"], chart["end"])
-    picture = chart_svg(
-        chart, CHART_WIDTH, CHART_HEIGHT, thresholds=thresholds, markers=markers, shade=shade
-    )
-    strip = episode_strip(evidence, chart["start"], chart["end"], CHART_WIDTH)
-    deliveries = [fact_row({**d, "kind": "delivery"}) for d in evidence["deliveries"]]
+    start, end = fitted(evidence, chart, newest)
+    versions = len(evidence["definitions"]) > 1
+    strip = episode_strip(evidence, start, end, CHART_WIDTH, versions=versions)
     body = (
-        _as_of(assets, evidence["lsn"])
-        + f'<main>{heading}<dl class="when">'
-        + "".join(f"<dt>{esc(k)}</dt><dd>{v}</dd>" for k, v in when)
-        + "</dl>"
-        + "".join(f'<p class="derived">{esc(d)}</p>' for d in derived)
-        + f'<section id="chart">{picture}</section>'
-        f'<section id="strip">{strip}{_legend(evidence)}</section>'
-        f'<section id="facts"><h2>Facts</h2>{clock_key("in audit order", _PLACED)}'
-        '<ol class="facts">'
-        + "".join(fact_row(row) for row in evidence["facts"])
-        + f'</ol></section><section id="deliveries"><h2>Deliveries · {len(deliveries)}</h2>'
-        f'<ol class="facts">{"".join(deliveries)}</ol></section>'
-        f"{_definitions(evidence['definitions'])}"
-        f'<p class="pending">PENDING: {esc(evidence["pending"])}</p></main>'
+        _as_of(assets, evidence["lsn"]) + f'<main class="alert">{heading}<div class="cards">'
+        f"{_why(evidence, href)}{_since(evidence)}"
+        f"{_who_knows(evidence, href)}{_check_card(evidence)}</div>"
+        f"{_charts(evidence, chart, start, end)}"
+        f'<section id="strip">{strip}{_legend(evidence, start, end)}</section>'
+        f'<section id="marbles"><h2>the check, sample by sample</h2>'
+        f"{diagrams(evidence, chart, href, decisions)}</section>"
+        f'<section id="facts"><h2>facts · {len(evidence["facts"])}</h2><ol class="facts">'
+        + "".join(_fact(row) for row in evidence["facts"])
+        + f"</ol></section>{_definitions(evidence['definitions'])}</main>"
     )
-    return document(f"{evidence['check']} · gregoreo", body, assets)
+    return document(f"{evidence['check']} · gregoreo", body, assets, scripts=(assets.chart,))
+
+
+# The check page.
 
 
 def duration_text(ms: int) -> str:
@@ -183,43 +314,105 @@ def duration_text(ms: int) -> str:
 def _lasted(opened: Json, closed: Json) -> str:
     """How long an episode lasted: in data time when both ends have it, else by
     LSN (a wall time and a data time can't be subtracted)."""
-    if opened["clock"] == "data" and closed["clock"] == "data":
-        return f"lasted {duration_text(closed['at'] - opened['at'])} (data time)"
-    return f"lasted LSN {opened['lsn']} to {closed['lsn']} (no common clock)"
+    both = opened["clock"] == "data" and closed["clock"] == "data"
+    return (
+        f"lasted {duration_text(closed['at'] - opened['at'])}"
+        if both
+        else f"LSN {opened['lsn']} to {closed['lsn']}"
+    )
+
+
+def check_state(check: Json) -> tuple[str, int]:
+    """The check's state and its open alerts: FROZEN while quarantined, dead
+    when no config runs it, else FIRING with any open, else OK."""
+    count = sum(1 for e in check["episodes"] if e["closed"] is None)
+    section = check["section"]
+    state = {"quarantined": "frozen", "dead": "dead"}.get(section, "firing" if count else "ok")
+    return state, count
+
+
+def _series_rows(check: Json) -> str:
+    """A row per series the check fired for: its state (its strip's last
+    segment) and its history strip."""
+    rows = []
+    for group, episodes in groups(check):
+        spans, _, _ = history_spans(check, episodes)
+        state = spans[-1].kind
+        key = episodes[0]["group_key"]
+        rows.append(
+            f'<li class="row" data-group="{esc(key)}" data-state="{esc(state)}"'
+            f' title="{esc(group_text(group))}">'
+            f'<div class="name">{esc(screen_text(group_text(group)))}</div>'
+            f'<div class="state">{badge(state)}</div>'
+            f'<div class="history">{row_strip(check, ROW_STRIP, episodes)}</div></li>'
+        )
+    body = (
+        f'<ul class="rows series">{"".join(rows)}</ul>'
+        if rows
+        else '<p class="none" data-empty="">no series fired</p>'
+    )
+    return f'<section id="series"><h2>series · {len(rows)}</h2>{body}</section>'
+
+
+def _episode(check: Json, e: Json, frozen: bool) -> str:
+    opened, closed = e["opened"], e["closed"]
+    href = alert_href(check["name"], e["group_key"], opened["lsn"])
+    if closed is None:
+        state = "frozen" if frozen else "firing"
+        span = f'<div class="when">{time_html(opened["at"], opened["clock"])}</div>'
+    else:
+        state = "removed" if closed["cause"] == "removed" else "resolved"
+        span = (
+            f'<div class="when">{time_html(opened["at"], opened["clock"])}</div>'
+            f'<div class="lasted">{esc(_lasted(opened, closed))}</div>'
+        )
+    return (
+        f'<li class="row" data-episode="{esc(opened["lsn"])}" title="{esc(title(opened))}'
+        f' · {esc(e["identity"])}"><div class="state">{badge(state)}</div>'
+        f'<div class="name"><a href="{esc(href)}">{esc(screen_text(group_text(e["group"])))}</a>'
+        f"</div>{span}</li>"
+    )
+
+
+def _episodes(check: Json) -> str:
+    """Open episodes first, then each series' closed ones, newest first; a run
+    of MIN_RUN or more of one series is one line that opens to them all."""
+    frozen = check["section"] == "quarantined"
+    items = [_episode(check, e, frozen) for e in check["episodes"] if e["closed"] is None]
+    for group, episodes in groups(check):
+        closed = [e for e in reversed(episodes) if e["closed"] is not None]
+        lines = [_episode(check, e, frozen) for e in closed]
+        if len(closed) >= MIN_RUN:
+            first, last = closed[-1]["opened"], closed[0]["opened"]
+            lines = [
+                f'<li class="run"><details><summary>{badge("resolved")}'
+                f'<div class="name">{esc(screen_text(group_text(group)))}'
+                f" <b>×{len(closed)}</b></div>"
+                f'<div class="when">{time_html(first["at"], first["clock"])} –'
+                f" {time_html(last['at'], last['clock'])}</div></summary>"
+                f'<ol class="rows">{"".join(lines)}</ol></details></li>'
+            ]
+        items += lines
+    body = (
+        f'<ol class="rows episodes">{"".join(items)}</ol>'
+        if items
+        else '<p class="none" data-empty="">no episodes</p>'
+    )
+    return f'<section id="episodes"><h2>episodes · {len(check["episodes"])}</h2>{body}</section>'
 
 
 def check_page(check: Json, assets: Assets = BARE) -> str:
-    """A check: its history by LSN, its definitions, its episodes (newest
-    first, each a link) and its own facts, newest first."""
-    episodes = []
-    for e in check["episodes"]:
-        opened, closed = e["opened"], e["closed"]
-        state = "firing" if closed is None else "ok"
-        href = alert_href(check["name"], e["group_key"], opened["lsn"])
-        span = f"opened {time_html(opened['at'], opened['clock'])}"
-        if closed is not None:
-            span += (
-                f" · closed {time_html(closed['at'], closed['clock'])}"
-                f" · {esc(_lasted(opened, closed))}"
-            )
-        episodes.append(
-            f'<li title="{esc(title(opened))}">{badge(state)} '
-            f'<a href="{esc(href)}">{esc(group_text(e["group"]))}</a> <span class="sub">'
-            f"{span} · {esc(e['identity'])}</span></li>"
-        )
-    section = check["section"]
-    state = {"live": "ok", "quarantined": "frozen", "dead": "dead"}[section]
+    """A check: its state, its series, its episodes, its definitions and its own
+    facts, newest first."""
+    state, count = check_state(check)
+    runs = check["live_identity"] or "no config runs it"
     body = (
         _as_of(assets, check["lsn"])
-        + f'<main><h1>{esc(check["name"])} {badge(state)} <span class="sub">{esc(section)}'
-        f" · runs {esc(check['live_identity'] or 'nothing')}</span></h1>"
-        f'<section id="history">{history_strip(check, CHART_WIDTH)}</section>'
-        f"{_definitions(check['definitions'])}"
-        f'<section id="episodes"><h2>Episodes · {len(episodes)}</h2>'
-        f'<ul class="cards">{"".join(episodes)}</ul></section>'
-        '<section id="audit"><h2>Its facts, newest first</h2>'
-        f'{clock_key("newest first, by LSN")}<ol class="facts">'
+        + f'<main class="check"><h1><span class="name" title="{esc(runs)}">'
+        f"{esc(check['name'])}</span>{badge(state, count if state == 'firing' else None)}</h1>"
+        f"{_series_rows(check)}{_episodes(check)}{_definitions(check['definitions'])}"
+        f'<section id="audit"><h2>facts · {len(check["facts"])}</h2><ol class="facts">'
         + "".join(fact_row(row) for row in reversed(check["facts"]))
-        + f'</ol></section><p class="pending">PENDING: {esc(check["pending"])}</p></main>'
+        + "</ol></section></main>"
     )
     return document(f"{check['name']} · gregoreo", body, assets)

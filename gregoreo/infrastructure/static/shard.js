@@ -80,3 +80,43 @@ document.addEventListener("htmx:beforeRequest", function (event) {
     target.removeEventListener("htmx:beforeSwap", onSwap, { once: true });
   }, { once: true });
 });
+
+// What a delta changed, marked for a moment (`data-changed`, which the
+// stylesheet flashes): a row of the board (`data-key`: a banner, a check, an
+// open alert) whose words differ from the ones it replaced, or that is new.
+// The rows are compared by text, section by section, around each
+// out-of-band swap; a row of a section no delta touched is not looked at.
+// Nothing is marked on load: a fresh page has no "before". Options were the
+// server marking what changed (a delta then differs from a fresh render,
+// which the page's equivalence test forbids) or no mark at all (a number
+// that changes in a dense table goes unseen).
+var CHANGED_MS = 1200;
+var shownBefore = {};
+
+document.addEventListener("htmx:oobBeforeSwap", function (event) {
+  var target = event.detail && event.detail.target;
+  if (!target || !target.id) {
+    return;
+  }
+  var rows = {};
+  Array.prototype.forEach.call(target.querySelectorAll("[data-key]"), function (row) {
+    rows[row.getAttribute("data-key")] = row.textContent;
+  });
+  shownBefore[target.id] = rows;
+});
+
+document.addEventListener("htmx:oobAfterSwap", function () {
+  Object.keys(shownBefore).forEach(function (id) {
+    var section = document.getElementById(id);
+    var rows = shownBefore[id];
+    Array.prototype.forEach.call(section ? section.querySelectorAll("[data-key]") : [], function (row) {
+      if (rows[row.getAttribute("data-key")] !== row.textContent) {
+        row.setAttribute("data-changed", "");
+        setTimeout(function () {
+          row.removeAttribute("data-changed");
+        }, CHANGED_MS);
+      }
+    });
+  });
+  shownBefore = {};
+});

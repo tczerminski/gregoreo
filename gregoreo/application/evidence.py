@@ -136,8 +136,8 @@ def evidence(
         "group_key": episode.group_key,
         "opened": _opened(episode),
         "closed": _closed(episode),
-        "frozen_since": _frozen_since(episode),
-        "blocked_by": _blocked_by(view, episode),
+        "frozen_since": frozen_since(episode),
+        "blocked_by": blocked_by(view, episode),
         "facts": rows,
         "deliveries": [
             _delivery(entry, position)
@@ -330,7 +330,7 @@ def _delivery(entry: DeliveredEntry, position: Position) -> Json:
     }
 
 
-def _frozen_since(episode: Episode) -> Json | None:
+def frozen_since(episode: Episode) -> Json | None:
     """Derived: from the failed LSN of a quarantine of the identity the episode is
     held under, nothing evaluates it (the check is blind), so its state is
     where the quarantine left it, `until` the closing (null: frozen now).
@@ -357,7 +357,7 @@ def _frozen_since(episode: Episode) -> Json | None:
     }
 
 
-def _blocked_by(view: ShardView, episode: Episode) -> Json | None:
+def blocked_by(view: ShardView, episode: Episode) -> Json | None:
     """Derived: the episode's decisions that wait behind the open delivery problem.
 
     Delivery is in LSN order and stops at the first failure (ADR 0006), so
@@ -469,7 +469,7 @@ def _problem(problem: Problem) -> Json:
     one problem, one shape, `cause` included. Without `impact` and `remedy`,
     which `/status` appends: those are computed from the store's state now
     (frozen alerts, pending notifications), which the fold does not hold (see
-    `_blocked_by`); the fact, and the alerts it blocks or froze, are what the
+    `blocked_by`); the fact, and the alerts it blocks or froze, are what the
     audit can show. Options were deriving them from the audit (a second
     reading of the store's pending queue, which a restart filters and a live
     store does not: two answers for one problem) or leaving them out (this)."""

@@ -1,7 +1,11 @@
-/* The shard explorer: dark, dense, monospace; colour carries state, and every
-   state also carries a word or a glyph (application/svg.py has the palette
-   and its contrast ratios). No inline styles anywhere: the page's CSP allows
-   this file only. */
+/* The shard explorer, a status board: dark, dense, monospace; colour carries
+   state, and every state also carries an icon and a word (application/svg.py
+   has the palette and its contrast ratios). No inline styles anywhere: the
+   page's CSP allows this file only.
+
+   Laid out for a phone first (375 px, nothing fixed wider), and wider from
+   720 px: the rows' columns, the alert page's cards side by side, the wide
+   chart instead of the phone's. */
 
 :root {
   --bg: #0b1020;
@@ -15,6 +19,7 @@
   --orange: #ff9e64;
   --info: #7aa2f7;
   --link: #7dcfff;
+  --grey: #3b4670;
 }
 
 * { box-sizing: border-box; }
@@ -33,60 +38,57 @@ a:hover, a:focus { text-decoration-thickness: 2px; }
 a.home { text-decoration: none; color: var(--text); display: inline-flex; gap: 6px; align-items: center; }
 a#problem-count.none { color: var(--muted); }
 a#problem-count.problem { color: var(--orange); }
-abbr { text-decoration: underline dotted; cursor: help; }
-a:focus-visible, button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+a:focus-visible, button:focus-visible, svg.chart:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
-h1 { font-size: 16px; margin: 8px 0; }
-h2, h3 {
+h1 { font-size: 16px; margin: 8px 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+h2 {
   font-size: 12px;
   font-weight: normal;
   color: var(--muted);
   letter-spacing: .08em;
   text-transform: uppercase;
-  margin: 14px 0 6px;
+  margin: 16px 0 6px;
 }
 
-.top { display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
-.sub, .none, .note, i { color: var(--muted); }
+.top { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.sub, .none, i { color: var(--muted); }
 /* Yellow is quarantine and frozen only: notes are information. */
 .note { color: var(--info); }
 
-.shard { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; }
-.shard #timeline { grid-column: 1 / -1; }
-@media (max-width: 900px) { .shard { grid-template-columns: 1fr; } }
-
 ul, ol { list-style: none; margin: 0; padding: 0; }
-.cards li {
-  background: var(--panel);
-  border-left: 3px solid var(--muted);
-  border-radius: 3px;
-  padding: 6px 8px;
-  margin-bottom: 4px;
-}
-.cards li.alert { border-left-color: var(--red); }
-.cards li.problem-row { border-left-color: var(--orange); }
-.cards .sub { display: block; }
-.checks li { padding: 2px 0; border-bottom: 1px solid var(--line); }
-.checks li.c-dead a { color: var(--muted); }
+pre { background: var(--panel); padding: 6px 8px; margin: 4px 0; overflow-x: auto; }
+svg { display: block; margin: 4px 0; }
+[data-hidden] { visibility: hidden; }
 
-.facts li { padding: 1px 0; border-bottom: 1px solid var(--line); }
-.facts li.context { color: var(--muted); }
-.facts time { color: var(--muted); }
-#timeline-rows:empty::after { content: "no facts yet"; color: var(--muted); }
-
-/* State: a badge's text on its colour (dark on light: AA, svg.py). */
-.badge {
+/* Icons: Lucide's strokes, in the colour of the words beside them. */
+svg.i {
   display: inline-block;
-  padding: 0 5px;
+  width: 1em;
+  height: 1em;
+  margin: 0 .35em 0 0;
+  vertical-align: -0.125em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* State: a badge's icon and word on its colour (dark on light: AA, svg.py). */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
   border-radius: 3px;
   color: var(--bg);
   background: var(--muted);
   font-weight: bold;
+  white-space: nowrap;
 }
 .badge.st-ok { background: var(--green); }
 .badge.st-firing { background: var(--red); }
 .badge.st-frozen { background: var(--yellow); }
-.badge.problem { background: var(--orange); }
+.badge.st-resolved { background: var(--grey); color: var(--text); }
 .badge.st-removed, .badge.st-dead { background: var(--panel); color: var(--muted); }
 /* On its way: striped in the destination's colour, as the strips hatch it,
    the words on a solid chip of the background (text on stripes has no
@@ -102,25 +104,79 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .badge.hatched.st-pending .chip { color: var(--red); }
 .badge.hatched.st-resolving .chip { color: var(--green); }
 
-.g.st-firing { color: var(--red); }
-.g.st-ok { color: var(--green); }
-.g.st-pending { color: var(--red); }
-.g.st-resolving { color: var(--green); }
+.g.st-firing, .g.st-pending { color: var(--red); }
+.g.st-ok, .g.st-resolving { color: var(--green); }
 .g.frozen { color: var(--yellow); }
-.g.problem { color: var(--orange); }
+.g.problem, svg.i.problem { color: var(--orange); }
 .g.muted { color: var(--muted); }
 
 .reader.ok { color: var(--green); }
 .reader.behind { color: var(--info); }
 .reader .problem { color: var(--orange); margin-right: 8px; }
 
-dl.when { display: grid; grid-template-columns: max-content 1fr; gap: 0 12px; margin: 6px 0; }
-dl.when dt { color: var(--muted); }
-dl.when dd { margin: 0; }
-.derived { color: var(--info); margin: 2px 0; }
-.legend .badge { margin-right: 6px; }
-pre { background: var(--panel); padding: 6px 8px; margin: 4px 0; overflow-x: auto; }
-svg { display: block; margin: 6px 0; }
+time { white-space: nowrap; color: var(--muted); }
+
+/* The banners: an open problem, its impact first. */
+#problems { display: grid; gap: 6px; margin: 8px 0; }
+.banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: baseline;
+  background: #2a1c22;
+  border: 1px solid #5a2b38;
+  border-left: 4px solid var(--orange);
+  border-radius: 4px;
+  padding: 8px 12px;
+}
+.banner .what { font-weight: bold; color: var(--orange); }
+.banner .impact b { font-size: 16px; }
+.banner .err { color: var(--muted); grid-column: 1 / -1; overflow-wrap: anywhere; }
+.banner.frozen { background: #2a2618; border-color: #5a4c28; border-left-color: var(--yellow); }
+.banner.frozen .what { color: var(--yellow); }
+
+/* Rows: a check, an open alert, a series, an episode. On a phone a row is
+   its name and its state, the rest below. */
+.rows .row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.rows .row .name { overflow-wrap: anywhere; }
+.rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
+.rows .row .lasted, .rows .row .told { grid-column: 1 / -1; }
+.rows .row .history svg { margin: 0; }
+/* A row's strip at most at its own size: a band, its words 11 px. */
+svg.strip.row { max-width: 240px; }
+.told.yes { color: var(--green); }
+.told.no { color: var(--orange); font-weight: bold; }
+.rows .row[data-state="frozen"] .name a { color: var(--yellow); }
+.run summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 6px 0; }
+.run .rows { padding-left: 12px; }
+
+/* The timeline: newest first, every time with its clock. */
+.facts li { padding: 3px 0; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 0 10px; }
+.facts li .w { display: flex; flex-wrap: wrap; gap: 0 .5em; min-width: 0; overflow-wrap: anywhere; }
+.facts li.context { color: var(--muted); }
+.facts .run summary { color: var(--orange); }
+.facts .run .facts { padding-left: 12px; }
+
+/* The alert page. */
+.cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 8px 0; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 8px 12px; }
+.card h2 { margin: 0 0 4px; }
+.card .v { overflow-wrap: anywhere; }
+.card .v.no { color: var(--orange); font-weight: bold; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.chart-wide { display: none; }
+svg.chart:not([data-active]) .readout { display: none; }
+figure.marble { margin: 8px 0; }
+figure.marble figcaption { display: flex; gap: 12px; align-items: center; color: var(--muted); }
+svg.marbles { max-width: 480px; }
+#definitions summary { cursor: pointer; }
 
 button {
   background: var(--panel);
@@ -129,5 +185,42 @@ button {
   padding: 4px 10px;
   font: inherit;
   cursor: pointer;
-  margin-top: 6px;
+}
+
+/* Motion: only what a delta changed, never on load, never looping. A row a
+   delta changed flashes once (shard.js marks it for a moment); a swap
+   cross-fades each keyed row to its new self (htmx's view transitions). */
+@keyframes changed {
+  from { background: var(--grey); }
+  to { background: transparent; }
+}
+[data-changed] { animation: changed 1.2s ease-out; }
+[data-key] { view-transition-name: match-element; }
+::view-transition-old(*):only-child { animation: fade-out .2s ease-in both; }
+::view-transition-new(*):only-child { animation: fade-in .2s ease-out both; }
+@keyframes fade-out { to { opacity: 0; } }
+@keyframes fade-in { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* A wide screen's own layout. */
+@media (min-width: 720px) {
+  body { padding: 14px 24px; }
+  .board { max-width: 1200px; }
+  .rows.checks .row { grid-template-columns: minmax(0, 14em) 10em minmax(0, 1fr) 10em; }
+  .rows.alerts .row { grid-template-columns: minmax(0, 1fr) 8em minmax(0, 14em) 10em 8em; }
+  .rows.series .row { grid-template-columns: minmax(0, 14em) 8em minmax(0, 1fr); }
+  .rows.episodes .row { grid-template-columns: 8em minmax(0, 1fr) 10em 10em; }
+  .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
+  .rows .row .lasted, .rows .row .told { grid-column: auto; }
+  .banner { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+  .banner .err { grid-column: 1 / 4; }
+  .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .chart-wide { display: block; }
+  .chart-narrow { display: none; }
 }

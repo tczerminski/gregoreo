@@ -436,6 +436,11 @@ class LiveShard:
         chart = episode_chart(self._series, found, self._series.newest)
         return found, {"lsn": found["lsn"], **chart}
 
+    def newest(self) -> int | None:
+        """The newest sample time the series log holds (None before any): the
+        shard's data-time "now", where an open episode's chart ends."""
+        return self._series.newest
+
     # The stream.
 
     def changes_after(self, position: Position) -> Event | None:

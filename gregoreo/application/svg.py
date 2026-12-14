@@ -28,6 +28,7 @@ background as text on each fill, meets WCAG AA (4.5:1 for normal text):
 import html
 import math
 from collections.abc import Iterable, Sequence
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from gregoreo.application.status_json import iso_time
 
@@ -43,6 +44,8 @@ ORANGE = "#ff9e64"
 INFO = "#7aa2f7"
 """Neutral information that is no state: "catching up", a derived note, a
 chart's note. Yellow means quarantine and frozen only."""
+GRID = "#1f2a48"
+"""The chart's grid lines: the page's line colour, no state."""
 
 STATE_COLOURS: dict[str, str] = {
     "ok": GREEN,
@@ -260,16 +263,26 @@ def chart_svg(
     thresholds: Sequence[tuple[int, int, float, str]] = (),
     markers: Sequence[tuple[int, float, str, str]] = (),
     shade: tuple[int, int] | None = None,
+    ident: str = "chart",
 ) -> str:
     """An episode's chart (chart.py's answer: `start`, `end`, `points`, `note`)
     as an SVG `width` × `height`.
 
     `thresholds`: (from, to, value, title) dashed lines, one per definition
-    version that has a recorded threshold, over the time it held.
-    `markers`: (timestamp, value, state, title) decisions, a dot each in its
-    state's colour. `shade`: (from, to), the time the alert fired. Every
-    point is placed by data time on [start, end), the axis the strip under
-    it shares (strips.py).
+    version that has a recorded threshold, over the time it held, each
+    labelled `> value`. `markers`: (timestamp, value, state, title)
+    decisions, a dot each in its state's colour; the first FIRING one is
+    labelled, the opening. `shade`: (from, to), the time the alert fired.
+    Every point is placed by data time on [start, end), the axis the strip
+    under it shares (strips.py). `ident` names the chart's title element
+    (a page with two layouts of one chart gives each its own).
+
+    For the hover readout (static/chart.js), the SVG says its window
+    (`data-start`, `data-end`, data time, ms) and its width
+    (`data-layout-width`), and each series line the time and the value of
+    every vertex it draws (`data-t`, `data-v`, in the order of its
+    `points`): the script shows what the server wrote, and computes
+    nothing. It is focusable (`tabindex`), so the keyboard reaches it.
     """
     start, end = window["start"], window["end"]
     runs, skipped = finite_runs(window["points"])
@@ -282,17 +295,19 @@ def chart_svg(
     pad = (high - low) * 0.08
     low, high = low - pad, high + pad
     top, bottom = 8.0, height - 18.0
+    left, right = GUTTER, width - 4.0
 
     def x(t: int) -> float:
-        return (t - start) * width / max(end - start, 1)
+        return left + (t - start) * (right - left) / max(end - start, 1)
 
     def y(v: float) -> float:
         return bottom - (v - low) * (bottom - top) / (high - low)
 
     parts = [
-        f'<svg class="chart" viewBox="0 0 {width} {height}" width="100%"'
-        f' role="img" aria-labelledby="chart-title" font-family="monospace" font-size="11">',
-        f'<title id="chart-title">{esc(_chart_title(window, skipped))}</title>',
+        f'<svg class="chart" viewBox="0 0 {width} {height}" width="100%" data-start="{start}"'
+        f' data-end="{end}" data-layout-width="{width}" tabindex="0" role="img"'
+        f' aria-labelledby="{esc(ident)}-title" font-size="11">',
+        f'<title id="{esc(ident)}-title">{esc(_chart_title(window, skipped))}</title>',
         f'<rect width="{width}" height="{height}" fill="{PANEL}"/>',
     ]
     if shade is not None:
@@ -301,47 +316,107 @@ def chart_svg(
             f'<rect class="firing-span" x="{_n(x0)}" y="0" width="{_n(max(x1 - x0, 1))}"'
             f' height="{height}" fill="{RED}" fill-opacity="0.1"/>'
         )
+    for tick in round_ticks(low, high):
+        at = y(float(tick))
+        parts.append(
+            f'<line class="grid" x1="{_n(left)}" y1="{_n(at)}" x2="{_n(right)}" y2="{_n(at)}"'
+            f' stroke="{GRID}"/>'
+            f'<text class="tick" data-tick-y="{tick}" x="{_n(left - 3)}" y="{_n(at + 4)}"'
+            f' fill="{MUTED}" text-anchor="end">{tick}</text>'
+        )
     for t0, t1, value, title in thresholds:
+        x1 = x(min(t1, end))
         parts.append(
             f'<g class="threshold"><title>{esc(title)}</title>'
             f'<line x1="{_n(x(max(t0, start)))}" y1="{_n(y(value))}"'
-            f' x2="{_n(x(min(t1, end)))}" y2="{_n(y(value))}"'
-            f' stroke="{RED}" stroke-dasharray="4 3"/></g>'
+            f' x2="{_n(x1)}" y2="{_n(y(value))}"'
+            f' stroke="{RED}" stroke-dasharray="4 3"/>'
+            f'<text x="{_n(x1 - 2)}" y="{_n(y(value) - 4)}" fill="{RED}" text-anchor="end">'
+            f"&gt; {value:g}</text></g>"
         )
     for run in runs:
-        kept = decimate(run, width, start, end)
+        kept = decimate(run, max(int(right - left), 1), start, end)
         line = " ".join(f"{_n(x(t))},{_n(y(v))}" for t, v in kept)
+        times = " ".join(str(t) for t, _ in kept)
+        said = " ".join(repr(v) for _, v in kept)
         parts.append(
             f'<polyline class="series" fill="none" stroke="{LINE}" stroke-width="1.5"'
-            f' points="{line}"/>'
+            f' points="{line}" data-t="{times}" data-v="{said}"/>'
         )
-    for t, value, state, title in markers:
+    opening = next((m for m in markers if m[2] == "firing"), None)
+    for marker in markers:
+        t, value, state, title = marker
         colour = STATE_COLOURS.get(state, TEXT)
+        label = (
+            f'<text class="label" x="{_n(x(t) + 6)}" y="{_n(y(value) - 6)}" fill="{TEXT}">'
+            "FIRING</text>"
+            if marker is opening
+            else ""
+        )
         parts.append(
             f'<g class="marker"><title>{esc(title)}</title>'
             f'<circle cx="{_n(x(t))}" cy="{_n(y(value))}" r="3.5" fill="{colour}"'
-            f' stroke="{BACKGROUND}"/></g>'
+            f' stroke="{BACKGROUND}"/>{label}</g>'
         )
+    # The time axis: where it starts and ends, in data time (the axis' clock),
+    # short on screen; whole, in ISO, in its title.
     parts.append(
-        f'<text x="2" y="{_n(top + 4)}" fill="{MUTED}">{esc(_value_text(high))}</text>'
-        f'<text x="2" y="{_n(bottom)}" fill="{MUTED}">{esc(_value_text(low))}</text>'
-    )
-    # The time axis: where it starts and ends, in data time (the axis' clock).
-    parts.append(
-        f'<g class="axis"><title>data time: the samples\' own clock</title>'
-        f'<text x="2" y="{height - 3}" fill="{MUTED}">{esc(iso_time(start))}</text>'
-        f'<text x="{_n(width / 2)}" y="{height - 3}" fill="{MUTED}" text-anchor="middle">'
-        "data time</text>"
-        f'<text x="{width - 2}" y="{height - 3}" fill="{MUTED}" text-anchor="end">'
-        f"{esc(iso_time(end))}</text></g>"
+        f'<g class="axis"><title>data time, the samples\' own clock: {esc(iso_time(start))}'
+        f" to {esc(iso_time(end))}</title>"
+        f'<text x="{_n(left)}" y="{height - 3}" fill="{MUTED}">{esc(_clock(start))}</text>'
+        f'<text x="{_n((left + right) / 2)}" y="{height - 3}" fill="{MUTED}"'
+        ' text-anchor="middle">data</text>'
+        f'<text x="{_n(right)}" y="{height - 3}" fill="{MUTED}" text-anchor="end">'
+        f"{esc(_clock(end))}</text></g>"
     )
     if window.get("note"):
         parts.append(
-            f'<text class="note" x="8" y="{_n(height / 2)}" fill="{INFO}">'
+            f'<text class="note" x="{_n(left + 4)}" y="{_n(height / 2)}" fill="{INFO}">'
             f"{esc(window['note'])}</text>"
         )
+    # The readout's marks, empty and out of sight until a pointer or the
+    # keyboard picks a point (static/chart.js fills them).
+    parts.append(
+        f'<g class="readout"><line data-crosshair="" x1="{_n(left)}" y1="{_n(top)}"'
+        f' x2="{_n(left)}" y2="{_n(bottom)}" stroke="{TEXT}" stroke-dasharray="2 2"/>'
+        f'<text data-readout="" x="{_n(right)}" y="{_n(top + 10)}" fill="{TEXT}"'
+        ' text-anchor="end"></text></g>'
+    )
     parts.append("</svg>")
     return "".join(parts)
+
+
+GUTTER = 40.0
+"""The chart's left margin, px: room for the y ticks' numbers."""
+
+
+def round_ticks(low: float, high: float, wanted: int = 4) -> list[str]:
+    """The y axis' ticks on [low, high]: every multiple of a round step (1, 2,
+    2.5 or 5 times a power of ten), the step the smallest of those that cuts
+    the range into at most `wanted` parts. As decimal text, exactly: 0.3,
+    not 0.30000000000000004.
+
+    Why decimals and not floats: a tick is read as a number (0.9, the
+    threshold, sits on one), and 3 × 0.1 in binary is not 0.3. Options were
+    formatting floats with a fixed precision (a step of 0.0025 needs four
+    places, a step of 500 none) or computing in Decimal (this): each tick
+    is k × step, exactly, and its text is its value. At least two ticks
+    always fall inside: the step is under half the range.
+    """
+    raw = Decimal(repr((high - low) / wanted))
+    power = Decimal(1).scaleb(raw.adjusted())
+    step = min(power * m for m in _ROUND if power * m >= raw)
+    lo = (Decimal(repr(low)) / step).to_integral_value(rounding=ROUND_CEILING)
+    hi = (Decimal(repr(high)) / step).to_integral_value(rounding=ROUND_FLOOR)
+    return [format((k * step).normalize(), "f") for k in range(int(lo), int(hi) + 1)]
+
+
+_ROUND = (Decimal(1), Decimal(2), Decimal("2.5"), Decimal(5), Decimal(10))
+
+
+def _clock(at: int) -> str:
+    """HH:MM:SS of a time (UTC), from its ISO form."""
+    return iso_time(at)[11:19]
 
 
 def _chart_title(window: dict, skipped: int) -> str:
@@ -356,7 +431,3 @@ def _labels_text(labels: dict) -> str:
     name = labels.get("__name__", "")
     rest = ",".join(f'{k}="{v}"' for k, v in labels.items() if k != "__name__")
     return f"{name}{{{rest}}}"
-
-
-def _value_text(value: float) -> str:
-    return f"{value:.6g}"

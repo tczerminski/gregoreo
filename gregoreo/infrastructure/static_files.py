@@ -1,7 +1,8 @@
 """The page's static files, served by `query` from this package
-(infrastructure/static/): two vendored (htmx and its SSE extension), the
-project's logo copied from docs/assets (the favicon and the mark), and our
-own stylesheet and script.
+(infrastructure/static/): three vendored (htmx, its SSE extension, and a
+subset of Lucide's icon sprite), the project's logo copied from docs/assets
+(the favicon and the mark), and our own stylesheet and two scripts (the
+shard page's, and the alert page's chart readout and marble replay).
 
 Vendored, not fetched from a CDN: the page must work on a host with no way
 out, and must run exactly the bytes that were reviewed. Each vendored file
@@ -16,7 +17,7 @@ in docs/assets by sha256, and a test holds both to it, so a new logo is
 copied again rather than drifting.
 
 Options for serving were bytes read once at import (this: a few small
-files, under 100 KB together, served from memory), or a read per request
+files, under 120 KB together, served from memory), or a read per request
 (a file a running process can be changed under).
 """
 
@@ -55,6 +56,17 @@ VENDORED = (
         url="https://registry.npmjs.org/htmx-ext-sse/-/htmx-ext-sse-2.2.4.tgz",
         sha256="3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2",
         license="0BSD (BSD Zero Clause License)",
+    ),
+    # A subset of the release's sprite.svg: only the symbols the pages use,
+    # each copied unchanged (the file's header comment names them). The
+    # sha256 is the subset's; the release's own file is the tarball's.
+    Vendored(
+        name="icons.svg",
+        package="lucide-static",
+        version="1.91.0",
+        url="https://registry.npmjs.org/lucide-static/-/lucide-static-1.91.0.tgz",
+        sha256="9084547a75efc58f76ada30b61f128e10657cdc709115a4cfb7aa6c20d1f0e03",
+        license="ISC (Lucide Icons and Contributors)",
     ),
 )
 """The vendored files: `package/dist/<name>` of each npm tarball, unchanged."""

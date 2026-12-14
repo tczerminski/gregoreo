@@ -118,6 +118,7 @@ from gregoreo.application.live_shard import (
     event_id,
     parse_event_id,
 )
+from gregoreo.application.marbles import decisions_of
 from gregoreo.application.pages import check_page, episode_page
 from gregoreo.infrastructure.static_files import FILES, url
 
@@ -160,6 +161,8 @@ ASSETS = Assets(
     icon=url("favicon.svg"),
     icon_ico=url("favicon.ico"),
     mark=url("mark-dark.svg"),
+    icons=url("icons.svg"),
+    chart=url("chart.js"),
 )
 
 
@@ -298,7 +301,12 @@ def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
     episode = live.alert_chart(name, key, lsn)
     if episode is None:
         return _found(None, f"episode {name}/{key}/{lsn}")
-    return _html(episode_page(*episode, ASSETS))
+    # The series' other decisions, for the marble diagram's neighbours (a
+    # flapping series' last OK sample is the closing of the episode before):
+    # from the check's answer, read after the episode's, so it holds them.
+    found = live.check(name)
+    decisions = decisions_of(found, key) if found is not None else {}
+    return _html(episode_page(*episode, ASSETS, decisions, live.newest()))
 
 
 def respond(

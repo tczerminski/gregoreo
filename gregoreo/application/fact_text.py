@@ -64,42 +64,55 @@ def series_text(labels: dict) -> str:
     return f"{name}{{{rest}}}"
 
 
-def _inputs(samples: list[dict]) -> str:
-    return "; ".join(f"{series_text(s['labels'])} = {s['value']}" for s in samples)
+def _then(parts: list[str], separator: str, more: list[str]) -> list[str]:
+    """`parts` with `separator` ending its last part, then `more`."""
+    return [*parts[:-1], parts[-1] + separator, *more]
 
 
-def _transition(row: dict) -> str:
-    text = f"{row['identity']} {row['from'].upper()} -> {row['to'].upper()} ({row['cause']})"
+def _inputs(samples: list[dict]) -> list[str]:
+    said = [f"{series_text(s['labels'])} = {s['value']}" for s in samples]
+    return [part + ";" for part in said[:-1]] + said[-1:]
+
+
+def _transition(row: dict) -> list[str]:
+    # The identity a part of its own: a version cut short on screen may read
+    # as a word ("a2aa…"), and beside the decision's words, as a sentence.
+    parts = [row["identity"], f"{row['from'].upper()} -> {row['to'].upper()} ({row['cause']})"]
     if row["inputs"]:
-        text += f": {_inputs(row['inputs'])}"
+        parts = _then(parts, ":", _inputs(row["inputs"]))
     if row["drop"] is not None:
         drop = row["drop"]
-        text += f": {series_text(drop['series'])} dropped ({drop['reason']}: {drop['note']})"
-    return text
+        dropped = f"{series_text(drop['series'])} dropped ({drop['reason']}: {drop['note']})"
+        parts = _then(parts, ":", [dropped])
+    return parts
 
 
-def _config(row: dict) -> str:
-    runs = ", ".join(row["identities"]) or "nothing"
-    text = f"config applied: runs {runs}"
+def _config(row: dict) -> list[str]:
+    # Each identity a part of its own: a list of them is not a phrase, and a
+    # version cut short on screen may read as a word ("a2aa…").
+    runs = [identity + "," for identity in row["identities"][:-1]] + row["identities"][-1:]
+    parts = ["config applied:", "runs", *(runs or ["nothing"])]
     change = row.get("change")
     if change is not None:
-        text += f"; change {change['from']} -> {change['to'] or 'none'}"
+        parts = _then(parts, ";", [f"change {change['from']} -> {change['to'] or 'none'}"])
         for diff in change["difference"] or ():
-            text += f"; {diff['key']}: {diff['before']} -> {diff['after']}"
+            said = f"{diff['key']}: {diff['before']} -> {diff['after']}"
             if diff["absent"] is not None:
-                text += f" (absent {diff['absent']})"
+                said += f" (absent {diff['absent']})"
+            parts = _then(parts, ";", [said])
         if change["note"] is not None:
-            text += f"; {change['note']}"
-    return text
+            parts = _then(parts, ";", [change["note"]])
+    return parts
 
 
-def _delivered(row: dict) -> str:
-    parts = [
+def _delivered(row: dict) -> list[str]:
+    said = [
         f"{d['state'].upper()} {d['identity']} to {d['recipient']} via {d['channel']}"
         f" {d['target']} (decision LSN {d['decision_lsn']}, ref {d['reference']})"
         for d in row["deliveries"]
     ]
-    return f"delivered up to LSN {row['up_to']}: " + ("; ".join(parts) or "to nobody")
+    listed = [part + ";" for part in said[:-1]] + said[-1:]
+    return [f"delivered up to LSN {row['up_to']}:", *(listed or ["to nobody"])]
 
 
 def _delivery(row: dict) -> str:
@@ -114,50 +127,60 @@ def _delivery(row: dict) -> str:
     return text
 
 
-def _quarantined(row: dict) -> str:
-    text = f"quarantined {row['identity']} from LSN {row['failed_lsn']}: {row['error']}"
+def _quarantined(row: dict) -> list[str]:
+    parts = [f"quarantined {row['identity']} from LSN {row['failed_lsn']}:", str(row["error"])]
     failure = row["failure"]
     if failure is not None:
-        text += f"; on {series_text(failure['labels'])} = {failure['value']}"
-    return text
+        parts = _then(parts, ";", [f"on {series_text(failure['labels'])} = {failure['value']}"])
+    return parts
 
 
-def _failing(row: dict) -> str:
+def _failing(row: dict) -> list[str]:
     notification = row["notification"]
-    return (
-        f"delivery failing at {notification['identity']} decision LSN"
-        f" {notification['lsn']}: {row['error']}"
-    )
+    return [
+        f"delivery failing at {notification['identity']} decision LSN {notification['lsn']}:",
+        str(row["error"]),
+    ]
 
 
-def _ha_config(row: dict) -> str:
+def _ha_config(row: dict) -> list[str]:
     policy = row["config"]
     if policy is None:
-        return "HA config: off"
-    return (
-        f"HA config: cluster label {policy['cluster_label']}, replica label"
-        f" {policy['replica_label']}, failover after {policy['failover_timeout_ms']} ms"
-    )
+        return ["HA config:", "off"]
+    return [
+        "HA config:",
+        f"cluster label {policy['cluster_label']}, replica label {policy['replica_label']},"
+        f" failover after {policy['failover_timeout_ms']} ms",
+    ]
 
 
-_WORDS: dict[str, Callable[[dict], str]] = {
+# Each kind's words, in parts: a part ends at the fact's own separator (`:`
+# or `;`), never at one inside a value, so a page can set each part apart
+# (page_parts.py, `screen_parts`) and still give every fact of a kind the
+# same structure, whatever its values say.
+_WORDS: dict[str, Callable[[dict], str | list[str]]] = {
     "transition": _transition,
     "check_removed": lambda row: f"removed {row['identity']} ({row['cause']})",
     "config_applied": _config,
-    "operator_drop": lambda row: f"operator drop of {len(row['series'])} series: {row['note']}",
+    "operator_drop": lambda row: [
+        f"operator drop of {len(row['series'])} series:",
+        str(row["note"]),
+    ],
     "ttl_drop": lambda row: (
         f"TTL drop of {row['count']} series (IDs {row['lowest']} to {row['highest']})"
     ),
-    "retention_forced": lambda row: (
-        f"retention deleted LSN [{row['start']}, {row['end']}): {row['reason']}"
-    ),
+    "retention_forced": lambda row: [
+        f"retention deleted LSN [{row['start']}, {row['end']}):",
+        str(row["reason"]),
+    ],
     "segment_compacted": lambda row: (
         f"segment LSN [{row['start']}, {row['end']}) compacted, {row['size']} bytes"
     ),
     "delivered": _delivered,
-    "ha_leader_changed": lambda row: (
-        f"HA {row['cluster']}: leader {row['previous']} -> {row['leader']}"
-    ),
+    "ha_leader_changed": lambda row: [
+        f"HA {row['cluster']}:",
+        f"leader {row['previous']} -> {row['leader']}",
+    ],
     "ha_config_applied": _ha_config,
     "check_quarantined": _quarantined,
     "delivery_failing": _failing,
@@ -166,10 +189,16 @@ _WORDS: dict[str, Callable[[dict], str]] = {
 }
 
 
+def parts(row: dict) -> list[str]:
+    """What the fact says, in parts (`_WORDS`)."""
+    found = _WORDS.get(row["kind"])
+    said = row["kind"] if found is None else found(row)
+    return [said] if isinstance(said, str) else said
+
+
 def words(row: dict) -> str:
     """What the fact says, in one line."""
-    found = _WORDS.get(row["kind"])
-    return row["kind"] if found is None else found(row)
+    return " ".join(parts(row))
 
 
 def title(row: dict) -> str:

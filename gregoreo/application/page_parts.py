@@ -1,0 +1,277 @@
+"""The parts every page of the shard explorer is built from: the document and
+its header, links, state badges, icons, times with their clocks, and a
+fact's row. fragments.py (the shard page and its stream) and pages.py (an
+alert's and a check's pages) compose them, so a badge, a time or a fact
+reads the same on every page.
+
+Pure functions, dicts in and HTML out, every value through `esc`.
+
+The rules every part keeps (docs/adr/0045, the status board):
+
+- **A state is colour plus an icon plus a word** (`badge`): FIRING red with
+  a flame, FROZEN yellow with a snowflake, and so on. The icon is never
+  alone: it is `aria-hidden`, and the word beside it is what a screen
+  reader and a reader with the sprite blocked get.
+- **Every time says its clock** (`time_html`): `10:42:00 data` or
+  `10:42:05 wall`, in a `<time>` whose title holds the whole ISO time and
+  the clock. Data time (a sample's own) and wall time (the writer's) can
+  lie a year apart on a backfilled shard; a list that showed both without
+  their labels would read as one timeline (docs/gotchas.md).
+- **No full hash on screen** (`screen_text`): an identity's version or a
+  group key is cut to four digits (`hot@7f64…`); the whole one is in the
+  row's title.
+"""
+
+import re
+import urllib.parse
+from dataclasses import dataclass
+
+from gregoreo.application.fact_text import CLOCKS, glyph, parts, title, words
+from gregoreo.application.facts import Json
+from gregoreo.application.status_json import iso_time
+from gregoreo.application.svg import HATCHED, STATE_LABELS, esc
+
+ICONS = "/static/icons.svg?v=1.91.0"
+"""The icon sprite's URL (static/icons.svg, Lucide 1.91.0).
+
+One constant, not the page's `Assets`: an icon sits inside fragments the
+stream sends (fragments.py, `delta_fragments`), and a delta must equal the
+page's own render byte for byte (the page is patched, never reloaded). The
+stream's renderers are made without the page's assets (`page_renderers`),
+so an icon whose URL came from the assets would differ between the two.
+Options were passing the assets to every renderer (the renderers are built
+where the application layer can't import infrastructure's versions) or
+this constant. The version is the vendored release's, which is what
+`query` serves the sprite under (infrastructure/static_files.py pins it);
+were the two ever to differ, the sprite is served `no-store` at this URL:
+the right bytes, only not cached.
+"""
+
+
+@dataclass(frozen=True)
+class Assets:
+    """The URLs of the page's static files. `query` gives them with their
+    versions (infrastructure/static_files.py), which this layer doesn't
+    know; the defaults are the bare paths."""
+
+    htmx: str = "/static/htmx.min.js"
+    sse: str = "/static/sse.js"
+    js: str = "/static/shard.js"
+    css: str = "/static/shard.css"
+    icon: str = "/static/favicon.svg"
+    icon_ico: str = "/static/favicon.ico"
+    mark: str = "/static/mark-dark.svg"
+    icons: str = ICONS
+    chart: str = "/static/chart.js"
+
+
+BARE = Assets()
+"""The bare paths: what a page links to when no versions are given."""
+
+
+# Links.
+
+
+def alert_href(check: str, group_key: str, opening_lsn: int) -> str:
+    if check in (".", ".."):
+        return _dotted("alerts", check=check, group_key=group_key, opening_lsn=opening_lsn)
+    key = urllib.parse.quote(group_key, safe="")
+    return f"/alerts/{urllib.parse.quote(check, safe='')}/{key}/{opening_lsn}"
+
+
+def check_href(name: str) -> str:
+    if name in (".", ".."):
+        return _dotted("checks", name=name)
+    return f"/checks/{urllib.parse.quote(name, safe='')}"
+
+
+def _dotted(route: str, **params: object) -> str:
+    """A check named "." or "..": as a path segment, a browser would resolve it
+    away (a dot segment, even percent-encoded: the URL standard), so its
+    page is asked by query instead (query_http routes both forms)."""
+    return f"/{route}?{urllib.parse.urlencode(params)}"
+
+
+def group_text(labels: Json) -> str:
+    return ", ".join(f"{k}={v}" for k, v in labels.items()) or "(one group)"
+
+
+def check_name(identity: str) -> str:
+    """The check an identity (name@version) is a version of."""
+    return identity.rpartition("@")[0]
+
+
+# Text on screen.
+
+_HASH = re.compile(r"\b([0-9a-f]{4})[0-9a-f]{12,}\b")
+
+
+def screen_text(text: str) -> str:
+    """`text` as the screen shows it: every identity version and group key (16
+    hex digits) cut to its first four and an ellipsis. The whole text goes
+    in a title beside it."""
+    return _HASH.sub(r"\1…", text)
+
+
+def screen_parts(said: list[str]) -> str:
+    """A fact's words (fact_text.py's `parts`), each part its own block, so a
+    line of a fact reads as short labels, not one long line.
+
+    Why blocks and not one span: a decision's words carry the series' labels
+    (`temp{host="a"}`), and labels are data, any word at all. Cut at the
+    fact's own separators, a label stays in a part of its own, beside the
+    page's words, not run into them (the page's words audit,
+    tests/board_tools.py `sentences`, reads runs between blocks). Cut by the
+    formatter, not by searching the text for `: `: a value holding one would
+    give its row another shape than its neighbours'.
+    """
+    return "".join(f'<div class="p">{esc(screen_text(part))}</div>' for part in said)
+
+
+# Icons and badges.
+
+STATE_ICONS: dict[str, str] = {
+    "ok": "circle-check",
+    "firing": "flame",
+    "frozen": "snowflake",
+    "pending": "hourglass",
+    "resolving": "timer",
+    "resolved": "check-check",
+    "removed": "circle-x",
+    "dead": "circle-off",
+}
+"""Each state's Lucide symbol in static/icons.svg."""
+
+KIND_ICONS: dict[str, str] = {
+    "check_removed": "circle-x",
+    "config_applied": "settings",
+    "operator_drop": "scissors",
+    "ttl_drop": "scissors",
+    "retention_forced": "trash-2",
+    "segment_compacted": "archive",
+    "delivered": "mail",
+    "delivery": "mail",
+    "ha_leader_changed": "server",
+    "ha_config_applied": "server",
+    "check_quarantined": "snowflake",
+    "delivery_failing": "bell-off",
+    "delivery_restored": "rotate-ccw",
+}
+"""Each fact kind's symbol; a transition's is its `to` state's (STATE_ICONS),
+and a kind not known here gets none (its words still say it)."""
+
+CLOCK_ICONS = {"data": "activity", "wall": "clock"}
+
+
+def icon(symbol: str, tone: str = "") -> str:
+    """An icon of the sprite, hidden from assistive technology: its parent
+    always holds the words it stands beside."""
+    toned = f" {esc(tone)}" if tone else ""
+    return (
+        f'<svg class="i{toned}" aria-hidden="true" focusable="false">'
+        f'<use href="{ICONS}#{esc(symbol)}"/></svg>'
+    )
+
+
+BADGE_WORDS = {**STATE_LABELS, "resolved": "resolved"}
+
+
+def badge(state: str, count: int | None = None) -> str:
+    """A state badge: its icon and its word (with `count` before a FIRING),
+    coloured by its class. A hatched state (on its way) is striped, its
+    words on a solid chip (shard.css). `data-badge` is the state, for the
+    page's tests and its readers alike."""
+    word = BADGE_WORDS.get(state, state)
+    said = f"{count} {word}" if count else word
+    text = f"{icon(STATE_ICONS.get(state, 'circle-x'))}{esc(said)}"
+    hatched = " hatched" if state in HATCHED else ""
+    if hatched:
+        text = f'<span class="chip">{text}</span>'
+    return f'<span class="badge st-{esc(state)}{hatched}" data-badge="{esc(state)}">{text}</span>'
+
+
+# Times.
+
+
+def clock_text(at: int) -> str:
+    """A time as HH:MM:SS (UTC), from its ISO form."""
+    return iso_time(at)[11:19]
+
+
+def time_html(at: int | None, clock: str | None) -> str:
+    """A time on screen: HH:MM:SS and its clock's word, the whole ISO time and
+    the clock's meaning in its title; "—" for a fact with no time."""
+    if at is None or clock is None:
+        return '<span class="sub" title="no time of its own">—</span>'
+    iso = iso_time(at)
+    meaning = CLOCKS.get(clock, clock)
+    return (
+        f'<time data-clock="{esc(clock)}" datetime="{esc(iso)}"'
+        f' title="{esc(iso)} · {esc(meaning)}">'
+        f"{icon(CLOCK_ICONS.get(clock, 'clock'))}{esc(clock_text(at))} {esc(clock)}</time>"
+    )
+
+
+# A fact's row.
+
+
+def fact_row(row: Json, ident: str | None = None) -> str:
+    """One fact as a list item: its time and clock, its kind's icon and its
+    words, cut short on screen; the whole words, its LSN and its clock in
+    its `title`."""
+    mark_text, tone = glyph(row)
+    kind = row["kind"]
+    symbol = STATE_ICONS.get(row.get("to", ""), "") if kind == "transition" else ""
+    symbol = symbol or KIND_ICONS.get(kind, "")
+    # A kind with no icon (one this page does not know yet) keeps its glyph.
+    mark = icon(symbol, tone) if symbol else f'<span class="g">{esc(mark_text)}</span>'
+    role = row.get("role")
+    context = " context" if role == "context" else ""
+    wall = " wall" if row.get("clock") == "wall" else ""
+    named = "" if ident is None else f' id="{esc(ident)}"'
+    said = words(row)
+    return (
+        f'<li{named} class="fact k-{esc(kind)}{context}{wall}"'
+        f' title="{esc(title(row))} · {esc(said)}">'
+        f"{time_html(row['at'], row['clock'])}"
+        f'<div class="w">{mark}{screen_parts(parts(row))}'
+        + ('<div class="p">(context)</div>' if context else "")
+        + "</div></li>"
+    )
+
+
+# The document.
+
+
+def document(
+    title_text: str, body: str, assets: Assets, *, live: str = "", scripts: tuple[str, ...] = ()
+) -> str:
+    """A whole page: its head (icons, stylesheet, `scripts`, and htmx's for a
+    live one) and `body`, `live` the body's stream attributes."""
+    if live:
+        scripts = (assets.htmx, assets.sse, assets.js, *scripts)
+    tags = "".join(f'<script src="{esc(src)}" defer></script>' for src in scripts)
+    return (
+        '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta name="description" content="gregoreo shard explorer: what burns, what is'
+        ' broken, and why, as the audit tells it">'
+        # htmx would add a <style> of its own and evaluate hx-on and js: code;
+        # the CSP allows neither (query_http), and the page uses neither. A
+        # swap runs as a view transition, so a row that moves is seen moving
+        # (shard.css animates it; reduced motion turns it off).
+        '<meta name="htmx-config" content=\'{"includeIndicatorStyles":false,"allowEval":false,'
+        '"globalViewTransitions":true}\'>'
+        f"<title>{esc(title_text)}</title>"
+        f'<link rel="icon" href="{esc(assets.icon)}" type="image/svg+xml">'
+        f'<link rel="icon" href="{esc(assets.icon_ico)}" sizes="32x32">'
+        f'<link rel="stylesheet" href="{esc(assets.css)}">{tags}</head>'
+        f"<body{live}>{body}</body></html>"
+    )
+
+
+def header(assets: Assets, rest: str) -> str:
+    return (
+        f'<header class="top"><a class="home" href="/"><img src="{esc(assets.mark)}" alt=""'
+        f' width="22" height="20"><b>gregoreo</b></a>{rest}</header>'
+    )
