@@ -10,6 +10,7 @@ import pytest
 
 from gregoreo.application.evidence import check, evidence
 from gregoreo.application.strips import (
+    GROUP_LANES,
     episode_strip,
     history_spans,
     history_strip,
@@ -63,7 +64,10 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
     old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
     drawn = episode_strip(found, 0, 10_000, 800)
     bands = re.findall(r'<g class="band"><title>([^<]*)</title><rect [^>]*fill="([^"]*)"', drawn)
-    assert [title for title, _ in bands] == [f"{old} · definition not recorded", new]
+    assert [title.split(" · LSN")[0] for title, _ in bands] == [
+        f"{old} · definition not recorded",
+        new,
+    ]
     assert bands[0][1] == "url(#hatch-unknown)"  # not recorded: hatched
     assert bands[1][1].startswith("#")  # a neutral hue
     assert f"▲ @{hot().version[:8]}-&gt;@{hot(0.8).version[:8]}" in drawn
@@ -71,6 +75,20 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
     states = assert_every_state_segment_has_text(drawn)
     assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-ok"]
     assert all("LSN" in s["title"] for s in states)
+
+
+TITLED = re.compile(r'<g class="([^"]*)"><title>([^<]*)</title>')
+
+
+def assert_every_titled_element_has_an_lsn_and_a_clock(svg: str) -> list[tuple[str, str]]:
+    """Every titled `<g>` of a strip (bands, segments, the opening segment,
+    change marks, event marks) says its LSN and its clock."""
+    found = TITLED.findall(svg)
+    assert found
+    for kind, text in found:
+        assert re.search(r"LSN \d+", text), (kind, text)
+        assert "clock" in text, (kind, text)
+    return found
 
 
 def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data):
@@ -81,16 +99,53 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data):
         store.append(A, 2_000, 0.5)
         notifier.up = True
         store.append(A, 3_000, 0.1)
-    found = explained(data)
-    drawn = episode_strip(found, 0, 10_000, 800)
-    marks = re.findall(r'<g class="mark"><title>([^<]*)</title>', drawn)
-    kinds = [m.split(" · ")[0].split(" ")[0] for m in marks]
-    assert "decision" in kinds and "delivered" in kinds
+    with open_disk_store(data, [hot(0.8)], notifier, lambda: WALL) as store:
+        store.append(A, 4_000, 0.95)  # a version change, then a removal closing
+    with open_disk_store(data, [], notifier, lambda: WALL):
+        pass
+    with explored(data, tenant(hot(0.8))) as explorer:
+        view = explorer.view
+        drawn = [
+            episode_strip(
+                evidence(view, "hot", e.group_key, e.opening_lsn, explorer.definition),
+                0,
+                10_000,
+                800,
+            )
+            for e in view.episodes("hot")
+        ]
+        drawn.append(history_strip(check(view, "hot", explorer.definition), 800))
+    titled = [
+        pair for svg in drawn for pair in assert_every_titled_element_has_an_lsn_and_a_clock(svg)
+    ]
+    kinds = {kind for kind, _ in titled}
+    assert {"band", "seg s-ok", "seg s-firing", "mark", "mark wall", "mark change"} <= kinds
+    marks = [text for kind, text in titled if kind.startswith("mark")]
+    assert any(m.startswith("delivered") for m in marks)
     assert any(m.startswith("delivery failing") for m in marks)
     assert any(m.startswith("delivery restored") for m in marks)
-    for mark in marks:
-        assert re.search(r"LSN \d+", mark), mark
-        assert "clock" in mark or "no time of its own" in mark, mark
+
+
+def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data):
+    """A config, a delivery, a failing delivery: no data time of their own. Each
+    is drawn apart (class `wall`, a dashed tick) and its title says it was
+    placed in audit order; a decision is timed, not placed."""
+    notifier = Switch(up=False)
+    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [hot(0.8)], notifier, lambda: WALL) as store:
+        notifier.up = True
+        store.append(A, 2_000, 0.5)
+    found = explained(data, config=tenant(hot(0.8)))
+    drawn = episode_strip(found, 0, 10_000, 800)
+    walls = re.findall(r'<g class="mark[^"]*wall"><title>([^<]*)</title>', drawn)
+    assert walls and all("placed" in title for title in walls)
+    assert all("wall clock" in title or "(no clock)" in title for title in walls)
+    assert any("config change" in title for title in walls)
+    assert re.search(r'<g class="mark wall"><title>[^<]*</title><line [^>]*stroke-dasharray', drawn)
+    timed = re.findall(r'<g class="mark"><title>([^<]*)</title>', drawn)
+    assert timed and not any("placed" in title for title in timed)
+    assert all("data clock" in title for title in timed)
 
 
 def test_a_quarantine_lays_frozen_over_the_firing_alert(data):
@@ -207,7 +262,7 @@ def test_without_pending_facts_no_pending_segment_is_drawn(data):
 
 
 def test_when_says_the_clock_or_that_there_is_none():
-    assert when(None, None) == "no time of its own"
+    assert when(None, None) == "no time of its own (no clock)"
     assert when(1_765_000_000_000, "wall") == "2025-12-06T05:46:40Z (wall clock, 1765000000000 ms)"
 
 
@@ -361,3 +416,49 @@ def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail():
         ("frozen", 200, 300),
         ("ok", 300, 1_000),
     ]
+
+
+def _check_with(groups: int) -> dict:
+    """A live check whose `groups` hosts each fired once, in turn."""
+    return {
+        "lsn": 10 * groups + 10,
+        "name": "cpu",
+        "section": "live",
+        "periods": [{"from": 1, "to": None}],
+        "episodes": [
+            {
+                "group": {"host": f"h{i}"},
+                "group_key": f"{i:016x}",
+                "opened": {"lsn": 10 * i + 2},
+                "closed": {"lsn": 10 * i + 8},
+            }
+            for i in range(groups)
+        ],
+        "facts": [],
+    }
+
+
+def test_two_groups_taking_turns_are_a_lane_each_not_one_series_flapping():
+    found = _check_with(2)
+    drawn = history_strip(found, 800)
+    lanes = re.findall(r'<text class="lane"[^>]*>([^<]*)</text>', drawn)
+    assert lanes == ["all groups", "host=h0", "host=h1"]
+    # The whole check's lane fires twice; each group's lane only for its own.
+    states = [s["class"] for s in assert_every_state_segment_has_text(drawn)]
+    assert states == [
+        *("seg s-ok", "seg s-firing", "seg s-ok", "seg s-firing", "seg s-ok"),
+        *("seg s-ok", "seg s-firing", "seg s-ok"),
+        *("seg s-ok", "seg s-firing", "seg s-ok"),
+    ]
+    h0 = history_spans(found, found["episodes"][:1])[0]
+    assert [(s.kind, s.start, s.end) for s in h0] == [("ok", 1, 2), ("firing", 2, 8), ("ok", 8, 31)]
+    assert "FIRING: host=h0" in h0[1].title
+
+
+def test_past_the_group_lanes_the_rest_are_counted():
+    drawn = history_strip(_check_with(GROUP_LANES + 3), 800)
+    lanes = re.findall(r'<text class="lane"[^>]*>([^<]*)</text>', drawn)
+    assert len(lanes) == 1 + GROUP_LANES + 1
+    assert lanes[-1] == "+3 more groups (their episodes are listed below)"
+    height = int(re.search(r'viewBox="0 0 800 (\d+)"', drawn)[1])
+    assert height == 14 + (1 + GROUP_LANES) * (12 + 18 + 4) + 12

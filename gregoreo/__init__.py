@@ -212,7 +212,7 @@ def open_live_shard(
     The series cache is folded before it is given; the audit is folded by
     the first `tick`s, a bounded chunk each (live_shard.py says why the two
     differ). `options` are LiveShard's (`writes_per_poll`, `kept_deltas`,
-    the renderers, `clock_ms`). `data` must be a directory, as for both.
+    the renderers). `data` must be a directory, as for both.
     """
     with open_explorer(data, config) as explorer, open_series_cache(data, cache_bytes) as cache:
         yield LiveShard(explorer, cache, **options)

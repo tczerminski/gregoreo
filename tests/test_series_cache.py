@@ -230,11 +230,14 @@ def test_a_poll_folds_what_was_appended_since(data):
     with _ingest(data, clock, retention=False) as store, open_series_cache(data) as cache:
         _fill(store, clock, range(0, 100, 10))
         assert _cached(cache, A, 0, 1_000)["points"] == []  # nothing polled yet
+        assert cache.newest is None
         cache.poll()
         assert len(_cached(cache, A, 0, 1_000)["points"]) == 10
+        assert cache.newest == 90  # the newest sample time folded: a chart's open end
         _fill(store, clock, range(100, 600, 10))
         cache.poll()
         _same(cache, data, [(A, 0, 1_000)])
+        assert cache.newest == 590
 
 
 def test_a_torn_tail_is_left_and_read_once_the_restart_cuts_it(data):

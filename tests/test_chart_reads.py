@@ -697,7 +697,7 @@ def test_an_episodes_chart_is_its_series_around_its_decisions(data):
             store.append(TEMP_A, t, v)
     found = _explained(data, tenant(hot()))
     with open_series_log(data) as log:
-        answer = episode_chart(log, found, now_ms=WALL)
+        answer = episode_chart(log, found, newest_ms=None)
     assert answer == {
         "series": TEMP_A,
         "start": 2_000 - DEFAULT_SPAN_MS,
@@ -716,7 +716,7 @@ def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data):
     found = _explained(data, tenant(hot(), warm()), "warm")
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
-        answer = episode_chart(log, found, now_ms=WALL)
+        answer = episode_chart(log, found, newest_ms=None)
     assert answer["series"] == TEMP_A and answer["points"] == [[1_000, 0.95]]
 
 
@@ -734,7 +734,7 @@ def test_a_config_opened_episode_selects_its_series_by_subset(data):
     found = _explained(data, tenant(hot(), warm()), "warm")
     assert found["opened"]["inputs"] == []
     with open_series_log(data) as log:
-        answer = episode_chart(log, found, now_ms=WALL)
+        answer = episode_chart(log, found, newest_ms=None)
     assert answer["series"] == NODE and answer["points"] == [[1_000, 0.95]]
     assert answer["note"] is None
 
@@ -747,7 +747,7 @@ def test_a_group_of_two_series_is_not_guessed(data):
         pass
     found = _explained(data, tenant(hot(), warm()), "warm")
     with open_series_log(data) as log:
-        answer = episode_chart(log, found, now_ms=WALL)
+        answer = episode_chart(log, found, newest_ms=None)
     assert answer["series"] is None and answer["points"] == []
     assert answer["note"] == (
         'the group {"host": "a"} has 2 series of the check\'s matcher {"__name__": "temp"}, '
@@ -766,7 +766,7 @@ def test_a_drop_closing_names_the_series_without_a_config(data):
     found = _explained(data, None, "warm")
     assert found["closed"]["drop"]["series"] == NODE
     with open_series_log(data) as log:
-        answer = episode_chart(log, found, now_ms=WALL)
+        answer = episode_chart(log, found, newest_ms=None)
     assert answer["series"] == NODE
     assert answer["points"] == [[1_000, 0.95], [2_000, 0.96]]
 
@@ -801,7 +801,7 @@ def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(
     assert found["closed"]["drop"]["series"] == SECOND
     assert all(not row["inputs"] for row in found["facts"] if row["kind"] == "transition")
     with open_series_log(data) as log:
-        answer = episode_chart(log, found, now_ms=WALL)
+        answer = episode_chart(log, found, newest_ms=None)
     assert answer["series"] == SECOND and answer["note"] is None
     assert answer["points"] == expected  # its last life, never the one before
 
@@ -813,11 +813,11 @@ def test_an_episode_whose_facts_name_no_series_has_a_note(data):
         pass
     found = _explained(data, None, "warm")  # no config: no matcher recorded
     with open_series_log(data) as log:
-        answer = episode_chart(log, found, now_ms=WALL)
+        answer = episode_chart(log, found, newest_ms=None)
     assert answer == {
         "series": None,
         "start": 1_000 - DEFAULT_SPAN_MS,
-        "end": WALL,
+        "end": 1_000 + DEFAULT_SPAN_MS,  # the newest data time the facts reach; never the wall
         "points": [],
         "beyond_retention": False,
         "note": (

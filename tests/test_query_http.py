@@ -37,7 +37,6 @@ from tests.explain_store import WALL, A, Receipts
 from tests.stores import open_disk_store
 from tests.test_live_shard import audit_writer, fired, lsns_of, restored, wait_until
 
-NOW = WALL + 60_000
 KEY_A = group_key(Labels.of({"host": "a"}))
 
 
@@ -59,7 +58,7 @@ def serving(data: Path, config=None, *, live_options=None, **options):
         servers.append(server)
         bound.set()
 
-    with open_live_shard(data, config, clock_ms=lambda: NOW, **(live_options or {})) as live:
+    with open_live_shard(data, config, **(live_options or {})) as live:
         thread = threading.Thread(
             target=serve_query,
             args=(live, "127.0.0.1", 0, ready),
@@ -348,7 +347,7 @@ def test_a_new_audit_write_reaches_a_connected_client_as_one_event(tmp_path):
         try:
             assert client.headers["Content-Type"] == "text/event-stream; charset=utf-8"
             assert client.headers["Cache-Control"] == "no-store"
-            wait_until(lambda: live.followers == 1)
+            assert client.event()["event"] == "reader"  # every stream starts with it
             audit.append(restored(2, 3))
             event = client.event()
         finally:
@@ -420,7 +419,9 @@ def test_shutdown_ends_the_streams(tmp_path):
         wait_until(lambda: live.followers == 1)
     # serving's exit shut the server down; the stream ended with it.
     wait_until(lambda: live.followers == 0)
-    assert client.file.read() == b": connected\n\n"
+    rest = client.file.read()
+    assert rest.startswith(b": connected\n\nevent: reader\n") and rest.endswith(b"\n\n")
+    assert rest.count(b"event: ") == 1
     client.close()
 
 

@@ -1,5 +1,7 @@
-"""The page's static files: two vendored (htmx and its SSE extension) and our
-stylesheet, served by `query` from this package (infrastructure/static/).
+"""The page's static files, served by `query` from this package
+(infrastructure/static/): two vendored (htmx and its SSE extension), the
+project's logo copied from docs/assets (the favicon and the mark), and our
+own stylesheet and script.
 
 Vendored, not fetched from a CDN: the page must work on a host with no way
 out, and must run exactly the bytes that were reviewed. Each vendored file
@@ -9,7 +11,11 @@ hashes (tests/test_page.py) and docs/adr/0045 quotes them. To update one:
 take the file from the new release's tarball, put its new version, URL and
 hash here, and read the diff.
 
-Options for serving were bytes read once at import (this: three small
+The logo files are copies, never redrawn: `COPIED` pins each to its source
+in docs/assets by sha256, and a test holds both to it, so a new logo is
+copied again rather than drifting.
+
+Options for serving were bytes read once at import (this: a few small
 files, under 100 KB together, served from memory), or a read per request
 (a file a running process can be changed under).
 """
@@ -53,9 +59,40 @@ VENDORED = (
 )
 """The vendored files: `package/dist/<name>` of each npm tarball, unchanged."""
 
+
+@dataclass(frozen=True)
+class Copied:
+    """A file copied whole from the repository's own assets."""
+
+    name: str
+    source: str
+    sha256: str
+
+
+COPIED = (
+    Copied(
+        "favicon.svg",
+        "docs/assets/favicon.svg",
+        "9550dd24eb38de947117f33b0a7c1fd9f796ecf90044d61cf466bfb1dec51219",
+    ),
+    Copied(
+        "favicon.ico",
+        "docs/assets/favicon.ico",
+        "f6ff67e02be3f168655c816221ba069ec2fbbd567ef11278bdb17a5fd7c5593c",
+    ),
+    Copied(
+        "mark-dark.svg",
+        "docs/assets/mark-dark.svg",
+        "f09c34cb6b214d7fa24c8798fb239badbaffcc47b86ae8d7c113e4f608868177",
+    ),
+)
+"""The logo files: the dark theme's mark (the page is dark) and the favicon."""
+
 _TYPES = {
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
 }
 
 
@@ -70,15 +107,15 @@ class Static:
 
 
 def load(directory: Path) -> dict[str, Static]:
-    """The servable files of `directory` (by suffix: scripts and stylesheets;
-    anything else there is not served)."""
+    """The servable files of `directory` (by suffix: scripts, stylesheets and
+    icons; anything else there is not served)."""
     files = {}
     pinned = {v.name: v.version for v in VENDORED}
     for path in sorted(directory.iterdir()):
         if path.suffix not in _TYPES:
             continue
         body = path.read_bytes()
-        # Our own file's version is its content's: a new stylesheet, a new URL.
+        # Any other file's version is its content's: a new stylesheet, a new URL.
         version = pinned.get(path.name) or hashlib.sha256(body).hexdigest()[:12]
         files[path.name] = Static(body, _TYPES[path.suffix], version)
     return files

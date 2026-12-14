@@ -211,6 +211,9 @@ class _State:
         # The oldest retained segment's newest time per series before it
         # (what retention deleted of each), by that segment's start.
         self.lost: tuple[int, Mapping[int, int]] | None = None
+        # The newest sample time folded into this state: the shard's data-time
+        # "now", which an open alert's chart ends at (chart.py, `chart_window`).
+        self.newest: int | None = None
 
     def with_catalog(self) -> _State:
         """A new state holding this one's catalog only: what a fold starts from
@@ -258,6 +261,8 @@ class _State:
                 columns[1].append(sample.value)
                 if hot.newest is None or sample.timestamp > hot.newest:
                     hot.newest = sample.timestamp
+                if self.newest is None or sample.timestamp > self.newest:
+                    self.newest = sample.timestamp
             case SeriesDefined(series_id, labels):
                 hot.definitions.append((lsn, series_id, labels))
             case SeriesDropped(series_ids=series_ids):
@@ -345,6 +350,14 @@ class SeriesCache:
     def problem(self) -> str | None:
         """Why the feed stopped following (sticky), None while it follows."""
         return self._problem
+
+    @property
+    def newest(self) -> int | None:
+        """The newest sample time folded (None before any): the newest data time
+        this process knows, a high-water mark kept as samples are folded. A
+        refold starts it again from the hot tail, which holds the newest
+        samples (retention and compaction take the oldest segments only)."""
+        return self._state.newest
 
     @property
     def cold_bytes(self) -> int:

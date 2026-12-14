@@ -30,13 +30,12 @@ from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
 from tests.explain_store import WALL, A, B, Receipts, hot, tenant
 from tests.stores import open_disk_store
 
-NOW = WALL + 60_000
 KEY_A = group_key(Labels.of({"host": "a"}))
 
 
 @contextmanager
 def live_of(data: Path, config=None, **options):
-    with open_live_shard(data, config, clock_ms=lambda: NOW, **options) as live:
+    with open_live_shard(data, config, **options) as live:
         yield live
 
 
@@ -138,7 +137,7 @@ def test_every_answer_is_the_evidence_contracts_with_its_lsn(tmp_path):
         chart = live.series("hot", KEY_A, second)
     found = evidence(view, "hot", KEY_A, second, expected.definition)
     with open_series_log(data) as log:
-        oracle = episode_chart(log, found, NOW)
+        oracle = episode_chart(log, found, 3_000)  # the newest sample written
     assert chart == {"lsn": view.lsn, **oracle}
     assert [point[1] for point in chart["points"]] == [0.95, 0.1, 0.97]
 
@@ -308,15 +307,6 @@ def test_the_poller_folds_chunk_after_chunk_without_waiting_while_behind(tmp_pat
     assert not poller.is_alive()
 
 
-def test_the_default_clock_is_the_wall_clock_in_ms(tmp_path):
-    data = tmp_path / "data"
-    data.mkdir()
-    before = time.time_ns() // 1_000_000
-    with open_live_shard(data, None) as live:
-        now = live._clock_ms()
-    assert before <= now <= time.time_ns() // 1_000_000
-
-
 def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_path):
     """`ingest` writes the WAL before the audit, so the series cache, polled first,
     holds every series the audit then names. A read inside the tick, between
@@ -326,7 +316,7 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
-    with open_live_shard(data, tenant(hot()), clock_ms=lambda: NOW) as live:
+    with open_live_shard(data, tenant(hot())) as live:
         live.tick()
         cache = live._series
         charts = []
@@ -359,7 +349,7 @@ def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_ser
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
-    with open_live_shard(data, tenant(hot()), clock_ms=lambda: NOW) as live:
+    with open_live_shard(data, tenant(hot())) as live:
         live.tick()
         cache = live._series
 

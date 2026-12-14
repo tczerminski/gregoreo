@@ -11,6 +11,7 @@ it can't word would hide evidence.
 from collections.abc import Callable
 
 from gregoreo.application.status_json import iso_time
+from gregoreo.application.svg import STATE_GLYPHS
 
 GLYPHS: dict[str, tuple[str, str]] = {
     "transition": ("◆", "state"),
@@ -34,11 +35,19 @@ and the problems' colours."""
 
 
 def glyph(row: dict) -> tuple[str, str]:
-    """(glyph, colour class) of a row; a transition's colour is its `to` state."""
+    """(glyph, colour class) of a row; a transition's glyph and colour are its `to`
+    state's, the same as its badge's and its strip segment's (svg.STATE_GLYPHS)."""
     found, tone = GLYPHS.get(row["kind"], ("•", "plain"))
     if tone == "state":
-        return ("●" if row["to"] == "firing" else "○"), f"st-{row['to']}"
+        return STATE_GLYPHS.get(row["to"], "•"), f"st-{row['to']}"
     return found, tone
+
+
+CLOCKS: dict[str, str] = {
+    "data": "data clock: the sample's own time",
+    "wall": "wall clock: the writer's time when it wrote the fact",
+}
+"""What each clock's initial (`time_text`) stands for: the page's `title` on it."""
 
 
 def time_text(at: int | None, clock: str | None) -> str:

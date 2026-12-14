@@ -20,7 +20,7 @@ from gregoreo.infrastructure.series_follower import LogFollower
 from gregoreo.infrastructure.tenant_log import base_of
 from tests.explain_store import WALL, A, Receipts, hot
 from tests.stores import open_disk_store
-from tests.test_live_shard import KEY_A, NOW, fresh, live_of
+from tests.test_live_shard import KEY_A, fresh, live_of
 
 # Cost: what a request reads, and what a poll does as the history grows.
 
@@ -55,7 +55,7 @@ def counted(data: Path):
     ):
         cache = SeriesCache(LogFollower(series_medium))
         cache.poll()
-        live = LiveShard(Explorer(AuditFollower(audit_medium), None), cache, clock_ms=lambda: NOW)
+        live = LiveShard(Explorer(AuditFollower(audit_medium), None), cache)
         live.tick()
         audit_ops.calls.clear()
         series_ops.calls.clear()

@@ -13,6 +13,7 @@
   --green: #9ece6a;
   --yellow: #e0af68;
   --orange: #ff9e64;
+  --info: #7aa2f7;
   --link: #7dcfff;
 }
 
@@ -26,8 +27,13 @@ body {
   font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace;
 }
 
-a { color: var(--link); text-decoration: none; }
-a:hover, a:focus { text-decoration: underline; }
+/* Underlined: the link colour alone is 1.15:1 against the text around it. */
+a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+a:hover, a:focus { text-decoration-thickness: 2px; }
+a.home { text-decoration: none; color: var(--text); display: inline-flex; gap: 6px; align-items: center; }
+a#problem-count.none { color: var(--muted); }
+a#problem-count.problem { color: var(--orange); }
+abbr { text-decoration: underline dotted; cursor: help; }
 a:focus-visible, button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
 h1 { font-size: 16px; margin: 8px 0; }
@@ -42,7 +48,8 @@ h2, h3 {
 
 .top { display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; }
 .sub, .none, .note, i { color: var(--muted); }
-.note { color: var(--yellow); }
+/* Yellow is quarantine and frozen only: notes are information. */
+.note { color: var(--info); }
 
 .shard { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; }
 .shard #timeline { grid-column: 1 / -1; }
@@ -81,11 +88,19 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .badge.st-frozen { background: var(--yellow); }
 .badge.problem { background: var(--orange); }
 .badge.st-removed, .badge.st-dead { background: var(--panel); color: var(--muted); }
-/* On its way: the destination's colour as text on the dark background, and a
-   striped border; the word says which. */
-.badge.hatched { background: var(--bg); border: 1px dashed currentColor; }
-.badge.hatched.st-pending { color: var(--red); }
-.badge.hatched.st-resolving { color: var(--green); }
+/* On its way: striped in the destination's colour, as the strips hatch it,
+   the words on a solid chip of the background (text on stripes has no
+   contrast to speak of); the word says which. */
+.badge.hatched { padding: 2px 4px; }
+.badge.hatched.st-pending {
+  background: repeating-linear-gradient(45deg, var(--red) 0 3px, var(--bg) 3px 6px);
+}
+.badge.hatched.st-resolving {
+  background: repeating-linear-gradient(45deg, var(--green) 0 3px, var(--bg) 3px 6px);
+}
+.badge.hatched .chip { background: var(--bg); padding: 0 4px; border-radius: 2px; }
+.badge.hatched.st-pending .chip { color: var(--red); }
+.badge.hatched.st-resolving .chip { color: var(--green); }
 
 .g.st-firing { color: var(--red); }
 .g.st-ok { color: var(--green); }
@@ -96,13 +111,13 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 .g.muted { color: var(--muted); }
 
 .reader.ok { color: var(--green); }
-.reader.behind { color: var(--yellow); }
+.reader.behind { color: var(--info); }
 .reader .problem { color: var(--orange); margin-right: 8px; }
 
 dl.when { display: grid; grid-template-columns: max-content 1fr; gap: 0 12px; margin: 6px 0; }
 dl.when dt { color: var(--muted); }
 dl.when dd { margin: 0; }
-.derived { color: var(--yellow); margin: 2px 0; }
+.derived { color: var(--info); margin: 2px 0; }
 .legend .badge { margin-right: 6px; }
 pre { background: var(--panel); padding: 6px 8px; margin: 4px 0; overflow-x: auto; }
 svg { display: block; margin: 6px 0; }

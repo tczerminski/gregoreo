@@ -159,8 +159,9 @@ def by_id(text: str, ident: str) -> tuple[int, int]:
 
 def apply_swaps(page: str, fragments: str) -> str:
     """`page` with `fragments` swapped in as htmx does: each `hx-swap-oob="true"`
-    element replaces its namesake by id; an `afterbegin:#id` or
-    `beforeend:#id` one puts its children first or last in that element."""
+    element replaces its namesake by id, a `delete` one removes it; an
+    `afterbegin:#id` or `beforeend:#id` one puts its children first or last
+    in that element."""
     at = 0
     while (
         found := re.search(r'<([a-zA-Z][a-zA-Z0-9-]*)\s[^>]*hx-swap-oob="([^"]*)"', fragments[at:])
@@ -169,9 +170,9 @@ def apply_swaps(page: str, fragments: str) -> str:
         end = element(fragments, start)
         piece = fragments[start:end]
         how = found[2]
-        if how == "true":
+        if how in ("true", "delete"):
             ident = re.search(r'\bid="([^"]*)"', piece)[1]
-            swapped = piece.replace(' hx-swap-oob="true"', "", 1)
+            swapped = "" if how == "delete" else piece.replace(' hx-swap-oob="true"', "", 1)
             s, e = by_id(page, ident)
             page = page[:s] + swapped + page[e:]
         else:
@@ -191,7 +192,7 @@ def apply_swaps(page: str, fragments: str) -> str:
 
 def shown(page: str) -> str:
     """What a page shows, without where its stream connects (a fresh render's
-    position and reader token differ from a patched page's by design)."""
+    position differs from a patched page's by design)."""
     return re.sub(r' sse-connect="[^"]*"', "", page)
 
 

@@ -22,7 +22,10 @@ data time of the last data-clocked fact before it in audit order, which
 is the truth about its order; its own time and clock are in its title.
 Options were plotting wall times on the data axis (a config hours away
 from the decisions it changed) or this. A delivery is placed at its
-decision.
+decision. Such a mark is drawn apart from the data-time ones (class
+`wall`, a dashed tick under its glyph), and its title says where it was
+placed and why; the chart's end follows the same rule (chart.py,
+`chart_window`).
 
 States come from the transitions' `to`, not from a list of states known
 here: a fact of PENDING or RESOLVING (a later branch) draws its segment
@@ -33,7 +36,13 @@ is the opening transition's `from`.
 quarantines (wall time) beside decisions (data time), and the LSN orders
 them all truly. Options were a time axis (two clocks on one axis, or a
 guess between them) or the LSN (this): its title says so, and every mark's
-title has its times.
+title has its times. Its first lane is the whole check (FIRING while any
+group fires); one lane per group follows, the first `GROUP_LANES` groups
+by first opening, so two groups taking turns never read as one series
+flapping. Options were one lane with each segment labelled by its group
+(unreadable once segments are narrow) or a lane per group (this), bounded
+so a check with a thousand groups stays a strip; the rest are named by
+count, and listed under it as episodes.
 
 Every segment and marker has a `<title>` with its LSN and its clock.
 """
@@ -58,6 +67,15 @@ from gregoreo.application.svg import (
 
 LANE = 18
 GAP = 4
+CAPTION = 12
+GROUP_LANES = 6
+"""Group lanes a check's history strip draws at most."""
+WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
+"""What a wall-clock mark's title says of its place on a data-time axis."""
+_PLACES = {
+    "check_quarantined": "placed at its failing sample's data time",
+    "delivery": "placed at its decision's data time",
+}
 
 
 @dataclass(frozen=True)
@@ -74,12 +92,22 @@ class Span:
 def when(at: int | None, clock: str | None) -> str:
     """A time as its title says it: ISO time and its clock, or that it has none."""
     if at is None:
-        return "no time of its own"
+        return "no time of its own (no clock)"
     return f"{iso_time(at)} ({clock} clock, {at} ms)"
 
 
 def _fact_title(row: dict, what: str) -> str:
-    return f"{what} · LSN {row['lsn']} · {when(row['at'], row['clock'])}"
+    """A mark's title: what it is, its LSN, its own time and clock, and, for a
+    fact without data time, where the data-time axis placed it."""
+    text = f"{what} · LSN {row['lsn']} · {when(row['at'], row['clock'])}"
+    if row["clock"] == "data":
+        return text
+    place = WALL_NOTE
+    if row["kind"] == "check_quarantined" and row.get("failure") is not None:
+        place = _PLACES["check_quarantined"]
+    elif row["kind"] == "delivery":
+        place = _PLACES["delivery"]
+    return f"{text} · {place}"
 
 
 def placed(evidence: dict) -> list[tuple[int, dict]]:
@@ -122,9 +150,9 @@ def episode_strip(evidence: dict, start: int, end: int, width: int) -> str:
         change = row.get("change")
         if row["kind"] == "config_applied" and change is not None:
             label = f"{_short(change['from'])}->{_short(change['to'])}"
+            title = _fact_title(row, "config change " + label)
             parts.append(
-                f'<g class="mark change"><title>{esc(_fact_title(row, "config change " + label))}'
-                f"</title>"
+                f'<g class="mark change wall"><title>{esc(title)}</title>'
                 f'<text x="{_n(x(t))}" y="{_n(y + LANE + 10)}" fill="{TEXT}">▲ {esc(label)}</text>'
                 "</g>"
             )
@@ -134,9 +162,18 @@ def episode_strip(evidence: dict, start: int, end: int, width: int) -> str:
             segment(span.kind, x(span.start), y, x(span.end) - x(span.start), LANE, span.title)
         )
     y += LANE + GAP
-    for t, glyph, colour, title in events(evidence, facts, decisions):
+    for t, glyph, colour, title, wall in events(evidence, facts, decisions):
+        if not wall:
+            parts.append(
+                f'<g class="mark"><title>{esc(title)}</title>'
+                f'<text x="{_n(x(t) - 3)}" y="{_n(y + 13)}" fill="{colour}">{esc(glyph)}</text></g>'
+            )
+            continue
+        # A wall-clock fact: a dashed tick under its glyph says "placed, not timed".
         parts.append(
-            f'<g class="mark"><title>{esc(title)}</title>'
+            f'<g class="mark wall"><title>{esc(title)}</title>'
+            f'<line x1="{_n(x(t))}" y1="{_n(y + 15)}" x2="{_n(x(t))}" y2="{_n(y + LANE)}"'
+            f' stroke="{MUTED}" stroke-dasharray="2 2"/>'
             f'<text x="{_n(x(t) - 3)}" y="{_n(y + 13)}" fill="{colour}">{esc(glyph)}</text></g>'
         )
     parts.append("</svg>")
@@ -155,20 +192,21 @@ def version_spans(evidence: dict, facts: list[tuple[int, dict]], end: int) -> li
     """One band per identity held, from the opening (or the change to it) to
     the next change (or the closing, or the end)."""
     opened = evidence["opened"]
-    current, since = opened["identity"], opened["at"]
+    current, since, since_lsn = opened["identity"], opened["at"], opened["lsn"]
     spans = []
     for t, row in facts:
         change = row.get("change") if row["kind"] == "config_applied" else None
         if change is None or change["from"] == change["to"]:
             continue
-        spans.append(Span(since, t, current, current))
-        current, since = change["to"], t
+        spans.append(Span(since, t, current, f"LSN {since_lsn} to {row['lsn']}"))
+        current, since, since_lsn = change["to"], t, row["lsn"]
     closed = evidence["closed"]
-    until = end
+    until, until_lsn = end, f"now (LSN {evidence['lsn']})"
     if closed is not None:
         until = next((t for t, row in facts if row["lsn"] == closed["lsn"]), end)
+        until_lsn = str(closed["lsn"])
     if current is not None:
-        spans.append(Span(since, until, current, current))
+        spans.append(Span(since, until, current, f"LSN {since_lsn} to {until_lsn}"))
     return spans
 
 
@@ -184,6 +222,10 @@ def _version_band(band: Span, x, y: float, evidence: dict) -> str:
     text = word if label_fits(word, width) else ("@" if known else "?")
     fill = NEUTRAL_HUES[index % len(NEUTRAL_HUES)] if known else "url(#hatch-unknown)"
     note = "" if known else " · definition not recorded"
+    title = (
+        f"{identity}{note} · {band.title} · data clock,"
+        f" {iso_time(band.start)} to {iso_time(band.end)}"
+    )
     chip = ""
     ink = BACKGROUND
     if not known:
@@ -193,7 +235,7 @@ def _version_band(band: Span, x, y: float, evidence: dict) -> str:
             f' height="{LANE - 4}" fill="{BACKGROUND}"/>'
         )
     return (
-        f'<g class="band"><title>{esc(identity + note)}</title>'
+        f'<g class="band"><title>{esc(title)}</title>'
         f'<rect x="{_n(x0)}" y="{_n(y)}" width="{_n(width)}" height="{LANE}" fill="{fill}"/>'
         f'{chip}<text x="{_n(x0 + 3)}" y="{_n(y + LANE / 2 + 4)}" fill="{ink}">{esc(text)}</text>'
         "</g>"
@@ -207,7 +249,15 @@ def state_spans(evidence: dict, facts: list[tuple[int, dict]], start: int, end: 
     transitions = [(t, row) for t, row in facts if row["kind"] == "transition"]
     closed = evidence["closed"]
     first = transitions[0][1]["from"] if transitions else "ok"
-    marks.append((start, first, f"{first.upper()} before LSN {evidence['opened']['lsn']}"))
+    opened = evidence["opened"]
+    marks.append(
+        (
+            start,
+            first,
+            f"{first.upper()} before LSN {opened['lsn']} · before"
+            f" {when(opened['at'], opened['clock'])}",
+        )
+    )
     for t, row in facts:
         if row["kind"] == "transition":
             title = _fact_title(row, f"{row['from']} -> {row['to']} ({row['cause']})")
@@ -264,8 +314,16 @@ def _overlay(spans: list[Span], over: Span) -> list[Span]:
 
 def events(
     evidence: dict, facts: list[tuple[int, dict]], decisions: dict[int, int]
-) -> list[tuple[int, str, str, str]]:
-    """(time, glyph, colour, title) of each event marker."""
+) -> list[tuple[int, str, str, str, bool]]:
+    """(time, glyph, colour, title, wall) of each event marker: `wall` when its
+    fact has no data time of its own (placed, not timed: the module docstring)."""
+    out = []
+    for t, glyph, colour, title, row in _marks(evidence, facts, decisions):
+        out.append((t, glyph, colour, title, row["clock"] != "data"))
+    return out
+
+
+def _marks(evidence: dict, facts: list[tuple[int, dict]], decisions: dict[int, int]):
     out = []
     for t, row in facts:
         kind = row["kind"]
@@ -274,19 +332,20 @@ def events(
             glyph = "◆" if row["inputs"] else "◇"
             what = f"decision {row['from']} -> {row['to']} ({row['cause']}): {inputs}"
             colour = STATE_COLOURS.get(row["to"], TEXT)
-            out.append((t, glyph, colour, _fact_title(row, what)))
+            out.append((t, glyph, colour, _fact_title(row, what), row))
         elif kind == "check_removed":
-            out.append((t, "×", TEXT, _fact_title(row, f"removed: {row['identity']}")))
+            out.append((t, "×", TEXT, _fact_title(row, f"removed: {row['identity']}"), row))
         elif kind == "check_quarantined":
             what = f"quarantined {row['identity']}: {row['error']}"
-            out.append((t, "◐", YELLOW, _fact_title(row, what)))
+            out.append((t, "◐", YELLOW, _fact_title(row, what), row))
         elif kind == "delivery_failing":
-            out.append((t, "⚠", PROBLEM, _fact_title(row, f"delivery failing: {row['error']}")))
+            what = f"delivery failing: {row['error']}"
+            out.append((t, "⚠", PROBLEM, _fact_title(row, what), row))
         elif kind == "delivery_restored":
-            out.append((t, "↺", TEXT, _fact_title(row, "delivery restored")))
+            out.append((t, "↺", TEXT, _fact_title(row, "delivery restored"), row))
         elif kind == "ha_leader_changed":
             what = f"HA leader {row['previous']} -> {row['leader']} (context)"
-            out.append((t, "⇄", MUTED, _fact_title(row, what)))
+            out.append((t, "⇄", MUTED, _fact_title(row, what), row))
     for delivery in evidence["deliveries"]:
         t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])
         times = 1 + len(delivery["also_at"])
@@ -295,7 +354,8 @@ def events(
             f" {delivery['target']} (ref {delivery['reference']}), decision LSN"
             f" {delivery['decision_lsn']}" + (f", sent {times} times" if times > 1 else "")
         )
-        out.append((t, "✉", TEXT, _fact_title(delivery, what)))
+        row = {**delivery, "kind": "delivery"}
+        out.append((t, "✉", TEXT, _fact_title(row, what), row))
     return out
 
 
@@ -307,10 +367,13 @@ def _input_text(sample: dict) -> str:
 # A check's history, by LSN.
 
 
-def history_spans(check: dict) -> tuple[list[Span], int, int]:
+def history_spans(check: dict, episodes: list[dict] | None = None) -> tuple[list[Span], int, int]:
     """The check's state from its first fact to the view's LSN, by LSN: FROZEN
-    where a quarantine held an identity, else FIRING where an episode was
-    open, else OK where a config ran it, else dead. And the axis' [lo, hi)."""
+    where a quarantine held an identity, else FIRING where one of `episodes`
+    (all the check's, by default; one group's for its lane) was open, else
+    OK where a config ran it, else dead. And the axis' [lo, hi), the same
+    for every lane."""
+    chosen = check["episodes"] if episodes is None else episodes
     hi = check["lsn"] + 1
     lsns = [p["from"] for p in check["periods"]]
     lsns += [e["opened"]["lsn"] for e in check["episodes"]]
@@ -318,7 +381,7 @@ def history_spans(check: dict) -> tuple[list[Span], int, int]:
     lo = min(lsns, default=hi - 1)
     firing = [
         (e["opened"]["lsn"], hi if e["closed"] is None else e["closed"]["lsn"], e["group"])
-        for e in check["episodes"]
+        for e in chosen
     ]
     frozen = list(_quarantines(check, hi))
     live = [(p["from"], hi if p["to"] is None else p["to"]) for p in check["periods"]]
@@ -342,7 +405,8 @@ def history_spans(check: dict) -> tuple[list[Span], int, int]:
             kind, what = "dead", "dead: no config runs it"
         if spans and (spans[-1].kind, spans[-1].label) == (kind, what):
             a = spans.pop().start
-        spans.append(Span(a, b, kind, f"{what} · LSN {a} to {b - 1}", what))
+        title = f"{what} · LSN {a} to {b - 1} · audit order (an LSN axis has no clock)"
+        spans.append(Span(a, b, kind, title, what))
     return spans, lo, hi
 
 
@@ -376,14 +440,29 @@ def _group_text(group: dict) -> str:
     return ",".join(f"{k}={v}" for k, v in group.items()) or "(no group)"
 
 
+def groups(check: dict) -> list[tuple[dict, list[dict]]]:
+    """Each group the check fired for, with its episodes, by first opening."""
+    found: dict[str, tuple[dict, list[dict]]] = {}
+    for episode in sorted(check["episodes"], key=lambda e: e["opened"]["lsn"]):
+        found.setdefault(episode["group_key"], (episode["group"], []))[1].append(episode)
+    return list(found.values())
+
+
 def history_strip(check: dict, width: int) -> str:
-    """The check's history strip: its states by LSN, its config changes as markers."""
+    """The check's history strip by LSN: a lane for the whole check, one per group
+    (at most GROUP_LANES), its config changes as markers above them."""
     spans, lo, hi = history_spans(check)
+    fired = groups(check)
+    lanes = [("all groups", spans)] + [
+        (_group_text(group), history_spans(check, episodes)[0])
+        for group, episodes in fired[:GROUP_LANES]
+    ]
+    hidden = len(fired) - GROUP_LANES
 
     def x(lsn: int) -> float:
         return (lsn - lo) * width / max(hi - lo, 1)
 
-    height = LANE + 2 * GAP + 14
+    height = 14 + len(lanes) * (CAPTION + LANE + GAP) + (CAPTION if hidden > 0 else 0)
     parts = [
         f'<svg class="strip history" viewBox="0 0 {width} {height}" width="100%" role="img"'
         f' aria-labelledby="history-title" font-family="monospace" font-size="11">',
@@ -392,9 +471,21 @@ def history_strip(check: dict, width: int) -> str:
         defs(),
         f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>',
     ]
-    for span in spans:
-        x0 = x(span.start)
-        parts.append(segment(span.kind, x0, GAP + 12, x(span.end) - x0, LANE, span.title))
+    y = 14
+    for caption, lane in lanes:
+        parts.append(
+            f'<text class="lane" x="2" y="{y + CAPTION - 2}" fill="{MUTED}">{esc(caption)}</text>'
+        )
+        y += CAPTION
+        for span in lane:
+            x0 = x(span.start)
+            parts.append(segment(span.kind, x0, y, x(span.end) - x0, LANE, span.title))
+        y += LANE + GAP
+    if hidden > 0:
+        parts.append(
+            f'<text class="lane" x="2" y="{y + CAPTION - 2}" fill="{MUTED}">'
+            f"+{hidden} more groups (their episodes are listed below)</text>"
+        )
     for row in check["facts"]:
         if row["kind"] == "config_applied":
             runs = ", ".join(row["identities"]) or "nothing"

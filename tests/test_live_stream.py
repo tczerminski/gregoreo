@@ -180,13 +180,14 @@ def test_a_follower_gets_a_catch_up_then_each_change(tmp_path):
         audit.append(restored(2))
         live.tick()
         events, thread = follow_in_thread(live, start, coalesce=0.01, keepalive=60)
-        wait_until(lambda: len(events) == 1)
+        wait_until(lambda: len(events) == 2)
         assert lsns_of(events[0].data.split("\n")) == [2]
+        assert events[1].kind == "reader"  # every connect: the state after its catch-up
         audit.append(restored(3))
         live.tick()
-        wait_until(lambda: len(events) == 2)
-        assert lsns_of(events[1].data.split("\n")) == [3]
-        assert events[1].position == live.position
+        wait_until(lambda: len(events) == 3)
+        assert lsns_of(events[2].data.split("\n")) == [3]
+        assert events[2].position == live.position
         assert live.followers == 1
         live.stop()
         thread.join(5)
@@ -200,13 +201,14 @@ def test_a_follower_without_an_id_starts_from_now(tmp_path):
         audit.append(restored(1))
         live.tick()
         events, thread = follow_in_thread(live, None, coalesce=0.01, keepalive=60)
-        wait_until(lambda: live.followers == 1)
+        wait_until(lambda: len(events) == 1)  # the state, nothing of the past
         audit.append(restored(2))
         live.tick()
-        wait_until(lambda: len(events) == 1)
+        wait_until(lambda: len(events) == 2)
         live.stop()
         thread.join(5)
-    assert lsns_of(events[0].data.split("\n")) == [2]
+    assert events[0].kind == "reader"
+    assert lsns_of(events[1].data.split("\n")) == [2]
 
 
 class Parked(threading.Condition):
@@ -240,15 +242,16 @@ def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path):
         parked = live._changed = Parked(live._lock)
         events, thread = follow_in_thread(live, None, coalesce=60, keepalive=60)
         assert parked.parked.wait(10)
+        assert [e.kind for e in events] == ["reader"]
         for lsn in range(1, 51):
             audit.append(restored(lsn))
             live.tick()
         assert gate.entered.wait(10)  # the first change opened the window
         gate.release.set()  # the window ends after the 50th tick
-        wait_until(lambda: len(events) == 1)
+        wait_until(lambda: len(events) == 2)
         live.stop()
         thread.join(5)
-    [event] = events
+    _, event = events
     assert lsns_of(event.data.split("\n")) == list(range(1, 51))
 
 
@@ -261,14 +264,14 @@ def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path
 
     def send(event):
         sent.append(event)
-        if len(sent) == 3:
+        if len(sent) == 4:
             raise BrokenPipeError("the client went away")
 
     with live_of(data) as live:
         live.tick()
         with pytest.raises(BrokenPipeError):
             live.follow(None, send, keepalive=0.01)
-        assert sent == [None, None, None]
+        assert sent[0].kind == "reader" and sent[1:] == [None, None, None]
         assert live.followers == 0
 
 
@@ -279,12 +282,12 @@ def test_stop_ends_the_poller_and_every_follower(tmp_path):
         poller = threading.Thread(target=live.run, args=(0.01,), daemon=True)
         poller.start()
         events, follower = follow_in_thread(live, None, keepalive=60)
-        wait_until(lambda: live.followers == 1)
+        wait_until(lambda: len(events) == 1)
         live.stop()
         poller.join(5)
         follower.join(5)
         assert not poller.is_alive() and not follower.is_alive()
-        assert events == []
+        assert [e.kind for e in events] == ["reader"]
         live.follow(None, events.append)  # after stop: returns at once
         live.run(0.01)
 
@@ -456,7 +459,7 @@ def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path):
     with audit_writer(data) as audit, live_of(data) as live:
         live.tick()
         events, thread = follow_in_thread(live, None, coalesce=0, keepalive=60)
-        wait_until(lambda: live.followers == 1)
+        wait_until(lambda: len(events) == 1)  # the state on connect
         audit.append(restored(1, 2))
         view = live._explorer.view
 
@@ -467,7 +470,7 @@ def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path):
         view.apply = apply
         with pytest.raises(RuntimeError):
             live.tick()
-        wait_until(lambda: len(events) == 1, timeout=10)
+        wait_until(lambda: len(events) >= 2, timeout=10)
         live.stop()
         thread.join(5)
-    assert events[0].kind == "reset"
+    assert events[1].kind == "reset"

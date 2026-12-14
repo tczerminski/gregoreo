@@ -2239,7 +2239,7 @@ def query_live(tmp_path_factory):
     data = tmp_path_factory.mktemp("query") / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
-    with open_live_shard(data, None, clock_ms=lambda: WALL) as live:
+    with open_live_shard(data, None) as live:
         live.tick()
         yield live
 

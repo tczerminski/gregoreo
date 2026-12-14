@@ -29,6 +29,8 @@ import html
 import math
 from collections.abc import Iterable, Sequence
 
+from gregoreo.application.status_json import iso_time
+
 BACKGROUND = "#0b1020"
 PANEL = "#131a33"
 TEXT = "#c8d3f5"
@@ -38,6 +40,9 @@ RED = "#ff6b8b"
 GREEN = "#9ece6a"
 YELLOW = "#e0af68"
 ORANGE = "#ff9e64"
+INFO = "#7aa2f7"
+"""Neutral information that is no state: "catching up", a derived note, a
+chart's note. Yellow means quarantine and frozen only."""
 
 STATE_COLOURS: dict[str, str] = {
     "ok": GREEN,
@@ -321,9 +326,18 @@ def chart_svg(
         f'<text x="2" y="{_n(top + 4)}" fill="{MUTED}">{esc(_value_text(high))}</text>'
         f'<text x="2" y="{_n(bottom)}" fill="{MUTED}">{esc(_value_text(low))}</text>'
     )
+    # The time axis: where it starts and ends, in data time (the axis' clock).
+    parts.append(
+        f'<g class="axis"><title>data time: the samples\' own clock</title>'
+        f'<text x="2" y="{height - 3}" fill="{MUTED}">{esc(iso_time(start))}</text>'
+        f'<text x="{_n(width / 2)}" y="{height - 3}" fill="{MUTED}" text-anchor="middle">'
+        "data time</text>"
+        f'<text x="{width - 2}" y="{height - 3}" fill="{MUTED}" text-anchor="end">'
+        f"{esc(iso_time(end))}</text></g>"
+    )
     if window.get("note"):
         parts.append(
-            f'<text class="note" x="8" y="{_n(height / 2)}" fill="{YELLOW}">'
+            f'<text class="note" x="8" y="{_n(height / 2)}" fill="{INFO}">'
             f"{esc(window['note'])}</text>"
         )
     parts.append("</svg>")

@@ -12,6 +12,8 @@ from gregoreo.application import svg
 from gregoreo.application.svg import (
     BACKGROUND,
     GREEN,
+    HATCHED,
+    INFO,
     MUTED,
     NEUTRAL_HUES,
     ORANGE,
@@ -37,7 +39,7 @@ AA = 4.5
 
 
 def test_every_text_colour_meets_wcag_aa_on_the_dark_backgrounds():
-    texts = [TEXT, MUTED, RED, GREEN, YELLOW, ORANGE, svg.LINE, *NEUTRAL_HUES]
+    texts = [TEXT, MUTED, RED, GREEN, YELLOW, ORANGE, INFO, svg.LINE, *NEUTRAL_HUES]
     for colour in texts:
         for background in (BACKGROUND, PANEL):
             assert contrast(colour, background) >= AA, (colour, background)
@@ -69,6 +71,53 @@ def test_the_stylesheet_uses_the_palette():
     assert variables["yellow"] == YELLOW == STATE_COLOURS["frozen"]
     assert variables["orange"] == ORANGE
     assert "url(" not in css and "@import" not in css  # nothing fetched from elsewhere
+
+
+def test_each_state_has_its_decided_colour():
+    """Decided 2026-12-13: OK green, FIRING red, quarantine and frozen yellow,
+    PENDING hatched red, RESOLVING hatched green."""
+    assert (RED, GREEN, YELLOW) == ("#ff6b8b", "#9ece6a", "#e0af68")
+    assert STATE_COLOURS == {
+        "ok": GREEN,
+        "firing": RED,
+        "frozen": YELLOW,
+        "pending": RED,
+        "resolving": GREEN,
+    }
+    assert {"pending", "resolving"} == HATCHED
+
+
+def test_yellow_means_quarantine_and_frozen_only():
+    """Information that is no state (catching up, a derived note, a chart's
+    note) has its own hue, never yellow and never a state's."""
+    assert INFO not in {*STATE_COLOURS.values(), ORANGE}
+    css = (DIRECTORY / "shard.css").read_text()
+    yellow = [line.strip() for line in css.splitlines() if "var(--yellow)" in line]
+    assert yellow == [
+        ".badge.st-frozen { background: var(--yellow); }",
+        ".g.frozen { color: var(--yellow); }",
+    ]
+    for rule in (".reader.behind", ".derived", ".note"):
+        assert re.search(re.escape(rule) + r" \{[^}]*var\(--info\)", css), rule
+    note = chart_svg({"start": 0, "end": 10, "points": [], "note": "n"}, 100, 50)
+    assert f'class="note" x="8" y="25" fill="{INFO}"' in note
+
+
+def test_hatched_badges_are_striped_like_the_strips():
+    css = (DIRECTORY / "shard.css").read_text()
+    for state, colour in (("pending", "red"), ("resolving", "green")):
+        rule = re.search(r"\.badge\.hatched\.st-" + state + r" \{([^}]*)\}", css)[1]
+        assert f"repeating-linear-gradient(45deg, var(--{colour})" in rule
+
+
+def test_links_are_underlined_not_told_by_colour_alone():
+    """A link's colour is 1.15:1 against the text around it: too close to tell
+    apart (WCAG 1.4.1), so links are underlined; the logo's home link aside."""
+    css = (DIRECTORY / "shard.css").read_text()
+    assert "a { color: var(--link); text-decoration: underline;" in css
+    assert [line for line in css.splitlines() if "text-decoration: none" in line] == [
+        line for line in css.splitlines() if line.startswith("a.home ")
+    ]
 
 
 def test_versions_are_never_drawn_in_a_state_colour():
@@ -185,6 +234,17 @@ def test_a_chart_of_ten_thousand_points_is_bounded_by_its_width():
     drawn = chart_svg({**window(points), "end": 10_000}, 200, 100)
     [line] = re.findall(r'points="([^"]*)"', drawn)
     assert len(line.split()) <= 4 * 200
+
+
+def test_the_chart_labels_its_time_axis_in_data_time():
+    drawn = chart_svg({**window([[0, 1.0]]), "start": 0, "end": 86_400_000}, 800, 200)
+    axis = re.search(r'<g class="axis"><title>([^<]*)</title>(.*?)</g>', drawn)
+    assert "data time" in axis[1]
+    assert re.findall(r">([^<]+)</text>", axis[2]) == [
+        "1970-01-01T00:00:00Z",
+        "data time",
+        "1970-01-02T00:00:00Z",
+    ]
 
 
 def test_a_segment_carries_its_word_or_its_glyph():

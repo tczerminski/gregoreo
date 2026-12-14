@@ -126,8 +126,8 @@ from gregoreo import explain_cli as explain_text
 from gregoreo.application.delivery import Refusing
 from gregoreo.application.evidence import check as check_answer
 from gregoreo.application.evidence import evidence
-from gregoreo.application.explorer import Explorer
-from gregoreo.application.fragments import PAGE_RENDERERS
+from gregoreo.application.explorer import Explorer, config_definitions
+from gregoreo.application.fragments import page_renderers
 from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES
 from gregoreo.config import Config, load_config
 from gregoreo.domain.episodes import Episode
@@ -357,8 +357,10 @@ def _query(args: argparse.Namespace, on_signal: Callable[[int, Any], object]) ->
     data = Path(args.data)
     with ExitStack() as opened:
         try:
+            # The page's cards read the config's thresholds, as its API does.
+            renderers = page_renderers(config_definitions(config).get)
             live = opened.enter_context(
-                open_live_shard(data, config, args.cache_bytes, **PAGE_RENDERERS)
+                open_live_shard(data, config, args.cache_bytes, **renderers)
             )
         except OSError as error:
             # Opening the media (missing, not a directory, EACCES: 2) or the

@@ -43,6 +43,17 @@ class AuditRead:
     behind: bool
 
 
+def config_definitions(config: Config | None) -> dict[str, Mapping[str, object]]:
+    """Each check's identity (name@version) in `config` to its definition.
+    `definition()` is SeriesCheck's, which every check a config builds is;
+    the Check protocol doesn't name it."""
+    checks = () if config is None else config.checks
+    return {
+        check.identity: check.definition()  # type: ignore[attr-defined]
+        for check in checks
+    }
+
+
 class Explorer:
     """A `ShardView` kept up to date from `source`, and `config`'s definitions.
 
@@ -58,13 +69,8 @@ class Explorer:
         # identity -> definition, built once: the config is fixed for the
         # reader's life, and a check's definition() is pure. Options were
         # asking the config at each answer (a loop over every check per
-        # request) or this map. `definition()` is SeriesCheck's, which every
-        # check a config builds is; the Check protocol doesn't name it.
-        checks = () if config is None else config.checks
-        self._definitions: dict[str, Mapping[str, object]] = {
-            check.identity: check.definition()  # type: ignore[attr-defined]
-            for check in checks
-        }
+        # request) or this map.
+        self._definitions = config_definitions(config)
 
     @property
     def problem(self) -> str | None:

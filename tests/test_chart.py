@@ -39,6 +39,8 @@ CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}
 B = {**CPU, "host": "b"}
 
+WALL = 1_765_000_000_000
+
 # --- the window, from the evidence alone ------------------------------------------
 
 
@@ -81,7 +83,7 @@ def test_a_duration_debounce_opens_the_window_that_long_before_the_opening():
     found = _evidence(
         definition=_threshold(Duration(30_000)), closed={"at": 20_000, "clock": "data", "lsn": 9}
     )
-    assert chart_window(found, now_ms=99_999_999) == (10_000 - 30_000, 20_000 + DEFAULT_SPAN_MS)
+    assert chart_window(found, newest_ms=99_999_999) == (10_000 - 30_000, 20_000 + DEFAULT_SPAN_MS)
 
 
 @pytest.mark.parametrize(
@@ -96,59 +98,67 @@ def test_a_duration_debounce_opens_the_window_that_long_before_the_opening():
 def test_without_a_recorded_span_the_window_opens_five_minutes_before(definition):
     found = _evidence(definition=definition, closed={"at": 20_000, "clock": "data", "lsn": 9})
     assert DEFAULT_SPAN_MS == 5 * 60 * 1000
-    assert chart_window(found, now_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
+    assert chart_window(found, newest_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
 
 
 def test_an_identity_missing_from_the_definitions_opens_five_minutes_before():
     found = _evidence(recorded=False, closed={"at": 20_000, "clock": "data", "lsn": 9})
-    assert chart_window(found, now_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
+    assert chart_window(found, newest_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
 
 
-def test_an_open_alert_ends_now():
+def test_an_open_alert_ends_at_the_newest_sample_the_log_holds():
+    # The shard's data-time "now": never the wall clock (a backfill a year
+    # old would draw every sample in the chart's first pixel).
     found = _evidence()
-    assert chart_window(found, now_ms=50_000_000) == (10_000 - DEFAULT_SPAN_MS, 50_000_000)
+    assert chart_window(found, newest_ms=50_000_000) == (10_000 - DEFAULT_SPAN_MS, 50_000_001)
 
 
 def test_an_open_alert_ends_no_earlier_than_five_minutes_after_its_newest_data_time():
-    # `now` is the wall clock; data time can run ahead of it (a backfill, a
-    # producer with a fast clock). The wall time is an upper bound only:
-    # never one that cuts samples the facts themselves reach.
     facts = [_row(5, 10_000), _row(7, 40_000, inputs=[{"timestamp": 41_000}])]
     found = _evidence(facts=facts)
-    assert chart_window(found, now_ms=0) == (10_000 - DEFAULT_SPAN_MS, 41_000 + DEFAULT_SPAN_MS)
+    expected = (10_000 - DEFAULT_SPAN_MS, 41_000 + DEFAULT_SPAN_MS)
+    assert chart_window(found, newest_ms=0) == expected
+    assert chart_window(found, newest_ms=None) == expected  # a log with no sample yet
 
 
-def test_a_drop_closing_in_wall_time_never_ends_before_the_data():
-    # A drop's closing is stamped with the drop's wall time: taken as an upper
-    # bound beside the newest data time, the later of the two plus 5 minutes.
+def test_an_open_alert_on_a_backfilled_shard_never_ends_at_the_wall_clock():
+    """Data a year older than the writer's clock: the window is the data's."""
+    year = 365 * 86_400_000
+    found = _evidence(opened_at=WALL - year)
+    start, end = chart_window(found, newest_ms=WALL - year + 600_000)
+    assert end - start < 20 * 60_000
+    assert end == WALL - year + 600_000 + 1
+
+
+def test_a_drop_closing_in_wall_time_ends_after_the_newest_data_time():
+    # A drop's closing is stamped with the drop's wall time: a wall time is
+    # never an end on a data-time axis, whichever way it lies.
     closed = {"at": 1_000, "clock": "wall", "lsn": 9}
     facts = [_row(5, 10_000), _row(9, 1_000, clock="wall")]
     found = _evidence(closed=closed, facts=facts)
-    assert chart_window(found, now_ms=0)[1] == 10_000 + DEFAULT_SPAN_MS
+    assert chart_window(found, newest_ms=99_999_999)[1] == 10_000 + DEFAULT_SPAN_MS
     closed["at"] = 900_000
-    assert chart_window(found, now_ms=0)[1] == 900_000 + DEFAULT_SPAN_MS
+    assert chart_window(found, newest_ms=0)[1] == 10_000 + DEFAULT_SPAN_MS
 
 
-def test_a_removal_closing_ends_at_its_configs_wall_time():
-    # A removal carries no time; its config, at the same LSN, does (wall).
+def test_a_removal_closing_ends_after_the_newest_data_time_not_its_configs_wall_time():
+    # A removal carries no time; its config, at the same LSN, has a wall time,
+    # which places nothing on a data-time axis.
     closed = {"at": None, "clock": None, "lsn": 9}
-    facts = [_row(5, 10_000), _row(9, 700_000, clock="wall", kind="config_applied")]
+    facts = [
+        _row(5, 10_000),
+        _row(6, 12_000),
+        _row(9, 700_000, clock="wall", kind="config_applied"),
+    ]
     found = _evidence(closed=closed, facts=facts)
-    assert chart_window(found, now_ms=0)[1] == 700_000 + DEFAULT_SPAN_MS
-
-
-def test_a_removal_without_its_config_row_ends_after_the_newest_data_time():
-    closed = {"at": None, "clock": None, "lsn": 9}
-    facts = [_row(5, 10_000), _row(6, 12_000), _row(8, 3, clock="wall", kind="config_applied")]
-    found = _evidence(closed=closed, facts=facts)
-    assert chart_window(found, now_ms=0)[1] == 12_000 + DEFAULT_SPAN_MS
+    assert chart_window(found, newest_ms=0)[1] == 12_000 + DEFAULT_SPAN_MS
 
 
 def test_a_wall_clock_row_never_moves_the_start():
     # Only the opening (data time) and the debounce place the start.
     facts = [_row(5, 10_000), _row(6, -5_000_000, clock="wall", kind="delivered")]
     found = _evidence(facts=facts)
-    assert chart_window(found, now_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
+    assert chart_window(found, newest_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
 
 
 def test_an_input_older_than_the_lead_takes_the_start_back_to_it():
@@ -158,18 +168,18 @@ def test_an_input_older_than_the_lead_takes_the_start_back_to_it():
     early = 10_000 - 2 * DEFAULT_SPAN_MS
     facts = [_row(5, 10_000, inputs=[{"labels": A, "timestamp": early}])]
     found = _evidence(facts=facts, definition=_threshold(Samples(3)))
-    assert chart_window(found, now_ms=0)[0] == early - DEFAULT_SPAN_MS
+    assert chart_window(found, newest_ms=0)[0] == early - DEFAULT_SPAN_MS
     found = _evidence(facts=facts, definition=_threshold(Duration(1_000)))
-    assert chart_window(found, now_ms=0)[0] == early - 1_000
+    assert chart_window(found, newest_ms=0)[0] == early - 1_000
 
 
 def test_only_an_input_older_than_the_opening_moves_the_start():
     # Inputs at or after the opening (a closing's) leave the start where the
     # lead puts it; one just before the opening moves it by that much.
     later = [_row(5, 10_000), _row(7, 20_000, inputs=[{"labels": A, "timestamp": 20_000}])]
-    assert chart_window(_evidence(facts=later), now_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
+    assert chart_window(_evidence(facts=later), newest_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
     just = [_row(5, 10_000, inputs=[{"labels": A, "timestamp": 9_000}])]
-    assert chart_window(_evidence(facts=just), now_ms=0)[0] == 9_000 - DEFAULT_SPAN_MS
+    assert chart_window(_evidence(facts=just), newest_ms=0)[0] == 9_000 - DEFAULT_SPAN_MS
 
 
 # --- the series, named by the facts ------------------------------------------------

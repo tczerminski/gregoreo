@@ -7,21 +7,21 @@ import math
 import re
 from pathlib import Path
 
-from hypothesis import given, settings
+import pytest
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from gregoreo import open_explorer
 from gregoreo.application import fragments
+from gregoreo.application.delivery import NotifierUnavailable
 from gregoreo.application.evidence import check, evidence, shard, timeline
 from gregoreo.application.fact_text import GLYPHS, glyph, words
 from gregoreo.application.facts import fact
 from gregoreo.application.fragments import (
     PAGE_ROWS,
-    check_page,
     check_row,
     checks_section,
     delta_fragments,
-    episode_page,
     fact_row,
     open_alerts,
     page_model,
@@ -33,12 +33,14 @@ from gregoreo.application.fragments import (
     timeline_page,
     timeline_rows,
 )
-from gregoreo.domain import DeliveryFailing, DeliveryRestored
+from gregoreo.application.pages import check_page, episode_page
+from gregoreo.domain import DeliveryFailing, DeliveryRestored, SampleAppended
 from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.domain.episodes import Position
 from gregoreo.domain.shard_view import ShardView
 from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
-from tests.explain_store import WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
+from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.page_tools import apply_swaps, every_kind, real_store, shown, structure
 from tests.stores import open_disk_store
 from tests.test_evidence import explored
@@ -55,8 +57,8 @@ CHART = {
 }
 
 
-def page_of(view: ShardView, reader=READER) -> str:
-    return shard_page(page_model(view), reader, "1-0", "abc")
+def page_of(view: ShardView, reader=READER, definition=fragments.unknown) -> str:
+    return shard_page(page_model(view, definition), reader, "1-0")
 
 
 def assert_html_whole(text: str) -> None:
@@ -66,7 +68,7 @@ def assert_html_whole(text: str) -> None:
         if tag.startswith("/"):
             assert stack and stack[-1] == tag[1:], (tag, stack[-3:])
             stack.pop()
-        elif tag not in ("meta", "link"):
+        elif tag not in ("meta", "link", "img"):
             stack.append(tag)
     assert stack == [], stack
 
@@ -78,14 +80,17 @@ def test_the_shard_page_renders_every_section_from_a_fixture_view():
     view = every_kind()
     page = page_of(view)
     assert page.startswith("<!DOCTYPE html>")
-    for ident in ("lsn", "reader", "open-alerts", "problems", "checks", "timeline", "stream"):
+    for ident in (
+        *("lsn", "reader", "problem-count", "open-alerts", "problems", "checks"),
+        *("timeline", "timeline-rows", "timeline-older", "timeline-more", "stream"),
+    ):
         assert f'id="{ident}"' in page, ident
     assert "Open alerts · 2" in page
-    assert "Problems · 1" in page
-    assert 'sse-connect="/events?after=1-0&amp;reader=abc"' in page
+    assert "Problems · 1" in page and ">⚠ 1 problem</a>" in page
+    assert 'sse-connect="/events?after=1-0"' in page
     assert 'sse-swap="delta,reset,reader"' in page
-    rows = re.findall(r'<li class="fact k-([a-z_]+)', page)
-    assert rows == [fact(entry)["kind"] for entry in view.timeline(None, 100)]
+    rows = re.findall(r'<li id="f-(\d+)" class="fact k-([a-z_]+)', page)
+    assert rows == [(str(e.lsn), fact(e)["kind"]) for e in view.timeline(None, PAGE_ROWS)]
     assert_html_whole(page)
 
 
@@ -114,7 +119,11 @@ def test_a_fact_of_a_kind_not_known_here_still_shows():
 def test_sections_say_none_when_empty_and_render_from_an_empty_view():
     page = page_of(ShardView())
     assert "Open alerts · 0" in page and "Problems · 0" in page
-    assert '<ol id="timeline-rows" class="facts"></ol><div id="timeline-more"></div>' in page
+    assert (
+        '<ol id="timeline-rows" class="facts"></ol><ol id="timeline-older" class="facts"></ol>'
+        '<div id="timeline-more"></div>'
+    ) in page
+    assert ">no problems</a>" in page
     assert 'id="lsn" title="the last audit entry folded">LSN -1' in page
 
 
@@ -236,6 +245,7 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
     assert "threshold 0.9" in html and "threshold 0.8" in html
     assert html.count('<g class="marker">') == 2  # the opening and the closing decisions
     assert '<span class="badge st-ok">○ OK</span>' in html  # closed by a sample
+    assert "lasted" not in html  # an episode page says its two times; its check page the span
     assert "PENDING: recorded from the next release" in html
 
 
@@ -266,31 +276,79 @@ def test_the_timeline_page_appends_rows_and_brings_its_own_next_button():
     view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, 7)])
     page = timeline(view, 5, 2)
     html = timeline_page(page)
-    assert html.startswith('<ol hx-swap-oob="beforeend:#timeline-rows">')
+    assert html.startswith('<ol hx-swap-oob="beforeend:#timeline-older">')
     assert 'hx-get="/fragments/timeline?before=3"' in html
     assert timeline_page(timeline(view, 3, 2)).endswith('<div id="timeline-more"></div>')
     assert timeline_rows(page).count("<li") == 2
 
 
-# Escaping: a label is text wherever it lands.
+# Escaping: a label, a check name, an error is text wherever it lands.
 
 HOSTILE = '<script>alert("x")</script>&\'"><img src=x onerror=alert(1)>'
 
+PAYLOADS = [
+    "<script>alert(1)</script>",
+    '"><img src=x onerror=alert(1)>',
+    "' onmouseover='alert(1)",
+    "</title><script>x</script>",
+    "<svg onload=alert(1)>",
+    "]]><x>",
+    "<!--",
+    '<b hx-on:click="alert(1)">',
+    '<div hx-vals="js:{a: alert(1)}">',
+    "</textarea><b>",
+    "&lt;script&gt;",
+]
+"""Markup that breaks out of an element, an attribute, a `<title>`, a comment
+or a CDATA section, and htmx's own eval hooks (the reviewer's corpus)."""
+
+TEXTS = st.one_of(st.sampled_from(PAYLOADS), st.text(min_size=1, max_size=40))
+
+
+class Hostile(ThresholdCheck):
+    """A check named `text` that raises `text` on a NaN: its quarantine's
+    subject and error both carry it."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text, TEMP, 0.9, independent_by=["host"])
+        self._text = text
+
+    def apply(self, entry) -> None:
+        event = entry.event
+        if isinstance(event, SampleAppended) and math.isnan(event.sample.value):
+            raise ValueError(self._text)
+        super().apply(entry)
+
+
+class Down(Receipts):
+    """A notifier that fails with `text` while down."""
+
+    def __init__(self, text: str) -> None:
+        self.text, self.up = text, True
+
+    def notify(self, notification):
+        if not self.up:
+            raise NotifierUnavailable(self.text)
+        return super().notify(notification)
+
 
 def hostile_store(data: Path, text: str) -> None:
-    """A store whose labels, values and check name all carry `text`."""
+    """A store where `text` is a label value and name, a check's name, its
+    quarantine's error, and a failing delivery's error."""
     labels = {"__name__": "temp", "host": text, text or "k": "v"}
-    check = hot()
-    with open_disk_store(data, [check, NanBuggy()], Switch(up=True), lambda: WALL) as store:
+    notifier = Down(text)
+    with open_disk_store(data, [hot(), Hostile(text)], notifier, lambda: WALL) as store:
         store.append(labels, 1_000, 0.95)
         store.append(labels, 2_000, math.nan)
+        notifier.up = False
+        store.append(B, 3_000, 0.97)
 
 
 def all_pages(data: Path) -> list[str]:
-    with explored(data, tenant(hot(), nanny())) as explorer:
+    with explored(data, tenant(hot())) as explorer:
         view = explorer.view
-        out = [page_of(view)]
-        for name in ("hot", "nanny"):
+        out = [page_of(view, definition=explorer.definition)]
+        for name in view.checks():
             out.append(check_page(check(view, name, explorer.definition)))
             for e in view.episodes(name):
                 found = evidence(view, name, e.group_key, e.opening_lsn, explorer.definition)
@@ -302,23 +360,43 @@ def all_pages(data: Path) -> list[str]:
 def test_a_script_label_renders_inert_everywhere(tmp_path):
     data = tmp_path / "data"
     hostile_store(data, HOSTILE)
-    for html in all_pages(data):
+    pages = all_pages(data)
+    assert len(pages) == 1 + 2 + 3  # the shard; hot's and the hostile check's; 3 episodes
+    for html in pages:
         assert "<script>alert" not in html
-        assert "<img" not in html
+        assert "<img src=x" not in html
         assert "onerror=alert(1)>" not in html.replace("onerror=alert(1)&gt;", "")
         assert_html_whole(html)
         assert "&lt;script&gt;" in html
+    shard_html = pages[0]
+    # The check's name on its card and row, its quarantine's subject and error,
+    # and the failing delivery's error: each escaped where it lands.
+    assert shard_html.count("<b>&lt;script&gt;alert(&quot;x&quot;)") >= 1  # the card
+    assert "Problems · 2" in shard_html
+
+
+COLLIDING = frozenset({"hot", "b", "host", "__name__"})
+"""Texts that would change the hostile store's shape, not only its text: the
+other check's name, the other series' group (host="b"), and the label names
+the series already has (the text is a label name too)."""
 
 
 @settings(deadline=None, max_examples=40)
-@given(st.text(min_size=1, max_size=40).filter(lambda t: "\x00" not in t))
-def test_any_label_never_breaks_out_of_its_element_or_attribute(tmp_path_factory, text):
-    """Fuzzed: any label text gives pages of the same structure (tags and
-    attribute names, in order) as a plain label, and comes back whole as text."""
+@given(TEXTS.filter(lambda t: "\x00" not in t and t not in COLLIDING))
+@example(PAYLOADS[0])
+@example("bb")  # beside the other series' group, not in it
+@example("</title><script>x</script>")
+@example("..")
+def test_any_text_never_breaks_out_of_its_element_or_attribute(tmp_path_factory, text):
+    """Fuzzed, the corpus first: any text as label, check name and errors gives
+    pages of the same structure (tags and attribute names, in order) as a
+    plain one, and comes back whole as text."""
     hostile = tmp_path_factory.mktemp("h") / "data"
     plain = tmp_path_factory.mktemp("p") / "data"
     hostile_store(hostile, text)
-    hostile_store(plain, "plain")
+    # Named to sort where `text` does beside "hot": cards and rows are ordered
+    # by name, and the structures are compared in order.
+    hostile_store(plain, "a-plain" if text < "hot" else "z-plain")
     for a, b in zip(all_pages(hostile), all_pages(plain), strict=True):
         found = structure(a)
         assert found.tags == structure(b).tags
@@ -337,7 +415,10 @@ _FIXED = {
 
 
 @settings(deadline=None)
-@given(st.text(min_size=1, max_size=60).filter(lambda t: t not in _FIXED))
+@given(TEXTS.filter(lambda t: t not in _FIXED))
+@example(PAYLOADS[0])
+@example(PAYLOADS[3])
+@example(PAYLOADS[7])
 def test_any_text_in_a_fragment_stays_in_its_place(text):
     """Every dict-to-HTML fragment, fed `text` in every string it shows."""
     alert = {
@@ -354,6 +435,8 @@ def test_any_text_in_a_fragment_stays_in_its_place(text):
             "inputs": [{"labels": {text: text}, "value": text, "timestamp": 1}],
         },
         "closed": None,
+        "threshold": 0.9,
+        "deliveries": 2,
     }
     problem = {
         "id": 2,
@@ -373,13 +456,23 @@ def test_any_text_in_a_fragment_stays_in_its_place(text):
         "ended": None,
     }
     reader = {**READER, "audit_problem": text}
+    failing = {
+        "kind": "delivery_failing",
+        "lsn": 3,
+        "at": 4,
+        "clock": "wall",
+        "notification": {"identity": text, "lsn": 2},
+        "error": text,
+    }
     for html, plain in (
         (open_alerts(answer), open_alerts(_plain(answer, text))),
         (problems(answer), problems(_plain(answer, text))),
         (check_row(row), check_row(_plain(row, text))),
         (reader_fragment(reader), reader_fragment(_plain(reader, text))),
+        (fact_row(failing), fact_row(_plain(failing, text))),
     ):
         assert structure(html).tags == structure(plain).tags
+        assert any(text in t for t in structure(html).texts + structure(html).values)
 
 
 def _plain(value, text):
@@ -424,7 +517,9 @@ def test_a_restored_delivery_changes_only_the_problems_and_the_timeline():
         DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30)),
         DeliveryRestoredEntry(4, DeliveryRestored(40)),
     )
-    assert sections_in(delta_fragments(view, rows)) == {"lsn", "problems", "+timeline-rows"}
+    assert sections_in(delta_fragments(view, rows)) == {
+        *("lsn", "problems", "problem-count", "+timeline-rows")
+    }
 
 
 def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row():
@@ -439,7 +534,9 @@ def test_a_leader_change_changes_only_the_lsn_and_the_timeline():
 
 def test_a_quarantine_changes_alerts_checks_and_problems():
     view, rows = folded(config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3))
-    assert sections_in(delta_fragments(view, rows)) == {"lsn", "open-alerts", "checks", "problems"}
+    assert sections_in(delta_fragments(view, rows)) == {
+        *("lsn", "open-alerts", "checks", "problems", "problem-count")
+    }
 
 
 def test_an_empty_delta_moves_only_the_lsn():
@@ -473,12 +570,23 @@ STEPS = st.lists(
 )
 
 
+@pytest.mark.parametrize("rows", [PAGE_ROWS, 2])
 @settings(deadline=None, max_examples=15)
-@given(STEPS)
-def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(tmp_path_factory, steps):
+@given(steps=STEPS)
+@example(steps=["b_hot", "pager_down"])
+@example(steps=["nan", "config_drops"])
+@example(steps=["pager_down", "b_hot", "pager_up", "b_cold", "pager_down", "b_hot", "pager_up"])
+def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(tmp_path_factory, rows, steps):
     """The equivalence machine: a real store driven by random steps; after each,
     the page rendered before, patched by the delta of what the step wrote,
-    equals a fresh render. So `_TOUCHES` misses no section a kind can change."""
+    equals a fresh render. So `_TOUCHES` misses no section a kind can change.
+    With 2 rows a page, the live list's trimming is driven too."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fragments, "PAGE_ROWS", rows)
+        _drive(tmp_path_factory, steps)
+
+
+def _drive(tmp_path_factory, steps):
     data = tmp_path_factory.mktemp("m") / "data"
     data.mkdir()
     notifier = Switch(up=True)
@@ -515,9 +623,11 @@ def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(tmp_path_factory,
 def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch):
     rendered = []
     real = fragments.fact_row
-    monkeypatch.setattr(fragments, "fact_row", lambda row: rendered.append(row) or real(row))
+    monkeypatch.setattr(
+        fragments, "fact_row", lambda row, ident=None: rendered.append(row) or real(row, ident)
+    )
     sizes = []
-    for history in (10, 2_000):
+    for history in (PAGE_ROWS + 10, 2_000):  # both past a page: each delta trims one row
         entries = [config(1, "cpu@v1")] + [leader(lsn) for lsn in range(2, history + 2)]
         view, rows = folded(*entries)
         rendered.clear()
@@ -530,10 +640,13 @@ def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch):
 
 
 def test_page_rows_bound_the_first_render():
+    """More facts than a page: the first render holds the newest PAGE_ROWS, and
+    a button for the rest (the first config is cpu's, not the shard's)."""
     view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 50)])
     page = page_of(view)
-    assert page.count('<li class="fact') == PAGE_ROWS
-    assert f'hx-get="/fragments/timeline?before={50}"' in page
+    lsns = [int(lsn) for lsn in re.findall(r'<li id="f-(\d+)" class="fact', page)]
+    assert lsns == list(range(PAGE_ROWS + 49, 49, -1))
+    assert 'hx-get="/fragments/timeline?before=50"' in page
 
 
 def test_every_open_alert_links_to_its_episode_page():

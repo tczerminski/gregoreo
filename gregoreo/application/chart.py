@@ -4,8 +4,9 @@ facts place, read read-only beside the `ingest` that writes the log.
 Three steps, each a function here, so `query`, `explain` and later the MCP
 server draw the same chart:
 
-- `chart_window(evidence, now_ms)`: where the chart starts and ends, from
-  the evidence alone (evidence.py's shape).
+- `chart_window(evidence, newest_ms)`: where the chart starts and ends, from
+  the evidence (evidence.py's shape) and the newest data time the log
+  holds.
 - `chart_series(evidence)`: which series, named by the episode's facts,
   never free-form: the labels of a decision's inputs, else the series a
   drop's closing names, else the check's matcher within the group (a
@@ -365,7 +366,7 @@ def _unselected(selector: Selector, count: int, as_of_lsn: int | None) -> str:
 # The window and the series, from the evidence.
 
 
-def chart_window(evidence: Json, now_ms: int) -> tuple[int, int]:
+def chart_window(evidence: Json, newest_ms: int | None) -> tuple[int, int]:
     """[start, end) of an episode's chart, ms, in data time.
 
     Start: the opening's time, or the earliest input's when older (the
@@ -379,22 +380,32 @@ def chart_window(evidence: Json, now_ms: int) -> tuple[int, int]:
     read before the window is known, and a guess from samples is a claim no
     fact backs) or the default (this).
 
-    End: 5 minutes past the closing when it is in data time. Times in two
-    clocks: `"data"`, sample time, what a chart's axis is, and `"wall"`, the
-    writer's clock, which a drop's closing and `now` are (a removal has
-    none; its config, at its LSN, has the wall time). Data time can lie far
-    from wall time (a backfill, a producer's skewed clock), so a wall time
-    is used only as an upper bound, never as the start, and never below the
-    newest data time the facts reach: the end is the later of the two, plus
-    5 minutes past a closing. Past it the series has no samples anyway (a
-    dropped series' ID ends at its drop), so a late end costs empty space,
-    where an early one would hide samples. Options were the wall time as
-    is (a chart cut where the data runs ahead of the writer's clock) or
-    ignoring it (an alert open for hours ends 5 minutes after its last
-    decision).
+    End: an axis in data time never takes its end from the wall clock.
+    Times come in two clocks: `"data"`, sample time, what a chart's axis
+    is, and `"wall"`, the writer's clock, which a config, a drop's closing
+    and a delivery carry (a removal has none). Data time can lie far from
+    wall time (a backfill, a producer's skewed clock): a chart of
+    year-old data ending at today's wall clock draws every sample in its
+    first pixel. So:
 
-    `now_ms` is the caller's wall clock, for an open episode's end only:
-    a display bound, never a decision; nothing here reads a clock.
+    - an open episode ends at `newest_ms`, the newest sample time the log
+      holds (the shard's data-time "now"; `SeriesCache.newest`), and no
+      earlier than 5 minutes past the newest data time its facts reach;
+    - one closed by a sample, 5 minutes past that sample's time;
+    - one closed in wall time or none (a drop, a removal), 5 minutes past
+      the newest data time its facts reach: the closing is placed in audit
+      order after its last data-time fact (strips.py, `placed`), the same
+      rule the strip under the chart uses.
+
+    Options for an open episode's end were the wall clock (the squeeze
+    above), the series' own newest sample (a read of the series before the
+    window is known, and a series that went quiet would end the chart where
+    the alert is still open), or the log's newest sample (this: one number
+    the cache keeps as it folds). The cost of the last rule: samples
+    between the last decision and a drop or removal hours later are past
+    the chart's end; the series API reads them.
+
+    `newest_ms` None (a log that holds no sample yet): the facts alone.
     """
     opened = evidence["opened"]
     # An opening is a FIRING, decided by a sample or announced by a config,
@@ -413,20 +424,11 @@ def chart_window(evidence: Json, now_ms: int) -> tuple[int, int]:
     newest = max(data_times) + DEFAULT_SPAN_MS
     closed = evidence["closed"]
     if closed is None:
-        return start, max(now_ms, newest)
+        # +1: the window is half-open, and the newest sample is drawn.
+        return start, newest if newest_ms is None else max(newest, newest_ms + 1)
     if closed["clock"] == "data":
         return start, closed["at"] + DEFAULT_SPAN_MS
-    wall = closed["at"]
-    if wall is None:
-        wall = next(
-            (
-                row["at"]
-                for row in evidence["facts"]
-                if row["kind"] == "config_applied" and row["lsn"] == closed["lsn"]
-            ),
-            None,
-        )
-    return start, newest if wall is None else max(newest, wall + DEFAULT_SPAN_MS)
+    return start, newest
 
 
 def _definition(evidence: Json) -> Mapping[str, object] | None:
@@ -486,10 +488,11 @@ def chart_series(evidence: Json) -> tuple[Selector, int] | None:
     return Selector(matcher, Labels.of(evidence["group"])), opening
 
 
-def episode_chart(log: SeriesLog, evidence: Json, now_ms: int) -> Json:
-    """The chart of the episode `evidence` explains: its window, its series'
-    points in it; with `series` null and a note when its facts name none."""
-    start, end = chart_window(evidence, now_ms)
+def episode_chart(log: SeriesLog, evidence: Json, newest_ms: int | None) -> Json:
+    """The chart of the episode `evidence` explains: its window (`newest_ms` the
+    newest sample time the log holds: `chart_window`), its series' points in
+    it; with `series` null and a note when its facts name none."""
+    start, end = chart_window(evidence, newest_ms)
     named = chart_series(evidence)
     if named is None:
         note = (

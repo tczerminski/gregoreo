@@ -70,3 +70,11 @@ def test_times_and_titles_say_their_clock_or_that_there_is_none():
     assert title({"lsn": 5, "at": 1, "clock": "wall", "position": {"offset": 7, "index": 2}}) == (
         "LSN 5 · audit.log offset 7 index 2 · wall clock, 1 ms"
     )
+
+
+def test_a_transition_shows_its_states_glyph():
+    """The same glyphs as the strips (svg.STATE_GLYPHS), so a state reads alike
+    in a row and in a lane."""
+    for to, mark in (("pending", "◔"), ("firing", "●"), ("resolving", "◕"), ("ok", "○")):
+        row = {"kind": "transition", "identity": "cpu@v1", "from": "ok", "to": to}
+        assert glyph(row) == (mark, f"st-{to}"), to

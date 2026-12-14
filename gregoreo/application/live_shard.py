@@ -75,22 +75,20 @@ process follows the shard (`shard`'s `reader`: caught up, and why following
 stopped). It changes without an entry: a follower meets damage, the poller
 fails. Each tick compares it with the last, and a change wakes the
 followers, which send a `reader` event, named by the position they are at
-(it moves nothing). A client says which state it shows by `reader_token`, a
-hash of it: a stream started with another token is sent the state at once,
-so a change between a page's render and its stream's connect is not lost.
-Options were a counter of changes (a restarted process counts from zero
-again, and could match a page's stale number) or a hash of the state
-(this), which means the same in any process.
+(it moves nothing). Every stream sends one first, once it caught up, so a
+change between a page's render and its stream's connect is not lost, nor
+one a browser's own reconnect (which keeps only the last event's id)
+missed. Options were a token of the state the page shows, sent only when it
+differs (a reconnect made by the browser carries no token, so a stale
+"catching up" could stay) or always one (this: a few dozen bytes a connect).
 """
 
-import hashlib
 import json
 import logging
 import re
 import threading
-import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -182,6 +180,9 @@ class PolledLog(SeriesLog, Protocol):
 
     def poll(self) -> None: ...
 
+    @property
+    def newest(self) -> int | None: ...
+
 
 type RenderDelta = Callable[[ShardView, Sequence[Row]], str]
 type RenderReset = Callable[[ShardView], str]
@@ -208,23 +209,8 @@ def reader_text(reader: Json) -> str:
     return _line(reader)
 
 
-def reader_token(reader: Json) -> str:
-    """16 hex digits naming a reader state: equal states, equal tokens, in any
-    process (a hash of its canonical JSON)."""
-    canonical = json.dumps(reader, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
-
-
-def _wall_ms() -> int:
-    return time.time_ns() // 1_000_000
-
-
 class LiveShard:
-    """The explorer and series cache of one `query` process: see the module docstring.
-
-    `clock_ms` is the wall clock an open episode's chart ends at (display
-    only, never a decision: chart.py, `chart_window`).
-    """
+    """The explorer and series cache of one `query` process: see the module docstring."""
 
     def __init__(
         self,
@@ -237,7 +223,6 @@ class LiveShard:
         render_delta: RenderDelta = delta_text,
         render_reset: RenderReset = reset_text,
         render_reader: RenderReader = reader_text,
-        clock_ms: Callable[[], int] = _wall_ms,
     ) -> None:
         self._explorer = explorer
         self._series = series
@@ -245,7 +230,6 @@ class LiveShard:
         self._render_delta = render_delta
         self._render_reset = render_reset
         self._render_reader = render_reader
-        self._clock_ms = clock_ms
         self._lock = threading.Lock()
         # Notified by every tick that folded something, and by stop.
         self._changed = threading.Condition(self._lock)
@@ -410,6 +394,10 @@ class LiveShard:
             view = self._explorer.view
             return build(view), self._reader(), view.position
 
+    def definition(self, identity: str) -> Mapping[str, object] | None:
+        """An identity's definition from the config, None when not recorded."""
+        return self._explorer.definition(identity)
+
     def check(self, name: str) -> Json | None:
         with self._lock:
             return check(self._explorer.view, name, self._explorer.definition)
@@ -440,7 +428,9 @@ class LiveShard:
             )
         if found is None:
             return None
-        chart = episode_chart(self._series, found, self._clock_ms())
+        # The chart ends at the newest data time the log holds, never at the
+        # wall clock (chart.py, `chart_window`).
+        chart = episode_chart(self._series, found, self._series.newest)
         return found, {"lsn": found["lsn"], **chart}
 
     # The stream.
@@ -473,7 +463,6 @@ class LiveShard:
         *,
         coalesce: float = COALESCE_S,
         keepalive: float = KEEPALIVE_S,
-        reader: str | None = None,
     ) -> None:
         """Send a client at `after` (now, with None) what it lacks, then each change,
         until `stop`. `send(None)` is a keepalive, every `keepalive` seconds
@@ -496,16 +485,13 @@ class LiveShard:
         enforcing the window after every send (a lagging client lags more)
         or this.
 
-        `reader`: the `reader_token` of the reader state the client shows; None
-        for the current one. Another is sent the current state at once, and
-        every client each change of it after (module docstring).
+        The reader state is sent once the client caught up, on every connect,
+        and each change of it after (module docstring).
         """
         with self._lock:
             self._followers += 1
             position = self._explorer.view.position if after is None else after
-            told = self._reader_changes
-            if reader is not None and reader != reader_token(self._reader()):
-                told = -1
+            told = -1  # nothing told yet: the current state goes first
         try:
             while not self._halt.is_set():
                 event = self.changes_after(position)
