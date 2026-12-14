@@ -211,6 +211,129 @@ def test_the_first_section_after_the_header_is_the_problem_banners(board):
         assert links, banner.text()
 
 
+AA_TEXT = 4.5
+"""WCAG 2 AA's least contrast for text under 18 px (the page's is 13 px)."""
+
+
+def _compound_matches(compound: str, node: Node) -> bool:
+    """Whether one compound selector (tag, `.class`, `#id`, `[attr]`,
+    `[attr="v"]`) picks `node`."""
+    found = re.fullmatch(r"([a-zA-Z][\w-]*|\*)?((?:[.#][\w-]+|\[[^\]]+\])*)", compound)
+    if found is None or node.tag in ("#root", None):
+        return False
+    if found[1] not in (None, "*", node.tag):
+        return False
+    for part in re.findall(r"[.#][\w-]+|\[[^\]]+\]", found[2]):
+        if part[0] == "." and part[1:] not in node.classes():
+            return False
+        if part[0] == "#" and node.attrs.get("id") != part[1:]:
+            return False
+        if part[0] == "[":
+            name, _, value = part[1:-1].partition("=")
+            if name not in node.attrs or (value and node.attrs[name] != value.strip("\"'")):
+                return False
+    return True
+
+
+def _selector_matches(selector: str, node: Node) -> bool:
+    """Descendant combinators only; a selector with a pseudo-class or another
+    combinator is not read (none of them colours a banner's text)."""
+    if ":" in selector or re.search(r"[>+~]", selector):
+        return False
+    *ancestors, last = selector.split()
+    if not _compound_matches(last, node):
+        return False
+    at = node.parent
+    for compound in reversed(ancestors):
+        while at is not None and not _compound_matches(compound, at):
+            at = at.parent
+        if at is None:
+            return False
+        at = at.parent
+    return True
+
+
+def _cascaded(node: Node, names: tuple[str, ...], rules, tokens) -> str | None:
+    """The colour `node`'s own rules give one of `names` (by specificity, then
+    order), a `var(--x)` resolved from `:root`; None when no rule sets it."""
+    best = None
+    for order, (selector, body) in enumerate(rules):
+        if not _selector_matches(selector, node):
+            continue
+        rank = (
+            len(re.findall(r"#[\w-]+", selector)),
+            len(re.findall(r"\.[\w-]+|\[[^\]]*\]", selector)),
+            len(re.findall(r"(?:^|\s)[a-zA-Z]", selector)),
+            order,
+        )
+        for name, value in re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body):
+            colour = re.search(r"var\((--[\w-]+)\)|#[0-9a-fA-F]{3,6}\b", value)
+            if name in names and colour is not None and (best is None or rank >= best[0]):
+                best = (rank, tokens[colour[1]] if colour[1] else colour[0])
+    return None if best is None else best[1]
+
+
+def _luminance(hex_colour: str) -> float:
+    digits = hex_colour.lstrip("#")
+    digits = "".join(c * 2 for c in digits) if len(digits) == 3 else digits
+    channels = [int(digits[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+    r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a: str, b: str) -> float:
+    """WCAG 2's contrast ratio of two colours."""
+    hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_every_banner_text_meets_aa_contrast(board):
+    """Lighthouse: the muted text (`time`, `.err`) on the frozen banner's
+    background was 4.34:1. Every text inside a `[data-problem]` banner, in
+    the colour its rules give it (or its parent's), against the nearest
+    background at or above it, is at least 4.5:1; the colours read from
+    shard.css's tokens, so a token's change is checked too."""
+    css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S)
+    tokens = dict(re.findall(r"(--[\w-]+)\s*:\s*(#[0-9a-fA-F]{3,6})\b", css))
+    rules = [
+        (selector.strip(), body)
+        for head, body in css_blocks(css)
+        if len(head) == 1
+        for selector in head[-1].split(",")
+    ]
+
+    def first(node: Node | None, names: tuple[str, ...]) -> str:
+        while node is not None:
+            found = _cascaded(node, names, rules, tokens)
+            if found is not None:
+                return found
+            node = node.parent
+        raise AssertionError(f"no rule gives {names}")
+
+    banners = tree(board.shard_html).having("data-problem")
+    assert {b.attrs["data-problem"] for b in banners} >= {"delivery_failing", "check_quarantined"}
+    checked = 0
+    for banner in banners:
+        for node in [banner, *banner.walk()]:
+            if node.inside(lambda n: n.tag == "svg") or not any(
+                isinstance(c, str) and c.strip() for c in node.children
+            ):
+                continue
+            ink = first(node, ("color",))
+            ground = first(node, ("background", "background-color"))
+            ratio = contrast(ink, ground)
+            checked += 1
+            assert ratio >= AA_TEXT, (
+                banner.attrs["data-problem"],
+                node.tag,
+                node.classes(),
+                ink,
+                ground,
+                round(ratio, 2),
+            )
+    assert checked
+
+
 def test_the_delivery_banner_counts_the_alerts_not_notified_as_the_rows_do(board):
     page = tree(board.shard_html)
     rows = page.by_id("open-alerts").having("data-notified")
@@ -597,6 +720,91 @@ def assert_no_event_mark_clipped(strip: Node, said: str) -> None:
         for text in mark.tagged("text"):
             x = float(text.attrs["x"])
             assert x >= 0 and x + GLYPH_WIDTH <= width + 0.05, (said, x, width)
+
+
+def a_decision_its_delivery_and_a_quarantine(board) -> tuple[dict, int, int]:
+    """hot's open episode on host a (one decision at t1, its delivery placed
+    at t1) with nanny's quarantine added, its failing sample at t2 = t1 +
+    30 s: three marks, two of them at one time."""
+    e = board.alert("hot", "a", open_=True)["evidence"]
+    [decision] = [r for r in e["facts"] if r["kind"] == "transition"]
+    assert len(e["deliveries"]) == 1
+    [quarantine] = board.alert("nanny", "b")["evidence"]["facts"][-1:]
+    assert quarantine["kind"] == "check_quarantined" and quarantine["failure"] is not None
+    t1 = decision["at"]
+    t2 = t1 + 30_000
+    later = {**quarantine, "lsn": decision["lsn"] + 1}
+    later["failure"] = {**quarantine["failure"], "timestamp": t2}
+    return {**e, "facts": [decision, later]}, t1, t2
+
+
+def test_overprinting_event_glyphs_stand_a_glyph_apart_in_time_order(board):
+    """Away from the edges: each glyph's text starts 3 units left of its time
+    (centred on it); of two at one time, the later in (time, glyph) order is
+    nudged right by a glyph's width, 7 units (docs/gotchas.md). So ◆ at
+    x(t1) − 3, its delivery's ✉ at x(t1) + 4, and the quarantine's ◐ at
+    x(t2) − 3, untouched."""
+    from gregoreo.application.pages import CHART_WIDTH
+    from gregoreo.application.strips import episode_strip
+    from gregoreo.application.svg import plot_x
+
+    e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
+    start, end = t1 - 60_000, t2 + 60_000
+    strip = tree(episode_strip(e, start, end, CHART_WIDTH)).tagged("svg")[0]
+    at = {m.text(): float(m.tagged("text")[0].attrs["x"]) for m in event_marks(strip)}
+    x1, x2 = (plot_x(t, start, end, CHART_WIDTH) for t in (t1, t2))
+    expected = {"◆": x1 - 3, "✉": x1 - 3 + GLYPH_WIDTH, "◐": x2 - 3}
+    assert at.keys() == expected.keys(), at
+    for glyph, x in expected.items():
+        assert abs(at[glyph] - x) <= 0.05, (glyph, at[glyph], x)
+
+
+def test_a_wall_marks_dashed_tick_stands_under_its_glyphs_centre(board):
+    """A wall-clock fact's dashed tick is drawn at its glyph's centre: the
+    text's x + 3 (the glyph's text starts 3 units left of where it stands)."""
+    from gregoreo.application.pages import CHART_WIDTH
+    from gregoreo.application.strips import episode_strip
+
+    e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
+    strip = tree(episode_strip(e, t1 - 60_000, t2 + 60_000, CHART_WIDTH)).tagged("svg")[0]
+    walls = [m for m in event_marks(strip) if "wall" in m.classes()]
+    assert len(walls) == 2, [m.text() for m in walls]  # ✉ and ◐
+    for mark in walls:
+        [line] = mark.tagged("line")
+        x = float(mark.tagged("text")[0].attrs["x"])
+        assert abs(float(line.attrs["x1"]) - (x + 3)) <= 0.05, (mark.text(), line.attrs, x)
+        assert line.attrs["x1"] == line.attrs["x2"]
+
+
+def test_every_kind_of_event_has_a_glyph_the_legend_names(board):
+    """Every kind `strips.events` draws (a decision with and without inputs,
+    a removal, a quarantine, a failing and a restored delivery, an HA
+    leader change, a delivery) gets a glyph of GLYPHS, and the legend
+    names each one drawn."""
+    from gregoreo.application.pages import _legend
+    from gregoreo.application.strips import GLYPHS, events, placed
+
+    e = board.alert("hot", "a", open_=True)["evidence"]
+    [decision] = [r for r in e["facts"] if r["kind"] == "transition"]
+    t = decision["at"]
+    wall = {"clock": "wall", "at": 1_765_000_000_000}
+    rows = [
+        decision,
+        {**decision, "lsn": decision["lsn"] + 1, "inputs": []},
+        {**wall, "kind": "check_removed", "lsn": decision["lsn"] + 2, "identity": "hot@x"},
+        {**wall, "kind": "check_quarantined", "lsn": decision["lsn"] + 3, "identity": "hot@x"}
+        | {"error": "E: x", "failure": None},
+        {**wall, "kind": "delivery_failing", "lsn": decision["lsn"] + 4, "error": "down"},
+        {**wall, "kind": "delivery_restored", "lsn": decision["lsn"] + 5},
+        {**wall, "kind": "ha_leader_changed", "lsn": decision["lsn"] + 6}
+        | {"previous": "n1", "leader": "n2"},
+    ]
+    every = {**e, "facts": rows}
+    drawn = {glyph for _, glyph, _, _, _ in events(every, placed(every), {})}
+    assert drawn == set(GLYPHS), drawn ^ set(GLYPHS)
+    legend = tree(_legend(every, t - 60_000, t + 60_000))
+    named = {n.attrs["data-glyph"] for n in legend.having("data-glyph")}
+    assert named == drawn, drawn - named
 
 
 def test_no_event_mark_is_clipped(board):
@@ -1429,6 +1637,36 @@ def test_a_wide_marble_diagram_is_drawn_at_the_page_type_size(board):
             assert right <= bound and line_end <= bound, (alert["check"], right, line_end, bound)
 
 
+def test_a_short_diagram_with_a_long_spec_is_as_wide_as_its_operator_text(board):
+    """`slow` on host a, given a max_gap too: a few columns, and an operator
+    of about fifty characters. The operator's box holds its text (its x
+    plus its length at 0.6 em of FONT), and the viewBox holds the box."""
+    from gregoreo.application.marbles import decisions_of, diagrams
+
+    alert = board.alert("slow", "a", open_=False)
+    e = alert["evidence"]
+    identity = e["opened"]["identity"]
+    entry = e["definitions"][identity]
+    longer = {**entry, "definition": {**entry["definition"], "max_gap": 75_000}}
+    evidence = {**e, "definitions": {**e["definitions"], identity: longer}}
+    known = decisions_of(board.checks["slow"][0], e["group_key"])
+    found = tree(diagrams(evidence, alert["chart"]["points"], known))
+    wide = [
+        d for d in found.tagged("svg") if "marbles" in d.classes() and "data-phone" not in d.attrs
+    ]
+    assert wide
+    for diagram in wide:
+        font = float(diagram.attrs["font-size"])
+        [operator] = [r for r in diagram.tagged("rect") if "operator" in r.classes()]
+        [spec] = [t for t in diagram.tagged("text") if "max_gap 75000ms" in t.text()]
+        columns = max(float(c.attrs["cx"]) for c in diagram.tagged("circle")) + SLOT / 2 + 8
+        text_end = float(spec.attrs["x"]) + len(spec.text()) * font * EM
+        assert text_end > columns, (text_end, columns)  # the text, not the columns, decides
+        right = float(operator.attrs["x"]) + float(operator.attrs["width"])
+        assert right >= text_end, (right, text_end)
+        assert view_box(diagram)[2] >= right, (view_box(diagram), right)
+
+
 def _check_spec_words(diagram: Node) -> list[str]:
     """The operator's text as the diagram's `data-check` lists it."""
     return diagram.attrs["data-check"].split(", ")
@@ -1566,6 +1804,29 @@ def test_each_series_row_says_its_age_and_marks_flapping(board):
             else:
                 assert "×" not in row.text(), (key, row.text())
     assert flapped >= 2  # host d of hot and of warm
+
+
+def test_a_series_age_runs_to_the_newest_sample_the_log_holds(board):
+    """Given `newest` past the check's last edge, each series' age is
+    measured to it, not to the check's own last edge."""
+    from gregoreo.application.pages import check_page
+
+    answer, _ = board.checks["hot"]
+    edges = [e["opened"]["at"] for e in answer["episodes"]]
+    edges += [e["closed"]["at"] for e in answer["episodes"] if e["closed"]]
+    newest = max(edges) + 7_200_000
+    page = tree(check_page(answer, newest=newest))
+    rows = page.having("data-group")
+    assert rows
+    for row in rows:
+        key = row.attrs["data-group"]
+        mine = [e for e in answer["episodes"] if e["group_key"] == key]
+        last = max(
+            [e["opened"]["at"] for e in mine]
+            + [e["closed"]["at"] for e in mine if e["closed"] and e["closed"]["clock"] == "data"]
+        )
+        [age] = [t for t in row.tagged("time") if AGE.match(time_parts(t)[0])]
+        assert age.attrs["datetime"] == f"PT{(newest - last) / 1000:g}S", (key, age.attrs)
 
 
 def test_three_openings_in_eleven_minutes_are_not_flapping(board):
