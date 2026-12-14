@@ -1,0 +1,562 @@
+"""The page's fragments (fragments.py): each renders from a fixture view and from
+a real store's; every value is escaped wherever it lands; a delta holds only
+the sections its entries can change, and a page patched by the deltas reads
+as a fresh render of the same view."""
+
+import math
+import re
+from pathlib import Path
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from gregoreo import open_explorer
+from gregoreo.application import fragments
+from gregoreo.application.evidence import check, evidence, shard, timeline
+from gregoreo.application.fact_text import GLYPHS, glyph, words
+from gregoreo.application.facts import fact
+from gregoreo.application.fragments import (
+    PAGE_ROWS,
+    check_page,
+    check_row,
+    checks_section,
+    delta_fragments,
+    episode_page,
+    fact_row,
+    open_alerts,
+    page_model,
+    problems,
+    reader_event,
+    reader_fragment,
+    reset_fragments,
+    shard_page,
+    timeline_page,
+    timeline_rows,
+)
+from gregoreo.domain import DeliveryFailing, DeliveryRestored
+from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.domain.episodes import Position
+from gregoreo.domain.shard_view import ShardView
+from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
+from tests.explain_store import WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
+from tests.page_tools import apply_swaps, every_kind, real_store, shown, structure
+from tests.stores import open_disk_store
+from tests.test_evidence import explored
+from tests.test_strips import fixture_evidence
+
+READER = {"caught_up": True, "audit_problem": None, "series_problem": None, "poller_failure": None}
+CHART = {
+    "series": None,
+    "start": 0,
+    "end": 1000,
+    "points": [],
+    "beyond_retention": False,
+    "note": "n",
+}
+
+
+def page_of(view: ShardView, reader=READER) -> str:
+    return shard_page(page_model(view), reader, "1-0", "abc")
+
+
+def assert_html_whole(text: str) -> None:
+    """Every element that opens closes, in order: nothing broke out of it."""
+    stack = []
+    for tag, _ in structure(text).tags:
+        if tag.startswith("/"):
+            assert stack and stack[-1] == tag[1:], (tag, stack[-3:])
+            stack.pop()
+        elif tag not in ("meta", "link"):
+            stack.append(tag)
+    assert stack == [], stack
+
+
+# Each fragment, from a fixture view holding every kind of fact.
+
+
+def test_the_shard_page_renders_every_section_from_a_fixture_view():
+    view = every_kind()
+    page = page_of(view)
+    assert page.startswith("<!DOCTYPE html>")
+    for ident in ("lsn", "reader", "open-alerts", "problems", "checks", "timeline", "stream"):
+        assert f'id="{ident}"' in page, ident
+    assert "Open alerts · 2" in page
+    assert "Problems · 1" in page
+    assert 'sse-connect="/events?after=1-0&amp;reader=abc"' in page
+    assert 'sse-swap="delta,reset,reader"' in page
+    rows = re.findall(r'<li class="fact k-([a-z_]+)', page)
+    assert rows == [fact(entry)["kind"] for entry in view.timeline(None, 100)]
+    assert_html_whole(page)
+
+
+def test_every_fact_kind_has_its_words_glyph_and_title():
+    view = every_kind()
+    rows = [fact(e, Position(i, 0)) for i, e in enumerate(view.timeline(None, 100))]
+    for name in ("cpu", "mem"):
+        rows += [fact(e, Position(0, 0)) for e in view.check_facts(name)]
+        for episode in view.episodes(name):
+            rows += [fact(e, p) for e, p in zip(episode.facts, episode.positions, strict=True)]
+    kinds = {row["kind"] for row in rows}
+    assert kinds == set(GLYPHS) - {"delivery"}  # every kind the audit has
+    for row in rows:
+        html = fact_row(row)
+        assert words(row) != row["kind"], row  # worded, not just named
+        assert f"LSN {row['lsn']}" in html
+        assert glyph(row)[0] in html
+
+
+def test_a_fact_of_a_kind_not_known_here_still_shows():
+    row = {"kind": "pending_started", "lsn": 7, "at": 5, "clock": "data"}
+    html = fact_row(row)
+    assert "pending_started" in html and "LSN 7" in html and "•" in html
+
+
+def test_sections_say_none_when_empty_and_render_from_an_empty_view():
+    page = page_of(ShardView())
+    assert "Open alerts · 0" in page and "Problems · 0" in page
+    assert '<ol id="timeline-rows" class="facts"></ol><div id="timeline-more"></div>' in page
+    assert 'id="lsn" title="the last audit entry folded">LSN -1' in page
+
+
+def test_the_reader_says_caught_up_catching_up_or_why_it_stopped():
+    assert "✓ caught up" in reader_fragment(READER)
+    assert "◌ catching up" in reader_fragment({**READER, "caught_up": False})
+    degraded = reader_fragment({**READER, "audit_problem": "torn", "poller_failure": "E: x"})
+    assert "audit: torn" in degraded and "poller stopped: E: x" in degraded
+    assert "degraded" in degraded
+    assert reader_event(READER).startswith('<span hx-swap-oob="true" id="reader"')
+
+
+def test_check_rows_carry_state_by_word_as_well_as_colour():
+    rows = {
+        "live": {
+            "name": "a",
+            "section": "live",
+            "live_identity": "a@1",
+            "firing": 0,
+            "quarantine": None,
+            "ended": None,
+        },
+        "firing": {
+            "name": "b",
+            "section": "live",
+            "live_identity": "b@1",
+            "firing": 2,
+            "quarantine": None,
+            "ended": None,
+        },
+        "quarantined": {
+            "name": "c",
+            "section": "quarantined",
+            "live_identity": "c@1",
+            "firing": 0,
+            "quarantine": None,
+            "ended": None,
+        },
+        "dead": {
+            "name": "d",
+            "section": "dead",
+            "live_identity": None,
+            "firing": 0,
+            "quarantine": None,
+            "ended": 9,
+        },
+        "subscribed": {
+            "name": "e",
+            "section": "dead",
+            "live_identity": None,
+            "firing": 0,
+            "quarantine": None,
+            "ended": None,
+        },
+    }
+    assert "○ OK" in check_row(rows["live"])
+    assert "● FIRING" in check_row(rows["firing"]) and "2 firing" in check_row(rows["firing"])
+    assert "◐ FROZEN" in check_row(rows["quarantined"])
+    assert "removed at LSN 9" in check_row(rows["dead"])
+    assert "no config runs it" in check_row(rows["subscribed"])
+    section = checks_section(list(rows.values()))
+    assert "Live · 2" in section and "Quarantined · 1" in section and "Dead · 2" in section
+
+
+def test_a_subscribed_check_is_dead(tmp_path):
+    """A check added with `subscribe` (test-only): no config runs it."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
+        store.subscribe(hot())
+        store.append(A, 1_000, 0.95)
+    with explored(data) as explorer:
+        model = page_model(explorer.view)
+    [row] = model["checks"]
+    assert (row["name"], row["section"]) == ("hot", "dead")
+    assert "no config runs it" in checks_section(model["checks"])
+
+
+# From a real store's audit.
+
+
+def test_every_page_renders_from_a_real_store(tmp_path):
+    data = tmp_path / "data"
+    real_store(data)
+    with explored(data, tenant(hot(), nanny())) as explorer:
+        view = explorer.view
+        page = page_of(view)
+        episodes = [
+            (e.check, e.group_key, e.opening_lsn)
+            for n in ("hot", "nanny")
+            for e in view.episodes(n)
+        ]
+        pages = [
+            episode_page(evidence(view, *address, explorer.definition), CHART)
+            for address in episodes
+        ]
+        checks = [check_page(check(view, name, explorer.definition)) for name in ("hot", "nanny")]
+    assert "Problems · 2" in page  # nanny quarantined, delivery failing
+    assert "◐ FROZEN" in page and "⚠ failing" in page
+    for html in [page, *pages, *checks]:
+        assert_html_whole(html)
+    assert any("FROZEN" in p and "derived from the quarantine" in p for p in pages)
+    assert any("wait behind the failing delivery" in p for p in pages)
+    assert all('id="chart"' in p and 'class="strip"' in p for p in pages)
+    assert all('class="strip history"' in c for c in checks)
+
+
+def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        opened = store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+        store.append(A, 2_000, 0.5)
+    with explored(data, tenant(hot(), hot(0.8))) as explorer:
+        [episode] = explorer.view.episodes("hot")
+        found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
+    chart = {**CHART, "points": [[1_000, 0.95], [2_000, 0.5]], "end": 400_000, "note": None}
+    html = episode_page(found, chart)
+    assert html.count('class="threshold"') == 2
+    assert "threshold 0.9" in html and "threshold 0.8" in html
+    assert html.count('<g class="marker">') == 2  # the opening and the closing decisions
+    assert '<span class="badge st-ok">○ OK</span>' in html  # closed by a sample
+    assert "PENDING: recorded from the next release" in html
+
+
+def test_an_episode_closed_by_removal_reads_removed_and_its_legend_has_no_pending(tmp_path):
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        opened = store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [], Receipts(), lambda: WALL):
+        pass
+    with explored(data) as explorer:
+        [episode] = explorer.view.episodes("hot")
+        found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
+    html = episode_page(found, CHART)
+    assert "× removed" in html
+    assert "PENDING</span>" not in html.split('class="legend"')[1].split("</p>")[0]
+
+
+def test_the_legend_lists_pending_and_resolving_only_when_their_facts_exist():
+    found = fixture_evidence(("ok", "pending", 100), ("pending", "firing", 200))
+    legend = episode_page(found, CHART).split('class="legend"')[1].split("</p>")[0]
+    assert "PENDING" in legend and "RESOLVING" not in legend
+    assert "hatched" in legend
+
+
+def test_the_timeline_page_appends_rows_and_brings_its_own_next_button():
+    # The first config makes cpu live (the check's fact); each one after it,
+    # the same set again, is the shard's: on the timeline, LSN 2 to 6.
+    view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, 7)])
+    page = timeline(view, 5, 2)
+    html = timeline_page(page)
+    assert html.startswith('<ol hx-swap-oob="beforeend:#timeline-rows">')
+    assert 'hx-get="/fragments/timeline?before=3"' in html
+    assert timeline_page(timeline(view, 3, 2)).endswith('<div id="timeline-more"></div>')
+    assert timeline_rows(page).count("<li") == 2
+
+
+# Escaping: a label is text wherever it lands.
+
+HOSTILE = '<script>alert("x")</script>&\'"><img src=x onerror=alert(1)>'
+
+
+def hostile_store(data: Path, text: str) -> None:
+    """A store whose labels, values and check name all carry `text`."""
+    labels = {"__name__": "temp", "host": text, text or "k": "v"}
+    check = hot()
+    with open_disk_store(data, [check, NanBuggy()], Switch(up=True), lambda: WALL) as store:
+        store.append(labels, 1_000, 0.95)
+        store.append(labels, 2_000, math.nan)
+
+
+def all_pages(data: Path) -> list[str]:
+    with explored(data, tenant(hot(), nanny())) as explorer:
+        view = explorer.view
+        out = [page_of(view)]
+        for name in ("hot", "nanny"):
+            out.append(check_page(check(view, name, explorer.definition)))
+            for e in view.episodes(name):
+                found = evidence(view, name, e.group_key, e.opening_lsn, explorer.definition)
+                chart = {**CHART, "series": found["group"], "note": HOSTILE}
+                out.append(episode_page(found, chart))
+    return out
+
+
+def test_a_script_label_renders_inert_everywhere(tmp_path):
+    data = tmp_path / "data"
+    hostile_store(data, HOSTILE)
+    for html in all_pages(data):
+        assert "<script>alert" not in html
+        assert "<img" not in html
+        assert "onerror=alert(1)>" not in html.replace("onerror=alert(1)&gt;", "")
+        assert_html_whole(html)
+        assert "&lt;script&gt;" in html
+
+
+@settings(deadline=None, max_examples=40)
+@given(st.text(min_size=1, max_size=40).filter(lambda t: "\x00" not in t))
+def test_any_label_never_breaks_out_of_its_element_or_attribute(tmp_path_factory, text):
+    """Fuzzed: any label text gives pages of the same structure (tags and
+    attribute names, in order) as a plain label, and comes back whole as text."""
+    hostile = tmp_path_factory.mktemp("h") / "data"
+    plain = tmp_path_factory.mktemp("p") / "data"
+    hostile_store(hostile, text)
+    hostile_store(plain, "plain")
+    for a, b in zip(all_pages(hostile), all_pages(plain), strict=True):
+        found = structure(a)
+        assert found.tags == structure(b).tags
+        assert any(text in t for t in found.texts + found.values)
+
+
+# The fixture's own keys and words: a text equal to one of them would change
+# what the fixture says, not only how it is written.
+_FIXED = {
+    *("check", "group_key", "group", "identity", "opened", "closed", "lsn", "at", "clock"),
+    *("cause", "inputs", "labels", "value", "timestamp", "id", "kind", "subject", "since"),
+    *("series", "error", "open_alerts", "problems", "name", "section", "live_identity"),
+    *("firing", "quarantine", "ended", "caught_up", "audit_problem", "series_problem"),
+    *("poller_failure", "data", "sample", "check_quarantined", "quarantined", "x"),
+}
+
+
+@settings(deadline=None)
+@given(st.text(min_size=1, max_size=60).filter(lambda t: t not in _FIXED))
+def test_any_text_in_a_fragment_stays_in_its_place(text):
+    """Every dict-to-HTML fragment, fed `text` in every string it shows."""
+    alert = {
+        "check": text,
+        "group_key": "0" * 16,
+        "group": {text: text},
+        "identity": text,
+        "opened": {
+            "lsn": 1,
+            "at": 1,
+            "clock": "data",
+            "cause": "sample",
+            "identity": text,
+            "inputs": [{"labels": {text: text}, "value": text, "timestamp": 1}],
+        },
+        "closed": None,
+    }
+    problem = {
+        "id": 2,
+        "kind": "check_quarantined",
+        "subject": text,
+        "since": {"lsn": 2, "at": text},
+        "cause": {"lsn": 1, "series": text, "timestamp": 1, "value": text},
+        "error": text,
+    }
+    answer = {"open_alerts": [alert], "problems": [problem]}
+    row = {
+        "name": text,
+        "section": "quarantined",
+        "live_identity": text,
+        "firing": 1,
+        "quarantine": problem,
+        "ended": None,
+    }
+    reader = {**READER, "audit_problem": text}
+    for html, plain in (
+        (open_alerts(answer), open_alerts(_plain(answer, text))),
+        (problems(answer), problems(_plain(answer, text))),
+        (check_row(row), check_row(_plain(row, text))),
+        (reader_fragment(reader), reader_fragment(_plain(reader, text))),
+    ):
+        assert structure(html).tags == structure(plain).tags
+
+
+def _plain(value, text):
+    """`value` with `text` replaced by "x" wherever it is a whole string."""
+    if isinstance(value, dict):
+        return {_plain(k, text): _plain(v, text) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_plain(v, text) for v in value]
+    return "x" if value == text else value
+
+
+# Deltas: only the sections that changed; a patched page equals a fresh one.
+
+
+def sections_in(delta: str) -> set[str]:
+    return set(re.findall(r'hx-swap-oob="true" id="([a-z-]+)"', delta)) | {
+        f"+{target}" for target in re.findall(r'hx-swap-oob="afterbegin:#([a-z-]+)"', delta)
+    }
+
+
+def folded(*entries):
+    """A view and the rows of its last write, as the poller hands them over."""
+    view = fold(*entries)
+    last = entries[-1].lsn
+    rows = [(position, entry) for entry, position in _placed(view, entries) if entry.lsn == last]
+    return view, rows
+
+
+def _placed(view, entries):
+    seen: dict[int, int] = {}
+    out = []
+    for offset, entry in writes(entries):
+        index = seen[offset] = seen.get(offset, -1) + 1
+        out.append((entry, (offset, index)))
+    return out
+
+
+def test_a_restored_delivery_changes_only_the_problems_and_the_timeline():
+    view, rows = folded(
+        config(1, "cpu@v1"),
+        firing(2),
+        DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30)),
+        DeliveryRestoredEntry(4, DeliveryRestored(40)),
+    )
+    assert sections_in(delta_fragments(view, rows)) == {"lsn", "problems", "+timeline-rows"}
+
+
+def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row():
+    view, rows = folded(config(1, "cpu@v1"), firing(2))
+    assert sections_in(delta_fragments(view, rows)) == {"lsn", "open-alerts", "checks"}
+
+
+def test_a_leader_change_changes_only_the_lsn_and_the_timeline():
+    view, rows = folded(config(1, "cpu@v1"), firing(2), leader(3))
+    assert sections_in(delta_fragments(view, rows)) == {"lsn", "+timeline-rows"}
+
+
+def test_a_quarantine_changes_alerts_checks_and_problems():
+    view, rows = folded(config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3))
+    assert sections_in(delta_fragments(view, rows)) == {"lsn", "open-alerts", "checks", "problems"}
+
+
+def test_an_empty_delta_moves_only_the_lsn():
+    assert sections_in(delta_fragments(fold(config(1, "a@1")), [])) == {"lsn"}
+
+
+def test_a_reset_patches_any_page_into_the_current_one():
+    old = page_of(fold(config(1, "cpu@v1")))
+    view = every_kind()
+    patched = apply_swaps(old, reset_fragments(view))
+    assert shown(patched) == shown(page_of(view))
+
+
+STEPS = st.lists(
+    st.sampled_from(
+        [
+            "a_hot",
+            "a_cold",
+            "b_hot",
+            "b_cold",
+            "nan",
+            "pager_down",
+            "pager_up",
+            "config_moves",
+            "config_drops",
+            "nothing",
+        ]
+    ),
+    min_size=1,
+    max_size=8,
+)
+
+
+@settings(deadline=None, max_examples=15)
+@given(STEPS)
+def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(tmp_path_factory, steps):
+    """The equivalence machine: a real store driven by random steps; after each,
+    the page rendered before, patched by the delta of what the step wrote,
+    equals a fresh render. So `_TOUCHES` misses no section a kind can change."""
+    data = tmp_path_factory.mktemp("m") / "data"
+    data.mkdir()
+    notifier = Switch(up=True)
+    threshold, with_nanny = 0.9, True
+    t = 1_000
+    with open_explorer(data, None) as explorer:
+        explorer.refresh()
+        page = page_of(explorer.view)
+        for step in steps:
+            if step == "config_moves":
+                threshold = 0.8 if threshold == 0.9 else 0.9
+            elif step == "config_drops":
+                with_nanny = False
+            # Fresh checks for each store: a check keeps its series' states.
+            checks = [hot(threshold), *([NanBuggy()] if with_nanny else [])]
+            with open_disk_store(data, checks, notifier, lambda: WALL) as store:
+                t += 1_000
+                if step.startswith(("a_", "b_")):
+                    labels = A if step[0] == "a" else B
+                    store.append(labels, t, 0.95 if step.endswith("hot") else 0.1)
+                elif step == "nan":
+                    store.append(A, t, math.nan)
+                elif step in ("pager_down", "pager_up"):
+                    notifier.up = step == "pager_up"
+                    store.append(B, t, 0.99 if notifier.up else 0.2)
+            rows = explorer.refresh()
+            page = apply_swaps(page, delta_fragments(explorer.view, rows))
+            assert shown(page) == shown(page_of(explorer.view)), step
+
+
+# What a delta costs does not grow with the history.
+
+
+def test_a_delta_renders_its_own_rows_whatever_the_history(monkeypatch):
+    rendered = []
+    real = fragments.fact_row
+    monkeypatch.setattr(fragments, "fact_row", lambda row: rendered.append(row) or real(row))
+    sizes = []
+    for history in (10, 2_000):
+        entries = [config(1, "cpu@v1")] + [leader(lsn) for lsn in range(2, history + 2)]
+        view, rows = folded(*entries)
+        rendered.clear()
+        delta = delta_fragments(view, rows)
+        sizes.append((len(rendered), re.sub(r"\d+", "0", delta)))
+    # The same rows and the same bytes but for the numbers in them (LSNs,
+    # offsets, times): nothing of the history before the delta is rendered.
+    assert sizes[0] == sizes[1]
+    assert sizes[0][0] == 1
+
+
+def test_page_rows_bound_the_first_render():
+    view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 50)])
+    page = page_of(view)
+    assert page.count('<li class="fact') == PAGE_ROWS
+    assert f'hx-get="/fragments/timeline?before={50}"' in page
+
+
+def test_every_open_alert_links_to_its_episode_page():
+    view = every_kind()
+    page = page_of(view)
+    for alert in shard(view)["open_alerts"]:
+        assert f"/alerts/{alert['check']}/{alert['group_key']}/{alert['opened']['lsn']}" in page
+
+
+def test_the_page_modules_import_nothing_from_infrastructure():
+    """Layering: the page is application code, dicts in and text out."""
+    import ast
+
+    from gregoreo.application import fact_text, strips, svg
+
+    for module in (fragments, svg, strips, fact_text):
+        tree = ast.parse(Path(module.__file__).read_text())
+        names = [
+            node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+        ] + [
+            alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+        ]
+        assert not [n for n in names if n.startswith("gregoreo.infrastructure")], module

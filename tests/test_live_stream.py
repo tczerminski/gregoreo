@@ -209,17 +209,37 @@ def test_a_follower_without_an_id_starts_from_now(tmp_path):
     assert lsns_of(events[0].data.split("\n")) == [2]
 
 
+class Parked(threading.Condition):
+    """The followers' condition, telling when one of them is parked in its wait.
+
+    Set inside `wait_for`, under the lock the wait then releases: a tick, which
+    needs that lock to notify, runs only once the follower waits. Without it a
+    follower registered but not yet waiting would see the first writes in its
+    own check before parking, and send them at once (a catch-up is not
+    coalesced): two events, decided by the scheduler."""
+
+    def __init__(self, lock) -> None:
+        super().__init__(lock)
+        self.parked = threading.Event()
+
+    def wait_for(self, predicate, timeout=None):
+        self.parked.set()
+        return super().wait_for(predicate, timeout)
+
+
 def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path):
     """A burst of 50 writes, each folded by its own tick, all inside one
     coalescing window: one event, holding every entry once, in order. The
-    window is held open by a gate until the 50th tick, so no clock decides."""
+    window is held open by a gate until the 50th tick, and the burst starts
+    only once the follower is parked, so no clock and no scheduler decides."""
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         live.tick()
         gate = Gated()
         live._halt = gate  # the follower's coalescing wait is on it
+        parked = live._changed = Parked(live._lock)
         events, thread = follow_in_thread(live, None, coalesce=60, keepalive=60)
-        wait_until(lambda: live.followers == 1)
+        assert parked.parked.wait(10)
         for lsn in range(1, 51):
             audit.append(restored(lsn))
             live.tick()

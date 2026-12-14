@@ -614,9 +614,10 @@ out of dispatch at that LSN, by a fact, so a restart quarantines it at the
 same place; its open alerts stay open, frozen. Other checks and ingestion
 carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-are-facts.md)
 
-**Query process.** A planned process (`gregoreo query`): dashboards
-and the Prometheus query API, read-only over the segments, with a looser
-SLA than `ingest`. Not built yet. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md)
+**Query process.** `gregoreo query`: the shard explorer's API, its page
+and its live stream, read-only over the audit and the segments, with a
+looser SLA than `ingest` (`LiveShard`, `query_http.py`). The Prometheus
+query API is planned there too. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md)
 
 **Range read.** Reading the samples of some series within a time range,
 `start_ts <= timestamp < end_ts`: what `read_series` does. From a `.col`
@@ -632,6 +633,12 @@ truncate; the log raises `LogNotCreated` rather than create or delete
 before a log exists; the store never calls `finish_recovery` and refuses
 every write. So it writes nothing on any medium and runs beside `ingest`.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
+
+**Reader token (`reader_token`).** 16 hex digits naming the reader state a
+page shows (caught up, and why following stopped): a hash of it, so equal
+states have equal tokens in any process. A stream started with another
+token is sent the current state at once; each change of it after is a
+`reader` event. → `application/live_shard.py`
 
 **`read_series`.** The range read: samples of some series within a time
 range. `TenantLog.read_series` takes series ids and is lazy (not held
@@ -715,6 +722,13 @@ samples, the hot tail's and each series' newest (eviction by position):
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
+**Shard page (`fragments.shard_page`).** The explorer's page: open alerts,
+problems, checks by section, the timeline. Server-rendered HTML; its
+sections carry stable ids, and a `delta` event re-sends only the sections
+its entries can change (`delta_fragments`), swapped by htmx out of band,
+new timeline rows prepended. Rendered at a position its stream starts
+from (`/events?after=`). → `application/fragments.py`
+
 **Single writer.** `ingest` is the only process that writes the WAL. The
 others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
 what has already happened to them as events. `ingest` accepts each as a fact
@@ -779,6 +793,13 @@ Tiered retention is a per-tenant option, not the default: raw data kept
 for a replay window of N days, the tiers longer. Past the window what is
 lost is replaying old samples through other rules; the audit log still
 holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)
+
+**Time strip (`strips.episode_strip`, `history_strip`).** An episode's lanes
+under its chart, on the chart's data-time axis: versions (neutral hues,
+hatched when the definition is not recorded), state (OK green, FIRING red,
+FROZEN yellow; PENDING and RESOLVING hatched once their facts exist), and
+events. A check's history strip is by LSN instead. Every segment carries a
+word or a glyph, never colour alone. → `application/strips.py`
 
 **Time-lapse (test).** A scenario test that drives a store through
 simulated days on a fake clock (scrapes, rolls, compactions, retention,

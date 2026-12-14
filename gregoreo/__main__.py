@@ -127,6 +127,7 @@ from gregoreo.application.delivery import Refusing
 from gregoreo.application.evidence import check as check_answer
 from gregoreo.application.evidence import evidence
 from gregoreo.application.explorer import Explorer
+from gregoreo.application.fragments import PAGE_RENDERERS
 from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES
 from gregoreo.config import Config, load_config
 from gregoreo.domain.episodes import Episode
@@ -356,7 +357,9 @@ def _query(args: argparse.Namespace, on_signal: Callable[[int, Any], object]) ->
     data = Path(args.data)
     with ExitStack() as opened:
         try:
-            live = opened.enter_context(open_live_shard(data, config, args.cache_bytes))
+            live = opened.enter_context(
+                open_live_shard(data, config, args.cache_bytes, **PAGE_RENDERERS)
+            )
         except OSError as error:
             # Opening the media (missing, not a directory, EACCES: 2) or the
             # series cache's first fold failing under them (EIO: 70); the

@@ -6,13 +6,25 @@ Routing and framing only. Every answer is a `LiveShard`'s
 (application/evidence.py); this module turns a request target into a call
 and the answer into bytes, and refuses what it can't route:
 
-    GET /                                               the page
+    GET /                                               the shard page
+    GET /checks/{name}                                  a check's page
+    GET /alerts/{check}/{group_key}/{opening_lsn}       an episode's page
+    GET /fragments/timeline?before=LSN                  an older page of the timeline
+    GET /static/{name}[?v=VERSION]                      the page's static files
     GET /api/shard                                      what burns, what is broken
     GET /api/checks/{name}                              a check and its episodes
     GET /api/alerts/{check}/{group_key}/{opening_lsn}   an episode's evidence
     GET /api/timeline?before=LSN&limit=N                the shard's facts, newest first
     GET /api/series?check=&group_key=&opening_lsn=      an episode's chart
-    GET /events[?after=ID]                              the live stream (SSE)
+    GET /events[?after=ID][&reader=TOKEN]               the live stream (SSE)
+
+The pages are HTML built by application/fragments.py from the same answers
+the API gives; this module only routes to them. Each HTML answer carries a
+Content-Security-Policy that lets the page load only this server's own
+files, run no inline script and connect nowhere else (`_CSP`): a label
+that slipped past escaping would still run nothing. Static files are sent
+with a year's `immutable` cache: their URLs carry their version
+(static_files.py), so a new file is a new URL.
 
 Every JSON answer carries `lsn`, the last audit entry folded. A chart is
 named by its episode, never by labels: the series it shows is the one the
@@ -36,7 +48,7 @@ here writes; a refusal is answered before any answer is built):
   414 for a target past 64 KiB, 431 for too many or too long headers, 400
   for a request line or version it can't read, 505 for a version from 2.0
   up. So every answer is JSON with one of 200, 400, 404, 405, 414, 431 and
-  505 (the page and the stream aside).
+  505 (the pages, the static files and the stream aside, when they are 200).
 
 Path segments are percent-decoded one by one, after the split: a check
 named "a/b" is `/api/checks/a%2Fb`. Query values decode `+` as a space, as
@@ -75,16 +87,29 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
+from gregoreo.application.fragments import (
+    PAGE_ROWS,
+    Assets,
+    check_page,
+    episode_page,
+    page_model,
+    shard_page,
+    timeline_page,
+)
 from gregoreo.application.live_shard import (
     COALESCE_S,
     KEEPALIVE_S,
     POLL_INTERVAL_S,
+    START,
     UNKNOWN,
     Event,
     LiveShard,
     Position,
+    event_id,
     parse_event_id,
+    reader_token,
 )
+from gregoreo.infrastructure.static_files import FILES, url
 
 logger = logging.getLogger(__name__)
 
@@ -103,20 +128,21 @@ _BAD_ESCAPE = re.compile(r"%(?![0-9A-Fa-f]{2})")
 # Canonical decimals: no sign, no leading zero, at most 19 digits (an int64).
 _DECIMAL = re.compile(r"0|[1-9][0-9]{0,18}")
 _GROUP_KEY = re.compile(r"[0-9a-f]{16}")
+_TOKEN = re.compile(r"[0-9a-f]{1,16}")
 
-_PAGE = b"""<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><title>gregoreo query</title></head>
-<body>
-<h1>gregoreo query</h1>
-<p>The shard as its audit tells it, as JSON:</p>
-<ul>
-<li><a href="/api/shard">/api/shard</a></li>
-<li><a href="/api/timeline">/api/timeline</a></li>
-</ul>
-</body>
-</html>
-"""
+# Only this server's own files, no inline script, no other host. 'unsafe-eval'
+# is htmx's: the page's one `hx-on` handler (fragments.py, `_FOLLOW`) is
+# evaluated by it. Options were a script file of our own for those three
+# lines (a third file to serve, for one handler) or this; either way no
+# inline <script> runs, which is what an injected label would need.
+_CSP = (
+    "default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self';"
+    " img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none';"
+    " frame-ancestors 'none'"
+)
+_PAGE_HEADERS = (("Content-Security-Policy", _CSP), ("X-Content-Type-Options", "nosniff"))
+_YEAR = "public, max-age=31536000, immutable"
+ASSETS = Assets(htmx=url("htmx.min.js"), sse=url("sse.js"), css=url("shard.css"))
 
 
 @dataclass(frozen=True)
@@ -127,14 +153,17 @@ class Reply:
     body: bytes
     content_type: str = _JSON
     headers: tuple[tuple[str, str], ...] = ()
+    cache: str = "no-store"
 
 
 @dataclass(frozen=True)
 class Stream:
     """The live stream, for a client at `after` (None: from now; UNKNOWN: an id
-    that isn't a position, which gets a reset)."""
+    that isn't a position, which gets a reset), showing the reader state
+    `reader` names (None: the current one; live_shard.py, `reader_token`)."""
 
     after: Position | None
+    reader: str | None = None
 
 
 class _BadRequest(Exception):
@@ -220,6 +249,25 @@ def _found(answer: object | None, what: str) -> Reply:
     return _error(404, f"the audit holds no {what} (yet)") if answer is None else _json(answer)
 
 
+def _html(text: str) -> Reply:
+    return Reply(200, text.encode(), _HTML, _PAGE_HEADERS)
+
+
+def _page(live: LiveShard) -> Reply:
+    """The shard page, rendered at the position its stream then starts from."""
+    model, reader, position = live.snapshot(page_model)
+    return _html(shard_page(model, reader, event_id(position), reader_token(reader), ASSETS))
+
+
+def _static(name: str) -> Reply:
+    found = FILES.get(name)
+    if found is None:
+        return _error(404, f"no static file {name!r}")
+    return Reply(
+        200, found.body, found.content_type, (("X-Content-Type-Options", "nosniff"),), _YEAR
+    )
+
+
 def respond(
     live: LiveShard, method: str, target: str, last_event_id: str | None = None
 ) -> Reply | Stream:
@@ -239,7 +287,27 @@ def _route(
     match segments:
         case [""]:
             _only(params)
-            return Reply(200, _PAGE, _HTML)
+            return _page(live)
+        case ["checks", name]:
+            _only(params)
+            found = live.check(name)
+            if found is None:
+                return _found(None, f"check named {name!r}")
+            return _html(check_page(found, ASSETS))
+        case ["alerts", name, key, opened]:
+            _only(params)
+            key, lsn = _group_key(key), _lsn(opened, "opening LSN")
+            episode = live.alert_chart(name, key, lsn)
+            if episode is None:
+                return _found(None, f"episode {name}/{key}/{lsn}")
+            return _html(episode_page(*episode, ASSETS))
+        case ["fragments", "timeline"]:
+            _only(params, "before")
+            before = _lsn(_required(params, "before"), "before")
+            return _html(timeline_page(live.timeline(before, PAGE_ROWS)))
+        case ["static", name]:
+            _only(params, "v")
+            return _static(name)
         case ["api", "shard"]:
             _only(params)
             return _json(live.shard())
@@ -262,8 +330,11 @@ def _route(
             lsn = _lsn(_required(params, "opening_lsn"), "opening LSN")
             return _found(live.series(name, key, lsn), f"episode {name}/{key}/{lsn}")
         case ["events"]:
-            _only(params, "after")
-            return Stream(_after(params.get("after"), last_event_id))
+            _only(params, "after", "reader")
+            reader = params.get("reader")
+            if reader is not None and not _TOKEN.fullmatch(reader):
+                raise _BadRequest(f"reader {reader!r} is not a token (1 to 16 hex digits)")
+            return Stream(_after(params.get("after"), last_event_id), reader)
     return _error(404, "no such route")
 
 
@@ -277,6 +348,8 @@ def _after(param: str | None, header: str | None) -> Position | None:
         return UNKNOWN if position is None else position
     if param is None:
         return None
+    if param == "":
+        return START  # the id of an empty view: before the first entry
     position = parse_event_id(param)
     if position is None:
         raise _BadRequest(f"after {param!r} is not an event id (offset-index)")
@@ -304,19 +377,19 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
         def answer(self, method: str) -> None:
             reply = respond(self.server.live, method, self.path, self.headers.get("Last-Event-ID"))
             if isinstance(reply, Stream):
-                self.stream(reply.after)
+                self.stream(reply.after, reply.reader)
                 return
             self.send_response(reply.status)
             self.send_header("Content-Type", reply.content_type)
             self.send_header("Content-Length", str(len(reply.body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", reply.cache)
             for name, value in reply.headers:
                 self.send_header(name, value)
             self.end_headers()
             if method != "HEAD":
                 self.wfile.write(reply.body)
 
-        def stream(self, after: Position | None) -> None:
+        def stream(self, after: Position | None, reader: str | None) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -332,6 +405,7 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
                     lambda event: write(sse_frame(event)),
                     coalesce=coalesce,
                     keepalive=keepalive,
+                    reader=reader,
                 )
             except ConnectionError, TimeoutError:
                 pass  # the client went away, or stopped reading: its thread ends here

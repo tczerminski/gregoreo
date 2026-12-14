@@ -1,0 +1,363 @@
+"""The time strips: an episode's lanes under its chart, a check's history by LSN
+(strips.py). From real stores' evidence, and from fixture evidence for what no
+store writes yet (PENDING, RESOLVING)."""
+
+import math
+import re
+from pathlib import Path
+
+import pytest
+
+from gregoreo.application.evidence import check, evidence
+from gregoreo.application.strips import (
+    episode_strip,
+    history_spans,
+    history_strip,
+    placed,
+    state_spans,
+    version_spans,
+    when,
+)
+from gregoreo.domain.checks import ThresholdCheck
+from tests.explain_store import TEMP, WALL, A, NanBuggy, Receipts, Switch, hot, nanny, tenant
+from tests.page_tools import segments
+from tests.stores import open_disk_store
+from tests.test_evidence import explored, only_episode
+
+
+@pytest.fixture
+def data(tmp_path) -> Path:
+    return tmp_path / "data"
+
+
+def explained(data: Path, name: str = "hot", config=None) -> dict:
+    with explored(data, config) as explorer:
+        episode = only_episode(explorer, name)
+        found = evidence(
+            explorer.view, name, episode.group_key, episode.opening_lsn, explorer.definition
+        )
+    assert found is not None
+    return found
+
+
+def assert_every_state_segment_has_text(svg: str) -> list[dict]:
+    """Colour is never the only carrier: each state segment has a word or a glyph,
+    and a title with an LSN."""
+    found = segments(svg)
+    assert found, "no segments"
+    for seg in found:
+        assert seg["text"].strip(), seg
+        assert seg["title"].strip(), seg
+    return found
+
+
+def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
+    """hot fired under 0.9 (not recorded in the config given), a config moved it
+    to 0.8 (recorded), then 0.5 resolved it."""
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+        store.append(A, 2_000, 0.85)
+        store.append(A, 3_000, 0.5)
+    found = explained(data, config=tenant(hot(0.8)))
+    old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
+    drawn = episode_strip(found, 0, 10_000, 800)
+    bands = re.findall(r'<g class="band"><title>([^<]*)</title><rect [^>]*fill="([^"]*)"', drawn)
+    assert [title for title, _ in bands] == [f"{old} · definition not recorded", new]
+    assert bands[0][1] == "url(#hatch-unknown)"  # not recorded: hatched
+    assert bands[1][1].startswith("#")  # a neutral hue
+    assert f"▲ @{hot().version[:8]}-&gt;@{hot(0.8).version[:8]}" in drawn
+    assert "definition not recorded" in drawn
+    states = assert_every_state_segment_has_text(drawn)
+    assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-ok"]
+    assert all("LSN" in s["title"] for s in states)
+
+
+def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data):
+    notifier = Switch(up=True)
+    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        notifier.up = False
+        store.append(A, 2_000, 0.5)
+        notifier.up = True
+        store.append(A, 3_000, 0.1)
+    found = explained(data)
+    drawn = episode_strip(found, 0, 10_000, 800)
+    marks = re.findall(r'<g class="mark"><title>([^<]*)</title>', drawn)
+    kinds = [m.split(" · ")[0].split(" ")[0] for m in marks]
+    assert "decision" in kinds and "delivered" in kinds
+    assert any(m.startswith("delivery failing") for m in marks)
+    assert any(m.startswith("delivery restored") for m in marks)
+    for mark in marks:
+        assert re.search(r"LSN \d+", mark), mark
+        assert "clock" in mark or "no time of its own" in mark, mark
+
+
+def test_a_quarantine_lays_frozen_over_the_firing_alert(data):
+    with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        store.append(A, 2_000, math.nan)
+    found = explained(data, "nanny", tenant(nanny()))
+    states = assert_every_state_segment_has_text(episode_strip(found, 0, 10_000, 800))
+    assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-frozen"]
+    assert "FROZEN" in states[-1]["title"] and "(derived)" in states[-1]["title"]
+
+
+def test_a_frozen_alert_closed_by_its_removal_ends_removed(data):
+    with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        store.append(A, 2_000, math.nan)
+    with open_disk_store(data, [], Receipts(), lambda: WALL):
+        pass
+    found = explained(data, "nanny")
+    spans = state_spans(found, placed(found), 0, 10_000)
+    assert [s.kind for s in spans] == ["ok", "firing", "frozen", "removed"]
+    assert spans[2].end == spans[3].start  # frozen until the removal closed it
+
+
+def test_a_version_change_keeps_the_alert_firing_in_the_state_lane(data):
+    """The removal a version change makes is not a closing: no "removed" segment."""
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL):
+        pass
+    found = explained(data)
+    spans = state_spans(found, placed(found), 0, 10_000)
+    assert [s.kind for s in spans] == ["ok", "firing"]  # one segment: it never stopped
+    bands = version_spans(found, placed(found), 10_000)
+    assert [b.kind for b in bands] == [f"hot@{hot().version}", f"hot@{hot(0.8).version}"]
+
+
+def test_a_check_dropped_by_config_ends_its_last_band_at_the_closing(data):
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [], Receipts(), lambda: WALL):
+        pass
+    found = explained(data)
+    [band] = version_spans(found, placed(found), 10_000)
+    assert band.end == 1_000  # placed at the last data time before the removal
+
+
+def fixture_evidence(*transitions: tuple[str, str, int]) -> dict:
+    """Evidence of fixture transitions (from, to, at): what a later branch's
+    PENDING and RESOLVING facts are expected to read as (a transition row
+    whose state is "pending" or "resolving")."""
+    rows = [
+        {
+            "kind": "transition",
+            "lsn": lsn,
+            "at": at,
+            "clock": "data",
+            "role": "cause",
+            "position": {"offset": lsn, "index": 0},
+            "identity": "cpu@v1",
+            "from": src,
+            "to": dst,
+            "cause": "sample",
+            "inputs": [{"labels": {"__name__": "cpu"}, "value": 0.9, "timestamp": at}],
+            "drop": None,
+        }
+        for lsn, (src, dst, at) in enumerate(transitions, start=1)
+    ]
+    opening = next(row for row in rows if row["to"] == "firing")
+    return {
+        "lsn": len(rows),
+        "check": "cpu",
+        "version": "v1",
+        "identity": "cpu@v1",
+        "definitions": {"cpu@v1": {"definition": None, "source": None, "note": "not recorded"}},
+        "group": {},
+        "group_key": "0" * 16,
+        "opened": {k: opening[k] for k in ("lsn", "at", "clock", "cause", "identity", "inputs")},
+        "closed": None,
+        "frozen_since": None,
+        "blocked_by": None,
+        "facts": rows,
+        "deliveries": [],
+        "pending": "recorded from the next release",
+    }
+
+
+def test_pending_and_resolving_draw_hatched_in_their_destinations_colour():
+    found = fixture_evidence(
+        ("ok", "pending", 100),
+        ("pending", "firing", 200),
+        ("firing", "resolving", 300),
+        ("resolving", "firing", 400),
+    )
+    drawn = episode_strip(found, 0, 500, 800)
+    states = assert_every_state_segment_has_text(drawn)
+    assert [s["class"] for s in states] == [
+        "seg s-ok",
+        "seg s-pending",
+        "seg s-firing",
+        "seg s-resolving",
+        "seg s-firing",
+    ]
+    assert states[1]["fill"] == "url(#hatch-pending)"
+    assert states[3]["fill"] == "url(#hatch-resolving)"
+    assert states[1]["text"] == "PENDING" and states[3]["text"] == "RESOLVING"
+
+
+def test_without_pending_facts_no_pending_segment_is_drawn(data):
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    drawn = episode_strip(explained(data), 0, 10_000, 800)
+    assert "s-pending" not in drawn and "s-resolving" not in drawn
+
+
+def test_when_says_the_clock_or_that_there_is_none():
+    assert when(None, None) == "no time of its own"
+    assert when(1_765_000_000_000, "wall") == "2025-12-06T05:46:40Z (wall clock, 1765000000000 ms)"
+
+
+# A check's history, by LSN.
+
+
+def answer_of(data: Path, name: str, config=None) -> dict:
+    with explored(data, config) as explorer:
+        found = check(explorer.view, name, explorer.definition)
+    assert found is not None
+    return found
+
+
+def test_a_checks_history_is_ok_firing_ok_by_lsn(data):
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        opened = store.append(A, 1_000, 0.95)
+        closed = store.append(A, 2_000, 0.5)
+    found = answer_of(data, "hot")
+    spans, lo, hi = history_spans(found)
+    assert [s.kind for s in spans] == ["ok", "firing", "ok"]
+    assert (spans[1].start, spans[1].end) == (opened, closed)
+    assert (lo, hi) == (found["periods"][0]["from"], found["lsn"] + 1)
+    drawn = history_strip(found, 800)
+    assert_every_state_segment_has_text(drawn)
+    assert 'class="mark change"' in drawn  # the config that made it live
+    assert "by LSN" in drawn
+
+
+def test_a_quarantined_check_is_frozen_to_now_and_a_dead_one_dead(data):
+    with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        store.append(A, 2_000, math.nan)
+    spans, _, _ = history_spans(answer_of(data, "nanny"))
+    assert [s.kind for s in spans] == ["ok", "firing", "frozen"]
+    assert "quarantined" in spans[-1].title
+    with open_disk_store(data, [], Receipts(), lambda: WALL):
+        pass
+    found = answer_of(data, "nanny")
+    spans, _, _ = history_spans(found)
+    assert [s.kind for s in spans] == ["ok", "firing", "frozen", "dead"]
+    assert_every_state_segment_has_text(history_strip(found, 800))
+
+
+def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant():
+    """A quarantine whose closing config changed no check of this name (a
+    subscribed identity's) ends where its fact is: no fact of the check says
+    when it ended, and none is invented."""
+    found = {
+        "lsn": 20,
+        "name": "cpu",
+        "section": "dead",
+        "periods": [],
+        "episodes": [],
+        "facts": [
+            {
+                "kind": "check_quarantined",
+                "lsn": 10,
+                "at": 1,
+                "clock": "wall",
+                "identity": "cpu@v9",
+                "failed_lsn": 9,
+                "failure": None,
+                "error": "E: x",
+            }
+        ],
+    }
+    spans, lo, hi = history_spans(found)
+    assert [(s.kind, s.start, s.end) for s in spans] == [("frozen", 10, 11), ("dead", 11, 21)]
+
+
+def test_a_version_change_is_one_live_period_and_a_marker(data):
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL):
+        pass
+    moved = ThresholdCheck("hot", TEMP, 0.8, independent_by=["host"])
+    with open_disk_store(data, [moved], Receipts(), lambda: WALL):
+        pass
+    found = answer_of(data, "hot")
+    spans, _, _ = history_spans(found)
+    assert [s.kind for s in spans] == ["ok"]
+    assert history_strip(found, 800).count('class="mark change"') == 2
+
+
+def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two():
+    """FROZEN from 200 to 300 laid over FIRING from 100 to 500: FIRING, FROZEN,
+    FIRING again, as a quarantine closed by a later config would read."""
+    found = fixture_evidence(("ok", "firing", 100), ("firing", "ok", 500))
+    quarantine = {
+        "kind": "check_quarantined",
+        "lsn": 2,
+        "at": 7,
+        "clock": "wall",
+        "role": "cause",
+        "position": {"offset": 2, "index": 0},
+        "identity": "cpu@v1",
+        "failed_lsn": 2,
+        "failure": {"lsn": 2, "labels": {}, "timestamp": 200, "value": 1.0},
+        "error": "E: x",
+    }
+    leader = {
+        "kind": "ha_leader_changed",
+        "lsn": 3,
+        "at": 300,
+        "clock": "data",
+        "role": "context",
+        "position": {"offset": 3, "index": 0},
+        "cluster": "eu",
+        "previous": "a",
+        "leader": "b",
+        "sample": None,
+    }
+    closing = {**found["facts"][1], "lsn": 4}
+    found["facts"] = [found["facts"][0], quarantine, leader, closing]
+    found["frozen_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
+    spans = state_spans(found, placed(found), 0, 1_000)
+    assert [(s.kind, s.start, s.end) for s in spans] == [
+        ("ok", 0, 100),
+        ("firing", 100, 200),
+        ("frozen", 200, 300),
+        ("firing", 300, 500),
+        ("ok", 500, 1_000),
+    ]
+    drawn = episode_strip(found, 0, 1_000, 800)
+    assert "HA leader a -&gt; b (context)" in drawn
+    assert_every_state_segment_has_text(drawn)
+
+
+def test_a_check_firing_in_two_overlapping_groups_is_one_firing_span():
+    found = {
+        "lsn": 30,
+        "name": "cpu",
+        "section": "live",
+        "periods": [{"from": 1, "to": None}],
+        "episodes": [
+            {"group": {"host": "a"}, "opened": {"lsn": 5}, "closed": {"lsn": 20}},
+            {"group": {"host": "a"}, "opened": {"lsn": 20}, "closed": None},
+        ],
+        "facts": [],
+    }
+    spans, _, _ = history_spans(found)
+    # Closed and reopened at one LSN by the same group: one segment, not two.
+    assert [(s.kind, s.start, s.end) for s in spans] == [("ok", 1, 5), ("firing", 5, 31)]
+
+
+def test_a_span_that_starts_under_the_frozen_one_keeps_only_its_tail():
+    from gregoreo.application.strips import Span, _overlay
+
+    spans = [Span(0, 250, "firing", "f"), Span(250, 1_000, "ok", "o")]
+    laid = _overlay(spans, Span(200, 300, "frozen", "z"))
+    assert [(s.kind, s.start, s.end) for s in laid] == [
+        ("firing", 0, 200),
+        ("frozen", 200, 300),
+        ("ok", 300, 1_000),
+    ]

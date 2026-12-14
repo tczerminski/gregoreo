@@ -65,11 +65,25 @@ follower can't start mid-file) or the deltas the view's poller keeps (this).
 
 What an event carries is rendered by `render_delta` (the folded entries)
 and `render_reset` (the shard whole), both called under the lock with the
-view: `delta_text` and `reset_text` here, JSON lines, until the page renders
-HTML fragments in their place. The stream itself only frames
+view, and `render_reader` (the reader state): `delta_text`, `reset_text` and
+`reader_text` here, JSON lines; `query` gives the page's HTML fragments in
+their place (application/fragments.py). The stream itself only frames
 (infrastructure/query_http.py).
+
+The reader state. Besides the audit's entries, a client shows how this
+process follows the shard (`shard`'s `reader`: caught up, and why following
+stopped). It changes without an entry: a follower meets damage, the poller
+fails. Each tick compares it with the last, and a change wakes the
+followers, which send a `reader` event, named by the position they are at
+(it moves nothing). A client says which state it shows by `reader_token`, a
+hash of it: a stream started with another token is sent the state at once,
+so a change between a page's render and its stream's connect is not lost.
+Options were a counter of changes (a restarted process counts from zero
+again, and could match a page's stale number) or a hash of the state
+(this), which means the same in any process.
 """
 
+import hashlib
 import json
 import logging
 import re
@@ -148,9 +162,10 @@ def parse_event_id(text: str) -> Position | None:
 @dataclass(frozen=True)
 class Event:
     """What the stream sends: `delta` (entries folded after the client's
-    position) or `reset` (the shard whole), up to `position`."""
+    position) or `reset` (the shard whole), up to `position`; or `reader` (the
+    reader state, at the client's position)."""
 
-    kind: Literal["delta", "reset"]
+    kind: Literal["delta", "reset", "reader"]
     position: Position
     data: str
 
@@ -170,6 +185,7 @@ class PolledLog(SeriesLog, Protocol):
 
 type RenderDelta = Callable[[ShardView, Sequence[Row]], str]
 type RenderReset = Callable[[ShardView], str]
+type RenderReader = Callable[[Json], str]
 
 
 def _line(answer: Json) -> str:
@@ -185,6 +201,18 @@ def delta_text(view: ShardView, rows: Sequence[Row]) -> str:
 def reset_text(view: ShardView) -> str:
     """The shard answer (evidence.py, `shard`), on one line."""
     return _line(shard(view))
+
+
+def reader_text(reader: Json) -> str:
+    """The reader state, on one line."""
+    return _line(reader)
+
+
+def reader_token(reader: Json) -> str:
+    """16 hex digits naming a reader state: equal states, equal tokens, in any
+    process (a hash of its canonical JSON)."""
+    canonical = json.dumps(reader, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
 def _wall_ms() -> int:
@@ -208,6 +236,7 @@ class LiveShard:
         kept_rows: int = KEPT_ROWS,
         render_delta: RenderDelta = delta_text,
         render_reset: RenderReset = reset_text,
+        render_reader: RenderReader = reader_text,
         clock_ms: Callable[[], int] = _wall_ms,
     ) -> None:
         self._explorer = explorer
@@ -215,6 +244,7 @@ class LiveShard:
         self._writes_per_poll = writes_per_poll
         self._render_delta = render_delta
         self._render_reset = render_reset
+        self._render_reader = render_reader
         self._clock_ms = clock_ms
         self._lock = threading.Lock()
         # Notified by every tick that folded something, and by stop.
@@ -229,6 +259,10 @@ class LiveShard:
         self._halt = threading.Event()
         self._followers = 0
         self._poller_failure: str | None = None
+        # The reader state the followers last heard of, and how many times it
+        # changed: a follower that saw another count sends it.
+        self._reader_seen = self._reader()
+        self._reader_changes = 0
 
     @property
     def position(self) -> Position:
@@ -283,6 +317,7 @@ class LiveShard:
                 self._forget()
                 self._changed.notify_all()
                 raise
+            self._note_reader()
             if rows:
                 if live:
                     self._keep(tuple(rows))
@@ -329,6 +364,7 @@ class LiveShard:
                 logger.exception("query's poller stopped")
                 with self._lock:
                     self._poller_failure = f"{type(error).__name__}: {error}"
+                    self._note_reader()
                 return
             if not behind:
                 self._halt.wait(interval)
@@ -341,18 +377,38 @@ class LiveShard:
 
     # The answers: the evidence contract's, built under the lock.
 
+    def _reader(self) -> Json:
+        """How this process follows the shard (under the lock)."""
+        return {
+            "caught_up": self._explorer.caught_up,
+            "audit_problem": self._explorer.problem,
+            "series_problem": self._series.problem,
+            "poller_failure": self._poller_failure,
+        }
+
+    def _note_reader(self) -> None:
+        """Wake the followers if the reader state changed (under the lock)."""
+        now = self._reader()
+        if now != self._reader_seen:
+            self._reader_seen = now
+            self._reader_changes += 1
+            self._changed.notify_all()
+
     def shard(self) -> Json:
         """The shard answer, and `reader`: how this process follows the shard
         (caught up, and why following stopped, if it did)."""
         with self._lock:
             answer = shard(self._explorer.view)
-            answer["reader"] = {
-                "caught_up": self._explorer.caught_up,
-                "audit_problem": self._explorer.problem,
-                "series_problem": self._series.problem,
-                "poller_failure": self._poller_failure,
-            }
+            answer["reader"] = self._reader()
             return answer
+
+    def snapshot[T](self, build: Callable[[ShardView], T]) -> tuple[T, Json, Position]:
+        """`build(view)`, the reader state and the view's position, all as of one
+        moment: what a page is rendered from, and the position its stream
+        starts at, so nothing between the render and the stream is lost."""
+        with self._lock:
+            view = self._explorer.view
+            return build(view), self._reader(), view.position
 
     def check(self, name: str) -> Json | None:
         with self._lock:
@@ -372,14 +428,20 @@ class LiveShard:
         """The episode's chart (chart.py, `episode_chart`) through the series cache,
         with the `lsn` of the evidence it was placed by; None for no such
         episode. Asked for, never computed per delta."""
+        found = self.alert_chart(name, group_key, opening_lsn)
+        return None if found is None else found[1]
+
+    def alert_chart(self, name: str, group_key: str, opening_lsn: int) -> tuple[Json, Json] | None:
+        """The episode's evidence and its chart (as `series`), the chart placed by
+        that very evidence: what the alert page draws. None for no such episode."""
         with self._lock:
             found = evidence(
                 self._explorer.view, name, group_key, opening_lsn, self._explorer.definition
             )
-            lsn = self._explorer.view.lsn
         if found is None:
             return None
-        return {"lsn": lsn, **episode_chart(self._series, found, self._clock_ms())}
+        chart = episode_chart(self._series, found, self._clock_ms())
+        return found, {"lsn": found["lsn"], **chart}
 
     # The stream.
 
@@ -411,6 +473,7 @@ class LiveShard:
         *,
         coalesce: float = COALESCE_S,
         keepalive: float = KEEPALIVE_S,
+        reader: str | None = None,
     ) -> None:
         """Send a client at `after` (now, with None) what it lacks, then each change,
         until `stop`. `send(None)` is a keepalive, every `keepalive` seconds
@@ -432,10 +495,17 @@ class LiveShard:
         coalescing; a wait on top would only make it later. Options were
         enforcing the window after every send (a lagging client lags more)
         or this.
+
+        `reader`: the `reader_token` of the reader state the client shows; None
+        for the current one. Another is sent the current state at once, and
+        every client each change of it after (module docstring).
         """
         with self._lock:
             self._followers += 1
             position = self._explorer.view.position if after is None else after
+            told = self._reader_changes
+            if reader is not None and reader != reader_token(self._reader()):
+                told = -1
         try:
             while not self._halt.is_set():
                 event = self.changes_after(position)
@@ -443,10 +513,18 @@ class LiveShard:
                     send(event)
                     position = event.position
                     continue
+                with self._lock:
+                    changes, state = self._reader_changes, self._reader()
+                if changes != told:
+                    send(Event("reader", position, self._render_reader(state)))
+                    told = changes
+                    continue
                 with self._changed:
                     moved = self._changed.wait_for(
-                        lambda at=position: (
-                            self._halt.is_set() or self._explorer.view.position != at
+                        lambda at=position, seen=told: (
+                            self._halt.is_set()
+                            or self._explorer.view.position != at
+                            or self._reader_changes != seen
                         ),
                         keepalive,
                     )

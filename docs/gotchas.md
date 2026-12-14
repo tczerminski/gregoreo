@@ -718,6 +718,30 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   ADR [0042](adr/0042-local-recovery.md) ("`gregoreo verify`");
   `tests/test_verify.py`.
 
+### An episode's strip places configs and quarantines at a data time they don't carry
+
+- **You might expect:** each fact on an episode's time strip at its own time.
+- **What happens:** the strip's axis is the chart's, data time. A config, a
+  delivery or a removal carries wall time (or none), so it is placed at the
+  data time of the last data-clocked fact before it in audit order; a
+  quarantine at its failing sample's time. A version change made while no
+  sample arrived is then zero data-time wide (drawn 1 px), and so is a
+  quarantine the check's removal ended at once. Each mark's title gives its
+  own time and clock.
+- **Why:** data time can lie far from wall time (a backfill, a skewed
+  producer); plotting both on one axis would put a config hours away from
+  the decisions it changed. Audit order is the truth about order.
+- **Where:** `gregoreo/application/strips.py` (module docstring).
+
+### A check's history strip is by LSN, not by time
+
+- **You might expect:** a check's history over hours, like the mockup.
+- **What happens:** its x axis is the LSN, from the check's first fact to the
+  view's last. Busy periods (many samples) are wide, quiet ones narrow.
+- **Why:** it mixes configs and quarantines (wall time) with decisions (data
+  time); only the LSN orders them all truly.
+- **Where:** `gregoreo/application/strips.py`.
+
 ## Testing gregoreo
 
 Surprises met while testing gregoreo itself. They matter to anyone writing a
@@ -732,6 +756,17 @@ test here, and to the Rust port, which is tested against this version.
   condition hold by construction (here: kill at once, with no sleep) instead
   of guessing a margin. Narrowing a margin only makes the flake rarer.
 - **Where:** `tests/test_kill9.py`.
+
+### A follower registered is not a follower waiting
+
+- **What happens:** `LiveShard.follow` counts itself in `followers` before it
+  first checks for changes and parks in its wait. A test that writes as soon
+  as `followers == 1` can land its first writes in that check: they are sent
+  at once as a catch-up, not coalesced, and a "one event" test flakes.
+- **What to do:** wait until the follower is parked: `Parked`, a condition
+  that says so from inside `wait_for`, under the lock the wait releases.
+- **Where:** `tests/test_live_stream.py`
+  (`test_fifty_writes_within_the_window_arrive_as_one_event`).
 
 ### `kill -9` does not lose unsynced data
 

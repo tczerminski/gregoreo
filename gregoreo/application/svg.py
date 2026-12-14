@@ -1,0 +1,348 @@
+"""The page's pictures as SVG text: the palette, a chart of an episode's series,
+and the decimation that keeps it the size of its pixels, not of its samples.
+
+Pure functions, strings in and out: every value written is escaped (`esc`),
+labels and titles included, so a label like `<script>` is text wherever it
+lands. Nothing here reads a clock or a file; the evidence and the chart
+answer (evidence.py, chart.py) are the only inputs.
+
+Why SVG written by hand on the server, not a charting library in the
+browser: the core is standard library only, and the page must say what the
+evidence says, nothing a client could compute differently. Options were a
+JS chart library (a second dependency to vendor and pin, and the chart's
+logic in another language, untested by these tests), a canvas drawn by our
+own JS (no text in the DOM: titles, tests and screen readers see nothing),
+or SVG built here (this): the picture is a string a test can read, and
+every mark carries its `<title>`.
+
+Colour carries state, the same everywhere (strips, badges, sections), and
+is never the only carrier: every state mark also has a word or a glyph, so
+the page reads in greyscale and with red-green colour blindness. The
+colours (decided 2026-12-13): OK green, FIRING red, quarantine and frozen
+yellow, PENDING hatched red (on its way to FIRING), RESOLVING hatched green
+(on its way to OK). Each text colour on the dark background, and the dark
+background as text on each fill, meets WCAG AA (4.5:1 for normal text):
+`contrast` computes it, and a test holds every pair used to it.
+"""
+
+import html
+import math
+from collections.abc import Iterable, Sequence
+
+BACKGROUND = "#0b1020"
+PANEL = "#131a33"
+TEXT = "#c8d3f5"
+MUTED = "#7a88b8"
+LINE = "#7dcfff"
+RED = "#ff6b8b"
+GREEN = "#9ece6a"
+YELLOW = "#e0af68"
+ORANGE = "#ff9e64"
+
+STATE_COLOURS: dict[str, str] = {
+    "ok": GREEN,
+    "firing": RED,
+    "frozen": YELLOW,
+    "pending": RED,
+    "resolving": GREEN,
+}
+"""A state's colour. PENDING and RESOLVING share their destination's colour,
+hatched (`HATCHED`): the hatch says "on its way", the hue says where to."""
+
+HATCHED = frozenset({"pending", "resolving"})
+
+STATE_LABELS: dict[str, str] = {
+    "ok": "OK",
+    "firing": "FIRING",
+    "frozen": "FROZEN",
+    "pending": "PENDING",
+    "resolving": "RESOLVING",
+    "removed": "removed",
+    "dead": "dead",
+}
+"""The word each state segment carries, when it fits."""
+
+STATE_GLYPHS: dict[str, str] = {
+    "ok": "○",
+    "firing": "●",
+    "frozen": "◐",
+    "pending": "◔",
+    "resolving": "◕",
+    "removed": "×",
+    "dead": "–",
+}
+"""The glyph a segment too narrow for its word carries instead: the state is
+never told by colour alone."""
+
+NEUTRAL_HUES = ("#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5")
+"""Definition versions' bands: blue, purple, cyan, lavender, cycled. Never a
+state colour (no red, green, yellow or orange), so a version is never read
+as a state; the band's text says which version it is."""
+
+PROBLEM = ORANGE
+"""An open problem that is not a state (a failing delivery): its own colour,
+apart from FIRING's red."""
+
+GLYPH_WIDTH = 7.0
+"""Width of one character of the 11 px monospace the strips use, in px: what
+decides whether a segment's word fits or it carries its glyph."""
+
+
+def esc(value: object) -> str:
+    """Any value as text safe inside an element or a quoted attribute: `&`, `<`,
+    `>`, `"` and `'` escaped. The one escape the page uses; nothing is written
+    without it."""
+    return html.escape(str(value), quote=True)
+
+
+def contrast(foreground: str, background: str) -> float:
+    """The WCAG 2 contrast ratio of two `#rrggbb` colours, from 1 to 21."""
+
+    def luminance(colour: str) -> float:
+        channels = [int(colour[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    high, low = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def defs() -> str:
+    """The hatches: one per hatched state, and a neutral one for a definition
+    not recorded. Each page that draws a strip writes them once."""
+    patterns = [_hatch(f"hatch-{state}", STATE_COLOURS[state]) for state in sorted(HATCHED)] + [
+        _hatch("hatch-unknown", MUTED)
+    ]
+    return f"<defs>{''.join(patterns)}</defs>"
+
+
+def _hatch(name: str, colour: str) -> str:
+    return (
+        f'<pattern id="{name}" width="6" height="6" patternUnits="userSpaceOnUse"'
+        ' patternTransform="rotate(45)">'
+        f'<rect width="6" height="6" fill="{BACKGROUND}"/>'
+        f'<rect width="3" height="6" fill="{colour}"/></pattern>'
+    )
+
+
+def state_fill(state: str) -> str:
+    """A state's fill: its colour, or its hatch."""
+    if state in HATCHED:
+        return f"url(#hatch-{state})"
+    return STATE_COLOURS.get(state, PANEL)
+
+
+def label_fits(label: str, width: float) -> bool:
+    return len(label) * GLYPH_WIDTH + 4 <= width
+
+
+def segment(
+    state: str, x: float, y: float, width: float, height: float, title: str, label: str = ""
+) -> str:
+    """One state segment: its rect, its `<title>`, and its word, or its glyph when
+    the word doesn't fit. A hatched state's text sits on a dark chip (text
+    on stripes has no contrast to speak of); a solid state's is dark on
+    its colour."""
+    word = label or STATE_LABELS.get(state, state)
+    text = word if label_fits(word, width) else STATE_GLYPHS.get(state, "?")
+    middle = y + height / 2 + 4
+    colour = STATE_COLOURS.get(state)
+    if colour is None:
+        ink, chip = TEXT, ""
+    elif state in HATCHED:
+        chip_width = len(text) * GLYPH_WIDTH + 4
+        chip = (
+            f'<rect x="{_n(x + 1)}" y="{_n(y + 2)}" width="{_n(chip_width)}"'
+            f' height="{_n(height - 4)}" fill="{BACKGROUND}"/>'
+        )
+        ink = colour
+    else:
+        ink, chip = BACKGROUND, ""
+    return (
+        f'<g class="seg s-{esc(state)}"><title>{esc(title)}</title>'
+        f'<rect x="{_n(x)}" y="{_n(y)}" width="{_n(max(width, 1.0))}" height="{_n(height)}"'
+        f' fill="{state_fill(state)}"/>{chip}'
+        f'<text x="{_n(x + 3)}" y="{_n(middle)}" fill="{ink}">{esc(text)}</text></g>'
+    )
+
+
+def _n(value: float) -> str:
+    """A coordinate, to a tenth of a pixel: shorter text, the same picture."""
+    rounded = round(value, 1)
+    return str(int(rounded)) if rounded == int(rounded) else str(rounded)
+
+
+# Decimation.
+
+
+def decimate(
+    points: Sequence[tuple[int, float]],
+    columns: int,
+    start: int | None = None,
+    end: int | None = None,
+) -> list[tuple[int, float]]:
+    """At most 4 points per pixel column (M4): in each column of [start, end)
+    (the points' own span by default), the first, the lowest, the highest and
+    the last, in time order.
+
+    Why M4 and not one point per column or an average: the peak is usually
+    why the alert fired, and an average or every n-th point would draw a
+    line that never crossed the threshold it crossed. The first and last
+    keep the line joining its neighbours where it really does; the min and
+    max keep every excursion. So the global min and max always survive, and
+    a million points draw as at most 4 × columns. Options were LTTB (a
+    shape-preserving pick of one point per bucket, which may still drop a
+    one-sample spike), min-max alone (the joins between columns jump), or
+    this.
+
+    `points` are time-ordered and finite (the chart splits a series at NaN
+    and the infinities before it decimates, chart_svg).
+    """
+    if columns <= 0 or not points:
+        return []
+    lo = points[0][0] if start is None else start
+    hi = points[-1][0] if end is None else end
+    span = max(hi - lo, 1)
+    kept: list[tuple[int, float]] = []
+    bucket: list[tuple[int, float]] = []
+    current = None
+    for point in points:
+        column = min(max((point[0] - lo) * columns // span, 0), columns - 1)
+        if column != current:
+            kept += _m4(bucket)
+            bucket, current = [], column
+        bucket.append(point)
+    kept += _m4(bucket)
+    return kept
+
+
+def _m4(bucket: list[tuple[int, float]]) -> list[tuple[int, float]]:
+    if len(bucket) <= 4:
+        return bucket
+    low = min(range(len(bucket)), key=lambda i: bucket[i][1])
+    high = max(range(len(bucket)), key=lambda i: bucket[i][1])
+    return [bucket[i] for i in sorted({0, low, high, len(bucket) - 1})]
+
+
+# The chart.
+
+
+def finite_runs(points: Iterable[Sequence[object]]) -> tuple[list[list[tuple[int, float]]], int]:
+    """The chart answer's points split into runs of finite values, and how many
+    were not (NaN or an infinity, as "NaN", "+Inf", "-Inf": facts.py's rule):
+    a staleness marker is a gap in the line, not a point on it."""
+    runs: list[list[tuple[int, float]]] = []
+    run: list[tuple[int, float]] = []
+    skipped = 0
+    for timestamp, value in points:
+        if isinstance(value, int | float) and math.isfinite(value):
+            run.append((int(timestamp), float(value)))  # type: ignore[arg-type]
+            continue
+        skipped += 1
+        if run:
+            runs.append(run)
+            run = []
+    if run:
+        runs.append(run)
+    return runs, skipped
+
+
+def chart_svg(
+    window: dict,
+    width: int,
+    height: int,
+    *,
+    thresholds: Sequence[tuple[int, int, float, str]] = (),
+    markers: Sequence[tuple[int, float, str, str]] = (),
+    shade: tuple[int, int] | None = None,
+) -> str:
+    """An episode's chart (chart.py's answer: `start`, `end`, `points`, `note`)
+    as an SVG `width` × `height`.
+
+    `thresholds`: (from, to, value, title) dashed lines, one per definition
+    version that has a recorded threshold, over the time it held.
+    `markers`: (timestamp, value, state, title) decisions, a dot each in its
+    state's colour. `shade`: (from, to), the time the alert fired. Every
+    point is placed by data time on [start, end), the axis the strip under
+    it shares (strips.py).
+    """
+    start, end = window["start"], window["end"]
+    runs, skipped = finite_runs(window["points"])
+    values = [v for run in runs for _, v in run]
+    values += [value for _, _, value, _ in thresholds]
+    values += [value for _, value, _, _ in markers]
+    low, high = (min(values), max(values)) if values else (0.0, 1.0)
+    if high == low:
+        low, high = low - 1.0, high + 1.0
+    pad = (high - low) * 0.08
+    low, high = low - pad, high + pad
+    top, bottom = 8.0, height - 18.0
+
+    def x(t: int) -> float:
+        return (t - start) * width / max(end - start, 1)
+
+    def y(v: float) -> float:
+        return bottom - (v - low) * (bottom - top) / (high - low)
+
+    parts = [
+        f'<svg class="chart" viewBox="0 0 {width} {height}" width="100%"'
+        f' role="img" aria-labelledby="chart-title" font-family="monospace" font-size="11">',
+        f'<title id="chart-title">{esc(_chart_title(window, skipped))}</title>',
+        f'<rect width="{width}" height="{height}" fill="{PANEL}"/>',
+    ]
+    if shade is not None:
+        x0, x1 = x(max(shade[0], start)), x(min(shade[1], end))
+        parts.append(
+            f'<rect class="firing-span" x="{_n(x0)}" y="0" width="{_n(max(x1 - x0, 1))}"'
+            f' height="{height}" fill="{RED}" fill-opacity="0.1"/>'
+        )
+    for t0, t1, value, title in thresholds:
+        parts.append(
+            f'<g class="threshold"><title>{esc(title)}</title>'
+            f'<line x1="{_n(x(max(t0, start)))}" y1="{_n(y(value))}"'
+            f' x2="{_n(x(min(t1, end)))}" y2="{_n(y(value))}"'
+            f' stroke="{RED}" stroke-dasharray="4 3"/></g>'
+        )
+    for run in runs:
+        kept = decimate(run, width, start, end)
+        line = " ".join(f"{_n(x(t))},{_n(y(v))}" for t, v in kept)
+        parts.append(
+            f'<polyline class="series" fill="none" stroke="{LINE}" stroke-width="1.5"'
+            f' points="{line}"/>'
+        )
+    for t, value, state, title in markers:
+        colour = STATE_COLOURS.get(state, TEXT)
+        parts.append(
+            f'<g class="marker"><title>{esc(title)}</title>'
+            f'<circle cx="{_n(x(t))}" cy="{_n(y(value))}" r="3.5" fill="{colour}"'
+            f' stroke="{BACKGROUND}"/></g>'
+        )
+    parts.append(
+        f'<text x="2" y="{_n(top + 4)}" fill="{MUTED}">{esc(_value_text(high))}</text>'
+        f'<text x="2" y="{_n(bottom)}" fill="{MUTED}">{esc(_value_text(low))}</text>'
+    )
+    if window.get("note"):
+        parts.append(
+            f'<text class="note" x="8" y="{_n(height / 2)}" fill="{YELLOW}">'
+            f"{esc(window['note'])}</text>"
+        )
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def _chart_title(window: dict, skipped: int) -> str:
+    series = window.get("series")
+    named = "no series" if series is None else _labels_text(series)
+    count = len(window["points"])
+    gaps = f", {skipped} not finite (gaps)" if skipped else ""
+    return f"{named}: {count} samples in data time [{window['start']}, {window['end']}){gaps}"
+
+
+def _labels_text(labels: dict) -> str:
+    name = labels.get("__name__", "")
+    rest = ",".join(f'{k}="{v}"' for k, v in labels.items() if k != "__name__")
+    return f"{name}{{{rest}}}"
+
+
+def _value_text(value: float) -> str:
+    return f"{value:.6g}"
