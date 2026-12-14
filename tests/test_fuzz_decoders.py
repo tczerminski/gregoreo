@@ -10,16 +10,20 @@ import dataclasses
 import functools
 import hashlib
 import itertools
+import json
 import random
 import struct
 import zlib
 from compression import zstd
 from email.message import Message
 
+import pytest
 import zstandard
 from hypothesis import assume, event, example, given, settings
 from hypothesis import strategies as st
 
+from gregoreo import open_live_shard
+from gregoreo.application.live_shard import event_id, parse_event_id
 from gregoreo.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -132,6 +136,7 @@ from gregoreo.infrastructure.event_log import (
 from gregoreo.infrastructure.http_ingest import Refused, TextParser, normalize_labels
 from gregoreo.infrastructure.http_ingest import decode_write_request as decode_request
 from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.query_http import Stream, respond
 from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
 from gregoreo.infrastructure.remote_write import decode as decode_write_request
 from gregoreo.infrastructure.snappy import SnappyError, decompress
@@ -160,7 +165,9 @@ from gregoreo.infrastructure.wal import (
     encode_record,
     parse_records,
 )
+from tests.explain_store import WALL, A, Receipts, hot
 from tests.rw_reference import encode_write_request
+from tests.stores import open_disk_store
 from tests.test_compacted import (
     LOG,
     _closed_segment,
@@ -2202,3 +2209,89 @@ def test_a_group_written_as_prometheus_writes_it_parses_back(pairs):
     newlines, commas, braces), written as /status writes a series."""
     labels = Labels.of(pairs)
     assert parse_group(series_text(labels)) == (group_key(labels), labels)
+
+
+# `query`'s URLs: a path and a query string from anyone. Every target is
+# answered 200, 400, 404 or 405 with a JSON body (the stream route aside),
+# never 500 and never an exception: the parser is the first thing a request
+# meets, and a bug in it would be a 500 for a typo.
+
+_ROUTE_WORDS = st.sampled_from(
+    ["", "api", "shard", "checks", "alerts", "timeline", "series", "events", "hot", "cold"]
+    + ["%", "%2F", "%zz", "%C5", "%C5%BC", "+", "ż", "1", "01", "-1", "1-0", "?", "#", "."]
+)
+_PARAM_NAMES = st.sampled_from(
+    ["before", "limit", "check", "group_key", "opening_lsn", "after", "x", "", "%zz", "lim%69t"]
+)
+_PARAM_VALUES = st.one_of(
+    st.integers(-5, 2_000).map(str),
+    st.sampled_from(["", "hot", "%", "%zz", "+", "1-0", "9" * 25, "0123456789abcdef"]),
+    st.text(max_size=8),
+)
+
+
+@pytest.fixture(scope="module")
+def query_live(tmp_path_factory):
+    """A LiveShard over a store with an open alert, folded."""
+    data = tmp_path_factory.mktemp("query") / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with open_live_shard(data, None, clock_ms=lambda: WALL) as live:
+        live.tick()
+        yield live
+
+
+@st.composite
+def _targets(draw) -> str:
+    """A target shaped like the routes: words, keys and LSNs, odd escapes, params."""
+    segments = draw(st.lists(st.one_of(_ROUTE_WORDS, st.text(max_size=6)), max_size=6))
+    target = draw(st.sampled_from(["/", "", "//"])) + "/".join(segments)
+    if draw(st.booleans()):
+        pairs = draw(st.lists(st.tuples(_PARAM_NAMES, _PARAM_VALUES), max_size=4))
+        target += "?" + "&".join(
+            name + draw(st.sampled_from(["=", "", "=="])) + value for name, value in pairs
+        )
+    return target
+
+
+def _answered_within_the_four(live, method: str, target: str, last_event_id) -> None:
+    answer = respond(live, method, target, last_event_id)
+    if isinstance(answer, Stream):
+        assert method == "GET"
+        return
+    assert answer.status in (200, 400, 404, 405)
+    if answer.content_type.startswith("application/json"):
+        body = json.loads(answer.body)
+        assert ("error" in body) == (answer.status != 200)
+    else:
+        assert answer.status == 200
+
+
+@given(st.text(), st.one_of(st.none(), st.text()))
+@example("/api/checks/%", None)
+@example("/api/timeline?limit=99999999999999999999999999", None)
+@example("/events", "1-0\n")
+def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_event_id):
+    _answered_within_the_four(query_live, "GET", target, last_event_id)
+
+
+@given(
+    _targets(),
+    st.sampled_from(["GET", "GET", "GET", "POST", "HEAD", "DELETE"]),
+    st.one_of(
+        st.none(), st.text(max_size=12), st.from_regex(r"[0-9]{1,4}-[0-9]{1,3}", fullmatch=True)
+    ),
+)
+def test_any_route_shaped_target_is_answered_200_400_404_or_405(
+    query_live, target, method, last_event_id
+):
+    _answered_within_the_four(query_live, method, target, last_event_id)
+
+
+@given(st.text())
+@example("0-0")
+@example("12-3")
+def test_an_event_id_parses_to_the_position_it_writes_or_is_none(text):
+    position = parse_event_id(text)
+    if position is not None:
+        assert event_id(position) == text

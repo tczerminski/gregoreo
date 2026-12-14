@@ -80,6 +80,7 @@ def test_an_empty_view_holds_nothing_and_is_before_the_first_lsn():
     view = ShardView()
     assert view.lsn == -1
     assert view.offset == -1
+    assert view.position == (-1, -1)
     assert view.checks() == {}
     assert view.episodes("cpu") == []
     assert view.check_facts("cpu") == ()
@@ -95,6 +96,20 @@ def test_lsn_and_offset_are_the_last_entry_applied():
     view.apply(config(3, "cpu@v1"), 40)
     view.apply(firing(7), 41)
     assert (view.lsn, view.offset) == (7, 41)
+
+
+def test_the_position_is_the_last_entry_applied_its_write_and_its_place_in_it():
+    """(offset, index): what `query`'s live stream names an event by, unique per
+    entry where an LSN and an offset each are not (a write holds several
+    entries, and one LSN several of them)."""
+    view = CheckedView()
+    view.apply(config(3, "cpu@v1"), 40)
+    assert view.position == (40, 0)
+    view.apply(firing(7), 41)
+    view.apply(DeliveryRestoredEntry(8, DeliveryRestored(1)), 41)
+    assert view.position == (41, 1)
+    view.apply(DeliveryRestoredEntry(9, DeliveryRestored(2)), 60)
+    assert view.position == (60, 0)
 
 
 # group_key.

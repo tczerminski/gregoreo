@@ -100,6 +100,10 @@ class AuditFollower:
         self.last_offsets: list[int] = []
         """For the entries the last `poll` returned, the LSN of the first record
         of the write each is in (the same for every entry of one write)."""
+        self.behind = True
+        """Whether whole writes may wait unread: the last `poll` stopped at its
+        `max_writes`, or none has run yet. False once a poll reached the file's
+        end, found no file, or stopped on a `problem`."""
 
     @property
     def lsn(self) -> int:
@@ -115,9 +119,21 @@ class AuditFollower:
         """
         return self._problem
 
-    def poll(self) -> list[AuditEntry]:
-        """The entries of the whole writes appended since the last poll, in file order."""
+    def poll(self, max_writes: int | None = None) -> list[AuditEntry]:
+        """The entries of the whole writes appended since the last poll, in file order;
+        at most `max_writes` (a positive count) writes of them, all with None.
+
+        Why a bound: `query` folds what a poll returns under the lock its
+        readers share, and its first poll is the whole audit, which only
+        grows. Bounded, the first catch-up is a run of short folds with the
+        readers served between them (`behind` says one stopped at the
+        bound). A poll stops only at a write's end, where the next one goes
+        on as after any whole write. Options were a bound in bytes (a write
+        can't be cut, so a byte bound is a write bound rounded up) or in
+        writes (this: a write is what the fold applies at once).
+        """
         self.last_offsets = []
+        self.behind = False
         if self._problem is not None:
             return []
         known = self._log_id is not None
@@ -126,7 +142,7 @@ class AuditFollower:
         verdict: str | None = None
         self._checkpoint = copy.copy(self._scanner)
         try:
-            self._read(known, entries, offsets)
+            self._read(known, entries, offsets, max_writes)
         except FileNotFoundError:
             # Not there yet is the writer's first start still to come; gone
             # after it was read is a file somebody deleted (gregoreo never does).
@@ -159,6 +175,7 @@ class AuditFollower:
         known: bool,
         entries: list[AuditEntry],
         offsets: list[int],
+        max_writes: int | None,
     ) -> None:
         anchor_lsn, anchor_type, anchor_payload = self._anchor
         if known and self._medium.size(AUDIT) < anchor_lsn + HEADER_SIZE + len(anchor_payload):
@@ -173,6 +190,7 @@ class AuditFollower:
                 self._check_header(first[1], first[2], 0)
             found_anchor = False
             write_start = self._offset
+            writes = 0
             for lsn, rtype, payload in file.follow(anchor_lsn if known else 0):
                 end = lsn + HEADER_SIZE + len(payload)
                 if lsn == 0:  # the header
@@ -192,6 +210,10 @@ class AuditFollower:
                     self._offset = end
                     self._anchor = (lsn, rtype, payload)
                     self._checkpoint = copy.copy(self._scanner)
+                    writes += 1
+                    if writes == max_writes:
+                        self.behind = True
+                        break
             if known and not found_anchor:
                 raise _Changed("audit.log is shorter than what was already read")
         finally:

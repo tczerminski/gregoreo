@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from gregoreo.application import Notifier, TimeSeriesStore
 from gregoreo.application.chart import Layout, went
 from gregoreo.application.explorer import Explorer
+from gregoreo.application.live_shard import LiveShard
 from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
 from gregoreo.config import Config, Retention
 from gregoreo.domain import Projection
@@ -195,6 +196,26 @@ def open_series_cache(
         cache = SeriesCache(LogFollower(medium), cache_bytes)
         cache.poll()
         yield cache
+
+
+@contextmanager
+def open_live_shard(
+    data: str | os.PathLike,
+    config: Config | None,
+    cache_bytes: int = DEFAULT_CACHE_BYTES,
+    **options,
+) -> Iterator[LiveShard]:
+    """The `LiveShard` a `query` process serves (application/live_shard.py): an
+    `open_explorer` and an `open_series_cache` of `data`, both read-only and
+    without a lock, closed when the block ends.
+
+    The series cache is folded before it is given; the audit is folded by
+    the first `tick`s, a bounded chunk each (live_shard.py says why the two
+    differ). `options` are LiveShard's (`writes_per_poll`, `kept_deltas`,
+    the renderers, `clock_ms`). `data` must be a directory, as for both.
+    """
+    with open_explorer(data, config) as explorer, open_series_cache(data, cache_bytes) as cache:
+        yield LiveShard(explorer, cache, **options)
 
 
 class LogKeptMoving(Exception):

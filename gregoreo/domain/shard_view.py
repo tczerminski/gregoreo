@@ -201,6 +201,17 @@ class ShardView:
         """The audit offset of the last write applied; -1 before the first."""
         return self._offset
 
+    @property
+    def position(self) -> tuple[int, int]:
+        """(offset, index) of the last entry applied: its write's offset in
+        audit.log and its place in that write; (-1, -1) before the first.
+
+        Unique per entry and growing with the file, which neither the LSN
+        (a write holds the entries of several, and one LSN several entries)
+        nor the offset (shared by a write's entries) is: what `query`'s live
+        stream names its events by, so a reconnect resumes exactly."""
+        return (self._offset, self._index)
+
     def apply(self, entry: AuditEntry, offset: int) -> None:
         """Fold one entry, read from the write at `offset` of audit.log."""
         # Entries of one write share its offset; their index tells them apart.

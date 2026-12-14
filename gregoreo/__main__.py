@@ -1,6 +1,7 @@
 """`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`,
-`python -m gregoreo verify --data <dir> [--config <dir>]` and
-`python -m gregoreo explain <check> --data <dir> [...]`.
+`python -m gregoreo verify --data <dir> [--config <dir>]`,
+`python -m gregoreo explain <check> --data <dir> [...]` and
+`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 tenant's config from `--config` (`load_config`), its log on a `DiskMedium` in
@@ -84,6 +85,22 @@ identity, else a note saying it is not recorded. Exit codes:
   shrank): one line on stderr, nothing on stdout, since an answer from the
   part before the damage could miss what closed an alert.
 - 70 for any other OSError opening the data (EIO), as for `ingest`.
+
+`query --data DIR [--config DIR] [--host 127.0.0.1] [--port 9091]
+[--cache-bytes N]` serves the shard explorer's API and live stream
+(infrastructure/query_http.py) from the audit and the log in `--data`,
+read-only and without a lock, as `explain` and `verify` read: it starts
+whether `ingest` runs or not, and before `ingest` ever wrote. `--config`
+gives definitions, as for `explain`; `--cache-bytes` bounds the decoded
+cold segments the series cache keeps (256 MiB by default). It prints
+`gregoreo listening on HOST:PORT` once bound, as `ingest` does. Exit codes:
+- 0 after SIGTERM or SIGINT.
+- 2 for unusable arguments: a `--data` missing or not a directory, a bad
+  `--config`, a negative `--cache-bytes`, a port that can't be had.
+- 70 for any other OSError opening the data (EIO), as for `ingest`.
+- 1, with Python's traceback, for anything else.
+A damaged audit or log is not an exit: `query` keeps what it folded and
+says why it stopped following in `/api/shard`'s `reader`.
 """
 
 import argparse
@@ -92,16 +109,25 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
-from gregoreo import LogKeptMoving, LogNotCreated, open_explorer, open_tenant_store, verify_log
+from gregoreo import (
+    LogKeptMoving,
+    LogNotCreated,
+    open_explorer,
+    open_live_shard,
+    open_tenant_store,
+    verify_log,
+)
 from gregoreo import explain_cli as explain_text
 from gregoreo.application.delivery import Refusing
 from gregoreo.application.evidence import check as check_answer
 from gregoreo.application.evidence import evidence
 from gregoreo.application.explorer import Explorer
+from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES
 from gregoreo.config import Config, load_config
 from gregoreo.domain.episodes import Episode
 from gregoreo.domain.labels import Labels
@@ -109,6 +135,7 @@ from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.infrastructure.http_ingest import serve
+from gregoreo.infrastructure.query_http import DEFAULT_PORT, serve_query
 from gregoreo.infrastructure.status import series_text
 from gregoreo.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.wal import WalCorrupted
@@ -157,6 +184,17 @@ def main(
     why.add_argument("--data", required=True, help="the data directory")
     why.add_argument("--config", help="the tenant's config: definitions of what runs")
     why.add_argument("--json", action="store_true", help="print the answer as JSON")
+    query = commands.add_parser("query", help="serve the shard explorer's API, read-only")
+    query.add_argument("--data", required=True, help="the data directory")
+    query.add_argument("--config", help="the tenant's config: definitions of what runs")
+    query.add_argument("--host", default="127.0.0.1")
+    query.add_argument("--port", type=int, default=DEFAULT_PORT, help="0 for any free port")
+    query.add_argument(
+        "--cache-bytes",
+        type=_byte_count,
+        default=DEFAULT_CACHE_BYTES,
+        help="decoded cold segments kept in memory, in bytes (default 256 MiB)",
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "verify":
@@ -164,6 +202,8 @@ def main(
             print(_verify(Path(args.data), config))
         elif args.command == "explain":
             print(_explain(args))
+        elif args.command == "query":
+            _query(args, on_signal)
         else:
             _ingest(Path(args.config), Path(args.data), args.host, args.port, on_signal)
     except _Refused as refusal:
@@ -300,6 +340,41 @@ def _answer(
             1,
         )
     return explain_text.as_json(answer) if as_json else explain_text.episode(answer)
+
+
+def _byte_count(text: str) -> int:
+    """`--cache-bytes`: a count of bytes, 0 or more (argparse's error otherwise)."""
+    count = int(text)  # a ValueError is argparse's "invalid _byte_count value"
+    if count < 0:
+        raise argparse.ArgumentTypeError(f"{text} is negative")
+    return count
+
+
+def _query(args: argparse.Namespace, on_signal: Callable[[int, Any], object]) -> None:
+    """Serve the shard in `--data` until a signal; or a refusal before binding."""
+    config = None if args.config is None else _config(Path(args.config))
+    data = Path(args.data)
+    with ExitStack() as opened:
+        try:
+            live = opened.enter_context(open_live_shard(data, config, args.cache_bytes))
+        except OSError as error:
+            # Opening the media (missing, not a directory, EACCES: 2) or the
+            # series cache's first fold failing under them (EIO: 70); the
+            # followers turn their own read errors into a problem, not this.
+            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+        bound = False
+
+        def ready(server: HTTPServer) -> None:
+            nonlocal bound
+            bound = True
+            _ready(server, on_signal)
+
+        try:
+            serve_query(live, args.host, args.port, ready)
+        except OSError as error:
+            if bound:
+                raise
+            raise _Refused(f"cannot listen on {args.host}:{args.port}: {_reason(error)}") from None
 
 
 def _grouping(episodes: Sequence[Episode]) -> str:

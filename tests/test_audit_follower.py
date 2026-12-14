@@ -516,3 +516,59 @@ def test_the_last_record_returned_gone_without_a_shrink_sets_problem(tmp_path):
     assert follower.poll() == []
     assert follower.problem is not None
     assert follower.lsn == 2
+
+
+# A bounded poll: the first catch-up in chunks.
+
+
+def test_a_bounded_poll_returns_at_most_that_many_whole_writes_and_says_it_is_behind(tmp_path):
+    """`query`'s poller folds a long audit a few writes at a time, so the lock the
+    readers share is never held for the whole file. Each chunk ends at a write
+    boundary, and the next poll goes on from there: nothing twice, nothing lost."""
+    medium, audit = _writer(tmp_path)
+    follower = _reader(tmp_path)
+    assert follower.behind  # nothing read yet: whatever is there is still to come
+    for i in range(5):
+        audit.append(_facts(10 * (i + 1), 2))
+    first = follower.poll(max_writes=2)
+    assert _lsns(first) == [10, 11, 20, 21]
+    assert follower.behind
+    assert follower.last_offsets[0] == follower.last_offsets[1] < follower.last_offsets[2]
+    assert _lsns(follower.poll(max_writes=2)) == [30, 31, 40, 41]
+    assert follower.behind
+    assert _lsns(follower.poll(max_writes=2)) == [50, 51]
+    assert not follower.behind  # stopped by the file's end, not the bound
+    assert follower.poll(max_writes=2) == []
+    assert not follower.behind
+    audit.append(_facts(60))
+    assert _lsns(follower.poll()) == [60]
+    assert not follower.behind
+    medium.close()
+
+
+def test_a_bounded_poll_that_ends_exactly_at_the_files_end_is_behind_once(tmp_path):
+    """The bound reached is "maybe more": the next poll finds out, and is empty."""
+    medium, audit = _writer(tmp_path)
+    follower = _reader(tmp_path)
+    audit.append(_facts(1))
+    audit.append(_facts(2))
+    assert _lsns(follower.poll(max_writes=2)) == [1, 2]
+    assert follower.behind
+    assert follower.poll(max_writes=2) == []
+    assert not follower.behind
+    medium.close()
+
+
+def test_a_bounded_poll_of_a_missing_file_or_a_problem_is_not_behind(tmp_path):
+    follower = _reader(tmp_path)
+    assert follower.poll(max_writes=1) == []
+    assert not follower.behind  # no audit.log yet: nothing waits
+    medium, audit = _writer(tmp_path)
+    audit.append(_facts(1))
+    audit.append(_facts(2))
+    assert _lsns(follower.poll(max_writes=1)) == [1]
+    medium.close()
+    os.remove(os.path.join(tmp_path, AUDIT))
+    assert follower.poll(max_writes=1) == []
+    assert follower.problem == "audit.log is gone"
+    assert not follower.behind  # stopped: nothing more will be read

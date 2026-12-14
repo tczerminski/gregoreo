@@ -25,11 +25,12 @@ class AuditSource(Protocol):
     """Whole audit writes as they arrive: what `AuditFollower` gives."""
 
     last_offsets: Sequence[int]
+    behind: bool
 
     @property
     def problem(self) -> str | None: ...
 
-    def poll(self) -> list[AuditEntry]: ...
+    def poll(self, max_writes: int | None = None) -> list[AuditEntry]: ...
 
 
 class Explorer:
@@ -58,11 +59,22 @@ class Explorer:
     def problem(self) -> str | None:
         return self._source.problem
 
-    def refresh(self) -> None:
-        """Fold every whole write appended since the last refresh."""
-        entries = self._source.poll()
+    @property
+    def caught_up(self) -> bool:
+        """Whether the last refresh folded every whole write there was: False
+        before the first, and after one that stopped at its `max_writes`."""
+        return not self._source.behind
+
+    def refresh(self, max_writes: int | None = None) -> list[tuple[tuple[int, int], AuditEntry]]:
+        """Fold the whole writes appended since the last refresh, at most
+        `max_writes` of them (all with None); each entry folded, with its
+        place in audit.log, the view's `position` once it was applied."""
+        entries = self._source.poll(max_writes)
+        folded = []
         for entry, offset in zip(entries, self._source.last_offsets, strict=True):
             self.view.apply(entry, offset)
+            folded.append((self.view.position, entry))
+        return folded
 
     def definition(self, identity: str) -> Mapping[str, object] | None:
         """The definition of the config's check whose identity is `identity`
