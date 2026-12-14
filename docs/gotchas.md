@@ -809,9 +809,52 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   recorded at its time, if any: on a flapping series it is the closing of
   the episode before, linked to its fact. A test holds the rows equal to
   the engine's over the series' every sample.
+- **Under a `Duration` debounce** the chart's answer reaches back only the
+  debounce's span, which starts one sample into the wait: the page reads
+  one more window as long before it (`chart.lead_window`,
+  `LiveShard.lead_in`) for the diagram, and the chart's answer stays as it
+  is. A fold that still starts inside the wait (the samples read begin
+  after it) is not drawn at all: its edge would say PEND where the audit
+  says FIRING, and the section says "no opening diagram" instead.
 - **Why:** a replay from the first sample reads the series' whole history
   for every page view.
-- **Where:** `fold` and `_start` in `gregoreo/application/marbles.py`.
+- **Where:** `fold`, `_start` and `diagrams` (the honesty guard) in
+  `gregoreo/application/marbles.py`.
+
+### A row's history strip shows each column's worst state, not every flap
+
+- **You might expect:** a check row's strip to draw every episode, so
+  counting its red segments counts its flaps.
+- **What happens:** the strip is bucketed: at most 63 columns over the
+  page's shared axis, each the worst state of its LSNs (FROZEN, then
+  FIRING, then OK, then dead), and a 12-unit cap at the end in the state
+  now. A check that flapped 240 times in a stretch shows that stretch red
+  throughout. Every row of a page shares one axis, so a row that began
+  later starts with dead columns (no config ran it yet). On the shard
+  page the axis ends just past the checks' newest fact, not at the
+  header's LSN: an entry that touches no check (a leader change, a
+  compaction) moves no strip. The strip fills its cell, stretched, so it
+  carries no glyph: the state is its colour, its height (taller is worse)
+  and its title.
+- **Why:** a segment per span grew the checks section without bound (342 KB
+  at 240 flaps, re-sent with every decision), and the state now was a
+  sliver at the end. Bucketed, a row is at most 64 segments; the check's
+  page lists every episode.
+- **Where:** `row_strip`, `columns` and `shared_axis` in
+  `gregoreo/application/strips.py`.
+
+### An open alert's line can stop mid-chart
+
+- **You might expect:** an open alert's series line to reach the chart's
+  right edge.
+- **What happens:** an open episode's chart runs to the newest sample the
+  log holds (any series'); a series that went quiet before that ends where
+  its own samples do. The chart says so: a muted `last sample HH:MM:SS
+  data` at the line's end, and a hatched band from there to the edge.
+- **Why:** cutting the window at the series' own last sample would hide how
+  long the alert has stayed open since; drawing the line on would invent
+  samples.
+- **Where:** `_no_samples` in `gregoreo/application/svg.py`.
 
 ### The shard timeline shows only the shard's own facts
 

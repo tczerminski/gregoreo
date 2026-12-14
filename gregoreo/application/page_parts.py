@@ -212,6 +212,34 @@ def time_html(at: int | None, clock: str | None) -> str:
     )
 
 
+def duration_text(ms: int) -> str:
+    """A span of time, coarsest two units: 3d 4h, 2h 5m, 4m 30s, 12s, 250 ms."""
+    if ms < 1_000:
+        return f"{ms} ms"
+    seconds = ms // 1_000
+    units = (("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1))
+    parts = []
+    for name, size in units:
+        if seconds >= size or parts:
+            parts.append(f"{seconds // size}{name}")
+            seconds %= size
+        if len(parts) == 2:
+            break
+    return " ".join(parts)
+
+
+def age_html(since: int, now: int) -> str:
+    """How long something has been as it is, in data time: from `since` to
+    `now` (`3m 10s data`), the whole start time and its clock in its title."""
+    ms = max(now - since, 0)
+    iso = iso_time(since)
+    return (
+        f'<time data-clock="data" datetime="PT{ms / 1000:g}S"'
+        f' title="since {esc(iso)} · {esc(CLOCKS["data"])}">'
+        f"{icon(CLOCK_ICONS['data'])}{esc(duration_text(ms))} data</time>"
+    )
+
+
 # A fact's row.
 
 

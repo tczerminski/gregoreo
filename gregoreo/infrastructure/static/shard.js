@@ -86,12 +86,47 @@ document.addEventListener("htmx:beforeRequest", function (event) {
 // open alert) whose words differ from the ones it replaced, or that is new.
 // The rows are compared by text, section by section, around each
 // out-of-band swap; a row of a section no delta touched is not looked at.
-// Nothing is marked on load: a fresh page has no "before". Options were the
-// server marking what changed (a delta then differs from a fresh render,
-// which the page's equivalence test forbids) or no mark at all (a number
-// that changes in a dense table goes unseen).
+// Nothing is marked on load: a fresh page has no "before". Under reduced
+// motion nothing is marked, and no timer runs. Options were the server
+// marking what changed (a delta then differs from a fresh render, which the
+// page's equivalence test forbids) or no mark at all (a number that changes
+// in a dense table goes unseen).
 var CHANGED_MS = 1200;
 var shownBefore = {};
+
+function stillPage() {
+  return matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+// A keyed row's view-transition-name, from its key: the same key, the same
+// name, so the browser moves the row from its old place to its new one when
+// a swap replaces it (`match-element` pairs an element with itself only).
+// Keys hold anything a label can (`/`, `<`, a 200-character host), and a name
+// must be a CSS identifier: so the name is a hash of the key, two 32-bit
+// FNV-1a hashes with different seeds, written in base 36. Options were
+// escaping the key (CSS.escape: long names, and keys a hundred characters
+// long are names a hundred characters long) or this: 64 bits make a
+// collision on one page far less likely than any row's own fault.
+function fnv(text, seed) {
+  var hash = seed >>> 0;
+  for (var i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+function nameRows(root) {
+  Array.prototype.forEach.call(root.querySelectorAll("[data-key]"), function (row) {
+    var key = row.getAttribute("data-key");
+    row.style.viewTransitionName = "k-" + fnv(key, 2166136261) + "-" + fnv(key, 33554467);
+  });
+}
+
+// The script is deferred: the rows are all in by DOMContentLoaded.
+document.addEventListener("DOMContentLoaded", function () {
+  nameRows(document);
+});
 
 document.addEventListener("htmx:oobBeforeSwap", function (event) {
   var target = event.detail && event.detail.target;
@@ -106,16 +141,22 @@ document.addEventListener("htmx:oobBeforeSwap", function (event) {
 });
 
 document.addEventListener("htmx:oobAfterSwap", function () {
+  var still = stillPage();
   Object.keys(shownBefore).forEach(function (id) {
     var section = document.getElementById(id);
     var rows = shownBefore[id];
-    Array.prototype.forEach.call(section ? section.querySelectorAll("[data-key]") : [], function (row) {
-      if (rows[row.getAttribute("data-key")] !== row.textContent) {
-        row.setAttribute("data-changed", "");
-        setTimeout(function () {
-          row.removeAttribute("data-changed");
-        }, CHANGED_MS);
+    if (!section) {
+      return;
+    }
+    nameRows(section);
+    Array.prototype.forEach.call(section.querySelectorAll("[data-key]"), function (row) {
+      if (still || rows[row.getAttribute("data-key")] === row.textContent) {
+        return;
       }
+      row.setAttribute("data-changed", "");
+      setTimeout(function () {
+        row.removeAttribute("data-changed");
+      }, CHANGED_MS);
     });
   });
   shownBefore = {};

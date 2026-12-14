@@ -16,7 +16,7 @@ from gregoreo.application.svg import esc
 # reader asks for in #timeline-older, and the button for the next one.
 
 RUN_KINDS = frozenset({"delivery_failing", "delivery_restored"})
-MIN_RUN = 4
+TIMELINE_RUN = 4
 """Rows of a failing/restored run collapsed into one: two pairs or more. One
 pair reads as two plain rows; past that, a flapping notifier fills the
 timeline with the same two lines."""
@@ -24,7 +24,7 @@ timeline with the same two lines."""
 
 def blocks(kinds: Sequence[str]) -> list[tuple[int, int]]:
     """[start, end) of each block of a list of rows, by their kinds: a run of
-    MIN_RUN or more rows alternating delivery failing and restored is one
+    TIMELINE_RUN or more rows alternating delivery failing and restored is one
     block (collapsed); any other row is a block of its own."""
     out = []
     i = 0
@@ -37,7 +37,7 @@ def blocks(kinds: Sequence[str]) -> list[tuple[int, int]]:
             and kinds[j] != kinds[j - 1]
         ):
             j += 1
-        if j - i < MIN_RUN:
+        if j - i < TIMELINE_RUN:
             j = i + 1
         out.append((i, j))
         i = j

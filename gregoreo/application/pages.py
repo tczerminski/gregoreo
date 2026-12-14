@@ -22,7 +22,7 @@ per page (a second kind of delta, for pages read once) or this.
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from gregoreo.application.fact_text import title, words
 from gregoreo.application.facts import Json
@@ -30,10 +30,12 @@ from gregoreo.application.marbles import diagrams
 from gregoreo.application.page_parts import (
     BARE,
     Assets,
+    age_html,
     alert_href,
     badge,
     check_href,
     document,
+    duration_text,
     fact_row,
     group_text,
     header,
@@ -41,12 +43,12 @@ from gregoreo.application.page_parts import (
     screen_text,
     time_html,
 )
+from gregoreo.application.row_strips import reach, row_strip
 from gregoreo.application.strips import (
     episode_strip,
     groups,
     history_spans,
     placed,
-    row_strip,
     state_spans,
     version_spans,
 )
@@ -60,8 +62,8 @@ Drawn at its own width, its 11-unit text is 11 px on that screen; the wide
 chart scaled down to it would be 5 px."""
 PHONE_HEIGHT = 180
 ROW_STRIP = 240
-"""A series row's history strip, in its own units: drawn at the cell's width."""
-MIN_RUN = 3
+"""A series row's history strip, in its own units: stretched to its cell's width."""
+EPISODE_RUN = 3
 """Resolved episodes of one series shown as one collapsed line from this many:
 two read as two lines; past that, a flapping series fills the page."""
 STATES = ("ok", "pending", "firing", "resolving", "frozen", "removed", "dead")
@@ -177,11 +179,40 @@ def _charts(evidence: Json, chart: Json, start: int, end: int) -> str:
     window["points"] = [p for p in chart["points"] if start <= p[0] < end]
     thresholds, markers, shade = _chart_marks(evidence, end)
     marks = {"thresholds": thresholds, "markers": markers, "shade": shade}
+    marks["open_end"] = evidence["closed"] is None
     wide = chart_svg(window, CHART_WIDTH, CHART_HEIGHT, ident="chart-wide", **marks)
     narrow = chart_svg(window, PHONE_WIDTH, PHONE_HEIGHT, ident="chart-narrow", **marks)
     return (
-        f'<section id="chart"><div class="chart-wide">{wide}</div>'
-        f'<div class="chart-narrow">{narrow}</div></section>'
+        f'<section id="chart"><div class="wide">{wide}</div>'
+        f'<div class="narrow">{narrow}</div></section>'
+    )
+
+
+def _changed_inside(evidence: Json, start: int, end: int) -> bool:
+    """Whether a config changed the episode's version inside [start, end): the
+    only case its strip draws a version lane. Two definitions known is not
+    enough (one may be the identity before the window)."""
+    return any(
+        start <= t < end
+        for t, row in placed(evidence)
+        if row["kind"] == "config_applied"
+        and row.get("change") is not None
+        and row["change"]["from"] != row["change"]["to"]
+    )
+
+
+def _strips(evidence: Json, start: int, end: int) -> str:
+    """The time strip under each layout of the chart, on its plot's edges: the
+    wide one under the wide chart, the phone's (its text 11 px on a phone)
+    under the phone's."""
+    versions = _changed_inside(evidence, start, end)
+    wide = episode_strip(evidence, start, end, CHART_WIDTH, versions=versions, ident="strip-wide")
+    narrow = episode_strip(
+        evidence, start, end, PHONE_WIDTH, versions=versions, ident="strip-narrow"
+    )
+    return (
+        f'<section id="strip"><div class="wide">{wide}</div><div class="narrow">{narrow}</div>'
+        f"{_legend(evidence, start, end)}</section>"
     )
 
 
@@ -260,13 +291,21 @@ def episode_page(
     evidence: Json,
     chart: Json,
     assets: Assets = BARE,
-    decisions: Mapping[int, int] = {},
+    *,
+    decisions: Mapping[int, tuple[int, int]] = {},
     newest: int | None = None,
+    lead: Sequence[Sequence[object]] = (),
 ) -> str:
     """An alert's episode: why it fired, who knows, what happened to it.
-    `decisions`: its series' other decisions, by data time (marbles.py's
-    `decisions_of`), for the diagram's neighbours; `newest`: the newest
-    sample time the log holds, where an open episode's chart ends."""
+
+    By keyword, as `query` gives them: `decisions`, its series' other
+    decisions by data time (marbles.py's `decisions_of`), for the diagram's
+    neighbours; `newest`, the newest sample time the log holds, where an
+    open episode's chart ends (left out: the chart answer's own end, which
+    may reach past the log's newest sample, `fitted`); `lead`, the series'
+    samples before the chart's window (chart.py's `lead_window`), where a
+    diagram's wait may begin. Left out, a diagram that needs them is not
+    drawn (marbles.py, the honesty guard)."""
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
     heading = (
         f'<h1><span class="name" title="{esc(evidence["identity"])}">{esc(evidence["check"])}'
@@ -275,16 +314,14 @@ def episode_page(
         + "</h1>"
     )
     start, end = fitted(evidence, chart, newest)
-    versions = len(evidence["definitions"]) > 1
-    strip = episode_strip(evidence, start, end, CHART_WIDTH, versions=versions)
     body = (
         _as_of(assets, evidence["lsn"]) + f'<main class="alert">{heading}<div class="cards">'
         f"{_why(evidence, href)}{_since(evidence)}"
         f"{_who_knows(evidence, href)}{_check_card(evidence)}</div>"
         f"{_charts(evidence, chart, start, end)}"
-        f'<section id="strip">{strip}{_legend(evidence, start, end)}</section>'
+        f"{_strips(evidence, start, end)}"
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
-        f"{diagrams(evidence, chart, href, decisions)}</section>"
+        f"{diagrams(evidence, [*lead, *chart['points']], decisions)}</section>"
         f'<section id="facts"><h2>facts · {len(evidence["facts"])}</h2><ol class="facts">'
         + "".join(_fact(row) for row in evidence["facts"])
         + f"</ol></section>{_definitions(evidence['definitions'])}</main>"
@@ -293,22 +330,6 @@ def episode_page(
 
 
 # The check page.
-
-
-def duration_text(ms: int) -> str:
-    """A span of time, coarsest two units: 3d 4h, 2h 5m, 4m 30s, 12s, 250 ms."""
-    if ms < 1_000:
-        return f"{ms} ms"
-    seconds = ms // 1_000
-    units = (("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1))
-    parts = []
-    for name, size in units:
-        if seconds >= size or parts:
-            parts.append(f"{seconds // size}{name}")
-            seconds %= size
-        if len(parts) == 2:
-            break
-    return " ".join(parts)
 
 
 def _lasted(opened: Json, closed: Json) -> str:
@@ -331,10 +352,41 @@ def check_state(check: Json) -> tuple[str, int]:
     return state, count
 
 
-def _series_rows(check: Json) -> str:
+FLAP_WINDOW = 600_000
+"""A series flaps when it opened FLAP_MIN episodes or more within this much
+data time (ten minutes) up to its last opening."""
+FLAP_MIN = 3
+
+
+def _flapping(episodes: list[Json]) -> str:
+    """`×N / 10 min` when the series opened FLAP_MIN or more episodes in the ten
+    minutes of data time up to its last opening; an empty cell otherwise. Data
+    time: openings are decided by samples (a config's announcement carries
+    one too), and a backfill's ten minutes are its samples' own."""
+    opened = [e["opened"]["at"] for e in episodes if e["opened"]["clock"] == "data"]
+    recent = [t for t in opened if t >= max(opened, default=0) - FLAP_WINDOW]
+    # The cell is there either way: the row's columns stay aligned.
+    flaps = len(recent) >= FLAP_MIN
+    said = f"×{len(recent)} / 10 min" if flaps else ""
+    title = f' title="opened {len(recent)} times in 10 minutes of data time"' if flaps else ""
+    return f'<div class="flap"{title}>{said}</div>'
+
+
+def _last_change(episodes: list[Json]) -> int:
+    """The data time of the series' last edge: its last opening, or its last
+    closing by a sample."""
+    ends = [e["opened"]["at"] for e in episodes]
+    ends += [e["closed"]["at"] for e in episodes if e["closed"] and e["closed"]["clock"] == "data"]
+    return max(ends)
+
+
+def _series_rows(check: Json, newest: int) -> str:
     """A row per series the check fired for: its state (its strip's last
-    segment) and its history strip."""
+    segment) and for how long (its age: from its last edge to `newest`, in
+    data time), whether it flaps, and its history strip, on the axis every
+    row shares (from the check's first fact to the answer's LSN)."""
     rows = []
+    axis = (reach(check)[0], check["lsn"] + 1)
     for group, episodes in groups(check):
         spans, _, _ = history_spans(check, episodes)
         state = spans[-1].kind
@@ -344,7 +396,9 @@ def _series_rows(check: Json) -> str:
             f' title="{esc(group_text(group))}">'
             f'<div class="name">{esc(screen_text(group_text(group)))}</div>'
             f'<div class="state">{badge(state)}</div>'
-            f'<div class="history">{row_strip(check, ROW_STRIP, episodes)}</div></li>'
+            f'<div class="age">{age_html(_last_change(episodes), newest)}</div>'
+            f"{_flapping(episodes)}"
+            f'<div class="history">{row_strip(check, ROW_STRIP, axis, episodes)}</div></li>'
         )
     body = (
         f'<ul class="rows series">{"".join(rows)}</ul>'
@@ -374,22 +428,34 @@ def _episode(check: Json, e: Json, frozen: bool) -> str:
     )
 
 
+def _each(closed: list[Json]) -> str:
+    """How long each episode of a run lasted (`each 15s`, or its range), by
+    data time: those closed by a sample only."""
+    lasted = sorted(
+        e["closed"]["at"] - e["opened"]["at"]
+        for e in closed
+        if e["opened"]["clock"] == e["closed"]["clock"] == "data"
+    )
+    said = " to ".join(dict.fromkeys(duration_text(ms) for ms in lasted[:1] + lasted[-1:]))
+    return f'<div class="lasted">each {esc(said)}</div>' if said else ""
+
+
 def _episodes(check: Json) -> str:
     """Open episodes first, then each series' closed ones, newest first; a run
-    of MIN_RUN or more of one series is one line that opens to them all."""
+    of EPISODE_RUN or more of one series is one line that opens to them all."""
     frozen = check["section"] == "quarantined"
     items = [_episode(check, e, frozen) for e in check["episodes"] if e["closed"] is None]
     for group, episodes in groups(check):
         closed = [e for e in reversed(episodes) if e["closed"] is not None]
         lines = [_episode(check, e, frozen) for e in closed]
-        if len(closed) >= MIN_RUN:
+        if len(closed) >= EPISODE_RUN:
             first, last = closed[-1]["opened"], closed[0]["opened"]
             lines = [
                 f'<li class="run"><details><summary>{badge("resolved")}'
                 f'<div class="name">{esc(screen_text(group_text(group)))}'
                 f" <b>×{len(closed)}</b></div>"
                 f'<div class="when">{time_html(first["at"], first["clock"])} –'
-                f" {time_html(last['at'], last['clock'])}</div></summary>"
+                f" {time_html(last['at'], last['clock'])}</div>{_each(closed)}</summary>"
                 f'<ol class="rows">{"".join(lines)}</ol></details></li>'
             ]
         items += lines
@@ -401,18 +467,44 @@ def _episodes(check: Json) -> str:
     return f'<section id="episodes"><h2>episodes · {len(check["episodes"])}</h2>{body}</section>'
 
 
-def check_page(check: Json, assets: Assets = BARE) -> str:
+def summary(check: Json) -> str:
+    """What the check watches, in a check file's terms: `> 0.9 on temp, per
+    host`, from its newest recorded threshold definition; nothing for
+    another type or none recorded."""
+    found = [
+        entry["definition"]
+        for entry in check["definitions"].values()
+        if (entry["definition"] or {}).get("type") == "threshold"
+    ]
+    if not found:
+        return ""
+    definition = found[-1]
+    matcher = definition["matcher"]
+    rest = ",".join(f'{k}="{v}"' for k, v in matcher.items() if k != "__name__")
+    selector = matcher.get("__name__", "") + (f"{{{rest}}}" if rest else "")
+    per = ", ".join(definition.get("independent_by") or ())
+    said = f"> {float(definition['threshold']):g} on {selector}" + (f", per {per}" if per else "")
+    return f'<span class="sub">{esc(said)}</span>'
+
+
+def check_page(check: Json, assets: Assets = BARE, *, newest: int | None = None) -> str:
     """A check: its state, its series, its episodes, its definitions and its own
-    facts, newest first."""
+    facts, newest first (each with its id, `f-LSN`, which the shard page's
+    quarantine banner links to). `newest`: the newest sample time the log
+    holds, where the series' ages end (left out: the check's own last
+    data-time edge)."""
     state, count = check_state(check)
     runs = check["live_identity"] or "no config runs it"
+    episodes = check["episodes"]
+    now = max([newest or 0, *(_last_change([e]) for e in episodes)])
     body = (
         _as_of(assets, check["lsn"])
         + f'<main class="check"><h1><span class="name" title="{esc(runs)}">'
-        f"{esc(check['name'])}</span>{badge(state, count if state == 'firing' else None)}</h1>"
-        f"{_series_rows(check)}{_episodes(check)}{_definitions(check['definitions'])}"
+        f"{esc(check['name'])}</span>{badge(state, count if state == 'firing' else None)}"
+        f"{summary(check)}</h1>"
+        f"{_series_rows(check, now)}{_episodes(check)}{_definitions(check['definitions'])}"
         f'<section id="audit"><h2>facts · {len(check["facts"])}</h2><ol class="facts">'
-        + "".join(fact_row(row) for row in reversed(check["facts"]))
+        + "".join(fact_row(row, f"f-{row['lsn']}") for row in reversed(check["facts"]))
         + "</ol></section></main>"
     )
     return document(f"{check['name']} · gregoreo", body, assets)

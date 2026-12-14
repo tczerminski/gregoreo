@@ -18,7 +18,8 @@ One diagram per edge of the episode: its opening, and its resolving when a
 sample closed it. Each shows the samples from where the wait before the
 edge began (the last OK before an opening, the last FIRE before a
 resolving) through the edge and a few after, at most MAX_COLUMNS, the
-middle elided as one marble that says how many it skips.
+middle elided as one marble that says how many it skips; a gap past the
+check's `max_gap` breaks the input line (`_stream`).
 
 The rows are the check's own machine, not a picture of it: `fold` runs the
 check's `evaluate` (domain/checks/threshold.py), built from the recorded
@@ -37,9 +38,12 @@ Options were a replay from the series' first sample (a read of its whole
 history for every page) or seeding the fold from the facts (they record
 the edges, not the window's count in between).
 
-Decisions link to their facts (`#d-LSN` on the page) and every marble has a
-tooltip with its time, clock and LSN. The replay (static/chart.js) only
-reveals what is written here, step by step (`data-step`).
+Decisions link to their facts (`#d-LSN`, on the episode's page, or on the
+neighbour episode's for a decision before or after it) and every marble
+has a tooltip with its time, clock and LSN. Each diagram comes in two
+layouts, the wide one (MAX_COLUMNS) and the phone's (PHONE_COLUMNS). The
+replay (static/chart.js) only reveals what is written here, step by step
+(`data-step`).
 """
 
 import bisect
@@ -47,7 +51,7 @@ import math
 from collections.abc import Mapping
 
 from gregoreo.application.facts import Json
-from gregoreo.application.page_parts import icon
+from gregoreo.application.page_parts import alert_href, icon
 from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg import BACKGROUND, GREEN, MUTED, ORANGE, PANEL, RED, TEXT, _n, esc
 from gregoreo.domain.checks.base import CheckState
@@ -55,20 +59,26 @@ from gregoreo.domain.checks.debounce import Duration, Samples
 from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
 from gregoreo.domain.series import Sample
 
-MAX_COLUMNS = 5
-"""Value columns a diagram shows at most, the elided marble aside: the edge, the
-wait before it and what followed, as the docs' diagrams draw a behaviour
-(a handful of samples, not a series). Five fit the phone's width at 11 px
-with room to spare (WIDTH, FONT); a longer wait is cut after HEAD, its
-count on the elided marble."""
+MAX_COLUMNS = 12
+"""Value columns a wide diagram shows at most, the elided marble aside: the
+edge, the wait before it and what followed, as the docs' diagrams draw a
+behaviour (a dozen samples, not a series). Twelve show a debounce of up to
+nine samples whole, its count rising to the edge; a longer wait is cut
+after HEAD, its count on the elided marble."""
+PHONE_COLUMNS = 5
+"""Value columns a phone's layout shows at most: twelve columns of FONT drawn
+into a phone's 343 px would be 8 px text. Options were one diagram that
+scrolls sideways (the edge off screen, a gesture to find it) or a layout of
+its own (this): the edge and what is next to it, its text 11 px."""
 HEAD = 2
 """Columns kept from the start of the wait when the middle is elided."""
 AFTER = 2
 """Columns after the edge: what the machine did next."""
 
 WIDTH = 560
-"""The diagram's own width. Shown at most at 480 px (shard.css) and at the
-phone's content width (343 px) at least: FONT × 343 / WIDTH is 11 px."""
+"""A diagram's least own width, drawn at its own size (shard.css): a phone's
+layout is never wider, so on the phone's content width (343 px) its text
+is FONT × 343 / WIDTH, 11 px."""
 FONT = 18
 LABELS = 80
 """The row names' column."""
@@ -189,43 +199,65 @@ def _start(check: ThresholdCheck, points: list, at: int, above: bool) -> int:
     return found[-1] if found else 0
 
 
-def window(columns: list[Json], edge: int) -> tuple[list[int], int]:
+def window(columns: list[Json], edge: int, most: int) -> tuple[list[int], int]:
     """The columns a diagram shows: from the fold's first (where the wait before
-    the edge began) through the edge and AFTER more, at most MAX_COLUMNS, the
+    the edge began) through the edge and AFTER more, at most `most`, the
     middle cut after HEAD; and how many samples the cut skips (0: none)."""
     middle = list(range(edge + 1))
     after = list(range(edge + 1, min(edge + 1 + AFTER, len(columns))))
-    cut = max(len(middle) + len(after) - MAX_COLUMNS, 0)
+    cut = max(len(middle) + len(after) - most, 0)
     return middle[:HEAD] + middle[HEAD + cut :] + after, cut
 
 
-def decisions_of(check_answer: Json, group_key: str) -> dict[int, int]:
+def decisions_of(check_answer: Json, group_key: str) -> dict[int, tuple[int, int]]:
     """Each decision of one group of a check, by the data time of the sample
-    that decided it: its LSN (evidence.py's `check` answer). What a diagram
-    links a decision of the episode before or after to."""
+    that decided it: its LSN and its episode's opening LSN (evidence.py's
+    `check` answer). What a diagram links a decision of the episode before
+    or after to: its fact is on that episode's page."""
     found = {}
     for e in check_answer["episodes"]:
         ends = [e["opened"], e["closed"]] if e["group_key"] == group_key else []
-        found |= {end["at"]: end["lsn"] for end in ends if end and end["clock"] == "data"}
+        found |= {
+            end["at"]: (end["lsn"], e["opened"]["lsn"])
+            for end in ends
+            if end and end["clock"] == "data"
+        }
     return found
 
 
-def diagrams(evidence: Json, chart: Json, page: str, known: Mapping[int, int]) -> str:
-    """The episode's marble diagrams, one per edge, each with its replay button;
-    an empty state when the check is not a threshold check whose definition
-    is recorded, or the chart has no samples. `known`: the decisions of the
-    episode's group (`decisions_of`), the episode's own added here."""
+EXPECTED = {"open": ("FIRE", "●"), "resolve": ("OK", "○")}
+"""What a diagram's edge column must say (its phase, its notification), as the
+audit recorded the edge: else the diagram is not drawn (`diagrams`)."""
+
+
+def diagrams(evidence: Json, points: list, known: Mapping[int, tuple[int, int]]) -> str:
+    """The episode's marble diagrams, one per edge, each in a wide and a phone
+    layout with its replay button; an empty state when the check is not a
+    threshold check whose definition is recorded, or there are no samples.
+    `points`: the series' samples ([t, value]) from before the edge's wait
+    (the chart's, read further back when its window starts inside the wait);
+    `known`: the decisions of the episode's group (`decisions_of`), the
+    episode's own added here.
+
+    The honesty guard: a fold that starts inside the wait (the samples given
+    begin after it) puts the edge where the machine had not yet decided it,
+    PEND where the audit says FIRING. Such a diagram would contradict the
+    page's own facts, so it is not drawn, and the section says why. Options
+    were drawing it anyway (a picture that disagrees with the audit) or
+    seeding the fold from the facts (the module docstring: they hold the
+    edges, not the count in between).
+    """
     opened, closed = evidence["opened"], evidence["closed"]
     definition = evidence["definitions"].get(opened["identity"], {}).get("definition")
     check = machine(definition)
-    points = chart["points"]
     if check is None or not points:
         return (
             '<p class="none" data-empty="">no diagram: no threshold definition recorded,'
             " or no samples</p>"
         )
-    decisions = dict(known) | {
-        sample["timestamp"]: row["lsn"]
+    group = (evidence["check"], evidence["group_key"])
+    decisions = {at: (lsn, alert_href(*group, opening)) for at, (lsn, opening) in known.items()} | {
+        sample["timestamp"]: (row["lsn"], alert_href(*group, opened["lsn"]))
         for row in evidence["facts"]
         if row["kind"] == "transition"
         for sample in row["inputs"][:1]
@@ -242,20 +274,41 @@ def diagrams(evidence: Json, chart: Json, page: str, known: Mapping[int, int]) -
         first = columns[0]
         first["notify"] = ("●" if first["above"] else "○") if first["t"] in decisions else "."
         for column in columns:
-            lsn = decisions.get(column["t"]) if column["notify"] != "." else None
-            column["lsn"] = lsn
+            lsn, href = (
+                decisions.get(column["t"], (None, None))
+                if column["notify"] != "."
+                else (None, None)
+            )
+            column["lsn"], column["href"] = lsn, href
             column["notify"] = "✗" if lsn in owed else column["notify"]
         edge = min(bisect.bisect_left([c["t"] for c in columns], at), len(columns) - 1)
-        shown, cut = window(columns, edge)
-        ident = f"marbles-{name}"
         said = "opening" if name == "open" else "resolving"
-        out.append(
-            f'<figure class="marble"><figcaption><span>{said}</span>'
-            f'<button type="button" data-replay="" aria-controls="{ident}">'
-            f"{icon('play')}replay</button></figcaption>"
-            f"{_svg(ident, name, columns, shown, cut, edge, after, spec, page)}</figure>"
-        )
+        phase_now, told = EXPECTED[name]
+        found = columns[edge]
+        if (found["t"], found["phase"]) != (at, phase_now) or found["notify"] not in (told, "✗"):
+            out.append(
+                f'<p class="none" data-empty="">no {said} diagram: samples read start'
+                " after its wait</p>"
+            )
+            continue
+        drawn = (check, columns, edge, after, spec)
+        out += [_figure(name, said, *drawn, phone=False), _figure(name, said, *drawn, phone=True)]
     return "".join(out)
+
+
+def _figure(name, said, check, columns, edge, after, spec, *, phone: bool) -> str:
+    """One layout of one edge's diagram, with its replay button: the wide one
+    (MAX_COLUMNS) or the phone's (PHONE_COLUMNS, `data-phone`); shard.css
+    shows one."""
+    ident = f"marbles-{name}" + ("-phone" if phone else "")
+    shown, cut = window(columns, edge, PHONE_COLUMNS if phone else MAX_COLUMNS)
+    layout = "narrow" if phone else "wide"
+    return (
+        f'<figure class="marble {layout}"><figcaption><span>{said}</span>'
+        f'<button type="button" data-replay="" aria-controls="{ident}">'
+        f"{icon('play')}replay</button></figcaption>"
+        f"{_svg(ident, name, check, columns, shown, cut, edge, after, spec, phone)}</figure>"
+    )
 
 
 ROWS_Y = {
@@ -270,33 +323,33 @@ ROWS_Y = {
 HEIGHT = 258
 
 
-def _svg(ident, name, folded, shown, cut, edge, after, spec, page) -> str:
+def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> str:
     """One diagram: the stream of `shown` columns of `folded` (an elided marble
     after the HEAD-th when `cut`), the operator, the three rows."""
     slots = len(shown) + (1 if cut else 0)
-    width = LABELS + slots * SLOT + 8
+    width = max(LABELS + slots * SLOT + 8, WIDTH)
     x_of = {}
     slot = 0
     for k, i in enumerate(shown):
         slot += 1 if cut and k == HEAD else 0
         x_of[i] = LABELS + slot * SLOT + SLOT / 2
         slot += 1
+    phone_attr = ' data-phone=""' if phone else ""
     parts = [
-        f'<svg class="marbles" id="{ident}" data-edge="{name}" data-check="{esc(", ".join(spec))}"'
-        f' viewBox="0 0 {max(width, WIDTH)} {HEIGHT}" width="100%" role="img"'
-        f' aria-labelledby="{ident}-title" font-size="{FONT}">',
+        f'<svg class="marbles" id="{ident}" data-edge="{name}"{phone_attr}'
+        f' data-check="{esc(", ".join(spec))}" viewBox="0 0 {width} {HEIGHT}"'
+        f' width="100%" role="img" aria-labelledby="{ident}-title" font-size="{FONT}">',
         f'<title id="{ident}-title">{"opening" if name == "open" else "resolving"},'
         f" sample by sample: {esc(' · '.join(spec))}</title>",
-        f'<rect width="{max(width, WIDTH)}" height="{HEIGHT}" fill="{PANEL}"/>',
+        f'<rect width="{width}" height="{HEIGHT}" fill="{PANEL}"/>',
         f'<rect class="edge" x="{_n(x_of[edge] - SLOT / 2)}" y="24" width="{SLOT}"'
         f' height="{HEIGHT - 24}" fill="{BACKGROUND}"/>',
     ]
     for row in ("value", "count", "phase", "notify"):
         parts.append(f'<text class="row" x="4" y="{ROWS_Y[row] + 6}" fill="{MUTED}">{row}</text>')
+    parts += _stream(check, folded, shown, x_of, width)
     parts.append(
-        f'<line x1="{LABELS}" y1="{ROWS_Y["stream"]}" x2="{max(width, WIDTH) - 8}"'
-        f' y2="{ROWS_Y["stream"]}" stroke="{MUTED}"/>'
-        f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{max(width, WIDTH) - 16}"'
+        f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{width - 16}"'
         f' height="34" fill="{BACKGROUND}" stroke="{MUTED}"/>'
         f'<text x="16" y="{ROWS_Y["box"] + 23}" fill="{TEXT}">{esc(" · ".join(spec))}</text>'
         f'<text class="edge-label" x="{_n(x_of[edge])}" y="{ROWS_Y["edge"] + 6}"'
@@ -304,9 +357,30 @@ def _svg(ident, name, folded, shown, cut, edge, after, spec, page) -> str:
     )
     for k, i in enumerate(shown):
         parts += _elided(cut, x_of[i] - SLOT, k) if cut and k == HEAD else []
-        parts.append(_marks(folded[i], k, x_of[i], page))
+        parts.append(_marks(folded[i], k, x_of[i]))
     parts.append("</svg>")
     return "".join(parts)
+
+
+def _stream(check: ThresholdCheck, folded, shown, x_of, width: int) -> list[str]:
+    """The input stream's line, broken between two neighbouring samples further
+    apart than the check's `max_gap`: there the machine forgot its window
+    (domain/checks/threshold.py), and a line drawn through would say the
+    samples ran on. Neighbours with an elided stretch between them are not
+    a gap: the elided marble says what lies there."""
+    gap = check.max_gap
+    breaks = [
+        k
+        for k, (i, j) in enumerate(zip(shown, shown[1:], strict=False))
+        if gap is not None and j == i + 1 and folded[j]["t"] - folded[i]["t"] > gap
+    ]
+    starts = [LABELS] + [x_of[shown[k + 1]] - SLOT * 0.35 for k in breaks]
+    ends = [x_of[shown[k]] + SLOT * 0.35 for k in breaks] + [width - 8]
+    y = ROWS_Y["stream"]
+    return [
+        f'<line class="stream" x1="{_n(a)}" y1="{y}" x2="{_n(b)}" y2="{y}" stroke="{MUTED}"/>'
+        for a, b in zip(starts, ends, strict=True)
+    ]
 
 
 def _elided(cut: int, x: float, step: int) -> list[str]:
@@ -321,7 +395,7 @@ def _elided(cut: int, x: float, step: int) -> list[str]:
     ]
 
 
-def _marks(column: Json, step: int, x: float, page: str) -> str:
+def _marks(column: Json, step: int, x: float) -> str:
     """One sample's column: its value marble, its count, its phase marble and its
     notification; a decision's links to its fact."""
     lsn = column["lsn"]
@@ -343,7 +417,9 @@ def _marks(column: Json, step: int, x: float, page: str) -> str:
         f'<text x="{_n(x)}" y="{ROWS_Y["notify"] + 6}" fill="{NOTIFY_COLOURS[column["notify"]]}"'
         f' text-anchor="middle">{esc(column["notify"])}</text>'
     )
-    linked = f'<a href="{esc(page)}#d-{lsn}">{marks}</a>' if lsn is not None else marks
+    # A decision links to its fact: on this page, or on its neighbour
+    # episode's, where that fact is (`decisions_of`).
+    linked = f'<a href="{esc(column["href"])}#d-{lsn}">{marks}</a>' if lsn is not None else marks
     data = "".join(
         f' data-{key}="{esc(column[key])}"' for key in ("t", "value", "count", "phase", "notify")
     )

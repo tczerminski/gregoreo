@@ -293,7 +293,7 @@ def _check_page(live: LiveShard, name: str) -> Reply:
     found = live.check(name)
     if found is None:
         return _found(None, f"check named {name!r}")
-    return _html(check_page(found, ASSETS))
+    return _html(check_page(found, ASSETS, newest=live.newest()))
 
 
 def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
@@ -306,7 +306,17 @@ def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
     # from the check's answer, read after the episode's, so it holds them.
     found = live.check(name)
     decisions = decisions_of(found, key) if found is not None else {}
-    return _html(episode_page(*episode, ASSETS, decisions, live.newest()))
+    evidence, chart = episode
+    return _html(
+        episode_page(
+            evidence,
+            chart,
+            ASSETS,
+            decisions=decisions,
+            newest=live.newest(),
+            lead=live.lead_in(evidence, chart),
+        )
+    )
 
 
 def respond(

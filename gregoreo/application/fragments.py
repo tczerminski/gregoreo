@@ -11,9 +11,11 @@ to bottom (docs/adr/0045, the status board):
   same rows the page lists below it (how many open alerts were not
   notified, how many a quarantine froze), its age, its error, and a link
   to its fact;
+- `#reader-problem`: a banner when this process can't read the shard's
+  logs (`log_banner`), carried by the `reader` event;
 - `#checks`: a row per check, its state as a badge (with the count of its
-  open alerts), its history strip, and how many of its open alerts were
-  notified;
+  open alerts), its history strip (bucketed, on one axis for every row),
+  and how many of its open alerts were notified;
 - `#open-alerts`: a row per open alert, its state, its value against its
   threshold, since when, and whether anyone was told (✓ or ✗);
 - `#timeline`: the facts that belong to no one check or alert (ShardView),
@@ -59,7 +61,8 @@ from gregoreo.application.page_parts import (
     screen_text,
     time_html,
 )
-from gregoreo.application.strips import history_spans, own_axis, row_strip
+from gregoreo.application.row_strips import row_strip, shared_axis
+from gregoreo.application.strips import history_spans
 from gregoreo.application.svg import esc
 from gregoreo.application.timeline_html import (
     blocks,
@@ -109,7 +112,7 @@ PAGE_ROWS = 50
 the live list keeps (`delta_fragments` trims past it)."""
 
 STRIP_WIDTH = 240
-"""A check row's history strip, in its own units: drawn at the cell's width."""
+"""A check row's history strip, in its own units: stretched to its cell's width."""
 
 type Definition = Callable[[str], Mapping[str, object] | None]
 """An identity's definition, None when not recorded (Explorer.definition)."""
@@ -160,7 +163,17 @@ def board_alerts(view: ShardView, answer: Json, definition: Definition) -> list[
     were delivered (`notified`: no decision waits behind a delivery problem,
     evidence.py's `blocked_by`), and whether a quarantine holds it
     (`frozen`, evidence.py's `frozen_since`). The same derivations as its
-    alert page's, so a row and its page never disagree."""
+    alert page's, so a row and its page never disagree.
+
+    The cost: both are derived per open alert on every board delta (a walk of
+    the episode's facts and deliveries, and one timeline lookup for the
+    failing delivery), not kept per LSN. Options were caching them by the
+    view's LSN (one more cache to invalidate exactly when a decision, a
+    delivery or a problem moves them, and an equivalence test of its own)
+    or deriving them (this): the board shows its open alerts, a few dozen
+    at most on a healthy shard, each walk the length of one episode. What
+    would change it: a shard with thousands of open alerts, measured.
+    """
     out = []
     for alert, episode in zip(answer["open_alerts"], view.open_alerts(), strict=True):
         out.append(
@@ -176,19 +189,23 @@ def board_alerts(view: ShardView, answer: Json, definition: Definition) -> list[
 
 def check_rows(view: ShardView, alerts: Sequence[Json], definition: Definition) -> list[Json]:
     """Every check as a row: its section, its answer (evidence.py's `check`,
-    drawn as its strip, its axis to its own last fact), its state (the
-    strip's last segment: FROZEN while quarantined, dead when no config runs
-    it, FIRING with an open alert, else OK), its open alerts and how many
-    of them were notified."""
+    drawn as its strip on the axis every row shares, strips.py's
+    `shared_axis`), its state (the strip's last segment: FROZEN while
+    quarantined, dead when no config runs it, FIRING with an open alert,
+    else OK), its open alerts and how many of them were notified."""
+    answers = {
+        name: (summary, check(view, name, definition)) for name, summary in view.checks().items()
+    }
+    axis = shared_axis([answer for _, answer in answers.values()])  # type: ignore[misc]
     rows = []
-    for name, summary in view.checks().items():
-        answer = own_axis(check(view, name, definition))  # type: ignore[arg-type]
+    for name, (summary, answer) in answers.items():
         mine = [a for a in alerts if a["check"] == name]
         rows.append(
             {
                 "name": name,
                 "section": summary.section,
                 "answer": answer,
+                "axis": axis,
                 "state": history_spans(answer)[0][-1].kind,
                 "open": len(mine),
                 "notified": sum(1 for a in mine if a["notified"]),
@@ -235,10 +252,8 @@ def problem_count(answer: Json) -> str:
     )
 
 
-def reader_fragment(reader: Json) -> str:
-    """How this process follows the shard: caught up or catching up, and why it
-    stopped following, when it did."""
-    trouble = [
+def _troubles(reader: Json) -> list[str]:
+    return [
         f"{what}: {reader[key]}"
         for key, what in (
             ("audit_problem", "audit"),
@@ -247,14 +262,42 @@ def reader_fragment(reader: Json) -> str:
         )
         if reader[key] is not None
     ]
-    if trouble:
-        body = "".join(
-            f'<span class="problem">{icon("file-warning")}{esc(t)}</span>' for t in trouble
-        )
-        return f'<span id="reader" class="reader degraded">{body}</span>'
+
+
+def reader_status(reader: Json) -> str:
+    """The header's word on how this process follows the shard: caught up,
+    catching up, or stopped (its why is the banner, `log_banner`)."""
+    if _troubles(reader):
+        return f'<span id="reader" class="reader degraded">{icon("file-warning")}stopped</span>'
     if reader["caught_up"]:
         return f'<span id="reader" class="reader ok">{icon("check")}caught up</span>'
     return f'<span id="reader" class="reader behind">{icon("hourglass")}catching up</span>'
+
+
+def log_banner(reader: Json) -> str:
+    """Why this process stopped following the shard, as a banner beside the
+    others (`#reader-problem`, after `#problems`): a log it can't read is a
+    problem of the board's, not a word in its header. Empty while it reads.
+
+    Why not inside `#problems`: the reader's state comes in its own event
+    (`reader`), every few seconds while catching up, and `#problems` comes
+    with the board's deltas; one section swapped by two events would be
+    rendered from two states. Options were the header line (what it was:
+    the one problem that said nothing above the checks) or this."""
+    lines = "".join(f'<div class="err">{esc(t)}</div>' for t in _troubles(reader))
+    banner = (
+        f'<div class="banner unreadable" data-problem="log_unreadable">'
+        f'<div class="what">{icon("file-warning")}log unreadable</div>{lines}</div>'
+        if lines
+        else ""
+    )
+    return f'<div id="reader-problem">{banner}</div>'
+
+
+def reader_fragment(reader: Json) -> str:
+    """How this process follows the shard: its word in the header, and its
+    banner when it stopped."""
+    return reader_status(reader) + log_banner(reader)
 
 
 # The banners: one per open problem, its impact counted from the rows.
@@ -296,8 +339,10 @@ def problems_section(model: Json) -> str:
             f'<div class="what">{icon("snowflake")}{esc(name)} quarantined</div>'
             f'<div class="impact"><b>{held}</b> frozen</div>'
             f'<div class="since">since {since}</div>{error}{on}'
-            f'<a class="act" href="{esc(check_href(name))}">LSN {esc(answer["since"]["lsn"])}</a>'
-            "</div>"
+            # The fact itself, on its check's page (its facts have ids there):
+            # the quarantine, its error and its failing sample.
+            f'<a class="act" href="{esc(check_href(name))}#f-{esc(answer["since"]["lsn"])}">'
+            f"LSN {esc(answer['since']['lsn'])}</a></div>"
         )
     body = "".join(banners) or '<p class="none" data-empty="">no open problems</p>'
     return f'<section id="problems" aria-label="problems">{body}</section>'
@@ -323,7 +368,7 @@ def checks_section(rows: Sequence[Json]) -> str:
             f'<div class="name" title="{esc(identity)}"><a href="{esc(check_href(name))}">'
             f"{esc(name)}</a></div>"
             f'<div class="state">{badge(state, count)}</div>'
-            f'<div class="history">{row_strip(row["answer"], STRIP_WIDTH)}</div>'
+            f'<div class="history">{row_strip(row["answer"], STRIP_WIDTH, row["axis"])}</div>'
             f'<div class="told">{esc(told)}</div></li>'
         )
     body = (
@@ -346,10 +391,13 @@ def _value_text(opened: Json, threshold: float | None) -> str:
 
 
 def told_html(notified: bool) -> str:
-    """Whether anyone was told: sent ✓, or not sent ✗."""
-    if notified:
-        return f'<div class="told yes">{icon("check")}sent ✓</div>'
-    return f'<div class="told no">{icon("x")}not sent ✗</div>'
+    """Whether anyone was told: sent ✓, or not sent ✗. The mark once: a check
+    icon beside the ✓ read as "✓ ✓"."""
+    return (
+        '<div class="told yes">sent ✓</div>'
+        if notified
+        else '<div class="told no">not sent ✗</div>'
+    )
 
 
 def open_alerts(alerts: Sequence[Json]) -> str:
@@ -391,11 +439,17 @@ def shard_page(model: Json, reader: Json, position: str, assets: Assets = BARE) 
         header(
             assets,
             f'<span class="where">shard explorer</span> {lsn_fragment(model["lsn"])}'
-            f" {problem_count(answer)} {reader_fragment(reader)}",
+            f" {problem_count(answer)} {reader_status(reader)}",
         )
-        + f'<main class="board">{problems_section(model)}{checks_section(model["checks"])}'
+        + f'<main class="board">{problems_section(model)}{log_banner(reader)}'
+        f"{checks_section(model['checks'])}"
         f"{open_alerts(model['alerts'])}{timeline_section(model['timeline'])}</main>"
-        '<div id="stream" sse-swap="delta,reset,reader" hx-swap="none" hidden></div>'
+        # Two swappers: the board's deltas run as a view transition (a row
+        # that moves is seen moving, shard.css); the reader's state, every few
+        # seconds while catching up, swaps without one: nothing on the board
+        # moved, and a transition would freeze the page for its length.
+        '<div id="stream" sse-swap="delta,reset" hx-swap="none" hidden></div>'
+        '<div id="reader-stream" sse-swap="reader" hx-swap="none transition:false" hidden></div>'
     )
     live = f' hx-ext="sse" sse-connect="{esc(stream_url(position))}"'
     return document("gregoreo · shard", body, assets, live=live)
@@ -515,8 +569,9 @@ def reset_fragments(view: ShardView, definition: Definition = unknown) -> str:
 
 
 def reader_event(reader: Json) -> str:
-    """The `reader` event: the reader state, alone."""
-    return _oob(reader_fragment(reader))
+    """The `reader` event: the reader state, alone (its header word and its
+    banner)."""
+    return _oob(reader_status(reader)) + _oob(log_banner(reader))
 
 
 def page_renderers(definition: Definition = unknown) -> dict[str, Callable]:

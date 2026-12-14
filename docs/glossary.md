@@ -98,6 +98,11 @@ read decodes only its own bytes. Its times strictly increase, which every
 reader of a block checks (`read_block`). Not a record.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Bucketed strip (`strips.columns`, `COLUMNS`).** A row strip cut into at
+most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
+(`SEVERITY`: FROZEN, FIRING, OK, dead), neighbours of one state joined: a
+row is at most 64 segments however long its history.
+
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
 proving them lossless by expanding them back and comparing byte for byte.
 Done by a child process of `ingest` (`compacted.build_from_path`), never by
@@ -433,12 +438,12 @@ compaction's other form deleted) happen here, so a refused start leaves
 the medium exactly as found. The log takes writes only after it.
 → [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0040](adr/0040-compacted-segments.md), "Recovery"
 
-**Flapping run (`timeline_html.blocks`, `MIN_RUN`).** On the shard timeline, four
+**Flapping run (`timeline_html.blocks`, `TIMELINE_RUN`).** On the shard timeline, four
 or more rows alternating `delivery_failing` and `delivery_restored`,
 collapsed into one line (`delivery failing ↔ restored ×N`, N the failures,
 from when to when) that opens to every one of its facts. On a check's
 page, three or more resolved episodes of one series are collapsed the
-same way (`pages.MIN_RUN`). A delta that would group the live timeline
+same way (`pages.EPISODE_RUN`), saying how long each lasted (`each 15s`). A delta that would group the live timeline
 otherwise than a fresh render re-sends the whole list.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
@@ -470,13 +475,14 @@ as one WAL record with one sync; a batch over 64 KiB is cut into several
 records. Each sample still has its own LSN.
 → [ADR 0013](adr/0013-group-commit-one-record-per-batch.md)
 
-**History strip (`strips.history_strip`, `row_strip`, `own_axis`).** A check's
+**History strip (`strips.history_strip`, `row_strip`, `shared_axis`).** A check's
 state by LSN (audit order, no clock): FROZEN where a quarantine held it,
 FIRING where an alert was open, OK where a config ran it, else dead. The
-shard page draws one per check row, its axis to the check's own last fact
-(so an entry of another check moves nothing); a check's page draws one
-per series row. A row's badge is its strip's last segment.
-→ [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+shard page draws one per check row, a check's page one per series row;
+every row strip of a page shares one axis (`data-from`, `data-to`; the
+shard page's to just past the checks' newest fact, so an entry of no
+check moves nothing) and is a bucketed strip ending in a now cap. A
+row's badge is its strip's last segment.
 
 **HA pair.** Two (or more) scrapers sending the same targets, the
 *replicas* of one *cluster*. gregoreo keeps the samples of one replica, the
@@ -624,7 +630,10 @@ the diagram claims something the check does not do. →
 The same rows are drawn on an alert's page around each edge (its opening,
 and its resolving when a sample closed it), folded from the check's own
 `evaluate` over the chart's samples (`application/marbles.py`); `✗` there
-is a decision not sent. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+is a decision not sent. Each edge's diagram comes in two layouts: the wide
+one (at most 12 columns, `MAX_COLUMNS`) and the **phone diagram**
+(`data-phone`, at most 5, `PHONE_COLUMNS`), whose text is 11 px on a
+phone. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **`MAX_BLOCK_SAMPLES`.** At most 4096 samples per block; a block that would
 still be over `COL_RECORD_TARGET` is halved until it fits. A format bound,
@@ -659,6 +668,11 @@ newest sample, once all its samples left. → [ADR 0042](adr/0042-local-recovery
 **Notification (`Notification`).** What the store hands the notifier: an
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
 recorded as `Delivered`. → [`checks/base.py`](../gregoreo/domain/checks/base.py)
+
+**Now cap (`strips.NOW_CAP`).** A row strip's last segment, 12 units wide,
+in the state now: always visible after any length of history, and the
+same state as the row's badge.
+→ [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **One alert per check (`independent_by`).** A check evaluates each series on
 its own, but reports one alert: FIRING when its first series fires,
@@ -706,7 +720,10 @@ anchored though the segment before it is gone or not read.
 section: one banner per open problem, with its impact counted from the
 rows the page lists below it (`data-not-notified`: open alerts a failing
 delivery left not notified; `data-frozen`: alerts a quarantine froze),
-its age with its clock, its error, and a link to its fact.
+its age with its clock, its error, and a link that lands on its fact. A
+log the reader can't read is a banner too (`fragments.log_banner`,
+`data-problem="log_unreadable"`), after them, carried by the `reader`
+event.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **Problem (`/status`).** Something that keeps gregoreo from doing its job,

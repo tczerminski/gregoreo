@@ -509,11 +509,28 @@ def chart_series(evidence: Json) -> tuple[Selector, int] | None:
     return Selector(matcher, Labels.of(evidence["group"])), opening
 
 
-def episode_chart(log: SeriesLog, evidence: Json, newest_ms: int | None) -> Json:
+def lead_window(evidence: Json, chart: Json) -> tuple[int, int]:
+    """[start, end) of the samples just before a chart's window, as far back
+    again as its lead: where a marble diagram's wait may begin.
+
+    Why: the chart reaches back one debounce's span before the opening, so a
+    `Duration` debounce's window starts one sample into the wait, and the
+    diagram must start at the sample before it (marbles.py, `_start`).
+    Options were widening the chart's own window (its answer, an API, would
+    change for the diagram's sake) or reading this one more window for the
+    page (this): one more read of the same size, and a diagram whose wait
+    began earlier still is not drawn (marbles.py, the honesty guard)."""
+    return chart["start"] - _lead(evidence), chart["start"]
+
+
+def episode_chart(
+    log: SeriesLog, evidence: Json, newest_ms: int | None, window: tuple[int, int] | None = None
+) -> Json:
     """The chart of the episode `evidence` explains: its window (`newest_ms` the
-    newest sample time the log holds: `chart_window`), its series' points in
-    it; with `series` null and a note when its facts name none."""
-    start, end = chart_window(evidence, newest_ms)
+    newest sample time the log holds: `chart_window`; or `window`), its
+    series' points in it; with `series` null and a note when its facts name
+    none."""
+    start, end = window or chart_window(evidence, newest_ms)
     named = chart_series(evidence)
     if named is None:
         note = (

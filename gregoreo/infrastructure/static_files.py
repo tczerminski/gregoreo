@@ -57,19 +57,35 @@ VENDORED = (
         sha256="3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2",
         license="0BSD (BSD Zero Clause License)",
     ),
-    # A subset of the release's sprite.svg: only the symbols the pages use,
-    # each copied unchanged (the file's header comment names them). The
-    # sha256 is the subset's; the release's own file is the tarball's.
+    # A subset of the release's `package/sprite.svg`: only the symbols the
+    # pages use, each copied unchanged (the file's header comment names
+    # them). The sha256 is the subset's; the release's own file is the
+    # tarball's. Lucide is ISC; five of the symbols used (check, clock,
+    # server, trash-2, x) are derived from Feather, under MIT: the release's
+    # LICENSE, both texts, sits beside it (icons.LICENSE, below).
     Vendored(
         name="icons.svg",
         package="lucide-static",
         version="1.91.0",
         url="https://registry.npmjs.org/lucide-static/-/lucide-static-1.91.0.tgz",
         sha256="9084547a75efc58f76ada30b61f128e10657cdc709115a4cfb7aa6c20d1f0e03",
-        license="ISC (Lucide Icons and Contributors)",
+        license="ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for check,"
+        " clock, server, trash-2, x",
+    ),
+    # The release's `package/LICENSE`, unchanged: the sprite's two licences'
+    # texts, kept beside it. Not served (no page loads it: `_TYPES`).
+    Vendored(
+        name="icons.LICENSE",
+        package="lucide-static",
+        version="1.91.0",
+        url="https://registry.npmjs.org/lucide-static/-/lucide-static-1.91.0.tgz",
+        sha256="b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57",
+        license="ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis)",
     ),
 )
-"""The vendored files: `package/dist/<name>` of each npm tarball, unchanged."""
+"""The vendored files: `package/dist/<name>` of each npm tarball, unchanged;
+icons.svg, a subset of its tarball's `package/sprite.svg`, and icons.LICENSE,
+its `package/LICENSE` (above)."""
 
 
 @dataclass(frozen=True)

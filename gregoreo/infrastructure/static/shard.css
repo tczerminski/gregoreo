@@ -56,6 +56,8 @@ h2 {
 .note { color: var(--info); }
 
 ul, ol { list-style: none; margin: 0; padding: 0; }
+/* One width for every page's content: the board, a check, an alert. */
+main { max-width: 1200px; }
 pre { background: var(--panel); padding: 6px 8px; margin: 4px 0; overflow-x: auto; }
 svg { display: block; margin: 4px 0; }
 [data-hidden] { visibility: hidden; }
@@ -147,10 +149,14 @@ time { white-space: nowrap; color: var(--muted); }
 }
 .rows .row .name { overflow-wrap: anywhere; }
 .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
-.rows .row .lasted, .rows .row .told { grid-column: 1 / -1; }
+.rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: 1 / -1; }
 .rows .row .history svg { margin: 0; }
-/* A row's strip at most at its own size: a band, its words 11 px. */
-svg.strip.row { max-width: 240px; }
+/* A row's strip fills its cell, one band tall: stretched (its own
+   preserveAspectRatio), it carries no glyph to distort (strips.py). */
+/* `.rows .row` matches the strip's own class too: its padding and border
+   would leave its picture 3 px tall. */
+svg.strip.row { display: block; width: 100%; height: 16px; padding: 0; border: 0; }
+.flap { color: var(--orange); }
 .told.yes { color: var(--green); }
 .told.no { color: var(--orange); font-weight: bold; }
 .rows .row[data-state="frozen"] .name a { color: var(--yellow); }
@@ -171,11 +177,13 @@ svg.strip.row { max-width: 240px; }
 .card .v { overflow-wrap: anywhere; }
 .card .v.no { color: var(--orange); font-weight: bold; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
-.chart-wide { display: none; }
+/* Two layouts of one picture (a chart, its strip, a marble diagram): the
+   phone's drawn for 343 px, its text 11 px; the wide one from 720 px. */
+.wide { display: none; }
 svg.chart:not([data-active]) .readout { display: none; }
 figure.marble { margin: 8px 0; }
 figure.marble figcaption { display: flex; gap: 12px; align-items: center; color: var(--muted); }
-svg.marbles { max-width: 480px; }
+.marble.wide svg.marbles { max-width: 800px; }
 #definitions summary { cursor: pointer; }
 
 button {
@@ -187,19 +195,25 @@ button {
   cursor: pointer;
 }
 
-/* Motion: only what a delta changed, never on load, never looping. A row a
-   delta changed flashes once (shard.js marks it for a moment); a swap
-   cross-fades each keyed row to its new self (htmx's view transitions). */
+/* Motion: only what a delta changed, never on load, never looping.
+
+   - A row a delta changed flashes once (shard.js marks it for a moment).
+   - A keyed row moves from its old place to its new one: shard.js names it
+     (view-transition-name, from its data-key), and htmx runs a board
+     delta as a view transition. The page itself (the root) neither fades
+     nor cross-fades: on load, and on every delta, only named rows move.
+   - A banner that opens slides in; one that closes collapses out. */
 @keyframes changed {
   from { background: var(--grey); }
   to { background: transparent; }
 }
 [data-changed] { animation: changed 1.2s ease-out; }
-[data-key] { view-transition-name: match-element; }
-::view-transition-old(*):only-child { animation: fade-out .2s ease-in both; }
-::view-transition-new(*):only-child { animation: fade-in .2s ease-out both; }
-@keyframes fade-out { to { opacity: 0; } }
-@keyframes fade-in { from { opacity: 0; } }
+::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+.banner { view-transition-class: banner; }
+::view-transition-new(*.banner):only-child { animation: slide-in .25s ease-out both; }
+::view-transition-old(*.banner):only-child { animation: collapse-out .2s ease-in both; }
+@keyframes slide-in { from { opacity: 0; transform: translateY(-8px); } }
+@keyframes collapse-out { to { opacity: 0; transform: scaleY(0); } }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) {
@@ -211,16 +225,15 @@ button {
 /* A wide screen's own layout. */
 @media (min-width: 720px) {
   body { padding: 14px 24px; }
-  .board { max-width: 1200px; }
   .rows.checks .row { grid-template-columns: minmax(0, 14em) 10em minmax(0, 1fr) 10em; }
   .rows.alerts .row { grid-template-columns: minmax(0, 1fr) 8em minmax(0, 14em) 10em 8em; }
-  .rows.series .row { grid-template-columns: minmax(0, 14em) 8em minmax(0, 1fr); }
+  .rows.series .row { grid-template-columns: minmax(0, 14em) 8em 8em 8em minmax(0, 1fr); }
   .rows.episodes .row { grid-template-columns: 8em minmax(0, 1fr) 10em 10em; }
   .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
-  .rows .row .lasted, .rows .row .told { grid-column: auto; }
+  .rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: auto; }
   .banner { grid-template-columns: minmax(0, 1fr) auto auto auto; }
   .banner .err { grid-column: 1 / 4; }
   .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .chart-wide { display: block; }
-  .chart-narrow { display: none; }
+  .wide { display: block; }
+  .narrow { display: none; }
 }

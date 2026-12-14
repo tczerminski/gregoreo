@@ -62,6 +62,7 @@ from gregoreo.application.svg import (
     defs,
     esc,
     label_fits,
+    plot_x,
     segment,
 )
 
@@ -153,26 +154,36 @@ def placed(evidence: dict) -> list[tuple[int, dict]]:
 
 
 def episode_strip(
-    evidence: dict, start: int, end: int, width: int, *, versions: bool = True
+    evidence: dict,
+    start: int,
+    end: int,
+    width: int,
+    *,
+    versions: bool = True,
+    ident: str = "strip",
 ) -> str:
-    """The episode's three lanes on [start, end) of data time, `width` px wide;
-    without the version lane when `versions` is false (the page draws it only
-    when the version changed inside the episode: one band that says the one
-    version the header names is noise)."""
+    """The episode's three lanes on [start, end) of data time, on the plot of a
+    chart `width` wide (its gutter left blank); without the version lane
+    when `versions` is false (the page draws it only when the version
+    changed inside the window: one band that says the one version the
+    header names is noise). `ident` names its title (a page with two
+    layouts gives each its own)."""
     facts = placed(evidence)
     decisions = {
         row["lsn"]: t for t, row in facts if row["kind"] in ("transition", "check_removed")
     }
 
     def x(t: int) -> float:
-        return (min(max(t, start), end) - start) * width / max(end - start, 1)
+        # The chart's own edges (svg.py, `plot_x`): a segment starts under the
+        # chart's span of it.
+        return plot_x(min(max(t, start), end), start, end, width)
 
     lane = (LANE + GAP + 12) if versions else 0
     height = 2 * LANE + 3 * GAP + lane
     parts = [
         f'<svg class="strip" viewBox="0 0 {width} {height}" width="100%" role="img"'
-        f' aria-labelledby="strip-title" font-size="11">',
-        '<title id="strip-title">The episode by data time: versions, states, events</title>',
+        f' aria-labelledby="{ident}-title" font-size="11">',
+        f'<title id="{ident}-title">The episode by data time: versions, states, events</title>',
         defs(),
         f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>',
     ]
@@ -527,55 +538,5 @@ def history_strip(check: dict, width: int) -> str:
                 f'<g class="mark change"><title>{esc(title)}</title>'
                 f'<text x="{_n(x(row["lsn"]) - 3)}" y="12" fill="{TEXT}">▲</text></g>'
             )
-    parts.append("</svg>")
-    return "".join(parts)
-
-
-def own_axis(check: dict) -> dict:
-    """`check` with its `lsn` at the last LSN its own facts reach: a strip drawn
-    from it ends where the check's own history does, not at the shard's
-    newest entry.
-
-    Why: the shard page's strips are re-sent only when an entry touches their
-    check (fragments.py, `delta_fragments`), and a live page must read as a
-    fresh render after every delta. An axis to the shard's LSN would move on
-    every entry of every other check (a leader change, a delivery). Options
-    were re-sending every strip on every entry (each delta as large as the
-    checks table) or this: the last segment runs to the check's last fact,
-    and its state is the state now, since nothing of the check happened
-    after it.
-    """
-    lsns = [p["from"] for p in check["periods"]] + [
-        p["to"] for p in check["periods"] if p["to"] is not None
-    ]
-    lsns += [e["opened"]["lsn"] for e in check["episodes"]]
-    lsns += [e["closed"]["lsn"] for e in check["episodes"] if e["closed"] is not None]
-    lsns += [row["lsn"] for row in check["facts"]]
-    return {**check, "lsn": max(lsns, default=check["lsn"])}
-
-
-ROW_HEIGHT = 16
-
-
-def row_strip(check: dict, width: int, episodes: list[dict] | None = None) -> str:
-    """A row's history strip: one lane, the check's (or, with `episodes`, one
-    group's) state by LSN from its first fact to its last, `width` wide. Its
-    last segment is the state now (`history_spans`); its title says the axis
-    is audit order."""
-    spans, lo, hi = history_spans(check, episodes)
-
-    def x(lsn: int) -> float:
-        return (lsn - lo) * width / max(hi - lo, 1)
-
-    parts = [
-        # Drawn at most at its own size (shard.css): scaled to a wide cell,
-        # a 16-unit band became a block a third of the row's height tall.
-        f'<svg class="strip row" viewBox="0 0 {width} {ROW_HEIGHT}" width="100%" role="img"'
-        f' font-size="11"><title>by LSN {lo} to {hi - 1}: audit order, no clock</title>',
-        defs(),
-    ]
-    for span in spans:
-        x0 = x(span.start)
-        parts.append(segment(span.kind, x0, 0, x(span.end) - x0, ROW_HEIGHT, span.title))
     parts.append("</svg>")
     return "".join(parts)

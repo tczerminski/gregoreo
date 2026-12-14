@@ -152,10 +152,14 @@ def segment(
     on stripes has no contrast to speak of); a solid state's is dark on
     its colour."""
     word = label or STATE_LABELS.get(state, state)
-    text = word if label_fits(word, width) else STATE_GLYPHS.get(state, "?")
+    glyph = STATE_GLYPHS.get(state, "?")
+    # A segment too narrow for its glyph carries none: glyphs of neighbouring
+    # slivers would pile on each other into an unreadable smear. Its title
+    # still says it, and its colour.
+    text = word if label_fits(word, width) else glyph if label_fits(glyph, width) else ""
     middle = y + height / 2 + 4
     colour = STATE_COLOURS.get(state)
-    if colour is None:
+    if colour is None or not text:
         ink, chip = TEXT, ""
     elif state in HATCHED:
         chip_width = len(text) * GLYPH_WIDTH + 4
@@ -170,7 +174,12 @@ def segment(
         f'<g class="seg s-{esc(state)}"><title>{esc(title)}</title>'
         f'<rect x="{_n(x)}" y="{_n(y)}" width="{_n(max(width, 1.0))}" height="{_n(height)}"'
         f' fill="{state_fill(state)}"/>{chip}'
-        f'<text x="{_n(x + 3)}" y="{_n(middle)}" fill="{ink}">{esc(text)}</text></g>'
+        + (
+            f'<text x="{_n(x + 3)}" y="{_n(middle)}" fill="{ink}">{esc(text)}</text>'
+            if text
+            else ""
+        )
+        + "</g>"
     )
 
 
@@ -264,6 +273,7 @@ def chart_svg(
     markers: Sequence[tuple[int, float, str, str]] = (),
     shade: tuple[int, int] | None = None,
     ident: str = "chart",
+    open_end: bool = False,
 ) -> str:
     """An episode's chart (chart.py's answer: `start`, `end`, `points`, `note`)
     as an SVG `width` × `height`.
@@ -274,8 +284,11 @@ def chart_svg(
     decisions, a dot each in its state's colour; the first FIRING one is
     labelled, the opening. `shade`: (from, to), the time the alert fired.
     Every point is placed by data time on [start, end), the axis the strip
-    under it shares (strips.py). `ident` names the chart's title element
-    (a page with two layouts of one chart gives each its own).
+    under it shares (strips.py, `plot_x`). `ident` names the chart's title
+    element and its hatch (a page with two layouts of one chart gives each
+    its own). `open_end`: the episode is open, so its window runs to the
+    log's newest sample, and a series whose own samples stop before it
+    says where (`_no_samples`).
 
     For the hover readout (static/chart.js), the SVG says its window
     (`data-start`, `data-end`, data time, ms) and its width
@@ -295,10 +308,10 @@ def chart_svg(
     pad = (high - low) * 0.08
     low, high = low - pad, high + pad
     top, bottom = 8.0, height - 18.0
-    left, right = GUTTER, width - 4.0
+    left, right = plot_edges(width)
 
     def x(t: int) -> float:
-        return left + (t - start) * (right - left) / max(end - start, 1)
+        return plot_x(t, start, end, width)
 
     def y(v: float) -> float:
         return bottom - (v - low) * (bottom - top) / (high - low)
@@ -324,6 +337,9 @@ def chart_svg(
             f'<text class="tick" data-tick-y="{tick}" x="{_n(left - 3)}" y="{_n(at + 4)}"'
             f' fill="{MUTED}" text-anchor="end">{tick}</text>'
         )
+    last = runs[-1][-1][0] if runs else None
+    if open_end and last is not None and last < end - 1:
+        parts.append(_no_samples(ident, last, x(last), right, top, bottom))
     for t0, t1, value, title in thresholds:
         x1 = x(min(t1, end))
         parts.append(
@@ -388,6 +404,44 @@ def chart_svg(
 
 GUTTER = 40.0
 """The chart's left margin, px: room for the y ticks' numbers."""
+MARGIN = 4.0
+"""The chart's right margin, px."""
+
+
+def plot_edges(width: int) -> tuple[float, float]:
+    """The plot's left and right edges in a chart `width` wide: where data time
+    starts and ends. The strip under a chart draws on the same edges, so a
+    state's segment starts under the chart's span of it."""
+    return GUTTER, width - MARGIN
+
+
+def plot_x(t: int, start: int, end: int, width: int) -> float:
+    """Where data time `t` falls on a chart (or its strip) `width` wide, over
+    [start, end)."""
+    left, right = plot_edges(width)
+    return left + (t - start) * (right - left) / max(end - start, 1)
+
+
+def _no_samples(ident: str, last: int, at: float, right: float, top: float, bottom: float) -> str:
+    """Where an open episode's series has no more samples: a muted label at its
+    last one, and a hatched band from there to the plot's right edge.
+
+    Why: an open episode's chart runs to the log's newest sample (chart.py,
+    `chart_window`), and a series that went quiet before it ends mid-chart.
+    A bare line that stops reads as "the value dropped off" or as a
+    drawing bug; a flat line carried to the edge would invent samples.
+    Options were cutting the window at the series' own last sample (the
+    alert is still open after it: the window would hide how long) or this.
+    """
+    hatch = f"{esc(ident)}-gap"
+    return (
+        f"<defs>{_hatch(hatch, MUTED)}</defs>"
+        f'<rect data-no-samples="" x="{_n(at)}" y="{_n(top)}" width="{_n(right - at)}"'
+        f' height="{_n(bottom - top)}" fill="url(#{hatch})" fill-opacity="0.25">'
+        f"<title>no samples after {esc(iso_time(last))} (data clock)</title></rect>"
+        f'<text data-last-sample="" x="{_n(at - 4)}" y="{_n(bottom - 6)}" fill="{MUTED}"'
+        f' text-anchor="end">last sample {esc(_clock(last))} data</text>'
+    )
 
 
 def round_ticks(low: float, high: float, wanted: int = 4) -> list[str]:

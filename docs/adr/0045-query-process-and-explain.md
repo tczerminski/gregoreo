@@ -593,18 +593,24 @@ which nothing here needs, and a handshake the standard library lacks), or
 SSE (chosen): one long GET, server to browser, reconnecting by itself.
 
 **The vendored files**, unchanged from their npm tarballs
-(`package/dist/<name>`), pinned in `infrastructure/static_files.py` and
+(`package/dist/<name>`; the icons a subset of `package/sprite.svg`), pinned in `infrastructure/static_files.py` and
 held to these hashes by a test:
 
 | file | package | version | sha256 | license |
 |---|---|---|---|---|
 | `htmx.min.js` | `htmx.org` | 2.0.11 | `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717` | 0BSD |
 | `sse.js` | `htmx-ext-sse` | 2.2.4 | `3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2` | 0BSD |
-| `icons.svg` | `lucide-static` | 1.91.0 | `9084547a75efc58f76ada30b61f128e10657cdc709115a4cfb7aa6c20d1f0e03` | ISC (Lucide Icons and Contributors) |
+| `icons.svg` | `lucide-static` | 1.91.0 | `9084547a75efc58f76ada30b61f128e10657cdc709115a4cfb7aa6c20d1f0e03` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for `check`, `clock`, `server`, `trash-2`, `x` |
+| `icons.LICENSE` | `lucide-static` | 1.91.0 | `b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) |
 
 `icons.svg` is a subset of the release's `package/sprite.svg`: the 23
 symbols the pages use, each copied unchanged, under the release's licence
-comment and a line naming them. The hash is the subset's. An icon is
+comment and a line naming them. The hash is the subset's. Lucide is ISC;
+five of the symbols used (`check`, `clock`, `server`, `trash-2`, `x`) are
+derived from Feather and stay under its MIT licence. The release's
+LICENSE (`package/LICENSE`), holding both texts, ships unchanged beside
+the sprite as `static/icons.LICENSE`, pinned like the others (not
+served: the server serves only the types a page loads). An icon is
 `<svg class="i" aria-hidden="true"><use href="/static/icons.svg?v=1.91.0#name"/></svg>`,
 always beside the words it stands for. Its URL is one constant
 (`page_parts.ICONS`), not the page's versioned assets: an icon sits inside
@@ -629,17 +635,23 @@ tells the truth about the model.
   the header, a banner per open problem with its impact counted from the
   very rows the page lists below it (a failing delivery: how many open
   alerts were not notified; a quarantine: how many alerts it froze), its
-  age, its error and a link to its fact. Then a checks table (a row per
+  age, its error and a link that lands on its fact (a delivery's on the
+  timeline, a quarantine's on its check's page). A log the reader can't
+  read is a banner too, right after them (`log_unreadable`), carried by
+  the reader's own event. Then a checks table (a row per
   check: its state as a badge with its count of open alerts, its history
   strip, how many of its open alerts were notified), the open alerts (each
   with its value against its threshold, since when, and "sent ✓" or "not
   sent ✗"), and the shard timeline, newest first.
 - **A check's page: how is this check behaving?** Its state as the
-  header's badge (FIRING with its count, FROZEN, dead, OK), a row per
-  series it fired for (its state and its history strip, agreeing by
-  construction: the badge is the strip's last segment), its episodes (open
+  header's badge (FIRING with its count, FROZEN, dead, OK) and what it
+  watches (`> 0.9 on temp, per host`), a row per series it fired for (its
+  state, for how long, `×N / 10 min` when it flaps, and its history
+  strip, agreeing by construction: the badge is the strip's last
+  segment), its episodes (open
   ones first; a closed one is "resolved", never a green OK, since OK is a
-  check's state and a closed alert is no check), its definitions
+  check's state and a closed alert is no check; three or more resolved of
+  one series in a row are one line, with how long each lasted), its definitions
   collapsed, its own facts newest first.
 - **An alert's page: why did it happen, and who knows?** Its badges, a card
   of four (why: the deciding value against the threshold and the LSN;
@@ -663,12 +675,48 @@ The rules every page keeps:
 - **No full hash on screen**: a version or a group key is cut to four
   digits, whole in the title.
 - **No motion on load**, none under `prefers-reduced-motion`, and none that
-  loops: a row a delta changed flashes once, and a swap cross-fades each
-  keyed row (htmx's view transitions).
+  loops: a row a delta changed flashes once; a keyed row moves from its
+  old place to its new one (htmx runs a board delta as a view transition,
+  and `shard.js` names each row from its `data-key`, hashed into a CSS
+  identifier); a banner slides in and collapses out. The page itself (the
+  view transition's root) never fades or cross-fades, and the reader's
+  state, every few seconds while catching up, swaps with no transition
+  (`transition:false`) through an element of its own.
 - **A phone gets its own layout**, not a scaled-down one: nothing is fixed
-  wider than 375 px, and the alert page carries a second chart laid out
-  at 343 units, whose 11-unit text is 11 px on a phone (the wide chart
-  scaled to that width would draw it at 5 px).
+  wider than 375 px, and the alert page carries a second chart, a second
+  strip and a second marble diagram per edge laid out for 343 px, whose
+  text is 11 px on a phone (the wide ones scaled to that width would draw
+  it at 5 to 8 px). The phone's diagram shows five columns, the wide one
+  twelve.
+- **A strip under a chart is the chart's axis**: it maps data time onto the
+  chart's own plot edges (`svg.plot_x`, the y ticks' gutter left blank),
+  so a FIRING segment starts under the chart's red span. An open
+  episode's series that went quiet before the chart's end says so: a
+  muted `last sample HH:MM:SS data` where its line ends, and a hatched
+  band from there to the plot's edge, never a line carried on.
+- **The version lane only when the version changed inside the window**: one
+  band naming the version the header already names is noise.
+- **A row's history strip is bucketed**, on one axis per page. Every row
+  strip of a page shares [lo, hi) of LSNs (the shard page's ends just past
+  the checks' last fact, a check page's at its answer's LSN), cut into at
+  most 63 columns, each its worst state (FROZEN over FIRING over OK over
+  dead), and a cap at the end, 12 units wide, in the state now: at most
+  64 segments whatever the history. Measured before: the checks section
+  of two checks was 21 KB at 6 flaps, 96 KB at 60 and 342 KB at 240,
+  re-sent with every decision; bucketed it stays under 16 KB, a
+  decision's delta under 24 KB, and 180 more flaps add under 512 bytes
+  (LSN digits), held by a test. That restores the O(1) delta the board's
+  sections were measured at. The cost: a column of many LSNs shows its
+  worst state only (a flap inside it reads as FIRING throughout); the
+  check's page lists every episode. A row strip fills its cell
+  (stretched, `preserveAspectRatio="none"`), so it carries no glyph to
+  distort: the state is its colour and its height (taller is worse), its
+  title, and, now, the badge beside it. On the other strips a segment too
+  narrow for its glyph carries none, so slivers never pile glyphs into a
+  smear.
+- **Every link lands on its fact.** A decision's marble links to its
+  fact's row (`#d-LSN`) on the page that holds it: this episode's, or the
+  neighbour episode's page for the decision before or after it.
 - **The chart is fitted to the episode**: a lead-in back to where the wait
   began (the last sample at or below the threshold) and at least half the
   episode, a tail of half the episode past its closing, an open one's to
@@ -677,7 +725,9 @@ The rules every page keeps:
   times a power of ten, computed in decimals: 0.3, not
   0.30000000000000004), the threshold line says `> 0.9`, the opening
   decision says FIRING, and a hover or the keyboard shows the value and
-  time of the nearest plotted point: the server writes each vertex's time
+  time of the nearest plotted point (focus alone shows one, the arrows
+  move it, Escape hides it; a chart with no point takes every key and
+  shows nothing): the server writes each vertex's time
   and value (`data-t`, `data-v`), and `static/chart.js` shows them as
   text, computing nothing.
 
@@ -691,25 +741,45 @@ phase (OK, PEND, FIRE, RESOLV), and what was notified (● FIRING, ○ OK,
 the chart's samples, from a sample whose state is known without the
 series' history (the last one at or below the threshold before an
 opening, the last one above it before a resolving), and a test holds the
-rows equal to the docs' engine over the series' every sample. A replay
+rows equal to the docs' engine over the series' every sample. The chart
+reaches back one debounce's span, which under a `Duration` debounce starts
+one sample into the wait; so the page reads one more window as long
+before it (`chart.lead_window`), and the chart's answer stays as it is. A
+fold that still starts inside the wait would put the edge where the
+machine had not decided it yet (PEND where the audit says FIRING): such a
+diagram is not drawn, and the section says why (the honesty guard). A
+wait longer than the diagram's columns is cut after its first two, one
+marble counting what it skips; a gap between two samples past the
+check's `max_gap` breaks the input line there. A replay
 button reveals the columns one at a time; each decision links to its
 fact. Options were a state diagram of the automaton (true of every check,
 so it explains no one alert), a table of the samples (the same numbers,
 without the machine's rows) or this.
 
-**Layout B was rejected.** The alternative laid each page out as a
-dashboard of equal tiles (counts, a chart, lists side by side). It
-answered no question first: a failing delivery's banner and a quiet
-check's tile had the same weight, and the reader had to compose the
-answer from tiles. Layout A (this) puts the answer first and the evidence
-under it.
+**Layout B was rejected.** The alternative was a dense list of every alert,
+with the selected alert's detail beside it (the master-detail of an
+inbox). It reads well once a reader knows which alert to look at, but
+"is anything wrong, and does anyone know?" hides in a line of the top
+bar: a failing delivery or a quarantine is one more line among the
+alerts, not the first thing seen. Layout A (this) puts the answer first,
+as banners with their impact, and the evidence under it.
+
+**The facts' words are split into parts** (`fact_text.parts`), each its own
+block on screen: partly for the page's words audit (a decision's words
+carry the series' labels, data that can be any word, and the audit reads
+runs between blocks), and so that a label never runs into the page's own
+words. Cut by the formatter at its own separators, never by searching the
+text: a value holding `: ` would give its row another shape than its
+neighbours'.
 
 **No doubt marker on the board.** A doubted series poll (see "While a
 series poll is in doubt", above) could mark every row the poll might
 touch. Decided against: the doubt is the reader's, not the
 shard's; it clears on the next poll; and a marker on every row would say
 "something may be wrong" where nothing is. The reader's state is in the
-header (caught up, catching up, or why it stopped), once.
+header (caught up, catching up, or stopped, with a banner saying why).
+The cost accepted: for the one tick a poll is in doubt, a chart may end
+short of the series' newest samples with no mark that says so.
 
 ### How it is measured: only what transfers
 

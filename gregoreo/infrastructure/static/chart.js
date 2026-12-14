@@ -46,6 +46,9 @@ function hide(svg) {
 
 function readout(svg) {
   const points = vertices(svg);
+  // A window with no finite sample draws no line: nothing to point at, and
+  // every handler below would read points[0] of an empty list.
+  if (points.length === 0) return;
   const width = parseFloat(svg.getAttribute("data-layout-width"));
   let at = -1; // the keyboard's point, by index; -1: none yet
   svg.addEventListener("pointermove", (event) => {
@@ -59,9 +62,19 @@ function readout(svg) {
     at = best;
     show(svg, points[best]);
   });
+  // Focus alone shows a point (the last one kept, else the newest): a reader
+  // who can't point sees at once that the chart answers its arrow keys.
+  svg.addEventListener("focus", () => {
+    if (at < 0) at = points.length - 1;
+    show(svg, points[at]);
+  });
   svg.addEventListener("pointerleave", () => hide(svg));
   svg.addEventListener("blur", () => hide(svg));
   svg.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      hide(svg);
+      return;
+    }
     const moves = {
       Home: () => 0,
       End: () => points.length - 1,

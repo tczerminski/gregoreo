@@ -92,7 +92,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from gregoreo.application.chart import SeriesLog, episode_chart
+from gregoreo.application.chart import SeriesLog, episode_chart, lead_window
 from gregoreo.application.evidence import check, evidence, shard, timeline
 from gregoreo.application.explorer import Explorer
 from gregoreo.application.facts import Json, fact
@@ -435,6 +435,13 @@ class LiveShard:
         # wall clock (chart.py, `chart_window`).
         chart = episode_chart(self._series, found, self._series.newest)
         return found, {"lsn": found["lsn"], **chart}
+
+    def lead_in(self, evidence: Json, chart: Json) -> list:
+        """The episode's series' samples just before its chart's window
+        (chart.py, `lead_window`): what the alert page's marble diagram reads
+        when its wait began before the chart does."""
+        window = lead_window(evidence, chart)
+        return episode_chart(self._series, evidence, None, window)["points"]
 
     def newest(self) -> int | None:
         """The newest sample time the series log holds (None before any): the
