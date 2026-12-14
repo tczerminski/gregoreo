@@ -1,6 +1,7 @@
 # 16. Benchmarks run in CI; the README shows the latest master's charts
 
-- Status: Accepted
+- Status: Accepted; partly superseded by [0046](0046-measure-what-transfers.md)
+  (the README shows only the charts that transfer to the Rust version)
 - Date: 2026-12-09
 
 ## Context
