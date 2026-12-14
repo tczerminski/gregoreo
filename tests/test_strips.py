@@ -12,10 +12,8 @@ import pytest
 from gregoreo.application.evidence import check, evidence
 from gregoreo.application.status_json import iso_time
 from gregoreo.application.strips import (
-    GROUP_LANES,
     episode_strip,
     history_spans,
-    history_strip,
     placed,
     state_spans,
     version_spans,
@@ -120,12 +118,12 @@ def test_every_mark_has_a_title_with_an_lsn_and_its_clock(data):
             )
             for e in view.episodes("hot")
         ]
-        drawn.append(history_strip(check(view, "hot", explorer.definition), 800))
     titled = [
         pair for svg in drawn for pair in assert_every_titled_element_has_an_lsn_and_a_clock(svg)
     ]
     kinds = {kind for kind, _ in titled}
-    assert {"band", "seg s-ok", "seg s-firing", "mark", "mark wall", "mark change"} <= kinds
+    # The version change is the episode strip's own marker (`mark change wall`).
+    assert {"band", "seg s-ok", "seg s-firing", "mark", "mark wall", "mark change wall"} <= kinds
     marks = [text for kind, text in titled if kind.startswith("mark")]
     assert any(m.startswith("delivered") for m in marks)
     assert any(m.startswith("delivery failing") for m in marks)
@@ -291,10 +289,6 @@ def test_a_checks_history_is_ok_firing_ok_by_lsn(data):
     assert [s.kind for s in spans] == ["ok", "firing", "ok"]
     assert (spans[1].start, spans[1].end) == (opened, closed)
     assert (lo, hi) == (found["periods"][0]["from"], found["lsn"] + 1)
-    drawn = history_strip(found, 800)
-    assert_every_state_segment_has_text(drawn)
-    assert 'class="mark change"' in drawn  # the config that made it live
-    assert "by LSN" in drawn
 
 
 def test_a_quarantined_check_is_frozen_to_now_and_a_dead_one_dead(data):
@@ -309,7 +303,6 @@ def test_a_quarantined_check_is_frozen_to_now_and_a_dead_one_dead(data):
     found = answer_of(data, "nanny")
     spans, _, _ = history_spans(found)
     assert [s.kind for s in spans] == ["ok", "firing", "frozen", "dead"]
-    assert_every_state_segment_has_text(history_strip(found, 800))
 
 
 def test_a_quarantine_closed_by_a_config_of_other_checks_is_an_instant():
@@ -348,7 +341,6 @@ def test_a_version_change_is_one_live_period_and_a_marker(data):
     found = answer_of(data, "hot")
     spans, _, _ = history_spans(found)
     assert [s.kind for s in spans] == ["ok"]
-    assert history_strip(found, 800).count('class="mark change"') == 2
 
 
 def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two():
@@ -446,28 +438,21 @@ def _check_with(groups: int) -> dict:
 
 def test_two_groups_taking_turns_are_a_lane_each_not_one_series_flapping():
     found = _check_with(2)
-    drawn = history_strip(found, 800)
-    lanes = re.findall(r'<text class="lane"[^>]*>([^<]*)</text>', drawn)
-    assert lanes == ["all groups", "host=h0", "host=h1"]
-    # The whole check's lane fires twice; each group's lane only for its own.
-    states = [s["class"] for s in assert_every_state_segment_has_text(drawn)]
-    assert states == [
-        *("seg s-ok", "seg s-firing", "seg s-ok", "seg s-firing", "seg s-ok"),
-        *("seg s-ok", "seg s-firing", "seg s-ok"),
-        *("seg s-ok", "seg s-firing", "seg s-ok"),
-    ]
+    # The whole check fires twice; each group only for its own.
+    whole = history_spans(found)[0]
+    assert [s.kind for s in whole] == ["ok", "firing", "ok", "firing", "ok"]
     h0 = history_spans(found, found["episodes"][:1])[0]
     assert [(s.kind, s.start, s.end) for s in h0] == [("ok", 1, 2), ("firing", 2, 8), ("ok", 8, 31)]
     assert "FIRING: host=h0" in h0[1].title
 
 
-def test_past_the_group_lanes_the_rest_are_counted():
-    drawn = history_strip(_check_with(GROUP_LANES + 3), 800)
-    lanes = re.findall(r'<text class="lane"[^>]*>([^<]*)</text>', drawn)
-    assert len(lanes) == 1 + GROUP_LANES + 1
-    assert lanes[-1] == "+3 more groups (their episodes are listed below)"
-    height = int(re.search(r'viewBox="0 0 800 (\d+)"', drawn)[1])
-    assert height == 14 + (1 + GROUP_LANES) * (12 + 18 + 4) + 12
+def test_the_dead_whole_history_strip_is_gone():
+    """The check page draws its history as row strips (row_strips.py); the
+    old one-figure strip of a lane per group had no caller left."""
+    from gregoreo.application import strips
+
+    assert not hasattr(strips, "history_strip")
+    assert not hasattr(strips, "GROUP_LANES")
 
 
 DAY = 86_400_000

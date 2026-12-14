@@ -405,7 +405,16 @@ _FIXED = {
     *("series", "error", "open_alerts", "problems", "name", "section", "live_identity"),
     *("firing", "quarantine", "ended", "caught_up", "audit_problem", "series_problem"),
     *("poller_failure", "data", "sample", "check_quarantined", "quarantined", "x"),
+    *("audit_doubt", "series_doubt"),
 }
+
+
+def test_every_key_of_the_reader_fixture_is_a_fixed_text():
+    """The draw that once failed, pinned: `text="audit_doubt"` renamed the
+    reader's key in `_plain` (a KeyError, not an escaping fault). An
+    `@example` would bypass the filter below, so the pin is this: every key
+    of the fixture the fuzz feeds `reader_event` is excluded from its texts."""
+    assert set(READER) <= _FIXED, set(READER) - _FIXED
 
 
 @settings(deadline=None)

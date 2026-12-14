@@ -530,9 +530,11 @@ def test_an_io_doubt_is_never_believed_and_reads_on_once_it_goes(data, kind, pol
         with medium:
             cache = SeriesCache(follower)
             cache.poll()
+            # Fails from where the files end now: the new records are past it.
+            ends = _ends(data, catalog_name(0), store._log.segments()[-1].name)
             _fill(store, clock, [30], hosts="abc")
             if kind == "pread EIO":
-                ops.at = _ends(data, catalog_name(0), store._log.segments()[-1].name)
+                ops.at = ends
                 said = EIO
             else:
                 ops.error = OSError(24, "Too many open files")

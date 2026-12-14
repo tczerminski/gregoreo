@@ -279,6 +279,7 @@ def test_a_poller_that_fails_stops_and_says_so(tmp_path, caplog):
 
         class Broken:
             problem = None
+            doubt = None  # the port's members, as every series log states them
 
             def poll(self):
                 raise RuntimeError("a bug in the cache")

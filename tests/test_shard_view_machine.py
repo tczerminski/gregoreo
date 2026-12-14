@@ -24,18 +24,19 @@ After every step:
   poll read cleanly; otherwise **live is a prefix of restart**: every answer
   of the live view is what a fold of the audit up to the live position
   gives, never a state the audit didn't pass through.
-- **Second-poll confirmation**: one failed audit read leaves `audit_problem`
-  null (the next clean poll catches up); the same failure at the same place
-  on the next poll is the problem, and it stays. The same failure after the
-  poll moved on (it returned whole writes, then failed) is a first failure
-  again: the model's count of failed polls starts again when the live
-  position moved.
+- **An OSError is a doubt, never a problem** (the second-look machine,
+  gregoreo/infrastructure/second_look.py): a failed audit read, once or any
+  number of polls in a row, at the same place or past one, leaves
+  `audit_problem` null and names the error as `audit_doubt` while it lasts;
+  the next clean poll clears it and catches up. Only damage is believed on
+  the second look, and this machine injects none.
 """
 
 import errno
 import json
 import math
 import shutil
+import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -65,8 +66,7 @@ from tests.stores import open_disk_store
 from tests.test_shard_view import everything
 
 FAULT = str(OSError(errno.EIO, "Input/output error"))
-"""What a failed read says: the audit follower's verdict, and its problem once
-confirmed."""
+"""What a failed read says: the audit follower's doubt while it lasts."""
 
 HOSTS = "ab"
 # Biased values: each threshold's both sides (warm 0.5, hot 0.9, hot@0.5),
@@ -203,10 +203,9 @@ class ShardMachine(RuleBasedStateMachine):
         cache.poll()
         explorer = Explorer(AuditFollower(self.audit_medium), None)
         self.live = LiveShard(explorer, cache, writes_per_poll=self.chunk)
-        # The model of the reader: failed polls in a row since the last
-        # clean one, and whether the last poll read cleanly.
+        # The model of the reader: failed polls in a row since the last clean
+        # one (a doubt while there are any).
         self.failed_polls = 0
-        self.confirmed = False
         self._follow()
 
     def _close_live(self) -> None:
@@ -220,8 +219,7 @@ class ShardMachine(RuleBasedStateMachine):
                 break
         else:
             raise AssertionError("the live reader never caught up")
-        if not self.confirmed:
-            self.failed_polls = 0
+        self.failed_polls = 0
         self._track()
 
     def _firing(self) -> set:
@@ -327,13 +325,9 @@ class ShardMachine(RuleBasedStateMachine):
         self.reads.fail = 1
         self.live.tick()
         self.reads.fail = 0
-        if not self.confirmed:
-            self.failed_polls += 1
-            self.confirmed = self.failed_polls >= 2
-        event(f"failed polls in a row: {min(self.failed_polls, 2)}")
+        self.failed_polls += 1
+        event(f"failed polls in a row: {min(self.failed_polls, 3)}")
 
-    # A confirmed problem reads nothing more: the rule would only add writes.
-    @precondition(lambda self: not self.confirmed)
     @rule(
         host=st.sampled_from(HOSTS),
         passed=st.integers(min_value=6, max_value=11)
@@ -343,8 +337,8 @@ class ShardMachine(RuleBasedStateMachine):
     def a_read_fails_after(self, host, passed, doubt_first) -> None:
         """New writes, then one tick whose audit read fails after `passed` preads
         that succeed: past one or more whole writes, or at the place it
-        stopped before. The second look counts only at the same place, so
-        a poll that moved on and failed again starts the count again.
+        stopped before. Either way a doubt, however many polls fail in a row:
+        an OSError is never believed, at a new place or at the same one.
 
         The rare path this rule is for, a failure past an earlier one's
         place, is made common: `doubt_first` fails a tick where the reader
@@ -368,15 +362,9 @@ class ShardMachine(RuleBasedStateMachine):
             event("a read fails after: not reached")
             self._follow()
             return
-        if moved:
-            event(f"a read fails after: moved, {'past a doubt' if self.failed_polls else 'first'}")
-            self.failed_polls = 1
-        else:
-            event(
-                f"a read fails after: same place, {'confirmed' if self.failed_polls else 'first'}"
-            )
-            self.failed_polls += 1
-        self.confirmed = self.failed_polls >= 2
+        where = "moved" if moved else "same place"
+        event(f"a read fails after: {where}, {'past a doubt' if self.failed_polls else 'first'}")
+        self.failed_polls += 1
 
     @rule()
     def a_clean_tick(self) -> None:
@@ -455,10 +443,11 @@ class ShardMachine(RuleBasedStateMachine):
 
     def _live_is_restart_or_its_prefix(self, restart: ShardView) -> None:
         live_state, reader, position = self.live.snapshot(everything)
-        assert reader["audit_problem"] == (FAULT if self.confirmed else None)
+        assert reader["audit_problem"] is None
+        assert reader["audit_doubt"] == (FAULT if self.failed_polls else None), reader
         assert reader["series_problem"] is None
         assert reader["poller_failure"] is None
-        clean = not self.confirmed and self.failed_polls == 0
+        clean = self.failed_polls == 0
         if clean:
             event("live: equal to restart")
             assert position == restart.position
@@ -467,7 +456,7 @@ class ShardMachine(RuleBasedStateMachine):
             del answer["reader"]
             assert answer == shard(restart)
             return
-        event(f"live: prefix ({'problem' if self.confirmed else 'one failed read'})")
+        event(f"live: prefix (a doubt, {min(self.failed_polls, 3)} failed polls)")
         assert position <= restart.position
         assert _same(live_state, everything(_folded_up_to(self.data, position)))
 
@@ -503,3 +492,23 @@ ShardMachine.TestCase.settings = settings(
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
 )
 test_the_explorer_equals_the_store_live_and_after_a_restart = ShardMachine.TestCase
+
+
+def test_two_failed_reads_at_one_place_stay_a_doubt(monkeypatch):
+    """A run the machine found once the second look stopped believing an
+    OSError: a read that fails where the reader stands, then again at the
+    same place after new writes. Both are doubts; the next clean tick reads
+    everything, and the live view equals a restart again. Driven by hand, so
+    Hypothesis's `event` (only for a test it runs) is a no-op here."""
+    monkeypatch.setattr(sys.modules[__name__], "event", lambda *_: None)
+    machine = ShardMachine()
+    try:
+        machine.start(chunk=1, config="hot")
+        machine.the_explorer_equals_the_store()
+        machine.a_read_fails_after(doubt_first=True, host="a", passed=0)
+        assert machine.failed_polls == 2
+        machine.the_explorer_equals_the_store()
+        machine.a_clean_tick()
+        machine.the_explorer_equals_the_store()
+    finally:
+        machine.teardown()

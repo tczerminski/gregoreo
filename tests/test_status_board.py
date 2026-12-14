@@ -2395,3 +2395,43 @@ def test_every_episode_row_of_a_check_page_says_how_long_it_fired(board):
             assert ("data-running" in node.attrs) == running
             seen[running] += 1
     assert all(seen.values()), seen
+
+
+def _declared(node: Node, prop: str) -> set[str]:
+    """Every value the stylesheet's top-level rules that pick `node` give `prop`."""
+    rules = [
+        (selector.strip(), body)
+        for head, body in css_blocks(re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S))
+        if len(head) == 1
+        for selector in head[-1].split(",")
+    ]
+    return {
+        value.strip()
+        for selector, body in rules
+        if _selector_matches(selector, node)
+        for value in re.findall(rf"(?<![-\w]){prop}\s*:\s*([^;]+)", body)
+    }
+
+
+def test_a_firing_duration_is_one_line_of_its_own(board):
+    """At 1440 px an open alert's since cell wrapped into four lines: its time,
+    "firing", the duration, "so far". The firing span is a line of its own
+    (`display: block`) that never wraps (`white-space: nowrap`), as is each
+    `<time>`: the cell is two lines at most, the time and the duration. Read
+    from the markup and the parsed stylesheet; no rule picking them says
+    otherwise."""
+    pages = [board.shard_html, *(a["html"] for a in board.alerts)]
+    pages += [html for _, html in board.checks.values()]
+    spans = times = 0
+    for html in pages:
+        page = tree(html)
+        for node in page.having("data-span"):
+            if node.attrs["data-span"] != "firing":
+                continue
+            spans += 1
+            assert _declared(node, "display") == {"block"}, (node.parent.attrs, node.attrs)
+            assert _declared(node, "white-space") == {"nowrap"}, node.attrs
+            for time in node.tagged("time"):
+                times += 1
+                assert _declared(time, "white-space") == {"nowrap"}, time.attrs
+    assert spans and times

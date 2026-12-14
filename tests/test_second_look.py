@@ -15,6 +15,9 @@ a reference over drawn runs of outcomes, then through both followers.
 """
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
 from gregoreo.infrastructure.second_look import (
     TRANSITIONS,
     IllegalLook,
@@ -23,8 +26,6 @@ from gregoreo.infrastructure.second_look import (
     SecondLook,
     judge,
 )
-from hypothesis import given
-from hypothesis import strategies as st
 
 F, D, S = Look.FOLLOWING, Look.DOUBTING, Look.STOPPED
 CLEAN, IO, DAMAGE, CHANGED = Outcome.CLEAN, Outcome.UNREADABLE, Outcome.DAMAGED, Outcome.CHANGED
@@ -173,8 +174,9 @@ def test_the_series_follower_is_the_machine(tmp_path):
         with medium:
             list(follower.poll())
             assert follower.look == SecondLook(F)
-            _fill(store, clock, [30], hosts="a")
+            # Fails from where the log ends now: the new record is past it.
             ops.at = _ends(data, store._log.segments()[-1].name)
+            _fill(store, clock, [30], hosts="a")
             for _ in range(2):
                 list(follower.poll())
                 assert follower.look.look is D and follower.look.verdict == follower.doubt == EIO
