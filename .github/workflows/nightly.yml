@@ -44,3 +44,24 @@ jobs:
           version-file: .tool-versions
       - name: Long time-lapses
         run: uv run --locked pytest -m timelapse --no-cov -v
+
+  deep:
+    # Every property test with the deep Hypothesis profile
+    # (GREGOREO_HYPOTHESIS=deep, tests/hypothesis_profiles.py): many more
+    # examples than the gate's derandomized `ci` profile, drawn afresh each
+    # night, so a rare input the gate's fixed examples never reach gets a
+    # chance every night rather than never. Outside the coverage gate
+    # (--no-cov): coverage is the gate's, on its fixed examples. A failure
+    # prints its falsifying example, which then becomes a permanent
+    # regression test in the gate.
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Property tests, deep profile
+        env:
+          GREGOREO_HYPOTHESIS: deep
+        run: uv run --locked pytest --no-cov -q
