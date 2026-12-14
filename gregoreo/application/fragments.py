@@ -1,7 +1,8 @@
 """The shard explorer's shard page, a status board: HTML built on the server from
 the evidence answers (evidence.py), in fragments a live stream swaps in
-place (docs/adr/0031). An alert's and a check's pages are pages.py's; the
-parts all of them share are page_parts.py's; the timeline's rows are
+place (docs/adr/0031). What the board's sections show, as data, is
+board.py's; an alert's and a check's pages are pages.py's; the parts all
+of them share are page_parts.py's; the timeline's rows are
 timeline_html.py's.
 
 The page answers one question: is anything wrong, and does anyone know? Top
@@ -42,9 +43,10 @@ lost or sent twice. Every stream starts with the reader state (a `reader`
 event), so a page never shows one older than its stream's.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 
-from gregoreo.application.evidence import blocked_by, check, frozen_since, shard, timeline
+from gregoreo.application.board import Definition, board_model, unknown
+from gregoreo.application.evidence import timeline
 from gregoreo.application.facts import Json, fact
 from gregoreo.application.page_parts import (
     BARE,
@@ -62,8 +64,7 @@ from gregoreo.application.page_parts import (
     screen_text,
     time_html,
 )
-from gregoreo.application.row_strips import row_strip, shared_axis
-from gregoreo.application.strips import history_spans
+from gregoreo.application.row_strips import row_strip
 from gregoreo.application.svg import esc
 from gregoreo.application.timeline_html import (
     blocks,
@@ -105,15 +106,6 @@ the live list keeps (`delta_fragments` trims past it)."""
 STRIP_WIDTH = 240
 """A check row's history strip, in its own units: stretched to its cell's width."""
 
-type Definition = Callable[[str], Mapping[str, object] | None]
-"""An identity's definition, None when not recorded (Explorer.definition)."""
-
-
-def unknown(identity: str) -> None:
-    """No definition recorded for any identity: a page without a config."""
-    return None
-
-
 # Which entries move the board. On a status board an alert's row says whether
 # anyone was told, its check's row how many were, and the banners count the
 # rows: a decision, a removal, a config, a quarantine, a delivery and a
@@ -138,92 +130,6 @@ _BOARD = (
 
 
 # The model: the shard answer and what the board adds to it, from a view.
-
-
-def threshold_of(definition: Mapping[str, object] | None) -> float | None:
-    """A threshold check's threshold, None for anything else or not recorded."""
-    if definition is None or definition.get("type") != "threshold":
-        return None
-    value = definition.get("threshold")
-    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
-
-
-def board_alerts(view: ShardView, answer: Json, definition: Definition) -> list[Json]:
-    """Each open alert, as the answer has it, with what its row shows: its
-    identity's threshold (None when not recorded), whether its decisions
-    were delivered (`notified`: no decision waits behind a delivery problem,
-    evidence.py's `blocked_by`), and whether a quarantine holds it
-    (`frozen`, evidence.py's `frozen_since`). The same derivations as its
-    alert page's, so a row and its page never disagree.
-
-    The cost: both are derived per open alert on every board delta (a walk of
-    the episode's facts and deliveries, and one timeline lookup for the
-    failing delivery), not kept per LSN. Options were caching them by the
-    view's LSN (one more cache to invalidate exactly when a decision, a
-    delivery or a problem moves them, and an equivalence test of its own)
-    or deriving them (this): the board shows its open alerts, a few dozen
-    at most on a healthy shard, each walk the length of one episode. What
-    would change it: a shard with thousands of open alerts, measured.
-    """
-    out = []
-    for alert, episode in zip(answer["open_alerts"], view.open_alerts(), strict=True):
-        out.append(
-            {
-                **alert,
-                "threshold": threshold_of(definition(alert["identity"])),
-                "notified": blocked_by(view, episode) is None,
-                "frozen": frozen_since(episode) is not None,
-            }
-        )
-    return out
-
-
-def check_rows(view: ShardView, alerts: Sequence[Json], definition: Definition) -> list[Json]:
-    """Every check as a row: its section, its answer (evidence.py's `check`,
-    drawn as its strip on the axis every row shares, row_strips.py's
-    `shared_axis`), its state (the strip's last segment: FROZEN while
-    quarantined, dead when no config runs it, FIRING with an open alert,
-    else OK), its open alerts and how many of them were notified."""
-    summaries = view.checks()
-    answers = {name: check(view, name, definition) for name in summaries}
-    axis = shared_axis(list(answers.values()))
-    rows = []
-    for name, summary in summaries.items():
-        answer = answers[name]
-        mine = [a for a in alerts if a["check"] == name]
-        rows.append(
-            {
-                "name": name,
-                "section": summary.section,
-                "answer": answer,
-                "axis": axis,
-                "state": history_spans(answer)[0][-1].kind,
-                "open": len(mine),
-                "notified": sum(1 for a in mine if a["notified"]),
-            }
-        )
-    return rows
-
-
-def board_model(
-    view: ShardView, definition: Definition = unknown, newest: int | None = None
-) -> Json:
-    """What the board's sections show (all but the timeline), as of the view's
-    LSN: the shard answer, the open alerts' rows, each open problem with its
-    answer and its fact (for its wall time), the notifications owed, the
-    checks' rows, and `newest`, the newest sample time the log holds (where
-    an open alert's FIRING ends; None: not said)."""
-    answer = shard(view)
-    alerts = board_alerts(view, answer, definition)
-    return {
-        "lsn": view.lsn,
-        "shard": answer,
-        "alerts": alerts,
-        "problems": list(zip(answer["problems"], view.problems(), strict=True)),
-        "owed": view.owed(),
-        "newest": newest,
-        "checks": check_rows(view, alerts, definition),
-    }
 
 
 def page_model(
