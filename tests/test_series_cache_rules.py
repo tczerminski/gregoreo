@@ -507,3 +507,108 @@ def test_a_fold_is_applied_without_the_lock(monkeypatch):
     script.queued = [_sample(220, 0, 8, 8.0)]
     cache.poll()
     assert held == [False, False, True]  # a poll's changes, applied at once
+
+
+def test_a_series_loaded_meanwhile_is_not_loaded_again():
+    # A reader that saw the series missing from a part-read .seg leads a
+    # load only after another's load for it ended and kept it: the leader
+    # looks again before reading, so one read, and its bytes counted once.
+    script, cache = _scripted(cache_bytes=10_000)
+    big = ManifestEntry(0, 100, bytes(32), False, None, 2, 100)
+    script.queued = [Rolled(100, (replace(big, size=10**6),)), _sample(110, 0, 3, 3.0)]
+    cache.poll()
+    _points(cache, "a")
+    state = cache._state
+    entry = state.cold[0]
+    calls = len(script.calls)
+    for _ in range(2):
+        cache._flights.once((state, 0, 1), lambda: cache._series(state, 0, entry, 1))
+    assert len(script.calls) == calls + 1
+    held = sum(series_cache._columns_bytes(c) for c in entry.series.values())
+    assert entry.size == state.cold_bytes == held
+
+
+def test_a_block_decoded_meanwhile_is_not_decoded_again():
+    script, cache = _scripted(cache_bytes=10**6)
+    script.queued = [Recorded(120, SegmentCompacted(0, 100, bytes(32), 1))]
+    cache.poll()
+    _points(cache, "a")
+    state = cache._state
+    entry = state.cold[0]
+    block = entry.blocks[0][0]
+    calls = len(script.calls)
+    for _ in range(2):
+        cache._flights.once(
+            (state, 0, (block.offset, block.within)), lambda: cache._block(state, 0, entry, block)
+        )
+    assert len(script.calls) == calls
+    held = sum(series_cache._columns_bytes(c) for c in entry.decoded.values())
+    held += sum(series_cache._block_bytes(b) for found in entry.blocks.values() for b in found)
+    assert entry.size == state.cold_bytes == held
+
+
+class _Streaming(Script):
+    """A feed whose poll yields its changes slowly and forgets them only at its
+    end: two polls at once would both apply them."""
+
+    def poll(self):
+        for change in self.queued:
+            yield change
+            time.sleep(0.01)
+        self.queued = []
+
+
+def test_two_pollers_at_once_apply_each_change_once():
+    base, cache = _scripted()
+    script = _Streaming()
+    script.segs, script.cols, script.heads = base.segs, base.cols, base.heads
+    cache._feed = script
+    script.queued = [_sample(120 + i, 0, 4 + i, float(4 + i)) for i in range(10)]
+    threads = [threading.Thread(target=cache.poll) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert _points(cache, "a") == [[t, float(t)] for t in range(1, 4)] + [
+        [t, float(t)] for t in range(4, 14)
+    ]
+
+
+def test_a_waiter_raises_its_own_error_caused_by_the_leaders():
+    script, cache = _scripted()
+    key = (cache._state, 0, None)
+    started, release = threading.Event(), threading.Event()
+    raised: list[BaseException] = []
+
+    def load():
+        started.set()
+        release.wait()
+        raise LogMoved("segment 0 is gone")
+
+    def lead():
+        try:
+            cache._flights.once(key, load)
+        except LogMoved as error:
+            raised.append(error)
+
+    leader = threading.Thread(target=lead)
+    leader.start()
+    started.wait()
+    waiter: list[BaseException] = []
+
+    def wait():
+        try:
+            cache._flights.once(key, load)
+        except LogMoved as error:
+            waiter.append(error)
+
+    other = threading.Thread(target=wait)
+    other.start()
+    time.sleep(0.1)  # the waiter finds the leader's flight and waits on it
+    release.set()
+    leader.join()
+    other.join()
+    [leaders], [own] = raised, waiter
+    assert own is not leaders
+    assert own.__cause__ is leaders
+    assert own.args == leaders.args

@@ -385,6 +385,30 @@ def test_a_seg_bigger_than_the_budget_is_decoded_for_the_wanted_series_only(data
         assert cache.cold_bytes <= 1
 
 
+def test_a_seg_read_in_part_then_compacted_is_read_from_its_col(data):
+    # A budget below a segment's bytes keeps a .seg's series one at a time;
+    # once the segment is compacted and its .seg retired, a series not read
+    # yet is read from the .col, not from the file that is gone.
+    clock = Clock()
+    with _ingest(data, clock, retention=False) as store:
+        _fill(store, clock, range(0, 900, 10))
+        medium, follower = _follower(data)
+        with medium:
+            cache = SeriesCache(follower, cache_bytes=400)
+            cache.poll()
+            _same(cache, data, [(A, 0, 100)])  # one segment's, kept in part
+            assert [entry.whole for entry in cache._state.cold.values()] == [False]
+            while compact_inline(store) is not None:
+                pass
+            cache.poll()
+            # A window in that segment only: a wider one would load other
+            # segments first, and the budget evict the part-read entry.
+            manifest = cache._state.manifest
+            before, kept = list(manifest)[1:3]
+            window = (manifest[before].newest_timestamp + 1, manifest[kept].newest_timestamp + 1)
+            _same(cache, data, [(B, *window), (A, *window), (B, 0, 10**6)])
+
+
 # --- the budget -----------------------------------------------------------------------------
 
 

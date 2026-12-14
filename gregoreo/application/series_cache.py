@@ -46,7 +46,8 @@ What is kept, and where:
   recently used first; `cold_bytes` counts it. A roll moves the old H into
   the LRU as it is: its samples are what a read of its file gives. A load
   is made once however many reads want it at the same time: the others wait
-  for it (single-flight), and share its answer or its failure. While a load
+  for it (single-flight, single_flight.py), and share its answer or its
+  failure. While a load
   decodes, its arrays are not counted yet: at most one decode per segment
   wanted is in flight, a transient beside the budget.
 - The catalog, as the log's newest whole generation holds it, plus the
@@ -56,7 +57,9 @@ What is kept, and where:
   time), from the newest segment's snapshot advanced by the facts after it,
   as a local start reads it. A RetentionForced takes a segment out of it
   and out of memory; a SegmentCompacted switches its source to the `.col`
-  without changing an answer: the decoded samples stay where they are.
+  without changing an answer: a `.seg` decoded whole stays where it is (it
+  holds every series the `.col` does), and one read in part leaves the LRU
+  (its next series could only come from the `.seg`, which is retired).
 
 Eviction never changes an answer: a segment's samples are what its file
 holds, in either form, so what was evicted is read again when asked for.
@@ -104,6 +107,7 @@ from gregoreo.application.series_feed import (
     Reset,
     Rolled,
 )
+from gregoreo.application.single_flight import Flights
 from gregoreo.domain import (
     DomainEvent,
     Labels,
@@ -257,6 +261,15 @@ class _State:
                 self.manifest[start] = replace(
                     entry, compacted=True, physical_hash=physical_hash, size=size
                 )
+                # A .seg read in part grows by reading its file again, which
+                # the compaction retires: dropped, so the next read takes the
+                # .col's index. Options were converting it into a .col entry
+                # (two forms in one entry, and its series' blocks never
+                # decoded) or reading a missing series from the .col into it
+                # (the same, per read); a drop costs one index read, a few KB.
+                cold = self.cold.get(start)
+                if cold is not None and not cold.whole:
+                    self.drop_cold(start)
 
     # The LRU.
 
@@ -292,16 +305,6 @@ class _State:
         return entry is not None and entry.size <= self.budget
 
 
-@dataclass
-class _Flight:
-    """A load under way: the reads that want it too wait for `done`, then share
-    its `value`, or its `error`."""
-
-    done: threading.Event = field(default_factory=threading.Event)
-    value: object = None
-    error: BaseException | None = None
-
-
 class SeriesCache:
     """The `SeriesLog` port, from memory: see the module docstring.
 
@@ -313,12 +316,20 @@ class SeriesCache:
     def __init__(self, feed: LogFeed, cache_bytes: int = DEFAULT_CACHE_BYTES) -> None:
         self._feed = feed
         self._lock = threading.Lock()
+        # Held for a whole poll, never by a read: one poller at a time (the
+        # feed's position is the follower's, so two polls at once would both
+        # apply what it streams). A second poll waits, then folds what came
+        # since: a caller that polls and then reads sees the log as of its
+        # call. Options were returning at once (cheaper, but that caller
+        # could read a state older than its call) or the read lock (reads
+        # would wait for the disk).
+        self._poll_lock = threading.Lock()
         self._problem: str | None = None
         self._state = _State(cache_bytes)
         # Loads under way, by (state, segment, what): what is the series of a
         # `.seg` read in part, a `.col`'s block place, "head", or None for a
         # segment's own load.
-        self._flights: dict[tuple[_State, int, object], _Flight] = {}
+        self._flights: Flights[tuple[_State, int, object]] = Flights()
 
     @property
     def problem(self) -> str | None:
@@ -351,45 +362,22 @@ class SeriesCache:
         (no segment held yet, or a Reset) is applied to a new state as it
         streams, and that state swapped in: the old one answers meanwhile.
         """
-        aside = self._state.with_catalog() if self._state.active is None else None
-        pending: list[Change] = []
-        for change in self._feed.poll():
-            if isinstance(change, Reset):
-                aside, pending = _State(self._state.budget), []
-            elif aside is not None:
-                aside.apply(change)
-            else:
-                pending.append(change)
-        with self._lock:
-            if aside is not None:
-                self._state = aside
-            for change in pending:
-                self._state.apply(change)
-            self._problem = self._feed.problem
-
-    # Loads: each made once, whoever else wants it meanwhile.
-
-    def _once[T](self, key: tuple[_State, int, object], load: Callable[[], T]) -> T:
-        with self._lock:
-            flight = self._flights.get(key)
-            leader = flight is None
-            if flight is None:
-                flight = self._flights[key] = _Flight()
-        if not leader:
-            flight.done.wait()
-            if flight.error is not None:
-                raise flight.error
-            return flight.value  # type: ignore[return-value]
-        try:
-            flight.value = load()
-            return flight.value  # type: ignore[return-value]
-        except BaseException as error:
-            flight.error = error
-            raise
-        finally:
+        with self._poll_lock:
+            aside = self._state.with_catalog() if self._state.active is None else None
+            pending: list[Change] = []
+            for change in self._feed.poll():
+                if isinstance(change, Reset):
+                    aside, pending = _State(self._state.budget), []
+                elif aside is not None:
+                    aside.apply(change)
+                else:
+                    pending.append(change)
             with self._lock:
-                del self._flights[key]
-            flight.done.set()
+                if aside is not None:
+                    self._state = aside
+                for change in pending:
+                    self._state.apply(change)
+                self._problem = self._feed.problem
 
     def _keep(self, state: _State, segment: int, keep: Callable[[], None]) -> None:
         """Hold what a read loaded, unless the log moved past it meanwhile: a
@@ -489,7 +477,7 @@ class SeriesCache:
             self._keep(state, segment, lambda: state.insert(segment, entry))
             return entry
 
-        return self._once((state, segment, None), load)
+        return self._flights.once((state, segment, None), load)
 
     def _cold_window(
         self, state: _State, segment: int, compacted: bool, series_id: int, start: int, end: int
@@ -505,7 +493,7 @@ class SeriesCache:
             with self._lock:
                 columns = entry.series.get(series_id)
             if columns is None and not entry.whole:
-                columns = self._once(
+                columns = self._flights.once(
                     (state, segment, series_id),
                     lambda: self._series(state, segment, entry, series_id),
                 )
@@ -520,7 +508,7 @@ class SeriesCache:
             with self._lock:
                 columns = entry.decoded.get(place)
             if columns is None:
-                columns = self._once(
+                columns = self._flights.once(
                     (state, segment, place), lambda b=block: self._block(state, segment, entry, b)
                 )
             points += _window(columns, start, end)[0]
@@ -542,6 +530,12 @@ class SeriesCache:
     def _series(self, state: _State, segment: int, entry: _Cold, series_id: int) -> Columns:
         """One more series of a `.seg` read in part (its absence kept too)."""
         assert entry.series is not None
+        # Looked up again as the leader: a load for it may have ended and kept
+        # it since this reader looked (read once, counted once).
+        with self._lock:
+            found = entry.series.get(series_id)
+        if found is not None:
+            return found
         columns = self._feed.columns(segment, {series_id}).get(series_id, _NO_SAMPLES)
 
         def add() -> int:
@@ -553,6 +547,10 @@ class SeriesCache:
         return columns
 
     def _block(self, state: _State, segment: int, entry: _Cold, block: Block) -> Columns:
+        with self._lock:  # looked up again as the leader, as `_series` does
+            found = entry.decoded.get((block.offset, block.within))
+        if found is not None:
+            return found
         columns = self._feed.block(segment, block)
 
         def add() -> int:
@@ -576,4 +574,4 @@ class SeriesCache:
                     state.lost = (oldest, found)
             return found
 
-        return self._once((state, oldest, "head"), load)
+        return self._flights.once((state, oldest, "head"), load)

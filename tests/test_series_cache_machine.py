@@ -11,7 +11,8 @@ After every step, polled once, three readers must agree with a fresh read
 - the long-lived cache, followed since the first step (live; a `sleep` lets
   the writer go on for many segments unpolled, so it folds again);
 - a cache folded from the files now (restart): live equals restart;
-- a long-lived cache whose budget holds nothing (eviction changes no answer).
+- a long-lived cache whose budget holds nothing (eviction changes no answer);
+- one whose budget holds a series but not a segment (.seg read in part).
 
 Each for exact labels, a check's group selections, and at LSNs the history
 passed (a series dropped and written again is named by its LSN), over
@@ -71,8 +72,12 @@ class Cached:
 
 
 class SeriesCacheMachine(RuleBasedStateMachine):
-    @initialize(disk_limit=st.sampled_from([None, 600, 1]), poll_in_retention=st.booleans())
-    def start(self, disk_limit, poll_in_retention) -> None:
+    @initialize(
+        disk_limit=st.sampled_from([None, 600, 1]),
+        poll_in_retention=st.booleans(),
+        mid=st.integers(350, 2_000),
+    )
+    def start(self, disk_limit, poll_in_retention, mid) -> None:
         self.retention = Retention(ttl_ms=TTL, max_disk_bytes=disk_limit)
         self.poll_in_retention = poll_in_retention
         self.root = Path(tempfile.mkdtemp(prefix="series-cache-"))
@@ -88,6 +93,11 @@ class SeriesCacheMachine(RuleBasedStateMachine):
         self.windows: list[tuple[int, int]] = [(0, 10**6)]
         self.live = Cached(self.data, 256 << 20)
         self.tiny = Cached(self.data, 0)
+        # From one series' entry (about 320 bytes here) to a few, below most
+        # segments' bytes (about 440 and up, as the snapshot grows): .seg
+        # segments read in part, several kept at once, and met by
+        # compaction, retention and refolds.
+        self.mid = Cached(self.data, mid)
         self._open()
 
     def teardown(self) -> None:
@@ -97,6 +107,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             self.store.close()
         self.live.close()
         self.tiny.close()
+        self.mid.close()
         shutil.rmtree(self.root)
 
     def _open(self):
@@ -204,6 +215,7 @@ class SeriesCacheMachine(RuleBasedStateMachine):
             f"live folded again: {before.active is not None and self.live.cache._state is not before}"
         )
         self.tiny.cache.poll()
+        self.mid.cache.poll()
         assert self.live.cache.problem is None
         assert self.tiny.cache.cold_bytes == 0
         restarted = Cached(self.data, 256 << 20)
@@ -213,13 +225,26 @@ class SeriesCacheMachine(RuleBasedStateMachine):
                 # The newest LSNs too: a series defined and dropped in the
                 # segments just rolled or retained is asked for there.
                 as_of = [None, self.lsns[len(self.lsns) // 2], *self.lsns[-3:], *self.brief[-2:]]
-                for selector in SELECTORS:
-                    for start, end in self.windows:
+                # Window by window, each for every selector: one series after
+                # another in the same segments, as charts of a group come.
+                for start, end in self.windows:
+                    for selector in SELECTORS:
                         for lsn in as_of:
                             oracle = series_window(log, selector, start, end, as_of_lsn=lsn)
-                            for cache in (self.live.cache, restarted.cache, self.tiny.cache):
+                            for cache in (
+                                self.live.cache,
+                                restarted.cache,
+                                self.tiny.cache,
+                                self.mid.cache,
+                            ):
                                 got = series_window(cache, selector, start, end, as_of_lsn=lsn)
                                 assert got == oracle, (selector, start, end, lsn)
+            # The mid cache ends on the drawn window's first series, so the
+            # next step (a compaction, a retention, a refold) meets the
+            # segments it holds in part, the next read asking for others.
+            series_window(self.mid.cache, SELECTORS[0], *self.windows[0])
+            held = self.mid.cache._state.cold.values()
+            event(f"part-read .seg held: {any(not e.whole for e in held)}")
             layout = self.live.cache.layout()
             assert restarted.cache.layout() == layout
             # What the history reached, for --hypothesis-show-statistics.
