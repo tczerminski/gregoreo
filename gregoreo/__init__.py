@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from gregoreo.application import Notifier, TimeSeriesStore
 from gregoreo.application.chart import Layout, went
 from gregoreo.application.explorer import Explorer
+from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
 from gregoreo.config import Config, Retention
 from gregoreo.domain import Projection
 from gregoreo.domain.checks import MalformedState
@@ -14,6 +15,7 @@ from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.audit_follower import AuditFollower
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import Medium, MemoryMedium
+from gregoreo.infrastructure.series_follower import LogFollower
 from gregoreo.infrastructure.series_log import LogSeries, read_layout
 from gregoreo.infrastructure.tenant_log import LogNotCreated, TenantLog, base_of
 from gregoreo.infrastructure.wal import WalCorrupted
@@ -172,6 +174,27 @@ def open_series_log(data: str | os.PathLike) -> Iterator[LogSeries]:
     """
     with DiskMedium(data, base_of, read_only=True) as medium:
         yield LogSeries(medium)
+
+
+@contextmanager
+def open_series_cache(
+    data: str | os.PathLike, cache_bytes: int = DEFAULT_CACHE_BYTES
+) -> Iterator[SeriesCache]:
+    """The series of the shard in `data`, kept in memory and followed: the
+    `SeriesCache` a `query` process holds (application/series_cache.py), over
+    a `LogFollower` on a read-only `DiskMedium` (no lock, nothing created,
+    written or synced), closed when the block ends.
+
+    Folded once before it is given (the hot tail read whole, as a local start
+    reads it); after that, `poll` folds what was appended. `cache_bytes`
+    bounds the decoded cold segments (`--cache-bytes`). `data` must be a
+    directory, as for `open_series_log`; one with no log yet is an empty
+    shard, which a later poll may fill.
+    """
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        cache = SeriesCache(LogFollower(medium), cache_bytes)
+        cache.poll()
+        yield cache
 
 
 class LogKeptMoving(Exception):
@@ -408,6 +431,7 @@ __all__ = [
     "VerifyReport",
     "open_explorer",
     "open_memory_store",
+    "open_series_cache",
     "open_series_log",
     "open_tenant_store",
     "verify_log",

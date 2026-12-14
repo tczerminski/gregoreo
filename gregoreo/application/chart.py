@@ -71,6 +71,11 @@ imports nothing from infrastructure. The adapter (infrastructure/
 series_log.py, `LogSeries`) does each pass over a read-only TenantLog and
 translates its errors into the two below; the rule that judges them is
 here, one copy, which `verify_log` shares (`Layout`, `went`).
+
+Two logs implement it: `LogSeries`, a fresh local start per pass (the
+oracle), and `SeriesCache` (application/series_cache.py), the log kept in
+memory and followed by `query`, whose passes answer as the oracle's do.
+`episode_chart` and `series_window` take either.
 """
 
 import json

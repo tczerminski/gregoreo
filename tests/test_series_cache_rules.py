@@ -1,0 +1,334 @@
+"""The series cache's own rules, over a scripted feed (gregoreo/application/
+series_cache.py): which segment a read reads and stops at, what a roll, a
+compaction, a retention, a catalog and a reset do to what is held, the LRU
+and its byte count, and reads between polls (from another thread, or a poll
+inside a read). The same answers on real stores: tests/test_series_cache.py.
+"""
+
+import threading
+from array import array
+
+import pytest
+
+from gregoreo.application.chart import Layout, LogMoved, LogRefused, Selector, series_window
+from gregoreo.application.series_cache import (
+    DEFAULT_CACHE_BYTES,
+    Block,
+    Cataloged,
+    Reset,
+    Rolled,
+    SeriesCache,
+)
+from gregoreo.domain import (
+    Delivered,
+    Labels,
+    Recorded,
+    RetentionForced,
+    Sample,
+    SampleAppended,
+    SegmentCompacted,
+    SeriesDefined,
+    SeriesDropped,
+    SeriesId,
+)
+from gregoreo.domain.events import DropReason
+from gregoreo.domain.snapshot import ManifestEntry
+
+CPU = {"__name__": "cpu"}
+A = {**CPU, "host": "a"}
+B = {**CPU, "host": "b"}
+C = {**CPU, "host": "c"}
+
+
+def _cached(cache: SeriesCache, labels, start: int, end: int, as_of=None) -> dict:
+    return series_window(cache, Selector(Labels.of(labels)), start, end, as_of_lsn=as_of)
+
+
+def _sample(lsn: int, series: int, t: int, value: float = 0.0) -> Recorded:
+    return Recorded(lsn, SampleAppended(SeriesId(series), Sample(t, value)))
+
+
+def _defined(lsn: int, series: int, host: str) -> Recorded:
+    return Recorded(lsn, SeriesDefined(SeriesId(series), Labels.of({**CPU, "host": host})))
+
+
+def _entry(start: int, end: int, newest: int | None, compacted: bool = False) -> ManifestEntry:
+    return ManifestEntry(
+        start, end, bytes(32), compacted, bytes(32) if compacted else None, newest, end - start
+    )
+
+
+class Script:
+    """A LogFeed whose changes the test queues and whose files are dicts."""
+
+    def __init__(self) -> None:
+        self.queued: list = []
+        self.problem: str | None = None
+        self.segs: dict[int, dict[int, list[tuple[int, float]]]] = {}
+        self.cols: dict[int, dict[int, list[list[tuple[int, float]]]]] = {}
+        self.heads: dict[int, dict[int, int]] = {}
+        self.calls: list[tuple[str, int]] = []
+        self.during: dict[str, object] = {}  # call name -> what to do while in it
+
+    def poll(self):
+        queued, self.queued = self.queued, []
+        yield from queued
+
+    def _call(self, name: str, start: int) -> None:
+        self.calls.append((name, start))
+        action = self.during.pop(name, None)
+        if isinstance(action, Exception):
+            raise action
+        if action is not None:
+            action()
+
+    def columns(self, start):
+        self._call("columns", start)
+        return {
+            sid: (array("Q", [t for t, _ in rows]), array("d", [v for _, v in rows]))
+            for sid, rows in self.segs[start].items()
+        }
+
+    def blocks(self, start):
+        self._call("blocks", start)
+        found = {}
+        for sid, blocks in self.cols[start].items():
+            found[sid] = tuple(
+                Block(sid, sid, i, 0, len(rows), rows[0][0], rows[-1][0])
+                for i, rows in enumerate(blocks)
+            )
+        return found
+
+    def block(self, start, block):
+        self._call("block", start)
+        rows = self.cols[start][block.series_id][block.within]
+        return array("Q", [t for t, _ in rows]), array("d", [v for _, v in rows])
+
+    def last_timestamps(self, start, compacted):
+        self._call("head", start)
+        return self.heads[start]
+
+
+def _scripted(cache_bytes: int = DEFAULT_CACHE_BYTES) -> tuple[Script, SeriesCache]:
+    """Segments 0 (closed, cold) and 100 (active), series 0 (host a) in both,
+    series 1 (host b) in the first only."""
+    script = Script()
+    script.segs[0] = {0: [(1, 1.0), (2, 2.0)], 1: [(1, 9.0)]}
+    script.cols[0] = {0: [[(1, 1.0)], [(2, 2.0)]], 1: [[(1, 9.0)]]}
+    script.heads = {0: {}, 100: {0: 2, 1: 1}}
+    cache = SeriesCache(script, cache_bytes=cache_bytes)
+    script.queued = [
+        Cataloged(((5, 0, Labels.of(A)), (6, 1, Labels.of(B))), (), fresh=True),
+        Rolled(100, (_entry(0, 100, 2),)),
+        _sample(110, 0, 3, 3.0),
+    ]
+    cache.poll()
+    return script, cache
+
+
+def _points(cache: SeriesCache, host: str, start=0, end=100, as_of=None) -> list:
+    return _cached(cache, {**CPU, "host": host}, start, end, as_of)["points"]
+
+
+def test_a_closed_seg_is_read_once_then_answered_from_memory():
+    script, cache = _scripted()
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "b") == [[1, 9.0]]
+    assert script.calls == [("columns", 0)]
+    assert cache.cold_bytes > 0
+
+
+def test_a_window_past_a_segments_newest_sample_skips_it():
+    script, cache = _scripted()
+    assert _points(cache, "a", 3, 10) == [[3, 3.0]]
+    assert script.calls == []
+
+
+def test_a_series_past_the_window_in_a_segment_stops_the_read():
+    script, cache = _scripted()
+    script.queued = [Rolled(200, (_entry(0, 100, 2), _entry(100, 200, 3))), _sample(210, 0, 4)]
+    cache.poll()
+    script.queued = [Rolled(300, (_entry(0, 100, 2), _entry(100, 200, 3), _entry(200, 300, 4)))]
+    cache.poll()  # segment 100 leaves the hot tail for the LRU
+    calls = len(script.calls)
+    assert _points(cache, "a", 0, 2) == [[1, 1.0]]
+    assert script.calls[calls:] == [("columns", 0)]
+
+
+def test_a_compaction_switches_the_source_and_no_answer():
+    script, cache = _scripted(cache_bytes=0)
+    before = _points(cache, "a")
+    script.queued = [Recorded(120, SegmentCompacted(0, 100, bytes(32), 1))]
+    cache.poll()
+    assert _points(cache, "a") == before
+    assert script.calls[-3:] == [("blocks", 0), ("block", 0), ("block", 0)]
+    assert _points(cache, "a", 2, 3) == [[2, 2.0]]  # one block of the two overlaps
+
+
+def test_retention_drops_a_segment_and_says_so():
+    script, cache = _scripted()
+    script.queued = [Recorded(120, RetentionForced(0, 100, "ttl", 0))]
+    cache.poll()
+    assert cache.layout() == Layout((), 100)
+    answer = _cached(cache, A, 0, 100)
+    assert answer["points"] == [[3, 3.0]] and answer["beyond_retention"] is True
+    assert _cached(cache, B, 0, 100)["beyond_retention"] is True
+    assert ("head", 100) in script.calls
+    calls = len(script.calls)
+    _cached(cache, A, 0, 100)
+    assert script.calls[calls:] == []  # the oldest's head, read once
+
+
+def test_events_that_change_no_series_change_nothing():
+    script, cache = _scripted()
+    before = _points(cache, "a")
+    script.queued = [Recorded(160, Delivered((), 5))]
+    cache.poll()
+    assert _points(cache, "a") == before
+
+
+def test_the_oldest_head_read_across_a_reset_is_not_kept():
+    script, cache = _scripted()
+    script.queued = [Recorded(120, RetentionForced(0, 100, "ttl", 0))]
+    cache.poll()
+
+    def reset() -> None:
+        script.queued = [Reset(), Rolled(100, ())]
+        cache.poll()
+
+    script.during["head"] = reset
+    assert _cached(cache, A, 0, 100)["beyond_retention"] is True  # its own answer
+    assert cache.hot_bytes == 0  # neither samples after the reset, nor the head
+    script.queued = [Cataloged(((5, 0, Labels.of(A)),), (), fresh=True)]
+    cache.poll()
+    _cached(cache, A, 0, 100)
+    assert cache.hot_bytes > 0  # the head, kept now: counted
+    assert script.calls.count(("head", 100)) == 2
+
+
+def test_drops_and_definitions_in_the_hot_tail_select_as_the_catalog_does():
+    script, cache = _scripted()
+    script.queued = [
+        Recorded(130, SeriesDropped((SeriesId(0),), DropReason.OPERATOR, "n", 0)),
+        _defined(140, 2, "a"),
+        _sample(150, 2, 5, 5.0),
+    ]
+    cache.poll()
+    assert _points(cache, "a", as_of=135) == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "a") == [[5, 5.0]]
+
+
+def test_a_roll_takes_the_old_hot_segment_out_of_the_hot_tail():
+    script, cache = _scripted()
+    script.queued = [_defined(115, 3, "c"), Rolled(200, (_entry(0, 100, 2), _entry(100, 200, 3)))]
+    cache.poll()
+    hot = cache.hot_bytes
+    script.queued = [Rolled(300, (_entry(0, 100, 2), _entry(100, 200, 3), _entry(200, 300, None)))]
+    cache.poll()
+    assert cache.hot_bytes < hot  # segment 100's samples now count as cold
+    assert _points(cache, "a", 3, 4) == [[3, 3.0]]
+    assert script.calls == []  # moved into the LRU as they were: not read again
+    # Its definition left with it: what the catalog holds is what stays.
+    assert _cached(cache, C, 0, 100)["note"].startswith("no series")
+
+
+def test_a_fresh_catalog_replaces_and_an_appended_one_adds():
+    script, cache = _scripted()
+    script.queued = [Cataloged(((7, 1, Labels.of(B)),), (), fresh=True)]
+    cache.poll()
+    assert _cached(cache, A, 0, 100)["note"] is not None  # 0 is no more defined
+    script.queued = [Cataloged(((5, 0, Labels.of(A)),), ((8, (1,)),), fresh=False)]
+    cache.poll()
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert _points(cache, "b", as_of=7) == [[1, 9.0]]
+
+
+def test_a_reset_forgets_everything():
+    script, cache = _scripted()
+    _points(cache, "a")
+    script.queued = [Reset()]
+    cache.poll()
+    assert cache.cold_bytes == 0 and cache.hot_bytes == 0
+    assert _cached(cache, A, 0, 100)["note"] == (
+        "the log refused the read: the log is not created yet"
+    )
+    with pytest.raises(LogRefused):
+        cache.layout()
+
+
+def test_a_problem_refuses_every_read():
+    script, cache = _scripted()
+    script.problem = "segment 100 is gone"
+    cache.poll()
+    assert cache.problem == "segment 100 is gone"
+    with pytest.raises(LogRefused, match="segment 100 is gone"):
+        cache.read(Selector(Labels.of(A)), None, 0, 100)
+    with pytest.raises(LogRefused):
+        cache.layout()
+
+
+def test_a_cold_file_gone_is_a_moved_log_and_read_again():
+    script, cache = _scripted()
+    script.during["columns"] = LogMoved("wal/0.seg went")
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]  # the second pass
+    assert script.calls == [("columns", 0), ("columns", 0)]
+
+
+def test_a_segment_retention_took_during_its_read_is_not_kept():
+    script, cache = _scripted()
+
+    def retention() -> None:
+        script.queued = [Recorded(120, RetentionForced(0, 100, "ttl", 0))]
+        cache.poll()  # between the plan and the read: the read's own answer stands
+
+    script.during["columns"] = retention
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert cache.cold_bytes == 0  # not kept for a segment no longer retained
+    assert _points(cache, "a") == [[3, 3.0]]
+
+
+def test_a_block_decoded_for_an_evicted_segment_is_not_counted():
+    script, cache = _scripted(cache_bytes=0)
+    script.queued = [Recorded(120, SegmentCompacted(0, 100, bytes(32), 1))]
+    cache.poll()
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert cache.cold_bytes == 0
+
+
+def test_blocks_decoded_stay_while_the_budget_allows():
+    script, cache = _scripted()
+    script.queued = [Recorded(120, SegmentCompacted(0, 100, bytes(32), 1))]
+    cache.poll()
+    _points(cache, "a")
+    calls = len(script.calls)
+    assert _points(cache, "a") == [[1, 1.0], [2, 2.0], [3, 3.0]]
+    assert script.calls[calls:] == []
+    assert _points(cache, "b") == [[1, 9.0]]  # another series: its block, once
+    assert script.calls[calls:] == [("block", 0)]
+
+
+def test_reads_between_polls_from_another_thread_see_whole_polls():
+    script, cache = _scripted()
+    errors: list[BaseException] = []
+    stop = threading.Event()
+
+    def reader() -> None:
+        try:
+            while not stop.is_set():
+                points = _points(cache, "a", 0, 10**9)
+                times = [t for t, _ in points]
+                assert times == sorted(set(times))
+        except BaseException as error:  # pragma: no cover (reported below)
+            errors.append(error)
+
+    thread = threading.Thread(target=reader)
+    thread.start()
+    try:
+        for i in range(2_000):
+            script.queued = [_sample(200 + i, 0, 10 + i)]
+            cache.poll()
+    finally:
+        stop.set()
+        thread.join()
+    assert errors == []
+    assert len(_points(cache, "a", 0, 10**9)) == 2_003
