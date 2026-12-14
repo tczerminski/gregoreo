@@ -634,11 +634,12 @@ before a log exists; the store never calls `finish_recovery` and refuses
 every write. So it writes nothing on any medium and runs beside `ingest`.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
-**Reader token (`reader_token`).** 16 hex digits naming the reader state a
-page shows (caught up, and why following stopped): a hash of it, so equal
-states have equal tokens in any process. A stream started with another
-token is sent the current state at once; each change of it after is a
-`reader` event. → `application/live_shard.py`
+**Reader event.** A stream event holding the reader state (caught up, and
+why following stopped). Every stream gets one on connect, after its
+catch-up, and one at each change of the state after that. A browser's own
+reconnect carries only the last event's id, so the state can't be named in
+the URL: it is re-sent on every connect. → `application/live_shard.py`
+(`follow`)
 
 **`read_series`.** The range read: samples of some series within a time
 range. `TenantLog.read_series` takes series ids and is lazy (not held
@@ -726,8 +727,22 @@ place state changes, live and at recovery alike.
 problems, checks by section, the timeline. Server-rendered HTML; its
 sections carry stable ids, and a `delta` event re-sends only the sections
 its entries can change (`delta_fragments`), swapped by htmx out of band,
-new timeline rows prepended. Rendered at a position its stream starts
-from (`/events?after=`). → `application/fragments.py`
+new timeline rows prepended. The live timeline holds the newest
+`PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>`), the rows it pushes
+out. Rendered at a position its stream starts from (`/events?after=`); its
+own script (`static/shard.js`) moves that URL to each event's id. The
+header counts the open problems. → `application/fragments.py`
+
+**Shard timeline.** The shard page's list of facts that belong to no one
+check or alert: HA leader changes, delivery failing and restored, drops,
+retention, compaction, and configs that change no check. A check's facts
+are on its own page. → `application/fragments.py`
+
+**Placed (wall-clock fact).** A fact without data time (a config, a delivery,
+a removal) drawn on a data-time axis: at the data time of the last
+data-clocked fact before it in audit order, with a dashed tick, and
+"placed …" in its title next to its own time and clock. A quarantine is
+placed at its failing sample's time. → `application/strips.py`
 
 **Single writer.** `ingest` is the only process that writes the WAL. The
 others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
@@ -798,8 +813,10 @@ holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-re
 under its chart, on the chart's data-time axis: versions (neutral hues,
 hatched when the definition is not recorded), state (OK green, FIRING red,
 FROZEN yellow; PENDING and RESOLVING hatched once their facts exist), and
-events. A check's history strip is by LSN instead. Every segment carries a
-word or a glyph, never colour alone. → `application/strips.py`
+events (*placed* ones dashed). A check's history strip is by LSN instead,
+one lane for all groups and one per group, at most `GROUP_LANES` (6), then
+"+n more groups". Every segment carries a word or a glyph, never colour
+alone, and a title with its LSN and its clock. → `application/strips.py`
 
 **Time-lapse (test).** A scenario test that drives a store through
 simulated days on a fake clock (scrapes, rolls, compactions, retention,

@@ -724,10 +724,10 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What happens:** the strip's axis is the chart's, data time. A config, a
   delivery or a removal carries wall time (or none), so it is placed at the
   data time of the last data-clocked fact before it in audit order; a
-  quarantine at its failing sample's time. A version change made while no
-  sample arrived is then zero data-time wide (drawn 1 px), and so is a
-  quarantine the check's removal ended at once. Each mark's title gives its
-  own time and clock.
+  quarantine at its failing sample's time. Such a mark is drawn with a
+  dashed tick, and its title says "placed …" beside its own time and clock.
+  A version change made while no sample arrived is then zero data-time wide
+  (drawn 1 px), and so is a quarantine the check's removal ended at once.
 - **Why:** data time can lie far from wall time (a backfill, a skewed
   producer); plotting both on one axis would put a config hours away from
   the decisions it changed. Audit order is the truth about order.
@@ -737,10 +737,78 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 - **You might expect:** a check's history over hours, like the mockup.
 - **What happens:** its x axis is the LSN, from the check's first fact to the
-  view's last. Busy periods (many samples) are wide, quiet ones narrow.
+  view's last. Busy periods (many samples) are wide, quiet ones narrow. One
+  lane holds all groups, then one lane per group, at most 6; the rest are
+  counted ("+n more groups") and listed with their episodes below.
 - **Why:** it mixes configs and quarantines (wall time) with decisions (data
   time); only the LSN orders them all truly.
 - **Where:** `gregoreo/application/strips.py`.
+
+### An open episode's chart ends at the newest sample, not now
+
+- **You might expect:** a chart of an open alert to end at the present.
+- **What happens:** it ends at the newest sample time `query` has folded
+  (`SeriesCache.newest`), or five minutes past the episode's newest fact if
+  that is later. On backfilled data a year old, "now" would squeeze every
+  point into the chart's first pixel. A closed episode ends five minutes
+  past its closing; one closed by a config or a removal (no data time) five
+  minutes past the newest data time its facts reach.
+- **Why:** the axis is data time; the wall clock is another clock. The
+  newest sample of the whole log is the closest data-time "now" there is.
+- **Where:** `chart_window` in `gregoreo/application/chart.py`.
+
+### The shard timeline shows only the shard's own facts
+
+- **You might expect:** every audit entry on the shard page.
+- **What happens:** it lists facts that belong to no one check or alert (HA,
+  delivery failing and restored, drops, retention, compaction, a config
+  that changes no check). A transition or a quarantine is on its check's
+  page and card. The list holds the newest 50; "older" loads the next 50
+  below. When new rows push rows out of the live 50, the loaded older pages
+  are cleared too (they would no longer join the list), and "older" starts
+  again below it.
+- **Why:** a shard page with every decision would be a log, not a summary;
+  and a page left open for days must not grow without bound.
+- **Where:** `gregoreo/application/fragments.py` (`PAGE_ROWS`,
+  `_timeline_delta`).
+
+### An open alert's card has no live duration, and a check row no series count
+
+- **You might expect:** "firing for 12 min" on a card, and how many series a
+  check watches.
+- **What happens:** a card says when it opened (data time) and how many
+  notifications were sent; a check page says how long each closed episode
+  lasted. No count of series per check.
+- **Why:** a duration needs a "now" in data time, which moves only when a
+  sample arrives, and samples reach the page through no audit entry: a
+  card's "for 12 min" would stand still and be wrong. The audit holds no
+  series definitions, so a series count would go stale the same way;
+  both belong to `query`'s series cache, a later step.
+- **Where:** `gregoreo/application/fragments.py` (`open_alerts`),
+  `gregoreo/application/pages.py` (`_lasted`).
+
+### A check named `.` or `..` is linked by query, not by path
+
+- **You might expect:** `/checks/..` for a check named `..`.
+- **What happens:** its links are `/checks?name=..` and
+  `/alerts?check=..&group_key=…&opening_lsn=…`; every other name keeps its
+  path form.
+- **Why:** a browser resolves a `..` path segment before it asks, and the
+  URL standard counts `%2e%2e` as one too, so `/checks/..` would load `/`. Refusing such
+  names at config load was the other option; it would refuse a config
+  `ingest` already accepts.
+- **Where:** `alert_href`, `check_href` in `gregoreo/application/fragments.py`;
+  `gregoreo/infrastructure/query_http.py` (routes).
+
+### A static file asked for by another version is not cached
+
+- **You might expect:** every `/static/` answer cached for a year.
+- **What happens:** only when `?v=` is the version of the file served now.
+  Without it, or by an older version (a page rendered before an upgrade),
+  the answer is today's bytes with `Cache-Control: no-store`.
+- **Why:** a browser would otherwise keep today's bytes for a year under the
+  old version's URL.
+- **Where:** `gregoreo/infrastructure/query_http.py` (`_static`).
 
 ## Testing gregoreo
 
@@ -883,6 +951,20 @@ test here, and to the Rust port, which is tested against this version.
   rather than write a test that can't fail.
 - **Where:** the time-lapse in `tests/test_compaction_store.py`
   (`_against_full_read`, whose comment says what each comparison catches).
+
+### A mutant is killed only by a test that passes without it
+
+- **What happened:** a mutation run reported every mutant killed. One fuzz
+  test killed most of them, unrelated ones too. The mutated copy of the
+  tree had brought along `.hypothesis/`, whose saved failing example
+  (`text='b'`, a hostile label landing in the same group as the store's
+  own `host="b"` series) failed that test with no mutant at all.
+- **Rule:** run the unmutated copy green first. Copy no `.hypothesis/`. A
+  kill counts only when the run's FAILED lines name a test (its log lines
+  are not one). And a fuzzed text that is also a name or a group in the
+  fixture changes the fixture's shape, not only its text: exclude such
+  collisions by name, and say why.
+- **Where:** `COLLIDING` in `tests/test_fragments.py`.
 
 ### A structural test proves a call is made, not that it is needed
 
