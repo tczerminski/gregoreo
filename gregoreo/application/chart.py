@@ -447,7 +447,14 @@ def chart_series(evidence: Json) -> tuple[Selector, int] | None:
     1. the first decision with inputs (the opening's when a sample decided
        it): its first input's labels, at that decision's LSN;
     2. a drop's closing: the series it dropped (`drop.series`), at the
-       opening's LSN (alive then; dropped at the closing's);
+       closing's LSN, the drop's own: that series was alive until it, and
+       exact labels dropped at the LSN name the life just dropped
+       (`series_selected`). Not at the opening's: transitions are per
+       group, so a series that joined an alert already firing wrote none,
+       and may be defined after the opening (at the opening its labels name
+       nothing, or an older life of them). Options were the opening's LSN
+       (what this did: a "no series" note, or another life's samples) or
+       this;
     3. when the opening identity's definition is recorded: its matcher
        within the group (`Selector`, a check's own selection), at the
        opening's LSN. One series selected is charted; none or several
@@ -466,7 +473,7 @@ def chart_series(evidence: Json) -> tuple[Selector, int] | None:
             return Selector(Labels.of(row["inputs"][0]["labels"])), row["lsn"]
     for row in evidence["facts"]:
         if row["kind"] == "transition" and row.get("drop") is not None:
-            return Selector(Labels.of(row["drop"]["series"])), opening
+            return Selector(Labels.of(row["drop"]["series"])), row["lsn"]
     definition = _definition(evidence)
     if definition is None or "matcher" not in definition:
         return None

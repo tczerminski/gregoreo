@@ -185,12 +185,14 @@ def test_a_config_opened_episode_is_named_by_the_first_decision_with_inputs():
     assert chart_series(_evidence(facts=facts)) == (Selector(Labels.of(B)), 8)
 
 
-def test_a_drop_closing_names_its_series_at_the_opening_lsn():
-    # Alive at the opening; dropped at the closing, so not at its LSN.
+def test_a_drop_closing_names_its_series_at_the_closing_lsn():
+    # Transitions are per group: a series that joined an alert already firing
+    # wrote none, so the series a drop closes it with may be defined after the
+    # opening. At the closing's LSN it was alive until that very drop.
     drop = {"reason": "operator", "note": "", "series": B}
     facts = [_row(5, 10_000), {**_row(9, 1, clock="wall"), "drop": drop}]
     found = _evidence(facts=facts, definition=_threshold(None), group={"host": "b"})
-    assert chart_series(found) == (Selector(Labels.of(B)), 5)
+    assert chart_series(found) == (Selector(Labels.of(B)), 9)
 
 
 def test_without_inputs_the_matcher_selects_within_the_group():

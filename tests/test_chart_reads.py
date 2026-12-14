@@ -771,6 +771,41 @@ def test_a_drop_closing_names_the_series_without_a_config(data):
     assert answer["points"] == [[1_000, 0.95], [2_000, 0.96]]
 
 
+SECOND = {**NODE, "instance": "y:9100"}
+
+
+def _joined_then_dropped(data: Path, *, earlier_life: bool) -> list[list]:
+    """`warm` opened by a config with NODE firing; SECOND, of the same group,
+    defined after the opening, fires (no transition: the group fires
+    already); NODE returns to OK; SECOND is dropped, which closes the alert
+    and names it. With `earlier_life`, SECOND's labels had a life before
+    the opening, dropped then. SECOND's points in its last life."""
+    with open_disk_store(data, [], Receipts(), lambda: WALL) as store:
+        if earlier_life:
+            store.append(SECOND, 500, 0.7)
+            store.drop_series({"instance": "y:9100"}, "first life")
+        store.append(NODE, 1_000, 0.95)
+    with open_disk_store(data, [warm()], Receipts(), lambda: WALL) as store:
+        store.append(SECOND, 2_000, 0.9)
+        store.append(NODE, 3_000, 0.1)
+        store.append(SECOND, 4_000, 0.8)
+        store.drop_series({"instance": "y:9100"}, "decommissioned")
+    return [[2_000, 0.9], [4_000, 0.8]]
+
+
+@pytest.mark.parametrize("earlier_life", [False, True])
+def test_a_drop_closing_charts_the_series_it_dropped_even_one_that_joined_later(data, earlier_life):
+    expected = _joined_then_dropped(data, earlier_life=earlier_life)
+    found = _explained(data, None, "warm")
+    assert found["opened"]["inputs"] == []
+    assert found["closed"]["drop"]["series"] == SECOND
+    assert all(not row["inputs"] for row in found["facts"] if row["kind"] == "transition")
+    with open_series_log(data) as log:
+        answer = episode_chart(log, found, now_ms=WALL)
+    assert answer["series"] == SECOND and answer["note"] is None
+    assert answer["points"] == expected  # its last life, never the one before
+
+
 def test_an_episode_whose_facts_name_no_series_has_a_note(data):
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(TEMP_A, 1_000, 0.95)
