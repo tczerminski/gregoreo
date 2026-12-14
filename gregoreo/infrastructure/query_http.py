@@ -341,7 +341,7 @@ def _route(
         case ["fragments", "timeline"]:
             _only(params, "before")
             before = _lsn(_required(params, "before"), "before")
-            return _html(timeline_page(live.timeline(before, PAGE_ROWS)))
+            return _html(timeline_page(live.timeline(before, PAGE_ROWS), before))
         case ["static", name]:
             _only(params, "v")
             return _static(name, params.get("v"))

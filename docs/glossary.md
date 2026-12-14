@@ -742,7 +742,15 @@ are on its own page. → `application/fragments.py`
 a removal) drawn on a data-time axis: at the data time of the last
 data-clocked fact before it in audit order, with a dashed tick, and
 "placed …" in its title next to its own time and clock. A quarantine is
-placed at its failing sample's time. → `application/strips.py`
+placed at its failing sample's time, or at the place before it when that is
+later (never back along the axis), and its title names that sample.
+→ `application/strips.py`
+
+**Stale older page.** An older page of the shard timeline
+(`/fragments/timeline?before=N`) whose `before` (carried as `data-before`)
+is no longer what the page's "older facts" button asks for: new rows
+trimmed the live list while it was in flight. The page drops it.
+→ `application/fragments.py` (`timeline_page`), `infrastructure/static/shard.js`
 
 **Single writer.** `ingest` is the only process that writes the WAL. The
 others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report

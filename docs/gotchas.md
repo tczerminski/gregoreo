@@ -724,10 +724,20 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What happens:** the strip's axis is the chart's, data time. A config, a
   delivery or a removal carries wall time (or none), so it is placed at the
   data time of the last data-clocked fact before it in audit order; a
-  quarantine at its failing sample's time. Such a mark is drawn with a
-  dashed tick, and its title says "placed …" beside its own time and clock.
+  quarantine at its failing sample's time, or at that place when it is
+  later. Such a mark is drawn with a dashed tick, and its title says
+  "placed …" beside its own time and clock; a quarantine's also names its
+  failing sample (labels, value, `at <ms>`).
   A version change made while no sample arrived is then zero data-time wide
   (drawn 1 px), and so is a quarantine the check's removal ended at once.
+- **A failing sample from another group:** it may come from a producer a
+  day behind this episode's. FROZEN then starts where this episode's
+  last decision was, not a day back (where it was not even firing), so a
+  FIRING segment can be zero wide. The other way round is not clamped: a
+  quarantine by a producer a day ahead is placed a day ahead, and a
+  decision after a re-arm, at its own (earlier) data time, is drawn before
+  it. A data-time fact keeps its own time on purpose: a PENDING decided
+  before the FIRING that opened the episode is drawn before the opening.
 - **Why:** data time can lie far from wall time (a backfill, a skewed
   producer); plotting both on one axis would put a config hours away from
   the decisions it changed. Audit order is the truth about order.
@@ -767,10 +777,14 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   below. When new rows push rows out of the live 50, the loaded older pages
   are cleared too (they would no longer join the list), and "older" starts
   again below it.
+- **An "older" click can do nothing:** an older page in flight when new
+  rows push rows out is dropped on arrival (its `data-before` is no longer
+  what the button asks for; `static/shard.js`), so no row is lost below a
+  gap and no id is shown twice. Clicking "older" again loads the right page.
 - **Why:** a shard page with every decision would be a log, not a summary;
   and a page left open for days must not grow without bound.
 - **Where:** `gregoreo/application/fragments.py` (`PAGE_ROWS`,
-  `_timeline_delta`).
+  `_timeline_delta`, `timeline_page`), `gregoreo/infrastructure/static/shard.js`.
 
 ### An open alert's card has no live duration, and a check row no series count
 

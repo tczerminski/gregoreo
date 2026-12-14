@@ -73,7 +73,10 @@ GROUP_LANES = 6
 WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
 """What a wall-clock mark's title says of its place on a data-time axis."""
 _PLACES = {
-    "check_quarantined": "placed at its failing sample's data time",
+    "check_quarantined": (
+        "placed at its failing sample's data time, or at the data-time fact before it"
+        " when that is later"
+    ),
     "delivery": "placed at its decision's data time",
 }
 
@@ -104,23 +107,47 @@ def _fact_title(row: dict, what: str) -> str:
         return text
     place = WALL_NOTE
     if row["kind"] == "check_quarantined" and row.get("failure") is not None:
-        place = _PLACES["check_quarantined"]
+        # The place names the sample it comes from, as a decision's inputs
+        # say theirs: its labels name the group (maybe not this episode's)
+        # and its own data time, which the place may not be (`placed`). A
+        # quarantine on no sample is placed like any wall fact, and says so.
+        place = f"{_PLACES['check_quarantined']}; failing sample {_input_text(row['failure'])}"
     elif row["kind"] == "delivery":
         place = _PLACES["delivery"]
     return f"{text} · {place}"
 
 
 def placed(evidence: dict) -> list[tuple[int, dict]]:
-    """Each fact row with its place on the data-time axis (module docstring). A
-    quarantine is placed at its failing sample's time when it has one: that
-    sample is in data time, and is where the check stopped deciding."""
+    """Each fact row with its place on the data-time axis (module docstring).
+
+    A quarantine is placed at its failing sample's time when it has one: that
+    sample is in data time, and is where the check stopped deciding. But the
+    failing sample may be another group's, and another group's producer may
+    lag (or lead) this one's by any amount: placed at that time alone, a
+    quarantine a day behind would start FROZEN where this episode was not
+    even firing yet, and every wall fact after it would inherit that place.
+    So a quarantine is placed at the later of its failing sample's time and
+    the place before it: the audit order is the truth about which came
+    first, and the axis must not contradict it. Options were the failing
+    sample's time alone (the jump back above), the place before it alone
+    (drops the failing sample's time, which is where the check stopped when
+    it is later), or the later of the two (this); the sample and its own
+    time are in the mark's title either way.
+
+    A data-time fact keeps its own time, even when it is earlier than the
+    place before it: a PENDING decided before the FIRING that opened the
+    episode is drawn before the opening, where it happened. Within one
+    episode those facts are one group's, in order; what can still go back
+    is a fact after a quarantine placed ahead of it (a leading producer,
+    then a re-arm), docs/gotchas.md.
+    """
     last = evidence["opened"]["at"]
     out = []
     for row in evidence["facts"]:
         if row["clock"] == "data" and row["at"] is not None:
             last = row["at"]
         elif row["kind"] == "check_quarantined" and row["failure"] is not None:
-            last = row["failure"]["timestamp"]
+            last = max(last, row["failure"]["timestamp"])
         out.append((last, row))
     return out
 

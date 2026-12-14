@@ -424,11 +424,25 @@ def timeline_section(page: Json) -> str:
     )
 
 
-def timeline_page(page: Json) -> str:
+def timeline_page(page: Json, before: int | None = None) -> str:
     """`/fragments/timeline`: an older page's rows, appended out of band, and the
-    next page's button in place of the one that asked."""
+    next page's button in place of the one that asked.
+
+    `before` is the position the page was asked for, carried as
+    `data-before` so the page can tell a stale answer: a delta that trims
+    the live list while the request is in flight resets #timeline-older and
+    the button (`_timeline_delta`), and the answer, appended anyway, would
+    sit below a gap (the rows trimmed in between) or repeat ids. The page's
+    script (static/shard.js) drops an answer whose `before` is no longer the
+    one its button asks for; a reader asks again. Options were the server
+    answering by a client's position (an older page is a plain GET, so the
+    server knows nothing of what the page holds), or no live trimming at all
+    (the list grows for as long as the page is open). Without `before` (a
+    caller that renders a page for itself), nothing is carried.
+    """
+    carried = "" if before is None else f' data-before="{before}"'
     return (
-        f'<ol hx-swap-oob="beforeend:#timeline-older">{timeline_rows(page)}</ol>'
+        f'<ol hx-swap-oob="beforeend:#timeline-older"{carried}>{timeline_rows(page)}</ol>'
         f"{timeline_more(page)}"
     )
 

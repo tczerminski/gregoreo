@@ -13,3 +13,53 @@ document.addEventListener("htmx:sseMessage", function (event) {
     document.body.setAttribute("sse-connect", "/events?after=" + encodeURIComponent(id));
   }
 });
+
+// An older page of the timeline (/fragments/timeline?before=N) says which
+// `before` it answers (`data-before`). While it is in flight, a delta that
+// trims the live list resets the older rows and the button
+// (fragments.py, `_timeline_delta`); the answer, swapped anyway, would sit
+// below the rows trimmed in between (a gap) or repeat ids. So an answer
+// whose `before` is not what the page's "older facts" button asks for now,
+// or that finds no button, is dropped, and a reader asks again: the rule
+// tests/page_tools.py, `arrive_older`, holds the server's side to.
+//
+// Why the listener goes on the request's target and not on document: htmx
+// fires `htmx:beforeSwap` on the target (#timeline-more as it was when
+// asked), and once a delta replaced it, that element is out of the document,
+// so its events no longer bubble to document. `htmx:beforeRequest` fires
+// while it is still in, so the listener is added there. It reads only the
+// document as it is when the answer arrives, so one left behind on an
+// element no longer shown (a request that failed) decides nothing wrong.
+// An answer that is current but whose target was rendered again (a reset)
+// goes to the button shown, by id.
+// Options were a document listener (misses exactly the race it is for),
+// re-requesting the stale page (the button already asks for the right one)
+// or the server answering by the page's position (an older page is a plain
+// GET; the server knows nothing of what the page holds).
+function staleOlderPage(response) {
+  var carried = /\bdata-before="(\d+)"/.exec(response || "");
+  if (!carried) {
+    return false;
+  }
+  var button = document.querySelector("#timeline-more [hx-get]");
+  var asks = button && /[?&]before=(\d+)/.exec(button.getAttribute("hx-get"));
+  return !asks || asks[1] !== carried[1];
+}
+
+document.addEventListener("htmx:beforeRequest", function (event) {
+  var target = event.detail && event.detail.target;
+  if (!target || target.id !== "timeline-more") {
+    return;
+  }
+  target.addEventListener("htmx:beforeSwap", function (swap) {
+    if (staleOlderPage(swap.detail.serverResponse)) {
+      swap.detail.shouldSwap = false;
+    } else if (!target.isConnected) {
+      // Not stale, but the button was rendered again meanwhile (a reset
+      // that left it asking for the same page): the answer replaces the
+      // button shown, by id, as the page's contract has it, not the one
+      // gone (which would leave the shown one asking for rows already in).
+      swap.detail.target = document.getElementById("timeline-more");
+    }
+  }, { once: true });
+});
