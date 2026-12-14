@@ -111,7 +111,7 @@ def row_strip(
     ]
     drawn.append((history, width, f"LSN {hi - 1} · the state now", spans[-1].kind))
     parts = [
-        f'<svg class="strip row" viewBox="0 0 {width} {ROW_HEIGHT}" width="100%"'
+        f'<svg class="strip lane" viewBox="0 0 {width} {ROW_HEIGHT}" width="100%"'
         f' height="{ROW_HEIGHT}" preserveAspectRatio="none" role="img"'
         f' data-from="{lo}" data-to="{hi}">'
         f"<title>by LSN {lo} to {hi - 1}: audit order, no clock; each column its worst"

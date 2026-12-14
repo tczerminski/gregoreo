@@ -152,10 +152,8 @@ time { white-space: nowrap; color: var(--muted); }
 .rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: 1 / -1; }
 .rows .row .history svg { margin: 0; }
 /* A row's strip fills its cell, one band tall: stretched (its own
-   preserveAspectRatio), it carries no glyph to distort (strips.py). */
-/* `.rows .row` matches the strip's own class too: its padding and border
-   would leave its picture 3 px tall. */
-svg.strip.row { display: block; width: 100%; height: 16px; padding: 0; border: 0; }
+   preserveAspectRatio), it carries no glyph to distort (row_strips.py). */
+svg.strip.lane { display: block; width: 100%; height: 16px; }
 .flap { color: var(--orange); }
 .told.yes { color: var(--green); }
 .told.no { color: var(--orange); font-weight: bold; }
@@ -183,7 +181,8 @@ svg.strip.row { display: block; width: 100%; height: 16px; padding: 0; border: 0
 svg.chart:not([data-active]) .readout { display: none; }
 figure.marble { margin: 8px 0; }
 figure.marble figcaption { display: flex; gap: 12px; align-items: center; color: var(--muted); }
-.marble.wide svg.marbles { max-width: 800px; }
+/* At its own width (its FONT at the page's 13 px), never wider than its box. */
+.marble.wide svg.marbles { max-width: 100%; height: auto; }
 #definitions summary { cursor: pointer; }
 
 button {

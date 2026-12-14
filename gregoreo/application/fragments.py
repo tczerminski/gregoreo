@@ -98,7 +98,6 @@ __all__ = [
     "page_renderers",
     "problem_count",
     "reader_event",
-    "reader_fragment",
     "reset_fragments",
     "shard_page",
     "timeline_more",
@@ -189,16 +188,16 @@ def board_alerts(view: ShardView, answer: Json, definition: Definition) -> list[
 
 def check_rows(view: ShardView, alerts: Sequence[Json], definition: Definition) -> list[Json]:
     """Every check as a row: its section, its answer (evidence.py's `check`,
-    drawn as its strip on the axis every row shares, strips.py's
+    drawn as its strip on the axis every row shares, row_strips.py's
     `shared_axis`), its state (the strip's last segment: FROZEN while
     quarantined, dead when no config runs it, FIRING with an open alert,
     else OK), its open alerts and how many of them were notified."""
-    answers = {
-        name: (summary, check(view, name, definition)) for name, summary in view.checks().items()
-    }
-    axis = shared_axis([answer for _, answer in answers.values()])  # type: ignore[misc]
+    summaries = view.checks()
+    answers = {name: check(view, name, definition) for name in summaries}
+    axis = shared_axis(list(answers.values()))
     rows = []
-    for name, (summary, answer) in answers.items():
+    for name, summary in summaries.items():
+        answer = answers[name]
         mine = [a for a in alerts if a["check"] == name]
         rows.append(
             {
@@ -292,12 +291,6 @@ def log_banner(reader: Json) -> str:
         else ""
     )
     return f'<div id="reader-problem">{banner}</div>'
-
-
-def reader_fragment(reader: Json) -> str:
-    """How this process follows the shard: its word in the header, and its
-    banner when it stopped."""
-    return reader_status(reader) + log_banner(reader)
 
 
 # The banners: one per open problem, its impact counted from the rows.

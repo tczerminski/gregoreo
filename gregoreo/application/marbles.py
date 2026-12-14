@@ -80,6 +80,8 @@ WIDTH = 560
 layout is never wider, so on the phone's content width (343 px) its text
 is FONT × 343 / WIDTH, 11 px."""
 FONT = 18
+PAGE_TEXT = 13
+"""The page's text size, px (shard.css): a wide diagram's FONT is drawn at it."""
 LABELS = 80
 """The row names' column."""
 SLOT = 52
@@ -225,9 +227,9 @@ def decisions_of(check_answer: Json, group_key: str) -> dict[int, tuple[int, int
     return found
 
 
-EXPECTED = {"open": ("FIRE", "●"), "resolve": ("OK", "○")}
-"""What a diagram's edge column must say (its phase, its notification), as the
-audit recorded the edge: else the diagram is not drawn (`diagrams`)."""
+EXPECTED = {"open": "FIRE", "resolve": "OK"}
+"""The phase a diagram's edge column must reach, as the audit recorded the
+edge: else the diagram is not drawn (`diagrams`)."""
 
 
 def diagrams(evidence: Json, points: list, known: Mapping[int, tuple[int, int]]) -> str:
@@ -283,32 +285,27 @@ def diagrams(evidence: Json, points: list, known: Mapping[int, tuple[int, int]])
             column["notify"] = "✗" if lsn in owed else column["notify"]
         edge = min(bisect.bisect_left([c["t"] for c in columns], at), len(columns) - 1)
         said = "opening" if name == "open" else "resolving"
-        phase_now, told = EXPECTED[name]
-        found = columns[edge]
-        if (found["t"], found["phase"]) != (at, phase_now) or found["notify"] not in (told, "✗"):
+        # The phase alone: the edge's own sample is in the points (the chart's
+        # window holds the decision's input), and a fold that reaches the
+        # edge's phase there notified as the audit did. A fold started inside
+        # the wait reaches it later, or not at all.
+        if columns[edge]["phase"] != EXPECTED[name]:
             out.append(
                 f'<p class="none" data-empty="">no {said} diagram: samples read start'
                 " after its wait</p>"
             )
             continue
-        drawn = (check, columns, edge, after, spec)
-        out += [_figure(name, said, *drawn, phone=False), _figure(name, said, *drawn, phone=True)]
+        for phone, most in ((False, MAX_COLUMNS), (True, PHONE_COLUMNS)):
+            ident = f"marbles-{name}" + ("-phone" if phone else "")
+            shown, cut = window(columns, edge, most)
+            out.append(
+                f'<figure class="marble {"narrow" if phone else "wide"}"><figcaption>'
+                f'<span>{said}</span><button type="button" data-replay=""'
+                f' aria-controls="{ident}">{icon("play")}replay</button></figcaption>'
+                f"{_svg(ident, name, check, columns, shown, cut, edge, after, spec, phone)}"
+                "</figure>"
+            )
     return "".join(out)
-
-
-def _figure(name, said, check, columns, edge, after, spec, *, phone: bool) -> str:
-    """One layout of one edge's diagram, with its replay button: the wide one
-    (MAX_COLUMNS) or the phone's (PHONE_COLUMNS, `data-phone`); shard.css
-    shows one."""
-    ident = f"marbles-{name}" + ("-phone" if phone else "")
-    shown, cut = window(columns, edge, PHONE_COLUMNS if phone else MAX_COLUMNS)
-    layout = "narrow" if phone else "wide"
-    return (
-        f'<figure class="marble {layout}"><figcaption><span>{said}</span>'
-        f'<button type="button" data-replay="" aria-controls="{ident}">'
-        f"{icon('play')}replay</button></figcaption>"
-        f"{_svg(ident, name, check, columns, shown, cut, edge, after, spec, phone)}</figure>"
-    )
 
 
 ROWS_Y = {
@@ -327,7 +324,15 @@ def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> st
     """One diagram: the stream of `shown` columns of `folded` (an elided marble
     after the HEAD-th when `cut`), the operator, the three rows."""
     slots = len(shown) + (1 if cut else 0)
-    width = max(LABELS + slots * SLOT + 8, WIDTH)
+    operator = " · ".join(spec)
+    # The wide one as wide as its columns, or its operator's text (16 + its
+    # characters at 0.6 em, the page's monospace, + 8), drawn so FONT is the
+    # page's 13 px: stretched to its container, it drew 26 to 30 px text. A
+    # phone's at least WIDTH, stretched to 343 px: its text 11 px.
+    columns = LABELS + slots * SLOT + 8
+    text = math.ceil(24 + len(operator) * FONT * 0.6)
+    width = max(columns, WIDTH) if phone else max(columns, text)
+    size = "100%" if phone else _n(width * PAGE_TEXT / FONT)
     x_of = {}
     slot = 0
     for k, i in enumerate(shown):
@@ -338,7 +343,7 @@ def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> st
     parts = [
         f'<svg class="marbles" id="{ident}" data-edge="{name}"{phone_attr}'
         f' data-check="{esc(", ".join(spec))}" viewBox="0 0 {width} {HEIGHT}"'
-        f' width="100%" role="img" aria-labelledby="{ident}-title" font-size="{FONT}">',
+        f' width="{size}" role="img" aria-labelledby="{ident}-title" font-size="{FONT}">',
         f'<title id="{ident}-title">{"opening" if name == "open" else "resolving"},'
         f" sample by sample: {esc(' · '.join(spec))}</title>",
         f'<rect width="{width}" height="{HEIGHT}" fill="{PANEL}"/>',
@@ -351,7 +356,7 @@ def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> st
     parts.append(
         f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{width - 16}"'
         f' height="34" fill="{BACKGROUND}" stroke="{MUTED}"/>'
-        f'<text x="16" y="{ROWS_Y["box"] + 23}" fill="{TEXT}">{esc(" · ".join(spec))}</text>'
+        f'<text x="16" y="{ROWS_Y["box"] + 23}" fill="{TEXT}">{esc(operator)}</text>'
         f'<text class="edge-label" x="{_n(x_of[edge])}" y="{ROWS_Y["edge"] + 6}"'
         f' fill="{TEXT}" text-anchor="middle">{after}</text>'
     )

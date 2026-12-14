@@ -98,7 +98,7 @@ read decodes only its own bytes. Its times strictly increase, which every
 reader of a block checks (`read_block`). Not a record.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Bucketed strip (`strips.columns`, `COLUMNS`).** A row strip cut into at
+**Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
 most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
 (`SEVERITY`: FROZEN, FIRING, OK, dead), neighbours of one state joined: a
 row is at most 64 segments however long its history.
@@ -475,7 +475,7 @@ as one WAL record with one sync; a batch over 64 KiB is cut into several
 records. Each sample still has its own LSN.
 → [ADR 0013](adr/0013-group-commit-one-record-per-batch.md)
 
-**History strip (`strips.history_strip`, `row_strip`, `shared_axis`).** A check's
+**History strip (`strips.history_strip`, `row_strips.row_strip`, `row_strips.shared_axis`).** A check's
 state by LSN (audit order, no clock): FROZEN where a quarantine held it,
 FIRING where an alert was open, OK where a config ran it, else dead. The
 shard page draws one per check row, a check's page one per series row;
@@ -669,7 +669,7 @@ newest sample, once all its samples left. → [ADR 0042](adr/0042-local-recovery
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
 recorded as `Delivered`. → [`checks/base.py`](../gregoreo/domain/checks/base.py)
 
-**Now cap (`strips.NOW_CAP`).** A row strip's last segment, 12 units wide,
+**Now cap (`row_strips.NOW_CAP`).** A row strip's last segment, 12 units wide,
 in the state now: always visible after any length of history, and the
 same state as the row's badge.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
@@ -978,10 +978,14 @@ holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-re
 under its chart, on the chart's data-time axis: versions (neutral hues,
 hatched when the definition is not recorded), state (OK green, FIRING red,
 FROZEN yellow; PENDING and RESOLVING hatched once their facts exist), and
-events (*placed* ones dashed). A check's history strip is by LSN instead,
+events (*placed* ones dashed; its legend names each glyph drawn, `GLYPHS`). A
+check's history strip is by LSN instead,
 one lane for all groups and one per group, at most `GROUP_LANES` (6), then
-"+n more groups". Every segment carries a word or a glyph, never colour
-alone, and a title with its LSN and its clock. → `application/strips.py`
+"+n more groups". Never colour alone: every segment carries a title with
+its state, its LSN and its clock, and a word or a glyph where one fits; a
+narrower segment, and every row strip's column, says its state in its title
+(a row strip's also in its height). → `application/strips.py`,
+`application/row_strips.py`
 
 **Time-lapse (test).** A scenario test that drives a store through
 simulated days on a fake clock (scrapes, rolls, compactions, retention,

@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg import (
     BACKGROUND,
+    GLYPH_WIDTH,
     MUTED,
     NEUTRAL_HUES,
     PROBLEM,
@@ -206,19 +207,23 @@ def episode_strip(
             segment(span.kind, x(span.start), y, x(span.end) - x(span.start), LANE, span.title)
         )
     y += LANE + GAP
-    for t, glyph, colour, title, wall in events(evidence, facts, decisions):
-        if not wall:
-            parts.append(
-                f'<g class="mark"><title>{esc(title)}</title>'
-                f'<text x="{_n(x(t) - 3)}" y="{_n(y + 13)}" fill="{colour}">{esc(glyph)}</text></g>'
-            )
-            continue
+    # Events whose glyphs would overprint (a decision and its delivery share
+    # a time) are nudged right, each a glyph's width past the one before.
+    # Merging them into one mark instead would give a timed fact and a placed
+    # one a single title and a single tick. The cost: a nudged glyph stands a
+    # few px past its time; its title still says the time.
+    last = float("-inf")
+    for t, glyph, colour, title, wall in sorted(events(evidence, facts, decisions)):
+        at = last = max(x(t) - 3, last + GLYPH_WIDTH)
         # A wall-clock fact: a dashed tick under its glyph says "placed, not timed".
-        parts.append(
-            f'<g class="mark wall"><title>{esc(title)}</title>'
-            f'<line x1="{_n(x(t))}" y1="{_n(y + 15)}" x2="{_n(x(t))}" y2="{_n(y + LANE)}"'
+        tick = (
+            f'<line x1="{_n(at + 3)}" y1="{_n(y + 15)}" x2="{_n(at + 3)}" y2="{_n(y + LANE)}"'
             f' stroke="{MUTED}" stroke-dasharray="2 2"/>'
-            f'<text x="{_n(x(t) - 3)}" y="{_n(y + 13)}" fill="{colour}">{esc(glyph)}</text></g>'
+        )
+        parts.append(
+            f'<g class="mark{" wall" if wall else ""}"><title>{esc(title)}</title>'
+            f'{tick if wall else ""}<text x="{_n(at)}" y="{_n(y + 13)}" fill="{colour}">'
+            f"{esc(glyph)}</text></g>"
         )
     parts.append("</svg>")
     return "".join(parts)
@@ -354,6 +359,19 @@ def _overlay(spans: list[Span], over: Span) -> list[Span]:
             out.append(Span(over.end, span.end, span.kind, span.title))
     out.append(over)
     return sorted(out, key=lambda s: (s.start, s.end))
+
+
+GLYPHS = {
+    "◆": "decision",
+    "◇": "decision without inputs",
+    "✉": "delivered",
+    "×": "removed",
+    "◐": "quarantined",
+    "⚠": "delivery failing",
+    "↺": "delivery restored",
+    "⇄": "HA leader change",
+}
+"""Each event glyph's word: the strip's legend names the ones it draws."""
 
 
 def events(

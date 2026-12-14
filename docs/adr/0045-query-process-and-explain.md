@@ -600,12 +600,13 @@ held to these hashes by a test:
 |---|---|---|---|---|
 | `htmx.min.js` | `htmx.org` | 2.0.11 | `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717` | 0BSD |
 | `sse.js` | `htmx-ext-sse` | 2.2.4 | `3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2` | 0BSD |
-| `icons.svg` | `lucide-static` | 1.91.0 | `9084547a75efc58f76ada30b61f128e10657cdc709115a4cfb7aa6c20d1f0e03` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for `check`, `clock`, `server`, `trash-2`, `x` |
+| `icons.svg` | `lucide-static` | 1.91.0 | `e40b218d72e28f2cafadd1232fe0e4c483f2daf8b2941fed55c8c199d68a002d` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) for `check`, `clock`, `server`, `trash-2`, `x` |
 | `icons.LICENSE` | `lucide-static` | 1.91.0 | `b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57` | ISC (Lucide Icons and Contributors); MIT (Feather, Cole Bemis) |
 
 `icons.svg` is a subset of the release's `package/sprite.svg`: the 23
-symbols the pages use, each copied unchanged, under the release's licence
-comment and a line naming them. The hash is the subset's. Lucide is ISC;
+symbols the pages use, each copied unchanged, under a licence comment
+naming both licences (the release's own said ISC alone) and a line naming
+them. The hash is the subset's. Lucide is ISC;
 five of the symbols used (`check`, `clock`, `server`, `trash-2`, `x`) are
 derived from Feather and stay under its MIT licence. The release's
 LICENSE (`package/LICENSE`), holding both texts, ships unchanged beside
@@ -658,8 +659,10 @@ tells the truth about the model.
   since: the opening with its clock; who knows: each delivery with its
   wall time, or "not sent ✗" since the first decision that waits; the
   check), a chart fitted to the episode, its time strip with a legend of
-  exactly the states it draws, a marble diagram per edge, and its facts in
-  audit order.
+  exactly the states and event glyphs it draws (an event glyph that would
+  overprint its neighbour is nudged right by a glyph's width), a marble
+  diagram per edge drawn at the page's text size, and its facts in audit
+  order.
 
 The rules every page keeps:
 

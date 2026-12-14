@@ -841,7 +841,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   sliver at the end. Bucketed, a row is at most 64 segments; the check's
   page lists every episode.
 - **Where:** `row_strip`, `columns` and `shared_axis` in
-  `gregoreo/application/strips.py`.
+  `gregoreo/application/row_strips.py`.
 
 ### An open alert's line can stop mid-chart
 
@@ -855,6 +855,19 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   long the alert has stayed open since; drawing the line on would invent
   samples.
 - **Where:** `_no_samples` in `gregoreo/application/svg.py`.
+
+### An event glyph can stand a few pixels after its time
+
+- **You might expect:** each event glyph under the strip exactly at its
+  time.
+- **What happens:** a decision and its delivery share a time (a delivery is
+  placed at its decision); their glyphs would print one over the other.
+  The later one in time order is nudged right by a glyph's width (7
+  units), and so on along a run of them. Its title still says its LSN and
+  its clock.
+- **Why:** one merged mark would give a timed decision and a placed
+  delivery one title and one dashed tick; nudging keeps one mark per fact.
+- **Where:** `episode_strip` in `gregoreo/application/strips.py`.
 
 ### The shard timeline shows only the shard's own facts
 

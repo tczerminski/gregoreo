@@ -44,8 +44,11 @@ from gregoreo.application.page_parts import (
     time_html,
 )
 from gregoreo.application.row_strips import reach, row_strip
+from gregoreo.application.status_json import series_text
 from gregoreo.application.strips import (
+    GLYPHS,
     episode_strip,
+    events,
     groups,
     history_spans,
     placed,
@@ -53,6 +56,7 @@ from gregoreo.application.strips import (
     version_spans,
 )
 from gregoreo.application.svg import chart_svg, esc
+from gregoreo.domain.labels import Labels
 
 CHART_WIDTH = 800
 CHART_HEIGHT = 220
@@ -217,9 +221,17 @@ def _strips(evidence: Json, start: int, end: int) -> str:
 
 
 def _legend(evidence: Json, start: int, end: int) -> str:
-    """The badges of exactly the states the strip draws."""
-    drawn = {span.kind for span in state_spans(evidence, placed(evidence), start, end)}
+    """The badges of exactly the states the strip draws, and the words of
+    exactly the event glyphs it draws."""
+    facts = placed(evidence)
+    drawn = {span.kind for span in state_spans(evidence, facts, start, end)}
     shown = "".join(badge(state) for state in STATES if state in drawn)
+    marked = {glyph for _, glyph, _, _, _ in events(evidence, facts, {})}
+    shown += "".join(
+        f'<span data-glyph="{glyph}">{glyph} {word}</span>'
+        for glyph, word in GLYPHS.items()
+        if glyph in marked
+    )
     return f'<div class="legend" data-legend="">{shown}</div>'
 
 
@@ -479,9 +491,7 @@ def summary(check: Json) -> str:
     if not found:
         return ""
     definition = found[-1]
-    matcher = definition["matcher"]
-    rest = ",".join(f'{k}="{v}"' for k, v in matcher.items() if k != "__name__")
-    selector = matcher.get("__name__", "") + (f"{{{rest}}}" if rest else "")
+    selector = series_text(Labels.of(definition["matcher"]))
     per = ", ".join(definition.get("independent_by") or ())
     said = f"> {float(definition['threshold']):g} on {selector}" + (f", per {per}" if per else "")
     return f'<span class="sub">{esc(said)}</span>'
@@ -496,7 +506,8 @@ def check_page(check: Json, assets: Assets = BARE, *, newest: int | None = None)
     state, count = check_state(check)
     runs = check["live_identity"] or "no config runs it"
     episodes = check["episodes"]
-    now = max([newest or 0, *(_last_change([e]) for e in episodes)])
+    now = max((_last_change([e]) for e in episodes), default=0)
+    now = max(newest or 0, now)
     body = (
         _as_of(assets, check["lsn"])
         + f'<main class="check"><h1><span class="name" title="{esc(runs)}">'

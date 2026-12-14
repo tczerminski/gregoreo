@@ -102,13 +102,14 @@ function stillPage() {
 // name, so the browser moves the row from its old place to its new one when
 // a swap replaces it (`match-element` pairs an element with itself only).
 // Keys hold anything a label can (`/`, `<`, a 200-character host), and a name
-// must be a CSS identifier: so the name is a hash of the key, two 32-bit
-// FNV-1a hashes with different seeds, written in base 36. Options were
-// escaping the key (CSS.escape: long names, and keys a hundred characters
-// long are names a hundred characters long) or this: 64 bits make a
-// collision on one page far less likely than any row's own fault.
-function fnv(text, seed) {
-  var hash = seed >>> 0;
+// must be a CSS identifier: so the name is a hash of the key, 32-bit
+// FNV-1a, written in base 36. Options were escaping the key (CSS.escape:
+// keys a hundred characters long are names a hundred characters long) or
+// this. The cost: two keys of one page that hash alike share a name, and
+// the browser skips that swap's transition (the page still swaps right);
+// with a few dozen rows, about one page in ten million.
+function fnv(text) {
+  var hash = 2166136261;
   for (var i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);
     hash = Math.imul(hash, 16777619) >>> 0;
@@ -119,7 +120,7 @@ function fnv(text, seed) {
 function nameRows(root) {
   Array.prototype.forEach.call(root.querySelectorAll("[data-key]"), function (row) {
     var key = row.getAttribute("data-key");
-    row.style.viewTransitionName = "k-" + fnv(key, 2166136261) + "-" + fnv(key, 33554467);
+    row.style.viewTransitionName = "k-" + fnv(key);
   });
 }
 
