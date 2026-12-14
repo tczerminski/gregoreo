@@ -184,7 +184,19 @@ class _Cold:
 class _State:
     """The log as the cache holds it at one poll: catalog, manifest, hot tail,
     LRU. A fold builds a new one aside; reads hold on to the one they began
-    with, and keep nothing in one that was swapped out."""
+    with, and keep nothing in one that was swapped out.
+
+    The invariant of a `.seg` read in part: its entry is in the LRU only
+    while the manifest says its segment is not compacted. Such an entry grows
+    by reading the `.seg` again, which compaction retires; once compacted, a
+    series not read yet must come from the `.col`. Kept by `insert` (refused)
+    and by SegmentCompacted (dropped): a load that began before the fact may
+    end after it, its keep then racing the poll that applied it. Options
+    were converting the entry into a `.col` entry (two forms in one entry,
+    and its series' blocks never decoded) or reading a missing series from
+    the `.col` into it (the same, per read); a drop costs one index read, a
+    few KB. A `.seg` read whole holds every series the `.col` does: it stays.
+    """
 
     def __init__(self, budget: int) -> None:
         self.budget = budget
@@ -261,12 +273,7 @@ class _State:
                 self.manifest[start] = replace(
                     entry, compacted=True, physical_hash=physical_hash, size=size
                 )
-                # A .seg read in part grows by reading its file again, which
-                # the compaction retires: dropped, so the next read takes the
-                # .col's index. Options were converting it into a .col entry
-                # (two forms in one entry, and its series' blocks never
-                # decoded) or reading a missing series from the .col into it
-                # (the same, per read); a drop costs one index read, a few KB.
+                # The invariant of a .seg read in part (the class docstring).
                 cold = self.cold.get(start)
                 if cold is not None and not cold.whole:
                     self.drop_cold(start)
@@ -275,7 +282,10 @@ class _State:
 
     def insert(self, segment: int, entry: _Cold) -> None:
         """Hold `entry` as segment's, the newest used, and evict down to the
-        budget, least recently used first."""
+        budget, least recently used first. Never a `.seg` read in part into a
+        compacted segment: the invariant in the class docstring."""
+        if not entry.whole and self.manifest[segment].compacted:
+            return
         self.drop_cold(segment)
         self.cold[segment] = entry
         self.cold_bytes += entry.size

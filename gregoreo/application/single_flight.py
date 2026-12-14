@@ -13,6 +13,8 @@ import threading
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
 
+from gregoreo.application.chart import LogRefused
+
 
 @dataclass
 class _Flight:
@@ -26,7 +28,13 @@ class _Flight:
 
 class Flights[K: Hashable]:
     """Loads under way, by key. A key is free again once its load ended: what
-    to keep of a load is the caller's (it looks again as the next leader)."""
+    to keep of a load is the caller's (it looks again as the next leader).
+
+    A waiter raises its own copy of the leader's error, made from its args:
+    the loads are expected to raise LogMoved or LogRefused (a feed's
+    contract), which are. Any other error that can't be made again from its
+    args reaches a waiter as LogRefused with its text, caused by it: never
+    lost, never the leader's object."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -43,8 +51,11 @@ class Flights[K: Hashable]:
             if flight.error is not None:
                 # Its own error, caused by the leader's: one exception object
                 # raised in many threads would share (and grow) one traceback.
-                # The loads raise LogMoved or LogRefused, both made from args.
-                raise type(flight.error)(*flight.error.args) from flight.error
+                try:
+                    copy = type(flight.error)(*flight.error.args)
+                except Exception:
+                    copy = LogRefused(str(flight.error))
+                raise copy from flight.error
             return flight.value  # type: ignore[return-value]
         try:
             flight.value = load()

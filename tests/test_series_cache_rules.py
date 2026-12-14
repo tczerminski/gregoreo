@@ -22,6 +22,7 @@ from gregoreo.application.series_cache import (
     Rolled,
     SeriesCache,
 )
+from gregoreo.application.single_flight import Flights
 from gregoreo.domain import (
     Delivered,
     Labels,
@@ -612,3 +613,67 @@ def test_a_waiter_raises_its_own_error_caused_by_the_leaders():
     assert own is not leaders
     assert own.__cause__ is leaders
     assert own.args == leaders.args
+
+
+def test_a_part_read_seg_loaded_across_its_compaction_is_not_kept():
+    # The poll that applies SegmentCompacted runs while a read loads one
+    # series of the .seg (the fact is durable before the .seg is deleted):
+    # what the load read is answered, never kept, so the next series is read
+    # from the .col, not from the .seg about to go.
+    script, cache = _scripted(cache_bytes=10_000)
+    big = replace(_entry(0, 100, 2), size=10**6)  # too big to decode whole
+    script.queued = [Rolled(200, (big, _entry(100, 200, 3))), _sample(210, 0, 4, 4.0)]
+    cache.poll()
+
+    def compacted_meanwhile() -> None:
+        script.queued = [Recorded(220, SegmentCompacted(0, 100, bytes(32), 1))]
+        cache.poll()
+
+    script.during["columns"] = compacted_meanwhile
+    assert _points(cache, "a", 0, 3) == [[1, 1.0], [2, 2.0]]
+    assert 0 not in cache._state.cold
+    calls = len(script.calls)
+    assert _points(cache, "b", 0, 3) == [[1, 9.0]]
+    assert ("columns", 0) not in script.calls[calls:]
+
+
+class _Odd(Exception):
+    """An error that can't be made again from its args."""
+
+    def __init__(self, what: str, code: int) -> None:
+        super().__init__(f"{what} ({code})")
+
+
+def test_a_waiter_still_fails_when_the_leaders_error_cannot_be_copied():
+    flights = Flights()
+    started, release = threading.Event(), threading.Event()
+
+    def load():
+        started.set()
+        release.wait()
+        raise _Odd("segment 0", 7)
+
+    def lead():
+        with pytest.raises(_Odd):
+            flights.once("k", load)
+
+    leader = threading.Thread(target=lead)
+    leader.start()
+    started.wait()
+    waited: list[BaseException] = []
+
+    def wait():
+        try:
+            flights.once("k", load)
+        except LogRefused as error:
+            waited.append(error)
+
+    other = threading.Thread(target=wait)
+    other.start()
+    time.sleep(0.1)  # the waiter finds the leader's flight and waits on it
+    release.set()
+    leader.join()
+    other.join()
+    [error] = waited
+    assert str(error) == "segment 0 (7)"
+    assert isinstance(error.__cause__, _Odd)
