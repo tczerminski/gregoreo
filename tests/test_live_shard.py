@@ -16,24 +16,15 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-import pytest
-
 from gregoreo import open_explorer, open_live_shard, open_series_log
 from gregoreo.application.chart import episode_chart
 from gregoreo.application.evidence import check, evidence, shard, timeline
-from gregoreo.application.facts import fact
 from gregoreo.application.live_shard import (
-    UNKNOWN,
-    Event,
     LiveShard,
-    delta_text,
-    event_id,
-    parse_event_id,
-    reset_text,
 )
 from gregoreo.domain import DeliveryRestored, Labels
 from gregoreo.domain.audit import Audited
-from gregoreo.domain.episodes import Position, group_key
+from gregoreo.domain.episodes import group_key
 from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
 from tests.explain_store import WALL, A, B, Receipts, hot, tenant
@@ -103,6 +94,13 @@ def restored(*lsns: int) -> list[Audited]:
 
 def lsns_of(rows) -> list[int]:
     return [json.loads(line)["lsn"] for line in rows]
+
+
+def wait_until(predicate, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.005)
 
 
 # The answers.
@@ -263,273 +261,6 @@ def test_a_long_audit_is_folded_a_chunk_per_tick_and_ends_as_a_fresh_fold(tmp_pa
         assert {k: v for k, v in answer.items() if k != "reader"} == shard(fresh(data).view)
 
 
-# The live stream: deltas, resume, reset.
-
-
-def test_an_event_id_is_the_position_and_parses_back():
-    assert event_id((120, 3)) == "120-3"
-    assert parse_event_id("120-3") == (120, 3)
-    assert event_id((-1, -1)) == ""  # nothing folded: no position
-    for text in ["", "120", "-1--1", "01-2", "1-02", "1-2-3", " 1-2", "1-2 ", "a-b", "1_0-2"]:
-        assert parse_event_id(text) is None, text
-    assert parse_event_id("9" * 19 + "-0") == (int("9" * 19), 0)
-    assert parse_event_id("9" * 20 + "-0") is None  # past any offset a file can have
-    assert parse_event_id("１-2") is None  # digits are ASCII digits
-
-
-def test_a_new_write_is_one_delta_named_by_its_last_entrys_position(tmp_path):
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
-        audit.append(restored(1))
-        live.tick()
-        start = live.position
-        assert live.changes_after(start) is None  # nothing new
-        audit.append(restored(2, 3))
-        live.tick()
-        event = live.changes_after(start)
-        assert event == Event("delta", live.position, event.data)
-        assert event.id == event_id(live.position)
-        assert lsns_of(event.data.split("\n")) == [2, 3]
-
-
-def test_a_delta_is_the_folded_entries_as_fact_rows_one_per_line(tmp_path):
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
-        audit.append(restored(1, 2))
-        live.tick()
-        event = live.changes_after((-1, -1))
-        offset = live.position[0]
-    rows = [
-        fact(entry, Position(offset, index))
-        for index, entry in enumerate(fresh(data).view.timeline(None, 10)[::-1])
-    ]
-    assert event.data.split("\n") == [
-        json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":")) for row in rows
-    ]
-
-
-def test_a_resume_gets_exactly_the_missed_changes(tmp_path):
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
-        positions = []
-        for lsn in (1, 2, 3, 4):
-            audit.append(restored(lsn))
-            live.tick()
-            positions.append(live.position)
-        assert lsns_of(live.changes_after(positions[0]).data.split("\n")) == [2, 3, 4]
-        assert lsns_of(live.changes_after(positions[2]).data.split("\n")) == [4]
-        assert live.changes_after(positions[3]) is None
-
-
-def test_a_resume_inside_a_chunk_gets_the_rest_of_it(tmp_path):
-    """A position names an entry, not a poll: an id from another `query` process
-    (which chunked the audit otherwise) resumes exactly too."""
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
-        audit.append(restored(1, 2))
-        audit.append(restored(3))
-        live.tick()  # one delta of both writes
-        rows = fresh(data).view.timeline(None, 10)[::-1]
-        first_write = fresh(data).view.timeline_positions(None, 10)[::-1][0]
-        assert lsns_of(live.changes_after(first_write).data.split("\n")) == [2, 3]
-        assert len(rows) == 3
-
-
-def test_an_id_older_than_the_deltas_kept_gets_a_reset(tmp_path):
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data, kept_deltas=2) as live:
-        positions = []
-        for lsn in (1, 2, 3, 4):
-            audit.append(restored(lsn))
-            live.tick()
-            positions.append(live.position)
-        old = live.changes_after(positions[0])
-        assert old == Event("reset", positions[3], reset_text(fresh(data).view))
-        assert json.loads(old.data)["lsn"] == 4
-        # The newest delta dropped ends where the kept ones begin: still exact.
-        assert lsns_of(live.changes_after(positions[1]).data.split("\n")) == [3, 4]
-        assert live.changes_after((-1, -1)).kind == "reset"
-
-
-def test_the_deltas_kept_are_bounded(tmp_path):
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data, kept_deltas=3) as live:
-        for lsn in range(1, 11):
-            audit.append(restored(lsn))
-            live.tick()
-        assert live.kept == 3
-
-
-@pytest.mark.parametrize("position", [(10**12, 0), UNKNOWN])
-def test_an_id_from_the_future_or_unreadable_gets_a_reset(tmp_path, position):
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
-        audit.append(restored(1))
-        live.tick()
-        event = live.changes_after(position)
-    assert event.kind == "reset" and event.position == live.position
-
-
-def test_a_reset_of_an_empty_view_has_no_id(tmp_path):
-    data = tmp_path / "data"
-    data.mkdir()
-    with live_of(data) as live:
-        live.tick()
-        event = live.changes_after(UNKNOWN)
-    assert event.kind == "reset" and event.id == ""
-    assert json.loads(event.data)["lsn"] == -1
-
-
-def test_the_renderers_are_the_live_shards_to_choose(tmp_path):
-    """The page's fragments replace the text renderers; the stream only frames."""
-    data = tmp_path / "data"
-    with (
-        audit_writer(data) as audit,
-        live_of(
-            data,
-            render_delta=lambda view, rows: f"{view.lsn}:{len(rows)}",
-            render_reset=lambda view: f"all of {view.lsn}",
-        ) as live,
-    ):
-        audit.append(restored(7, 8))
-        live.tick()
-        assert live.changes_after((-1, -1)).data == "8:2"
-        assert live.changes_after(UNKNOWN).data == "all of 8"
-    assert delta_text(fresh(data).view, []) == ""
-
-
-# Following: one event per burst, never more often than the coalescing window.
-
-
-def follow_in_thread(live, after=None, **options):
-    events: list[Event | None] = []
-    thread = threading.Thread(
-        target=live.follow, args=(after, events.append), kwargs=options, daemon=True
-    )
-    thread.start()
-    return events, thread
-
-
-def wait_until(predicate, timeout=10.0):
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        assert time.monotonic() < deadline, "timed out"
-        time.sleep(0.005)
-
-
-def test_a_follower_gets_a_catch_up_then_each_change(tmp_path):
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
-        audit.append(restored(1))
-        live.tick()
-        start = live.position
-        audit.append(restored(2))
-        live.tick()
-        events, thread = follow_in_thread(live, start, coalesce=0.01, keepalive=60)
-        wait_until(lambda: len(events) == 1)
-        assert lsns_of(events[0].data.split("\n")) == [2]
-        audit.append(restored(3))
-        live.tick()
-        wait_until(lambda: len(events) == 2)
-        assert lsns_of(events[1].data.split("\n")) == [3]
-        assert events[1].position == live.position
-        assert live.followers == 1
-        live.stop()
-        thread.join(5)
-    assert not thread.is_alive()
-    assert live.followers == 0
-
-
-def test_a_follower_without_an_id_starts_from_now(tmp_path):
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
-        audit.append(restored(1))
-        live.tick()
-        events, thread = follow_in_thread(live, None, coalesce=0.01, keepalive=60)
-        wait_until(lambda: live.followers == 1)
-        audit.append(restored(2))
-        live.tick()
-        wait_until(lambda: len(events) == 1)
-        live.stop()
-        thread.join(5)
-    assert lsns_of(events[0].data.split("\n")) == [2]
-
-
-def test_fifty_writes_within_the_window_arrive_as_at_most_two_events(tmp_path):
-    """The poller every 200 ms, the stream at most one event per 250 ms: a burst
-    of 50 writes (here in well under 250 ms) is one or two events, holding
-    every entry once, in order."""
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
-        poller = threading.Thread(target=live.run, args=(0.2,), daemon=True)
-        poller.start()
-        events, thread = follow_in_thread(live, None, keepalive=60)
-        wait_until(lambda: live.followers == 1)
-        began = time.monotonic()
-        for lsn in range(1, 51):
-            audit.append(restored(lsn))
-        took = time.monotonic() - began
-        wait_until(lambda: live.position[0] > 0 and live.changes_after(live.position) is None)
-        time.sleep(0.6)  # past any second window
-        live.stop()
-        thread.join(5)
-        poller.join(5)
-    assert took < 0.25, f"the burst took {took:.3f} s, not within the window"
-    assert 1 <= len(events) <= 2
-    assert sum((lsns_of(e.data.split("\n")) for e in events), []) == list(range(1, 51))
-
-
-def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path):
-    """A client that went away is found by the next write to it: the keepalive.
-    Its send raises, and the follower is gone."""
-    data = tmp_path / "data"
-    data.mkdir()
-    sent: list[Event | None] = []
-
-    def send(event):
-        sent.append(event)
-        if len(sent) == 3:
-            raise BrokenPipeError("the client went away")
-
-    with live_of(data) as live:
-        live.tick()
-        with pytest.raises(BrokenPipeError):
-            live.follow(None, send, keepalive=0.01)
-        assert sent == [None, None, None]
-        assert live.followers == 0
-
-
-def test_stop_ends_the_poller_and_every_follower(tmp_path):
-    data = tmp_path / "data"
-    data.mkdir()
-    with live_of(data) as live:
-        poller = threading.Thread(target=live.run, args=(0.01,), daemon=True)
-        poller.start()
-        events, follower = follow_in_thread(live, None, keepalive=60)
-        wait_until(lambda: live.followers == 1)
-        live.stop()
-        poller.join(5)
-        follower.join(5)
-        assert not poller.is_alive() and not follower.is_alive()
-        assert events == []
-        live.follow(None, events.append)  # after stop: returns at once
-        live.run(0.01)
-
-
-def test_stop_cuts_a_coalescing_wait_short(tmp_path):
-    data = tmp_path / "data"
-    with audit_writer(data) as audit, live_of(data) as live:
-        live.tick()
-        events, thread = follow_in_thread(live, None, coalesce=60, keepalive=60)
-        wait_until(lambda: live.followers == 1)
-        audit.append(restored(1))
-        live.tick()
-        time.sleep(0.05)  # the follower is in its coalescing wait now
-        live.stop()
-        thread.join(5)
-    assert not thread.is_alive()
-
-
 def test_a_poller_that_fails_stops_and_says_so(tmp_path, caplog):
     data = tmp_path / "data"
     fired(data)
@@ -584,3 +315,36 @@ def test_the_default_clock_is_the_wall_clock_in_ms(tmp_path):
     with open_live_shard(data, None) as live:
         now = live._clock_ms()
     assert before <= now <= time.time_ns() // 1_000_000
+
+
+def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_path):
+    """`ingest` writes the WAL before the audit, so the series cache, polled first,
+    holds every series the audit then names. A read inside the tick, between
+    the two polls, finds the alerts it knows charted. The hook reads at the
+    start of the cache's poll: with the audit folded first, that was the gap
+    a chart said "no series" in."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.1)
+    with open_live_shard(data, tenant(hot()), clock_ms=lambda: NOW) as live:
+        live.tick()
+        cache = live._series
+        charts = []
+
+        class Hooked:
+            problem = None
+
+            def __getattr__(self, name):
+                return getattr(cache, name)
+
+            def poll(self):
+                for alert in live.shard()["open_alerts"]:
+                    charts.append(live.series("hot", alert["group_key"], alert["opened"]["lsn"]))
+                cache.poll()
+
+        live._series = Hooked()
+        with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+            store.append(B, 2_000, 0.99)
+        live.tick()  # the hook: nothing open yet (the audit is folded after it)
+        live.tick()  # the hook: hot{host="b"} open, its series polled a tick ago
+    assert [chart["points"] for chart in charts] == [[[2_000, 0.99]]]

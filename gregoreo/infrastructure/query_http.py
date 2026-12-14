@@ -30,7 +30,13 @@ here writes; a refusal is answered before any answer is built):
   without `=`, a required one missing.
 - 404 for a route that doesn't exist, and a check or episode the audit
   doesn't hold (yet: the same request may answer 200 once it does).
-- 405 for any method but GET, with `Allow: GET`.
+- 405 for any method but GET, with `Allow: GET`: any token, one http.server
+  has no handler for (FOO, TRACE, CONNECT) included.
+- And the standard library's own, before a route is reached, as JSON too:
+  414 for a target past 64 KiB, 431 for too many or too long headers, 400
+  for a request line or version it can't read, 505 for a version from 2.0
+  up. So every answer is JSON with one of 200, 400, 404, 405, 414, 431 and
+  505 (the page and the stream aside).
 
 Path segments are percent-decoded one by one, after the split: a check
 named "a/b" is `/api/checks/a%2Fb`. Query values decode `+` as a space, as
@@ -66,6 +72,7 @@ import threading
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
 from gregoreo.application.live_shard import (
@@ -329,14 +336,41 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             except ConnectionError, TimeoutError:
                 pass  # the client went away, or stopped reading: its thread ends here
 
+        def __getattr__(self, name: str):
+            # http.server dispatches a request by looking up `do_<METHOD>`, and
+            # answers its own 501 page when there is none. Every method is
+            # routed to `respond` instead, which answers 405 JSON for any but
+            # GET: FOO and TRACE as POST. Options were a `do_` per known
+            # method (an unknown one still got the 501 page) or this lookup,
+            # which only names starting with `do_` reach.
+            if name.startswith("do_"):
+                return lambda: self.answer(name.removeprefix("do_"))
+            raise AttributeError(name)
+
+        def send_error(self, code: int, message: str | None = None, explain=None) -> None:
+            """The standard library's own refusals, before a request reaches a
+            route (a target past 64 KiB: 414; too many or too long headers:
+            431; a bad request line or version: 400; a version from 2.0 up:
+            505), as JSON `{"error"}` like every other answer, not its HTML."""
+            self.close_connection = True
+            # A version it refused leaves request_version at HTTP/0.9, which
+            # sends no status line; the client sent a version, so it gets one.
+            # A real HTTP/0.9 request (two words) keeps its bare body.
+            if len(self.requestline.split()) != 2:
+                self.request_version = "HTTP/1.0"
+            body = _json({"error": message or HTTPStatus(code).phrase}).body
+            self.send_response(code, message)
+            self.send_header("Content-Type", _JSON)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
         def log_message(self, *args) -> None:
             pass  # a line per request is noise; the answers say what went wrong
 
     Handler.timeout = timeout
-    # One method per verb, as http.server dispatches (do_GET, do_POST, ...):
-    # every verb but GET gets its 405 from `respond`, which names it.
-    for verb in ("GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
-        setattr(Handler, f"do_{verb}", lambda self, verb=verb: self.answer(verb))
     return Handler
 
 

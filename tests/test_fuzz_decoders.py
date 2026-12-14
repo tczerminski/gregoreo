@@ -12,7 +12,9 @@ import hashlib
 import itertools
 import json
 import random
+import socket
 import struct
+import urllib.parse
 import zlib
 from compression import zstd
 from email.message import Message
@@ -178,6 +180,7 @@ from tests.test_compacted import (
     _sample,
     _seal,
 )
+from tests.test_query_http import serving
 
 _LSN = 4096
 _RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
@@ -2295,3 +2298,57 @@ def test_an_event_id_parses_to_the_position_it_writes_or_is_none(text):
     position = parse_event_id(text)
     if position is not None:
         assert event_id(position) == text
+
+
+# The same through a real socket: any method token and any target, sent as
+# bytes, answered with JSON and a documented status (the stream aside).
+
+_ANSWERED = {200, 400, 404, 405, 414, 431, 505}
+_TOKEN = st.text(
+    alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~",
+    min_size=1,
+    max_size=10,
+)
+_RAW_TARGET = st.one_of(
+    _targets().filter(lambda t: t and t.isascii() and not any(c.isspace() for c in t)),
+    st.text(
+        alphabet=st.characters(min_codepoint=0x21, max_codepoint=0xFF), min_size=1, max_size=40
+    ),
+)
+
+
+@pytest.fixture(scope="module")
+def query_url(tmp_path_factory):
+    """A real `serve_query` over a store with an open alert: its base URL."""
+    data = tmp_path_factory.mktemp("socket") / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with serving(data) as (url, _):
+        yield url
+
+
+@settings(max_examples=60, deadline=None)
+@given(_TOKEN, _RAW_TARGET)
+def test_any_method_and_target_through_a_socket_is_answered_json(query_url, method, target):
+    parsed = urllib.parse.urlsplit(query_url)
+    request = f"{method} {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+        connection.sendall(request.encode("latin-1"))
+        answer = b""
+        while b"\r\n\r\n" not in answer and (chunk := connection.recv(65536)):
+            answer += chunk
+        head, _, body = answer.partition(b"\r\n\r\n")
+        lines = head.decode("latin-1").split("\r\n")
+        status = int(lines[0].split()[1])
+        headers = dict(line.split(": ", 1) for line in lines[1:])
+        if headers["Content-Type"].startswith("text/event-stream"):
+            assert (method, status) == ("GET", 200)
+            return
+        while chunk := connection.recv(65536):
+            body += chunk
+    assert status in _ANSWERED
+    if headers["Content-Type"].startswith("text/html"):
+        assert status == 200  # the page
+        return
+    assert headers["Content-Type"] == "application/json; charset=utf-8"
+    assert ("error" in json.loads(body)) == (status != 200)

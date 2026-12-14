@@ -7,10 +7,10 @@ handlers call the answers (`shard`, `check`, `alert`, `timeline`,
 `series`) and the stream's followers call `follow`. They share one lock,
 which guards the view and the deltas kept:
 
-- `tick` holds it while it folds one bounded poll of the audit
-  (`writes_per_poll` whole writes), then lets go before the series cache's
-  poll, which has its own locks (series_cache.py: reads never wait on its
-  poll's disk reads).
+- `tick` polls the series cache first, without it (the cache has its own
+  locks, and its reads never wait on its poll's disk reads:
+  series_cache.py), then holds it while it folds one bounded poll of the
+  audit (`writes_per_poll` whole writes). Why that order: `tick`.
 - An answer holds it while it builds its dicts from the view, and nothing
   else: a chart takes its episode's evidence under it, and reads its points
   through the cache without it, so a cold read (up to seconds) holds up no
@@ -36,19 +36,31 @@ and the poller blocked by the fold anyway, since it runs inside `poll`),
 or folding both before serving (a `query` that answers nothing for as long
 as the audit is long), or this.
 
-The stream. Each tick that folded something keeps a delta: the entries it
-folded, each with its place in audit.log (`ShardView.position`: the
+A known delay: a refold of the series cache (its `Reset`, after the reader
+slept past a retention) runs inside its `poll`, on the poller, for seconds;
+the audit is not folded meanwhile, so the stream's events wait that long.
+Kept there: one poller, and a refold is rare.
+
+The number of stream clients is not bounded: one thread each, as for any
+request. The default listen address is 127.0.0.1, the same host's.
+
+The stream. Each tick that folded live changes keeps a delta: the entries
+it folded, each with its place in audit.log (`ShardView.position`: the
 write's offset and the entry's index in it). An event is named by the
 position of the last entry it carries (`event_id`), so a client's
 `Last-Event-ID` says exactly what it has, and a reconnect gets exactly the
 entries after it (`changes_after`), or a `reset` when they are older than
-the deltas kept (`kept_deltas`, the newest 1000) or the id is not one of
-this audit's. A position, not the LSN: one write holds entries of several
-LSNs, and an id that named an LSN could not say how far into a write the
-client got. Options for resuming were a second follower started at the
-client's offset (the scanner's ordering state needs the audit from its
-header, so a follower can't start mid-file) or the deltas the view's
-poller keeps (this).
+the deltas kept or the id is not one of this audit's. What is kept is
+bounded twice: the newest `kept_deltas` (1000) holding at most `kept_rows`
+(5000) entries, so a resume renders at most that many under the lock, at
+any audit length. A catch-up's chunks (the first fold, or a burst past one
+poll's bound) are not kept: they are history, which a `reset` serves.
+
+A position, not the LSN: one write holds entries of several LSNs, and an
+id that named an LSN could not say how far into a write the client got.
+Options for resuming were a second follower started at the client's
+offset (the scanner's ordering state needs the audit from its header, so a
+follower can't start mid-file) or the deltas the view's poller keeps (this).
 
 What an event carries is rendered by `render_delta` (the folded entries)
 and `render_reset` (the shard whole), both called under the lock with the
@@ -85,6 +97,19 @@ may wait for the lock during a catch-up."""
 KEPT_DELTAS = 1000
 """Deltas kept for reconnects: at one per 200 ms tick with news, over three
 minutes of a busy shard; an id older than the oldest gets a `reset`."""
+
+KEPT_ROWS = 5000
+"""Entries kept in those deltas at most, and so the most a resume renders
+under the lock. Bounds the work of a reconnect and its event's size: 5000
+fact rows rendered are about 0.5 MB of JSON lines in about 14 ms (measured,
+one-fact entries), where a `reset` (the shard answer, whose size is the open
+alerts and problems, not the history) costs less past that. Kept, the rows
+are references to entries the view holds anyway: about 100 bytes each
+(measured), 0.5 MB at the bound.
+Options were the count of deltas alone (a tick folds up to 1000 writes, so
+1000 deltas could hold a million rows, and a resume render all of them under
+the lock) or a byte budget (the bytes are the rendered text's, known only
+once rendered)."""
 
 POLL_INTERVAL_S = 0.2
 COALESCE_S = 0.25
@@ -179,6 +204,7 @@ class LiveShard:
         *,
         writes_per_poll: int = WRITES_PER_POLL,
         kept_deltas: int = KEPT_DELTAS,
+        kept_rows: int = KEPT_ROWS,
         render_delta: RenderDelta = delta_text,
         render_reset: RenderReset = reset_text,
         clock_ms: Callable[[], int] = _wall_ms,
@@ -194,7 +220,10 @@ class LiveShard:
         self._changed = threading.Condition(self._lock)
         # Each delta is the rows one tick folded, oldest first; `_base` is the
         # position the oldest kept one follows (START while none was dropped).
-        self._deltas: deque[tuple[Row, ...]] = deque(maxlen=kept_deltas)
+        self._deltas: deque[tuple[Row, ...]] = deque()
+        self._kept_deltas = kept_deltas
+        self._kept_rows = kept_rows
+        self._rows = 0  # in the kept deltas
         self._base = START
         self._halt = threading.Event()
         self._followers = 0
@@ -220,18 +249,58 @@ class LiveShard:
     # The poller.
 
     def tick(self) -> bool:
-        """One poll of both: at most `writes_per_poll` audit writes folded, then the
-        series cache's new records. True when audit writes may still wait."""
-        with self._lock:
-            rows = self._explorer.refresh(self._writes_per_poll)
-            if rows:
-                if len(self._deltas) == self._deltas.maxlen:
-                    self._base = self._deltas[0][-1][0]
-                self._deltas.append(tuple(rows))
-                self._changed.notify_all()
-            behind = not self._explorer.caught_up
+        """One poll of both: the series cache's new records, then at most
+        `writes_per_poll` audit writes folded. True when audit writes may still
+        wait.
+
+        The cache first: `ingest` writes a batch to the WAL before its audit
+        entries, so a cache polled before the audit holds every series the
+        audit then names, and a chart read at any moment finds the series of
+        every alert the view shows. Polled after, a chart read between the
+        two found an alert whose series the cache didn't hold yet, and said
+        "no series" for an alert firing on one. Options were polling the
+        cache under the view's lock (a chart then waits on the disk) or this
+        order, which costs nothing.
+        """
         self._series.poll()
-        return behind
+        with self._lock:
+            live = self._explorer.caught_up
+            try:
+                rows = self._explorer.refresh(self._writes_per_poll)
+            except Exception:
+                # The view moved by the entries applied before the failure,
+                # with no delta of them: every client older than now is reset,
+                # never left with a gap it can't see.
+                self._forget()
+                raise
+            if rows:
+                if live:
+                    self._keep(tuple(rows))
+                else:
+                    # A catch-up's chunk is history, not a change: no client
+                    # can have seen part of it but one that connected during
+                    # the catch-up, which a reset serves as well.
+                    self._forget()
+                self._changed.notify_all()
+            return not self._explorer.caught_up
+
+    def _keep(self, delta: tuple[Row, ...]) -> None:
+        """Keep a live delta, dropping the oldest past `kept_deltas` or `kept_rows`."""
+        if len(delta) > self._kept_rows:
+            self._forget()
+            return
+        self._deltas.append(delta)
+        self._rows += len(delta)
+        while len(self._deltas) > self._kept_deltas or self._rows > self._kept_rows:
+            dropped = self._deltas.popleft()
+            self._rows -= len(dropped)
+            self._base = dropped[-1][0]
+
+    def _forget(self) -> None:
+        """Keep no delta: a client older than the view's position gets a reset."""
+        self._deltas.clear()
+        self._rows = 0
+        self._base = self._explorer.view.position
 
     def run(self, interval: float = POLL_INTERVAL_S) -> None:
         """Tick until `stop`: at once again while the audit is behind, else every
@@ -346,6 +415,13 @@ class LiveShard:
         or a delay after the first change (this): 250 ms more latency for a
         lone change, against fewer events in a burst. The catch-up on
         connect is sent at once: the client already waited.
+
+        A client that reads slowly is not spaced out: once a send returns,
+        what came during it is sent at once, as one event, since everything
+        after the client's position goes in each. Its own slowness is its
+        coalescing; a wait on top would only make it later. Options were
+        enforcing the window after every send (a lagging client lags more)
+        or this.
         """
         with self._lock:
             self._followers += 1

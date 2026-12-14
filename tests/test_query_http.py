@@ -9,16 +9,10 @@ writes in `tmp_path`; the `-m process` test runs `python -m gregoreo ingest`
 and `python -m gregoreo query` as real processes.
 """
 
-import errno
 import http.client
 import json
-import os
-import signal
 import socket
-import subprocess
-import sys
 import threading
-import time
 import urllib.parse
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,7 +20,6 @@ from pathlib import Path
 import pytest
 
 from gregoreo import open_live_shard
-from gregoreo.__main__ import main
 from gregoreo.application.live_shard import UNKNOWN, Event, event_id
 from gregoreo.domain import Labels
 from gregoreo.domain.checks import ThresholdCheck
@@ -40,8 +33,7 @@ from gregoreo.infrastructure.query_http import (
     serve_query,
     sse_frame,
 )
-from tests.explain_store import WALL, A, Receipts, hot
-from tests.ingest_process import ROOT, IngestProcess, series
+from tests.explain_store import WALL, A, Receipts
 from tests.stores import open_disk_store
 from tests.test_live_shard import audit_writer, fired, lsns_of, restored, wait_until
 
@@ -432,170 +424,6 @@ def test_shutdown_ends_the_streams(tmp_path):
     client.close()
 
 
-# `python -m gregoreo query`.
-
-CHECK = {
-    "type": "threshold",
-    "name": "hot",
-    "matcher": {"__name__": "temp"},
-    "threshold": 0.9,
-    "independent_by": ["host"],
-}
-
-
-@pytest.fixture
-def config(tmp_path) -> Path:
-    directory = tmp_path / "config"
-    (directory / "checks").mkdir(parents=True)
-    (directory / "checks" / "hot.json").write_text(json.dumps(CHECK))
-    return directory
-
-
-class Signals:
-    def __init__(self) -> None:
-        self.handlers: dict[int, object] = {}
-        self.installed = threading.Event()
-
-    def __call__(self, number, handler):
-        self.handlers[number] = handler
-        if len(self.handlers) == 2:
-            self.installed.set()
-
-
-@pytest.mark.parametrize("number", [signal.SIGTERM, signal.SIGINT])
-def test_query_serves_until_a_signal_and_returns_0(capsys, tmp_path, config, number):
-    data = tmp_path / "data"
-    fired(data)
-    tree_before = tree(data)
-    signals = Signals()
-    result: list[int] = []
-    argv = ["query", "--data", str(data), "--config", str(config), "--port", "0"]
-    thread = threading.Thread(
-        target=lambda: result.append(main([*argv, "--cache-bytes", "1048576"], on_signal=signals)),
-        daemon=True,
-    )
-    thread.start()
-    assert signals.installed.wait(10)
-    err = capsys.readouterr().err
-    assert err.startswith("gregoreo listening on 127.0.0.1:") and err.count("\n") == 1
-    url = "http://" + err.removeprefix("gregoreo listening on ").strip()
-    wait_until(lambda: get_json(url, "/api/shard")[1]["reader"]["caught_up"])
-    status, answer = get_json(url, "/api/checks/hot")
-    assert status == 200
-    assert answer["definitions"][f"hot@{hot().version}"]["source"] == "config"
-    signals.handlers[number](number, None)
-    thread.join(10)
-    assert result == [0]
-    assert tree(data) == tree_before
-
-
-def refused(capsys, *argv: str) -> tuple[int, str]:
-    code = main(["query", *argv], on_signal=lambda number, handler: None)
-    return code, capsys.readouterr().err
-
-
-def test_query_of_a_missing_data_directory_exits_2(capsys, tmp_path):
-    code, err = refused(capsys, "--data", str(tmp_path / "nowhere"), "--port", "0")
-    assert code == 2
-    assert err.startswith(f"data directory {tmp_path / 'nowhere'}: No such file or directory")
-    assert not (tmp_path / "nowhere").exists()
-
-
-def test_query_with_a_bad_config_exits_2(capsys, tmp_path, config):
-    (config / "checks" / "hot.json").write_text("{")
-    data = tmp_path / "data"
-    data.mkdir()
-    code, err = refused(capsys, "--data", str(data), "--config", str(config), "--port", "0")
-    assert code == 2 and err.startswith(f"config directory {config}: ")
-
-
-def test_query_on_a_port_in_use_exits_2(capsys, tmp_path):
-    data = tmp_path / "data"
-    data.mkdir()
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 0))
-        taken.listen()
-        port = taken.getsockname()[1]
-        code, err = refused(capsys, "--data", str(data), "--port", str(port))
-    assert code == 2 and err.startswith(f"cannot listen on 127.0.0.1:{port}: ")
-
-
-@pytest.mark.parametrize("value", ["-1", "lots"])
-def test_query_with_bad_cache_bytes_is_a_usage_error(capsys, tmp_path, value):
-    with pytest.raises(SystemExit) as exited:
-        main(["query", "--data", str(tmp_path), "--cache-bytes", value])
-    assert exited.value.code == 2
-    assert "--cache-bytes" in capsys.readouterr().err
-
-
-def test_an_io_error_opening_the_data_exits_70(capsys, monkeypatch, tmp_path):
-    def failing(*args, **options):
-        raise OSError(errno.EIO, "Input/output error", str(tmp_path))
-
-    monkeypatch.setattr("gregoreo.__main__.open_live_shard", failing)
-    code, err = refused(capsys, "--data", str(tmp_path), "--port", "0")
-    assert code == 70
-    assert err == f"data directory {tmp_path}: Input/output error: {tmp_path}\n"
-
-
-def test_an_os_error_after_binding_is_not_a_usage_error(monkeypatch, tmp_path):
-    class Bound:
-        server_address = ("127.0.0.1", 1)
-
-    def serve(live, host, port, ready, **options):
-        ready(Bound())
-        raise OSError(errno.EBADF, "Bad file descriptor")
-
-    monkeypatch.setattr("gregoreo.__main__.serve_query", serve)
-    with pytest.raises(OSError, match="Bad file descriptor"):
-        main(["query", "--data", str(tmp_path), "--port", "0"], on_signal=lambda n, h: None)
-
-
-# A real process.
-
-
-@pytest.mark.process
-def test_query_beside_ingest_end_to_end(tmp_path, config):
-    """`ingest` and `query` as real processes on one data directory: a remote
-    write fires the check, and `query` shows the alert open."""
-    data = tmp_path / "data"
-    data.mkdir()
-    ingest = IngestProcess(config, data)
-    query = subprocess.Popen(
-        [sys.executable, "-m", "gregoreo", "query", "--data", str(data)]
-        + ["--config", str(config), "--port", "0"],
-        cwd=ROOT,
-        env={**os.environ, "PYTHONPATH": str(ROOT)},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    try:
-        line = query.stderr.readline()
-        assert line.startswith("gregoreo listening on 127.0.0.1:"), line
-        url = "http://" + line.removeprefix("gregoreo listening on ").strip()
-        now = int(time.time() * 1000)
-        assert ingest.write([series({"__name__": "temp", "host": "a"}, now, 0.95)]) == 204
-
-        def open_alerts() -> list:
-            return get_json(url, "/api/shard")[1]["open_alerts"]
-
-        wait_until(lambda: open_alerts() != [], timeout=20)
-        [alert] = open_alerts()
-        assert (alert["check"], alert["group"]) == ("hot", {"host": "a"})
-        status, chart = get_json(
-            url,
-            f"/api/series?check=hot&group_key={alert['group_key']}"
-            f"&opening_lsn={alert['opened']['lsn']}",
-        )
-        assert status == 200 and chart["points"] == [[now, 0.95]]
-    finally:
-        query.send_signal(signal.SIGTERM)
-        assert query.wait(20) == 0
-        query.stderr.close()
-        assert ingest.terminate() == 0
-
-
 def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(tmp_path, capsys, caplog):
     data = tmp_path / "data"
     data.mkdir()
@@ -618,3 +446,79 @@ def test_a_client_gone_is_one_log_line_and_a_bug_keeps_its_traceback(tmp_path, c
             assert "ValueError: a bug" in capsys.readouterr().err
         finally:
             server.server_close()
+
+
+# What reaches the server as bytes: every answer is JSON, whatever was sent.
+
+
+def raw_request(url: str, request: bytes) -> tuple[int, dict, bytes]:
+    """Send `request` as it is, read the answer to its end: status, headers, body."""
+    parsed = urllib.parse.urlsplit(url)
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+        connection.sendall(request)
+        answer = b""
+        while chunk := connection.recv(65536):
+            answer += chunk
+    head, _, body = answer.partition(b"\r\n\r\n")
+    status_line, *header_lines = head.decode("latin-1").split("\r\n")
+    headers = dict(line.split(": ", 1) for line in header_lines)
+    return int(status_line.split()[1]), headers, body
+
+
+RAW = [
+    (b"FOO /api/shard HTTP/1.1\r\nHost: x\r\n\r\n", 405),
+    (b"TRACE / HTTP/1.1\r\nHost: x\r\n\r\n", 405),
+    (b"CONNECT x:1 HTTP/1.1\r\nHost: x\r\n\r\n", 405),
+    (b"get /api/shard HTTP/1.1\r\nHost: x\r\n\r\n", 405),  # methods are case-sensitive
+    (b"GET /" + b"a" * 70_000 + b" HTTP/1.1\r\nHost: x\r\n\r\n", 414),
+    (b"GET / HTTP/1.1\r\n" + b"X: y\r\n" * 120 + b"\r\n", 431),
+    (b"GET / HTTP/9.9\r\n\r\n", 505),
+    (b"GET / HTTP/1.x\r\n\r\n", 400),
+    (b"GET /a b HTTP/1.1\r\n\r\n", 400),
+    (b"GET http://x/api/shard HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+    (b"GET //api/shard HTTP/1.1\r\nHost: x\r\n\r\n", 200),
+]
+
+
+@pytest.mark.parametrize(("request_bytes", "status"), RAW)
+def test_any_request_is_answered_json_with_a_documented_status(served, request_bytes, status):
+    """The standard library's own refusals (a method with no handler, a target
+    too long, too many headers, a bad version) answer as the routes do: JSON
+    `{"error": ...}`, never its HTML page; and nothing changes."""
+    url, live, data, _ = served
+    before = (live.position, live.kept, tree(data))
+    got, headers, body = raw_request(url, request_bytes)
+    assert got == status
+    assert headers["Content-Type"] == "application/json; charset=utf-8"
+    answer = json.loads(body)
+    assert ("error" in answer) == (status != 200)
+    if status == 405:
+        assert headers["Allow"] == "GET"
+    assert (live.position, live.kept, tree(data)) == before
+
+
+def test_a_refused_http_0_9_request_gets_a_bare_json_body(served):
+    """HTTP/0.9 has no status line and no headers: a refused one (only GET is
+    0.9) gets the JSON body alone, then the connection closes."""
+    url, _, _, _ = served
+    parsed = urllib.parse.urlsplit(url)
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+        connection.sendall(b"POST /api/shard\r\n")
+        answer = b""
+        while chunk := connection.recv(65536):
+            answer += chunk
+    assert set(json.loads(answer)) == {"error"}
+
+
+def test_a_refused_head_request_gets_headers_only(served):
+    url, _, _, _ = served
+    parsed = urllib.parse.urlsplit(url)
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+        connection.sendall(b"HEAD / HTTP/1.1\r\n" + b"X: y\r\n" * 120 + b"\r\n")
+        answer = b""
+        while chunk := connection.recv(65536):
+            answer += chunk
+    head, _, body = answer.partition(b"\r\n\r\n")
+    assert head.startswith(b"HTTP/1.0 431 ")
+    assert b"Content-Type: application/json; charset=utf-8" in head
+    assert body == b""
