@@ -88,7 +88,12 @@ def test_the_shard_page_renders_every_section_from_a_fixture_view():
         "check_quarantined"
     ]
     assert 'sse-connect="/events?after=1-0"' in page
-    assert 'sse-swap="delta,reset,reader"' in page
+    # The board's events on one element; the reader's on its own, swapped
+    # without a view transition (tests/test_status_board.py).
+    swaps = {n.attrs["sse-swap"]: n.attrs.get("hx-swap", "") for n in found.having("sse-swap")}
+    assert set(swaps) == {"delta,reset", "reader"}, swaps
+    assert "transition:false" in swaps["reader"]
+    assert "transition:false" not in swaps["delta,reset"]
     # Every timeline fact has its row, by id, newest first (a collapsed run's
     # rows included).
     rows = re.findall(r'<li id="f-(\d+)"', page)

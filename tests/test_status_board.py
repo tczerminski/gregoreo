@@ -1233,7 +1233,8 @@ def test_a_gap_past_max_gap_breaks_the_input_line(board):
             ]
             pieces = stream_lines(diagram)
             assert len(pieces) == len(gaps) + 1, (alert["check"], ts, pieces)
-            for (_, end), (start, _), i in zip(pieces, pieces[1:], gaps, strict=True):
+            # Piece k ends and piece k + 1 starts between the columns of gap k.
+            for (_, end), (start, _), i in zip(pieces[:-1], pieces[1:], gaps, strict=True):
                 left, right = column_x(columns[i]), column_x(columns[i + 1])
                 assert left <= end < start <= right, (left, end, start, right)
     _, broken = wide_diagram(board, "patient", "e", "resolve")
@@ -1513,3 +1514,56 @@ def test_the_three_pages_share_one_max_width_and_row_strips_fill_their_cell(boar
     for head, body in css_blocks(CSS.read_text()):
         if "strip" in head[-1]:
             assert not re.search(r"(?<![-\w])max-width\s*:\s*\d+px", body), (head, body)
+
+
+def _specificity(selector: str) -> tuple[int, int, int]:
+    """A selector's specificity: ids, then classes, attributes and
+    pseudo-classes, then element names."""
+    ids = len(re.findall(r"#[\w-]+", selector))
+    classes = len(re.findall(r"\.[\w-]+|\[[^\]]*\]|(?<!:):[\w-]+", selector))
+    tags = len(re.findall(r"(?:^|[\s>+~])([a-zA-Z][\w-]*)", selector))
+    return ids, classes, tags
+
+
+def _may_match_row_strip(selector: str) -> bool:
+    """Whether a selector's last compound can pick a row strip, `<svg
+    class="strip row">` (its ancestors are not read: a rule that might
+    apply is held to the rule too)."""
+    last = re.split(r"\s+|>", selector.strip())[-1]
+    found = re.fullmatch(r"([a-zA-Z][\w-]*|\*)?((?:\.[\w-]+)*)", last)
+    if found is None or not (found[1] or found[2]):
+        return False
+    classes = set(found[2].split(".")) - {""}
+    return found[1] in (None, "*", "svg") and classes <= {"strip", "row"}
+
+
+def test_a_row_strip_has_no_padding_or_border_whatever_else_says_row():
+    """`.rows .row` (a row's padding and its bottom border) matches the strip's
+    own class `row` too: padded and bordered, the strip's 16 px drew its
+    picture 3 px tall. Cascaded over every rule that can pick `svg.strip.row`
+    (by specificity, then order; a shorthand resets its longhands), its
+    padding and border come out zero."""
+    winning: dict[str, tuple[tuple[int, int, int], int, str]] = {}
+    for order, (head, body) in enumerate(css_blocks(CSS.read_text())):
+        if any("prefers-reduced-motion" in h for h in head[:-1]):
+            continue
+        for selector in head[-1].split(","):
+            if not _may_match_row_strip(selector):
+                continue
+            rank = (_specificity(selector), order)
+            for declaration in body.split(";"):
+                name, _, value = declaration.partition(":")
+                name, value = name.strip(), value.strip()
+                if not name.startswith(("padding", "border")) or "radius" in name:
+                    continue
+                # A longhand loses to its shorthand's stronger declaration.
+                family = winning.get(name.split("-")[0])
+                if family is not None and name != name.split("-")[0] and rank < family[:2]:
+                    continue
+                for longhand in [name] + [k for k in winning if k.startswith(name + "-")]:
+                    if longhand not in winning or rank >= winning[longhand][:2]:
+                        winning[longhand] = (*rank, value)
+    for name, (_, _, value) in winning.items():
+        zero = re.fullmatch(r"(?:0(?:px)?\s*)+|none", value.removesuffix("!important").strip())
+        assert zero, f"a row strip keeps {name}: {value}"
+    assert "padding" in winning and "border" in winning, winning

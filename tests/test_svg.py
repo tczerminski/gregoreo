@@ -252,7 +252,8 @@ def test_a_segment_carries_its_word_or_its_glyph():
     wide = segments(segment("firing", 0, 0, 200, 18, "LSN 3"))
     narrow = segments(segment("firing", 0, 0, 10, 18, "LSN 3"))
     assert [(s["text"], s["title"]) for s in wide] == [("FIRING", "LSN 3")]
-    assert [s["text"] for s in narrow] == ["●"]
+    # Too narrow for its glyph (GLYPH_WIDTH and its margins): no text, a title.
+    assert [(s["text"], s["title"]) for s in narrow] == [("", "LSN 3")]
     hatched = segment("pending", 0, 0, 200, 18, "LSN 4")
     assert 'fill="url(#hatch-pending)"' in hatched
     assert segments(hatched)[0]["text"] == "PENDING"
@@ -260,7 +261,8 @@ def test_a_segment_carries_its_word_or_its_glyph():
     plain = segments(segment("removed", 0, 0, 200, 18, "LSN 5"))
     assert plain[0]["text"] == "removed"
     unknown = segments(segment("someday", 0, 0, 2, 18, "LSN 6"))
-    assert unknown[0]["text"] == "?"
+    assert (unknown[0]["text"], unknown[0]["title"]) == ("", "LSN 6")
+    assert segments(segment("someday", 0, 0, 200, 18, "LSN 6"))[0]["text"] == "someday"
     assert 'width="1"' in segment("ok", 5, 0, 0, 18, "an instant")  # never invisible
 
 
