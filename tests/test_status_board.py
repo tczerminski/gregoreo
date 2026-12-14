@@ -32,6 +32,7 @@ import pytest
 
 from gregoreo import open_live_shard
 from gregoreo.application.fragments import alert_href, check_href, delta_fragments
+from gregoreo.application.svg import GLYPH_WIDTH
 from gregoreo.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
 from gregoreo.infrastructure.query_http import ASSETS, respond
@@ -533,6 +534,59 @@ def test_the_legend_shows_only_the_states_drawn(board):
         drawn = {s for strip in strips(page) for s in segment_states(strip)}
         legend = one(page.having("data-legend"), "legends")
         assert {b.attrs["data-badge"] for b in badges(legend)} == drawn, alert["check"]
+
+
+def event_marks(strip: Node) -> list[Node]:
+    """The event lane's marks of an alert's strip (`<g class="mark">`): a
+    config change (`change`) is the version lane's."""
+    return [g for g in strip.tagged("g") if "mark" in g.classes() and "change" not in g.classes()]
+
+
+def title_text(node: Node) -> str:
+    """What a mark's own `<title>` says."""
+    [title] = [n for n in node.walk() if n.tag == "title"][:1]
+    return "".join(c for c in title.children if isinstance(c, str))
+
+
+def test_every_event_glyph_on_the_strip_is_in_its_legend(board):
+    """A ◆ and an ✉ drew under the strip with nothing to say what they are:
+    the legend names each glyph the event lane draws (`data-glyph`, with
+    its word), and only those."""
+    for alert in board.alerts:
+        page = tree(alert["html"])
+        section = page.by_id("strip")
+        drawn = {
+            c
+            for strip in strips(section)
+            for mark in event_marks(strip)
+            for c in mark.text()
+            if not c.isspace()
+        }
+        legend = one(section.having("data-legend"), "legends")
+        named = {n.attrs["data-glyph"]: n for n in legend.having("data-glyph")}
+        assert set(named) == drawn, (alert["check"], set(named), drawn)
+        for glyph, entry in named.items():
+            assert glyph in entry.text() and re.search(r"[a-z]{3,}", entry.text()), entry.text()
+
+
+def test_no_two_event_marks_overprint(board):
+    """A decision's ◆ and its delivery's ✉ share a time, and drew one over the
+    other. In each strip, the event lane's glyphs stand at least a glyph's
+    width apart, or one mark carries both events (each event's title is
+    in some mark's title)."""
+    from gregoreo.application.strips import events, placed
+
+    for alert in board.alerts:
+        e = alert["evidence"]
+        said = [title for _, _, _, title, _ in events(e, placed(e), {})]
+        for strip in strips(tree(alert["html"]).by_id("strip")):
+            marks = event_marks(strip)
+            xs = sorted(float(t.attrs["x"]) for m in marks for t in m.tagged("text"))
+            for a, b in zip(xs, xs[1:], strict=False):
+                assert b - a >= GLYPH_WIDTH - 0.05, (alert["check"], xs)
+            titles = [title_text(m) for m in marks]
+            for title in said:
+                assert any(title in t for t in titles), (alert["check"], title, titles)
 
 
 def test_the_server_writes_every_plotted_points_time_and_value(board):
@@ -1241,6 +1295,30 @@ def test_a_gap_past_max_gap_breaks_the_input_line(board):
     assert len(stream_lines(broken)) == 2
 
 
+def test_a_gap_of_exactly_max_gap_keeps_the_input_line_whole(board):
+    """The machine forgets its window only past max_gap (`>`, domain/checks/
+    threshold.py): with max_gap exactly host e's 75 s gap, `patient`'s
+    resolving stream is one line."""
+    from gregoreo.application.marbles import decisions_of, diagrams
+
+    alert = board.alert("patient", "e")
+    e = alert["evidence"]
+    ts = [t for t, _ in board.written["e"]]
+    gap = ts[-1] - ts[-2]
+    identity = e["opened"]["identity"]
+    entry = e["definitions"][identity]
+    exact = {**entry, "definition": {**entry["definition"], "max_gap": gap}}
+    evidence = {**e, "definitions": {**e["definitions"], identity: exact}}
+    known = decisions_of(board.checks["patient"][0], e["group_key"])
+    found = tree(diagrams(evidence, alert["chart"]["points"], known))
+    [resolve] = [
+        d
+        for d in found.tagged("svg")
+        if d.attrs.get("data-edge") == "resolve" and "data-phone" not in d.attrs
+    ]
+    assert len(stream_lines(resolve)) == 1, stream_lines(resolve)
+
+
 def test_a_phone_gets_each_diagram_at_five_columns_its_text_11px(board):
     """Twelve columns at 18 units drawn into a phone's 343 px is 8 px text: a
     phone gets its own layout of each diagram (`data-phone`), of at most 5
@@ -1253,6 +1331,42 @@ def test_a_phone_gets_each_diagram_at_five_columns_its_text_11px(board):
             assert 0 < len(marble_columns(diagram)) <= 5
             scale = PHONE_CONTENT / view_box(diagram)[2]
             assert min(font_sizes(diagram)) * scale >= MIN_TEXT, font_sizes(diagram)
+
+
+PAGE_TEXT = 13
+"""The page's own text, CSS px (shard.css): what a wide diagram's text is drawn at."""
+SLOT = 52
+"""A marble column's width in the diagram's own units (marbles.py)."""
+EM = 0.6
+"""A character of the page's monospace, in em: the operator text's room."""
+
+
+def test_a_wide_marble_diagram_is_drawn_at_the_page_type_size(board):
+    """A wide diagram stretched to its container drew its 18-unit text at 26 to
+    30 px beside the page's 13, its line mostly empty after four columns.
+    Its viewBox is as wide as its columns (or its operator's text), and
+    its `width` draws its FONT at the page's size; the phone's layout keeps
+    its own floor (`test_a_phone_gets_each_diagram_at_five_columns_its_text_11px`)."""
+    for alert in board.alerts:
+        for diagram in marble_diagrams(alert):
+            font = float(diagram.attrs["font-size"])
+            width = view_box(diagram)[2]
+            drawn = font * float(diagram.attrs["width"]) / width
+            assert abs(drawn - PAGE_TEXT) <= 1, (alert["check"], drawn)
+            [operator] = [r for r in diagram.tagged("rect") if "operator" in r.classes()]
+            said = operator.parent.tagged("text")
+            [spec] = [t for t in said if t.text() == " · ".join(_check_spec_words(diagram))]
+            room = float(spec.attrs["x"]) + len(spec.text()) * font * EM + 8
+            last_cx = max(float(c.attrs["cx"]) for c in diagram.tagged("circle"))
+            bound = max(last_cx + SLOT / 2 + 8, room) + 0.5
+            right = float(operator.attrs["x"]) + float(operator.attrs["width"])
+            line_end = max(x2 for _, x2 in stream_lines(diagram))
+            assert right <= bound and line_end <= bound, (alert["check"], right, line_end, bound)
+
+
+def _check_spec_words(diagram: Node) -> list[str]:
+    """The operator's text as the diagram's `data-check` lists it."""
+    return diagram.attrs["data-check"].split(", ")
 
 
 def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board):
@@ -1336,7 +1450,7 @@ def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
     (`data-problem="log_unreadable"`) with its words and an icon, above the
     checks, and it comes in the reader's own fragment, so the `reader` event
     that reports it shows it."""
-    from gregoreo.application.fragments import page_model, reader_fragment, shard_page
+    from gregoreo.application.fragments import page_model, reader_event, shard_page
     from gregoreo.domain.shard_view import ShardView
 
     trouble = {**_READER, "audit_problem": "crc mismatch at offset 42"}
@@ -1346,7 +1460,7 @@ def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
     assert icons(banner)
     order = [n for n in page.walk() if n is banner or n.attrs.get("id") == "checks"]
     assert order[0] is banner, "the banner comes before the checks"
-    assert tree(reader_fragment(trouble)).having("data-problem", "log_unreadable")
+    assert tree(reader_event(trouble)).having("data-problem", "log_unreadable")
     assert sentences(page) == [], sentences(page)
     fine = tree(shard_page(page_model(ShardView()), _READER, ""))
     assert fine.having("data-problem", "log_unreadable") == []
@@ -1389,6 +1503,25 @@ def test_each_series_row_says_its_age_and_marks_flapping(board):
     assert flapped >= 2  # host d of hot and of warm
 
 
+def test_three_openings_in_eleven_minutes_are_not_flapping(board):
+    """Flapping is FLAP_MIN openings within ten minutes of data time: three
+    spread over eleven are not; the same three within nine are."""
+    from gregoreo.application.pages import check_page
+
+    answer, _ = board.checks["hot"]
+    key = next(e["group_key"] for e in answer["episodes"] if e["group"].get("host") == "d")
+    three = [e for e in answer["episodes"] if e["group_key"] == key][:3]
+    for minutes, said in ((11, ""), (9, "×3 / 10 min")):
+        last = three[0]["opened"]["at"]
+        spread = [
+            {**e, "opened": {**e["opened"], "at": last - k * minutes * 30_000}}
+            for k, e in enumerate(three)
+        ]
+        html = check_page({**answer, "episodes": spread})
+        row = one(tree(html).having("data-group", key), "rows of host d")
+        assert said in row.text() and ("×" in row.text()) == bool(said), (minutes, row.text())
+
+
 def test_a_collapsed_run_says_how_long_each_lasted(board):
     """Host d's six episodes of hot each lasted one step: `each 15s`."""
     _, html = board.checks["hot"]
@@ -1419,9 +1552,10 @@ def test_no_version_lane_when_no_change_falls_inside_the_window(board):
     assert [g for g in page.tagged("g") if "band" in g.classes()] == []
 
 
-def test_a_version_change_inside_the_window_draws_the_lane(tmp_path):
+def two_versions(tmp_path) -> dict:
+    """An episode of hot whose version changed after its opening: hot at 0.9
+    opens it at 1 s, hot at 0.8 takes over with a sample at 2 s."""
     from gregoreo.application.evidence import evidence
-    from gregoreo.application.pages import episode_page
     from tests.explain_store import WALL, A, Receipts, hot
     from tests.explain_store import tenant as tenant_of
     from tests.stores import open_disk_store
@@ -1434,11 +1568,33 @@ def test_a_version_change_inside_the_window_draws_the_lane(tmp_path):
         store.append(A, 2_000, 0.5)
     with explored(data, tenant_of(hot(), hot(0.8))) as explorer:
         [episode] = explorer.view.episodes("hot")
-        found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
+        return evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
+
+
+def test_a_version_change_inside_the_window_draws_the_lane(tmp_path):
+    from gregoreo.application.pages import episode_page
+
+    found = two_versions(tmp_path)
     chart = {"series": None, "start": 0, "end": 400_000, "note": None}
     chart |= {"points": [[1_000, 0.95], [2_000, 0.5]], "beyond_retention": False}
     page = tree(episode_page(found, chart))
     assert [g for g in page.tagged("g") if "band" in g.classes()]
+
+
+def test_a_version_change_at_the_windows_end_is_outside_it(tmp_path):
+    """The window is [start, end): a change placed exactly at its end falls
+    after it, and draws no lane; one unit later, the window holds it."""
+    from gregoreo.application.pages import _changed_inside
+    from gregoreo.application.strips import placed
+
+    found = two_versions(tmp_path)
+    [t] = [
+        t
+        for t, row in placed(found)
+        if row["kind"] == "config_applied" and row.get("change") is not None
+    ]
+    assert not _changed_inside(found, t - 1, t)
+    assert _changed_inside(found, t - 1, t + 1)
 
 
 # The page's code: names and signatures the fixes settle.
@@ -1516,54 +1672,25 @@ def test_the_three_pages_share_one_max_width_and_row_strips_fill_their_cell(boar
             assert not re.search(r"(?<![-\w])max-width\s*:\s*\d+px", body), (head, body)
 
 
-def _specificity(selector: str) -> tuple[int, int, int]:
-    """A selector's specificity: ids, then classes, attributes and
-    pseudo-classes, then element names."""
-    ids = len(re.findall(r"#[\w-]+", selector))
-    classes = len(re.findall(r"\.[\w-]+|\[[^\]]*\]|(?<!:):[\w-]+", selector))
-    tags = len(re.findall(r"(?:^|[\s>+~])([a-zA-Z][\w-]*)", selector))
-    return ids, classes, tags
-
-
-def _may_match_row_strip(selector: str) -> bool:
-    """Whether a selector's last compound can pick a row strip, `<svg
-    class="strip row">` (its ancestors are not read: a rule that might
-    apply is held to the rule too)."""
-    last = re.split(r"\s+|>", selector.strip())[-1]
-    found = re.fullmatch(r"([a-zA-Z][\w-]*|\*)?((?:\.[\w-]+)*)", last)
-    if found is None or not (found[1] or found[2]):
-        return False
-    classes = set(found[2].split(".")) - {""}
-    return found[1] in (None, "*", "svg") and classes <= {"strip", "row"}
-
-
-def test_a_row_strip_has_no_padding_or_border_whatever_else_says_row():
-    """`.rows .row` (a row's padding and its bottom border) matches the strip's
+def test_no_rows_rule_reaches_a_row_strip(board):
+    """`.rows .row` (a row's padding and its bottom border) matched the strip's
     own class `row` too: padded and bordered, the strip's 16 px drew its
-    picture 3 px tall. Cascaded over every rule that can pick `svg.strip.row`
-    (by specificity, then order; a shorthand resets its longhands), its
-    padding and border come out zero."""
-    winning: dict[str, tuple[tuple[int, int, int], int, str]] = {}
-    for order, (head, body) in enumerate(css_blocks(CSS.read_text())):
-        if any("prefers-reduced-motion" in h for h in head[:-1]):
-            continue
+    picture 3 px tall. The strip's class is not `row`, and no rule whose
+    last compound asks for `.row` can pick an `svg` of the strip's classes."""
+    found = [
+        strip
+        for html in (board.shard_html, board.checks["hot"][1])
+        for row in tree(html).having("data-check") + tree(html).having("data-group")
+        for strip in strips(row)
+    ]
+    assert found
+    classes = set().union(*(strip.classes() for strip in found))
+    assert "strip" in classes and "row" not in classes, classes
+    for head, _ in css_blocks(CSS.read_text()):
         for selector in head[-1].split(","):
-            if not _may_match_row_strip(selector):
+            last = re.split(r"\s+|>", selector.strip())[-1]
+            compound = re.fullmatch(r"([a-zA-Z][\w-]*|\*)?((?:\.[\w-]+)+)", last)
+            if compound is None or "row" not in compound[2].split("."):
                 continue
-            rank = (_specificity(selector), order)
-            for declaration in body.split(";"):
-                name, _, value = declaration.partition(":")
-                name, value = name.strip(), value.strip()
-                if not name.startswith(("padding", "border")) or "radius" in name:
-                    continue
-                # A longhand loses to its shorthand's stronger declaration.
-                family = winning.get(name.split("-")[0])
-                if family is not None and name != name.split("-")[0] and rank < family[:2]:
-                    continue
-                for longhand in [name] + [k for k in winning if k.startswith(name + "-")]:
-                    if longhand not in winning or rank >= winning[longhand][:2]:
-                        winning[longhand] = (*rank, value)
-    for name, (_, _, value) in winning.items():
-        zero = re.fullmatch(r"(?:0(?:px)?\s*)+|none", value.removesuffix("!important").strip())
-        assert zero, f"a row strip keeps {name}: {value}"
-    assert "padding" in winning and "border" in winning, winning
+            asked = set(compound[2].split(".")) - {""}
+            assert compound[1] not in (None, "*", "svg") or not asked <= classes, selector

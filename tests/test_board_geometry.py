@@ -216,6 +216,39 @@ def test_a_longer_history_adds_no_bytes_to_the_checks_section():
     assert sizes[240][1] <= sizes[60][1] + GROWTH, sizes
 
 
+# A column of many LSNs: its worst state.
+
+
+def test_a_row_strip_column_shows_the_worst_state_it_holds():
+    """A column shows the worst state among the spans it touches (frozen, then
+    firing, then ok), dead where none does: a flap shorter than a column
+    still reads in it, a status board's whole point."""
+    from gregoreo.application.row_strips import columns
+    from gregoreo.application.strips import Span
+
+    ok, firing_, frozen = (
+        Span(0, 10, "ok", ""),
+        Span(4, 5, "firing", ""),
+        Span(4, 5, "frozen", ""),
+    )
+    assert columns([ok, firing_], 0, 10, 1) == [(0, 10, "firing")]
+    assert columns([firing_, ok], 0, 10, 1) == [(0, 10, "firing")]
+    assert columns([ok, firing_, frozen], 0, 10, 1) == [(0, 10, "frozen")]
+    assert columns([frozen, firing_], 0, 10, 1) == [(0, 10, "frozen")]
+    assert columns([], 0, 10, 1) == [(0, 10, "dead")]
+
+
+def test_a_flapping_rows_every_history_column_reads_firing():
+    """cpu fired and resolved 240 times, one LSN apart: each of its history
+    columns holds a firing span, so each reads FIRING (the state now, the
+    cap, is its own)."""
+    view, _ = flapping(240)
+    section = tree(checks_section(page_model(view)["checks"]))
+    [(_, strip)] = [(row, s) for row, s in row_strips(section) if row.attrs["data-check"] == "cpu"]
+    history = segments(strip)[:-1]
+    assert history and {state for state, _, _, _ in history} == {"firing"}, history
+
+
 # The chart: ticks inside the plot; an open series' end, said.
 
 
@@ -264,3 +297,14 @@ def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board):  # noq
             assert abs(x0 + width - right) <= TOLERANCE, (x0 + width, right)
             assert band.attrs.get("fill", "").startswith("url(#"), band.attrs
     assert ended >= 2
+
+
+def test_a_closed_episodes_chart_has_no_no_samples_band(board):  # noqa: F811
+    """A closed episode's chart ends where its window does, not at the log's
+    newest sample: a line that stops before the right edge is the series
+    after the episode, not a series gone quiet. No band says otherwise."""
+    closed = [a for a in board.alerts if a["evidence"]["closed"] is not None]
+    assert closed
+    for alert in closed:
+        for chart in charts(tree(alert["html"])):
+            assert chart.having("data-no-samples") == [], alert["check"]

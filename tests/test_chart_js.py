@@ -375,6 +375,22 @@ def test_focus_alone_shows_a_point_and_escape_hides_it(page):
     assert gone.strip() == "", gone
 
 
+def test_focus_shows_the_newest_point(page):
+    """Focus alone shows the newest point: where a reader looks first, and
+    where the keys move back from."""
+    svg = charts(page)[0]
+    points = points_of(svg)
+    assert clock_text(points[0][2]) != clock_text(points[-1][2])
+    target = ["svg.chart", 0]
+    [[answer]] = run(
+        scenario(
+            page, [["focus", target], ["query", "[data-readout]", target]], width=view_box(svg)[2]
+        )
+    )
+    shown = " ".join(readouts(answer))
+    assert clock_text(points[-1][2]) in shown, (shown, points[-1])
+
+
 def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page):
     """A chart whose window holds no finite sample draws no series line: the
     pointer, focus and keys find no point, and the readout stays empty (the

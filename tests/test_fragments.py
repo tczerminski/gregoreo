@@ -23,7 +23,6 @@ from gregoreo.application.fragments import (
     fact_row,
     page_model,
     reader_event,
-    reader_fragment,
     reset_fragments,
     shard_page,
     timeline_page,
@@ -137,9 +136,9 @@ def test_sections_say_none_when_empty_and_render_from_an_empty_view():
 
 
 def test_the_reader_says_caught_up_catching_up_or_why_it_stopped():
-    assert "caught up" in tree(reader_fragment(READER)).text()
-    assert "catching up" in tree(reader_fragment({**READER, "caught_up": False})).text()
-    degraded = reader_fragment({**READER, "audit_problem": "torn", "poller_failure": "E: x"})
+    assert "caught up" in tree(reader_event(READER)).text()
+    assert "catching up" in tree(reader_event({**READER, "caught_up": False})).text()
+    degraded = reader_event({**READER, "audit_problem": "torn", "poller_failure": "E: x"})
     assert "torn" in tree(degraded).text() and "E: x" in tree(degraded).text()
     assert "degraded" in degraded
     event = reader_event(READER)
@@ -441,7 +440,7 @@ def test_any_text_in_a_fragment_stays_in_its_place(text):
     # above (`test_any_text_never_breaks_out_of_its_element_or_attribute`).
     del answer, row
     for html, plain in (
-        (reader_fragment(reader), reader_fragment(_plain(reader, text))),
+        (reader_event(reader), reader_event(_plain(reader, text))),
         (fact_row(failing), fact_row(_plain(failing, text))),
     ):
         assert structure(html).tags == structure(plain).tags
