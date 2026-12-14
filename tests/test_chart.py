@@ -23,10 +23,11 @@ from gregoreo.application.chart import (
     Layout,
     LogMoved,
     LogRefused,
+    Selector,
     SeriesPass,
     chart_series,
     chart_window,
-    series_named,
+    series_selected,
     series_window,
     went,
 )
@@ -150,26 +151,56 @@ def test_a_wall_clock_row_never_moves_the_start():
     assert chart_window(found, now_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
 
 
+def test_an_input_older_than_the_lead_takes_the_start_back_to_it():
+    # A slow scrape with Samples(n): the deciding samples reach further back
+    # than 5 minutes. The start goes back to the earliest input, less the
+    # same lead.
+    early = 10_000 - 2 * DEFAULT_SPAN_MS
+    facts = [_row(5, 10_000, inputs=[{"labels": A, "timestamp": early}])]
+    found = _evidence(facts=facts, definition=_threshold(Samples(3)))
+    assert chart_window(found, now_ms=0)[0] == early - DEFAULT_SPAN_MS
+    found = _evidence(facts=facts, definition=_threshold(Duration(1_000)))
+    assert chart_window(found, now_ms=0)[0] == early - 1_000
+
+
+def test_only_an_input_older_than_the_opening_moves_the_start():
+    # Inputs at or after the opening (a closing's) leave the start where the
+    # lead puts it; one just before the opening moves it by that much.
+    later = [_row(5, 10_000), _row(7, 20_000, inputs=[{"labels": A, "timestamp": 20_000}])]
+    assert chart_window(_evidence(facts=later), now_ms=0)[0] == 10_000 - DEFAULT_SPAN_MS
+    just = [_row(5, 10_000, inputs=[{"labels": A, "timestamp": 9_000}])]
+    assert chart_window(_evidence(facts=just), now_ms=0)[0] == 9_000 - DEFAULT_SPAN_MS
+
+
 # --- the series, named by the facts ------------------------------------------------
 
 
 def test_the_series_is_the_opening_input_at_the_opening_lsn():
     facts = [_row(5, 10_000, inputs=[{"labels": A, "timestamp": 10_000}])]
-    assert chart_series(_evidence(facts=facts)) == (Labels.of(A), 5)
+    assert chart_series(_evidence(facts=facts)) == (Selector(Labels.of(A)), 5)
 
 
 def test_a_config_opened_episode_is_named_by_the_first_decision_with_inputs():
     facts = [_row(5, 10_000), _row(8, 12_000, inputs=[{"labels": B, "timestamp": 12_000}])]
-    assert chart_series(_evidence(facts=facts)) == (Labels.of(B), 8)
+    assert chart_series(_evidence(facts=facts)) == (Selector(Labels.of(B)), 8)
 
 
-def test_without_inputs_the_matcher_and_the_group_name_the_series():
-    # A missing grouping label is "" in the group (Check.group): Prometheus
-    # reads an empty label as absent, so it names no label of the series.
+def test_a_drop_closing_names_its_series_at_the_opening_lsn():
+    # Alive at the opening; dropped at the closing, so not at its LSN.
+    drop = {"reason": "operator", "note": "", "series": B}
+    facts = [_row(5, 10_000), {**_row(9, 1, clock="wall"), "drop": drop}]
+    found = _evidence(facts=facts, definition=_threshold(None), group={"host": "b"})
+    assert chart_series(found) == (Selector(Labels.of(B)), 5)
+
+
+def test_without_inputs_the_matcher_selects_within_the_group():
+    # As a check selects: the matcher a subset of the labels, the group's
+    # labels equal (a missing one is "", Check.group).
     found = _evidence(
         definition=_threshold(None), group={"host": "a", "rack": ""}, facts=[_row(5, 10_000)]
     )
-    assert chart_series(found) == (Labels.of(A), 5)
+    selector = Selector(Labels.of(CPU), Labels.of({"host": "a", "rack": ""}))
+    assert chart_series(found) == (selector, 5)
 
 
 @pytest.mark.parametrize("definition", [None, {"type": "threshold"}])
@@ -187,21 +218,53 @@ def test_a_non_transition_row_with_inputs_does_not_name_the_series():
     assert chart_series(_evidence(facts=facts)) is None
 
 
-# --- labels to a series ID, as of an LSN ---------------------------------------------
+# --- labels to series, as of an LSN --------------------------------------------------
 
 
-def test_labels_resolve_to_the_series_defined_last_at_or_before_the_lsn():
+def test_a_selector_selects_as_a_check_does():
+    exact = Selector(Labels.of(A))
+    assert exact.selects(Labels.of(A)) and not exact.selects(Labels.of({**A, "job": "x"}))
+    grouped = Selector(Labels.of(CPU), Labels.of({"host": "a", "rack": ""}))
+    assert grouped.selects(Labels.of({**A, "job": "node", "instance": "x:9100"}))
+    assert not grouped.selects(Labels.of({**A, "rack": "r1"}))  # rack must be absent or ""
+    assert grouped.selects(Labels.of({**A, "rack": ""}))
+    assert not grouped.selects(Labels.of(B))  # another group
+    assert not grouped.selects(Labels.of({"__name__": "mem", "host": "a"}))  # not the matcher
+
+
+def test_labels_resolve_to_the_series_alive_at_the_lsn():
     a, b = Labels.of(A), Labels.of(B)
-    # A dropped and written again: IDs 1 then 3, defined at LSNs 10 and 50.
+    exact = Selector(a)
+    # A defined at 10 (ID 1), dropped at 40, written again at 50 (ID 3).
     defined = [(10, 1, a), (20, 2, b), (50, 3, a)]
-    assert series_named(defined, a, 10) == 1
-    assert series_named(defined, a, 49) == 1
-    assert series_named(defined, a, 50) == 3
-    assert series_named(defined, a, None) == 3
-    assert series_named(defined, a, 9) is None
-    assert series_named(defined, Labels.of(CPU), None) is None
+    drops = [(40, (1,))]
+    assert series_selected(defined, drops, exact, 10) == [(1, a)]
+    assert series_selected(defined, drops, exact, 39) == [(1, a)]
+    assert series_selected(defined, drops, exact, 50) == [(3, a)]
+    assert series_selected(defined, drops, exact, None) == [(3, a)]
+    assert series_selected(defined, drops, exact, 9) == []
+    assert series_selected(defined, drops, Selector(Labels.of(CPU)), None) == []
     # In any order: the catalog and the hot tail are merged by the caller.
-    assert series_named(list(reversed(defined)), a, 49) == 1
+    assert series_selected(list(reversed(defined)), drops, exact, 49) == [(1, a)]
+
+
+def test_a_dropped_series_named_exactly_is_still_its_last_life():
+    # Between its drop and nothing written again, the exact labels still name
+    # the series whose samples the segments hold: it exists, so no "no series".
+    a = Labels.of(A)
+    assert series_selected([(10, 1, a)], [(40, (1,))], Selector(a), 45) == [(1, a)]
+    assert series_selected([(10, 1, a)], [(40, (1,))], Selector(a), None) == [(1, a)]
+
+
+def test_a_group_selects_every_live_series_of_it_and_no_dropped_one():
+    one = Labels.of({**A, "instance": "x:1"})
+    two = Labels.of({**A, "instance": "x:2"})
+    other = Labels.of({**B, "instance": "x:1"})
+    grouped = Selector(Labels.of(CPU), Labels.of({"host": "a"}))
+    defined = [(10, 1, one), (11, 2, two), (12, 3, other)]
+    assert series_selected(defined, [], grouped, 20) == [(1, one), (2, two)]
+    assert series_selected(defined, [(15, (2,))], grouped, 20) == [(1, one)]
+    assert series_selected(defined, [(15, (1, 2))], grouped, 20) == []
 
 
 # --- the read rule, against a scripted log ----------------------------------------
@@ -219,9 +282,9 @@ class Scripted:
         self._reads, self._layouts = list(reads), list(layouts)
         self.read_calls = self.layout_calls = 0
 
-    def read(self, labels, as_of_lsn, start, end):
+    def read(self, selector, as_of_lsn, start, end):
         self.read_calls += 1
-        self.asked = (labels, as_of_lsn, start, end)
+        self.asked = (selector, as_of_lsn, start, end)
         return _give(self._reads.pop(0))
 
     def layout(self):
@@ -235,12 +298,12 @@ def _give(outcome):
     return outcome
 
 
-def _found(points=((1, 1.0),), *, lost=None, gone=None, series_id=7):
-    return SeriesPass(series_id, tuple(points), lost, gone or {})
+def _found(points=((1, 1.0),), *, lost=None, gone=None, matches=(A,)):
+    return SeriesPass(tuple(Labels.of(m) for m in matches), tuple(points), lost, gone or {})
 
 
-def _window(log, start=0, end=100, as_of=None):
-    return series_window(log, Labels.of(A), start, end, as_of_lsn=as_of)
+def _window(log, start=0, end=100, as_of=None, series=None):
+    return series_window(log, series or Labels.of(A), start, end, as_of_lsn=as_of)
 
 
 def test_a_pass_nothing_moved_under_is_the_answer():
@@ -255,7 +318,7 @@ def test_a_pass_nothing_moved_under_is_the_answer():
         "note": None,
     }
     assert (log.read_calls, log.layout_calls) == (1, 0)
-    assert log.asked == (Labels.of(A), 42, 0, 100)
+    assert log.asked == (Selector(Labels.of(A)), 42, 0, 100)
 
 
 def test_nan_and_the_infinities_are_strings():
@@ -264,13 +327,47 @@ def test_nan_and_the_infinities_are_strings():
 
 
 def test_an_unknown_series_has_no_points_and_says_so():
-    answer = _window(Scripted([SeriesPass(None, (), None, {})]), as_of=42)
+    answer = _window(Scripted([_found((), matches=())]), as_of=42)
     assert answer["points"] == [] and answer["beyond_retention"] is False
+    assert answer["series"] == A
     assert answer["note"] == (
         'no series {"__name__": "cpu", "host": "a"} is defined at LSN 42 in the retained log'
     )
-    answer = _window(Scripted([SeriesPass(None, (), None, {})]))
+    answer = _window(Scripted([_found((), matches=())]))
     assert answer["note"] == 'no series {"__name__": "cpu", "host": "a"} in the retained log'
+
+
+GROUPED = Selector(Labels.of(CPU), Labels.of({"host": "a"}))
+
+
+def test_a_group_with_one_series_charts_it():
+    full = {**A, "job": "node"}
+    answer = _window(Scripted([_found(matches=(full,))]), series=GROUPED)
+    assert answer["series"] == full and answer["note"] is None and answer["points"]
+
+
+def test_a_group_with_no_series_says_so():
+    answer = _window(Scripted([_found((), matches=())]), series=GROUPED, as_of=42)
+    assert answer["series"] is None and answer["points"] == []
+    assert answer["note"] == (
+        'no series of the check\'s matcher {"__name__": "cpu"} in the group {"host": "a"} '
+        "is defined at LSN 42 in the retained log"
+    )
+
+
+def test_a_group_with_several_series_names_none_of_them():
+    many = ({**A, "instance": "x:1"}, {**A, "instance": "x:2"})
+    answer = _window(Scripted([_found((), matches=many)]), series=GROUPED)
+    assert answer["series"] is None and answer["points"] == []
+    assert answer["note"] == (
+        'the group {"host": "a"} has 2 series of the check\'s matcher {"__name__": "cpu"}, '
+        "and no fact says which one decided"
+    )
+
+
+def test_a_refusal_of_a_group_names_no_series():
+    log = Scripted([LogRefused("bad")] * 2, [None, None])
+    assert _window(log, series=GROUPED)["series"] is None
 
 
 @pytest.mark.parametrize(

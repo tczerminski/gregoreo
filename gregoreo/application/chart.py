@@ -7,9 +7,10 @@ server draw the same chart:
 - `chart_window(evidence, now_ms)`: where the chart starts and ends, from
   the evidence alone (evidence.py's shape).
 - `chart_series(evidence)`: which series, named by the episode's facts,
-  never free-form: the labels of a decision's inputs, else the check's
-  matcher and the group, else none.
-- `series_window(log, labels, start, end)`: that series' samples, read by
+  never free-form: the labels of a decision's inputs, else the series a
+  drop's closing names, else the check's matcher within the group (a
+  `Selector`), else none.
+- `series_window(log, series, start, end)`: that series' samples, read by
   the rule below, as a JSON-ready answer.
 
 `episode_chart` does the three. An answer:
@@ -32,7 +33,8 @@ server draw the same chart:
     }
 
 (the points, each `[timestamp, value]`, shown one per line). `series` is
-null when the facts name none; `points` time-ordered, a value a JSON number
+the series charted, null when the facts name none or a group's selection
+is not one series; `points` time-ordered, a value a JSON number
 or, for NaN and the infinities, "NaN", "+Inf", "-Inf" (facts.py's rule);
 `beyond_retention` true when the window starts where this series' samples
 were deleted by retention; `note` says why the points are empty or partial,
@@ -109,17 +111,44 @@ class LogRefused(Exception):
 
 
 @dataclass(frozen=True)
+class Selector:
+    """Which series a chart is of: exactly `labels` (a fact names them), or, with
+    `group`, every series a check would put in that group: `labels` is then
+    the check's matcher, a subset of the series' labels, and the group's
+    labels are equal, a label the series lacks reading as "" (Check.group).
+
+    Why a check's selection and not equality with matcher plus group: a
+    check matches by subset (SeriesCheck.matches), so the series a
+    config-opened alert is about usually carries labels neither names (job,
+    instance). Options were exact labels (a "no series" note for a series
+    that exists) or this, the check's own rule.
+    """
+
+    labels: Labels
+    group: Labels | None = None
+
+    def selects(self, labels: Labels) -> bool:
+        if self.group is None:
+            return labels == self.labels
+        values = dict(labels.pairs)
+        return set(self.labels.pairs) <= set(labels.pairs) and all(
+            values.get(name, "") == value for name, value in self.group.pairs
+        )
+
+
+@dataclass(frozen=True)
 class SeriesPass:
     """One read of a series, whole.
 
-    `series_id`: the series the labels named (None: no such series, and then
-    no points). `points`: its samples in the window, (timestamp, value),
-    time-ordered. `lost_up_to`: the newest sample time of it that retention
-    deleted (None: none was). `gone`: the segments the pass opened whose
-    file went by its end, start to whether it read the segment's `.col`.
+    `matches`: the labels of every series the selector selected (one: it is
+    read; none or several: no points). `points`: the one's samples in the
+    window, (timestamp, value), time-ordered. `lost_up_to`: the newest
+    sample time of it that retention deleted (None: none was). `gone`: the
+    segments the pass opened whose file went by its end, start to whether
+    it read the segment's `.col`.
     """
 
-    series_id: int | None
+    matches: tuple[Labels, ...]
     points: tuple[tuple[int, float], ...]
     lost_up_to: int | None
     gone: Mapping[int, bool]
@@ -133,9 +162,10 @@ class SeriesLog(Protocol):
         it read, LogRefused if it refuses the log."""
         ...
 
-    def read(self, labels: Labels, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
-        """One pass: the series `labels` name at `as_of_lsn` (`series_named`),
-        its samples with start <= timestamp < end; LogMoved or LogRefused."""
+    def read(self, selector: Selector, as_of_lsn: int | None, start: int, end: int) -> SeriesPass:
+        """One pass: the series `selector` selects at `as_of_lsn`
+        (`series_selected`), and, when there is one, its samples with
+        start <= timestamp < end; LogMoved or LogRefused."""
         ...
 
 
@@ -159,12 +189,17 @@ def went(gone: Mapping[int, bool], layout: Layout) -> bool:
     )
 
 
-def series_named(
-    definitions: Iterable[tuple[int, int, Labels]], labels: Labels, as_of_lsn: int | None
-) -> int | None:
-    """The series `labels` named at `as_of_lsn`: of the definitions (LSN, series
-    ID, labels) with these labels at or before it, the latest; the latest of
-    all with None; None when there is none.
+def series_selected(
+    definitions: Iterable[tuple[int, int, Labels]],
+    drops: Iterable[tuple[int, Iterable[int]]],
+    selector: Selector,
+    as_of_lsn: int | None,
+) -> list[tuple[int, Labels]]:
+    """The series `selector` selects at `as_of_lsn`, (series ID, labels), by ID:
+    those defined at or before it (LSN, ID, labels in `definitions`) and not
+    dropped at or before it (LSN, IDs in `drops`); with None, those alive now.
+    Exact labels that select no live series name their last life before
+    the LSN, dropped or not: its samples are still in the segments.
 
     Why at an LSN: a series dropped and written again is a new series, with
     a new ID (docs/adr/0030), and the same labels. An episode of the first
@@ -175,12 +210,22 @@ def series_named(
     with those labels (an old episode's chart would show the next life's
     samples, or none) or this.
     """
-    found = [
-        (lsn, series_id)
-        for lsn, series_id, defined in definitions
-        if defined == labels and (as_of_lsn is None or lsn <= as_of_lsn)
+    known = [
+        (lsn, series_id, labels)
+        for lsn, series_id, labels in definitions
+        if selector.selects(labels) and (as_of_lsn is None or lsn <= as_of_lsn)
     ]
-    return max(found)[1] if found else None
+    dropped = {
+        series_id
+        for lsn, ids in drops
+        if as_of_lsn is None or lsn <= as_of_lsn
+        for series_id in ids
+    }
+    alive = sorted({(i, labels) for _, i, labels in known if i not in dropped})
+    if alive or selector.group is not None or not known:
+        return alive
+    _, series_id, labels = max(known)
+    return [(series_id, labels)]
 
 
 # A layout read that met a file listed and then gone: a deletion in progress,
@@ -200,11 +245,17 @@ def _layout_now(log: SeriesLog) -> Layout | object | None:
 
 
 def series_window(
-    log: SeriesLog, labels: Labels, start: int, end: int, *, as_of_lsn: int | None = None
+    log: SeriesLog,
+    series: Labels | Selector,
+    start: int,
+    end: int,
+    *,
+    as_of_lsn: int | None = None,
 ) -> Json:
-    """The samples of the series `labels` name (at `as_of_lsn`, `series_named`)
-    with start <= timestamp < end, read by the module's rule; never raises
-    for what the log does. See the module docstring for the answer.
+    """The samples of the series `series` names (exact labels, or a `Selector`),
+    at `as_of_lsn` (`series_selected`), with start <= timestamp < end, read
+    by the module's rule; never raises for what the log does. See the module
+    docstring for the answer.
 
     Why the layout is read only after a pass fails or a file went, not before
     every pass as `verify_log` does: a chart is read often, and a layout is
@@ -215,11 +266,12 @@ def series_window(
     pass instead of the first. Options were verify's order (two local reads
     per chart) or this (one, and three per failure).
     """
+    selector = series if isinstance(series, Selector) else Selector(series)
     before: Layout | object | None = _UNREAD
     failure: Exception | None = None
     for _ in range(RETRIES):
         try:
-            found = log.read(labels, as_of_lsn, start, end)
+            found = log.read(selector, as_of_lsn, start, end)
         except (LogMoved, LogRefused) as error:
             failure = error
             after = _layout_now(log)
@@ -237,9 +289,9 @@ def series_window(
             ):
                 before = after
                 continue
-            return _answer(labels, start, end, note=f"the log refused the read: {error}")
+            return _answer(selector, start, end, note=f"the log refused the read: {error}")
         if not found.gone:
-            return _answer(labels, start, end, found=found, as_of_lsn=as_of_lsn)
+            return _answer(selector, start, end, found=found, as_of_lsn=as_of_lsn)
         after = _layout_now(log)
         first = min(found.gone)
         if after is _MOVING:
@@ -248,15 +300,15 @@ def series_window(
             before = after
             continue
         if isinstance(after, Layout) and went(found.gone, after):
-            return _answer(labels, start, end, found=found, as_of_lsn=as_of_lsn)
+            return _answer(selector, start, end, found=found, as_of_lsn=as_of_lsn)
         note = f"segment {first}: read, then gone, and no fact says it went"
-        return _answer(labels, start, end, note=note)
+        return _answer(selector, start, end, note=note)
     note = f"the log changed under the read {RETRIES} times; ask again (the last pass: {failure})"
-    return _answer(labels, start, end, note=note)
+    return _answer(selector, start, end, note=note)
 
 
 def _answer(
-    labels: Labels | None,
+    selector: Selector | None,
     start: int,
     end: int,
     *,
@@ -264,19 +316,23 @@ def _answer(
     as_of_lsn: int | None = None,
     note: str | None = None,
 ) -> Json:
-    """The answer's one shape: every key, always."""
+    """The answer's one shape: every key, always. `series` is the series charted:
+    the one a selector selected, else exact labels as asked, else null."""
     points: list[list[object]] = []
     beyond = False
+    series = None
+    if selector is not None and selector.group is None:
+        series = labels_object(selector.labels)
     if found is not None:
-        points = [[t, number(value)] for t, value in found.points]
-        beyond = found.lost_up_to is not None and start <= found.lost_up_to
-        if found.series_id is None:
-            assert labels is not None
-            named = json.dumps(labels_object(labels))
-            at = "" if as_of_lsn is None else f" is defined at LSN {as_of_lsn}"
-            note = f"no series {named}{at} in the retained log"
+        if len(found.matches) == 1:
+            series = labels_object(found.matches[0])
+            points = [[t, number(value)] for t, value in found.points]
+            beyond = found.lost_up_to is not None and start <= found.lost_up_to
+        else:
+            assert selector is not None
+            note = _unselected(selector, len(found.matches), as_of_lsn)
     return {
-        "series": None if labels is None else labels_object(labels),
+        "series": series,
         "start": start,
         "end": end,
         "points": points,
@@ -285,13 +341,31 @@ def _answer(
     }
 
 
+def _unselected(selector: Selector, count: int, as_of_lsn: int | None) -> str:
+    """Why a selection charts nothing: no series, or several in one group."""
+    named = json.dumps(labels_object(selector.labels))
+    if selector.group is not None and count:
+        group = json.dumps(labels_object(selector.group))
+        return (
+            f"the group {group} has {count} series of the check's matcher {named}, "
+            "and no fact says which one decided"
+        )
+    at = "" if as_of_lsn is None else f" is defined at LSN {as_of_lsn}"
+    if selector.group is None:
+        return f"no series {named}{at} in the retained log"
+    group = json.dumps(labels_object(selector.group))
+    return f"no series of the check's matcher {named} in the group {group}{at} in the retained log"
+
+
 # The window and the series, from the evidence.
 
 
 def chart_window(evidence: Json, now_ms: int) -> tuple[int, int]:
     """[start, end) of an episode's chart, ms, in data time.
 
-    Start: the opening's time less its debounce's span, which is the time
+    Start: the opening's time, or the earliest input's when older (the
+    samples that decided, which a slow scrape under `Samples(n)` places
+    before any fixed lead), less its debounce's span, which is the time
     the series had to stay over the threshold before it opened; 5 minutes
     (DEFAULT_SPAN_MS) when there is none in time. A `Duration(ms)` is one; a
     `Samples(n)` is not (n samples are n scrape intervals, which no fact
@@ -320,12 +394,17 @@ def chart_window(evidence: Json, now_ms: int) -> tuple[int, int]:
     opened = evidence["opened"]
     # An opening is a FIRING, decided by a sample or announced by a config,
     # both in data time: a drop only ever closes.
-    start = opened["at"] - _lead(evidence)
     data_times = [opened["at"]]
+    inputs = []
     for row in evidence["facts"]:
         if row["clock"] == "data":
             data_times.append(row["at"])
-        data_times += [sample["timestamp"] for sample in row.get("inputs", ())]
+        inputs += [sample["timestamp"] for sample in row.get("inputs", ())]
+    data_times += inputs
+    # Back to the earliest input when it is older than the opening: the
+    # samples that decided are the chart's reason to exist (a slow scrape
+    # under Samples(n) reaches further back than any fixed lead).
+    start = min([opened["at"], *inputs]) - _lead(evidence)
     newest = max(data_times) + DEFAULT_SPAN_MS
     closed = evidence["closed"]
     if closed is None:
@@ -359,32 +438,40 @@ def _lead(evidence: Json) -> int:
     return DEFAULT_SPAN_MS
 
 
-def chart_series(evidence: Json) -> tuple[Labels, int] | None:
-    """The series an episode's chart shows, and the LSN to resolve it at; None if
+def chart_series(evidence: Json) -> tuple[Selector, int] | None:
+    """The series an episode's chart shows, and the LSN to select it at; None if
     its facts name none.
 
-    In order: the first decision with inputs (the opening's when a sample
-    decided it), its first input's labels, at that decision's LSN; else,
-    when the opening identity's definition is recorded, its matcher and the
-    group's labels (a group's missing label is "", which Prometheus reads
-    as absent: left out), at the opening's LSN. A config-opened episode has
-    no inputs until a sample decides again.
+    In order, a series a fact names before any selection:
 
+    1. the first decision with inputs (the opening's when a sample decided
+       it): its first input's labels, at that decision's LSN;
+    2. a drop's closing: the series it dropped (`drop.series`), at the
+       opening's LSN (alive then; dropped at the closing's);
+    3. when the opening identity's definition is recorded: its matcher
+       within the group (`Selector`, a check's own selection), at the
+       opening's LSN. One series selected is charted; none or several
+       answer with a note, never a guess.
+
+    A config-opened episode has no inputs until a sample decides again.
     Never free-form: a series is what a fact says decided, or what the
-    check's own definition selects for that group. The first input only:
-    a decision has one today; an aggregate's chart per input comes with
+    check's own definition selects for that group. The first input only: a
+    decision has one today; an aggregate's chart per input comes with
     aggregates. Options were taking the labels the page asks for (any
     series could be shown as an alert's) or this.
     """
+    opening = evidence["opened"]["lsn"]
     for row in evidence["facts"]:
         if row["kind"] == "transition" and row["inputs"]:
-            return Labels.of(row["inputs"][0]["labels"]), row["lsn"]
+            return Selector(Labels.of(row["inputs"][0]["labels"])), row["lsn"]
+    for row in evidence["facts"]:
+        if row["kind"] == "transition" and row.get("drop") is not None:
+            return Selector(Labels.of(row["drop"]["series"])), opening
     definition = _definition(evidence)
     if definition is None or "matcher" not in definition:
         return None
-    group = {name: value for name, value in evidence["group"].items() if value}
-    labels = {**definition["matcher"], **group}  # type: ignore[dict-item]
-    return Labels.of(labels), evidence["opened"]["lsn"]
+    matcher = Labels.of(definition["matcher"])  # type: ignore[arg-type]
+    return Selector(matcher, Labels.of(evidence["group"])), opening
 
 
 def episode_chart(log: SeriesLog, evidence: Json, now_ms: int) -> Json:
@@ -398,5 +485,5 @@ def episode_chart(log: SeriesLog, evidence: Json, now_ms: int) -> Json:
             "and no definition records the check's matcher"
         )
         return _answer(None, start, end, note=note)
-    labels, lsn = named
-    return series_window(log, labels, start, end, as_of_lsn=lsn)
+    selector, lsn = named
+    return series_window(log, selector, start, end, as_of_lsn=lsn)

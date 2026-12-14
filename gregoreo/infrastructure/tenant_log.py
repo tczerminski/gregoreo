@@ -1454,27 +1454,25 @@ class TenantLog:
             raise RuntimeError("recover first")
         return self._first
 
-    def definitions(self) -> list[tuple[int, SeriesDefined]]:
-        """Once recover was called: every definition the catalog's generation
-        holds, (LSN, definition), in LSN order, the dropped series' included.
+    def catalog_entries(self) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
+        """Once recover was called: every entry the catalog's generation holds,
+        (LSN, definition or drop), in LSN order, the dropped series' included.
 
-        For a reader that names a series by its labels at an LSN of its own
-        (application/chart.py, `series_named`): a series dropped and written
-        again has two definitions of the same labels, and an old episode
-        means the first. Not `replay`, which gives only the series alive
-        below the first segment it replays (_below). The catalog keeps a
-        dropped series' definition until its drop's segment is gone
-        (docs/adr/0030), as long as any sample of it is retained. As
-        recovery read it: it may lag the WAL by the last write (the WAL is
-        written first), so a reader adds the replay's own definitions.
+        For a reader that selects series by their labels at an LSN of its own
+        (application/chart.py, `series_selected`): a series dropped and
+        written again has two definitions of the same labels, and an old
+        episode means the first. Not `replay`, which gives only the series
+        alive below the first segment it replays (_below). The catalog keeps
+        a dropped series' definition until its drop's segment is gone
+        (docs/adr/0030), as long as any sample of it is retained. As recovery
+        read it: it may lag the WAL by the last write (the WAL is written
+        first), so a reader adds the replay's own definitions and drops.
+        Ready before the replay is read: the catalog is opened by `recover`
+        itself, so a reader can know which series it wants as it drains.
         """
         if self._catalog is None:
             raise RuntimeError("recover first")
-        return [
-            (lsn, entry)
-            for lsn, entry in _generation_entries(self._catalog.read())
-            if isinstance(entry, SeriesDefined)
-        ]
+        return _generation_entries(self._catalog.read())
 
     def snapshot_of(self, start: int) -> Snapshot:
         """Once recover was called: retained segment `start`'s snapshot, its whole
@@ -2246,38 +2244,51 @@ class TenantLog:
         write: a roll's retention may delete a segment it has yet to reach
         (KeyError); TimeSeriesStore.read_series returns a list for that reason.
         """
+        for start in list(self._files):
+            yield from self.segment_series(start, series_ids, start_ts, end_ts)
+
+    def segment_series(
+        self, start: int, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        """`read_series` of one retained segment, `start`: (series_id, timestamp,
+        value) by series id, each series in log order; empty when the segment
+        is skipped by its newest time, or the range or the IDs are empty.
+
+        For a reader that picks which segments to read (application/chart.py's
+        adapter: the hot tail it already decoded is not read again, and a
+        segment a snapshot says the series is past is not read at all).
+        """
         wanted = frozenset(series_ids)
         if not wanted or start_ts >= end_ts:
             return
-        for start in list(self._files):
-            # A segment whose newest sample is older than the range, or that
-            # has none, is skipped unread, whatever its form: `_newest` is
-            # kept for retention anyway, and for a `.col` it is its index's
-            # max_ts (see segments()), so this is the index's segment range
-            # without reading the index. Only the upper end: a segment's
-            # oldest sample time is kept nowhere, and a segment after the
-            # range is found by its index (a `.col`, no block decoded) or
-            # scanned (a `.seg`). Options were keeping each segment's oldest
-            # time too (one more int per segment, kept by append and by
-            # recovery, for the hot tail's two scans) or this.
-            newest = self._newest[start]
-            if newest is None or newest < start_ts:
-                continue
-            if start in self._cols:
-                file = self._file(start)
-                index = compacted.read_tail(file.read, file.end)
-                yield from compacted.select(index.blocks, file.read, wanted, start_ts, end_ts)
-                continue
-            found: dict[int, list[tuple[int, float]]] = {}
-            for r in _decode_all(self._logical(start)):
-                event = r.event
-                if isinstance(event, SampleAppended) and event.series_id in wanted:
-                    t = event.sample.timestamp
-                    if start_ts <= t < end_ts:
-                        found.setdefault(event.series_id, []).append((t, event.sample.value))
-            for series_id in sorted(found):
-                for t, value in found[series_id]:
-                    yield series_id, t, value
+        # A segment whose newest sample is older than the range, or that
+        # has none, is skipped unread, whatever its form: `_newest` is
+        # kept for retention anyway, and for a `.col` it is its index's
+        # max_ts (see segments()), so this is the index's segment range
+        # without reading the index. Only the upper end: a segment's
+        # oldest sample time is kept nowhere, and a segment after the
+        # range is found by its index (a `.col`, no block decoded) or
+        # scanned (a `.seg`). Options were keeping each segment's oldest
+        # time too (one more int per segment, kept by append and by
+        # recovery, for the hot tail's two scans) or this.
+        newest = self._newest[start]
+        if newest is None or newest < start_ts:
+            return
+        if start in self._cols:
+            file = self._file(start)
+            index = compacted.read_tail(file.read, file.end)
+            yield from compacted.select(index.blocks, file.read, wanted, start_ts, end_ts)
+            return
+        found: dict[int, list[tuple[int, float]]] = {}
+        for r in _decode_all(self._logical(start)):
+            event = r.event
+            if isinstance(event, SampleAppended) and event.series_id in wanted:
+                t = event.sample.timestamp
+                if start_ts <= t < end_ts:
+                    found.setdefault(event.series_id, []).append((t, event.sample.value))
+        for series_id in sorted(found):
+            for t, value in found[series_id]:
+                yield series_id, t, value
 
     def close(self) -> None:
         for file in self._files.values():

@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, given, settings
+from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo import open_explorer, open_series_log, verify_log
@@ -495,6 +495,69 @@ def test_the_layout_is_the_manifest_a_local_start_reads(data):
         assert verify_log(medium, None).start == entries[0][0]
 
 
+# --- what a read does not read again or at all (cheap, exact) ------------------------
+
+
+@pytest.fixture
+def segment_reads(monkeypatch) -> list[int]:
+    """The segments read for a series, by start, as `segment_series` is asked."""
+    asked: list[int] = []
+    real = TenantLog.segment_series
+
+    def spy(self, start, *args):
+        asked.append(start)
+        return real(self, start, *args)
+
+    monkeypatch.setattr(TenantLog, "segment_series", spy)
+    return asked
+
+
+def test_the_hot_tail_is_read_once_by_the_replay_not_again(data, segment_reads):
+    clock = Clock()
+    with _ingest(data, clock, retention=False) as store:
+        written = _fill(store, clock, range(0, 400, 10))
+        hot_tail = [s.start for s in store._log.segments()[-2:]]
+    answer = _read(data, A, 0, 1_000)
+    assert answer["points"] == _expected(written, A, 0, 1_000)
+    assert segment_reads and not set(segment_reads) & set(hot_tail)
+
+
+def test_segments_the_series_is_past_the_window_in_are_not_read(data, segment_reads):
+    # A segment's snapshot holds each series' newest time before it: at or
+    # past the window's end, every sample of it there and after is too.
+    clock = Clock()
+    with _ingest(data, clock, retention=False) as store:
+        written = _fill(store, clock, range(0, 600, 10))
+        segments = store._log.segments()
+    # The first segment holding a sample at or past the end is the last read:
+    # the next one's snapshot says the series is past it.
+    last = next(i for i, s in enumerate(segments) if s.newest_timestamp >= 50)
+    assert last + 1 < len(segments) - 2  # unread segments remain below the hot tail
+    answer = _read(data, A, 0, 50)
+    assert answer["points"] == _expected(written, A, 0, 50)
+    assert segment_reads == [s.start for s in segments[: last + 1]]
+
+
+def test_a_segment_retention_deleted_is_not_read_while_its_file_waits(data):
+    # Its RetentionForced durable, its file still there (a crash between the
+    # fact and the delete, which the next start completes): deleted for the
+    # chart too. Its samples are not points, and the window is beyond
+    # retention: never both.
+    store, clock = _busy(data)
+    try:
+        oldest = store._log.segments()[0]
+        kept = (data / oldest.name).read_bytes()
+        _retention_deletes_the_oldest(store, clock)
+        before = _read(data, A, 0, 10**9)
+        (data / oldest.name).write_bytes(kept)  # the file back, as a crash leaves it
+        after = _read(data, A, 0, 10**9)
+    finally:
+        store.close()
+    assert after == before
+    assert after["beyond_retention"] is True and after["note"] is None
+    assert after["points"][0][0] > oldest.newest_timestamp
+
+
 # --- the log's new reads -----------------------------------------------------------
 
 
@@ -509,7 +572,7 @@ def _memory_log(times=range(0, 400, 10)) -> MemoryMedium:
 def test_the_log_refuses_its_reads_before_recovery():
     log = TenantLog(_memory_log(), SIZE)
     with pytest.raises(RuntimeError, match="recover first"):
-        log.definitions()
+        log.catalog_entries()
     with pytest.raises(RuntimeError, match="recover first"):
         log.snapshot_of(0)
     log.close()
@@ -577,6 +640,7 @@ def _written_hosts(rows) -> list[str]:
 @given(_histories())
 def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(history):
     _, rows, start, end = history
+    hosts = _written_hosts(rows)
     with tempfile.TemporaryDirectory() as root:
         data = Path(root) / "data"
         clock = Clock()
@@ -586,18 +650,31 @@ def test_the_points_are_the_samples_written_in_the_window_from_seg_or_col(histor
                 clock.now = batch[0][1]
                 store.append_batch(batch)
                 written += batch
-            for host in _written_hosts(rows):
+            # Another series after them, until three segments: the first, which
+            # holds the first batch, is then compactable, so the `.col` side
+            # below always reads a `.col`, never the `.seg` again.
+            t = rows[-1][0][1]
+            while len(store._log.segments()) < 3:
+                t += 1
+                store.append({**CPU, "host": "z"}, t, 0.0)
+            for host in hosts:
                 labels = {**CPU, "host": host}
                 answer = _read(data, labels, start, end)
                 assert answer["note"] is None
                 assert answer["points"] == _json(written, labels, start, end)
             while compact_inline(store) is not None:
                 pass
-        for host in _written_hosts(rows):
+        assert (data / compacted_name(0)).exists() and not (data / segment_name(0)).exists()
+        for host in hosts:
             labels = {**CPU, "host": host}
             answer = _read(data, labels, start, end)
             assert answer["note"] is None
             assert answer["points"] == _json(written, labels, start, end)
+            # The whole history too: every sample of it, the first batch's from
+            # the `.col` of segment 0.
+            whole = _read(data, labels, -1, t + 1)
+            assert whole["points"] == _json(written, labels, -1, t + 1)
+            event(f"window points {'some' if answer['points'] else 'none'}")
 
 
 # --- an episode's chart, end to end ----------------------------------------------------
@@ -641,6 +718,57 @@ def test_a_config_opened_episode_is_charted_by_its_matcher_and_group(data):
     with open_series_log(data) as log:
         answer = episode_chart(log, found, now_ms=WALL)
     assert answer["series"] == TEMP_A and answer["points"] == [[1_000, 0.95]]
+
+
+NODE = {"__name__": "temp", "host": "a", "job": "node", "instance": "x:9100"}
+
+
+def test_a_config_opened_episode_selects_its_series_by_subset(data):
+    # The matcher {__name__="temp"} is a subset of the series' labels, and the
+    # group is host="a": the one series of the group is charted.
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(NODE, 1_000, 0.95)
+        store.append({**NODE, "host": "b"}, 1_000, 0.1)
+    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
+        pass
+    found = _explained(data, tenant(hot(), warm()), "warm")
+    assert found["opened"]["inputs"] == []
+    with open_series_log(data) as log:
+        answer = episode_chart(log, found, now_ms=WALL)
+    assert answer["series"] == NODE and answer["points"] == [[1_000, 0.95]]
+    assert answer["note"] is None
+
+
+def test_a_group_of_two_series_is_not_guessed(data):
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(NODE, 1_000, 0.95)
+        store.append({**NODE, "instance": "y:9100"}, 1_000, 0.97)
+    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL):
+        pass
+    found = _explained(data, tenant(hot(), warm()), "warm")
+    with open_series_log(data) as log:
+        answer = episode_chart(log, found, now_ms=WALL)
+    assert answer["series"] is None and answer["points"] == []
+    assert answer["note"] == (
+        'the group {"host": "a"} has 2 series of the check\'s matcher {"__name__": "temp"}, '
+        "and no fact says which one decided"
+    )
+
+
+def test_a_drop_closing_names_the_series_without_a_config(data):
+    # Config-opened, then dropped: the closing names the series it dropped,
+    # which is charted even with no definition recorded to select by.
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(NODE, 1_000, 0.95)
+    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL) as store:
+        store.append(NODE, 2_000, 0.96)
+        store.drop_series({"instance": "x:9100"}, "decommissioned")
+    found = _explained(data, None, "warm")
+    assert found["closed"]["drop"]["series"] == NODE
+    with open_series_log(data) as log:
+        answer = episode_chart(log, found, now_ms=WALL)
+    assert answer["series"] == NODE
+    assert answer["points"] == [[1_000, 0.95], [2_000, 0.96]]
 
 
 def test_an_episode_whose_facts_name_no_series_has_a_note(data):
