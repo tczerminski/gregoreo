@@ -36,9 +36,10 @@ from gregoreo.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
 from gregoreo.infrastructure.query_http import ASSETS, respond
 from gregoreo.infrastructure.static_files import COPIED, DIRECTORY, VENDORED
-from tests.audit_entries import DOWN, WEB, config, firing, quarantined
+from tests.audit_entries import DOWN, WEB, config, firing, quarantined, resolved
 from tests.board_store import (
     FLAPS,
+    MINUTE_SPEC,
     SLOW_SPEC,
     board_config,
     board_store,
@@ -95,16 +96,21 @@ class Board:
         self.newest = max(t for samples in written.values() for t, _ in samples)
         self.shard = live.shard()
         self.shard_html = _get(live, "/")
+        self.by_path = {"/": self.shard_html}
+        """Every page served, by its path: where a link lands."""
         self.checks = {}
         for name in self.shard["checks"]["live"] + self.shard["checks"]["quarantined"]:
             answer = live.check(name)
             self.checks[name] = (answer, _get(live, check_href(name)))
+            self.by_path[check_href(name)] = self.checks[name][1]
         self.alerts = []
         for name, (answer, _) in self.checks.items():
             for episode in answer["episodes"]:
                 lsn = episode["opened"]["lsn"]
                 evidence, chart = live.alert_chart(name, episode["group_key"], lsn)
-                html = _get(live, alert_href(name, episode["group_key"], lsn))
+                href = alert_href(name, episode["group_key"], lsn)
+                html = _get(live, href)
+                self.by_path[href] = html
                 self.alerts.append(
                     {"evidence": evidence, "chart": chart, "html": html, "check": name}
                 )
@@ -213,7 +219,9 @@ def test_the_delivery_banner_counts_the_alerts_not_notified_as_the_rows_do(board
     ]
     assert sorted(r.attrs["data-notified"] for r in rows) == sorted(expected)
     crosses = [r for r in rows if r.attrs["data-notified"] == "no"]
-    assert len(crosses) == expected.count("no") == 9
+    # hot, warm, slow and nanny on b, on the script label and on the long
+    # label: nanny's three are FROZEN as well, and still not notified.
+    assert len(crosses) == expected.count("no") == 12
     for row in rows:
         shown_text = row.text()
         if row.attrs["data-notified"] == "no":
@@ -230,11 +238,13 @@ def test_the_quarantine_banner_counts_the_alerts_it_froze_as_the_rows_do(board):
     rows = page.by_id("open-alerts").having("data-notified")
     frozen_rows = [r for r in rows if attr(r, "data-state") == "frozen"]
     expected = [a for a in board.shard["open_alerts"] if frozen(evidence_of(board, a))]
-    assert len(frozen_rows) == len(expected) == 1
+    # nanny's on a (notified before the pager went down) and on b, the script
+    # label and the long label (not notified).
+    assert len(frozen_rows) == len(expected) == 4
     assert {r.attrs["data-state"] for r in rows} <= {"firing", "frozen"}
     banner = one(page.having("data-problem", "check_quarantined"), "quarantine banners")
     assert int(attr(banner, "data-frozen")) == len(frozen_rows)
-    assert re.search(r"\b1\b\D*frozen", banner.text()), banner.text()
+    assert re.search(r"\b4\b\D*frozen", banner.text()), banner.text()
 
 
 def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board):
@@ -444,7 +454,8 @@ def drawn_window(svg: Node) -> tuple[int, int]:
 def last_ok_before(samples, at: int, threshold: float) -> int:
     """The data time of the last sample at or below the threshold before `at`:
     where the wait that ended in the opening began."""
-    before = [t for t, v in samples if t < at and not (v > threshold)]
+    # A NaN is no sample (SeriesCheck.apply drops it): no wait begins there.
+    before = [t for t, v in samples if t < at and not math.isnan(v) and not (v > threshold)]
     return max(before) if before else min(t for t, _ in samples)
 
 
@@ -558,8 +569,16 @@ def edges_of(evidence: dict) -> list[str]:
     return ["open"] + ([] if closed is None or closed["clock"] != "data" else ["resolve"])
 
 
+def all_marble_diagrams(alert: dict) -> list[Node]:
+    """Every marble diagram of an alert page, a phone's layouts (`data-phone`)
+    included."""
+    return [n for n in tree(alert["html"]).tagged("svg") if "marbles" in n.classes()]
+
+
 def marble_diagrams(alert: dict) -> list[Node]:
-    found = [n for n in tree(alert["html"]).tagged("svg") if "marbles" in n.classes()]
+    """An alert page's wide marble diagrams, one per edge, in order (a phone's
+    layout of each, `data-phone`, aside)."""
+    found = [n for n in all_marble_diagrams(alert) if "data-phone" not in n.attrs]
     assert [n.attrs.get("data-edge") for n in found] == edges_of(alert["evidence"]), alert["check"]
     return found
 
@@ -592,7 +611,8 @@ def test_the_marble_rows_are_what_the_check_does(board):
     seen = 0
     for alert in board.alerts:
         e = alert["evidence"]
-        diagrams = marble_diagrams(alert)
+        marble_diagrams(alert)  # one per edge, in order
+        diagrams = all_marble_diagrams(alert)
         owed = set((e["blocked_by"] or {}).get("decisions", ()))
         samples = board.written[e["group"]["host"]]
         for diagram in diagrams:
@@ -624,7 +644,8 @@ def test_each_marble_diagram_holds_its_edge_and_counts_what_it_elides(board):
         e = alert["evidence"]
         samples = board.written[e["group"]["host"]]
         times = [t for t, _ in samples]
-        for diagram in marble_diagrams(alert):
+        marble_diagrams(alert)  # one per edge, in order
+        for diagram in all_marble_diagrams(alert):
             edge = diagram.attrs["data-edge"]
             columns = marble_columns(diagram)
             lsns = {c.attrs.get("data-lsn") for c in columns}
@@ -647,7 +668,8 @@ def test_each_marble_diagram_holds_its_edge_and_counts_what_it_elides(board):
 
 def test_each_marble_has_a_tooltip_and_each_decision_a_link(board):
     for alert in board.alerts:
-        for diagram in marble_diagrams(alert):
+        marble_diagrams(alert)  # one per edge, in order
+        for diagram in all_marble_diagrams(alert):
             text = " ".join(t.text() for t in diagram.tagged("text"))
             spec = diagram.attrs["data-check"]
             assert spec in text.replace(" · ", ", "), (spec, text)
@@ -1004,3 +1026,490 @@ def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable():
     summary = one(collapsed[0].tagged("summary"), "summaries")
     text = summary.text()
     assert f"×{pairs}" in text and "failing" in text and "restored" in text, text
+
+
+# Links land on what they name.
+
+
+def resolve(board: Board, here: str, href: str) -> tuple[Node, Node | None]:
+    """Where a link lands: the page it names (`here` for `#…` alone), and the
+    element its fragment names there (None when there is none). A path the
+    board doesn't serve fails: a link to a page nobody can open."""
+    href = href.replace("&amp;", "&")
+    path, _, fragment = href.partition("#")
+    path = path or here
+    assert path in board.by_path, f"{href} names a page the board does not serve"
+    page = tree(board.by_path[path])
+    found = page.having("id", fragment) if fragment else []
+    assert len(found) <= 1, (href, len(found))
+    return page, found[0] if found else None
+
+
+def lands_on_fact(board: Board, here: str, href: str, lsn: int) -> None:
+    """The link names an element on its page that is the fact of LSN `lsn`:
+    its title starts with `LSN <lsn>` (fact_text.py's `title`)."""
+    _, target = resolve(board, here, href)
+    assert target is not None, f"{href} (from {here}) names no element there"
+    title_ = target.attrs.get("title", "")
+    assert re.match(rf"LSN {lsn}\b", title_), (href, title_)
+
+
+def test_every_decision_a_diagram_links_lands_on_its_fact(board):
+    """A marble of a neighbouring episode's decision links to that episode's
+    page, where its fact is; the episode's own to this page. 69 of 174 links
+    pointed to `#d-LSN` on a page that has no such row."""
+    links = 0
+    for alert in board.alerts:
+        e = alert["evidence"]
+        here = alert_href(alert["check"], e["group_key"], e["opened"]["lsn"])
+        for diagram in all_marble_diagrams(alert):
+            for column in diagram.having("data-lsn"):
+                lsn = int(column.attrs["data-lsn"])
+                anchors = [n for n in column.walk() if n.tag == "a"] + [
+                    n for n in column.ancestors() if n.tag == "a"
+                ]
+                for a in anchors:
+                    lands_on_fact(board, here, a.attrs["href"], lsn)
+                    links += 1
+    assert links >= 40, links
+
+
+def test_each_banners_lsn_link_lands_on_the_fact_that_opened_it(board):
+    """The quarantine banner's `LSN N` linked to the check page's top, not to
+    the quarantine; each banner's link lands on its fact."""
+    page = tree(board.shard_html)
+    for banner, problem in zip(page.having("data-problem"), board.shard["problems"], strict=True):
+        lsn = problem["since"]["lsn"]
+        [link] = [a for a in banner.tagged("a") if f"LSN {lsn}" in a.text()]
+        lands_on_fact(board, "/", link.attrs["href"], lsn)
+
+
+# The banners' counts: every row counted, none clamped.
+
+
+def test_a_failing_delivery_with_no_alert_waiting_says_0_not_notified():
+    """A resolving decision whose delivery failed: the problem is open, its
+    alert is closed, and nothing open waits behind it. The banner says 0,
+    never a 1 it has no row for."""
+    view, _ = folded(
+        config(1, "cpu@v1"),
+        firing(2),
+        resolved(3),
+        DeliveryFailingEntry(4, DeliveryFailing("cpu", "v1", WEB, 3, DOWN, 40)),
+    )
+    page = tree(page_of(view))
+    banner = one(page.having("data-problem", "delivery_failing"), "delivery banners")
+    assert page.by_id("open-alerts").having("data-notified") == []
+    assert attr(banner, "data-not-notified") == "0"
+    assert re.search(r"\b0\b\D*not notified", banner.text()), banner.text()
+
+
+# Clocks.
+
+
+CLOCK_SYMBOLS = {"data": "activity", "wall": "clock"}
+"""Each clock's icon: the samples' own (a trace) and the writer's (a clock
+face). A swapped pair would label every data time with the wall clock's
+face: the words say it right and the icon says it wrong."""
+
+
+def test_each_times_icon_is_its_clocks(board):
+    seen = set()
+    for html in board.pages():
+        for time in tree(html).tagged("time"):
+            clock = time.attrs["data-clock"]
+            targets = use_targets(time)
+            assert len(targets) == 1, (time.text(), targets)
+            assert targets[0].endswith(f"#{CLOCK_SYMBOLS[clock]}"), (clock, targets)
+            seen.add(clock)
+    assert seen == {"data", "wall"}
+
+
+# The open alerts: one mark for "told", not two.
+
+
+def test_a_row_says_sent_or_not_sent_with_one_mark(board):
+    """`sent ✓` beside a check icon read as "✓ ✓": the glyph or the icon, once."""
+    for row in tree(board.shard_html).by_id("open-alerts").having("data-notified"):
+        told = row.attrs["data-notified"] == "yes"
+        glyph, symbol = ("✓", "#check") if told else ("✗", "#x")
+        marks = row.text().count(glyph) + sum(t.endswith(symbol) for t in use_targets(row))
+        assert marks == 1, (row.text(), use_targets(row))
+
+
+# The marble diagram: the cap, the elision, the words of each debounce.
+
+
+def wide_diagram(board: Board, check: str, host: str, edge: str) -> tuple[dict, Node]:
+    alert = board.alert(check, host)
+    [diagram] = [d for d in marble_diagrams(alert) if d.attrs["data-edge"] == edge]
+    return alert, diagram
+
+
+def test_a_long_wait_is_cut_to_twelve_columns_its_counts_rising_to_the_edge(board):
+    """`patient` (debounce 10) on host e: the wait from its last OK sample to
+    its opening is 12 samples and a NaN, then two after: 14 columns, cut to
+    12 with one marble counting the rest. The counts shown rise to the edge,
+    and the edge's column is FIRE, its decision's LSN the opening's."""
+    alert, diagram = wide_diagram(board, "patient", "e", "open")
+    columns = marble_columns(diagram)
+    assert len(columns) == 12, len(columns)
+    [elided] = diagram.having("data-elided")
+    times = [t for t, _ in board.written["e"]]
+    first, last = int(columns[0].attrs["data-t"]), int(columns[-1].attrs["data-t"])
+    window = [t for t in times if first <= t <= last]
+    assert int(elided.attrs["data-elided"]) == len(window) - len(columns) == 2
+    counts = [int(c.attrs["data-count"]) for c in columns if c.attrs["data-count"] != "."]
+    assert counts == sorted(set(counts)) and counts[-1] == 9, counts
+    [edge] = [
+        c for c in columns if c.attrs.get("data-lsn") == str(alert["evidence"]["opened"]["lsn"])
+    ]
+    assert (edge.attrs["data-phase"], edge.attrs["data-notify"]) == ("FIRE", "✗")
+    assert columns[0].attrs["data-phase"] == "OK"
+
+
+def test_a_nan_inside_the_elided_middle_is_counted_with_it(board):
+    """The NaN of host e is a sample the series holds (and no sample to the
+    check): skipped, it is one of the elided marble's count; shown, it is a
+    column of its own whose value is NaN."""
+    _, diagram = wide_diagram(board, "patient", "e", "open")
+    nan_at = next(t for t, v in board.written["e"] if math.isnan(v))
+    shown_t = [int(c.attrs["data-t"]) for c in marble_columns(diagram)]
+    assert nan_at not in shown_t, "the fixture's NaN is meant to fall in the elided middle"
+    before = max(t for t in shown_t if t < nan_at)
+    after = min(t for t in shown_t if t > nan_at)
+    skipped = [t for t, _ in board.written["e"] if before < t < after]
+    [elided] = diagram.having("data-elided")
+    assert int(elided.attrs["data-elided"]) == len(skipped) and nan_at in skipped
+
+
+def test_a_duration_debounce_reads_in_ms_and_starts_where_its_wait_began(board):
+    """`minute` (debounce 60000ms, samples 15 s apart): its words are the check
+    file's, and its opening's diagram starts at the last sample at or below
+    the threshold, as a samples debounce's does. The chart answer reaches
+    back only the debounce's span, which starts one sample into the wait."""
+    _, diagram = wide_diagram(board, "minute", "e", "open")
+    assert diagram.attrs["data-check"] == MINUTE_SPEC
+    text = " ".join(t.text() for t in diagram.tagged("text")).replace(" · ", ", ")
+    assert MINUTE_SPEC in text, text
+    columns = marble_columns(diagram)
+    assert columns[0].attrs["data-phase"] == "OK", columns[0].attrs
+    assert float(columns[0].attrs["data-value"]) == board.written["e"][0][1]
+
+
+def stream_lines(diagram: Node) -> list[tuple[float, float]]:
+    """The input stream's line, as (x1, x2) of each piece: one piece per run of
+    samples no further apart than the check's max_gap."""
+    return sorted(
+        (float(n.attrs["x1"]), float(n.attrs["x2"]))
+        for n in diagram.tagged("line")
+        if "stream" in n.classes()
+    )
+
+
+def column_x(column: Node) -> float:
+    """A column's x: its value marble's centre (the stream's circle)."""
+    [cx] = {float(c.attrs["cx"]) for c in column.tagged("circle")} or {None}
+    return cx  # type: ignore[return-value]
+
+
+def test_a_gap_past_max_gap_breaks_the_input_line(board):
+    """`patient`'s resolving on host e: its last sample comes 75 s after the one
+    before (max_gap 30 s). The stream is two lines, the break between those
+    two columns; every other diagram's stream is one line."""
+    for alert in board.alerts:
+        e = alert["evidence"]
+        for diagram in all_marble_diagrams(alert):
+            columns = marble_columns(diagram)
+            spec = _check_spec(diagram.attrs["data-check"], "page")
+            ts = [int(c.attrs["data-t"]) for c in columns]
+            gaps = [
+                i
+                for i, (a, b) in enumerate(zip(ts, ts[1:], strict=False))
+                if spec.max_gap is not None
+                and b - a > spec.max_gap
+                # an elided stretch between them is not one gap
+                and not any(a < t < b for t, _ in board.written[e["group"]["host"]])
+            ]
+            pieces = stream_lines(diagram)
+            assert len(pieces) == len(gaps) + 1, (alert["check"], ts, pieces)
+            for (_, end), (start, _), i in zip(pieces, pieces[1:], gaps, strict=True):
+                left, right = column_x(columns[i]), column_x(columns[i + 1])
+                assert left <= end < start <= right, (left, end, start, right)
+    _, broken = wide_diagram(board, "patient", "e", "resolve")
+    assert len(stream_lines(broken)) == 2
+
+
+def test_a_phone_gets_each_diagram_at_five_columns_its_text_11px(board):
+    """Twelve columns at 18 units drawn into a phone's 343 px is 8 px text: a
+    phone gets its own layout of each diagram (`data-phone`), of at most 5
+    value columns, its text 11 px or more at 343 px."""
+    for alert in board.alerts:
+        wide = marble_diagrams(alert)
+        phone = [d for d in all_marble_diagrams(alert) if "data-phone" in d.attrs]
+        assert [d.attrs["data-edge"] for d in phone] == [d.attrs["data-edge"] for d in wide]
+        for diagram in phone:
+            assert 0 < len(marble_columns(diagram)) <= 5
+            scale = PHONE_CONTENT / view_box(diagram)[2]
+            assert min(font_sizes(diagram)) * scale >= MIN_TEXT, font_sizes(diagram)
+
+
+def test_a_diagram_that_would_contradict_the_opening_is_not_drawn(board):
+    """The fold starts where its state is known without history; when the
+    samples it is given can't reach the edge (a chart that holds the opening
+    sample only), its edge column would say PEND where the audit says
+    FIRING. Such a diagram is not drawn: the section is an empty state."""
+    from gregoreo.application.pages import episode_page
+
+    alert = board.alert("slow", "a", open_=False)
+    e = alert["evidence"]
+    opening = e["opened"]["inputs"][0]
+    chart = {**alert["chart"], "points": [[opening["timestamp"], opening["value"]]]}
+    page = tree(episode_page(e, chart, ASSETS))
+    assert [n for n in page.tagged("svg") if "marbles" in n.classes()] == []
+    assert page.by_id("marbles").having("data-empty")
+
+
+# Motion: none on load, none for the reader, banners in and out.
+
+
+def test_the_page_itself_never_cross_fades(board):
+    """htmx's view transitions cross-fade the whole page (the root) unless told
+    not to: on every delta, and on the first load. Only keyed rows move."""
+    rules = css_blocks(CSS.read_text())
+    for pseudo in ("::view-transition-old(root)", "::view-transition-new(root)"):
+        pinned = [
+            (head, body)
+            for head, body in rules
+            if pseudo in head[-1].replace(" ", "")
+            and not any("prefers-reduced-motion" in h for h in head[:-1])
+            and re.search(r"animation(?:-name)?\s*:\s*none", body)
+        ]
+        assert pinned, f"no rule sets {pseudo} to animation: none"
+
+
+def test_a_reader_event_swaps_without_a_view_transition(board):
+    """The reader's state comes every few seconds while catching up: swapped by
+    an element of its own whose swap says `transition:false`, never by the
+    one that swaps the board's deltas with a transition."""
+    page = tree(board.shard_html)
+    swappers = page.having("sse-swap")
+    by_event = {
+        event.strip(): node for node in swappers for event in node.attrs["sse-swap"].split(",")
+    }
+    assert set(by_event) == {"delta", "reset", "reader"}, set(by_event)
+    assert "transition:false" in by_event["reader"].attrs.get("hx-swap", "")
+    assert by_event["reader"].attrs["sse-swap"].strip() == "reader"
+    for event in ("delta", "reset"):
+        assert "transition:false" not in by_event[event].attrs.get("hx-swap", "")
+
+
+def test_a_new_banner_slides_in_and_a_closed_one_collapses_out():
+    """A banner arriving and a banner leaving each have an animation, on a hook
+    a fresh page doesn't hold: an inserted element (`htmx-added`, a view
+    transition's new image, `@starting-style`), and a leaving one
+    (`htmx-swapping`, a view transition's old image)."""
+    arriving = ("htmx-added", "::view-transition-new", "@starting-style")
+    leaving = ("htmx-swapping", "::view-transition-old")
+    found = {"in": False, "out": False}
+    for head, body in css_blocks(CSS.read_text()):
+        if any("prefers-reduced-motion" in h for h in head[:-1]):
+            continue
+        selector = head[-1]
+        if not re.search(r"banner|problem", selector):
+            continue
+        animates = re.search(r"animation(?:-name)?\s*:\s*(?!none)|transition\s*:", body)
+        if not animates:
+            continue
+        context = " ".join(head)
+        found["in"] |= any(hook in context for hook in arriving)
+        found["out"] |= any(hook in context for hook in leaving)
+    assert found == {"in": True, "out": True}, found
+
+
+# The shard page: an unreadable log is a problem like the others.
+
+
+def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
+    """The reader's trouble was a line in the header. It is a banner
+    (`data-problem="log_unreadable"`) with its words and an icon, above the
+    checks, and it comes in the reader's own fragment, so the `reader` event
+    that reports it shows it."""
+    from gregoreo.application.fragments import page_model, reader_fragment, shard_page
+    from gregoreo.domain.shard_view import ShardView
+
+    trouble = {**_READER, "audit_problem": "crc mismatch at offset 42"}
+    page = tree(shard_page(page_model(ShardView()), trouble, ""))
+    banner = one(page.having("data-problem", "log_unreadable"), "unreadable-log banners")
+    assert "crc mismatch at offset 42" in banner.text()
+    assert icons(banner)
+    order = [n for n in page.walk() if n is banner or n.attrs.get("id") == "checks"]
+    assert order[0] is banner, "the banner comes before the checks"
+    assert tree(reader_fragment(trouble)).having("data-problem", "log_unreadable")
+    assert sentences(page) == [], sentences(page)
+    fine = tree(shard_page(page_model(ShardView()), _READER, ""))
+    assert fine.having("data-problem", "log_unreadable") == []
+
+
+# The check page: the threshold, each series' age and flapping, a run's length.
+
+
+def test_a_check_headers_say_its_threshold_metric_and_grouping(board):
+    for name, (_, html) in board.checks.items():
+        h1 = one(tree(html).tagged("h1"), "h1")
+        threshold = "0.5" if name == "warm" else "0.9"
+        assert f"> {threshold} on temp, per host" in h1.text(), h1.text()
+
+
+FLAP_WINDOW = 600_000
+"""A series flaps when it opened FLAP_MIN or more episodes within the ten
+minutes of data time up to its last opening."""
+FLAP_MIN = 3
+
+
+def test_each_series_row_says_its_age_and_marks_flapping(board):
+    flapped = 0
+    for _, (answer, html) in board.checks.items():
+        for row in tree(html).having("data-group"):
+            key = row.attrs["data-group"]
+            ages = [t for t in row.tagged("time") if AGE.match(time_parts(t)[0])]
+            assert ages, f"no age in the row of {key}: {row.text()}"
+            opened = [
+                e["opened"]["at"]
+                for e in answer["episodes"]
+                if e["group_key"] == key and e["opened"]["clock"] == "data"
+            ]
+            recent = [t for t in opened if t >= max(opened) - FLAP_WINDOW]
+            if len(recent) >= FLAP_MIN:
+                assert f"×{len(recent)} / 10 min" in row.text(), (key, row.text())
+                flapped += 1
+            else:
+                assert "×" not in row.text(), (key, row.text())
+    assert flapped >= 2  # host d of hot and of warm
+
+
+def test_a_collapsed_run_says_how_long_each_lasted(board):
+    """Host d's six episodes of hot each lasted one step: `each 15s`."""
+    _, html = board.checks["hot"]
+    for details in tree(html).by_id("episodes").tagged("details"):
+        summary = one(details.tagged("summary"), "summaries")
+        if f"×{FLAPS}" in summary.text():
+            assert re.search(r"each 15 ?s\b", summary.text()), summary.text()
+            return
+    raise AssertionError("no run of host d")
+
+
+# The alert page: the version lane when the version changed in the window only.
+
+
+def test_no_version_lane_when_no_change_falls_inside_the_window(board):
+    """Two definitions known (an identity before this one, say) but no config
+    change among the episode's facts: one version held the whole window,
+    and the header names it. The lane was drawn whenever two were known."""
+    from gregoreo.application.pages import episode_page
+
+    alert = board.alert("slow", "a", open_=False)
+    e = alert["evidence"]
+    [(identity, entry)] = e["definitions"].items()
+    other = identity.rpartition("@")[0] + "@" + "0" * 16
+    two = {**e, "definitions": {other: entry, identity: entry}}
+    assert not any(row["kind"] == "config_applied" and row.get("change") for row in e["facts"])
+    page = tree(episode_page(two, alert["chart"], ASSETS))
+    assert [g for g in page.tagged("g") if "band" in g.classes()] == []
+
+
+def test_a_version_change_inside_the_window_draws_the_lane(tmp_path):
+    from gregoreo.application.evidence import evidence
+    from gregoreo.application.pages import episode_page
+    from tests.explain_store import WALL, A, Receipts, hot
+    from tests.explain_store import tenant as tenant_of
+    from tests.stores import open_disk_store
+    from tests.test_evidence import explored
+
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        opened = store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL) as store:
+        store.append(A, 2_000, 0.5)
+    with explored(data, tenant_of(hot(), hot(0.8))) as explorer:
+        [episode] = explorer.view.episodes("hot")
+        found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
+    chart = {"series": None, "start": 0, "end": 400_000, "note": None}
+    chart |= {"points": [[1_000, 0.95], [2_000, 0.5]], "beyond_retention": False}
+    page = tree(episode_page(found, chart))
+    assert [g for g in page.tagged("g") if "band" in g.classes()]
+
+
+# The page's code: names and signatures the fixes settle.
+
+
+def test_episode_page_takes_its_neighbours_and_newest_by_keyword_only():
+    """`(evidence, chart, assets)` stays the contract; `decisions` and `newest`
+    are named at every call, so a caller can't pass one for the other."""
+    import inspect
+
+    from gregoreo.application.pages import episode_page
+
+    parameters = list(inspect.signature(episode_page).parameters.values())
+    assert [p.name for p in parameters[:3]] == ["evidence", "chart", "assets"]
+    for p in parameters[3:]:
+        assert p.kind is inspect.Parameter.KEYWORD_ONLY, p
+    assert {p.name for p in parameters[3:]} >= {"decisions", "newest"}
+
+
+def test_each_collapsed_run_has_its_own_name():
+    """Two constants named MIN_RUN (3 episodes, 4 timeline rows) read as one."""
+    from gregoreo.application import pages, timeline_html
+
+    assert pages.EPISODE_RUN == 3 and not hasattr(pages, "MIN_RUN")
+    assert timeline_html.TIMELINE_RUN == 4 and not hasattr(timeline_html, "MIN_RUN")
+
+
+def test_the_icons_url_is_the_one_query_serves(board):
+    """One source for the sprite's version: the constant the fragments use is
+    the URL `query` serves the vendored file under."""
+    from gregoreo.application.page_parts import ICONS
+    from gregoreo.infrastructure.static_files import url
+
+    assert ICONS == url("icons.svg") == ASSETS.icons
+    for html in board.pages():
+        for target in use_targets(tree(html)):
+            assert target.replace("&amp;", "&").startswith(f"{ASSETS.icons}#"), target
+
+
+def _main_rule_matches(selector: str, page_class: str) -> bool:
+    """A selector that picks a page's `<main class=page_class>`: `main`,
+    `main.<class>` or `.<class>`, alone or after ancestors."""
+    last = re.split(r"\s+|>", selector.strip())[-1]
+    found = re.fullmatch(r"(main)?((?:\.[\w-]+)*)", last)
+    if found is None or not (found[1] or found[2]):
+        return False
+    classes = set(found[2].split(".")) - {""}
+    return classes <= {page_class}
+
+
+def test_the_three_pages_share_one_max_width_and_row_strips_fill_their_cell(board):
+    pages_ = {"board": board.shard_html}
+    pages_["check"] = board.checks["hot"][1]
+    pages_["alert"] = board.alerts[0]["html"]
+    for kind, html in pages_.items():
+        assert kind in main_of(tree(html)).classes(), kind
+    rules = [
+        (head, body)
+        for head, body in css_blocks(CSS.read_text())
+        if re.search(r"(?<![-\w])max-width\s*:", body)
+    ]
+    covering = [
+        head
+        for head, _ in rules
+        if all(any(_main_rule_matches(s, kind) for s in head[-1].split(",")) for kind in pages_)
+    ]
+    assert len(covering) == 1, covering
+    for head, _ in rules:
+        if head in covering:
+            continue
+        for kind in pages_:
+            assert not any(_main_rule_matches(s, kind) for s in head[-1].split(",")), head
+    for head, body in css_blocks(CSS.read_text()):
+        if "strip" in head[-1]:
+            assert not re.search(r"(?<![-\w])max-width\s*:\s*\d+px", body), (head, body)

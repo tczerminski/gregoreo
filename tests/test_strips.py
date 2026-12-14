@@ -21,6 +21,7 @@ from gregoreo.application.strips import (
     version_spans,
     when,
 )
+from gregoreo.application.svg import GLYPH_WIDTH
 from gregoreo.domain.checks import ThresholdCheck
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.page_tools import segments
@@ -44,12 +45,15 @@ def explained(data: Path, name: str = "hot", config=None) -> dict:
 
 
 def assert_every_state_segment_has_text(svg: str) -> list[dict]:
-    """Colour is never the only carrier: each state segment has a word or a glyph,
-    and a title with an LSN."""
+    """Colour is never the only carrier: each state segment wide enough for one
+    (GLYPH_WIDTH and its margins) has a word or a glyph, and every one a
+    title with an LSN. A narrower one carries none: glyphs in slivers pile on
+    each other (tests/test_board_geometry.py)."""
     found = segments(svg)
     assert found, "no segments"
     for seg in found:
-        assert seg["text"].strip(), seg
+        if float(seg["width"]) >= GLYPH_WIDTH + 4:
+            assert seg["text"].strip(), seg
         assert seg["title"].strip(), seg
     return found
 

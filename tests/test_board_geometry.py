@@ -1,0 +1,266 @@
+"""The status board's pictures, held to their geometry: what lines up with what,
+what is wide enough to read, and what stays the same size however long the
+history grows. Each rule is a picture that told something untrue, or could
+not be read, before it was pinned:
+
+- the strip under an alert's chart mapped time over the whole width while
+  the chart left a gutter for its ticks: the FIRING segment started 25
+  units left of the chart's red span;
+- a row's history strip ended in a 1-unit segment (the state now), clipped
+  or invisible: nanny read FROZEN and its strip ended red; segments too
+  narrow for a glyph piled glyphs on each other; each row had its own axis,
+  so two rows side by side did not compare;
+- the checks section held a segment per flap: 21 KB at 6 flaps, 342 KB at
+  240, re-sent with every decision;
+- a y tick could fall outside the plot;
+- an open alert's line ended halfway across its chart with nothing to say
+  that the series has no samples past there.
+
+The board (tests/board_store.py) serves every page as `query` does; the small
+stores of the size rule are folded from audit entries (tests/audit_entries.py).
+"""
+
+import re
+
+import pytest
+
+from gregoreo.application.fragments import checks_section, delta_fragments, page_model
+from gregoreo.application.page_parts import clock_text
+from gregoreo.application.svg import GLYPH_WIDTH
+from tests.audit_entries import DB, config, firing, resolved
+from tests.board_tools import Node, charts, font_sizes, one, plotted, series_lines, strips, tree
+from tests.board_tools import view_box as box
+from tests.test_fragments import folded
+from tests.test_status_board import (
+    MIN_TEXT,
+    PHONE_CONTENT,
+    attr,
+    board,  # noqa: F401  (the module's fixture)
+)
+
+NOW_CAP = 12
+"""The least width, in a row strip's own units, of its last segment: the state
+now, drawn wide enough to see and to carry its glyph."""
+GLYPH_ROOM = GLYPH_WIDTH + 4
+"""A segment narrower than this carries no glyph: one character and its margins."""
+STRIP_SEGMENTS = 64
+"""At most this many segments in a row strip, however long its history: a
+fixed number of columns, each its worst state, and the now cap."""
+TOLERANCE = 0.5
+"""Coordinates are written to a tenth of a unit (svg.py, `_n`): two marks of
+one time agree to half a unit."""
+
+
+def segments(svg: Node) -> list[tuple[str, float, float, Node]]:
+    """Each state segment of a strip: its state, its rect's x and width, and the
+    segment (`<g class="seg s-STATE">`)."""
+    out = []
+    for g in svg.tagged("g"):
+        if "seg" not in g.classes():
+            continue
+        [state] = [c[2:] for c in g.classes() if c.startswith("s-")]
+        rect = g.tagged("rect")[0]
+        out.append((state, float(rect.attrs["x"]), float(rect.attrs["width"]), g))
+    return out
+
+
+def row_strips(page: Node) -> list[tuple[Node, Node]]:
+    """Each row with a history strip, and its strip: the shard page's checks,
+    a check page's series."""
+    rows = page.having("data-check") + page.having("data-group")
+    return [(row, one(strips(row), f"strips in {row.attrs}")) for row in rows]
+
+
+def episode_strips(page: Node) -> list[Node]:
+    return strips(page.by_id("strip"))
+
+
+def plot_edges(chart: Node) -> tuple[float, float]:
+    """The chart's plot, left to right: where its crosshair rests (left) and
+    where its readout's text is anchored (right)."""
+    [line] = chart.having("data-crosshair")
+    [readout] = chart.having("data-readout")
+    return float(line.attrs["x1"]), float(readout.attrs["x"])
+
+
+# The alert page: the strip is the chart's axis.
+
+
+def test_the_strip_under_each_chart_shares_its_axis(board):  # noqa: F811
+    """For each layout of the chart (wide, phone) a strip of the same width
+    sits under it, and the strip's segments run from the chart's left edge
+    to its right: the FIRING segment starts where the chart's red span does."""
+    for alert in board.alerts:
+        page = tree(alert["html"])
+        drawn = {box(s)[2]: s for s in episode_strips(page)}
+        for chart in charts(page):
+            width = box(chart)[2]
+            assert width in drawn, f"no strip {width} wide under the {width}-wide chart"
+            strip = drawn[width]
+            left, right = plot_edges(chart)
+            segs = segments(strip)
+            assert abs(segs[0][1] - left) <= TOLERANCE, (alert["check"], segs[0][1], left)
+            end = max(x + w for _, x, w, _ in segs)
+            assert abs(end - right) <= TOLERANCE, (alert["check"], end, right)
+            [span] = [r for r in chart.tagged("rect") if "firing-span" in r.classes()]
+            fired = next(x for state, x, _, _ in segs if state == "firing")
+            assert abs(fired - float(span.attrs["x"])) <= TOLERANCE, (
+                alert["check"],
+                fired,
+                span.attrs["x"],
+            )
+
+
+def test_a_phone_gets_a_strip_laid_out_for_its_width(board):  # noqa: F811
+    for alert in board.alerts:
+        narrow = [s for s in episode_strips(tree(alert["html"])) if box(s)[2] <= PHONE_CONTENT]
+        assert narrow, "no phone-sized strip"
+        for strip in narrow:
+            scale = PHONE_CONTENT / box(strip)[2]
+            assert min(font_sizes(strip)) * scale >= MIN_TEXT, font_sizes(strip)
+
+
+# Row strips: the state now, readable, on one axis.
+
+
+def all_row_strips(served) -> list[tuple[str, Node, Node]]:
+    pages = [("/", tree(served.shard_html))]
+    pages += [(name, tree(html)) for name, (_, html) in served.checks.items()]
+    return [(where, row, strip) for where, page in pages for row, strip in row_strips(page)]
+
+
+def test_a_row_strip_ends_in_its_state_now_wide_enough_to_see(board):  # noqa: F811
+    seen = 0
+    for where, row, strip in all_row_strips(board):
+        state, x, width, _ = segments(strip)[-1]
+        assert state == row.attrs["data-state"], (where, row.attrs, state)
+        assert width >= NOW_CAP, (where, row.attrs.get("data-check", row.attrs.get("data-group")))
+        assert x + width >= box(strip)[2] - TOLERANCE, (where, x, width, box(strip)[2])
+        seen += 1
+    assert seen >= 10
+
+
+def test_no_glyph_sits_in_a_segment_narrower_than_the_glyph(board):  # noqa: F811
+    for html in board.pages():
+        for svg in tree(html).tagged("svg"):
+            for state, _, width, g in segments(svg):
+                said = "".join(t.text() for t in g.tagged("text")).strip()
+                if said:
+                    assert width >= GLYPH_ROOM, (state, width, said)
+
+
+def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board):  # noqa: F811
+    """One fixed window per page, so rows compare: the same `data-from` and
+    `data-to` (LSNs, half-open) on every row strip; the shard page's ends
+    after its newest entry (`#lsn`), a check page's after its answer's LSN."""
+    page = tree(board.shard_html)
+    lsn = int(re.search(r"\d+", page.by_id("lsn").text())[0])
+    axes = {(attr(s, "data-from"), attr(s, "data-to")) for _, s in row_strips(page)}
+    assert len(axes) == 1, axes
+    [(_, to)] = axes
+    assert int(to) == lsn + 1
+    for name, (answer, html) in board.checks.items():
+        rows = row_strips(tree(html))
+        axes = {(attr(s, "data-from"), attr(s, "data-to")) for _, s in rows}
+        assert len(axes) == 1, (name, axes)
+        [(_, to)] = axes
+        assert int(to) == answer["lsn"] + 1, name
+
+
+# Size: the checks section and a decision's delta stay bounded.
+
+
+def flapping(flaps: int):
+    """A view of two checks: cpu fired and resolved `flaps` times on one
+    series, then mem fires (the decision whose delta is measured)."""
+    entries = [config(1, "cpu@v1", "mem@v1")]
+    lsn = 2
+    for _ in range(flaps):
+        entries += [firing(lsn), resolved(lsn + 1)]
+        lsn += 2
+    entries.append(firing(lsn, "mem", group=DB))
+    return folded(*entries)
+
+
+CHECKS_BYTES = 16_384
+"""The checks section of two checks, at most, at any length of history."""
+DELTA_BYTES = 24_576
+"""A decision's delta (the board's sections and its LSN), at most."""
+GROWTH = 512
+"""What 180 more flaps may add, at most: LSNs and times with more digits."""
+
+
+@pytest.mark.parametrize("flaps", [6, 60, 240])
+def test_the_checks_section_and_a_decisions_delta_stay_bounded(flaps):
+    """Measured before bucketing: 21 KB at 6 flaps, 96 KB at 60, 342 KB at 240,
+    re-sent with every decision. Bytes and segments are what a client
+    receives and draws, the same on any machine."""
+    view, rows = flapping(flaps)
+    section = checks_section(page_model(view)["checks"])
+    delta = delta_fragments(view, rows)
+    assert len(section.encode()) <= CHECKS_BYTES, len(section.encode())
+    assert len(delta.encode()) <= DELTA_BYTES, len(delta.encode())
+    for _, strip in row_strips(tree(section)):
+        assert len(segments(strip)) <= STRIP_SEGMENTS, len(segments(strip))
+
+
+def test_a_longer_history_adds_no_bytes_to_the_checks_section():
+    sizes = {}
+    for flaps in (60, 240):
+        view, rows = flapping(flaps)
+        sizes[flaps] = (
+            len(checks_section(page_model(view)["checks"]).encode()),
+            len(delta_fragments(view, rows).encode()),
+        )
+    assert sizes[240][0] <= sizes[60][0] + GROWTH, sizes
+    assert sizes[240][1] <= sizes[60][1] + GROWTH, sizes
+
+
+# The chart: ticks inside the plot; an open series' end, said.
+
+
+def test_every_y_tick_lies_inside_the_plot(board):  # noqa: F811
+    """The plot's top and bottom are where the crosshair runs (`data-crosshair`,
+    y1 to y2); each tick's grid line (`line.grid`, one per tick, in order)
+    lies between them."""
+    for alert in board.alerts:
+        for chart in charts(tree(alert["html"])):
+            [cross] = chart.having("data-crosshair")
+            top, bottom = float(cross.attrs["y1"]), float(cross.attrs["y2"])
+            ticks = chart.having("data-tick-y")
+            grid = [n for n in chart.tagged("line") if "grid" in n.classes()]
+            assert len(grid) == len(ticks) >= 2
+            for line, tick in zip(grid, ticks, strict=True):
+                y = float(line.attrs["y1"])
+                assert top - TOLERANCE <= y <= bottom + TOLERANCE, (tick.attrs["data-tick-y"], y)
+
+
+def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board):  # noqa: F811
+    """An open alert's chart runs to the log's newest sample; a series whose
+    own last sample is older ends mid-chart. Where it ends, a muted label
+    `last sample HH:MM:SS data` (`data-last-sample`), and from there to the
+    plot's right edge a hatched band (`data-no-samples`): no samples, not a
+    flat line. A line that reaches the end has neither."""
+    ended = 0
+    for alert in board.alerts:
+        if alert["evidence"]["closed"] is not None:
+            continue
+        for chart in charts(tree(alert["html"])):
+            points = [p for line in series_lines(chart) for p in plotted(line)]
+            x, _, t, _ = max(points, key=lambda p: p[2])
+            end = int(attr(chart, "data-end"))
+            labels = chart.having("data-last-sample")
+            bands = chart.having("data-no-samples")
+            if t >= end - 1:
+                assert labels == [] and bands == [], alert["check"]
+                continue
+            ended += 1
+            label = one(labels, f"last-sample labels on {alert['check']}'s open chart")
+            assert re.search(rf"last sample {clock_text(t)} data", label.text()), label.text()
+            band = one(bands, f"no-samples bands on {alert['check']}'s open chart")
+            left, right = plot_edges(chart)
+            x0, width = float(band.attrs["x"]), float(band.attrs["width"])
+            assert abs(x0 - x) <= TOLERANCE, (x0, x)
+            assert abs(x0 + width - right) <= TOLERANCE, (x0 + width, right)
+            assert band.attrs.get("fill", "").startswith("url(#"), band.attrs
+    assert ended >= 2

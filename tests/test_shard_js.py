@@ -5,7 +5,7 @@ environment doesn't have; skipped where `node` is absent. Run it with
 
     uv run pytest -m js --no-cov
 
-Two things are held here, and nowhere else in the suite:
+Held here, and nowhere else in the suite:
 
 - **The stale-older rule is `arrive_older`'s.** The script and
   tests/page_tools.py's `arrive_older` are two implementations of one rule
@@ -28,16 +28,24 @@ ones listed by hand among them, and the test asserts what the draw
 reached, so a generator that stopped making stale answers fails loudly.
 """
 
+import html
 import json
 import random
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from gregoreo.application.fragments import timeline_page
+from gregoreo.application.fragments import delta_fragments, timeline_page
+from gregoreo.domain import DeliveryFailing
+from gregoreo.domain.audit import DeliveryFailingEntry
+from tests.audit_entries import DOWN, WEB, config, firing
+from tests.board_tools import Node, as_json, tree
 from tests.page_tools import arrive_older
+from tests.test_fragments import folded, page_of
+from tests.test_status_board import board  # noqa: F401  (the module's fixture)
 
 pytestmark = [
     pytest.mark.js,
@@ -303,3 +311,153 @@ def test_one_requests_end_leaves_another_targets_listener_in_place():
 def test_the_stream_url_follows_the_last_message():
     [result] = run([["sse", "40-1"], ["sse", ""], ["sse", "41-0&x=1"]])
     assert result == ["/events?after=40-1", "/events?after=40-1", "/events?after=41-0%26x%3D1"]
+
+
+# Motion on a live page: which rows a delta changed, and rows that move.
+#
+# Run under tests/js/chart_harness.js, a small DOM built from the server's own
+# HTML (the stale-page rule above needs none, and keeps its own harness):
+# the shard page as rendered, then a delta's out-of-band sections swapped in
+# as htmx 2 swaps them (htmx:oobBeforeSwap on the old section, the new one in
+# its place, htmx:oobAfterSwap on it).
+
+PAGE_HARNESS = ROOT / "tests" / "js" / "chart_harness.js"
+CHANGED_MS = 1_200
+"""How long a changed row stays marked (shard.js); the harness' timers are fake."""
+IDENT = re.compile(r"-?[_a-zA-Z][_a-zA-Z0-9-]*")
+"""A CSS <custom-ident> without escapes: what a view-transition-name may be."""
+
+
+def run_page(*scenarios: dict) -> list[list]:
+    done = subprocess.run(
+        ["node", str(PAGE_HARNESS)],
+        input=json.dumps({"script": str(SCRIPT), "scenarios": list(scenarios)}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def body_of(html: str) -> list[dict]:
+    [body] = tree(html).tagged("body")
+    return [as_json(child) for child in body.children if not isinstance(child, str)]
+
+
+def oob_sections(fragments: str) -> list[dict]:
+    """A delta's sections that replace their namesakes by id (`hx-swap-oob=
+    "true"`), as htmx swaps them: without the attribute. The timeline's
+    prepends and deletes carry no keyed rows, and are left out."""
+    out = []
+    for node in tree(fragments).children:
+        if isinstance(node, Node) and node.attrs.get("hx-swap-oob") == "true":
+            attrs = {k: v for k, v in node.attrs.items() if k != "hx-swap-oob"}
+            out.append(as_json(Node(node.tag, attrs, node.children)))
+    return out
+
+
+def raw_text(node: Node) -> str:
+    """An element's textContent as a browser has it: every text under it,
+    tooltips included, whitespace as written."""
+    return "".join(c if isinstance(c, str) else raw_text(c) for c in node.children)
+
+
+FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+
+
+def a_delta():
+    """The page before a delivery failed, the delta that says it did, and the
+    keys of the rows whose words that delta changes (or that are new)."""
+    before = page_of(folded(config(1, "cpu@v1"), firing(2))[0])
+    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
+    fragments = delta_fragments(view, rows)
+    old = {n.attrs["data-key"]: raw_text(n) for n in tree(before).having("data-key")}
+    changed = set()
+    for section in oob_sections(fragments):
+        for row in tree(json_html(section)).having("data-key"):
+            if old.get(row.attrs["data-key"]) != raw_text(row):
+                changed.add(row.attrs["data-key"])
+    return before, oob_sections(fragments), changed
+
+
+def json_html(node: dict) -> str:
+    """A harness node back as HTML, for tests/board_tools.py's `tree`."""
+    if "text" in node:
+        return html.escape(node["text"], quote=False)
+    attrs = "".join(f' {k}="{html.escape(v)}"' for k, v in node["attrs"].items())
+    inner = "".join(json_html(child) for child in node["children"])
+    return f"<{node['tag']}{attrs}>{inner}</{node['tag']}>"
+
+
+def keyed(answer: list[dict]) -> dict[str, dict]:
+    return {element["attrs"]["data-key"]: element for element in answer}
+
+
+def test_a_delta_marks_the_rows_it_changed_once():
+    """The banner it opened, the alert now not sent, its check's count: each
+    marked `data-changed` after the swap, and unmarked once its moment is
+    over, with no timer left."""
+    before, sections, changed = a_delta()
+    assert {key[:2] for key in changed} >= {"p-", "a-", "c-"}, changed
+    steps = [["oob", section] for section in sections]
+    steps += [["query", "[data-changed]"], ["advance"], ["query", "[data-changed]"], ["pending"]]
+    [answers] = run_page({"body": body_of(before), "reduced": False, "steps": steps})
+    marked, _, after, pending = answers
+    assert set(keyed(marked)) == changed, (set(keyed(marked)), changed)
+    assert after == [] and pending == 0
+
+
+def test_nothing_is_marked_on_load():
+    before, _, _ = a_delta()
+    [answers] = run_page(
+        {"body": body_of(before), "steps": [["query", "[data-changed]"], ["pending"]]}
+    )
+    assert answers == [[], 0]
+
+
+def test_under_reduced_motion_a_delta_marks_nothing():
+    before, sections, _ = a_delta()
+    steps = [["oob", section] for section in sections]
+    steps += [["query", "[data-changed]"], ["pending"]]
+    [answers] = run_page({"body": body_of(before), "reduced": True, "steps": steps})
+    assert answers == [[], 0]
+
+
+def transition_names(answer: list[dict]) -> dict[str, str]:
+    return {
+        key: element["style"].get("view-transition-name", "")
+        for key, element in keyed(answer).items()
+    }
+
+
+def test_every_keyed_row_moves_under_a_name_its_key_gives_it():
+    """`match-element` pairs an element with itself only, and a swap replaces
+    the rows: a row must carry a view-transition-name from its `data-key`,
+    the same before and after a swap, unique on the page, so the browser
+    moves it from its old place to its new one."""
+    before, sections, _ = a_delta()
+    steps = [["query", "[data-key]"]]
+    steps += [["oob", section] for section in sections]
+    steps += [["query", "[data-key]"]]
+    [answers] = run_page({"body": body_of(before), "steps": steps})
+    loaded, swapped = (transition_names(answer) for answer in answers)
+    for names in (loaded, swapped):
+        assert names, "no keyed rows"
+        for key, name in names.items():
+            assert IDENT.fullmatch(name) and name not in ("none", "auto"), (key, name)
+        assert len(set(names.values())) == len(names), names
+    for key in loaded.keys() & swapped.keys():
+        assert loaded[key] == swapped[key], (key, loaded[key], swapped[key])
+
+
+def test_the_boards_rows_each_get_their_own_name(board):  # noqa: F811
+    """On the board (hostile labels in its alerts' keys, a 200-character host):
+    every keyed row named, every name a CSS identifier, no two alike."""
+    [[answer]] = run_page({"body": body_of(board.shard_html), "steps": [["query", "[data-key]"]]})
+    names = transition_names(answer)
+    assert len(names) >= 10
+    for key, name in names.items():
+        assert IDENT.fullmatch(name) and name not in ("none", "auto"), (key, name)
+    assert len(set(names.values())) == len(names)

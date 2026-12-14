@@ -1,9 +1,12 @@
-// A harness for the alert page's script (gregoreo/infrastructure/static/chart.js),
-// run by tests/test_chart_js.py under node, with no browser.
+// A harness for the pages' scripts under a small DOM built from the server's own
+// HTML: the alert page's (gregoreo/infrastructure/static/chart.js, run by
+// tests/test_chart_js.py) and the shard page's motion (static/shard.js, run
+// by tests/test_shard_js.py, whose stale-page rule has its own harness,
+// tests/js/shard_harness.js), under node, with no browser.
 //
 // Input (stdin), JSON:
 //   {
-//     "script": "<path to chart.js>",
+//     "script": "<path to the script>",
 //     "scenarios": [
 //       {
 //         "body": [<node>, ...],
@@ -38,6 +41,17 @@
 //                                 when given) as {"attrs", "text", "hidden"}:
 //                                 `hidden` when it or an ancestor has data-hidden
 //   ["pending"]                   answers the number of pending timers
+//   ["oob", node]                 an out-of-band swap as htmx 2 does it: the
+//                                 element whose id is `node`'s gets
+//                                 htmx:oobBeforeSwap (bubbles; detail
+//                                 {shouldSwap, target, fragment}), is replaced
+//                                 by `node` when shouldSwap stays true, and the
+//                                 new element gets htmx:oobAfterSwap (bubbles,
+//                                 the same detail)
+//
+// A query's answer also holds each element's inline style as the script set it
+// (`style`, by property name: {"view-transition-name": "…"}), whether through
+// `el.style.viewTransitionName = …` or `el.style.setProperty(…)`.
 //
 // The DOM is small and plain, and says so: what chart.js may use is listed in
 // the task's contract (getAttribute and its kin, querySelector(All) with
@@ -146,6 +160,38 @@ function dispatch(target, event, window) {
   return !event.defaultPrevented;
 }
 
+// An element's inline style (CSSOM): camelCase properties and setProperty
+// write the same declarations, by their hyphenated names.
+function makeStyle() {
+  const props = new Map();
+  const hyphenated = (key) => (key.startsWith("--") ? key : key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()));
+  const set = (name, value) => {
+    if (value === null || value === undefined || value === "") props.delete(name);
+    else props.set(name, String(value));
+  };
+  const api = {
+    setProperty: (name, value) => set(name, value),
+    getPropertyValue: (name) => props.get(name) || "",
+    removeProperty: (name) => {
+      const was = props.get(name) || "";
+      props.delete(name);
+      return was;
+    },
+    _props: props,
+  };
+  return new Proxy(api, {
+    get(target, key) {
+      if (typeof key !== "string") return undefined;
+      if (key in target) return target[key];
+      return props.get(hyphenated(key)) || "";
+    },
+    set(_, key, value) {
+      set(hyphenated(String(key)), value);
+      return true;
+    },
+  });
+}
+
 // Selectors: a list of complex selectors (`,`), each compound selectors joined
 // by a descendant (space) or child (`>`) combinator; a compound is a tag or
 // `*`, then any of #id, .class, [attr], [attr=v], [attr="v"], [attr^=v],
@@ -237,7 +283,7 @@ class Element {
     this.childNodes = [];
     this.parentNode = null;
     this._listeners = new Listeners();
-    this.style = {};
+    this.style = makeStyle();
     const self = this;
     this.dataset = new Proxy(
       {},
@@ -609,8 +655,23 @@ function run(source, scenario) {
           attrs: Object.fromEntries(el._attrs),
           text: el.textContent,
           hidden: hidden(el),
+          style: Object.fromEntries(el.style._props),
         })),
       );
+    } else if (kind === "oob") {
+      const node = args[0];
+      const old = doc.getElementById(node.attrs.id);
+      if (!old) throw new Error("no element to swap: #" + node.attrs.id);
+      const detail = { shouldSwap: true, target: old, fragment: null };
+      dispatch(old, makeEvent("htmx:oobBeforeSwap", true, { detail }), window);
+      if (detail.shouldSwap) {
+        const holder = new Element(doc, "div", false);
+        build(doc, node, holder, false);
+        const fresh = holder.childNodes[0];
+        old.parentNode.insertBefore(fresh, old);
+        old.remove();
+        dispatch(fresh, makeEvent("htmx:oobAfterSwap", true, { detail }), window);
+      }
     } else if (kind === "pending") {
       answers.push(timers.size);
     } else {

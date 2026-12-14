@@ -243,8 +243,11 @@ def test_the_readout_shows_the_servers_values_as_text_never_its_own(page):
 
 
 def diagrams(page) -> list:
-    """The page's marble diagrams: its opening's and its resolving's."""
-    found = [n for n in page.tagged("svg") if "marbles" in n.classes()]
+    """The page's wide marble diagrams: its opening's and its resolving's (a
+    phone's layout of each, `data-phone`, aside)."""
+    found = [
+        n for n in page.tagged("svg") if "marbles" in n.classes() and "data-phone" not in n.attrs
+    ]
     assert len(found) == 2, f"{len(found)} marble diagrams, not 2"
     return found
 
@@ -347,3 +350,84 @@ def test_one_diagrams_replay_leaves_the_other_whole(page):
     )
     _, hidden = steps_of(answers[0])
     assert hidden == set()
+
+
+# The readout by keyboard alone, and on a chart with nothing plotted.
+
+
+def test_focus_alone_shows_a_point_and_escape_hides_it(page):
+    """Tab to the chart: a point is shown at once (a reader who can't point
+    sees that the chart answers keys); Escape hides it, as leaving does."""
+    svg = charts(page)[0]
+    points = points_of(svg)
+    target = ["svg.chart", 0]
+    query = ["query", "[data-readout]", target]
+    [answers] = run(
+        scenario(
+            page,
+            [["focus", target], query, ["key", target, "End"], ["key", target, "Escape"], query],
+            width=view_box(svg)[2],
+        )
+    )
+    shown, gone = (" ".join(readouts(a)) for a in answers)
+    assert any(v in shown and clock_text(t) in shown for _, _, t, v in points), shown
+    assert "data" in shown
+    assert gone.strip() == "", gone
+
+
+def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page):
+    """A chart whose window holds no finite sample draws no series line: the
+    pointer, focus and keys find no point, and the readout stays empty (the
+    script read `points[0]` of an empty list)."""
+    body = body_of(page)
+
+    def strip_lines(node: dict) -> None:
+        children = node.get("children", ())
+        node["children"] = [
+            child
+            for child in children
+            if not (
+                child.get("tag") == "polyline"
+                and "series" in child.get("attrs", {}).get("class", "").split()
+            )
+        ]
+        for child in node["children"]:
+            strip_lines(child)
+
+    for node in body:
+        strip_lines(node)
+    width = view_box(charts(page)[0])[2]
+    target = ["svg.chart", 0]
+    [answers] = run(
+        scenario(
+            page,
+            [
+                ["pointer", target, 100],
+                ["focus", target],
+                ["key", target, "End"],
+                ["key", target, "ArrowLeft"],
+                ["key", target, "Home"],
+                ["key", target, "ArrowRight"],
+                ["query", "[data-readout]", target],
+                ["blur", target],
+            ],
+            width=width,
+            body=body,
+        )
+    )
+    assert " ".join(readouts(answers[0])).strip() == ""
+
+
+def test_a_second_click_mid_replay_leaves_one_timer(page):
+    """The replay's next step is one timer; a click while it runs restarts it,
+    and the old one is cancelled, not left to step the diagram twice."""
+    diagram = diagrams(page)[0]
+    button = [f'button[aria-controls="{diagram.attrs["id"]}"]', 0]
+    [answers] = run(
+        scenario(
+            page,
+            [["click", button], ["advance"], ["click", button], ["pending"]],
+            width=800,
+        )
+    )
+    assert answers[-1] == 1, answers

@@ -86,7 +86,8 @@ def structure(text: str) -> Structure:
 
 
 class Segments(HTMLParser):
-    """Each `<g class="seg ...">` of an SVG: its classes, its title, its text."""
+    """Each `<g class="seg ...">` of an SVG: its classes, its title, its text,
+    and its rect's fill and width."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -99,6 +100,7 @@ class Segments(HTMLParser):
         values = dict(attrs)
         if tag == "g" and "seg" in (values.get("class") or "").split():
             self._in = {"class": values["class"], "title": "", "text": "", "fill": None}
+            self._in["width"] = None
             self._depth = 0
         elif self._in is not None:
             if tag == "g":
@@ -107,6 +109,7 @@ class Segments(HTMLParser):
                 self._field = tag
             if tag == "rect" and self._in["fill"] is None:
                 self._in["fill"] = values.get("fill")
+                self._in["width"] = values.get("width")
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
