@@ -114,11 +114,16 @@ overrides the name. CI runs them in their own job, on Linux with Docker,
 with `GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a
 skip into a failure.
 
-Three more markers are left out of the plain run too:
+Four more markers are left out of the plain run too:
 
 - `process` starts and `kill -9`s real `python -m gregoreo ingest`
   processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it
   on Linux and macOS.
+- `js` runs the shard page's script (`gregoreo/infrastructure/static/shard.js`)
+  in node, through `tests/js/shard_harness.js`: the stale older page rule
+  against the Python one, and the listeners each request leaves (about
+  1 s): `uv run pytest -m js --no-cov`. Skipped without `node`, so a
+  skipped run is not a green one.
 - `lazyfs` runs `ingest` over LazyFS in a Linux container and cuts the
   power 15 times (about 30 s warm, a few minutes for the first image
   build): `uv run pytest -m lazyfs --no-cov`, with `DOCKER_HOST` set as
@@ -129,6 +134,16 @@ Three more markers are left out of the plain run too:
   `uv run pytest -m timelapse --no-cov`. The plain run keeps the short
   ones. CI runs it nightly and on demand, in
   [.github/workflows/nightly.yml](../.github/workflows/nightly.yml).
+
+The machines run a few dozen examples each in the plain run, to keep it
+a gate run before each commit. The deep run is the same tests with 300
+examples or more per deepened machine, random, with no deadline
+(`tests/hypothesis_profiles.py`, ADR 0045); it belongs to the gate before
+a pull request, with `-m process` and `-m js`:
+
+```sh
+GREGOREO_HYPOTHESIS=deep uv run pytest -q
+```
 
 ## Running the benchmarks
 

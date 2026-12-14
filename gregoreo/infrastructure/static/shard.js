@@ -27,9 +27,22 @@ document.addEventListener("htmx:sseMessage", function (event) {
 // fires `htmx:beforeSwap` on the target (#timeline-more as it was when
 // asked), and once a delta replaced it, that element is out of the document,
 // so its events no longer bubble to document. `htmx:beforeRequest` fires
-// while it is still in, so the listener is added there. It reads only the
-// document as it is when the answer arrives, so one left behind on an
-// element no longer shown (a request that failed) decides nothing wrong.
+// while it is still in, so the listener is added there.
+//
+// Why it is also taken off at `htmx:afterRequest`: htmx fires no
+// `htmx:beforeSwap` for a request that errs, is aborted or times out, so a
+// `{ once: true }` listener alone stays on the target, one per failed click,
+// for as long as the element lives (the button is shown until a delta
+// replaces it). It would decide nothing wrong, since it reads the document
+// as it is when an answer arrives, but a later answer's swap would run
+// every one left, and the page would grow with each failure. htmx fires
+// `htmx:afterRequest` for every request's end, success or not, after
+// `htmx:beforeSwap` when there is one; so the listener lives exactly as
+// long as its request. Each request removes its own handler only: a request
+// still in flight on another `#timeline-more` keeps its listener. Options
+// were the `{ once }` listener alone (the leak), an AbortController per
+// request (the same, with one more object) or this.
+//
 // An answer that is current but whose target was rendered again (a reset)
 // goes to the button shown, by id.
 // Options were a document listener (misses exactly the race it is for),
@@ -51,7 +64,7 @@ document.addEventListener("htmx:beforeRequest", function (event) {
   if (!target || target.id !== "timeline-more") {
     return;
   }
-  target.addEventListener("htmx:beforeSwap", function (swap) {
+  var onSwap = function (swap) {
     if (staleOlderPage(swap.detail.serverResponse)) {
       swap.detail.shouldSwap = false;
     } else if (!target.isConnected) {
@@ -61,5 +74,9 @@ document.addEventListener("htmx:beforeRequest", function (event) {
       // gone (which would leave the shown one asking for rows already in).
       swap.detail.target = document.getElementById("timeline-more");
     }
+  };
+  target.addEventListener("htmx:beforeSwap", onSwap, { once: true });
+  target.addEventListener("htmx:afterRequest", function () {
+    target.removeEventListener("htmx:beforeSwap", onSwap, { once: true });
   }, { once: true });
 });

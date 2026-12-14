@@ -277,8 +277,11 @@ class LiveShard:
         so every audit entry folded was read before the cache poll began, and
         its WAL record precedes it: the cache holds every series the view
         names, and a chart read at any moment finds the series of every alert
-        the view shows. The other orders each leave a gap where a chart says
-        "no series" for an alert firing on one: folding the audit before the
+        the view shows; when the poll stopped short on a failure it doesn't
+        believe yet, such a chart says the series log is unreadable
+        (SeriesCache.read), never "no series". The other orders each leave
+        a gap where a chart says "no series" for an alert firing on one:
+        folding the audit before the
         poll (a chart read between the two), or polling first and reading
         the audit after (a batch landing between the poll and the read is
         folded with its series not polled yet, until the next tick). Options

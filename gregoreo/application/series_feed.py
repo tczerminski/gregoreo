@@ -76,6 +76,12 @@ class LogFeed(Protocol):
     why following stopped (sticky), None while it follows. The reads raise
     `LogMoved` for a file gone, `LogRefused` for anything else that fails, and
     may run on other threads than `poll`'s, at the same time.
+
+    Optional, read with `getattr(feed, "doubt", None)`: `doubt`, the verdict
+    of the last poll that stopped short on a failure not believed yet (None
+    once a poll reads to the end). Optional so a feed that never fails
+    (the cache's scripted tests) needn't say so; not a member here, since a
+    Protocol member is required of every feed.
     """
 
     @property

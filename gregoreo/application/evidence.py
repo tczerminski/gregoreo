@@ -15,27 +15,34 @@ computed from facts (`frozen_since`, `blocked_by`) is an object with
 `"derived": true` and `"fact"`, the LSN of the fact it rests on, so a reader
 can check it.
 
-An episode's evidence, from a real store's audit: `hot` fired at 0.95 under
-threshold 0.9, a config moved it to 0.8 (the alert went on, under the new
-identity), and 0.5 resolved it; read with a config of the 0.8 version. Cut
-to the first two facts and the first delivery, the definition to two keys
-and the note to its start:
+An episode's evidence, whole, as a real store's audit gives it (the store
+of tests/explain_store.py: `hot` over `temp` at 0.9, a notifier that tells
+alice on Slack): 0.95 fired it, 0.5 resolved it two minutes of data time
+later, each decision delivered once; read with the config that defines
+that very version. docs/adr/0045 shows one whose version a config changed
+while it was open (two identities, the config's row, `"definition": null`
+for a version no config given defines).
 
     {
-      "lsn": 685,
+      "lsn": 450,
       "check": "hot",
-      "version": "a55873965d14cdb5",
-      "identity": "hot@a55873965d14cdb5",
+      "version": "7f64dff54d058d02",
+      "identity": "hot@7f64dff54d058d02",
       "definitions": {
         "hot@7f64dff54d058d02": {
-          "definition": null,
-          "source": null,
-          "note": "definition not recorded: no config given here defines ..."
-        },
-        "hot@a55873965d14cdb5": {
           "definition": {
             "type": "threshold",
-            "threshold": 0.8
+            "name": "hot",
+            "matcher": {
+              "__name__": "temp"
+            },
+            "threshold": 0.9,
+            "debounce": null,
+            "resolve_debounce": null,
+            "max_gap": null,
+            "independent_by": [
+              "host"
+            ]
           },
           "source": "config",
           "note": null
@@ -63,11 +70,11 @@ and the note to its start:
         ]
       },
       "closed": {
-        "lsn": 660,
+        "lsn": 425,
         "at": 1765000120000,
         "clock": "data",
         "cause": "sample",
-        "identity": "hot@a55873965d14cdb5",
+        "identity": "hot@7f64dff54d058d02",
         "inputs": [
           {
             "labels": {
@@ -110,25 +117,30 @@ and the note to its start:
           "drop": null
         },
         {
-          "kind": "config_applied",
-          "lsn": 408,
-          "at": 1765000060000,
-          "clock": "wall",
+          "kind": "transition",
+          "lsn": 425,
+          "at": 1765000120000,
+          "clock": "data",
           "role": "cause",
           "position": {
             "offset": 341,
             "index": 0
           },
-          "sha": "",
-          "identities": [
-            "hot@a55873965d14cdb5"
+          "identity": "hot@7f64dff54d058d02",
+          "from": "firing",
+          "to": "ok",
+          "cause": "sample",
+          "inputs": [
+            {
+              "labels": {
+                "__name__": "temp",
+                "host": "a"
+              },
+              "value": 0.5,
+              "timestamp": 1765000120000
+            }
           ],
-          "change": {
-            "from": "hot@7f64dff54d058d02",
-            "to": "hot@a55873965d14cdb5",
-            "difference": null,
-            "note": "definition before: not recorded (hot@7f64dff54d058d02)"
-          }
+          "drop": null
         }
       ],
       "deliveries": [
@@ -148,6 +160,23 @@ and the note to its start:
           "channel": "slack",
           "target": "#ops",
           "reference": "ref-271"
+        },
+        {
+          "lsn": 450,
+          "at": 1765000060000,
+          "clock": "wall",
+          "position": {
+            "offset": 456,
+            "index": 0
+          },
+          "also_at": [],
+          "decision_lsn": 425,
+          "identity": "hot@7f64dff54d058d02",
+          "state": "ok",
+          "recipient": "alice",
+          "channel": "slack",
+          "target": "#ops",
+          "reference": "ref-425"
         }
       ],
       "pending": "recorded from the next release"

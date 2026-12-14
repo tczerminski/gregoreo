@@ -553,6 +553,75 @@ it is accepted when the log's facts say so, without reading again; a pass
 the log moved under in another way is read again, at most three times, then
 75 (ADR [0042](adr/0042-local-recovery.md)).
 
+### The shard explorer: `query` and `explain`
+
+`query` explains one shard from its audit: which checks run (live), which
+are blind (quarantined), which are gone (dead), which alerts are open and
+which problems, and for each alert why, from the facts that decided it,
+with a chart of the series that did. It reads the files `ingest` writes,
+read-only and without a lock, so it runs beside `ingest` (or without it),
+and nothing it does can delay an alert (ADR
+[0045](adr/0045-query-process-and-explain.md), refining
+[0032](adr/0032-serve-and-query-are-separate-processes.md)):
+
+```sh
+uv run python -m gregoreo query --data data --config config
+```
+
+It prints `gregoreo listening on 127.0.0.1:9091`; open that address for
+the page. `--config` gives the definitions of what runs (a definition is
+shown only when the config defines that very version); `--cache-bytes`
+bounds the decoded older segments kept for charts (256 MiB by default;
+the two newest segments are always in memory, about 16 bytes a sample).
+`--host` and `--port` choose where it listens: 127.0.0.1 by default, since
+there is no authentication.
+
+- **The page**, server-rendered HTML, live over Server-Sent Events: open
+  alerts and problems, checks by section, the shard's own timeline (HA,
+  drops, retention, compaction), a page per check (its history strip by
+  LSN) and per alert (a chart in data time, a time strip of versions,
+  states and events, every fact and delivery). htmx and its SSE extension
+  are vendored and pinned by sha256; the page runs no inline script and no
+  eval.
+- **The API**, the same answers as JSON: `/api/shard`, `/api/checks/{name}`,
+  `/api/alerts/{check}/{group_key}/{opening_lsn}` (an episode's evidence),
+  `/api/timeline?before=LSN&limit=N`, `/api/series?check=&group_key=&opening_lsn=`
+  (its chart), and `/events` (the stream). Every answer carries `lsn`, the
+  last audit entry folded. `/api/shard`'s `reader` says how `query`
+  follows the shard:
+
+  ```json
+  {
+    "reader": {
+      "caught_up": true,
+      "audit_problem": null,
+      "series_problem": null,
+      "poller_failure": null
+    }
+  }
+  ```
+
+- **`explain`**, the same answers in a terminal, in-process, no server:
+
+  ```sh
+  uv run python -m gregoreo explain cpu_high --data data                 # its episodes, newest first
+  uv run python -m gregoreo explain cpu_high --data data --group host=a  # that group's newest episode
+  uv run python -m gregoreo explain cpu_high --data data --group host=a --json
+  ```
+
+  `--group` takes the key the listing shows or the group's labels;
+  `--opened LSN` picks an older episode. Exit 1 for a check or episode the
+  audit doesn't hold, 2 for unusable arguments, 65 for an audit that
+  can't be followed.
+
+Every claim is a fact or names one: each row carries its LSN and its place
+in `audit.log`, and a claim computed from facts (`frozen_since`,
+`blocked_by`) says `"derived": true` and names its fact. Problems are
+`/status`'s rows without `impact` and `remedy`, which are `ingest`'s live
+queue state. Pending (a series over its threshold, waiting for its
+debounce) is not shown until a fact records it. What surprises:
+[docs/gotchas.md](gotchas.md#a-dead-check-keeps-its-history).
+
 ### As a library
 
 The same composition as `ingest`, with a notifier that prints:
@@ -592,19 +661,24 @@ moves on; a wholly silent tenant moves no data time, so noticing it needs
 the wall-clock ticks of the same ADR. Also not there: a real
 notifier, archive plugins, cold storage
 for compacted segments and the audit log, decisions recorded as WAL
-events (ADR [0031](adr/0031-audit-log.md)), the `query`, `compact`,
-`downsample` and `audit` processes (ADR
+events (ADR [0031](adr/0031-audit-log.md)), PromQL and the Prometheus
+query API in `query`, the MCP server that explains alerts to agents, the
+`compact`, `downsample` and `audit` processes (ADR
 [0032](adr/0032-serve-and-query-are-separate-processes.md)), sharding.
 
 ## Layout
 
 ```
 gregoreo/
-├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection
+├── domain/            # Labels, Sample, Series, events, SeriesRegistry, Projection,
+│   │                  # ShardView and Episode (the shard folded from its audit)
 │   └── checks/        # Check, SeriesCheck, ThresholdCheck, Samples/Duration, AlertTransition
-├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), compaction (.col), HTTP ingestion, decoders
-├── application/       # TimeSeriesStore (the write path), Notifier, Refusing
-└── __main__.py        # python -m gregoreo ingest | verify
+├── infrastructure/    # WriteAheadLog, DiskMedium, TenantLog (segments, catalog, audit), compaction (.col), HTTP ingestion, decoders,
+│                      # AuditFollower, LogFollower (read-only followers), query's HTTP and static files
+├── application/       # TimeSeriesStore (the write path), Notifier, Refusing,
+│                      # Explorer, evidence, SeriesCache, LiveShard, the page (fragments, pages, strips, svg)
+├── explain_cli.py     # explain's text
+└── __main__.py        # python -m gregoreo ingest | verify | explain | query
 bench/                 # benchmarks, not part of the package
 docs/bench/            # the latest master's benchmark charts, committed by CI; recovery's measured runs
 ```

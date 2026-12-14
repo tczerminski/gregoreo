@@ -1,6 +1,6 @@
 """The series of the log, kept in memory by one long-lived reader, so an alert's
 chart costs its window, not a read of the log (application/chart.py's
-`SeriesLog`, beside Task 4's `LogSeries`).
+`SeriesLog`, beside `LogSeries`, the fresh read of the files).
 
 `query` holds one `SeriesCache` per process. A poller calls `poll`, which
 folds what the log appended since the last poll; request handlers call
@@ -47,9 +47,8 @@ What is kept, and where:
   the LRU as it is: its samples are what a read of its file gives. A load
   is made once however many reads want it at the same time: the others wait
   for it (single-flight, single_flight.py), and share its answer or its
-  failure. While a load
-  decodes, its arrays are not counted yet: at most one decode per segment
-  wanted is in flight, a transient beside the budget.
+  failure. While a load decodes, its arrays are not counted yet: at most
+  one decode per segment wanted is in flight, a transient beside the budget.
 - The catalog, as the log's newest whole generation holds it, plus the
   definitions and drops in the hot tail (the catalog may lag the WAL by its
   last write): which series labels name at an LSN (`series_selected`).
@@ -340,6 +339,9 @@ class SeriesCache:
         # would wait for the disk).
         self._poll_lock = threading.Lock()
         self._problem: str | None = None
+        # The feed's `doubt` as of the last poll (series_feed.py): set with the
+        # state, under the lock, so a read sees the two of one poll.
+        self._doubt: str | None = None
         self._state = _State(cache_bytes)
         # Loads under way, by (state, segment, what): what is the series of a
         # `.seg` read in part, a `.col`'s block place, "head", or None for a
@@ -401,6 +403,7 @@ class SeriesCache:
                 for change in pending:
                     self._state.apply(change)
                 self._problem = self._feed.problem
+                self._doubt = getattr(self._feed, "doubt", None)
 
     def _keep(self, state: _State, segment: int, keep: Callable[[], None]) -> None:
         """Hold what a read loaded, unless the log moved past it meanwhile: a
@@ -446,6 +449,15 @@ class SeriesCache:
                 selector,
                 as_of_lsn,
             )
+            if not matches and self._doubt is not None:
+                # The last poll stopped short of a failure it doesn't believe
+                # yet: a series defined past it is not held, so "no series"
+                # could be false. Options were believing the first failure
+                # (a transient read would stop the reader for good), folding
+                # the audit only after a clean poll (one bad read stalls the
+                # view), or this: a refusal until the next clean poll. A
+                # series that is held answers what is held.
+                raise LogRefused(f"the series log is unreadable: {self._doubt}; ask again")
             if len(matches) != 1:
                 return SeriesPass(tuple(labels for _, labels in matches), (), None, {})
             [(series_id, labels)] = matches

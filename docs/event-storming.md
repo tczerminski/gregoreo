@@ -17,7 +17,7 @@ commands from `TimeSeriesStore`.
 
 A dashed border means planned, not built yet: escalations, cold storage,
 the `compact`, `downsample`, `audit` and `deliver` processes reporting events to `ingest`, decisions recorded as
-WAL events, hash-linked audit chunks, the whole query side (ADR 0032,
+WAL events, hash-linked audit chunks, the query side's PromQL (ADR 0032,
 ADR 0019 and ADR 0031, amendments of 2026-12-13), and the check language
 with its watermark and config compiler (ADR 0044).
 
@@ -401,24 +401,44 @@ flowchart LR
   classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
 ```
 
-## 10. Query (planned, ADR 0032)
+## 10. Query: the shard explorer (ADR 0045), PromQL planned (ADR 0032)
 
-A separate process, `gregoreo query`, with its own SLA: a heavy query can
-be refused or be slow, and alerting doesn't notice. It is one more
-projection of the log: it reads segments read-only, the active one up to
-its last complete record, through a port that cold storage implements
-later. The goal is all of PromQL, starting with the popular part.
+A separate process, `gregoreo query`, with its own SLA: a heavy read can
+be slow or fail, and alerting doesn't notice. It writes nothing and takes
+no lock. Its first job is explaining the shard: it folds `audit.log` into
+a `ShardView`, a read model derived from the facts alone and rebuilt at
+every start, and keeps the WAL's series in a `SeriesCache` for charts.
+Every answer (`evidence`, the check, the shard, the timeline) is built
+once from that read model and shown alike by the page, the API,
+`gregoreo explain` and, later, the MCP server. Facts flow one way: from
+the files `ingest` writes, into read models; nothing here becomes a fact.
 
 ```mermaid
 flowchart LR
-  grafana([Grafana]):::actor --> api[query / query_range, PromQL]:::planned
-  api --> engine[gregoreo query: parser, AST, evaluator, functions]:::planned
-  engine --> port{{"series matching a selector, points in the window plus lookback"}}:::planned
-  port --> segments[segments: .col through its index, .seg by scanning, the active one read-only]:::read
-  port --> cold[cold storage]:::planned
-  port --> blocks[downsampled tiers]:::planned
+  facts[AlertTransition · CheckRemoved · ConfigApplied · Delivered · CheckQuarantined · DeliveryFailing · DeliveryRestored · HaLeaderChanged · SeriesDropped · RetentionForced · SegmentCompacted]:::event --> auditlog[TenantLog: audit.log]:::aggregate
+  auditlog --> follower[AuditFollower: whole writes, by offset, read-only]:::read
+  second{{"damage or an OSError → believed on the second look at the same place, then problem"}}:::policy --> follower
+  follower --> view[ShardView: checks live, quarantined, dead; episodes; deliveries; Problems; timeline]:::read
+  view --> explorer[Explorer: the view, plus definitions from a matching config]:::read
+  wal[WAL: segments + catalog]:::aggregate --> logf[LogFollower: active segment and catalog, by offset, read-only]:::read
+  logf --> cache[SeriesCache: hot tail in memory, older segments in an LRU]:::read
+  doubt{{"a series poll in doubt → a chart says the series log is unreadable, not no series"}}:::policy --> cache
+  order{{"tick: read the audit, poll the series, apply the audit read → every series the view names is held"}}:::policy --> live[LiveShard]:::read
+  explorer --> live
+  cache --> live
+  live --> evidence[evidence: an episode's facts, roles, derived claims, definitions; its chart]:::read
+  evidence --> api[GET /api/shard, /api/alerts/…, /api/series, /events]:::read
+  evidence --> page[the page: server-rendered HTML, htmx, SSE]:::read
+  evidence --> cli[gregoreo explain]:::read
+  operator([operator]):::actor --> page
+  operator --> cli
   agent([AI agent]):::actor --> mcp[MCP: why was it sent, why escalated]:::planned
-  mcp --> audit[audit]:::read
+  mcp -.-> evidence
+  grafana([Grafana]):::actor --> promql[query / query_range, PromQL: parser, AST, evaluator, functions]:::planned
+  promql -.-> port{{"series matching a selector, points in the window plus lookback"}}:::planned
+  port -.-> wal
+  port -.-> cold[cold storage]:::planned
+  port -.-> blocks[downsampled tiers]:::planned
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000

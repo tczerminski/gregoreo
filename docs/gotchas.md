@@ -824,6 +824,95 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   old version's URL.
 - **Where:** `gregoreo/infrastructure/query_http.py` (`_static`).
 
+### A dead check keeps its history
+
+- **You might expect:** a check removed from the config to disappear from
+  the explorer.
+- **What happens:** it moves to the `dead` section of the shard page and
+  `/api/shard`, with every episode, delivery and quarantine it ever had;
+  `gregoreo explain` still explains its alerts.
+- **Why:** the audit outlives retention (ADR [0031](adr/0031-audit-log.md)),
+  and "why did this fire last month" is asked of checks that are gone.
+- **Where:** `gregoreo/domain/shard_view.py`, ADR [0045](adr/0045-query-process-and-explain.md).
+
+### A name removed and added again is one check
+
+- **You might expect:** the re-added check to start a fresh history, and
+  each version of a check to be a check of its own.
+- **What happens:** the explorer lists checks by name. A name is live
+  while some identity of it is in the newest config; removed and re-added,
+  it is the same check, with a gap between its live `periods`; a new
+  version continues its history (and an open alert's episode).
+- **Why:** a new version is the same check with a new definition; listing
+  each version would list every edit as a dead check.
+- **Where:** `gregoreo/domain/shard_view.py`, ADR [0045](adr/0045-query-process-and-explain.md).
+
+### An episode a config opened has no chart
+
+- **You might expect:** every alert's page to chart the series that fired.
+- **What happens:** an alert announced FIRING by a config (a new check
+  meeting a series already over its threshold) names no sample: its
+  `inputs` are empty, and its page has facts and no chart.
+- **Why:** the chart shows the series the facts name, never one guessed
+  from labels. No fact names a series here.
+- **Where:** `gregoreo/application/chart.py` (`episode_chart`), ADR [0045](adr/0045-query-process-and-explain.md).
+
+### `query` folds the whole audit at start
+
+- **You might expect:** `query` to answer at once, like `ingest`'s local
+  start.
+- **What happens:** it reads `audit.log` from its header, in chunks of
+  1000 whole writes per tick, and answers meanwhile: each answer is true as
+  of its `lsn`, and `reader.caught_up` is false until the fold reaches the
+  file's end. The audit is never deleted, so this grows with the shard's
+  life.
+- **Why:** the view is a fold of the audit and nothing records a
+  checkpoint of it yet; bounding it is a later project.
+- **Where:** `gregoreo/application/live_shard.py` (`WRITES_PER_POLL`),
+  ADR [0045](adr/0045-query-process-and-explain.md).
+
+### A check's definition is shown only when a config defines that very version
+
+- **You might expect:** the explorer to show what each check was, from the
+  audit.
+- **What happens:** the audit records a check's identity (`name@version`),
+  not its definition. A definition is shown when `--config` defines exactly
+  that identity (its definition hashes to the version); otherwise
+  "definition not recorded": a dead check, an old version, a config that
+  drifted, or no `--config` at all.
+- **Why:** a definition from a config that does not hash to the identity
+  would explain a decision with rules that did not make it. A fact that
+  records definitions is planned.
+- **Where:** `gregoreo/application/evidence.py` (`definitions`), ADR [0045](adr/0045-query-process-and-explain.md).
+
+### A drop's closing is stamped in wall time
+
+- **You might expect:** every decision of an episode in data time.
+- **What happens:** an alert closed by a series drop carries the drop's
+  own time, wall time (`"clock": "wall"`), since no sample decided it. On
+  an episode's time strip it is *placed*, not plotted at that time.
+- **Why:** a TTL drop is decided by the wall clock at a roll, a temporary
+  exception to "the wall clock decides only which facts are written" (ADR
+  [0032](adr/0032-serve-and-query-are-separate-processes.md), amendment of
+  2026-12-13); an operator's drop is wall time by nature.
+- **Where:** `transition_clock` in `gregoreo/application/facts.py`, ADR [0045](adr/0045-query-process-and-explain.md).
+
+### One failed series poll: a chart says the log is unreadable, not "no series"
+
+- **You might expect:** an I/O error reading the WAL to show as
+  `series_problem`, or a chart to say nothing is wrong.
+- **What happens:** a series poll that fails is believed only when the
+  next poll meets the same failure at the same place. For that one tick
+  `series_problem` stays null, the audit is folded anyway, and a chart
+  whose series the cache has not read yet says `the series log is
+  unreadable: <the error>; ask again`. The next clean poll charts it. A
+  chart whose series is held answers what is held.
+- **Why:** "no series" would be false: the series exists, the log could
+  not be read. Believing the first failure would stop the reader for good
+  on a transient error.
+- **Where:** `SeriesCache.read` in `gregoreo/application/series_cache.py`,
+  `LogFollower.doubt` in `gregoreo/infrastructure/series_follower.py`.
+
 ## Testing gregoreo
 
 Surprises met while testing gregoreo itself. They matter to anyone writing a
@@ -849,6 +938,26 @@ test here, and to the Rust port, which is tested against this version.
   that says so from inside `wait_for`, under the lock the wait releases.
 - **Where:** `tests/test_live_stream.py`
   (`test_fifty_writes_within_the_window_arrive_as_one_event`).
+
+### The `-m js` suite needs node
+
+- **What happens:** `uv run pytest -m js --no-cov` runs the page's script
+  (`static/shard.js`) in node (`tests/js/shard_harness.js`): the stale
+  older page rule against the Python one, and the listeners a request
+  leaves. Without `node` on the PATH every test there is skipped, not
+  failed; the default run deselects the marker, like `containers`.
+- **What to do:** install node before the pre-PR gate; a skipped `-m js`
+  run is not a green one.
+- **Where:** `tests/test_shard_js.py`, `pyproject.toml` (markers).
+
+### A `ShardView` can hold NaN: compare two folds by repr or as JSON
+
+- **What happens:** a quarantine's cause keeps the failing sample's value,
+  and a staleness marker is NaN. NaN != NaN, so two folds of the same audit
+  compare unequal with `==`.
+- **What to do:** compare what a fold holds by `repr`, or compare the
+  answers, which write NaN as the string `"NaN"`. The equivalence machine does
+  (`_same` in `tests/test_shard_view_machine.py`).
 
 ### `kill -9` does not lose unsynced data
 

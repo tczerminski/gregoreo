@@ -145,6 +145,14 @@ class LogFollower:
         what was given before stays valid; the remedy is a restart on a repaired log."""
         return self._problem
 
+    @property
+    def doubt(self) -> str | None:
+        """The verdict of the last poll, when it stopped short on a failure not
+        believed yet (its second look is the next poll's); None after a poll
+        that read to the end. What the cache tells a chart that finds no
+        series meanwhile: the log could not be read, not "no series"."""
+        return None if self._doubt is None else self._doubt[1]
+
     def poll(self) -> Iterator[Change]:
         """The changes since the last poll, in log order; never raises for what
         the log does (a verdict waits for its second look, see the module)."""

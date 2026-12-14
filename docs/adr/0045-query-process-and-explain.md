@@ -1,0 +1,681 @@
+# 45. The query process explains a shard: a fold over the audit, followed without locks, one evidence contract
+
+- Status: Accepted
+- Date: 2026-12-14
+- Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
+  query process exists: its first cut explains alerts; PromQL is still
+  planned), [0031](0031-audit-log.md) (the audit is read by a second
+  process, beside its writer), [0038](0038-problems-are-facts.md) (the
+  problems a reader shows are the ones `/status` shows, from the same
+  facts)
+
+## Context
+
+gregoreo's promise is alerting that can be replayed and explained. Before
+this decision the explanation existed only as bytes in `audit.log` (ADR
+0031) and as the open problems of `GET /status` (ADR 0038): every decision
+with the sample that caused it, every delivery, every config, every
+problem, and nothing that reads them back for a person or an agent.
+
+What was wanted: a view of one shard that answers, at a glance, what is
+burning (open alerts), what is broken in gregoreo itself (problems), which
+checks run, which are blind (quarantined) and which are gone (dead), and,
+for each alert, why: the facts that opened and closed it, its deliveries,
+and a chart of the series that decided it. The same answers must serve a
+command line (`gregoreo explain`) now and an MCP server for agents later,
+so that a page and an agent can never disagree about why an alert fired.
+
+Constraints that shape the answer:
+
+- Alerting must not slow down for it: the checks run in `ingest`'s write
+  path (ADR 0001), and a heavy read there holds the GIL that `append_batch`
+  waits for (ADR 0032).
+- One source of truth: the WAL, with the audit derived from it (ADR 0018,
+  0031). Whatever the view shows must be a fact or name one.
+- Live equals restart, for the reader too: what a reader shows for audit
+  LSN N equals what a fresh reader started over the same bytes shows.
+- No third-party runtime dependency in the core, no JS build step.
+
+## Options
+
+- **A. A first cut of the `query` process** (chosen). A separate,
+  read-only process that reads the files `ingest` writes. A UI read never
+  competes with alerting, the reason ADR 0032 split the processes, and
+  PromQL and the MCP server grow in the same process later. The cost:
+  reading files another process is writing, which must be designed and
+  tested as carefully as recovery.
+- **B. Endpoints in `ingest`, beside `/status`.** The simplest: the state
+  is already in memory. Rejected: it breaks ADR 0032, and every page view
+  would compete with alerting for the GIL.
+- **C. An export plus a static page.** The cheapest. Rejected: it shows a
+  frozen moment, not the current state, and the export would be a second
+  format to keep.
+
+## Decision
+
+### The process: `gregoreo query`
+
+`python -m gregoreo query --data DIR [--config DIR] [--host 127.0.0.1]
+[--port 9091] [--cache-bytes N]`. Standard library only: `http.server`
+threads, as `ingest`'s HTTP is. It opens every file read-only
+(`DiskMedium(..., read_only=True)`), writes nothing, creates nothing and
+takes no lock, so it starts whether `ingest` runs or not, and before
+`ingest` ever wrote. It listens on 127.0.0.1 by default: there is no
+authentication. A damaged audit or log is not an exit: `query` keeps what
+it folded and says why it stopped following.
+
+It holds one `LiveShard` (`application/live_shard.py`): an `Explorer` (the
+audit followed into a `ShardView`, plus the definitions a config gives)
+and a `SeriesCache` (the WAL's series, followed, for charts). One poller
+thread calls `tick` every 200 ms; request handlers and stream clients
+read. `gregoreo explain` holds an `Explorer` alone, in-process, and prints
+the same answers as text (or `--json`, the API's JSON).
+
+The layers hold as everywhere in gregoreo: `domain` and `application`
+never import `infrastructure`. `gregoreo.open_explorer`,
+`open_series_cache` and `open_live_shard` (the facade) put the read-only
+media and the followers together, as `open_tenant_store` does for the
+store; a test holds the import rule.
+
+### The state: a fold over the audit (`ShardView`)
+
+The shard's state is a pure function of the audit entries up to an LSN,
+as recovery's state is of the WAL. `ShardView` (`domain/shard_view.py`)
+reads no clock, file or store:
+
+- **Checks, by name.** A name is *live* while some identity of it
+  (`name@version`) is in the newest `ConfigApplied`, *dead* when none is
+  and one was, *quarantined* while some identity of it has an open
+  quarantine. A name removed and added again is one check, with a gap
+  between its live `periods`. A new version is the same check with a new
+  definition: a page listing each version as its own check would list
+  every edit as a dead check.
+- **Alerts, as episodes.** An episode (`domain/episodes.py`, `Episode`) is
+  one alert, (check name, group), from the FIRING that opens it to the
+  transition or removal that closes it (`closed_by`: `sample`, `drop` or
+  `removed`), addressed by (check, `group_key`, opening LSN). `group_key`
+  is the first 16 hex digits of the sha256 of the group's labels, length
+  prefixed: URL-safe, fixed length, the same at every restart. A version
+  change inside an episode (the old identity's `CheckRemovedEntry`, then
+  the new one announcing FIRING with `Cause.CONFIG`, at the config's LSN)
+  continues it: the alert never stopped firing, only its definition
+  changed.
+- **Deliveries, matched exactly** by (check, version, group, lsn), and
+  repeats (delivery is at least once) folded into the first, whose
+  `also_at` keeps where each repeat is.
+- **Problems, through `Problems` itself** (`domain/problems.py`), fed the
+  audit's problem facts: one implementation of when a problem opens and
+  closes, not two.
+- **The timeline**: the facts that belong to no check and no alert (HA,
+  delivery failing and restored, drops, retention, compaction, a config
+  that changes no check).
+- **Positions.** Every entry held carries its place in `audit.log`,
+  (offset of its write, index in it), so any claim can be read back from
+  the file.
+
+`apply` is O(1) amortized per entry, plus the episodes an entry touches.
+The entries the view shows are held in RAM for now (see Consequences).
+
+### Following the files, without locks
+
+Two followers, one per file kind, both read-only, both by offset, both
+with the same rule for what they believe:
+
+- **`AuditFollower`** (`infrastructure/audit_follower.py`) returns the
+  entries of whole audit writes only: a write is the audit's atomic unit,
+  and a write cut by `ingest`'s next start would be entries the audit
+  never held. A poll costs what is new plus two anchor records read again
+  (the header, for the log id; the last record returned, to prove the
+  bytes before the offset are unchanged).
+- **`LogFollower`** (`infrastructure/series_follower.py`) follows the
+  active WAL segment and the catalog's newest generation the same way, and
+  reads cold segments (`.seg` whole, `.col` by its block index) on demand.
+  When the segment it followed is gone while newer ones exist (it slept
+  past a retention), it folds the log again from the files, as a fresh
+  start would: live then equals restart by construction.
+
+**The second look.** Damage (a valid record after an invalid one, a record
+that does not decode) and an `OSError` are believed only when the next
+poll meets the same verdict at the same place. A writer's restart cuts a
+torn write and appends again inside the old size, so one look can see
+bytes that are not there a moment later. Until the second look a poll
+returns what was whole before the verdict; after it, `problem`, sticky.
+Options were failing at once (a dashboard that cries wolf at every
+restart of `ingest`) or a count of polls or a time (a parameter to tune);
+this needs none. Not doubted: another log's id, bytes changed where the
+follower has read, a file shorter than what was read, a file gone. Those
+are `problem` at once.
+
+**While a series poll is in doubt.** A poll that stopped short on a
+verdict not believed yet leaves the cache without what the log appended
+past it, while the audit, polled in the same tick, may already name a
+series defined there. A chart that finds no series then says `the series
+log is unreadable: <the error>; ask again`, never "no series": the series
+exists, the log could not be read. The follower says so through its
+optional `doubt`; the next clean poll clears it. Options were believing
+the first failure (a transient read error would stop the reader for good),
+folding the audit only after a clean series poll (one bad read would stall
+the whole view) or this.
+
+**The order of a tick**: read the audit (bounded: at most 1000 whole
+writes), then poll the series cache, then apply the audit read. `ingest`
+writes a batch to the WAL before its audit entries, so every entry folded
+was read before the series poll began, and its WAL record precedes it: a
+chart never says "no series" for an alert the view shows. Folding the
+audit before the poll, or polling first and reading the audit after, each
+leave such a gap.
+
+**What it checks less than a local start does.** Neither follower checks
+the chain hash, older segments' files against the manifest, or a `.col`'s
+physical hash; a cold segment is checked as it is read (frames, CRCs,
+header, whole). Damage in history not read yet is unseen until it is read.
+`gregoreo verify` reads it all, and a background scrubber is planned for
+that job.
+
+### The series cache, and what it holds in RAM
+
+A chart read the log the way a local start does (the hot tail decoded
+whole: up to two 64 MiB segments) for every chart. Options were that read
+per chart (correct, O(log) per chart), a cache of answers by episode and
+LSN (still a full read per new answer, and per poll for an open
+episode), or a long-lived follower that keeps the series in memory
+(chosen): O(new records) per poll, O(window) per chart. Choosing the
+complexity class is design, not the micro-optimizing ADR 0022 leaves to
+the Rust version. The fresh read (`LogSeries`) stays in the code as the
+cache's oracle: the tests compare every answer with it.
+
+`SeriesCache` (`application/series_cache.py`) holds:
+
+| what | where | bound | cost |
+|---|---|---|---|
+| the hot tail: per segment, per series, timestamps (u64) and values (float64) in two arrays | always in memory, `hot_bytes` | two segments; NOT under `--cache-bytes` | 16 bytes a sample, plus about 344 bytes per series per segment; about 0.65 x the segments' bytes at 1000 scraped series (63 MiB for two 64 MiB segments); about 690 MB for a million series with few samples each |
+| older segments: a `.seg` decoded (whole when its bytes fit the budget, else only the series asked for), a `.col`'s block index and the blocks a window reached | an LRU of whole segments, `cold_bytes` | `--cache-bytes`, 256 MiB by default; evicted least recently used first | what was decoded; one decode per segment in flight beside the budget |
+| the catalog's definitions and drops, and the hot tail's | always | the catalog | per series |
+| the manifest, and the oldest segment's newest time per series (`beyond_retention`) | always | the retained segments | per segment, per series |
+
+Eviction never changes an answer: what was evicted is read again from its
+file when asked for. A load is made once however many reads want it at
+the same time (single-flight); a read takes the lock for what is in
+memory and reads files without it, so a cold read never holds up the
+poller or another read.
+
+### The evidence contract
+
+`application/evidence.py` builds every answer: an episode's evidence, a
+check, the shard, a timeline page. `gregoreo explain`, the API, the page
+and the planned MCP server are thin clients of these functions. **This
+shape is the contract every future check operator meets**: whatever
+decides an alert must leave facts that read as these rows, so a new
+operator (an aggregate, a rate, an absence) adds rows, not a new answer
+shape.
+
+- **Every claim is a fact or names one.** A row in `facts` is an audit
+  entry, with its LSN and `position`. A claim computed from facts is a
+  *derived claim*: an object with `"derived": true` and `"fact"`, the LSN
+  of the fact it rests on, so a reader can check it. Two exist:
+  `frozen_since` (a quarantine of the identity the episode is held under:
+  nothing evaluates it from the failed LSN on) and `blocked_by` (its
+  decisions owed behind an open delivery problem).
+- **Two roles** on an episode's facts, from the reason the fold joined
+  the fact to the episode: `"cause"` (it names this alert, or ends a
+  problem that did) and `"context"` (it happened while the alert was open:
+  an HA leader change joins every open episode; it is often why an alert
+  closed, but it is about none of them). Options were no role (an agent
+  would read a leader change as something this alert did) or one role per
+  kind (a vocabulary that grows with every kind). A new fact kind picks
+  one of two.
+- **One `cause` vocabulary** on decisions: `sample`, `config`,
+  `series_dropped`, `removed`.
+- **`inputs`, a list**, on every decision: the samples that decided, each
+  `labels`, `value`, `timestamp`. One today for a sample's decision, none
+  for a config's announcement or a drop's closing; an aggregate operator
+  or a debounce window will list several here, without a new key.
+- **Times carry their clock**: `"clock": "data"` (sample time) or
+  `"wall"` (a config, a delivery, a drop's closing). NaN is the string
+  `"NaN"`; labels are objects; every key is always there.
+- **`definitions`, by identity.** Each identity the episode's decisions
+  name gets an entry: the config's definition when the config given
+  hashes to exactly that identity, else `"definition": null` with a note.
+  Until a fact records definitions (a planned `CheckDefined`), a
+  definition comes only from a matching `--config`; a dead check, or a
+  config that drifted, says "definition not recorded". A decision is
+  never paired with another version's definition.
+- **`pending`** says `"recorded from the next release"`: no fact records a
+  series over its threshold and waiting for its debounce, so nothing is
+  shown and nothing is guessed from samples.
+
+An episode whose version a config changed while it was open, from a real
+store (`hot` over `temp` fired at 0.95 under threshold 0.9; a config moved
+it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
+
+```json
+{
+  "lsn": 685,
+  "check": "hot",
+  "version": "a55873965d14cdb5",
+  "identity": "hot@a55873965d14cdb5",
+  "definitions": {
+    "hot@7f64dff54d058d02": {
+      "definition": null,
+      "source": null,
+      "note": "definition not recorded: no config given here defines hot@7f64dff54d058d02 (none was given, or it has drifted)"
+    },
+    "hot@a55873965d14cdb5": {
+      "definition": {
+        "type": "threshold",
+        "name": "hot",
+        "matcher": {
+          "__name__": "temp"
+        },
+        "threshold": 0.8,
+        "debounce": null,
+        "resolve_debounce": null,
+        "max_gap": null,
+        "independent_by": [
+          "host"
+        ]
+      },
+      "source": "config",
+      "note": null
+    }
+  },
+  "group": {
+    "host": "a"
+  },
+  "group_key": "a636c0d9d02440df",
+  "opened": {
+    "lsn": 271,
+    "at": 1765000000000,
+    "clock": "data",
+    "cause": "sample",
+    "identity": "hot@7f64dff54d058d02",
+    "inputs": [
+      {
+        "labels": {
+          "__name__": "temp",
+          "host": "a"
+        },
+        "value": 0.95,
+        "timestamp": 1765000000000
+      }
+    ]
+  },
+  "closed": {
+    "lsn": 660,
+    "at": 1765000120000,
+    "clock": "data",
+    "cause": "sample",
+    "identity": "hot@a55873965d14cdb5",
+    "inputs": [
+      {
+        "labels": {
+          "__name__": "temp",
+          "host": "a"
+        },
+        "value": 0.5,
+        "timestamp": 1765000120000
+      }
+    ],
+    "drop": null
+  },
+  "frozen_since": null,
+  "blocked_by": null,
+  "facts": [
+    {
+      "kind": "transition",
+      "lsn": 271,
+      "at": 1765000000000,
+      "clock": "data",
+      "role": "cause",
+      "position": {
+        "offset": 100,
+        "index": 0
+      },
+      "identity": "hot@7f64dff54d058d02",
+      "from": "ok",
+      "to": "firing",
+      "cause": "sample",
+      "inputs": [
+        {
+          "labels": {
+            "__name__": "temp",
+            "host": "a"
+          },
+          "value": 0.95,
+          "timestamp": 1765000000000
+        }
+      ],
+      "drop": null
+    },
+    {
+      "kind": "config_applied",
+      "lsn": 408,
+      "at": 1765000060000,
+      "clock": "wall",
+      "role": "cause",
+      "position": {
+        "offset": 341,
+        "index": 0
+      },
+      "sha": "",
+      "identities": [
+        "hot@a55873965d14cdb5"
+      ],
+      "change": {
+        "from": "hot@7f64dff54d058d02",
+        "to": "hot@a55873965d14cdb5",
+        "difference": null,
+        "note": "definition before: not recorded (hot@7f64dff54d058d02)"
+      }
+    },
+    {
+      "kind": "check_removed",
+      "lsn": 408,
+      "at": null,
+      "clock": null,
+      "role": "cause",
+      "position": {
+        "offset": 341,
+        "index": 1
+      },
+      "identity": "hot@7f64dff54d058d02",
+      "cause": "removed"
+    },
+    {
+      "kind": "transition",
+      "lsn": 408,
+      "at": 1765000000000,
+      "clock": "data",
+      "role": "cause",
+      "position": {
+        "offset": 341,
+        "index": 2
+      },
+      "identity": "hot@a55873965d14cdb5",
+      "from": "ok",
+      "to": "firing",
+      "cause": "config",
+      "inputs": [],
+      "drop": null
+    },
+    {
+      "kind": "transition",
+      "lsn": 660,
+      "at": 1765000120000,
+      "clock": "data",
+      "role": "cause",
+      "position": {
+        "offset": 700,
+        "index": 0
+      },
+      "identity": "hot@a55873965d14cdb5",
+      "from": "firing",
+      "to": "ok",
+      "cause": "sample",
+      "inputs": [
+        {
+          "labels": {
+            "__name__": "temp",
+            "host": "a"
+          },
+          "value": 0.5,
+          "timestamp": 1765000120000
+        }
+      ],
+      "drop": null
+    }
+  ],
+  "deliveries": [
+    {
+      "lsn": 296,
+      "at": 1765000000000,
+      "clock": "wall",
+      "position": {
+        "offset": 215,
+        "index": 0
+      },
+      "also_at": [],
+      "decision_lsn": 271,
+      "identity": "hot@7f64dff54d058d02",
+      "state": "firing",
+      "recipient": "alice",
+      "channel": "slack",
+      "target": "#ops",
+      "reference": "ref-271"
+    },
+    {
+      "lsn": 461,
+      "at": 1765000060000,
+      "clock": "wall",
+      "position": {
+        "offset": 504,
+        "index": 0
+      },
+      "also_at": [],
+      "decision_lsn": 408,
+      "identity": "hot@7f64dff54d058d02",
+      "state": "ok",
+      "recipient": "alice",
+      "channel": "slack",
+      "target": "#ops",
+      "reference": "ref-408"
+    },
+    {
+      "lsn": 461,
+      "at": 1765000060000,
+      "clock": "wall",
+      "position": {
+        "offset": 504,
+        "index": 0
+      },
+      "also_at": [],
+      "decision_lsn": 408,
+      "identity": "hot@a55873965d14cdb5",
+      "state": "firing",
+      "recipient": "alice",
+      "channel": "slack",
+      "target": "#ops",
+      "reference": "ref-408"
+    },
+    {
+      "lsn": 685,
+      "at": 1765000060000,
+      "clock": "wall",
+      "position": {
+        "offset": 815,
+        "index": 0
+      },
+      "also_at": [],
+      "decision_lsn": 660,
+      "identity": "hot@a55873965d14cdb5",
+      "state": "ok",
+      "recipient": "alice",
+      "channel": "slack",
+      "target": "#ops",
+      "reference": "ref-660"
+    }
+  ],
+  "pending": "recorded from the next release"
+}
+```
+
+**Problem rows are `/status` rows minus `impact` and `remedy`.** The
+shard answer's `problems` are serialized by `/status`'s own serializer
+(`application/status_json.py`), `cause` included. `impact` (alerts frozen,
+notifications pending) is `ingest`'s live queue state, which no audit
+entry holds; deriving it from the audit would be a second reading of the
+store's pending queue, one a restart filters and a live store does not:
+two answers for one problem. What the audit can show, the fact and the
+alerts it froze or blocked, is in the evidence (`frozen_since`,
+`blocked_by`).
+
+### The API, and the `reader` object
+
+```
+GET /api/shard                                      what burns, what is broken
+GET /api/checks/{name}                              a check and its episodes
+GET /api/alerts/{check}/{group_key}/{opening_lsn}   an episode's evidence
+GET /api/timeline?before=LSN&limit=N                the shard's facts, newest first
+GET /api/series?check=&group_key=&opening_lsn=      an episode's chart
+GET /events[?after=ID]                              the live stream (SSE)
+```
+
+Every answer carries `lsn`, the last audit entry folded. A chart is
+named by its episode, never by labels: the API can't be asked to chart a
+series as if an alert were about it. An episode opened by a config names
+no series, so it has facts and no chart. Refusals are JSON (400, 404, 405, and
+the standard library's 414, 431 and 505) and change nothing.
+
+`/api/shard` also carries `reader`: how this process follows the shard.
+
+```json
+{
+  "reader": {
+    "caught_up": true,
+    "audit_problem": null,
+    "series_problem": null,
+    "poller_failure": null
+  }
+}
+```
+
+`caught_up` is false while the first fold (or a burst) is still being
+read in bounded chunks; `audit_problem` and `series_problem` are the
+followers' sticky problems; `poller_failure` is a bug in a tick, after
+which the answers stay those of the last good fold and say so. Options
+were an exit (a dashboard gone for one damaged file) or an HTTP error per
+answer (no answer at all where most of it is true); a reader state beside
+true answers says what is known and what is not.
+
+### The page: server-rendered HTML, htmx and SSE
+
+The page is HTML rendered by the server (`application/fragments.py`,
+`pages.py`, `strips.py`, `svg.py`) from the same answers the API gives.
+The live stream is Server-Sent Events: each tick that folded live changes
+keeps a delta; an event carries the page's fragments that the delta can
+change, swapped by htmx out of band. An event's id is the position of the
+last entry it carries, so a reconnect's `Last-Event-ID` resumes exactly.
+
+Options for the page:
+
+- **React (or another SPA framework) over the JSON API.** A build step and
+  a dependency tree the project refuses, and, worse, a second
+  interpretation of the facts: the client would decide how a fact reads,
+  which rows an episode shows, what a derived claim says. Two
+  interpretations drift.
+- **Vanilla JS over the JSON API.** No build step, the same second
+  interpretation, written by hand.
+- **Server rendering with htmx and its SSE extension** (chosen). The
+  facts are interpreted once, in Python, and the page, the API, `explain`
+  and later the MCP server all show that one interpretation. The browser
+  only swaps HTML; the page's own script (`static/shard.js`) is a few dozen
+  lines: it moves the stream's URL to each event's id, and drops an older
+  timeline page that a delta made stale.
+
+Options for the stream were polling each section every 2 s (every client
+asks whether anything changed or not, up to 2 s late), WebSocket (two-way,
+which nothing here needs, and a handshake the standard library lacks), or
+SSE (chosen): one long GET, server to browser, reconnecting by itself.
+
+**The vendored files**, unchanged from their npm tarballs
+(`package/dist/<name>`), pinned in `infrastructure/static_files.py` and
+held to these hashes by a test:
+
+| file | package | version | sha256 | license |
+|---|---|---|---|---|
+| `htmx.min.js` | `htmx.org` | 2.0.11 | `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717` | 0BSD |
+| `sse.js` | `htmx-ext-sse` | 2.2.4 | `3b5992a541619babefc4c169505af474df5c3039da51e59b96ccf9241ecd61d2` | 0BSD |
+
+Vendored, not fetched from a CDN: the page must work on a host with no way
+out, and must run exactly the bytes that were reviewed. The page's
+Content-Security-Policy allows only this server's own files, no inline
+script and no eval (htmx runs with `allowEval: false`); static files are
+served with a year's `immutable` cache under a `?v=` that changes with
+their content.
+
+### How it is measured: only what transfers
+
+Published measures are those that hold on another machine and in another
+language: **bytes** (on disk, on the wire, in memory), **I/O operations**
+(opens, reads, listings), **operation counts** (rows rendered, records
+decoded), **scaling curves** (how each of those grows with history,
+series or episodes) and **memory per series**. Python wall-clock timings
+are internal evidence for the developer only: they are never published
+as results and never compared with another engine's, since this version
+is the readable reference (ADR 0022, 0036) and the Rust version is the one
+whose timings mean something. Tests assert operation counts, never
+timings.
+
+What this cut measured, by that rule:
+
+- An idle tick costs the same system calls at every history size: the
+  audit 2 opens and 4 preads, the series 4 listings, 4 opens and 4 preads.
+- A chart of a fixed window in an old `.col` costs the same preads beside
+  four times the history; the same chart again, or a chart in the hot
+  tail, reads nothing (`tests/test_series_cache.py`).
+- A JSON answer opens no file at 2, 40 or 200 episodes.
+- The shard page is 21 073, 21 710 and 22 013 bytes at 100, 1 000 and
+  10 000 audit entries, a delta event 430 to 438 bytes rendering one row:
+  flat, growing only with the digits of LSNs and offsets.
+- A resume renders at most 5 000 rows (`KEPT_ROWS`); one older than the
+  deltas kept gets a `reset` (136 bytes on a small shard) where replaying a
+  100 000-write audit was 10.6 MB.
+- The hot tail costs 16 bytes a sample plus about 344 bytes per series per
+  segment (above).
+
+### Tested like the rest (ADR 0024)
+
+- **An equivalence machine** (`tests/test_shard_view_machine.py`) drives a
+  real store (samples that fire and resolve, configs that add, remove and
+  re-add, drops, quarantines, HA leader changes) and checks after every
+  step that the view folded from `audit.log` equals a model kept from the
+  store's own state, that its problems equal the store's, and that live
+  equals restart: the follower's view equals a fresh fold while no
+  problem is set, and is a prefix of it otherwise.
+- **A reader beside a writer** (`tests/test_query_beside_ingest.py`):
+  `query` reads while a store appends, rolls, compacts and deletes
+  segments, with no exception and no wrong state.
+- **The series cache** against its oracle, the fresh read, at every step
+  of its own machine, at a 0-byte budget too.
+- **The page's script** against the server's rule: a node harness runs
+  `shard.js` in a fresh context per scenario (`tests/js/`), differential
+  against the Python rule for stale older pages, and counts the listeners
+  each request leaves (none once `htmx:afterRequest` has fired). Opt-in,
+  `uv run pytest -m js --no-cov`, skipped without node.
+- **A deep Hypothesis profile**: `GREGOREO_HYPOTHESIS=deep` runs every
+  deepened machine at 300 examples or more, random, with no deadline. The
+  fast gate stays at a few dozen examples per machine, so it stays a gate
+  run before each commit; a rare interleaving found at 300 and not at 25
+  is what the deep run is for.
+- **The pre-PR gate** is the fast gate (100% branch coverage, with and
+  without the fuzz file), `-m process`, `-m js`, and the deep run.
+
+## Consequences
+
+- A heavy page view, a cold chart or a failing reader can't delay or stop
+  alerting: `query` shares no process, lock or file handle mode with
+  `ingest`.
+- `query` folds the whole audit at start, which grows with the shard's
+  life (the audit is never deleted); answers are served meanwhile, true as
+  of their `lsn`, with `caught_up` false. Bounding the fold is a later
+  project, with checkpoints of the view or the hash-linked audit chunks
+  (ADR 0031's amendment).
+- The view holds every entry it shows in RAM. Positions are kept beside
+  each entry so a later layer can hold only positions and read a page of
+  entries back from the file.
+- A refold of the series cache (after the reader slept past a retention)
+  runs inside its poll, on the poller, and competes for the GIL with the
+  readers: the stream's events wait meanwhile. Accepted for the Python
+  reference; rare.
+- A chart of a new series in an uncompacted `.seg` under a budget smaller
+  than the segment decodes the whole segment (a `.seg` has no index);
+  compaction bounds it.
+- Definitions come only from a matching `--config` until a fact records
+  them; a dead check's definition is "not recorded" unless the config
+  given still defines that very identity.
+- A drop's closing is stamped in wall time (the TTL drop is decided by the
+  wall clock at a roll, a temporary exception, ADR 0032's amendment):
+  such a fact is *placed* on a data-time axis, never plotted at its own
+  time.
+- Pending and near-misses are not shown until their facts exist.
+- `query`'s pages and API have no authentication: 127.0.0.1 by default.
