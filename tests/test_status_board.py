@@ -589,6 +589,38 @@ def test_no_two_event_marks_overprint(board):
                 assert any(title in t for t in titles), (alert["check"], title, titles)
 
 
+def assert_no_event_mark_clipped(strip: Node, said: str) -> None:
+    """Each event mark's glyph lies inside its strip: its text's x, and x plus
+    a glyph's width, within the viewBox."""
+    width = view_box(strip)[2]
+    for mark in event_marks(strip):
+        for text in mark.tagged("text"):
+            x = float(text.attrs["x"])
+            assert x >= 0 and x + GLYPH_WIDTH <= width + 0.05, (said, x, width)
+
+
+def test_no_event_mark_is_clipped(board):
+    """Glyphs that would overprint are nudged right, a glyph's width each: a
+    run of them at the window's right edge must not be pushed past the
+    strip's edge, where the SVG cuts it off. On the board's strips, and on
+    the alert with most events drawn with every event at its right edge
+    (a window that ends at its first event: each is clamped there)."""
+    from gregoreo.application.pages import CHART_WIDTH, PHONE_WIDTH
+    from gregoreo.application.strips import episode_strip, events, placed
+
+    for alert in board.alerts:
+        for strip in strips(tree(alert["html"]).by_id("strip")):
+            assert_no_event_mark_clipped(strip, alert["check"])
+    e = max((a["evidence"] for a in board.alerts), key=lambda e: len(events(e, placed(e), {})))
+    times = [t for t, _, _, _, _ in events(e, placed(e), {})]
+    assert len(times) >= 3, times
+    end = min(times)
+    for width in (CHART_WIDTH, PHONE_WIDTH):
+        strip = tree(episode_strip(e, end - 60_000, end, width)).tagged("svg")[0]
+        assert len(event_marks(strip)) == len(times)
+        assert_no_event_mark_clipped(strip, f"right edge at {width}")
+
+
 def test_the_server_writes_every_plotted_points_time_and_value(board):
     """For the hover readout: each series line carries `data-t` and `data-v`,
     one per vertex, and each pair is a sample of the chart's answer."""
@@ -971,11 +1003,30 @@ def test_a_phone_gets_a_chart_laid_out_for_its_width(board):
             assert min(font_sizes(svg)) * scale >= MIN_TEXT, font_sizes(svg)
 
 
+def wide_marble(node: Node) -> bool:
+    """A wide marble diagram: `svg.marbles` in a `figure.marble.wide`."""
+    return (
+        node.tag == "svg"
+        and "marbles" in node.classes()
+        and node.parent is not None
+        and {"marble", "wide"} <= set(node.parent.classes())
+    )
+
+
 def test_nothing_is_fixed_wider_than_a_phone(board):
+    """No fixed width past a phone's, but a wide marble diagram's: its `width`
+    draws its FONT at the page's 13 px (552 px at twelve columns). It is
+    never wider than its box (`max-width: 100%`), and a phone never shows
+    it: a phone shows `.narrow`, the `data-phone` layout, only."""
     for html in board.pages():
         for node in tree(html).walk():
             if node.inside(lambda n: n.tag == "svg"):
                 continue
+            if wide_marble(node):
+                assert "data-phone" not in node.attrs, node.attrs
+                continue
+            if node.tag == "svg" and "data-phone" in node.attrs:
+                assert "narrow" in node.parent.classes(), node.parent.classes()
             width = node.attrs.get("width")
             if width is not None and not width.endswith("%"):
                 assert float(width) <= PHONE, (node.tag, width)
@@ -986,6 +1037,20 @@ def test_nothing_is_fixed_wider_than_a_phone(board):
             assert int(px) <= PHONE, (head, prop, px)
         for columns in re.findall(r"grid-template-columns\s*:\s*([^;]+)", body):
             assert sum(int(n) for n in re.findall(r"(\d+)px", columns)) <= PHONE, (head, columns)
+    rules = [(head, body) for head, body in css_blocks(CSS.read_text())]
+    phone = [
+        (head[-1], body) for head, body in rules if not any("min-width" in h for h in head[:-1])
+    ]
+    wide = [(head[-1], body) for head, body in rules if any("min-width" in h for h in head[:-1])]
+    hidden = r"display\s*:\s*none"
+    assert any(sel == ".wide" and re.search(hidden, body) for sel, body in phone), (
+        "a phone shows .wide"
+    )
+    assert any(sel == ".narrow" and re.search(hidden, body) for sel, body in wide), (
+        ".narrow on wide"
+    )
+    capped = [body for sel, body in phone if sel == ".marble.wide svg.marbles"]
+    assert any(re.search(r"(?<![-\w])max-width\s*:\s*100%", body) for body in capped), capped
 
 
 # Live updates: the row, the banner and the counts move together.
