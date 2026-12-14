@@ -53,7 +53,7 @@ from collections.abc import Mapping
 from gregoreo.application.facts import Json
 from gregoreo.application.page_parts import alert_href, icon
 from gregoreo.application.status_json import iso_time
-from gregoreo.application.svg import BACKGROUND, GREEN, MUTED, ORANGE, PANEL, RED, TEXT, _n, esc
+from gregoreo.application.svg import BACKGROUND, GREEN, MUTED, ORANGE, PANEL, RED, TEXT, esc, px
 from gregoreo.domain.checks.base import CheckState
 from gregoreo.domain.checks.debounce import Duration, Samples
 from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
@@ -329,10 +329,10 @@ def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> st
     # characters at 0.6 em, the page's monospace, + 8), drawn so FONT is the
     # page's 13 px: stretched to its container, it drew 26 to 30 px text. A
     # phone's at least WIDTH, stretched to 343 px: its text 11 px.
-    columns = LABELS + slots * SLOT + 8
+    stream_width = LABELS + slots * SLOT + 8
     text = math.ceil(24 + len(operator) * FONT * 0.6)
-    width = max(columns, WIDTH) if phone else max(columns, text)
-    size = "100%" if phone else _n(width * PAGE_TEXT / FONT)
+    width = max(stream_width, WIDTH) if phone else max(stream_width, text)
+    size = "100%" if phone else px(width * PAGE_TEXT / FONT)
     x_of = {}
     slot = 0
     for k, i in enumerate(shown):
@@ -347,7 +347,7 @@ def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> st
         f'<title id="{ident}-title">{"opening" if name == "open" else "resolving"},'
         f" sample by sample: {esc(' · '.join(spec))}</title>",
         f'<rect width="{width}" height="{HEIGHT}" fill="{PANEL}"/>',
-        f'<rect class="edge" x="{_n(x_of[edge] - SLOT / 2)}" y="24" width="{SLOT}"'
+        f'<rect class="edge" x="{px(x_of[edge] - SLOT / 2)}" y="24" width="{SLOT}"'
         f' height="{HEIGHT - 24}" fill="{BACKGROUND}"/>',
     ]
     for row in ("value", "count", "phase", "notify"):
@@ -357,7 +357,7 @@ def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> st
         f'<rect class="operator" x="8" y="{ROWS_Y["box"]}" width="{width - 16}"'
         f' height="34" fill="{BACKGROUND}" stroke="{MUTED}"/>'
         f'<text x="16" y="{ROWS_Y["box"] + 23}" fill="{TEXT}">{esc(operator)}</text>'
-        f'<text class="edge-label" x="{_n(x_of[edge])}" y="{ROWS_Y["edge"] + 6}"'
+        f'<text class="edge-label" x="{px(x_of[edge])}" y="{ROWS_Y["edge"] + 6}"'
         f' fill="{TEXT}" text-anchor="middle">{after}</text>'
     )
     for k, i in enumerate(shown):
@@ -383,7 +383,7 @@ def _stream(check: ThresholdCheck, folded, shown, x_of, width: int) -> list[str]
     ends = [x_of[shown[k]] + SLOT * 0.35 for k in breaks] + [width - 8]
     y = ROWS_Y["stream"]
     return [
-        f'<line class="stream" x1="{_n(a)}" y1="{y}" x2="{_n(b)}" y2="{y}" stroke="{MUTED}"/>'
+        f'<line class="stream" x1="{px(a)}" y1="{y}" x2="{px(b)}" y2="{y}" stroke="{MUTED}"/>'
         for a, b in zip(starts, ends, strict=True)
     ]
 
@@ -394,8 +394,8 @@ def _elided(cut: int, x: float, step: int) -> list[str]:
     return [
         f'<g class="elided" data-elided="{cut}" data-step="{step}"><title>{cut} samples'
         " not shown</title>"
-        f'<circle cx="{_n(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{PANEL}" stroke="{MUTED}"/>'
-        f'<text x="{_n(x)}" y="{ROWS_Y["value"]}" fill="{MUTED}" text-anchor="middle">'
+        f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{PANEL}" stroke="{MUTED}"/>'
+        f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{MUTED}" text-anchor="middle">'
         f"…{cut}</text></g>"
     ]
 
@@ -412,14 +412,14 @@ def _marks(column: Json, step: int, x: float) -> str:
     tip += f" · LSN {lsn} decision {column['notify']}" if lsn is not None else ""
     ring, edge_colour, glyph = PHASE_LOOK[column["phase"]]
     marks = (
-        f'<text x="{_n(x)}" y="{ROWS_Y["value"]}" fill="{TEXT}" text-anchor="middle">'
+        f'<text x="{px(x)}" y="{ROWS_Y["value"]}" fill="{TEXT}" text-anchor="middle">'
         f"{esc(shown)}</text>"
-        f'<circle cx="{_n(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{fill}" stroke="{BACKGROUND}"/>'
-        f'<text x="{_n(x)}" y="{ROWS_Y["count"] + 6}" fill="{TEXT}" text-anchor="middle">'
+        f'<circle cx="{px(x)}" cy="{ROWS_Y["stream"]}" r="9" fill="{fill}" stroke="{BACKGROUND}"/>'
+        f'<text x="{px(x)}" y="{ROWS_Y["count"] + 6}" fill="{TEXT}" text-anchor="middle">'
         f"{esc(column['count'])}</text>"
-        f'<circle cx="{_n(x)}" cy="{ROWS_Y["phase"]}" r="11" fill="{ring}" stroke="{edge_colour}"'
+        f'<circle cx="{px(x)}" cy="{ROWS_Y["phase"]}" r="11" fill="{ring}" stroke="{edge_colour}"'
         ' stroke-width="2"/>'
-        f'<text x="{_n(x)}" y="{ROWS_Y["notify"] + 6}" fill="{NOTIFY_COLOURS[column["notify"]]}"'
+        f'<text x="{px(x)}" y="{ROWS_Y["notify"] + 6}" fill="{NOTIFY_COLOURS[column["notify"]]}"'
         f' text-anchor="middle">{esc(column["notify"])}</text>'
     )
     # A decision links to its fact: on this page, or on its neighbour
@@ -431,6 +431,6 @@ def _marks(column: Json, step: int, x: float) -> str:
     lsn_attr = f' data-lsn="{lsn}"' if lsn is not None else ""
     return (
         f'<g class="col" data-step="{step}"{data}{lsn_attr}><title>{esc(tip)}</title>'
-        f'{linked}<text class="glyph" x="{_n(x)}" y="{ROWS_Y["phase"] + 6}" fill="{TEXT}"'
+        f'{linked}<text class="glyph" x="{px(x)}" y="{ROWS_Y["phase"] + 6}" fill="{TEXT}"'
         f' text-anchor="middle">{glyph}</text></g>'
     )

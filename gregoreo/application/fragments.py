@@ -55,6 +55,7 @@ from gregoreo.application.page_parts import (
     check_name,
     document,
     fact_row,
+    firing_html,
     group_text,
     header,
     icon,
@@ -67,9 +68,7 @@ from gregoreo.application.svg import esc
 from gregoreo.application.timeline_html import (
     blocks,
     more_button,
-    timeline_more,
     timeline_page,
-    timeline_rows,
     timeline_section,
 )
 from gregoreo.domain.audit import (
@@ -86,23 +85,16 @@ from gregoreo.domain.episodes import Position
 from gregoreo.domain.shard_view import ShardView
 
 __all__ = [
-    "BARE",
-    "PAGE_RENDERERS",
     "PAGE_ROWS",
     "Assets",
-    "alert_href",
-    "check_href",
     "delta_fragments",
-    "fact_row",
     "page_model",
     "page_renderers",
     "problem_count",
     "reader_event",
     "reset_fragments",
     "shard_page",
-    "timeline_more",
     "timeline_page",
-    "timeline_rows",
     "unknown",
 ]
 
@@ -213,10 +205,14 @@ def check_rows(view: ShardView, alerts: Sequence[Json], definition: Definition) 
     return rows
 
 
-def board_model(view: ShardView, definition: Definition = unknown) -> Json:
+def board_model(
+    view: ShardView, definition: Definition = unknown, newest: int | None = None
+) -> Json:
     """What the board's sections show (all but the timeline), as of the view's
     LSN: the shard answer, the open alerts' rows, each open problem with its
-    answer and its fact (for its wall time), and the checks' rows."""
+    answer and its fact (for its wall time), the notifications owed, the
+    checks' rows, and `newest`, the newest sample time the log holds (where
+    an open alert's FIRING ends; None: not said)."""
     answer = shard(view)
     alerts = board_alerts(view, answer, definition)
     return {
@@ -224,13 +220,18 @@ def board_model(view: ShardView, definition: Definition = unknown) -> Json:
         "shard": answer,
         "alerts": alerts,
         "problems": list(zip(answer["problems"], view.problems(), strict=True)),
+        "owed": view.owed(),
+        "newest": newest,
         "checks": check_rows(view, alerts, definition),
     }
 
 
-def page_model(view: ShardView, definition: Definition = unknown) -> Json:
+def page_model(
+    view: ShardView, definition: Definition = unknown, newest: int | None = None
+) -> Json:
     """What the shard page shows, as of the view's LSN."""
-    return {**board_model(view, definition), "timeline": timeline(view, None, PAGE_ROWS)}
+    model = board_model(view, definition, newest)
+    return {**model, "timeline": timeline(view, None, PAGE_ROWS)}
 
 
 # The header.
@@ -263,11 +264,22 @@ def _troubles(reader: Json) -> list[str]:
     ]
 
 
+def _doubts(reader: Json) -> list[str]:
+    return [
+        f"{what} could not be read ({reader[key]}); retrying"
+        for key, what in (("audit_doubt", "audit.log"), ("series_doubt", "the series log"))
+        if reader[key] is not None
+    ]
+
+
 def reader_status(reader: Json) -> str:
     """The header's word on how this process follows the shard: caught up,
-    catching up, or stopped (its why is the banner, `log_banner`)."""
+    catching up, retrying a read that failed, or stopped (the why of either
+    is the banner, `log_banner`)."""
     if _troubles(reader):
         return f'<span id="reader" class="reader degraded">{icon("file-warning")}stopped</span>'
+    if _doubts(reader):
+        return f'<span id="reader" class="reader behind">{icon("hourglass")}retrying</span>'
     if reader["caught_up"]:
         return f'<span id="reader" class="reader ok">{icon("check")}caught up</span>'
     return f'<span id="reader" class="reader behind">{icon("hourglass")}catching up</span>'
@@ -290,6 +302,15 @@ def log_banner(reader: Json) -> str:
         if lines
         else ""
     )
+    # A read retried each poll (an OSError, never believed: second_look.py) is
+    # no problem of the board's, but its why is said while it lasts.
+    retried = "".join(f'<div class="err">{esc(t)}</div>' for t in _doubts(reader))
+    banner += (
+        f'<div class="banner retrying" data-doubt="">'
+        f'<div class="what">{icon("hourglass")}reading again</div>{retried}</div>'
+        if retried
+        else ""
+    )
     return f'<div id="reader-problem">{banner}</div>'
 
 
@@ -298,8 +319,10 @@ def log_banner(reader: Json) -> str:
 
 def problems_section(model: Json) -> str:
     """The open problems, oldest first, as banners, each with its impact: the
-    open alerts a failing delivery left not notified, or the ones a
-    quarantine froze, counted from the same rows `#open-alerts` lists."""
+    notifications a failing delivery owes (the view's count, over open and
+    closed episodes alike: an alert that resolved with nobody told is owed
+    too), or the open alerts a quarantine froze, counted from the same rows
+    `#open-alerts` lists."""
     alerts = model["alerts"]
     banners = []
     for answer, problem in model["problems"]:
@@ -307,12 +330,13 @@ def problems_section(model: Json) -> str:
         key = f' data-key="p-{esc(answer["id"])}"'
         error = f'<div class="err">{esc(answer["error"])}</div>'
         if answer["kind"] == "delivery_failing":
-            waiting = sum(1 for a in alerts if not a["notified"])
+            owed = model["owed"]
             banners.append(
                 f'<div class="banner failing" data-problem="delivery_failing"{key}'
-                f' data-not-notified="{waiting}">'
+                f' data-owed="{owed}">'
                 f'<div class="what">{icon("bell-off")}delivery failing</div>'
-                f'<div class="impact"><b>{waiting}</b> not notified</div>'
+                f'<div class="impact"><b>{owed}</b> notification{"" if owed == 1 else "s"}'
+                " owed</div>"
                 f'<div class="since">since {since}</div>{error}'
                 f'<a class="act" href="#f-{esc(answer["since"]["lsn"])}">'
                 f"LSN {esc(answer['since']['lsn'])}</a></div>"
@@ -393,10 +417,11 @@ def told_html(notified: bool) -> str:
     )
 
 
-def open_alerts(alerts: Sequence[Json]) -> str:
+def open_alerts(alerts: Sequence[Json], newest: int | None = None) -> str:
     """The open alerts, oldest first (the first is often the cause): FIRING, or
     FROZEN while its check's quarantine holds it; its value against its
-    threshold; since when; and whether anyone was told."""
+    threshold; since when, and how long it has fired up to `newest`; and
+    whether anyone was told."""
     rows = []
     for alert in alerts:
         opened = alert["opened"]
@@ -409,7 +434,8 @@ def open_alerts(alerts: Sequence[Json]) -> str:
             f" · {esc(screen_text(group_text(alert['group'])))}</a></div>"
             f'<div class="state">{badge(state)}</div>'
             f'<div class="value">{esc(_value_text(opened, alert["threshold"]))}</div>'
-            f'<div class="since">{time_html(opened["at"], opened["clock"])}</div>'
+            f'<div class="since">{time_html(opened["at"], opened["clock"])}'
+            f" {firing_html(opened, None, newest)}</div>"
             f"{told_html(alert['notified'])}</li>"
         )
     body = (
@@ -436,7 +462,8 @@ def shard_page(model: Json, reader: Json, position: str, assets: Assets = BARE) 
         )
         + f'<main class="board">{problems_section(model)}{log_banner(reader)}'
         f"{checks_section(model['checks'])}"
-        f"{open_alerts(model['alerts'])}{timeline_section(model['timeline'])}</main>"
+        f"{open_alerts(model['alerts'], model['newest'])}"
+        f"{timeline_section(model['timeline'])}</main>"
         # Two swappers: the board's deltas run as a view transition (a row
         # that moves is seen moving, shard.css); the reader's state, every few
         # seconds while catching up, swaps without one: nothing on the board
@@ -511,15 +538,15 @@ def _timeline_delta(view: ShardView, new: list[str]) -> list[str]:
     return parts
 
 
-def _board(view: ShardView, definition: Definition) -> list[str]:
+def _board(view: ShardView, definition: Definition, newest: int | None) -> list[str]:
     """The board's sections, rendered from the view as it is: the banners and
     their count, the checks, the open alerts."""
-    model = board_model(view, definition)
+    model = board_model(view, definition, newest)
     return [
         _oob(problems_section(model)),
         _oob(problem_count(model["shard"])),
         _oob(checks_section(model["checks"])),
-        _oob(open_alerts(model["alerts"])),
+        _oob(open_alerts(model["alerts"], model["newest"])),
     ]
 
 
@@ -527,6 +554,7 @@ def delta_fragments(
     view: ShardView,
     rows: Sequence[tuple[tuple[int, int], AuditEntry]],
     definition: Definition = unknown,
+    newest: int | None = None,
 ) -> str:
     """The `delta` event: the board's sections when `rows` (the entries folded
     since the client's position) can have moved them (`_BOARD`), rendered
@@ -534,7 +562,7 @@ def delta_fragments(
     prepended."""
     parts = [_oob(lsn_fragment(view.lsn))]
     if any(isinstance(entry, _BOARD) for _, entry in rows):
-        parts += _board(view, definition)
+        parts += _board(view, definition, newest)
     new = [
         fact_row(fact(entry, Position(*position)), f"f-{entry.lsn}")
         for position, entry in reversed(rows)
@@ -545,9 +573,11 @@ def delta_fragments(
     return "".join(parts)
 
 
-def reset_fragments(view: ShardView, definition: Definition = unknown) -> str:
+def reset_fragments(
+    view: ShardView, definition: Definition = unknown, newest: int | None = None
+) -> str:
     """The `reset` event: every section the stream keeps, whole."""
-    model = page_model(view, definition)
+    model = page_model(view, definition, newest)
     return "".join(
         _oob(fragment)
         for fragment in (
@@ -555,7 +585,7 @@ def reset_fragments(view: ShardView, definition: Definition = unknown) -> str:
             problem_count(model["shard"]),
             problems_section(model),
             checks_section(model["checks"]),
-            open_alerts(model["alerts"]),
+            open_alerts(model["alerts"], model["newest"]),
             timeline_section(model["timeline"]),
         )
     )
@@ -567,15 +597,18 @@ def reader_event(reader: Json) -> str:
     return _oob(reader_status(reader)) + _oob(log_banner(reader))
 
 
-def page_renderers(definition: Definition = unknown) -> dict[str, Callable]:
+def page_renderers(
+    definition: Definition = unknown, newest: Callable[[], int | None] = lambda: None
+) -> dict[str, Callable]:
     """What `query`'s stream sends, as the page swaps it (LiveShard's renderers),
-    with `definition` for the alert rows' thresholds."""
+    with `definition` for the alert rows' thresholds and `newest` for how
+    long they have fired (the series log's newest sample time, asked at
+    each render, as a fresh page asks it)."""
     return {
-        "render_delta": lambda view, rows: delta_fragments(view, rows, definition),
-        "render_reset": lambda view: reset_fragments(view, definition),
+        "render_delta": lambda view, rows: delta_fragments(view, rows, definition, newest()),
+        "render_reset": lambda view: reset_fragments(view, definition, newest()),
         "render_reader": reader_event,
     }
 
 
-PAGE_RENDERERS = page_renderers()
 """The renderers without definitions (no config)."""

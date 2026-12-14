@@ -178,6 +178,9 @@ class PolledLog(SeriesLog, Protocol):
     @property
     def problem(self) -> str | None: ...
 
+    @property
+    def doubt(self) -> str | None: ...
+
     def poll(self) -> None: ...
 
     @property
@@ -371,6 +374,8 @@ class LiveShard:
             "audit_problem": self._explorer.problem,
             "series_problem": self._series.problem,
             "poller_failure": self._poller_failure,
+            "audit_doubt": self._explorer.doubt,
+            "series_doubt": self._series.doubt,
         }
 
     def _note_reader(self) -> None:
@@ -404,6 +409,11 @@ class LiveShard:
     def check(self, name: str) -> Json | None:
         with self._lock:
             return check(self._explorer.view, name, self._explorer.definition)
+
+    def owed_episodes(self, name: str) -> set[int]:
+        """The opening LSNs of the check's episodes with a notification owed."""
+        with self._lock:
+            return self._explorer.view.owed_episodes(name)
 
     def alert(self, name: str, group_key: str, opening_lsn: int) -> Json | None:
         with self._lock:

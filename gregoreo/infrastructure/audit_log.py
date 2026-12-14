@@ -646,9 +646,6 @@ class AuditScanner:
             )
 
 
-_Scanner = AuditScanner  # the name the tests and older callers use
-
-
 class AuditLog:
     """audit.log over a RecordFile: recovered, appended to, read; never deleted.
 
@@ -670,7 +667,7 @@ class AuditLog:
         """Read and check every record; torn tails stay for `finish` to cut.
 
         WalCorrupted for a header of another log or none, a record we never
-        write, or entries out of order (see _Scanner). A write whose last
+        write, or entries out of order (see AuditScanner). A write whose last
         record is missing may end the file: a crash between its records,
         torn like a torn record, which `finish` cuts.
         """

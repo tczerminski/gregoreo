@@ -77,15 +77,16 @@ class LogFeed(Protocol):
     `LogMoved` for a file gone, `LogRefused` for anything else that fails, and
     may run on other threads than `poll`'s, at the same time.
 
-    Optional, read with `getattr(feed, "doubt", None)`: `doubt`, the verdict
-    of the last poll that stopped short on a failure not believed yet (None
-    once a poll reads to the end). Optional so a feed that never fails
-    (the cache's scripted tests) needn't say so; not a member here, since a
-    Protocol member is required of every feed.
+    `doubt` is the verdict of the last poll that stopped short on a failure
+    not believed (infrastructure/second_look.py), None once a poll reads to
+    the end: part of the contract, so the cache never guesses it.
     """
 
     @property
     def problem(self) -> str | None: ...
+
+    @property
+    def doubt(self) -> str | None: ...
 
     def poll(self) -> Iterator[Change]: ...
 

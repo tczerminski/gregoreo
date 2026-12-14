@@ -46,7 +46,7 @@ def group_key(labels: Labels) -> str:
 @dataclass(frozen=True, slots=True)
 class Position:
     """Where an entry held by the view is in audit.log: `offset`, the offset of
-    the write it came in (AuditFollower.last_offsets), and `index`, its place
+    the write it came in (its reader says the offset of each write), and `index`, its place
     in that write (entries of one write share an offset). `also_at`: for a
     delivery, the (offset, index) of each Delivered entry that repeated it
     (at least once: it was sent again), oldest first; empty otherwise.

@@ -103,12 +103,7 @@ from gregoreo.application.chart import (
     series_selected,
 )
 from gregoreo.application.series_feed import Block, Change, Columns, LogFeed, Reset
-
-# Cataloged and Rolled, changes a feed gives (folded in series_state.py), are
-# named here too, beside Reset: the alias to the same name marks a re-export.
-from gregoreo.application.series_feed import Cataloged as Cataloged
-from gregoreo.application.series_feed import Rolled as Rolled
-from gregoreo.application.series_state import _block_bytes, _Cold, _columns_bytes, _State
+from gregoreo.application.series_state import Cold, State, block_bytes, columns_bytes
 from gregoreo.application.single_flight import Flights
 
 DEFAULT_CACHE_BYTES = 256 << 20
@@ -154,16 +149,21 @@ class SeriesCache:
         # The feed's `doubt` as of the last poll (series_feed.py): set with the
         # state, under the lock, so a read sees the two of one poll.
         self._doubt: str | None = None
-        self._state = _State(cache_bytes)
+        self._state = State(cache_bytes)
         # Loads under way, by (state, segment, what): what is the series of a
         # `.seg` read in part, a `.col`'s block place, "head", or None for a
         # segment's own load.
-        self._flights: Flights[tuple[_State, int, object]] = Flights()
+        self._flights: Flights[tuple[State, int, object]] = Flights()
 
     @property
     def problem(self) -> str | None:
         """Why the feed stopped following (sticky), None while it follows."""
         return self._problem
+
+    @property
+    def doubt(self) -> str | None:
+        """The feed's doubt as of the last poll (series_feed.py), else None."""
+        return self._doubt
 
     @property
     def newest(self) -> int | None:
@@ -184,7 +184,7 @@ class SeriesCache:
         for `beyond_retention`: outside the budget, bounded by two segments."""
         with self._lock:
             state = self._state
-            held = sum(_columns_bytes(c) for hot in state.hot.values() for c in hot.series.values())
+            held = sum(columns_bytes(c) for hot in state.hot.values() for c in hot.series.values())
             if state.lost is not None:
                 held += sys.getsizeof(state.lost[1]) + len(state.lost[1]) * 2 * 32
             return held
@@ -204,7 +204,7 @@ class SeriesCache:
             pending: list[Change] = []
             for change in self._feed.poll():
                 if isinstance(change, Reset):
-                    aside, pending = _State(self._state.budget), []
+                    aside, pending = State(self._state.budget), []
                 elif aside is not None:
                     aside.apply(change)
                 else:
@@ -215,18 +215,19 @@ class SeriesCache:
                 for change in pending:
                     self._state.apply(change)
                 self._problem = self._feed.problem
-                self._doubt = getattr(self._feed, "doubt", None)
+                self._doubt = self._feed.doubt
 
-    def _keep(self, state: _State, segment: int, keep: Callable[[], None]) -> None:
-        """Hold what a read loaded, unless the log moved past it meanwhile: a
-        state swapped out, or the segment's retention."""
+    def _keep(self, state: State, segment: int, keep: Callable[[], None]) -> None:
+        """Hold what a read loaded, unless the segment's retention came meanwhile.
+        A state swapped out meanwhile may take it too: nothing references that
+        state but the read that holds it, so the keep is unobservable."""
         with self._lock:
-            if self._state is state and segment in state.manifest:
+            if segment in state.manifest:
                 keep()
 
     # Reading: the SeriesLog port.
 
-    def _check(self) -> tuple[_State, int]:
+    def _check(self) -> tuple[State, int]:
         if self._problem is not None:
             raise LogRefused(self._problem)
         if self._state.active is None:
@@ -254,6 +255,7 @@ class SeriesCache:
         """
         with self._lock:
             state, active = self._check()
+            doubt = self._doubt
             hot = list(state.hot.values())
             matches = series_selected(
                 itertools.chain(state.catalog_definitions, *(h.definitions for h in hot)),
@@ -261,7 +263,7 @@ class SeriesCache:
                 selector,
                 as_of_lsn,
             )
-            if not matches and self._doubt is not None:
+            if not matches and doubt is not None:
                 # The last poll stopped short of a failure it doesn't believe
                 # yet: a series defined past it is not held, so "no series"
                 # could be false. Options were believing the first failure
@@ -271,7 +273,7 @@ class SeriesCache:
                 # note, not a refusal's (chart.py, `LogInDoubt`). A series
                 # that is held answers what is held.
                 raise LogInDoubt(
-                    f"the series log could not be read on the last poll ({self._doubt}); "
+                    f"the series log could not be read on the last poll ({doubt}); "
                     "it is read again on the next one"
                 )
             if len(matches) != 1:
@@ -301,13 +303,21 @@ class SeriesCache:
         lost_up_to = None
         if oldest > 0:
             lost_up_to = self._last_timestamps(state, oldest, oldest_compacted).get(series_id)
-        return SeriesPass((labels,), tuple(points), lost_up_to, {})
+        # A held series answers what is held, with why it may end short: a page
+        # is a snapshot, and a chart drawn in the doubt stays on screen.
+        note = None
+        if doubt is not None:
+            note = (
+                f"the series log could not be read on the last poll ({doubt});"
+                " the chart may end short"
+            )
+        return SeriesPass((labels,), tuple(points), lost_up_to, {}, note)
 
-    def _entry(self, state: _State, segment: int, compacted: bool, series_id: int) -> _Cold:
+    def _entry(self, state: State, segment: int, compacted: bool, series_id: int) -> Cold:
         """The segment's entry, from the LRU, or loaded once and kept: a `.col`'s
         index, a `.seg` whole when it fits the budget, else its one series."""
 
-        def load() -> _Cold:
+        def load() -> Cold:
             # Looked up as the load's leader, not before: a load that ended
             # between a look and becoming leader has kept what it read.
             with self._lock:
@@ -316,22 +326,22 @@ class SeriesCache:
                 return found
             if compacted:
                 blocks = self._feed.blocks(segment)
-                size = sum(_block_bytes(b) for found in blocks.values() for b in found)
-                entry = _Cold(blocks=blocks, size=size)
+                size = sum(block_bytes(b) for found in blocks.values() for b in found)
+                entry = Cold(blocks=blocks, size=size)
             else:
                 whole = state.fits(segment)
                 series = dict(self._feed.columns(segment, None if whole else {series_id}))
                 if not whole:
                     # Its absence too: a series not in the segment isn't read again.
                     series.setdefault(series_id, _NO_SAMPLES)
-                entry = _Cold(series, whole, size=sum(map(_columns_bytes, series.values())))
+                entry = Cold(series, whole, size=sum(map(columns_bytes, series.values())))
             self._keep(state, segment, lambda: state.insert(segment, entry))
             return entry
 
         return self._flights.once((state, segment, None), load)
 
     def _cold_window(
-        self, state: _State, segment: int, compacted: bool, series_id: int, start: int, end: int
+        self, state: State, segment: int, compacted: bool, series_id: int, start: int, end: int
     ) -> tuple[list, int | None]:
         """A cold segment's samples of the series in the window, and its newest
         time of the series: from the LRU, or read through the feed and kept.
@@ -365,7 +375,7 @@ class SeriesCache:
             points += _window(columns, start, end)[0]
         return points, blocks[-1].max_ts if blocks else None
 
-    def _grow(self, state: _State, segment: int, entry: _Cold, add: Callable[[], int]) -> None:
+    def _grow(self, state: State, segment: int, entry: Cold, add: Callable[[], int]) -> None:
         """Add to an entry still in the LRU (`add` returns the bytes it added)."""
 
         def keep() -> None:
@@ -378,7 +388,7 @@ class SeriesCache:
 
         self._keep(state, segment, keep)
 
-    def _series(self, state: _State, segment: int, entry: _Cold, series_id: int) -> Columns:
+    def _series(self, state: State, segment: int, entry: Cold, series_id: int) -> Columns:
         """One more series of a `.seg` read in part (its absence kept too)."""
         assert entry.series is not None
         # Looked up again as the leader: a load for it may have ended and kept
@@ -392,12 +402,12 @@ class SeriesCache:
         def add() -> int:
             assert entry.series is not None
             entry.series[series_id] = columns
-            return _columns_bytes(columns)
+            return columns_bytes(columns)
 
         self._grow(state, segment, entry, add)
         return columns
 
-    def _block(self, state: _State, segment: int, entry: _Cold, block: Block) -> Columns:
+    def _block(self, state: State, segment: int, entry: Cold, block: Block) -> Columns:
         with self._lock:  # looked up again as the leader, as `_series` does
             found = entry.decoded.get((block.offset, block.within))
         if found is not None:
@@ -406,12 +416,12 @@ class SeriesCache:
 
         def add() -> int:
             entry.decoded[(block.offset, block.within)] = columns
-            return _columns_bytes(columns)
+            return columns_bytes(columns)
 
         self._grow(state, segment, entry, add)
         return columns
 
-    def _last_timestamps(self, state: _State, oldest: int, compacted: bool) -> Mapping[int, int]:
+    def _last_timestamps(self, state: State, oldest: int, compacted: bool) -> Mapping[int, int]:
         """The oldest retained segment's snapshot's newest time per series: read
         once per oldest segment (a retention changes it), then from memory."""
         with self._lock:

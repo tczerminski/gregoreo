@@ -31,6 +31,9 @@ class AuditSource(Protocol):
     @property
     def problem(self) -> str | None: ...
 
+    @property
+    def doubt(self) -> str | None: ...
+
     def poll(self, max_writes: int | None = None) -> list[AuditEntry]: ...
 
 
@@ -75,6 +78,11 @@ class Explorer:
     @property
     def problem(self) -> str | None:
         return self._source.problem
+
+    @property
+    def doubt(self) -> str | None:
+        """Why the last read stopped short, while it is retried (the source's)."""
+        return self._source.doubt
 
     @property
     def caught_up(self) -> bool:

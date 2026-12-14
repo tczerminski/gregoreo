@@ -274,7 +274,9 @@ def _html(text: str) -> Reply:
 
 def _page(live: LiveShard) -> Reply:
     """The shard page, rendered at the position its stream then starts from."""
-    model, reader, position = live.snapshot(lambda view: page_model(view, live.definition))
+    model, reader, position = live.snapshot(
+        lambda view: page_model(view, live.definition, live.newest())
+    )
     return _html(shard_page(model, reader, event_id(position), ASSETS))
 
 
@@ -293,7 +295,8 @@ def _check_page(live: LiveShard, name: str) -> Reply:
     found = live.check(name)
     if found is None:
         return _found(None, f"check named {name!r}")
-    return _html(check_page(found, ASSETS, newest=live.newest()))
+    owed = live.owed_episodes(name)
+    return _html(check_page(found, ASSETS, newest=live.newest(), owed=owed))
 
 
 def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:

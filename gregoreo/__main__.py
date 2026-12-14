@@ -129,6 +129,7 @@ from gregoreo.application.evidence import evidence
 from gregoreo.application.explorer import Explorer, config_definitions
 from gregoreo.application.fragments import page_renderers
 from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES
+from gregoreo.application.status_json import series_text
 from gregoreo.config import Config, load_config
 from gregoreo.domain.episodes import Episode
 from gregoreo.domain.labels import Labels
@@ -137,7 +138,6 @@ from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.infrastructure.http_ingest import serve
 from gregoreo.infrastructure.query_http import DEFAULT_PORT, serve_query
-from gregoreo.infrastructure.status import series_text
 from gregoreo.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.wal import WalCorrupted
 
@@ -357,8 +357,11 @@ def _query(args: argparse.Namespace, on_signal: Callable[[int, Any], object]) ->
     data = Path(args.data)
     with ExitStack() as opened:
         try:
-            # The page's cards read the config's thresholds, as its API does.
-            renderers = page_renderers(config_definitions(config).get)
+            # The page's cards read the config's thresholds, as its API does;
+            # its open alerts' FIRING ends at the live shard's newest sample,
+            # asked at each render (after `live` is bound: no render runs
+            # before a stream follows it).
+            renderers = page_renderers(config_definitions(config).get, lambda: live.newest())
             live = opened.enter_context(
                 open_live_shard(data, config, args.cache_bytes, **renderers)
             )

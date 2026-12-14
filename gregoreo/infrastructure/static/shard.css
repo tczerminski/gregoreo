@@ -186,6 +186,8 @@ figure.marble figcaption { display: flex; gap: 12px; align-items: center; color:
 /* At its own width (its FONT at the page's 13 px), never wider than its box. */
 .marble.wide svg.marbles { max-width: 100%; height: auto; }
 #definitions summary { cursor: pointer; }
+/* A pointer target: at least 24 px high (WCAG 2.2, target size). */
+summary { min-height: 24px; }
 
 button {
   background: var(--panel);

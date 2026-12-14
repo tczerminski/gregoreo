@@ -5,8 +5,10 @@ their spans are strips.py's (`history_spans`); this is how a table row
 draws them.
 """
 
+from bisect import bisect_left
+
 from gregoreo.application.strips import Span, history_spans
-from gregoreo.application.svg import STATE_LABELS, _n, esc, state_fill
+from gregoreo.application.svg import STATE_LABELS, esc, px, state_fill
 
 
 def reach(check: dict) -> tuple[int, int]:
@@ -75,6 +77,25 @@ def columns(spans: list[Span], lo: int, hi: int, count: int) -> list[tuple[int, 
     return out
 
 
+def transitions(check: dict, episodes: list[dict] | None = None) -> list[int]:
+    """The LSNs of the row's decisions (its TransitionEntries), sorted: each
+    episode's opening, and its closing by a sample or a drop (a removal is
+    no transition); for a whole check, also its own transitions outside
+    any episode. What a column's title counts: a column of one state may
+    hide a hundred flaps, and the count says so.
+
+    What it misses: a version change's FIRING announced again at the
+    removal's LSN is held inside the episode it continues, which the answer
+    summarises by its two ends only.
+    """
+    rows = check["episodes"] if episodes is None else episodes
+    found = [e["opened"]["lsn"] for e in rows]
+    found += [e["closed"]["lsn"] for e in rows if e["closed"] and e["closed"]["cause"] != "removed"]
+    if episodes is None:
+        found += [row["lsn"] for row in check["facts"] if row["kind"] == "transition"]
+    return sorted(found)
+
+
 def row_strip(
     check: dict, width: int, axis: tuple[int, int], episodes: list[dict] | None = None
 ) -> str:
@@ -105,10 +126,13 @@ def row_strip(
     spans, _, _ = history_spans({**check, "lsn": hi - 1}, episodes)
     history = width - NOW_CAP
     span = max(hi - lo, 1)
-    drawn = [
-        (history * (a - lo) / span, history * (b - lo) / span, f"LSN {a} to {b - 1}", state)
-        for a, b, state in columns(spans, lo, hi, COLUMNS)
-    ]
+    decided = transitions(check, episodes)
+    drawn = []
+    for a, b, state in columns(spans, lo, hi, COLUMNS):
+        n = bisect_left(decided, b) - bisect_left(decided, a)
+        counted = f" · {n} transition{'' if n == 1 else 's'}" if n else ""
+        where = f"LSN {a} to {b - 1}{counted}"
+        drawn.append((history * (a - lo) / span, history * (b - lo) / span, where, state))
     drawn.append((history, width, f"LSN {hi - 1} · the state now", spans[-1].kind))
     parts = [
         f'<svg class="strip lane" viewBox="0 0 {width} {ROW_HEIGHT}" width="100%"'
@@ -121,7 +145,7 @@ def row_strip(
         tall = _HEIGHTS[state]
         parts.append(
             f'<g class="seg s-{esc(state)}"><title>{esc(STATE_LABELS[state])} · {where}</title>'
-            f'<rect x="{_n(x0)}" y="{_n((ROW_HEIGHT - tall) / 2)}" width="{_n(x1 - x0)}"'
+            f'<rect x="{px(x0)}" y="{px((ROW_HEIGHT - tall) / 2)}" width="{px(x1 - x0)}"'
             f' height="{tall}" fill="{state_fill(state)}"/></g>'
         )
     parts.append("</svg>")

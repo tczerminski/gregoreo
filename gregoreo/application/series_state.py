@@ -39,12 +39,12 @@ from gregoreo.domain.snapshot import ManifestEntry
 _SERIES_OVERHEAD = sys.getsizeof((0, 0)) + sys.getsizeof(2**40) + 3 * 8
 
 
-def _columns_bytes(columns: Columns) -> int:
+def columns_bytes(columns: Columns) -> int:
     ts, values = columns
     return sys.getsizeof(ts) + sys.getsizeof(values) + _SERIES_OVERHEAD
 
 
-def _block_bytes(block: Block) -> int:
+def block_bytes(block: Block) -> int:
     # The entry, its seven ints (most past the small-int cache) and two
     # floats, and its place in its series' tuple.
     return sys.getsizeof(block) + 7 * sys.getsizeof(2**40) + 2 * sys.getsizeof(0.5) + 8
@@ -62,7 +62,7 @@ class _Hot:
 
 
 @dataclass
-class _Cold:
+class Cold:
     """A cold segment in the LRU: a `.seg`'s series (`series`; every one when
     `whole`, else those asked for so far), or a `.col`'s index (`blocks`) and
     the blocks decoded from it (`decoded`, by their place); `size`, the bytes
@@ -75,7 +75,7 @@ class _Cold:
     size: int = 0
 
 
-class _State:
+class State:
     """The log as the cache holds it at one poll: catalog, manifest, hot tail,
     LRU. A fold builds a new one aside; reads hold on to the one they began
     with, and keep nothing in one that was swapped out.
@@ -100,7 +100,7 @@ class _State:
         # The hot tail, oldest first: at most two segments, the last active.
         self.hot: dict[int, _Hot] = {}
         self.active: int | None = None
-        self.cold: OrderedDict[int, _Cold] = OrderedDict()
+        self.cold: OrderedDict[int, Cold] = OrderedDict()
         self.cold_bytes = 0
         # The oldest retained segment's newest time per series before it
         # (what retention deleted of each), by that segment's start.
@@ -109,10 +109,10 @@ class _State:
         # "now", which an open alert's chart ends at (chart.py, `chart_window`).
         self.newest: int | None = None
 
-    def with_catalog(self) -> _State:
+    def with_catalog(self) -> State:
         """A new state holding this one's catalog only: what a fold starts from
         when the follower gave the catalog before any segment."""
-        state = _State(self.budget)
+        state = State(self.budget)
         state.catalog_definitions = list(self.catalog_definitions)
         state.catalog_drops = list(self.catalog_drops)
         return state
@@ -139,7 +139,7 @@ class _State:
             old = next(iter(self.hot))
             series = self.hot.pop(old).series
             if old in self.manifest:
-                self.insert(old, _Cold(series, size=sum(map(_columns_bytes, series.values()))))
+                self.insert(old, Cold(series, size=sum(map(columns_bytes, series.values()))))
         self.hot[start] = _Hot()
         self.active = start
 
@@ -179,7 +179,7 @@ class _State:
 
     # The LRU.
 
-    def insert(self, segment: int, entry: _Cold) -> None:
+    def insert(self, segment: int, entry: Cold) -> None:
         """Hold `entry` as segment's, the newest used, and evict down to the
         budget, least recently used first. Never a `.seg` read in part into a
         compacted segment: the invariant in the class docstring."""
@@ -200,7 +200,7 @@ class _State:
             _, entry = self.cold.popitem(last=False)
             self.cold_bytes -= entry.size
 
-    def used(self, segment: int) -> _Cold | None:
+    def used(self, segment: int) -> Cold | None:
         entry = self.cold.get(segment)
         if entry is not None:
             self.cold.move_to_end(segment)

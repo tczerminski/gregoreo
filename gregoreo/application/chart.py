@@ -167,13 +167,15 @@ class SeriesPass:
     window, (timestamp, value), time-ordered. `lost_up_to`: the newest
     sample time of it that retention deleted (None: none was). `gone`: the
     segments the pass opened whose file went by its end, start to whether
-    it read the segment's `.col`.
+    it read the segment's `.col`. `note`: why the points may be short though
+    the series was read (the log could not be read on the last poll).
     """
 
     matches: tuple[Labels, ...]
     points: tuple[tuple[int, float], ...]
     lost_up_to: int | None
     gone: Mapping[int, bool]
+    note: str | None = None
 
 
 class SeriesLog(Protocol):
@@ -355,6 +357,7 @@ def _answer(
             series = labels_object(found.matches[0])
             points = [[t, number(value)] for t, value in found.points]
             beyond = found.lost_up_to is not None and start <= found.lost_up_to
+            note = found.note
         else:
             assert selector is not None
             note = _unselected(selector, len(found.matches), as_of_lsn)

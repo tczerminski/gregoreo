@@ -24,14 +24,16 @@ reason beside it.
 Why damage needs the same verdict twice: a writer restart cuts an unfinished
 write and appends again inside the old size, so a poll in the middle can
 read an invalid record and, after it, a valid one that is not there a moment
-later. Real damage stays. So the first verdict, and an OSError (EIO, EMFILE,
-EACCES, a file system that hiccups), only make the poll return what is whole
-before it; the same verdict at the same place on the next poll is `problem`.
-Options were failing at once (a dashboard that cries wolf at every restart)
-or a count of polls or a time (a rule to tune); this needs no parameter.
-What is not doubted, because the writer never rewrites a write already
-returned: another log id, bytes that changed where the follower has read, a
-file shorter than what it returned, a file that is gone.
+later. Real damage stays. So the first verdict only makes the poll return
+what is whole before it; the same verdict at the same place on the next poll
+is `problem`. An OSError (EIO, EMFILE, EACCES) is a doubt however long it
+lasts, retried each poll: it says nothing about the bytes. Options were
+failing at once (a dashboard that cries wolf at every restart) or a count
+of polls or a time (a rule to tune); this needs no parameter. What is not
+doubted, because the writer never rewrites a write already returned:
+another log id, bytes that changed where the follower has read, a file
+shorter than what it returned, a file that is gone. The rule is one machine
+for both followers: second_look.py.
 
 Options for following the file:
 
@@ -67,6 +69,7 @@ import copy
 from gregoreo.domain.audit import AuditEntry
 from gregoreo.infrastructure.audit_log import AUDIT, AuditScanner, decode_audit_header
 from gregoreo.infrastructure.medium import Medium
+from gregoreo.infrastructure.second_look import Look, Outcome, SecondLook, judge
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 
 
@@ -94,8 +97,8 @@ class AuditFollower:
         # file is not the one that was followed. Bytes, not a digest: at most
         # 64 KiB kept, compared by ==, and nothing to get wrong.
         self._anchor: tuple[int, int, bytes] = (0, 0, b"")
-        self._problem: str | None = None
-        self._doubt: tuple[int, str] | None = None
+        self.look = SecondLook()
+        """The second look's state (second_look.py), judged once per poll."""
         self._checkpoint = copy.copy(self._scanner)
         self.last_offsets: list[int] = []
         """For the entries the last `poll` returned, the LSN of the first record
@@ -117,7 +120,13 @@ class AuditFollower:
         Sticky: what was returned before stays valid, and nothing after the
         damage is trusted. The reader's remedy is a restart on a repaired file.
         """
-        return self._problem
+        return self.look.verdict if self.look.look is Look.STOPPED else None
+
+    @property
+    def doubt(self) -> str | None:
+        """Why the last poll stopped short, while that is not believed (an
+        OSError never is; damage until its second look), else None."""
+        return self.look.verdict if self.look.look is Look.DOUBTING else None
 
     def poll(self, max_writes: int | None = None) -> list[AuditEntry]:
         """The entries of the whole writes appended since the last poll, in file order;
@@ -134,12 +143,12 @@ class AuditFollower:
         """
         self.last_offsets = []
         self.behind = False
-        if self._problem is not None:
+        if self.look.look is Look.STOPPED:
             return []
         known = self._log_id is not None
         entries: list[AuditEntry] = []
         offsets: list[int] = []
-        verdict: str | None = None
+        outcome, verdict = Outcome.CLEAN, None
         self._checkpoint = copy.copy(self._scanner)
         try:
             self._read(known, entries, offsets, max_writes)
@@ -147,24 +156,21 @@ class AuditFollower:
             # Not there yet is the writer's first start still to come; gone
             # after it was read is a file somebody deleted (gregoreo never does).
             if known:
-                self._problem = "audit.log is gone"
+                outcome, verdict = Outcome.CHANGED, "audit.log is gone"
         except _Changed as changed:
-            self._problem = str(changed)
-        except (WalCorrupted, OSError) as error:
-            verdict = str(error)
-        if verdict is None:
-            self._doubt = None
-        elif self._doubt == (self._offset, verdict):
-            self._problem = verdict
-        else:
-            self._doubt = (self._offset, verdict)
+            outcome, verdict = Outcome.CHANGED, str(changed)
+        except WalCorrupted as error:
+            outcome, verdict = Outcome.DAMAGED, str(error)
+        except OSError as error:
+            outcome, verdict = Outcome.UNREADABLE, str(error)
+        self.look = judge(self.look, outcome, self._offset, verdict)
         # A write still arriving, or one that broke off, is read again from its
         # first record next time, with the ordering state as after the last
         # whole write (the scanner may have taken in some of its entries).
         # Options were a scanner that applies a write's ordering only once the
         # whole write has passed (a change to recovery's code for a reader's
         # sake) or this copy per whole write, a few fields.
-        if verdict is not None:
+        if outcome is not Outcome.CLEAN:
             self._scanner = self._checkpoint
         self._scanner.forget_unfinished()
         self.last_offsets = offsets

@@ -22,7 +22,7 @@ per page (a second kind of delta, for pages read once) or this.
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from gregoreo.application.fact_text import title, words
 from gregoreo.application.facts import Json
@@ -37,6 +37,7 @@ from gregoreo.application.page_parts import (
     document,
     duration_text,
     fact_row,
+    firing_html,
     group_text,
     header,
     icon,
@@ -46,7 +47,7 @@ from gregoreo.application.page_parts import (
 from gregoreo.application.row_strips import reach, row_strip
 from gregoreo.application.status_json import series_text
 from gregoreo.application.strips import (
-    GLYPHS,
+    EVENT_WORDS,
     episode_strip,
     events,
     groups,
@@ -221,16 +222,16 @@ def _strips(evidence: Json, start: int, end: int) -> str:
 
 
 def _legend(evidence: Json, start: int, end: int) -> str:
-    """The badges of exactly the states the strip draws, and the words of
-    exactly the event glyphs it draws."""
+    """The badges of exactly the states the strip draws, and the icons of
+    exactly the events it draws, each with its word."""
     facts = placed(evidence)
     drawn = {span.kind for span in state_spans(evidence, facts, start, end)}
     shown = "".join(badge(state) for state in STATES if state in drawn)
-    marked = {glyph for _, glyph, _, _, _ in events(evidence, facts, {})}
+    marked = dict.fromkeys(symbol for _, symbol, _, _, _ in events(evidence, facts, {}))
     shown += "".join(
-        f'<span data-glyph="{glyph}">{glyph} {word}</span>'
-        for glyph, word in GLYPHS.items()
-        if glyph in marked
+        f'<span data-icon="{esc(symbol)}">{icon(symbol)}{esc(EVENT_WORDS.get(symbol, "decision"))}'
+        "</span>"
+        for symbol in marked
     )
     return f'<div class="legend" data-legend="">{shown}</div>'
 
@@ -253,7 +254,7 @@ def _why(evidence: Json, page: str) -> str:
     )
 
 
-def _since(evidence: Json) -> str:
+def _since(evidence: Json, newest: int | None) -> str:
     opened, closed = evidence["opened"], evidence["closed"]
     until = (
         ""
@@ -262,7 +263,8 @@ def _since(evidence: Json) -> str:
     )
     return (
         f'<div class="card" data-card="since"><h2>since</h2>'
-        f'<div class="v">{time_html(opened["at"], opened["clock"])}</div>{until}</div>'
+        f'<div class="v">{time_html(opened["at"], opened["clock"])}'
+        f" {firing_html(opened, closed, newest)}</div>{until}</div>"
     )
 
 
@@ -328,7 +330,7 @@ def episode_page(
     start, end = fitted(evidence, chart, newest)
     body = (
         _as_of(assets, evidence["lsn"]) + f'<main class="alert">{heading}<div class="cards">'
-        f"{_why(evidence, href)}{_since(evidence)}"
+        f"{_why(evidence, href)}{_since(evidence, newest)}"
         f"{_who_knows(evidence, href)}{_check_card(evidence)}</div>"
         f"{_charts(evidence, chart, start, end)}"
         f"{_strips(evidence, start, end)}"
@@ -342,17 +344,6 @@ def episode_page(
 
 
 # The check page.
-
-
-def _lasted(opened: Json, closed: Json) -> str:
-    """How long an episode lasted: in data time when both ends have it, else by
-    LSN (a wall time and a data time can't be subtracted)."""
-    both = opened["clock"] == "data" and closed["clock"] == "data"
-    return (
-        f"lasted {duration_text(closed['at'] - opened['at'])}"
-        if both
-        else f"LSN {opened['lsn']} to {closed['lsn']}"
-    )
 
 
 def check_state(check: Json) -> tuple[str, int]:
@@ -420,23 +411,27 @@ def _series_rows(check: Json, newest: int) -> str:
     return f'<section id="series"><h2>series · {len(rows)}</h2>{body}</section>'
 
 
-def _episode(check: Json, e: Json, frozen: bool) -> str:
+def _episode(check: Json, e: Json, frozen: bool, owed: bool, newest: int | None) -> str:
+    """One episode: its state, its series, when it opened, how long it fired
+    (else, on the wall clock, its LSNs), and ✗ while a decision of it is owed
+    (`owed`: the view's count, open and closed episodes alike)."""
     opened, closed = e["opened"], e["closed"]
     href = alert_href(check["name"], e["group_key"], opened["lsn"])
     if closed is None:
         state = "frozen" if frozen else "firing"
-        span = f'<div class="when">{time_html(opened["at"], opened["clock"])}</div>'
     else:
         state = "removed" if closed["cause"] == "removed" else "resolved"
-        span = (
-            f'<div class="when">{time_html(opened["at"], opened["clock"])}</div>'
-            f'<div class="lasted">{esc(_lasted(opened, closed))}</div>'
-        )
+    lasted = firing_html(opened, closed, newest) or (
+        "" if closed is None else esc(f"LSN {opened['lsn']} to {closed['lsn']}")
+    )
     return (
-        f'<li class="row" data-episode="{esc(opened["lsn"])}" title="{esc(title(opened))}'
+        f'<li class="row" data-episode="{esc(opened["lsn"])}"'
+        f'{' data-notified="no"' if owed else ""} title="{esc(title(opened))}'
         f' · {esc(e["identity"])}"><div class="state">{badge(state)}</div>'
         f'<div class="name"><a href="{esc(href)}">{esc(screen_text(group_text(e["group"])))}</a>'
-        f"</div>{span}</li>"
+        f'</div><div class="when">{time_html(opened["at"], opened["clock"])}</div>'
+        f'<div class="lasted">{lasted}'
+        f"{' <span class="told no">not sent ✗</span>' if owed else ''}</div></li>"
     )
 
 
@@ -452,14 +447,18 @@ def _each(closed: list[Json]) -> str:
     return f'<div class="lasted">each {esc(said)}</div>' if said else ""
 
 
-def _episodes(check: Json) -> str:
+def _episodes(check: Json, owed: Collection[int], newest: int | None) -> str:
     """Open episodes first, then each series' closed ones, newest first; a run
     of EPISODE_RUN or more of one series is one line that opens to them all."""
     frozen = check["section"] == "quarantined"
-    items = [_episode(check, e, frozen) for e in check["episodes"] if e["closed"] is None]
+
+    def row(e: Json) -> str:
+        return _episode(check, e, frozen, e["opened"]["lsn"] in owed, newest)
+
+    items = [row(e) for e in check["episodes"] if e["closed"] is None]
     for group, episodes in groups(check):
         closed = [e for e in reversed(episodes) if e["closed"] is not None]
-        lines = [_episode(check, e, frozen) for e in closed]
+        lines = [row(e) for e in closed]
         if len(closed) >= EPISODE_RUN:
             first, last = closed[-1]["opened"], closed[0]["opened"]
             lines = [
@@ -497,12 +496,20 @@ def summary(check: Json) -> str:
     return f'<span class="sub">{esc(said)}</span>'
 
 
-def check_page(check: Json, assets: Assets = BARE, *, newest: int | None = None) -> str:
+def check_page(
+    check: Json,
+    assets: Assets = BARE,
+    *,
+    newest: int | None = None,
+    owed: Collection[int] = frozenset(),
+) -> str:
     """A check: its state, its series, its episodes, its definitions and its own
     facts, newest first (each with its id, `f-LSN`, which the shard page's
     quarantine banner links to). `newest`: the newest sample time the log
-    holds, where the series' ages end (left out: the check's own last
-    data-time edge)."""
+    holds, where the series' ages and open episodes' FIRING end (left out:
+    the check's own last data-time edge, and no FIRING for an open one).
+    `owed`: the opening LSNs of its episodes with a decision owed (the
+    view's `owed_episodes`), each marked not sent."""
     state, count = check_state(check)
     runs = check["live_identity"] or "no config runs it"
     episodes = check["episodes"]
@@ -513,7 +520,8 @@ def check_page(check: Json, assets: Assets = BARE, *, newest: int | None = None)
         + f'<main class="check"><h1><span class="name" title="{esc(runs)}">'
         f"{esc(check['name'])}</span>{badge(state, count if state == 'firing' else None)}"
         f"{summary(check)}</h1>"
-        f"{_series_rows(check, now)}{_episodes(check)}{_definitions(check['definitions'])}"
+        f"{_series_rows(check, now)}{_episodes(check, owed, newest)}"
+        f"{_definitions(check['definitions'])}"
         f'<section id="audit"><h2>facts · {len(check["facts"])}</h2><ol class="facts">'
         + "".join(fact_row(row, f"f-{row['lsn']}") for row in reversed(check["facts"]))
         + "</ol></section></main>"

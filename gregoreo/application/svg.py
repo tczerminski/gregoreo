@@ -164,18 +164,18 @@ def segment(
     elif state in HATCHED:
         chip_width = len(text) * GLYPH_WIDTH + 4
         chip = (
-            f'<rect x="{_n(x + 1)}" y="{_n(y + 2)}" width="{_n(chip_width)}"'
-            f' height="{_n(height - 4)}" fill="{BACKGROUND}"/>'
+            f'<rect x="{px(x + 1)}" y="{px(y + 2)}" width="{px(chip_width)}"'
+            f' height="{px(height - 4)}" fill="{BACKGROUND}"/>'
         )
         ink = colour
     else:
         ink, chip = BACKGROUND, ""
     return (
         f'<g class="seg s-{esc(state)}"><title>{esc(title)}</title>'
-        f'<rect x="{_n(x)}" y="{_n(y)}" width="{_n(max(width, 1.0))}" height="{_n(height)}"'
+        f'<rect x="{px(x)}" y="{px(y)}" width="{px(max(width, 1.0))}" height="{px(height)}"'
         f' fill="{state_fill(state)}"/>{chip}'
         + (
-            f'<text x="{_n(x + 3)}" y="{_n(middle)}" fill="{ink}">{esc(text)}</text>'
+            f'<text x="{px(x + 3)}" y="{px(middle)}" fill="{ink}">{esc(text)}</text>'
             if text
             else ""
         )
@@ -183,7 +183,7 @@ def segment(
     )
 
 
-def _n(value: float) -> str:
+def px(value: float) -> str:
     """A coordinate, to a tenth of a pixel: shorter text, the same picture."""
     rounded = round(value, 1)
     return str(int(rounded)) if rounded == int(rounded) else str(rounded)
@@ -326,15 +326,15 @@ def chart_svg(
     if shade is not None:
         x0, x1 = x(max(shade[0], start)), x(min(shade[1], end))
         parts.append(
-            f'<rect class="firing-span" x="{_n(x0)}" y="0" width="{_n(max(x1 - x0, 1))}"'
+            f'<rect class="firing-span" x="{px(x0)}" y="0" width="{px(max(x1 - x0, 1))}"'
             f' height="{height}" fill="{RED}" fill-opacity="0.1"/>'
         )
     for tick in round_ticks(low, high):
         at = y(float(tick))
         parts.append(
-            f'<line class="grid" x1="{_n(left)}" y1="{_n(at)}" x2="{_n(right)}" y2="{_n(at)}"'
+            f'<line class="grid" x1="{px(left)}" y1="{px(at)}" x2="{px(right)}" y2="{px(at)}"'
             f' stroke="{GRID}"/>'
-            f'<text class="tick" data-tick-y="{tick}" x="{_n(left - 3)}" y="{_n(at + 4)}"'
+            f'<text class="tick" data-tick-y="{tick}" x="{px(left - 3)}" y="{px(at + 4)}"'
             f' fill="{MUTED}" text-anchor="end">{tick}</text>'
         )
     last = runs[-1][-1][0] if runs else None
@@ -344,15 +344,15 @@ def chart_svg(
         x1 = x(min(t1, end))
         parts.append(
             f'<g class="threshold"><title>{esc(title)}</title>'
-            f'<line x1="{_n(x(max(t0, start)))}" y1="{_n(y(value))}"'
-            f' x2="{_n(x1)}" y2="{_n(y(value))}"'
+            f'<line x1="{px(x(max(t0, start)))}" y1="{px(y(value))}"'
+            f' x2="{px(x1)}" y2="{px(y(value))}"'
             f' stroke="{RED}" stroke-dasharray="4 3"/>'
-            f'<text x="{_n(x1 - 2)}" y="{_n(y(value) - 4)}" fill="{RED}" text-anchor="end">'
+            f'<text x="{px(x1 - 2)}" y="{px(y(value) - 4)}" fill="{RED}" text-anchor="end">'
             f"&gt; {value:g}</text></g>"
         )
     for run in runs:
         kept = decimate(run, max(int(right - left), 1), start, end)
-        line = " ".join(f"{_n(x(t))},{_n(y(v))}" for t, v in kept)
+        line = " ".join(f"{px(x(t))},{px(y(v))}" for t, v in kept)
         times = " ".join(str(t) for t, _ in kept)
         said = " ".join(repr(v) for _, v in kept)
         parts.append(
@@ -364,14 +364,14 @@ def chart_svg(
         t, value, state, title = marker
         colour = STATE_COLOURS.get(state, TEXT)
         label = (
-            f'<text class="label" x="{_n(x(t) + 6)}" y="{_n(y(value) - 6)}" fill="{TEXT}">'
+            f'<text class="label" x="{px(x(t) + 6)}" y="{px(y(value) - 6)}" fill="{TEXT}">'
             "FIRING</text>"
             if marker is opening
             else ""
         )
         parts.append(
             f'<g class="marker"><title>{esc(title)}</title>'
-            f'<circle cx="{_n(x(t))}" cy="{_n(y(value))}" r="3.5" fill="{colour}"'
+            f'<circle cx="{px(x(t))}" cy="{px(y(value))}" r="3.5" fill="{colour}"'
             f' stroke="{BACKGROUND}"/>{label}</g>'
         )
     # The time axis: where it starts and ends, in data time (the axis' clock),
@@ -379,23 +379,23 @@ def chart_svg(
     parts.append(
         f'<g class="axis"><title>data time, the samples\' own clock: {esc(iso_time(start))}'
         f" to {esc(iso_time(end))}</title>"
-        f'<text x="{_n(left)}" y="{height - 3}" fill="{MUTED}">{esc(_clock(start))}</text>'
-        f'<text x="{_n((left + right) / 2)}" y="{height - 3}" fill="{MUTED}"'
+        f'<text x="{px(left)}" y="{height - 3}" fill="{MUTED}">{esc(_clock(start))}</text>'
+        f'<text x="{px((left + right) / 2)}" y="{height - 3}" fill="{MUTED}"'
         ' text-anchor="middle">data</text>'
-        f'<text x="{_n(right)}" y="{height - 3}" fill="{MUTED}" text-anchor="end">'
+        f'<text x="{px(right)}" y="{height - 3}" fill="{MUTED}" text-anchor="end">'
         f"{esc(_clock(end))}</text></g>"
     )
     if window.get("note"):
         parts.append(
-            f'<text class="note" x="{_n(left + 4)}" y="{_n(height / 2)}" fill="{INFO}">'
+            f'<text class="note" x="{px(left + 4)}" y="{px(height / 2)}" fill="{INFO}">'
             f"{esc(window['note'])}</text>"
         )
     # The readout's marks, empty and out of sight until a pointer or the
     # keyboard picks a point (static/chart.js fills them).
     parts.append(
-        f'<g class="readout"><line data-crosshair="" x1="{_n(left)}" y1="{_n(top)}"'
-        f' x2="{_n(left)}" y2="{_n(bottom)}" stroke="{TEXT}" stroke-dasharray="2 2"/>'
-        f'<text data-readout="" x="{_n(right)}" y="{_n(top + 10)}" fill="{TEXT}"'
+        f'<g class="readout"><line data-crosshair="" x1="{px(left)}" y1="{px(top)}"'
+        f' x2="{px(left)}" y2="{px(bottom)}" stroke="{TEXT}" stroke-dasharray="2 2"/>'
+        f'<text data-readout="" x="{px(right)}" y="{px(top + 10)}" fill="{TEXT}"'
         ' text-anchor="end"></text></g>'
     )
     parts.append("</svg>")
@@ -436,10 +436,10 @@ def _no_samples(ident: str, last: int, at: float, right: float, top: float, bott
     hatch = f"{esc(ident)}-gap"
     return (
         f"<defs>{_hatch(hatch, MUTED)}</defs>"
-        f'<rect data-no-samples="" x="{_n(at)}" y="{_n(top)}" width="{_n(right - at)}"'
-        f' height="{_n(bottom - top)}" fill="url(#{hatch})" fill-opacity="0.25">'
+        f'<rect data-no-samples="" x="{px(at)}" y="{px(top)}" width="{px(right - at)}"'
+        f' height="{px(bottom - top)}" fill="url(#{hatch})" fill-opacity="0.25">'
         f"<title>no samples after {esc(iso_time(last))} (data clock)</title></rect>"
-        f'<text data-last-sample="" x="{_n(at - 4)}" y="{_n(bottom - 6)}" fill="{MUTED}"'
+        f'<text data-last-sample="" x="{px(at - 4)}" y="{px(bottom - 6)}" fill="{MUTED}"'
         f' text-anchor="end">last sample {esc(_clock(last))} data</text>'
     )
 

@@ -240,6 +240,27 @@ def age_html(since: int, now: int) -> str:
     )
 
 
+def firing_html(opened: Json, closed: Json | None, newest: int | None) -> str:
+    """How long an episode was FIRING, by data time, from its facts: closed at
+    − opened at, or `newest` (the newest sample the log holds) − opened at
+    while it runs (`data-running`, "so far"). Nothing when an end is on the
+    wall clock (a wall time and a data time can't be subtracted) or, while
+    it runs, no sample time is known.
+
+    Why FIRING only: when a debounce's wait began is in no fact (the audit
+    holds the opening, not the first sample over the threshold), so a
+    PENDING duration would be a guess; it waits for a fact of its own.
+    """
+    running = closed is None
+    end, clock = (newest, "data") if closed is None else (closed["at"], closed["clock"])
+    if end is None or {opened["clock"], clock} != {"data"}:
+        return ""
+    return (
+        f'<span data-span="firing"{' data-running=""' if running else ""}>firing '
+        f"{age_html(opened['at'], end)}{' so far' if running else ''}</span>"
+    )
+
+
 # A fact's row.
 
 

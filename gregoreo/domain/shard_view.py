@@ -152,9 +152,14 @@ def _name(identity: str) -> str:
     return identity.rpartition("@")[0]
 
 
+def _owed_key(episode: EpisodeRecord, version: str, lsn: int) -> tuple[str, str, int, str, int]:
+    """A notification owed: its episode's address, its decision's version and LSN."""
+    return (episode.check, episode.key, episode.opening_lsn, version, lsn)
+
+
 class ShardView:
     """The fold. `apply` every audit entry in file order, with the offset of the
-    write it came in (AuditFollower.last_offsets); ask the rest.
+    write it came in (its reader says the offset of each write); ask the rest.
 
     Assumes an audit the scanner accepted (AuditScanner: SOURCE_LSN never goes
     down, at one LSN the fact, then its closings, then its announcements). It
@@ -189,6 +194,16 @@ class ShardView:
         self._last_config: Held | None = None
         # The episodes whose delivery failed since the last DeliveryRestored.
         self._failing: list[EpisodeRecord] = []
+        # Each decision an episode holds, in LSN order: (LSN, version, episodes).
+        self._decided_in_order: list[tuple[int, str, list[EpisodeRecord]]] = []
+        # While delivery fails (from the failing decision's LSN, `_owed_from`):
+        # each (episode, version, decision LSN) at or after it with no delivery.
+        # Kept as the fold goes, so the board's count costs O(1) per entry.
+        # Options were counting at each answer (every episode's decisions,
+        # per delta) or this: a set that changes with the entries that move
+        # it, a tail of decisions read once when delivery starts failing.
+        self._owed: set[tuple[str, str, int, str, int]] = set()
+        self._owed_from: int | None = None
         self._timeline: list[_Placed] = []
 
     @property
@@ -246,12 +261,17 @@ class ShardView:
                 for episode in self._decided(fact.check, fact.version, fact.group, fact.lsn):
                     episode.facts.append(held)
                     self._failing.append(episode)
+                # `ingest` writes one DeliveryFailing per outage; were a second
+                # one written inside it, starting again adds nothing new (a
+                # set, and every decision since the first is in it already).
+                self._start_owing(fact.lsn)
                 self._place(entry)
             case DeliveryRestoredEntry():
                 held = self._held(entry)
                 for episode in self._failing:
                     episode.facts.append(held)
                 self._failing = []
+                self._owed, self._owed_from = set(), None
                 self._place(entry)
             case _:
                 # Drops, retention, compaction, HA config, and a Delivered of
@@ -346,6 +366,7 @@ class ShardView:
             episode.closing_lsn, episode.closed_by = entry.lsn, "drop" if dropped else "sample"
         episode.facts.append(self._held(entry))
         self._decisions[(name, entry.version, group, entry.lsn)] = episode
+        self._decision(entry.lsn, entry.version, [episode])
 
     def _unhold(self, episode: EpisodeRecord) -> None:
         """Take an open episode out of its identity's: it closes, or moves to another."""
@@ -371,6 +392,36 @@ class ShardView:
             episode.facts.append(self._last_config)
             episode.facts.append(held)
         self._removals[(entry.check, entry.version, entry.lsn)] = closed
+        self._decision(entry.lsn, entry.version, closed)
+
+    def _decision(self, lsn: int, version: str, episodes: list[EpisodeRecord]) -> None:
+        """A decision held in `episodes`: owed at once while delivery fails (no
+        delivery can come before its decision)."""
+        self._decided_in_order.append((lsn, version, episodes))
+        if self._owed_from is not None:
+            self._owed.update(_owed_key(e, version, lsn) for e in episodes)
+
+    def _start_owing(self, from_lsn: int) -> None:
+        """Delivery failed at the decision at `from_lsn`: every decision since,
+        with no delivery, is owed (evidence.py's `blocked_by`, per episode)."""
+        self._owed_from = from_lsn
+        start = bisect_left(self._decided_in_order, from_lsn, key=lambda d: d[0])
+        self._owed.update(
+            _owed_key(episode, version, lsn)
+            for lsn, version, episodes in self._decided_in_order[start:]
+            for episode in episodes
+            if not self._told(episode, version, lsn)
+        )
+
+    @staticmethod
+    def _told(episode: EpisodeRecord, version: str, lsn: int) -> bool:
+        """Whether a delivery of the episode acknowledged the decision."""
+        return any(
+            (d.version, d.lsn) == (version, lsn)
+            for held in episode.deliveries
+            if isinstance(held.entry, DeliveredEntry)
+            for d in held.entry.delivered.deliveries
+        )
 
     def _delivered_entry(self, entry: DeliveredEntry) -> None:
         for delivery in entry.delivered.deliveries:
@@ -408,6 +459,7 @@ class ShardView:
         held = [self._held(own) for _ in episodes]
         for episode, one in zip(episodes, held, strict=True):
             episode.deliveries.append(one)
+            self._owed.discard(_owed_key(episode, delivery.version, delivery.lsn))
         if not episodes:
             # No decision of it in the audit (a subscribed check's), or a
             # removal that closed nothing: the check's, labelled by being here.
@@ -476,6 +528,16 @@ class ShardView:
     def problems(self) -> tuple[Problem, ...]:
         """The open problems, as `/status` has them (oldest first)."""
         return self._problems.open()
+
+    def owed(self) -> int:
+        """The notifications owed while delivery fails: the decisions, per
+        episode, at or after the failing one's LSN with no delivery (the sum
+        of every episode's `blocked_by`); 0 while delivery works."""
+        return len(self._owed)
+
+    def owed_episodes(self, check: str) -> set[int]:
+        """The opening LSNs of `check`'s episodes with a notification owed."""
+        return {opening for name, _, opening, _, _ in self._owed if name == check}
 
     def timeline(self, before: int | None, limit: int) -> list[AuditEntry]:
         """Up to `limit` timeline facts with a SOURCE_LSN below `before` (all with

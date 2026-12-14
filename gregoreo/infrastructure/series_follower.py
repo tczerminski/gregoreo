@@ -21,11 +21,13 @@ start cuts) ends a read quietly, and is read again at the next poll.
 The audit follower's rules, for the same reasons (see its docstring):
 
 - Damage (a valid record after an invalid one, a record that doesn't
-  decode, a header out of place) and an OSError are believed on the second
-  poll that meets the same verdict at the same place: a writer's restart
-  cuts and rewrites a torn tail inside the old size, so one look can see
-  bytes that are not there a moment later. Until then the poll gives what
-  was whole before them. Then `problem`, sticky.
+  decode, a header out of place) is believed on the second poll that meets
+  the same verdict at the same place: a writer's restart cuts and rewrites
+  a torn tail inside the old size, so one look can see bytes that are not
+  there a moment later. Until then the poll gives what was whole before
+  them. Then `problem`, sticky. An OSError is a doubt however long it
+  lasts, retried each poll. One machine judges both followers:
+  second_look.py.
 - At once: another log's segment or generation, a file shorter than what
   was read, the anchor's bytes changed, or the active segment gone while no
   newer segment exists.
@@ -58,6 +60,7 @@ from gregoreo.domain import SampleAppended, SeriesDefined
 from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType, SegmentHeader, decode_record
 from gregoreo.infrastructure.medium import Medium
+from gregoreo.infrastructure.second_look import Look, Outcome, SecondLook, judge
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
     CatalogDrop,
@@ -136,45 +139,42 @@ class LogFollower:
         # The active segment, and its last record read.
         self._active: int | None = None
         self._anchor: Record = (0, 0, b"")
-        self._problem: str | None = None
-        self._doubt: tuple[tuple[int | None, int, int | None, int], str] | None = None
+        self.look = SecondLook()
+        """The second look's state (second_look.py), judged once per poll."""
 
     @property
     def problem(self) -> str | None:
         """Why following stopped (damage, another log, a shrink), else None. Sticky:
         what was given before stays valid; the remedy is a restart on a repaired log."""
-        return self._problem
+        return self.look.verdict if self.look.look is Look.STOPPED else None
 
     @property
     def doubt(self) -> str | None:
         """The verdict of the last poll, when it stopped short on a failure not
-        believed yet (its second look is the next poll's); None after a poll
-        that read to the end, and None once the failure is believed (then it
-        is `problem`: a failure is a doubt or a problem, never both). What
-        the cache tells a chart that finds no series meanwhile: the log
-        could not be read on the last poll, not "no series"."""
-        return None if self._doubt is None else self._doubt[1]
+        believed (an OSError never is; damage until its second look); None
+        after a poll that read to the end, and None once damage is believed
+        (then it is `problem`: a failure is a doubt or a problem, never
+        both). What the cache tells a chart meanwhile: the log could not be
+        read on the last poll, not "no series"."""
+        return self.look.verdict if self.look.look is Look.DOUBTING else None
 
     def poll(self) -> Iterator[Change]:
         """The changes since the last poll, in log order; never raises for what
         the log does (a verdict waits for its second look, see the module)."""
-        if self._problem is not None:
+        if self.look.look is Look.STOPPED:
             return
-        verdict = None
+        outcome, verdict = Outcome.CLEAN, None
         try:
             yield from self._poll()
         except _Changed as changed:
-            self._problem = str(changed)
-        except (WalCorrupted, OSError) as error:
-            verdict = str(error)
-        # Where the poll stopped: the same verdict there next time is believed.
+            outcome, verdict = Outcome.CHANGED, str(changed)
+        except WalCorrupted as error:
+            outcome, verdict = Outcome.DAMAGED, str(error)
+        except OSError as error:
+            outcome, verdict = Outcome.UNREADABLE, str(error)
+        # Where the poll stopped: the same damage there next time is believed.
         where = (self._active, self._anchor[0], self._generation, self._catalog_anchor[0])
-        if verdict is None:
-            self._doubt = None
-        elif self._doubt == (where, verdict):
-            self._problem, self._doubt = verdict, None
-        else:
-            self._doubt = (where, verdict)
+        self.look = judge(self.look, outcome, where, verdict)
 
     def _poll(self) -> Iterator[Change]:
         yield from self._follow_catalog()

@@ -49,25 +49,27 @@ Every segment and marker has a `<title>` with its LSN and its clock.
 
 from dataclasses import dataclass
 
+from gregoreo.application.page_parts import ICONS, KIND_ICONS, STATE_ICONS
 from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg import (
     BACKGROUND,
-    GLYPH_WIDTH,
     MUTED,
     NEUTRAL_HUES,
     PROBLEM,
     STATE_COLOURS,
     TEXT,
     YELLOW,
-    _n,
     defs,
     esc,
     label_fits,
     plot_x,
+    px,
     segment,
 )
 
 LANE = 18
+FONT = 11
+"""The strip's text size, and its event icons' width and height."""
 GAP = 4
 CAPTION = 12
 GROUP_LANES = 6
@@ -183,7 +185,7 @@ def episode_strip(
     height = 2 * LANE + 3 * GAP + lane
     parts = [
         f'<svg class="strip" viewBox="0 0 {width} {height}" width="100%" role="img"'
-        f' aria-labelledby="{ident}-title" font-size="11">',
+        f' aria-labelledby="{ident}-title" font-size="{FONT}">',
         f'<title id="{ident}-title">The episode by data time: versions, states, events</title>',
         defs(),
         f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>',
@@ -198,7 +200,7 @@ def episode_strip(
             title = _fact_title(row, "config change " + label)
             parts.append(
                 f'<g class="mark change wall"><title>{esc(title)}</title>'
-                f'<text x="{_n(x(t))}" y="{_n(y + LANE + 10)}" fill="{TEXT}">▲ {esc(label)}</text>'
+                f'<text x="{px(x(t))}" y="{px(y + LANE + 10)}" fill="{TEXT}">▲ {esc(label)}</text>'
                 "</g>"
             )
     y += lane
@@ -207,31 +209,35 @@ def episode_strip(
             segment(span.kind, x(span.start), y, x(span.end) - x(span.start), LANE, span.title)
         )
     y += LANE + GAP
-    # Events whose glyphs would overprint (a decision and its delivery share
-    # a time) are nudged right, each a glyph's width past the one before; a
-    # run that would pass the strip's right edge is then nudged left from
-    # it, the last glyph ending at the edge. Merging them into one mark
-    # instead would give a timed fact and a placed one a single title and a
-    # single tick. The cost: a nudged glyph stands a few px off its time; its
-    # title still says the time.
-    marks = sorted(events(evidence, facts, decisions))
+    # An event is its kind's icon, the facts list's (page_parts.py), centred on
+    # its time, as wide as the strip's text. Icons that would overprint (a
+    # decision and its delivery share a time) are nudged right, each an
+    # icon's width past the one before, in time order, then audit order; a
+    # run that would pass the strip's right edge is nudged left from it, its
+    # last icon ending at the edge. Merging them into one mark instead would
+    # give a timed fact and a placed one a single title and a single tick.
+    # The cost: a nudged icon stands a few px off its time; its title still
+    # says the time. Text glyphs were options too, and ⚠ and ✉ fell back to
+    # a symbol font at half the height of ◆.
+    marks = sorted(events(evidence, facts, decisions), key=lambda mark: mark[0])
     xs: list[float] = []
     for t, *_ in marks:
-        xs.append(max(x(t) - 3, xs[-1] + GLYPH_WIDTH if xs else float("-inf")))
-    limit = width - GLYPH_WIDTH
+        xs.append(max(x(t) - FONT / 2, xs[-1] + FONT if xs else float("-inf")))
+    limit = width - FONT
     for i in reversed(range(len(xs))):
         xs[i] = limit = min(xs[i], limit)
-        limit -= GLYPH_WIDTH
-    for at, (_, glyph, colour, title, wall) in zip(xs, marks, strict=True):
-        # A wall-clock fact: a dashed tick under its glyph says "placed, not timed".
+        limit -= FONT
+    for at, (_, symbol, colour, title, wall) in zip(xs, marks, strict=True):
+        # A wall-clock fact: a dashed tick under its icon says "placed, not timed".
+        centre = px(at + FONT / 2)
         tick = (
-            f'<line x1="{_n(at + 3)}" y1="{_n(y + 15)}" x2="{_n(at + 3)}" y2="{_n(y + LANE)}"'
+            f'<line x1="{centre}" y1="{px(y + 15)}" x2="{centre}" y2="{px(y + LANE)}"'
             f' stroke="{MUTED}" stroke-dasharray="2 2"/>'
         )
         parts.append(
             f'<g class="mark{" wall" if wall else ""}"><title>{esc(title)}</title>'
-            f'{tick if wall else ""}<text x="{_n(at)}" y="{_n(y + 13)}" fill="{colour}">'
-            f"{esc(glyph)}</text></g>"
+            f'{tick if wall else ""}<use href="{ICONS}#{esc(symbol)}" x="{px(at)}"'
+            f' y="{px(y + 2)}" width="{FONT}" height="{FONT}" color="{colour}"/></g>'
         )
     parts.append("</svg>")
     return "".join(parts)
@@ -288,13 +294,13 @@ def _version_band(band: Span, x, y: float, evidence: dict) -> str:
     if not known:
         ink = TEXT
         chip = (
-            f'<rect x="{_n(x0 + 1)}" y="{_n(y + 2)}" width="{_n(len(text) * 7 + 4)}"'
+            f'<rect x="{px(x0 + 1)}" y="{px(y + 2)}" width="{px(len(text) * 7 + 4)}"'
             f' height="{LANE - 4}" fill="{BACKGROUND}"/>'
         )
     return (
         f'<g class="band"><title>{esc(title)}</title>'
-        f'<rect x="{_n(x0)}" y="{_n(y)}" width="{_n(width)}" height="{LANE}" fill="{fill}"/>'
-        f'{chip}<text x="{_n(x0 + 3)}" y="{_n(y + LANE / 2 + 4)}" fill="{ink}">{esc(text)}</text>'
+        f'<rect x="{px(x0)}" y="{px(y)}" width="{px(width)}" height="{LANE}" fill="{fill}"/>'
+        f'{chip}<text x="{px(x0 + 3)}" y="{px(y + LANE / 2 + 4)}" fill="{ink}">{esc(text)}</text>'
         "</g>"
     )
 
@@ -369,27 +375,29 @@ def _overlay(spans: list[Span], over: Span) -> list[Span]:
     return sorted(out, key=lambda s: (s.start, s.end))
 
 
-GLYPHS = {
-    "◆": "decision",
-    "◇": "decision without inputs",
-    "✉": "delivered",
-    "×": "removed",
-    "◐": "quarantined",
-    "⚠": "delivery failing",
-    "↺": "delivery restored",
-    "⇄": "HA leader change",
+EVENT_WORDS = {
+    "circle-check": "decision: OK",
+    "flame": "decision: FIRING",
+    "mail": "delivered",
+    "circle-x": "removed",
+    "snowflake": "quarantined",
+    "bell-off": "delivery failing",
+    "rotate-ccw": "delivery restored",
+    "server": "HA leader change",
 }
-"""Each event glyph's word: the strip's legend names the ones it draws."""
+"""Each event icon's word, for the strip's legend; a decision's icon is its
+state's (page_parts.STATE_ICONS), so a state not listed here reads "decision"."""
 
 
 def events(
     evidence: dict, facts: list[tuple[int, dict]], decisions: dict[int, int]
 ) -> list[tuple[int, str, str, str, bool]]:
-    """(time, glyph, colour, title, wall) of each event marker: `wall` when its
-    fact has no data time of its own (placed, not timed: the module docstring)."""
+    """(time, symbol, colour, title, wall) of each event marker: `symbol` the
+    sprite's, the facts list's for its kind; `wall` when its fact has no
+    data time of its own (placed, not timed: the module docstring)."""
     out = []
-    for t, glyph, colour, title, row in _marks(evidence, facts, decisions):
-        out.append((t, glyph, colour, title, row["clock"] != "data"))
+    for t, symbol, colour, title, row in _marks(evidence, facts, decisions):
+        out.append((t, symbol, colour, title, row["clock"] != "data"))
     return out
 
 
@@ -399,23 +407,23 @@ def _marks(evidence: dict, facts: list[tuple[int, dict]], decisions: dict[int, i
         kind = row["kind"]
         if kind == "transition":
             inputs = "; ".join(_input_text(sample) for sample in row["inputs"]) or "no inputs"
-            glyph = "◆" if row["inputs"] else "◇"
             what = f"decision {row['from']} -> {row['to']} ({row['cause']}): {inputs}"
             colour = STATE_COLOURS.get(row["to"], TEXT)
-            out.append((t, glyph, colour, _fact_title(row, what), row))
+            out.append((t, STATE_ICONS[row["to"]], colour, _fact_title(row, what), row))
         elif kind == "check_removed":
-            out.append((t, "×", TEXT, _fact_title(row, f"removed: {row['identity']}"), row))
+            what = f"removed: {row['identity']}"
+            out.append((t, KIND_ICONS[kind], TEXT, _fact_title(row, what), row))
         elif kind == "check_quarantined":
             what = f"quarantined {row['identity']}: {row['error']}"
-            out.append((t, "◐", YELLOW, _fact_title(row, what), row))
+            out.append((t, KIND_ICONS[kind], YELLOW, _fact_title(row, what), row))
         elif kind == "delivery_failing":
             what = f"delivery failing: {row['error']}"
-            out.append((t, "⚠", PROBLEM, _fact_title(row, what), row))
+            out.append((t, KIND_ICONS[kind], PROBLEM, _fact_title(row, what), row))
         elif kind == "delivery_restored":
-            out.append((t, "↺", TEXT, _fact_title(row, "delivery restored"), row))
+            out.append((t, KIND_ICONS[kind], TEXT, _fact_title(row, "delivery restored"), row))
         elif kind == "ha_leader_changed":
             what = f"HA leader {row['previous']} -> {row['leader']} (context)"
-            out.append((t, "⇄", MUTED, _fact_title(row, what), row))
+            out.append((t, KIND_ICONS[kind], MUTED, _fact_title(row, what), row))
     for delivery in evidence["deliveries"]:
         t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])
         times = 1 + len(delivery["also_at"])
@@ -425,7 +433,7 @@ def _marks(evidence: dict, facts: list[tuple[int, dict]], decisions: dict[int, i
             f" {delivery['decision_lsn']}" + (f", sent {times} times" if times > 1 else "")
         )
         row = {**delivery, "kind": "delivery"}
-        out.append((t, "✉", TEXT, _fact_title(row, what), row))
+        out.append((t, KIND_ICONS["delivery"], TEXT, _fact_title(row, what), row))
     return out
 
 
@@ -562,7 +570,7 @@ def history_strip(check: dict, width: int) -> str:
             title = f"config: runs {runs} · LSN {row['lsn']} · {when(row['at'], row['clock'])}"
             parts.append(
                 f'<g class="mark change"><title>{esc(title)}</title>'
-                f'<text x="{_n(x(row["lsn"]) - 3)}" y="12" fill="{TEXT}">▲</text></g>'
+                f'<text x="{px(x(row["lsn"]) - 3)}" y="12" fill="{TEXT}">▲</text></g>'
             )
     parts.append("</svg>")
     return "".join(parts)
