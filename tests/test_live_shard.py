@@ -35,6 +35,7 @@ from gregoreo.infrastructure.series_follower import LogFollower
 from gregoreo.infrastructure.tenant_log import base_of
 from tests.explain_store import WALL, A, B, Receipts, hot, tenant
 from tests.stores import open_disk_store
+from tests.test_series_cache_follower import DOUBT_NOTE
 
 KEY_A = group_key(Labels.of({"host": "a"}))
 KEY_B = group_key(Labels.of({"host": "b"}))
@@ -399,13 +400,16 @@ class _FailingReads(FileOps):
         return super().pread(fd, n, offset)
 
 
-def test_a_chart_says_the_series_log_is_unreadable_while_a_series_poll_failed(tmp_path):
+def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path):
     """A tick whose series poll fails at its first read folds the audit anyway:
     an alert opened on a series the cache has not read yet. Its chart must
     not say "no series" (the series exists; the log could not be read), and
     the failure is not `series_problem` yet (a failure is believed on the
-    second look, as the follower's rule has it). The chart says the series
-    log is unreadable, with the error; the next clean tick charts it."""
+    second look, as the follower's rule has it). The chart says the last
+    poll could not read the log, with the error, and that the next one reads
+    it again: neither "refused" nor "unreadable", words for a log that is
+    refused for good (tests/test_series_cache_follower.py, DOUBT_NOTE). The
+    next clean tick charts it."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.1)
@@ -427,9 +431,7 @@ def test_a_chart_says_the_series_log_is_unreadable_while_a_series_poll_failed(tm
         assert live.shard()["reader"]["series_problem"] is None
         chart = live.series("hot", KEY_B, opened)
         assert chart["points"] == []
-        assert "no series" not in chart["note"], chart["note"]
-        assert "the series log is unreadable" in chart["note"], chart["note"]
-        assert "[Errno 5] Input/output error" in chart["note"], chart["note"]
+        assert chart["note"] == DOUBT_NOTE
         live.tick()  # a clean poll reads what the failed one missed
         chart = live.series("hot", KEY_B, opened)
         assert chart["note"] is None

@@ -7,7 +7,8 @@ checks, drops, a check that raises on a NaN (a quarantine), a notifier that
 goes down and comes back (a delivery problem), HA leader changes, and a
 check added with `subscribe` (a test tool, in no config). Beside it, `query`'s
 `LiveShard` follows audit.log read-only, a bounded chunk per tick, and its
-audit reads can fail once or twice (an OSError at the next read).
+audit reads can fail once or twice (an OSError at the next read, or after a
+count of reads that succeed).
 
 After every step:
 
@@ -25,7 +26,10 @@ After every step:
   gives, never a state the audit didn't pass through.
 - **Second-poll confirmation**: one failed audit read leaves `audit_problem`
   null (the next clean poll catches up); the same failure at the same place
-  on the next poll is the problem, and it stays.
+  on the next poll is the problem, and it stays. The same failure after the
+  poll moved on (it returned whole writes, then failed) is a first failure
+  again: the model's count of failed polls starts again when the live
+  position moved.
 """
 
 import errno
@@ -86,6 +90,10 @@ CONFIGS = {
 # the one config that raises on it), and the one the frozen-alert rules hang on.
 CONFIG_DRAWS = [*sorted(CONFIGS), "nanny+hot"]
 PROBE = "probe"
+# How many preads `a_read_fails_after` lets succeed at most: a poll reads the
+# header and the anchor again (a header and a payload each), then two per
+# record, so 15 reaches past a few whole writes; 0 fails where it stood.
+PREADS_PASSED = 15
 
 
 def _probe() -> ThresholdCheck:
@@ -93,14 +101,24 @@ def _probe() -> ThresholdCheck:
 
 
 class FailingReads(FileOps):
-    """A reader's FileOps whose next `fail` preads raise EIO."""
+    """A reader's FileOps whose next `fail` preads raise EIO; or, with `after`
+    set, the one pread after `after` that succeed. `fired` says whether one
+    raised since it was last cleared."""
 
     def __init__(self) -> None:
         self.fail = 0
+        self.after: int | None = None
+        self.fired = False
 
     def pread(self, fd, n, offset):
+        if self.after == 0:
+            self.after = None
+            self.fail = 1
+        elif self.after is not None:
+            self.after -= 1
         if self.fail:
             self.fail -= 1
+            self.fired = True
             raise OSError(errno.EIO, "Input/output error")
         return super().pread(fd, n, offset)
 
@@ -313,6 +331,52 @@ class ShardMachine(RuleBasedStateMachine):
             self.failed_polls += 1
             self.confirmed = self.failed_polls >= 2
         event(f"failed polls in a row: {min(self.failed_polls, 2)}")
+
+    # A confirmed problem reads nothing more: the rule would only add writes.
+    @precondition(lambda self: not self.confirmed)
+    @rule(
+        host=st.sampled_from(HOSTS),
+        passed=st.integers(min_value=6, max_value=11)
+        | st.integers(min_value=0, max_value=PREADS_PASSED),
+        doubt_first=st.booleans(),
+    )
+    def a_read_fails_after(self, host, passed, doubt_first) -> None:
+        """New writes, then one tick whose audit read fails after `passed` preads
+        that succeed: past one or more whole writes, or at the place it
+        stopped before. The second look counts only at the same place, so
+        a poll that moved on and failed again starts the count again.
+
+        The rare path this rule is for, a failure past an earlier one's
+        place, is made common: `doubt_first` fails a tick where the reader
+        stands before the writes, and `passed` is drawn half the time from
+        6 to 11, past the first new write and short of the last of the
+        four (the header and the anchor take four preads, a record two)."""
+        if doubt_first:
+            self.a_read_fails()
+        # A value over every threshold, then one under: transitions whenever a
+        # check runs, so there are writes to move past.
+        self._batch([({**TEMP, "host": host}, 0.95)])
+        self._batch([({**TEMP, "host": host}, 0.1)])
+        before = self.live.position
+        self.reads.fired, self.reads.after = False, passed
+        self.live.tick()
+        fired, moved = self.reads.fired, self.live.position != before
+        self.reads.fired, self.reads.after = False, None
+        if not fired:
+            # The tick read cleanly (to the end, or to its bound): caught up as
+            # after any clean tick.
+            event("a read fails after: not reached")
+            self._follow()
+            return
+        if moved:
+            event(f"a read fails after: moved, {'past a doubt' if self.failed_polls else 'first'}")
+            self.failed_polls = 1
+        else:
+            event(
+                f"a read fails after: same place, {'confirmed' if self.failed_polls else 'first'}"
+            )
+            self.failed_polls += 1
+        self.confirmed = self.failed_polls >= 2
 
     @rule()
     def a_clean_tick(self) -> None:

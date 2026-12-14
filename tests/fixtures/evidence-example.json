@@ -1,0 +1,158 @@
+{
+  "lsn": 450,
+  "check": "hot",
+  "version": "7f64dff54d058d02",
+  "identity": "hot@7f64dff54d058d02",
+  "definitions": {
+    "hot@7f64dff54d058d02": {
+      "definition": {
+        "type": "threshold",
+        "name": "hot",
+        "matcher": {
+          "__name__": "temp"
+        },
+        "threshold": 0.9,
+        "debounce": null,
+        "resolve_debounce": null,
+        "max_gap": null,
+        "independent_by": [
+          "host"
+        ]
+      },
+      "source": "config",
+      "note": null
+    }
+  },
+  "group": {
+    "host": "a"
+  },
+  "group_key": "a636c0d9d02440df",
+  "opened": {
+    "lsn": 271,
+    "at": 1765000000000,
+    "clock": "data",
+    "cause": "sample",
+    "identity": "hot@7f64dff54d058d02",
+    "inputs": [
+      {
+        "labels": {
+          "__name__": "temp",
+          "host": "a"
+        },
+        "value": 0.95,
+        "timestamp": 1765000000000
+      }
+    ]
+  },
+  "closed": {
+    "lsn": 425,
+    "at": 1765000120000,
+    "clock": "data",
+    "cause": "sample",
+    "identity": "hot@7f64dff54d058d02",
+    "inputs": [
+      {
+        "labels": {
+          "__name__": "temp",
+          "host": "a"
+        },
+        "value": 0.5,
+        "timestamp": 1765000120000
+      }
+    ],
+    "drop": null
+  },
+  "frozen_since": null,
+  "blocked_by": null,
+  "facts": [
+    {
+      "kind": "transition",
+      "lsn": 271,
+      "at": 1765000000000,
+      "clock": "data",
+      "role": "cause",
+      "position": {
+        "offset": 100,
+        "index": 0
+      },
+      "identity": "hot@7f64dff54d058d02",
+      "from": "ok",
+      "to": "firing",
+      "cause": "sample",
+      "inputs": [
+        {
+          "labels": {
+            "__name__": "temp",
+            "host": "a"
+          },
+          "value": 0.95,
+          "timestamp": 1765000000000
+        }
+      ],
+      "drop": null
+    },
+    {
+      "kind": "transition",
+      "lsn": 425,
+      "at": 1765000120000,
+      "clock": "data",
+      "role": "cause",
+      "position": {
+        "offset": 341,
+        "index": 0
+      },
+      "identity": "hot@7f64dff54d058d02",
+      "from": "firing",
+      "to": "ok",
+      "cause": "sample",
+      "inputs": [
+        {
+          "labels": {
+            "__name__": "temp",
+            "host": "a"
+          },
+          "value": 0.5,
+          "timestamp": 1765000120000
+        }
+      ],
+      "drop": null
+    }
+  ],
+  "deliveries": [
+    {
+      "lsn": 296,
+      "at": 1765000000000,
+      "clock": "wall",
+      "position": {
+        "offset": 215,
+        "index": 0
+      },
+      "also_at": [],
+      "decision_lsn": 271,
+      "identity": "hot@7f64dff54d058d02",
+      "state": "firing",
+      "recipient": "alice",
+      "channel": "slack",
+      "target": "#ops",
+      "reference": "ref-271"
+    },
+    {
+      "lsn": 450,
+      "at": 1765000060000,
+      "clock": "wall",
+      "position": {
+        "offset": 456,
+        "index": 0
+      },
+      "also_at": [],
+      "decision_lsn": 425,
+      "identity": "hot@7f64dff54d058d02",
+      "state": "ok",
+      "recipient": "alice",
+      "channel": "slack",
+      "target": "#ops",
+      "reference": "ref-425"
+    }
+  ],
+  "pending": "recorded from the next release"
+}

@@ -15,6 +15,7 @@ from gregoreo import open_series_cache
 from gregoreo.application.chart import LogMoved, LogRefused
 from gregoreo.application.series_cache import Block, SeriesCache
 from gregoreo.infrastructure import snapshot_codec
+from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
 from gregoreo.infrastructure.tenant_log import (
     catalog_name,
@@ -24,7 +25,7 @@ from gregoreo.infrastructure.tenant_log import (
 )
 from gregoreo.infrastructure.wal import encode_record
 from tests.stores import compact_inline
-from tests.test_chart_reads import A, B, _fill, _ingest
+from tests.test_chart_reads import CPU, A, B, _fill, _ingest
 from tests.test_retention import Clock
 from tests.test_series_cache import _cached, _follower, _same
 
@@ -48,6 +49,7 @@ def test_damage_needs_the_same_verdict_twice(data):
     with _ingest(data, clock, retention=False) as store:
         _fill(store, clock, range(0, 50, 10))
         active = data / store._log.segments()[-1].name
+        # The segment file the cache follows, named as the medium opens it.
         cache_medium, follower = _follower(data)
         with cache_medium:
             cache = SeriesCache(follower)
@@ -394,3 +396,131 @@ def test_a_blocks_value_range_is_the_indexs(data):
         blocks = [b for found in follower.blocks(0).values() for b in found]
         ts, values = follower.block(0, blocks[0])
         assert (blocks[0].min_value, blocks[0].max_value) == (min(values), max(values))
+
+
+# --- a failed poll: doubted at its place, believed at the same place again -----------------
+
+C = {**CPU, "host": "c"}
+EIO = "[Errno 5] Input/output error"
+DOUBT_NOTE = (
+    f"the series log could not be read on the last poll ({EIO}); it is read again on the next one"
+)
+"""What a chart that finds no series says after a poll that stopped short on a
+failure not believed yet: no "refused" (the log refused nothing for good),
+no "unreadable" (one read failed, the next may not), and when it is read
+again."""
+
+
+class _FailingFrom(FileOps):
+    """pread fails with EIO at and past a file offset, per file (`at`, by the
+    file's name). The follower reads a record at a time (header, then
+    payload), so a poll gives every whole record before the offset and stops
+    at the first record from it."""
+
+    def __init__(self) -> None:
+        self.at: dict[str, int] = {}
+        self._names: dict[int, str] = {}
+
+    def open(self, path, flags, mode=0o644):
+        fd = super().open(path, flags, mode)
+        self._names[fd] = os.path.basename(path)
+        return fd
+
+    def pread(self, fd, n, offset):
+        at = self.at.get(self._names.get(fd, ""))
+        if at is not None and offset >= at:
+            raise OSError(5, "Input/output error")
+        return super().pread(fd, n, offset)
+
+
+def _doubting(data: Path, clock: Clock, store) -> tuple[DiskMedium, _FailingFrom, SeriesCache]:
+    """A cache that folded A and B at 0, 10 and 20, its reads failable."""
+    _fill(store, clock, range(0, 30, 10))
+    ops = _FailingFrom()
+    medium, follower = _follower(data, ops)
+    cache = SeriesCache(follower)
+    cache.poll()
+    return medium, ops, cache
+
+
+def _ends(data: Path, *names: str) -> dict[str, int]:
+    """Each file's size now, by its name: what fails from there on."""
+    return {Path(name).name: (data / name).stat().st_size for name in names}
+
+
+def test_the_same_failure_at_a_new_place_is_doubted_again(data):
+    # The audit follower's rule (tests/test_audit_follower.py, the same name):
+    # a poll that moved on and then failed with the same text met a new
+    # failure. Believed only when the next poll meets it where it stopped.
+    clock = Clock()
+    with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
+        medium, ops, cache = _doubting(data, clock, store)
+        with medium:
+            active = store._log.segments()[-1].name
+            first = _ends(data, active)
+            _fill(store, clock, [30], hosts="a")
+            second = _ends(data, active)
+            _fill(store, clock, [40], hosts="a")
+            assert store._log.segments()[-1].name == active  # no roll
+            ops.at = first
+            cache.poll()
+            assert cache.problem is None
+            assert _cached(cache, A, 0, 100)["points"] == [[0, 0.0], [10, 1.0], [20, 2.0]]
+            ops.at = second  # the same error, one record further on
+            cache.poll()
+            assert cache.problem is None
+            assert _cached(cache, A, 0, 100)["points"][-1] == [30, 3.0]
+            cache.poll()  # the same error at the same place: believed
+            assert cache.problem == EIO
+
+
+def _doubt_past_c(data: Path, clock: Clock, store) -> tuple[DiskMedium, _FailingFrom, SeriesCache]:
+    """A cache whose last poll failed at the catalog's and the active segment's
+    ends of before C was written: C is defined past the failure."""
+    medium, ops, cache = _doubting(data, clock, store)
+    ops.at = _ends(data, catalog_name(0), store._log.segments()[-1].name)
+    _fill(store, clock, [30], hosts="abc")
+    cache.poll()
+    return medium, ops, cache
+
+
+def test_during_a_doubt_a_held_series_answers_and_an_unheld_one_says_why_not(data):
+    clock = Clock()
+    with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
+        medium, ops, cache = _doubt_past_c(data, clock, store)
+        with medium:
+            assert cache.problem is None
+            held = _cached(cache, A, 0, 100)
+            assert held["points"] == [[0, 0.0], [10, 1.0], [20, 2.0]]
+            assert held["note"] is None
+            unheld = _cached(cache, C, 0, 100)
+            assert unheld["points"] == []
+            assert unheld["note"] == DOUBT_NOTE
+            assert "refused" not in unheld["note"] and "unreadable" not in unheld["note"]
+
+
+def test_a_doubt_believed_refuses_every_read_as_before(data):
+    clock = Clock()
+    with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
+        medium, ops, cache = _doubt_past_c(data, clock, store)
+        with medium:
+            cache.poll()  # the same failure at the same place: believed
+            assert cache.problem == EIO
+            refused = f"the log refused the read: {EIO}"
+            assert _cached(cache, C, 0, 100)["note"] == refused
+            assert _cached(cache, A, 0, 100)["note"] == refused
+            ops.at = {}  # sticky: a disk that reads again changes nothing
+            cache.poll()
+            assert _cached(cache, C, 0, 100)["note"] == refused
+
+
+def test_a_clean_poll_after_a_doubt_reads_what_it_missed(data):
+    clock = Clock()
+    with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
+        medium, ops, cache = _doubt_past_c(data, clock, store)
+        with medium:
+            ops.at = {}
+            cache.poll()
+            assert cache.problem is None
+            answer = _cached(cache, C, 0, 100)
+            assert (answer["points"], answer["note"]) == ([[30, 5.0]], None)

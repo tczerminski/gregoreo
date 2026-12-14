@@ -485,6 +485,46 @@ def test_a_verdict_that_goes_away_is_forgotten(tmp_path):
     medium.close()
 
 
+class _FailingFrom(FileOps):
+    """pread fails with EIO at and past file offset `at` (None: never). The
+    follower reads a record at a time (header, then payload), so a poll gives
+    every whole write before `at` and fails at the first record from it."""
+
+    def __init__(self) -> None:
+        self.at: int | None = None
+
+    def pread(self, fd, n, offset):
+        if self.at is not None and offset >= self.at:
+            raise OSError(5, "Input/output error")
+        return super().pread(fd, n, offset)
+
+
+def test_the_same_failure_at_a_new_place_is_doubted_again(tmp_path):
+    # The second look counts only at the same place: a poll that moved on and
+    # then failed again with the same text met a new failure, which may be a
+    # restart's rewrite at the new end as much as the first one was.
+    medium, audit = _writer(tmp_path)
+    path = os.path.join(tmp_path, AUDIT)
+    ops = _FailingFrom()
+    follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
+    audit.append(_facts(1))
+    assert _lsns(follower.poll()) == [1]
+    first = os.path.getsize(path)
+    audit.append(_facts(2))
+    second = os.path.getsize(path)
+    audit.append(_facts(3))
+    ops.at = first
+    assert follower.poll() == []
+    assert follower.problem is None
+    ops.at = second  # the same error, one write further on
+    assert _lsns(follower.poll()) == [2]
+    assert follower.problem is None
+    assert follower.poll() == []  # the same error at the same place: believed
+    assert follower.problem == "[Errno 5] Input/output error"
+    assert follower.lsn == 2
+    medium.close()
+
+
 def test_a_file_overwritten_with_noise_of_the_same_size_sets_problem(tmp_path):
     medium, audit = _writer(tmp_path)
     follower = _reader(tmp_path)
