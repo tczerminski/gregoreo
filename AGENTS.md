@@ -11,13 +11,14 @@ A time-series database that runs alerting checks in the write path, so every ale
 All green before a branch is offered for review or a PR. The one exception is the test author's RED commit, which records the failing output in its message.
 
 ```sh
-uv run pytest -q
-uv run pytest -q --ignore=tests/test_fuzz_decoders.py
+find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
+PYTHONDONTWRITEBYTECODE=1 uv run pytest -q
+PYTHONDONTWRITEBYTECODE=1 uv run pytest -q --ignore=tests/test_fuzz_decoders.py
 uv run ruff check
 uv run ruff format --check
 ```
 
-The second run proves the 100% branch coverage comes from behaviour tests, not from the fuzzer. Slow suites are opt-in: `uv run pytest -m <process|containers|lazyfs|timelapse> --no-cov` (docs/development.md).
+The first line clears stale bytecode, skipping the virtualenv and other worktrees. A deleted package whose directory still holds a `__pycache__` imports as an empty namespace package, so a test can pass against a package that no longer exists. `PYTHONDONTWRITEBYTECODE=1` stops the runs from leaving new caches behind. The second run proves the 100% branch coverage comes from behaviour tests, not from the fuzzer. Slow suites are opt-in: `uv run pytest -m <process|containers|lazyfs|timelapse> --no-cov` (docs/development.md).
 
 ## Two implementations, two roles
 
