@@ -743,16 +743,15 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   the decisions it changed. Audit order is the truth about order.
 - **Where:** `gregoreo/application/strips.py` (module docstring).
 
-### A check's history strip is by LSN, not by time
+### A row's history strip is by LSN, not by time
 
 - **You might expect:** a check's history over hours, like the mockup.
-- **What happens:** its x axis is the LSN, from the check's first fact to the
-  view's last. Busy periods (many samples) are wide, quiet ones narrow. One
-  lane holds all groups, then one lane per group, at most 6; the rest are
-  counted ("+n more groups") and listed with their episodes below.
+- **What happens:** a row strip's x axis is the LSN, shared by every row of
+  the page. Busy periods (many samples) are wide, quiet ones narrow.
 - **Why:** it mixes configs and quarantines (wall time) with decisions (data
   time); only the LSN orders them all truly.
-- **Where:** `gregoreo/application/strips.py`.
+- **Where:** `history_spans` in `gregoreo/application/strips.py`,
+  `gregoreo/application/row_strips.py`.
 
 ### An open episode's chart ends at the newest sample, not now
 

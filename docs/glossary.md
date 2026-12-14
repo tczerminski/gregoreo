@@ -473,7 +473,7 @@ as one WAL record with one sync; a batch over 64 KiB is cut into several
 records. Each sample still has its own LSN.
 → [ADR 0013](adr/0013-group-commit-one-record-per-batch.md)
 
-**History strip (`strips.history_strip`, `row_strips.row_strip`, `row_strips.shared_axis`).** A check's
+**History strip (`row_strips.row_strip`, `row_strips.shared_axis`, `strips.history_spans`).** A check's
 state by LSN (audit order, no clock): FROZEN where a quarantine held it,
 FIRING where an alert was open, OK where a config ran it, else dead. The
 shard page draws one per check row, a check's page one per series row;
@@ -997,15 +997,13 @@ for a replay window of N days, the tiers longer. Past the window what is
 lost is replaying old samples through other rules; the audit log still
 holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)
 
-**Time strip (`strips.episode_strip`, `history_strip`).** An episode's lanes
+**Time strip (`strips.episode_strip`).** An episode's lanes
 under its chart, on the chart's data-time axis: versions (neutral hues,
 hatched when the definition is not recorded), state (OK green, FIRING red,
 FROZEN yellow; PENDING and RESOLVING hatched once their facts exist), and
 events, each the sprite's icon for its kind (*placed* ones over a dashed
-tick; its legend names each icon drawn, `EVENT_WORDS`). A
-check's history strip is by LSN instead,
-one lane for all groups and one per group, at most `GROUP_LANES` (6), then
-"+n more groups". Never colour alone: every segment carries a title with
+tick; its legend names each icon drawn, `EVENT_WORDS`). A check's
+*history strip* is by LSN instead. Never colour alone: every segment carries a title with
 its state, its LSN and its clock, and a word or a glyph where one fits; a
 narrower segment, and every row strip's column, says its state in its title
 (a row strip's also in its height). → `application/strips.py`,

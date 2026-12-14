@@ -1,4 +1,5 @@
-"""The time strips: an episode's lanes under its chart, and a check's history.
+"""The time strips: an episode's lanes under its chart, and a check's history
+spans.
 
 **An episode's strip** shares the chart's axis, data time over the chart's
 [start, end), in three lanes:
@@ -32,17 +33,11 @@ here: a fact of PENDING or RESOLVING (a later branch) draws its segment
 with no change to this module, in its hatched colour. The first segment
 is the opening transition's `from`.
 
-**A check's history strip** is by LSN, not by time: it holds configs and
+**A check's history**, by LSN, is `history_spans`: the states a row
+strip draws (row_strips.py). By LSN, not by time: it holds configs and
 quarantines (wall time) beside decisions (data time), and the LSN orders
 them all truly. Options were a time axis (two clocks on one axis, or a
-guess between them) or the LSN (this): its title says so, and every mark's
-title has its times. Its first lane is the whole check (FIRING while any
-group fires); one lane per group follows, the first `GROUP_LANES` groups
-by first opening, so two groups taking turns never read as one series
-flapping. Options were one lane with each segment labelled by its group
-(unreadable once segments are narrow) or a lane per group (this), bounded
-so a check with a thousand groups stays a strip; the rest are named by
-count, and listed under it as episodes.
+guess between them) or the LSN (this); every mark's title has its times.
 
 Every segment and marker has a `<title>` with its LSN and its clock.
 """
@@ -72,8 +67,6 @@ FONT = 11
 """The strip's text size, and its event icons' width and height."""
 GAP = 4
 CAPTION = 12
-GROUP_LANES = 6
-"""Group lanes a check's history strip draws at most."""
 WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
 """What a wall-clock mark's title says of its place on a data-time axis."""
 _PLACES = {
@@ -524,53 +517,3 @@ def groups(check: dict) -> list[tuple[dict, list[dict]]]:
     for episode in sorted(check["episodes"], key=lambda e: e["opened"]["lsn"]):
         found.setdefault(episode["group_key"], (episode["group"], []))[1].append(episode)
     return list(found.values())
-
-
-def history_strip(check: dict, width: int) -> str:
-    """The check's history strip by LSN: a lane for the whole check, one per group
-    (at most GROUP_LANES), its config changes as markers above them."""
-    spans, lo, hi = history_spans(check)
-    fired = groups(check)
-    lanes = [("all groups", spans)] + [
-        (_group_text(group), history_spans(check, episodes)[0])
-        for group, episodes in fired[:GROUP_LANES]
-    ]
-    hidden = len(fired) - GROUP_LANES
-
-    def x(lsn: int) -> float:
-        return (lsn - lo) * width / max(hi - lo, 1)
-
-    height = 14 + len(lanes) * (CAPTION + LANE + GAP) + (CAPTION if hidden > 0 else 0)
-    parts = [
-        f'<svg class="strip history" viewBox="0 0 {width} {height}" width="100%" role="img"'
-        f' aria-labelledby="history-title" font-size="11">',
-        f'<title id="history-title">{esc(check["name"])} by LSN {lo} to {hi - 1}'
-        " (audit order: configs and quarantines in wall time, decisions in data time)</title>",
-        defs(),
-        f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>',
-    ]
-    y = 14
-    for caption, lane in lanes:
-        parts.append(
-            f'<text class="lane" x="2" y="{y + CAPTION - 2}" fill="{MUTED}">{esc(caption)}</text>'
-        )
-        y += CAPTION
-        for span in lane:
-            x0 = x(span.start)
-            parts.append(segment(span.kind, x0, y, x(span.end) - x0, LANE, span.title))
-        y += LANE + GAP
-    if hidden > 0:
-        parts.append(
-            f'<text class="lane" x="2" y="{y + CAPTION - 2}" fill="{MUTED}">'
-            f"+{hidden} more groups (their episodes are listed below)</text>"
-        )
-    for row in check["facts"]:
-        if row["kind"] == "config_applied":
-            runs = ", ".join(row["identities"]) or "nothing"
-            title = f"config: runs {runs} · LSN {row['lsn']} · {when(row['at'], row['clock'])}"
-            parts.append(
-                f'<g class="mark change"><title>{esc(title)}</title>'
-                f'<text x="{px(x(row["lsn"]) - 3)}" y="12" fill="{TEXT}">▲</text></g>'
-            )
-    parts.append("</svg>")
-    return "".join(parts)
