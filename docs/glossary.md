@@ -322,13 +322,23 @@ recorded first as a `RetentionForced`. A target, not a quota: the active
 segment is never deleted. Off by default.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
-**Doubt (`LogFollower.doubt`).** The verdict of the last series poll that
-stopped short on a failure not believed yet: its second look is the next
-poll's. While it is set, a chart whose selection finds no series says
-"the series log is unreadable", not "no series"; a clean poll clears it.
-Read as optional by the series cache (`getattr(feed, "doubt", None)`).
-Not `series_problem`, which is the failure believed.
-→ `infrastructure/series_follower.py`, `application/series_cache.py`
+**Doubt (`AuditFollower`, `LogFollower.doubt`).** A failure a follower's
+poll stopped short on and does not believe yet: a verdict (damage, an
+OSError) met at one place. One rule for both followers: a poll returns
+what is whole before the verdict, and the verdict is believed, becoming
+the follower's sticky `problem` (`audit_problem`, `series_problem`), only
+when the next poll meets the same verdict at the same place. The same
+text at a new place is doubted again; a poll that reads to the end
+clears it. A failure is a doubt or a problem, never both:
+`LogFollower.doubt` is None once it is believed. The series follower
+says its doubt, read as optional by the series cache (`getattr(feed,
+"doubt", None)`): while it is set, a chart whose selection finds no
+series says `the series log could not be read on the last poll (<the
+error>); it is read again on the next one` (`LogInDoubt`), not "no
+series", and a series held answers what is held. The audit follower
+keeps its doubt to itself: the view folds only what was whole.
+→ `infrastructure/audit_follower.py`, `infrastructure/series_follower.py`,
+`application/series_cache.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Downsampling (`downsample`, planned).** Aggregating raw samples into
 tiers (for example 5 min and 1 h) of min, max, sum, count and last per
@@ -805,7 +815,8 @@ copy of the WAL's series for charts: the hot tail always in memory
 (`hot_bytes`, outside the budget), older segments in an LRU bounded by
 `--cache-bytes` (`cold_bytes`), followed by a `LogFollower` at O(new
 records) per poll. Answers exactly what a fresh read (`LogSeries`) of the
-same files answers. → `application/series_cache.py`,
+same files answers. The fold of the log's changes into the state it
+holds is `application/series_state.py`. → `application/series_cache.py`,
 `infrastructure/series_follower.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Series id (`SeriesId`).** A series' number, given once by its definition

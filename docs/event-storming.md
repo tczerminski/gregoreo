@@ -422,7 +422,7 @@ flowchart LR
   view --> explorer[Explorer: the view, plus definitions from a matching config]:::read
   wal[WAL: segments + catalog]:::aggregate --> logf[LogFollower: active segment and catalog, by offset, read-only]:::read
   logf --> cache[SeriesCache: hot tail in memory, older segments in an LRU]:::read
-  doubt{{"a series poll in doubt → a chart says the series log is unreadable, not no series"}}:::policy --> cache
+  doubt{{"a series poll in doubt → a chart says the last poll could not read the log, not no series"}}:::policy --> cache
   order{{"tick: read the audit, poll the series, apply the audit read → every series the view names is held"}}:::policy --> live[LiveShard]:::read
   explorer --> live
   cache --> live

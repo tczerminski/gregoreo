@@ -116,6 +116,22 @@ class LogRefused(Exception):
     """The log refused the read: damage, a log not created yet, a disk error."""
 
 
+class LogInDoubt(LogRefused):
+    """The last poll of the log stopped short on a failure not believed yet, so
+    a selection that finds nothing may be wrong: its text is the whole note,
+    shown as it is.
+
+    Why a refusal of its own: "the log refused the read" is what a chart says
+    once the log is refused for good, and a doubt is not that: the next poll
+    may read past it. Options were a prefix shared with every refusal (a
+    chart that says "refused" and "unreadable" for one failed read, which
+    the next poll may clear) or this, a subclass `series_window` renders
+    without the prefix. A subclass, not a new exception: every reader that
+    handles a refusal (the retry rule, single flight) handles a doubt the
+    same way, with no change.
+    """
+
+
 @dataclass(frozen=True)
 class Selector:
     """Which series a chart is of: exactly `labels` (a fact names them), or, with
@@ -295,7 +311,12 @@ def series_window(
             ):
                 before = after
                 continue
-            return _answer(selector, start, end, note=f"the log refused the read: {error}")
+            note = (
+                str(error)
+                if isinstance(error, LogInDoubt)
+                else f"the log refused the read: {error}"
+            )
+            return _answer(selector, start, end, note=note)
         if not found.gone:
             return _answer(selector, start, end, found=found, as_of_lsn=as_of_lsn)
         after = _layout_now(log)

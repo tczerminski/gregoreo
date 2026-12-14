@@ -15,80 +15,19 @@ computed from facts (`frozen_since`, `blocked_by`) is an object with
 `"derived": true` and `"fact"`, the LSN of the fact it rests on, so a reader
 can check it.
 
-An episode's evidence, whole, as a real store's audit gives it (the store
-of tests/explain_store.py: `hot` over `temp` at 0.9, a notifier that tells
-alice on Slack): 0.95 fired it, 0.5 resolved it two minutes of data time
-later, each decision delivered once; read with the config that defines
-that very version. docs/adr/0045 shows one whose version a config changed
-while it was open (two identities, the config's row, `"definition": null`
-for a version no config given defines).
+An episode's evidence, as a real store's audit gives it (built by
+tests/evidence_examples.py on the store of tests/explain_store.py: `hot`
+over `temp` at 0.9, a notifier that tells alice on Slack): 0.95 fired it,
+0.5 resolved it two minutes of data time later, each decision delivered
+once; read with the config that defines that very version. The head of the
+answer and its first fact:
 
     {
       "lsn": 450,
       "check": "hot",
       "version": "7f64dff54d058d02",
       "identity": "hot@7f64dff54d058d02",
-      "definitions": {
-        "hot@7f64dff54d058d02": {
-          "definition": {
-            "type": "threshold",
-            "name": "hot",
-            "matcher": {
-              "__name__": "temp"
-            },
-            "threshold": 0.9,
-            "debounce": null,
-            "resolve_debounce": null,
-            "max_gap": null,
-            "independent_by": [
-              "host"
-            ]
-          },
-          "source": "config",
-          "note": null
-        }
-      },
-      "group": {
-        "host": "a"
-      },
-      "group_key": "a636c0d9d02440df",
-      "opened": {
-        "lsn": 271,
-        "at": 1765000000000,
-        "clock": "data",
-        "cause": "sample",
-        "identity": "hot@7f64dff54d058d02",
-        "inputs": [
-          {
-            "labels": {
-              "__name__": "temp",
-              "host": "a"
-            },
-            "value": 0.95,
-            "timestamp": 1765000000000
-          }
-        ]
-      },
-      "closed": {
-        "lsn": 425,
-        "at": 1765000120000,
-        "clock": "data",
-        "cause": "sample",
-        "identity": "hot@7f64dff54d058d02",
-        "inputs": [
-          {
-            "labels": {
-              "__name__": "temp",
-              "host": "a"
-            },
-            "value": 0.5,
-            "timestamp": 1765000120000
-          }
-        ],
-        "drop": null
-      },
-      "frozen_since": null,
-      "blocked_by": null,
+      ...
       "facts": [
         {
           "kind": "transition",
@@ -103,84 +42,14 @@ for a version no config given defines).
           "identity": "hot@7f64dff54d058d02",
           "from": "ok",
           "to": "firing",
-          "cause": "sample",
-          "inputs": [
-            {
-              "labels": {
-                "__name__": "temp",
-                "host": "a"
-              },
-              "value": 0.95,
-              "timestamp": 1765000000000
-            }
-          ],
-          "drop": null
-        },
-        {
-          "kind": "transition",
-          "lsn": 425,
-          "at": 1765000120000,
-          "clock": "data",
-          "role": "cause",
-          "position": {
-            "offset": 341,
-            "index": 0
-          },
-          "identity": "hot@7f64dff54d058d02",
-          "from": "firing",
-          "to": "ok",
-          "cause": "sample",
-          "inputs": [
-            {
-              "labels": {
-                "__name__": "temp",
-                "host": "a"
-              },
-              "value": 0.5,
-              "timestamp": 1765000120000
-            }
-          ],
-          "drop": null
-        }
-      ],
-      "deliveries": [
-        {
-          "lsn": 296,
-          "at": 1765000000000,
-          "clock": "wall",
-          "position": {
-            "offset": 215,
-            "index": 0
-          },
-          "also_at": [],
-          "decision_lsn": 271,
-          "identity": "hot@7f64dff54d058d02",
-          "state": "firing",
-          "recipient": "alice",
-          "channel": "slack",
-          "target": "#ops",
-          "reference": "ref-271"
-        },
-        {
-          "lsn": 450,
-          "at": 1765000060000,
-          "clock": "wall",
-          "position": {
-            "offset": 456,
-            "index": 0
-          },
-          "also_at": [],
-          "decision_lsn": 425,
-          "identity": "hot@7f64dff54d058d02",
-          "state": "ok",
-          "recipient": "alice",
-          "channel": "slack",
-          "target": "#ops",
-          "reference": "ref-425"
-        }
-      ],
+          ...
       "pending": "recorded from the next release"
     }
+
+The whole example is tests/fixtures/evidence-example.json, kept equal to
+what a store gives by tests/test_evidence_examples.py. docs/adr/0045 shows
+one whose version a config changed while it was open (two identities, the
+config's row, `"definition": null` for a version no config given defines).
 
 `role`, on an episode's facts, is one of two, and says why the fold joined
 the fact to this episode:

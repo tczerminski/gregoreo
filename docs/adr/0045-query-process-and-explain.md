@@ -149,11 +149,22 @@ are `problem` at once.
 **While a series poll is in doubt.** A poll that stopped short on a
 verdict not believed yet leaves the cache without what the log appended
 past it, while the audit, polled in the same tick, may already name a
-series defined there. A chart that finds no series then says `the series
-log is unreadable: <the error>; ask again`, never "no series": the series
-exists, the log could not be read. The follower says so through its
-optional `doubt`; the next clean poll clears it. Options were believing
-the first failure (a transient read error would stop the reader for good),
+series defined there. A chart that finds no series then says, with the
+error the follower met:
+
+```
+the series log could not be read on the last poll ([Errno 5] Input/output error); it is read again on the next one
+```
+
+never "no series": the series exists, the log could not be read. Nor
+"the log refused the read", which a chart says once the failure is
+believed (`the log refused the read: [Errno 5] Input/output error`, for
+every read, held series included): a doubt is its own refusal,
+`LogInDoubt`, whose text `series_window` shows as it is. A series the
+cache holds answers what it holds. The follower says so through its
+optional `doubt`, None after a clean poll and once the failure is
+believed; the next clean poll clears it. Options were believing the
+first failure (a transient read error would stop the reader for good),
 folding the audit only after a clean series poll (one bad read would stall
 the whole view) or this.
 
@@ -184,7 +195,8 @@ complexity class is design, not the micro-optimizing ADR 0022 leaves to
 the Rust version. The fresh read (`LogSeries`) stays in the code as the
 cache's oracle: the tests compare every answer with it.
 
-`SeriesCache` (`application/series_cache.py`) holds:
+`SeriesCache` (`application/series_cache.py`, its state's fold in
+`application/series_state.py`) holds:
 
 | what | where | bound | cost |
 |---|---|---|---|

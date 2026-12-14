@@ -149,8 +149,10 @@ class LogFollower:
     def doubt(self) -> str | None:
         """The verdict of the last poll, when it stopped short on a failure not
         believed yet (its second look is the next poll's); None after a poll
-        that read to the end. What the cache tells a chart that finds no
-        series meanwhile: the log could not be read, not "no series"."""
+        that read to the end, and None once the failure is believed (then it
+        is `problem`: a failure is a doubt or a problem, never both). What
+        the cache tells a chart that finds no series meanwhile: the log
+        could not be read on the last poll, not "no series"."""
         return None if self._doubt is None else self._doubt[1]
 
     def poll(self) -> Iterator[Change]:
@@ -170,7 +172,7 @@ class LogFollower:
         if verdict is None:
             self._doubt = None
         elif self._doubt == (where, verdict):
-            self._problem = verdict
+            self._problem, self._doubt = verdict, None
         else:
             self._doubt = (where, verdict)
 

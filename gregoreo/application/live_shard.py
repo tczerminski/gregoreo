@@ -278,8 +278,8 @@ class LiveShard:
         its WAL record precedes it: the cache holds every series the view
         names, and a chart read at any moment finds the series of every alert
         the view shows; when the poll stopped short on a failure it doesn't
-        believe yet, such a chart says the series log is unreadable
-        (SeriesCache.read), never "no series". The other orders each leave
+        believe yet, such a chart says the series log could not be read on
+        the last poll (SeriesCache.read), never "no series". The other orders each leave
         a gap where a chart says "no series" for an alert firing on one:
         folding the audit before the
         poll (a chart read between the two), or polling first and reading

@@ -897,20 +897,25 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   2026-12-13); an operator's drop is wall time by nature.
 - **Where:** `transition_clock` in `gregoreo/application/facts.py`, ADR [0045](adr/0045-query-process-and-explain.md).
 
-### One failed series poll: a chart says the log is unreadable, not "no series"
+### One failed series poll: a chart says the last poll failed, not "no series"
 
 - **You might expect:** an I/O error reading the WAL to show as
   `series_problem`, or a chart to say nothing is wrong.
 - **What happens:** a series poll that fails is believed only when the
   next poll meets the same failure at the same place. For that one tick
   `series_problem` stays null, the audit is folded anyway, and a chart
-  whose series the cache has not read yet says `the series log is
-  unreadable: <the error>; ask again`. The next clean poll charts it. A
-  chart whose series is held answers what is held.
+  whose series the cache has not read yet says `the series log could not
+  be read on the last poll (<the error>); it is read again on the next
+  one`, with no "the log refused the read:" before it. The next clean
+  poll charts it. A chart whose series is held answers what is held.
+  Once the failure is believed, every chart says `the log refused the
+  read: <the error>`, as for any refusal.
 - **Why:** "no series" would be false: the series exists, the log could
   not be read. Believing the first failure would stop the reader for good
-  on a transient error.
+  on a transient error. "Refused" or "unreadable" would say the log is
+  refused for good, which one failed read does not show.
 - **Where:** `SeriesCache.read` in `gregoreo/application/series_cache.py`,
+  `LogInDoubt` and `series_window` in `gregoreo/application/chart.py`,
   `LogFollower.doubt` in `gregoreo/infrastructure/series_follower.py`.
 
 ## Testing gregoreo
