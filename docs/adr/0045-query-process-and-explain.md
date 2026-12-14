@@ -134,39 +134,73 @@ with the same rule for what they believe:
   past a retention), it folds the log again from the files, as a fresh
   start would: live then equals restart by construction.
 
-**The second look.** Damage (a valid record after an invalid one, a record
-that does not decode) and an `OSError` are believed only when the next
-poll meets the same verdict at the same place. A writer's restart cuts a
-torn write and appends again inside the old size, so one look can see
-bytes that are not there a moment later. Until the second look a poll
-returns what was whole before the verdict; after it, `problem`, sticky.
-Options were failing at once (a dashboard that cries wolf at every
-restart of `ingest`) or a count of polls or a time (a parameter to tune);
-this needs none. Not doubted: another log's id, bytes changed where the
-follower has read, a file shorter than what was read, a file gone. Those
-are `problem` at once.
+**The second look.** Both followers judge each poll with one machine,
+`SecondLook` (`infrastructure/second_look.py`): its states are an enum,
+its transitions one table, `TRANSITIONS`, and a look from a state the
+table does not leave (STOPPED) is refused (`IllegalLook`). A poll's
+outcome is one of four: CLEAN, UNREADABLE (an `OSError`), DAMAGED (a
+valid record after an invalid one, a record that does not decode) or
+CHANGED (another log's id, bytes changed where the follower has read, a
+file shorter than what was read, a file gone).
 
-**While a series poll is in doubt.** A poll that stopped short on a
-verdict not believed yet leaves the cache without what the log appended
-past it, while the audit, polled in the same tick, may already name a
-series defined there. A chart that finds no series then says, with the
-error the follower met:
+```mermaid
+stateDiagram-v2
+    [*] --> FOLLOWING
+    FOLLOWING --> FOLLOWING: CLEAN
+    FOLLOWING --> DOUBTING: UNREADABLE / DAMAGED
+    FOLLOWING --> STOPPED: CHANGED
+    DOUBTING --> FOLLOWING: CLEAN
+    DOUBTING --> DOUBTING: UNREADABLE (any place)
+    DOUBTING --> DOUBTING: DAMAGED elsewhere
+    DOUBTING --> STOPPED: DAMAGED, same place, same verdict
+    DOUBTING --> STOPPED: CHANGED
+    STOPPED --> [*]
+```
+
+- **Damage is believed on the second look at the same place.** A
+  writer's restart cuts a torn write and appends again inside the old
+  size, so one look can see bytes that are not there a moment later.
+  Until the second look a poll returns what was whole before the verdict
+  (`doubt` says why); after it, `problem`, sticky.
+- **An `OSError` is never believed.** An EIO, an EMFILE or a permission
+  flapping during a remount says nothing about the log, and a reader
+  that stops on one stays stopped for a fault that passed a second
+  later. It stays a doubt, read again on every poll, for as long as it
+  lasts, and the next clean poll clears it. The cost accepted: a file
+  made unreadable for good reads as "retrying" for ever, never as
+  stopped; the header says so, with the error, on every page.
+- **A change is believed at once.** Another log, rewritten bytes or a
+  shorter file is not a torn write a moment can heal: a second look
+  would only delay the same verdict.
+
+Options were failing at once (a dashboard that cries wolf at every
+restart of `ingest`), a count of polls or a time (a parameter to tune),
+believing an `OSError` on the second look as damage is (a transient
+fault twice in a row stops the reader for good), or this, which needs
+no parameter.
+
+**While a poll is in doubt.** The header says "retrying" and a banner
+names each doubt with its error (`audit.log could not be read (…);
+retrying`). A series poll that stopped short leaves the cache without
+what the log appended past it, while the audit, polled in the same tick,
+may already name a series defined there. A chart that finds no series
+then says, with the error the follower met:
 
 ```
 the series log could not be read on the last poll ([Errno 5] Input/output error); it is read again on the next one
 ```
 
 never "no series": the series exists, the log could not be read. Nor
-"the log refused the read", which a chart says once the failure is
-believed (`the log refused the read: [Errno 5] Input/output error`, for
-every read, held series included): a doubt is its own refusal,
-`LogInDoubt`, whose text `series_window` shows as it is. A series the
-cache holds answers what it holds. The follower says so through its
-optional `doubt`, None after a clean poll and once the failure is
-believed; the next clean poll clears it. Options were believing the
-first failure (a transient read error would stop the reader for good),
-folding the audit only after a clean series poll (one bad read would stall
-the whole view) or this.
+"the log refused the read", which a chart says once a failure is
+believed: a doubt is its own refusal, `LogInDoubt`, whose text
+`series_window` shows as it is. A series the cache holds answers its
+points, with a note (`the series log could not be read on the last poll
+(…); the chart may end short`): the points are
+true, and only what came after the failed read is missing. `doubt` is a
+member of the follower port (`LogFeed`), None after a clean poll and
+while stopped. Options were believing the first failure (a transient
+read error would stop the reader for good), folding the audit only after
+a clean series poll (one bad read would stall the whole view) or this.
 
 **The order of a tick**: read the audit (bounded: at most 1000 whole
 writes), then poll the series cache, then apply the audit read. `ingest`
@@ -634,23 +668,25 @@ tells the truth about the model.
 
 - **The shard page: is anything wrong, and does anyone know?** First after
   the header, a banner per open problem with its impact counted from the
-  very rows the page lists below it (a failing delivery: how many open
-  alerts were not notified; a quarantine: how many alerts it froze), its
+  very rows the page lists below it (a failing delivery: how many
+  notifications are owed, below; a quarantine: how many alerts it froze), its
   age, its error and a link that lands on its fact (a delivery's on the
   timeline, a quarantine's on its check's page). A log the reader can't
   read is a banner too, right after them (`log_unreadable`), carried by
   the reader's own event. Then a checks table (a row per
   check: its state as a badge with its count of open alerts, its history
   strip, how many of its open alerts were notified), the open alerts (each
-  with its value against its threshold, since when, and "sent ✓" or "not
-  sent ✗"), and the shard timeline, newest first.
+  with its value against its threshold, since when, how long it has
+  fired so far, and "sent ✓" or "not sent ✗"), and the shard timeline,
+  newest first.
 - **A check's page: how is this check behaving?** Its state as the
   header's badge (FIRING with its count, FROZEN, dead, OK) and what it
   watches (`> 0.9 on temp, per host`), a row per series it fired for (its
   state, for how long, `×N / 10 min` when it flaps, and its history
   strip, agreeing by construction: the badge is the strip's last
   segment), its episodes (open
-  ones first; a closed one is "resolved", never a green OK, since OK is a
+  ones first, each with how long it fired, and "not sent ✗" on one whose
+  decision is owed, resolved ones included; a closed one is "resolved", never a green OK, since OK is a
   check's state and a closed alert is no check; three or more resolved of
   one series in a row are one line, with how long each lasted), its definitions
   collapsed, its own facts newest first.
@@ -659,9 +695,10 @@ tells the truth about the model.
   since: the opening with its clock; who knows: each delivery with its
   wall time, or "not sent ✗" since the first decision that waits; the
   check), a chart fitted to the episode, its time strip with a legend of
-  exactly the states and event glyphs it draws (an event glyph that would
-  overprint its neighbour is nudged a glyph's width, right, or left from
-  the strip's edge), a marble
+  exactly the states and event icons it draws (each event the sprite's
+  icon for its kind, the facts list's and the banners': one mark for one
+  thing; an icon that would overprint its neighbour is nudged an icon's
+  width, right, or left from the strip's edge), a marble
   diagram per edge drawn at the page's text size, and its facts in audit
   order.
 
@@ -715,7 +752,10 @@ The rules every page keeps:
   check's page lists every episode. A row strip fills its cell
   (stretched, `preserveAspectRatio="none"`), so it carries no glyph to
   distort: the state is its colour and its height (taller is worse), its
-  title, and, now, the badge beside it. On the other strips a segment too
+  title, and, now, the badge beside it. A column's title counts the
+  row's transitions inside its LSNs (`FIRING · LSN 4310 to 4402 · 6
+  transitions`), so a column that hides a hundred flaps says so; a column
+  with none says no count, and the cap none. On the other strips a segment too
   narrow for its glyph carries none, so slivers never pile glyphs into a
   smear.
 - **Every link lands on its fact.** A decision's marble links to its
@@ -776,14 +816,52 @@ words. Cut by the formatter at its own separators, never by searching the
 text: a value holding `: ` would give its row another shape than its
 neighbours'.
 
-**No doubt marker on the board.** A doubted series poll (see "While a
-series poll is in doubt", above) could mark every row the poll might
-touch. Decided against: the doubt is the reader's, not the
-shard's; it clears on the next poll; and a marker on every row would say
-"something may be wrong" where nothing is. The reader's state is in the
-header (caught up, catching up, or stopped, with a banner saying why).
-The cost accepted: for the one tick a poll is in doubt, a chart may end
-short of the series' newest samples with no mark that says so.
+**No doubt marker on the board's rows.** A doubted poll (see "While a
+poll is in doubt", above) could mark every row the poll might touch.
+Decided against: the doubt is the reader's, not the shard's; it clears
+on the next clean poll; and a marker on every row would say "something
+may be wrong" where nothing is. The header says "retrying" and a banner
+names the error, on every page. A chart is another matter: an alert's
+page is a snapshot that stays on screen until a reload, and a chart
+drawn in a doubt tick would draw "last sample" and a "no samples" band,
+a claim of absence made from a read known to be incomplete. So a held
+series read in doubt carries its note, and the page shows it.
+
+**Notifications owed.** A failing delivery's banner counts the
+notifications owed: every decision at or after the failing one that no
+delivery has acknowledged, over open and closed episodes alike. It was
+the open alerts not notified, which after an unnotified resolve read
+"0 not notified" while two notifications (the FIRING and the OK) had
+never gone out: the rows on screen were the wrong population. The view
+keeps the set as it folds (`ShardView.owed`): started at the first
+`DeliveryFailing` from the decisions after its LSN not delivered, added
+to by each decision while it fails, a delivery taking its own out, and
+`DeliveryRestored` clearing it, so a delta stays O(1) and never scans
+every episode. It equals the sum of the episodes' owed decisions and
+`ingest`'s own pending count, held by a differential test against
+`/status`. A check page's episode whose decision is owed carries "not
+sent ✗", a resolved one too. The cost: one tuple per owed decision held
+while a delivery fails, as `ingest` holds them.
+
+**Durations: FIRING only, on the data clock.** An open alert's row and a
+check page's episode say how long it fired (`firing 4 min so far`,
+`data-span="firing"`, `data-running` while open): an open one from its
+opening to the newest sample the series log holds, a closed one from
+its opening to its closing. Both ends must be data-clock times; a
+closing by a removal (no time of its own) or a wall-clock end says no
+duration, since a span across two clocks is not a duration. Not the
+wall clock: "so far" then moves while no sample arrives, and a replay
+would say another thing than the live page. PENDING and RESOLVING
+durations wait for explorer part 2, which records the facts of those
+states: drawn today they would be inferred from samples, not read from
+facts.
+
+**A known limit: the answers carry no contract version.** The query
+API's JSON (`/api/shard`, the evidence) is unversioned, against the rule
+that formats and HTTP answers are versioned contracts. Decided to
+version it in explorer part 2, where the `pending` key changes anyway,
+and to put MCP after part 2, so no agent ever reads an unversioned
+shape. Until then a client of the API must expect it to change.
 
 ### How it is measured: only what transfers
 

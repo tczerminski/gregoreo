@@ -327,23 +327,21 @@ recorded first as a `RetentionForced`. A target, not a quota: the active
 segment is never deleted. Off by default.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
-**Doubt (`AuditFollower`, `LogFollower.doubt`).** A failure a follower's
-poll stopped short on and does not believe yet: a verdict (damage, an
-OSError) met at one place. One rule for both followers: a poll returns
-what is whole before the verdict, and the verdict is believed, becoming
-the follower's sticky `problem` (`audit_problem`, `series_problem`), only
-when the next poll meets the same verdict at the same place. The same
-text at a new place is doubted again; a poll that reads to the end
-clears it. A failure is a doubt or a problem, never both:
-`LogFollower.doubt` is None once it is believed. The series follower
-says its doubt, read as optional by the series cache (`getattr(feed,
-"doubt", None)`): while it is set, a chart whose selection finds no
-series says `the series log could not be read on the last poll (<the
-error>); it is read again on the next one` (`LogInDoubt`), not "no
-series", and a series held answers what is held. The audit follower
-keeps its doubt to itself: the view folds only what was whole.
-→ `infrastructure/audit_follower.py`, `infrastructure/series_follower.py`,
-`application/series_cache.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+**Doubt (`SecondLook`, `doubt`).** A failure a follower's poll stopped
+short on and does not believe: the *second look*'s DOUBTING state, with
+its verdict (damage, an OSError) and the place it was met. A poll returns
+what is whole before the verdict, and a clean poll clears it. Damage met
+again at the same place becomes the follower's sticky `problem`
+(`audit_problem`, `series_problem`); an OSError never does. A failure is
+a doubt or a problem, never both. `doubt` is a member of the follower
+port (`LogFeed`); the reader says each one (`audit_doubt`,
+`series_doubt`: the header's "retrying" and a banner). While the series
+follower doubts, a chart whose selection finds no series says `the series
+log could not be read on the last poll (<the error>); it is read again on
+the next one` (`LogInDoubt`), not "no series", and a series held answers
+its points with the note `…; the chart may end short`.
+→ `infrastructure/second_look.py`, `application/series_cache.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Downsampling (`downsample`, planned).** Aggregating raw samples into
 tiers (for example 5 min and 1 h) of min, max, sum, count and last per
@@ -481,8 +479,9 @@ FIRING where an alert was open, OK where a config ran it, else dead. The
 shard page draws one per check row, a check's page one per series row;
 every row strip of a page shares one axis (`data-from`, `data-to`; the
 shard page's to just past the checks' newest fact, so an entry of no
-check moves nothing) and is a bucketed strip ending in a now cap. A
-row's badge is its strip's last segment.
+check moves nothing) and is a bucketed strip ending in a now cap; a
+column's title counts the row's transitions inside it. A row's badge is
+its strip's last segment.
 
 **HA pair.** Two (or more) scrapers sending the same targets, the
 *replicas* of one *cluster*. gregoreo keeps the samples of one replica, the
@@ -674,6 +673,14 @@ in the state now: always visible after any length of history, and the
 same state as the row's badge.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
+**Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: a
+decision at or after a failing delivery's LSN that no delivery has
+acknowledged, in an open or a closed episode. The view keeps the set as
+it folds (cleared by `DeliveryRestored`); the failing delivery's banner
+counts it (`N notifications owed`, `data-owed`), a check page's episode
+holding one says "not sent ✗". It equals `ingest`'s own pending count.
+→ `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **One alert per check (`independent_by`).** A check evaluates each series on
 its own, but reports one alert: FIRING when its first series fires,
 resolved when its last stops. `independent_by: ["cluster"]` makes one
@@ -773,7 +780,8 @@ the URL: it is re-sent on every connect. → `application/live_shard.py`
 **Reader state (`reader`).** How `query` follows the shard, in
 `/api/shard` and in every *reader event*: `caught_up` (the audit read to
 its end), `audit_problem` and `series_problem` (the followers' sticky
-problems), `poller_failure` (a bug in a tick; the answers stay those of
+problems), `audit_doubt` and `series_doubt` (their *doubts*: "retrying"),
+`poller_failure` (a bug in a tick; the answers stay those of
 the last good fold). → `application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **`read_series`.** The range read: samples of some series within a time
@@ -839,6 +847,14 @@ Not the decision's `cause` key (`sample`, `config`, `series_dropped`,
 **Roll.** Closing the active segment when it is full and starting a new
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
+
+**Second look (`SecondLook`, `judge`, `TRANSITIONS`).** The machine both
+`query` followers judge each poll with: FOLLOWING, DOUBTING (a *doubt*)
+and STOPPED (a `problem`), its edges in one table, a look from STOPPED
+refused (`IllegalLook`). Damage is believed on the second look at the
+same place; an OSError is never believed; another log, rewritten bytes
+or a shorter file is believed at once.
+→ `infrastructure/second_look.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Seal (`seal_compaction`).** A check before a compaction commits: the `.col`
 ends in `COL_END`, the hash it carries matches what the log wrote and
@@ -954,6 +970,13 @@ exceeds it. A parameter each check states, not an implicit lookback; the
 drop is processed as tenant time advances, so it replays the same, and the
 evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
+**Status board.** What the explorer's pages are: each answers one question
+at first glance (the shard page: is anything wrong, and does anyone know?;
+a check's: how is it behaving?; an alert's: why, and who knows?), problems
+first with their impact, every state a colour, an icon and a word, every
+time with its clock. → `application/fragments.py`, `application/pages.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Stream (`COL_RECORDS`, `COL_FRAME`).** The `.col`'s non-sample parts, each
 one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
 every record that isn't samples, FRAME says how to interleave them with
@@ -978,7 +1001,8 @@ holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-re
 under its chart, on the chart's data-time axis: versions (neutral hues,
 hatched when the definition is not recorded), state (OK green, FIRING red,
 FROZEN yellow; PENDING and RESOLVING hatched once their facts exist), and
-events (*placed* ones dashed; its legend names each glyph drawn, `GLYPHS`). A
+events, each the sprite's icon for its kind (*placed* ones over a dashed
+tick; its legend names each icon drawn, `EVENT_WORDS`). A
 check's history strip is by LSN instead,
 one lane for all groups and one per group, at most `GROUP_LANES` (6), then
 "+n more groups". Never colour alone: every segment carries a title with

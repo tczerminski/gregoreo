@@ -856,17 +856,22 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   samples.
 - **Where:** `_no_samples` in `gregoreo/application/svg.py`.
 
-### An event glyph can stand a few pixels off its time
+### An event icon can stand a few pixels off its time
 
-- **You might expect:** each event glyph under the strip exactly at its
-  time.
+- **You might expect:** each event icon under the strip centred exactly
+  on its time.
 - **What happens:** a decision and its delivery share a time (a delivery is
-  placed at its decision); their glyphs would print one over the other.
-  The later one in time order is nudged right by a glyph's width (7
-  units), and so on along a run of them; a run that would pass the strip's
-  right edge is nudged left from it instead, its last glyph ending at the
-  edge, so glyphs before a run's time can stand early. Each title still
-  says its LSN and its clock.
+  placed at its decision); their icons would print one over the other.
+  The later one, in time order and then audit order, is nudged right by
+  an icon's width (11 units), and so on along a run of them; a run that
+  would pass the strip's right edge is nudged left from it instead, its
+  last icon ending at the edge, so icons before a run's time can stand
+  early. A wall-clock mark's dashed tick stands under its icon's centre,
+  not at its time. Each title still says its LSN and its clock. A run so
+  long that, pushed left from the right edge, it would pass the left edge
+  too (more marks than the strip's width over an icon's) is not handled:
+  no real episode reaches it, since a mark is a decision, a delivery or a
+  problem fact of one episode.
 - **Why:** one merged mark would give a timed decision and a placed
   delivery one title and one dashed tick; nudging keeps one mark per fact.
 - **Where:** `episode_strip` in `gregoreo/application/strips.py`.
@@ -890,20 +895,24 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** `gregoreo/application/fragments.py` (`PAGE_ROWS`,
   `_timeline_delta`, `timeline_page`), `gregoreo/infrastructure/static/shard.js`.
 
-### An open alert's card has no live duration, and a check row no series count
+### A FIRING duration moves only when a sample arrives
 
-- **You might expect:** "firing for 12 min" on a card, and how many series a
-  check watches.
-- **What happens:** an open alert's row says when it opened (with its
-  clock) and whether its decisions were sent (✓ or ✗); a check page says
-  how long each closed episode lasted. No count of series per check.
-- **Why:** a duration needs a "now" in data time, which moves only when a
-  sample arrives, and samples reach the page through no audit entry: a
-  card's "for 12 min" would stand still and be wrong. The audit holds no
-  series definitions, so a series count would go stale the same way;
-  both belong to `query`'s series cache, a later step.
-- **Where:** `gregoreo/application/fragments.py` (`open_alerts`),
-  `gregoreo/application/pages.py` (`_lasted`).
+- **You might expect:** "firing 12 min so far" on an open alert to count up
+  with the wall clock, and a duration for every state.
+- **What happens:** an open alert's row and a check page's open episode
+  say `firing … so far` from its opening to the newest sample the series
+  log holds, in data time; with no new sample it stands still. A closed
+  episode says how long it fired, opening to closing. A closing with no
+  data time (a removal) or a wall-clock end says no duration. PENDING and
+  RESOLVING say none, and a check row still has no count of series.
+- **Why:** data time is the alert's own clock: a wall-clock "so far" would
+  move while no sample arrives, and a replay would say another thing than
+  the live page. PENDING and RESOLVING durations wait for the facts of
+  those states (explorer part 2); inferred from samples, they would not be
+  read from the audit.
+- **Where:** `firing_html` in `gregoreo/application/page_parts.py`;
+  `open_alerts` in `gregoreo/application/fragments.py`, `_episode` in
+  `gregoreo/application/pages.py`.
 
 ### A check named `.` or `..` is linked by query, not by path
 
@@ -915,7 +924,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   URL standard counts `%2e%2e` as one too, so `/checks/..` would load `/`. Refusing such
   names at config load was the other option; it would refuse a config
   `ingest` already accepts.
-- **Where:** `alert_href`, `check_href` in `gregoreo/application/fragments.py`;
+- **Where:** `alert_href`, `check_href` in `gregoreo/application/page_parts.py`;
   `gregoreo/infrastructure/query_http.py` (routes).
 
 ### A static file asked for by another version is not cached
@@ -1001,26 +1010,31 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   2026-12-13); an operator's drop is wall time by nature.
 - **Where:** `transition_clock` in `gregoreo/application/facts.py`, ADR [0045](adr/0045-query-process-and-explain.md).
 
-### One failed series poll: a chart says the last poll failed, not "no series"
+### A read error never stops the reader; damage seen twice does
 
-- **You might expect:** an I/O error reading the WAL to show as
-  `series_problem`, or a chart to say nothing is wrong.
-- **What happens:** a series poll that fails is believed only when the
-  next poll meets the same failure at the same place. For that one tick
-  `series_problem` stays null, the audit is folded anyway, and a chart
-  whose series the cache has not read yet says `the series log could not
-  be read on the last poll (<the error>); it is read again on the next
-  one`, with no "the log refused the read:" before it. The next clean
-  poll charts it. A chart whose series is held answers what is held.
-  Once the failure is believed, every chart says `the log refused the
-  read: <the error>`, as for any refusal.
+- **You might expect:** an I/O error reading the WAL or the audit to show
+  as `series_problem` or `audit_problem`, or a chart to say nothing is
+  wrong.
+- **What happens:** an `OSError` (EIO, EMFILE, EACCES) is never believed:
+  it is a doubt, read again on every poll for as long as it lasts. The
+  header says "retrying" and a banner names the error; the audit is folded
+  anyway. A chart whose series the cache has not read yet says `the series
+  log could not be read on the last poll (<the error>); it is read again
+  on the next one`; a held series answers its points with the note `…; the
+  chart may end short`. The next clean poll clears it all. Damage (a
+  record that does not decode) is believed when the next poll meets the
+  same verdict at the same place: then `problem`, sticky, and every chart
+  says `the log refused the read: <the error>`. Another log, rewritten
+  bytes or a shorter file is believed at once.
 - **Why:** "no series" would be false: the series exists, the log could
-  not be read. Believing the first failure would stop the reader for good
-  on a transient error. "Refused" or "unreadable" would say the log is
-  refused for good, which one failed read does not show.
-- **Where:** `SeriesCache.read` in `gregoreo/application/series_cache.py`,
-  `LogInDoubt` and `series_window` in `gregoreo/application/chart.py`,
-  `LogFollower.doubt` in `gregoreo/infrastructure/series_follower.py`.
+  not be read. An environmental fault (too many open files under a burst
+  of streams, a remount) lasts as long as it lasts; believing it on a
+  second look stopped the reader for good, until a restart. The cost: a
+  file made unreadable for good reads "retrying" for ever, never stopped.
+- **Where:** `judge` and `TRANSITIONS` in
+  `gregoreo/infrastructure/second_look.py`; `SeriesCache.read` in
+  `gregoreo/application/series_cache.py`, `LogInDoubt` and `series_window`
+  in `gregoreo/application/chart.py`.
 
 ## Testing gregoreo
 
