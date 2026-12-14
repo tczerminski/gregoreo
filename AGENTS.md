@@ -1,0 +1,84 @@
+# AGENTS.md
+
+The standing rules for every agent and every person changing this repository. This file is canonical for everything about the repository's content; a rule changes here, together with an ADR that says why.
+
+## What gregoreo is
+
+A time-series database that runs alerting checks in the write path, so every alert can be replayed and explained, by people and by agents, from one log: the WAL.
+
+## Gates
+
+All green before a branch is offered for review or a PR. The one exception is the test author's RED commit, which records the failing output in its message.
+
+```sh
+find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
+PYTHONDONTWRITEBYTECODE=1 uv run pytest -q
+PYTHONDONTWRITEBYTECODE=1 uv run pytest -q --ignore=tests/test_fuzz_decoders.py
+uv run ruff check
+uv run ruff format --check
+```
+
+The first line clears stale bytecode, skipping the virtualenv and other worktrees. A deleted package whose directory still holds a `__pycache__` imports as an empty namespace package, so a test can pass against a package that no longer exists. `PYTHONDONTWRITEBYTECODE=1` stops the runs from leaving new caches behind. The second run proves the 100% branch coverage comes from behaviour tests, not from the fuzzer. Slow suites are opt-in: `uv run pytest -m <process|containers|lazyfs|timelapse> --no-cov` (docs/development.md).
+
+## Two implementations, two roles
+
+- **Python is the reference** (ADR 0022, ADR 0036). It is written for a human reader: the best-tested, best-commented version. Don't trade clarity, comments or tests for speed. Choosing the right complexity class is design, not optimization: a read-side process may keep in-memory caches rebuilt from the logs, tested against a fresh read as the oracle.
+- **Rust comes later** (ADR 0036): maximum performance, and the same facts and decisions as the Python oracle, checked by differential tests.
+- **Formats are contracts** (ADR 0036). WAL, snapshot, `.col`, audit and HTTP answers are versioned; a new version lands in Python first. An unknown version is refused, and no reader of an older one is kept while nothing is deployed (ADR 0042).
+
+## Architecture rules
+
+- **Source of truth** (ADR 0001, ADR 0018). Anything that must survive a restart is a record in the WAL. A derived file is allowed only if deleting it loses nothing, it is rebuilt from the log, and nothing reads it back as input. Approved exceptions: the audit log (ADR 0031) and the series catalog (ADR 0025). The WAL is the truth within retention (ADR 0019). Ask before adding any other stateful file.
+- **Processes** (ADR 0032). `ingest` is the only process that writes the WAL. Every other process reads only the WAL and the audit, and produces either events reported to `ingest` or derived files that can be rebuilt. Processes never talk to each other directly. Planned, no ADR yet: local IPC over Unix domain sockets.
+- **Domain-driven design** (ADR 0048):
+  - **One language.** A domain term has one name, the same in code, docs, ADRs, HTTP answers, the page and commits, and defined in `docs/glossary.md` with its code name. A new or changed term updates the glossary in the same change. There are no synonyms: a better name is renamed everywhere.
+  - **Facts are domain events.** Past tense, immutable (`frozen=True`), defined in `gregoreo/domain/`, and written to the WAL.
+  - **Aggregates decide; `apply` changes state.** An aggregate (`SeriesRegistry`, a check) decides which events a command produces (`record`). State changes only in `apply`, which is the same code live and at recovery, deterministic, and free of side effects (ADR 0001, ADR 0042).
+  - **Lifecycles are explicit finite state machines** wherever something has a lifecycle (a check's series, delivery, alerts with escalation, silences, quarantine and re-arm). The states are an `Enum`, the allowed transitions sit in one place, and each transition is caused by a fact and emits one when others must see it. A transition that is not allowed is refused, never ignored. Each machine is drawn (marble diagrams in `docs/checks.md`, or a state diagram) and tested edge by edge with an equivalence state machine. Never model a lifecycle with booleans and timestamps.
+  - **Policies and read models** (projections, `ShardView`) are derived from facts. They are never the truth, and they can be rebuilt from the log.
+  - **A pure domain.** `gregoreo/domain/` imports only the standard library and itself: no I/O, no clock, no threads. `gregoreo/application/` never imports `gregoreo/infrastructure/`. Infrastructure adapts protocols and files through ports: the one inbound `ingest` port (ADR 0044, Decision 7) and the output adapters. An architecture test is planned; today `tests/test_check_purity.py` enforces this only for `gregoreo/domain/checks/`.
+  - **Processes are bounded contexts.** `ingest`, `query`, `compact` and `deliver` each keep their own model and share only the facts' language and formats. A read side never reaches into the write side's memory.
+  - **Event storming is the map.** A new event, command, policy, aggregate or read model updates `docs/event-storming.md` in the same change, with the code's names; planned parts are drawn dashed.
+- **The check contract** (ADR 0044, Decision 8). A check is a pure function, `(state, event) -> (new state, decisions)`: no I/O, no clock, no randomness, no threads. Its time comes only from facts: sample timestamps, never the wall clock (ADR 0005).
+- **One check type** (ADR 0043). `threshold` is the only one. New expressiveness comes from operators feeding it (ADR 0044), never from a new check type.
+- **A check's identity** is its name and a hash of its definition: a changed check is a new check (ADR 0026).
+- **Facts, not log lines** (ADR 0031, ADR 0038). A new domain event is audited by default: it needs an encoder in `AUDITED` (`gregoreo/infrastructure/audit_log.py`) or a place in `DATA_EVENTS` (`gregoreo/domain/audit.py`), and a test fails otherwise. An operational problem is a fact in the WAL, seen at `/status` and in the audit. Logging stays minimal diagnostics; no structured logging.
+- **Compatibility where it pays** (ADR 0033, ADR 0044). Prometheus remote write at ingest and the Prometheus query API for Grafana on the read path. Checks have their own language, not PromQL. The admin API, `/status` included, is gregoreo's own (ADR 0038).
+- **Dependencies.** The core is standard library only. An output adapter (a notifier, a cold-storage backend) may have dependencies only when the config names it (ADR 0032); it lives under `gregoreo/adapters/<kind>/<name>/`, is an optional extra `gregoreo[<name>]`, and is imported lazily. A test that the core never imports an adapter is planned.
+- **Labels** (ADR 0035). A label gregoreo defines and keeps in the data is `gregoreo_*`; one never stored is `__x__`. Prometheus' own labels (`__name__`) and users' labels are out of scope. Breaking the rule needs its own ADR.
+- **Modules.** New modules stay under about 600 lines; don't grow `store.py` or `tenant_log.py`, which are due to be split (ADR 0044, "Order").
+
+## Testing: SQLite-style (ADR 0024)
+
+- 100% branch coverage of `gregoreo/`, with and without `tests/test_fuzz_decoders.py`.
+- Crash sweeps, fuzzing of every decoder and parser, refusal tests (a refused recovery leaves the medium byte for byte as it was), equivalence state machines, differential tests, and time-lapse scenario tests wherever mechanisms meet over time.
+- **Every regression gets its own permanent test**: RED first, deterministic (hooks, never sleeps), in the fast gate.
+- Tests use real stores and bytes a real writer produced. An expected value never comes from gregoreo's own output.
+- **Real senders** (ADR 0024). A change to ingestion is proven against real Prometheus and vmagent in containers (`-m containers`), asserting on the log read back, never on the running store's memory.
+- **Measure what transfers** (ADR 0046). Publish bytes, I/O and operation counts, outcome counts, scaling curves and memory per series. Python timings, CPU and RSS stay internal and are never compared with other engines. Prefer an op-count assertion to a timing one.
+
+## Way of working
+
+- **Tests by a separate author** (ADR 0047). Tests first, by a different author than the code. The test commit comes first and fails for the right reason. The implementation commits leave `tests/` and the coverage settings untouched: `git diff --stat <test-commit>..HEAD -- tests/` is empty. A wrong test, or a branch no test covers, goes back to the test author.
+- **Small changes** (ADR 0047). A change with no behaviour (docs, comments, a rename with no logic change) needs only the gates. Any change of behaviour, even one line, gets the full process, including a regression test.
+- **Reviews.** Each task is reviewed, and each fix round re-reviewed, with probes and mutants; reviewers check that the test commit came first. The final whole-branch review runs on the strongest model available, proposes SQLite-style test scenarios, and reviews the UI/UX (a running demo, screenshots, Lighthouse) when the branch has a UI. Every finding is fixed or ruled on.
+- **Report honestly.** A failing test, a skipped step or a mistake is said plainly, with the fix.
+- **Docs in the same change, unasked:**
+  - an ADR per decision: `docs/adr/NNNN-kebab-title.md`, the next free number, with context, options, decision, consequences, status and date, listed in `docs/adr/README.md`. Self-contained, with no links to specs or plans. A replaced ADR is marked "Superseded by NNNN", never deleted (ADR 0000);
+  - why-comments at every decision: the options, the trade-offs, the cost accepted;
+  - `docs/gotchas.md` for correct-but-surprising behaviour and testing lessons;
+  - `docs/glossary.md` for terms, with the exact code names;
+  - `docs/checks.md` when check behaviour changes (its `marble` diagrams run as tests, ADR 0043);
+  - `docs/features.md`, `docs/event-storming.md` and the README when a feature, the domain or the architecture changes.
+- **Wording** in docs, ADRs, comments, commits and PR bodies:
+  - impersonal ("Decided: …"), never "the user decided"; "user" is fine for an end user or an operator;
+  - no workflow labels (task numbers, plan or finding ids);
+  - JSON pretty-printed (2-space indent, one key per line). Fixtures and wire data stay as the code needs them.
+- **Specs and plans** are local scaffolding and are never committed; the ADRs are the only design record.
+- **Writing for readers** (blog, README): a finding, the number that proves it, a chart. The details go to ADRs and reports.
+
+## Git
+
+- Work on a branch, never on `master`. Stage files by name; never commit secrets.
+- A commit subject is a third-person sentence: "Records …", "Writes …".
+- Push or open a PR only after the owner's OK for that branch. Never merge, and never delete a branch or a worktree.
