@@ -13,7 +13,8 @@ import pytest
 
 from gregoreo import open_series_cache
 from gregoreo.application.chart import LogMoved, LogRefused
-from gregoreo.application.series_cache import Block, SeriesCache
+from gregoreo.application.series_cache import SeriesCache
+from gregoreo.application.series_feed import Block
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.infrastructure.event_log import RecordType, SegmentHeader, encode_segment_header
@@ -409,6 +410,10 @@ DOUBT_NOTE = (
 failure not believed yet: no "refused" (the log refused nothing for good),
 no "unreadable" (one read failed, the next may not), and when it is read
 again."""
+HELD_NOTE = f"the series log could not be read on the last poll ({EIO}); the chart may end short"
+"""What a held series' chart says meanwhile: its points, and that they may stop
+short of what the log holds (a page built now stays on screen until a
+reload, and must not claim an absence from a read known to be incomplete)."""
 
 
 class _FailingFrom(FileOps):
@@ -470,8 +475,9 @@ def test_the_same_failure_at_a_new_place_is_doubted_again(data):
             cache.poll()
             assert cache.problem is None
             assert _cached(cache, A, 0, 100)["points"][-1] == [30, 3.0]
-            cache.poll()  # the same error at the same place: believed
-            assert cache.problem == EIO
+            cache.poll()  # the same error at the same place: an I/O error is
+            assert cache.problem is None  # never believed (second_look.py)
+            assert cache.doubt == EIO
 
 
 def _doubt_past_c(data: Path, clock: Clock, store) -> tuple[DiskMedium, _FailingFrom, SeriesCache]:
@@ -492,26 +498,55 @@ def test_during_a_doubt_a_held_series_answers_and_an_unheld_one_says_why_not(dat
             assert cache.problem is None
             held = _cached(cache, A, 0, 100)
             assert held["points"] == [[0, 0.0], [10, 1.0], [20, 2.0]]
-            assert held["note"] is None
+            assert held["note"] == HELD_NOTE
             unheld = _cached(cache, C, 0, 100)
             assert unheld["points"] == []
             assert unheld["note"] == DOUBT_NOTE
             assert "refused" not in unheld["note"] and "unreadable" not in unheld["note"]
 
 
-def test_a_doubt_believed_refuses_every_read_as_before(data):
+class _NoOpen(_FailingFrom):
+    """Also: opening any of the log's files fails with `error` while `error` is set."""
+
+    error: OSError | None = None
+
+    def open(self, path, flags, mode=0o644):
+        if self.error is not None:
+            raise self.error
+        return super().open(path, flags, mode)
+
+
+@pytest.mark.parametrize("polls", [2, 3, 4, 5])
+@pytest.mark.parametrize("kind", ["pread EIO", "open EMFILE"])
+def test_an_io_doubt_is_never_believed_and_reads_on_once_it_goes(data, kind, polls):
+    """An OSError for 2 to 5 polls, then a disk that reads: every poll a doubt
+    (held series answer with the note, an unheld one says it is read again),
+    never a problem; then the cache reads what it missed."""
     clock = Clock()
     with _ingest(data, clock, retention=False, segment_size=1 << 20) as store:
-        medium, ops, cache = _doubt_past_c(data, clock, store)
+        _fill(store, clock, range(0, 30, 10))
+        ops = _NoOpen()
+        medium, follower = _follower(data, ops)
         with medium:
-            cache.poll()  # the same failure at the same place: believed
-            assert cache.problem == EIO
-            refused = f"the log refused the read: {EIO}"
-            assert _cached(cache, C, 0, 100)["note"] == refused
-            assert _cached(cache, A, 0, 100)["note"] == refused
-            ops.at = {}  # sticky: a disk that reads again changes nothing
+            cache = SeriesCache(follower)
             cache.poll()
-            assert _cached(cache, C, 0, 100)["note"] == refused
+            _fill(store, clock, [30], hosts="abc")
+            if kind == "pread EIO":
+                ops.at = _ends(data, catalog_name(0), store._log.segments()[-1].name)
+                said = EIO
+            else:
+                ops.error = OSError(24, "Too many open files")
+                said = "[Errno 24] Too many open files"
+            for _ in range(polls):
+                cache.poll()
+                assert cache.problem is None and cache.doubt == said
+                assert _cached(cache, C, 0, 100)["points"] == []
+            ops.at, ops.error = {}, None
+            cache.poll()
+            assert cache.problem is None and cache.doubt is None
+            answer = _cached(cache, C, 0, 100)
+            assert (answer["points"], answer["note"]) == ([[30, 5.0]], None)
+            assert _cached(cache, A, 0, 100)["note"] is None
 
 
 def test_a_clean_poll_after_a_doubt_reads_what_it_missed(data):

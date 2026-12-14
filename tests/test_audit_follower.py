@@ -7,6 +7,8 @@ a second, read-only medium on the same directory: the pair `ingest` and
 
 import os
 
+import pytest
+
 from gregoreo.domain import DeliveryRestored
 from gregoreo.domain.audit import Audited
 from gregoreo.infrastructure.audit_follower import AuditFollower
@@ -414,51 +416,64 @@ class _FailingOps(_CountingOps):
     def __init__(self) -> None:
         super().__init__()
         self.fail = 0
+        self.error = OSError(5, "Input/output error")
 
     def pread(self, fd, n, offset):
         if self.fail:
             self.fail -= 1
-            raise OSError(5, "Input/output error")
+            raise self.error
         return super().pread(fd, n, offset)
 
 
-def test_an_io_error_once_is_not_a_problem_and_twice_is(tmp_path):
+class _NoOpen(_CountingOps):
+    """Opening audit.log fails with `error` for the next `fail` opens."""
+
+    def __init__(self, error: OSError) -> None:
+        super().__init__()
+        self.error = error
+        self.fail = 0
+
+    def open(self, path, flags, mode=0o644):
+        if self.fail and str(path).endswith(AUDIT):
+            self.fail -= 1
+            raise self.error
+        return super().open(path, flags, mode)
+
+
+EMFILE = OSError(24, "Too many open files")
+EACCES = PermissionError(13, "Permission denied")
+
+
+def _failing(kind: str) -> _CountingOps:
+    if kind == "pread EIO":
+        return _FailingOps()
+    return _NoOpen(EMFILE if kind == "open EMFILE" else EACCES)
+
+
+@pytest.mark.parametrize("polls", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("kind", ["pread EIO", "open EMFILE", "open EACCES"])
+def test_an_io_error_is_a_doubt_however_long_it_lasts(tmp_path, kind, polls):
+    """An OSError is the environment (too many open files under a burst of
+    streams, a permission during a deploy, a network file system's EIO),
+    not the file: the same error at the same place twice says nothing about
+    the bytes. It stays a doubt, named while it lasts, and the follower
+    reads on once it goes away; it is never a problem."""
     medium, audit = _writer(tmp_path)
-    ops = _FailingOps()
+    ops = _failing(kind)
     follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
     audit.append(_facts(1))
-    ops.fail = 1
-    assert follower.poll() == []  # does not raise
-    assert follower.problem is None
-    assert _lsns(follower.poll()) == [1]  # and the next poll goes on
+    assert _lsns(follower.poll()) == [1]
     audit.append(_facts(2))
-    ops.fail = 2
-    assert follower.poll() == []
-    assert follower.problem is None
-    assert follower.poll() == []
-    assert follower.problem is not None and "Input/output" in follower.problem
-    medium.close()
-
-
-def test_an_open_that_fails_is_judged_like_a_read_that_fails(tmp_path):
-    medium, audit = _writer(tmp_path)
-
-    class _NoOpen(_CountingOps):
-        broken = False
-
-        def open(self, path, flags, mode=0o644):
-            if self.broken and str(path).endswith(AUDIT):
-                raise PermissionError(13, "Permission denied")
-            return super().open(path, flags, mode)
-
-    ops = _NoOpen()
-    follower = AuditFollower(DiskMedium(tmp_path, read_only=True, ops=ops))
-    audit.append(_facts(1))
-    ops.broken = True
-    assert follower.poll() == []
-    assert follower.problem is None
-    assert follower.poll() == []
-    assert follower.problem is not None
+    ops.fail = polls
+    for _ in range(polls):
+        assert follower.poll() == []  # never raises
+        assert follower.problem is None
+        assert follower.doubt == str(ops.error), follower.doubt
+    assert ops.fail == 0
+    assert _lsns(follower.poll()) == [2]
+    assert follower.problem is None and follower.doubt is None
+    audit.append(_facts(3))
+    assert _lsns(follower.poll()) == [3]
     medium.close()
 
 
@@ -519,9 +534,12 @@ def test_the_same_failure_at_a_new_place_is_doubted_again(tmp_path):
     ops.at = second  # the same error, one write further on
     assert _lsns(follower.poll()) == [2]
     assert follower.problem is None
-    assert follower.poll() == []  # the same error at the same place: believed
-    assert follower.problem == "[Errno 5] Input/output error"
+    assert follower.poll() == []  # the same error at the same place: an I/O
+    assert follower.problem is None  # error is never believed (second_look.py)
+    assert follower.doubt == "[Errno 5] Input/output error"
     assert follower.lsn == 2
+    ops.at = None
+    assert _lsns(follower.poll()) == [3]
     medium.close()
 
 
@@ -612,3 +630,35 @@ def test_a_bounded_poll_of_a_missing_file_or_a_problem_is_not_behind(tmp_path):
     assert follower.poll(max_writes=1) == []
     assert follower.problem == "audit.log is gone"
     assert not follower.behind  # stopped: nothing more will be read
+
+
+def test_a_write_that_breaks_its_order_partway_and_is_rewritten_is_read_whole(tmp_path):
+    """A restart's cut and re-append, seen mid-way: on the first look a write
+    whose entries go out of order partway (10, 11, then 9: the old torn
+    write's bytes under the new one's); on the second, the write as the
+    restarted writer made it (10, 11, 12). The first look's ordering state
+    must not outlive its verdict: else 10 reads as "not after 11", and a
+    valid write is damage."""
+    medium, audit = _writer(tmp_path)
+    follower = _reader(tmp_path)
+    path = os.path.join(tmp_path, AUDIT)
+    audit.append(_facts(1))
+    assert _lsns(follower.poll()) == [1]
+    medium.close()
+    whole = os.path.getsize(path)
+    broken = [Audited(n, DeliveryRestored(n)) for n in (10, 11, 9)]
+    medium = DiskMedium(tmp_path)
+    file = medium.open(AUDIT)
+    list(file.recover())
+    for payload in write_records([encode_entry(a) for a in broken]):
+        file.append(RecordType.AUDIT, payload)
+    medium.close()
+    assert follower.poll() == []
+    assert follower.problem is None
+    with open(path, "r+b") as raw:  # the restart: cut, and the write again
+        raw.truncate(whole)
+    medium, audit = _writer(tmp_path)
+    audit.append(_facts(10, 3))
+    assert _lsns(follower.poll()) == [10, 11, 12]
+    assert follower.problem is None
+    medium.close()

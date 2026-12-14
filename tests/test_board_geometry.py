@@ -249,6 +249,86 @@ def test_a_flapping_rows_every_history_column_reads_firing():
     assert history and {state for state, _, _, _ in history} == {"firing"}, history
 
 
+# A column's title: its state, its LSNs, and how many transitions fall in them.
+
+COLUMN_TITLE = re.compile(
+    r"(?P<state>\S+) · LSN (?P<a>\d+) to (?P<b>\d+)(?: · (?P<n>\d+) (?P<word>transitions?))?"
+)
+"""A history column's `<title>`: `FIRING · LSN 4310 to 4402 · 6 transitions`,
+`… · 1 transition`; a column with none says no count. The now cap keeps its
+own title (`LSN N · the state now`) and no count: its LSN is the last
+column's too, so a count there would count one decision twice."""
+
+
+def title_of(g: Node) -> str:
+    """A `<g>`'s own `<title>` words (`Node.text` leaves titles out)."""
+    [title] = [c for c in g.children if isinstance(c, Node) and c.tag == "title"]
+    return "".join(c for c in title.children if isinstance(c, str))
+
+
+def column_counts(strip: Node) -> list[tuple[int, int, int]]:
+    """Each history column's (first LSN, last LSN, transitions it claims)."""
+    out = []
+    for _, _, _, g in segments(strip)[:-1]:
+        found = COLUMN_TITLE.fullmatch(title_of(g))
+        assert found, title_of(g)
+        n = int(found["n"] or 0)
+        if found["n"] is not None:
+            assert n > 0 and found["word"] == ("transition" if n == 1 else "transitions"), found[0]
+        out.append((int(found["a"]), int(found["b"]), n))
+    cap = title_of(segments(strip)[-1][3])
+    assert "transition" not in cap, cap
+    return out
+
+
+def strip_of(view, check: str) -> Node:
+    section = tree(checks_section(page_model(view)["checks"]))
+    [strip] = [s for row, s in row_strips(section) if row.attrs["data-check"] == check]
+    return strip
+
+
+def test_a_flapping_rows_columns_count_every_transition_once():
+    """flapping(240) by its own entries: cpu decides at LSNs 2 to 481 (a
+    firing and a resolve per flap), mem once at 482. Each column claims
+    exactly the decisions of its check inside its LSNs; together, every one
+    of the row's decisions, once; and a strip carries at most 64 counts."""
+    flaps = 240
+    view, _ = flapping(flaps)
+    decided = {"cpu": set(range(2, 2 + 2 * flaps)), "mem": {2 + 2 * flaps}}
+    for check, lsns in decided.items():
+        counts = column_counts(strip_of(view, check))
+        assert len(counts) <= STRIP_SEGMENTS - 1
+        for a, b, n in counts:
+            assert n == sum(1 for lsn in lsns if a <= lsn <= b), (check, a, b, n)
+        assert sum(n for _, _, n in counts) == len(lsns), check
+
+
+def test_one_long_incident_reads_one_transition_and_the_quiet_after_none():
+    """cpu fires at LSN 2 and stays open while mem flaps 100 times: cpu's
+    columns join into one FIRING segment, which counts its one transition.
+    Then cpu resolved at once and mem's flaps after: the FIRING column counts
+    two, and the OK stretch after it none (no count in its title)."""
+    entries = [config(1, "cpu@v1", "mem@v1"), firing(2)]
+    lsn = 3
+    for _ in range(100):
+        entries += [firing(lsn, "mem", group=DB), resolved(lsn + 1, "mem", group=DB)]
+        lsn += 2
+    view, _ = folded(*entries)
+    counts = column_counts(strip_of(view, "cpu"))
+    assert [n for _, _, n in counts] == [1], counts
+
+    entries = [config(1, "cpu@v1", "mem@v1"), firing(2), resolved(3)]
+    lsn = 4
+    for _ in range(100):
+        entries += [firing(lsn, "mem", group=DB), resolved(lsn + 1, "mem", group=DB)]
+        lsn += 2
+    view, _ = folded(*entries)
+    strip = strip_of(view, "cpu")
+    states = [state for state, _, _, _ in segments(strip)[:-1]]
+    counts = column_counts(strip)
+    assert states == ["firing", "ok"] and [n for _, _, n in counts] == [2, 0], (states, counts)
+
+
 # The chart: ticks inside the plot; an open series' end, said.
 
 

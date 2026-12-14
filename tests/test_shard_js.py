@@ -38,7 +38,8 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.application.fragments import delta_fragments, timeline_page
+from gregoreo.application.fragments import delta_fragments
+from gregoreo.application.timeline_html import timeline_page
 from gregoreo.domain import DeliveryFailing
 from gregoreo.domain.audit import DeliveryFailingEntry
 from tests.audit_entries import DOWN, WEB, config, firing

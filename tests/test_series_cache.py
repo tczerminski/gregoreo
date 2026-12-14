@@ -2,7 +2,7 @@
 exactly a fresh read's (gregoreo/application/series_cache.py, followed by
 gregoreo/infrastructure/series_follower.py).
 
-The oracle is Task 4's read, `series_window` over `open_series_log`: a local
+The oracle is a fresh read, `series_window` over `open_series_log`: a local
 start per chart. Every answer here is compared with it on real stores in
 `tmp_path`; the stateful machine (tests/test_series_cache_machine.py) does
 the same after every step of a random history. Below: what the follower

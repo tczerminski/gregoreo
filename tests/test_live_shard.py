@@ -17,6 +17,8 @@ import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+import pytest
+
 from gregoreo import open_explorer, open_live_shard, open_series_log
 from gregoreo.application.chart import episode_chart
 from gregoreo.application.evidence import check, evidence, shard, timeline
@@ -129,6 +131,8 @@ def test_every_answer_is_the_evidence_contracts_with_its_lsn(tmp_path):
                 "audit_problem": None,
                 "series_problem": None,
                 "poller_failure": None,
+                "audit_doubt": None,
+                "series_doubt": None,
             },
         }
         assert answer["lsn"] == view.lsn
@@ -398,6 +402,67 @@ class _FailingReads(FileOps):
             self.fail -= 1
             raise OSError(errno.EIO, "Input/output error")
         return super().pread(fd, n, offset)
+
+
+class _NoFiles(FileOps):
+    """A reader's FileOps whose next `fail` opens raise `error` (too many open
+    files under a burst of streams, a permission during a deploy)."""
+
+    def __init__(self, error: OSError) -> None:
+        self.error = error
+        self.fail = 0
+
+    def open(self, path, flags, mode=0o644):
+        if self.fail:
+            self.fail -= 1
+            raise self.error
+        return super().open(path, flags, mode)
+
+
+@pytest.mark.parametrize("ticks", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(errno.EMFILE, "Too many open files"),
+        OSError(errno.EIO, "Input/output error"),
+        PermissionError(errno.EACCES, "Permission denied"),
+    ],
+    ids=["EMFILE", "EIO", "EACCES"],
+)
+def test_a_transient_io_error_never_stops_query(tmp_path, ticks, error):
+    """Every file `query` opens fails for 1 to 5 ticks, then opens again (the
+    review's EMFILE: 60 idle streams under `ulimit -n 48`, which stopped both
+    followers until a restart). While it lasts the reader names it, as a
+    doubt, and says no problem; once it clears, both followers read on: the
+    answers are a fresh fold's and the chart a fresh read's."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.1)
+    audit_ops, series_ops = _NoFiles(error), _NoFiles(error)
+    with (
+        DiskMedium(data, base_of, read_only=True, ops=audit_ops) as audit_medium,
+        DiskMedium(data, base_of, read_only=True, ops=series_ops) as series_medium,
+    ):
+        cache = SeriesCache(LogFollower(series_medium))
+        cache.poll()
+        live = LiveShard(Explorer(AuditFollower(audit_medium), tenant(hot())), cache)
+        live.tick()
+        with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+            opened = store.append(B, 2_000, 0.99)
+        audit_ops.fail = series_ops.fail = 10**6  # every open, until cleared
+        for _ in range(ticks):
+            live.tick()
+            reader = live.shard()["reader"]
+            assert reader["audit_problem"] is None and reader["series_problem"] is None
+            assert reader["audit_doubt"] == reader["series_doubt"] == str(error), reader
+        audit_ops.fail = series_ops.fail = 0
+        live.tick()
+        reader = live.shard()["reader"]
+        assert reader["audit_doubt"] is None and reader["series_doubt"] is None, reader
+        expected = fresh(data, tenant(hot()))
+        assert {k: v for k, v in live.shard().items() if k != "reader"} == shard(expected.view)
+        chart = live.series("hot", KEY_B, opened)
+        assert (chart["points"], chart["note"]) == ([[2_000, 0.99]], None)
 
 
 def test_a_chart_says_the_last_series_poll_failed_while_it_is_in_doubt(tmp_path):

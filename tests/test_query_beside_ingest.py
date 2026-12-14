@@ -48,6 +48,8 @@ def _clean(answer: dict) -> None:
         "audit_problem": None,
         "series_problem": None,
         "poller_failure": None,
+        "audit_doubt": None,
+        "series_doubt": None,
     }
 
 

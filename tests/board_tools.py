@@ -1,13 +1,13 @@
 """Reading the status board as a reader would: a small DOM of the page's text
 (`tree`), what of it is visible, and the seams the status board's tests read
 (`data-*` attributes, `<time>` elements, icons). The seams are listed, with
-their meaning, in the task contract; here is how a test finds them.
+their meaning, in the tests that read them; here is how a test finds them.
 
 Why a tree and not regular expressions over the text: the rules are about
 what an element holds (a banner's count, a row's badge, an icon's parent's
 words), and markup may nest and order attributes in any way. Options were
 regexes per rule (each one pinning one way to write the markup) or one
-parse (this), after which a rule reads like its sentence in the brief.
+parse (this), after which a rule reads like the sentence it pins.
 """
 
 import json

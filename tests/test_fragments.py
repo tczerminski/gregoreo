@@ -11,7 +11,7 @@ import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from gregoreo import open_explorer
+from gregoreo import open_explorer, open_live_shard
 from gregoreo.application import fragments
 from gregoreo.application.delivery import NotifierUnavailable
 from gregoreo.application.evidence import check, evidence, shard, timeline
@@ -20,15 +20,15 @@ from gregoreo.application.facts import fact
 from gregoreo.application.fragments import (
     PAGE_ROWS,
     delta_fragments,
-    fact_row,
     page_model,
+    page_renderers,
     reader_event,
     reset_fragments,
     shard_page,
-    timeline_page,
-    timeline_rows,
 )
+from gregoreo.application.page_parts import fact_row
 from gregoreo.application.pages import check_page, episode_page
+from gregoreo.application.timeline_html import timeline_page, timeline_rows
 from gregoreo.domain import DeliveryFailing, DeliveryRestored, SampleAppended
 from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
 from gregoreo.domain.checks import ThresholdCheck
@@ -37,12 +37,20 @@ from gregoreo.domain.shard_view import ShardView
 from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
 from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
+from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, every_kind, real_store, shown, structure
 from tests.stores import open_disk_store
 from tests.test_evidence import explored
 from tests.test_strips import fixture_evidence
 
-READER = {"caught_up": True, "audit_problem": None, "series_problem": None, "poller_failure": None}
+READER = {
+    "caught_up": True,
+    "audit_problem": None,
+    "series_problem": None,
+    "poller_failure": None,
+    "audit_doubt": None,
+    "series_doubt": None,
+}
 CHART = {
     "series": None,
     "start": 0,
@@ -143,6 +151,21 @@ def test_the_reader_says_caught_up_catching_up_or_why_it_stopped():
     assert "degraded" in degraded
     event = reader_event(READER)
     assert 'hx-swap-oob="true"' in event and 'id="reader"' in event
+
+
+@pytest.mark.parametrize(
+    ("key", "file"), [("audit_doubt", "audit.log"), ("series_doubt", "the series log")]
+)
+def test_a_doubt_says_retrying_and_why_never_stopped(key, file):
+    """A read that failed and is retried every poll (an OSError is never
+    believed) is no stop: the header says "retrying", and the reader's banner
+    names the file and the error while it lasts; nothing once it clears."""
+    doubting = {**READER, key: "[Errno 24] Too many open files"}
+    found = tree(reader_event(doubting))
+    text = found.text()
+    assert "retrying" in text and "stopped" not in text, text
+    assert f"{file} could not be read ([Errno 24] Too many open files); retrying" in text, text
+    assert "retrying" not in tree(reader_event(READER)).text()
 
 
 def test_a_subscribed_check_is_dead(tmp_path):
@@ -551,7 +574,7 @@ STEPS = st.lists(
 
 
 @pytest.mark.parametrize("rows", [PAGE_ROWS, 2])
-@settings(deadline=None, max_examples=15)
+@settings(deadline=None, max_examples=examples(15))
 @given(steps=STEPS)
 @example(steps=["b_hot", "pager_down"])
 @example(steps=["nan", "config_drops"])
@@ -566,7 +589,20 @@ def test_a_page_patched_by_every_delta_reads_as_a_fresh_render(tmp_path_factory,
         _drive(tmp_path_factory, steps)
 
 
-def _drive(tmp_path_factory, steps):
+@settings(deadline=None, max_examples=examples(15))
+@given(steps=STEPS)
+@example(steps=["pager_down", "b_hot", "pager_up", "b_cold"])
+@example(steps=["a_cold", "config_moves"])  # a random run's: the board ignoring deliveries fails it
+def test_a_page_patched_write_by_write_reads_as_a_fresh_render(tmp_path_factory, steps):
+    """The same machine, a delta per write (`refresh(1)`), as a live page gets
+    them when its polls fall between writes: a delivery then comes alone,
+    after the write of its decision, and must move the alert's row from not
+    sent to sent. Per step, a decision and its delivery always came in one
+    delta, and a delta of a delivery alone was never checked."""
+    _drive(tmp_path_factory, steps, per_write=True)
+
+
+def _drive(tmp_path_factory, steps, per_write=False):
     data = tmp_path_factory.mktemp("m") / "data"
     data.mkdir()
     notifier = Switch(up=True)
@@ -592,9 +628,14 @@ def _drive(tmp_path_factory, steps):
                 elif step in ("pager_down", "pager_up"):
                     notifier.up = step == "pager_up"
                     store.append(B, t, 0.99 if notifier.up else 0.2)
-            rows = explorer.refresh()
-            page = apply_swaps(page, delta_fragments(explorer.view, rows))
-            assert shown(page) == shown(page_of(explorer.view)), step
+            if not per_write:
+                rows = explorer.refresh()
+                page = apply_swaps(page, delta_fragments(explorer.view, rows))
+                assert shown(page) == shown(page_of(explorer.view)), step
+                continue
+            while rows := explorer.refresh(1):
+                page = apply_swaps(page, delta_fragments(explorer.view, rows))
+                assert shown(page) == shown(page_of(explorer.view)), (step, rows)
 
 
 # What a delta costs does not grow with the history.
@@ -653,3 +694,49 @@ def test_the_page_modules_import_nothing_from_infrastructure():
             for alias in node.names
         ]
         assert not [n for n in names if n.startswith("gregoreo.infrastructure")], module
+
+
+RESUME_STEPS = [
+    ("a", 0.95, True),
+    ("b", 0.95, False),
+    ("b", 0.1, True),
+    ("a", 0.1, True),
+    ("a", 0.95, False),
+    ("b", 0.95, False),
+    ("a", 0.1, True),
+]
+"""(host, value, pager up): decisions told and owed, a delivery that lands
+in a later write than its decision, a problem opened and closed."""
+
+
+@pytest.mark.parametrize("kept_deltas", [1, 3, 100])
+def test_a_page_from_any_position_resumed_reads_as_a_fresh_render(tmp_path, kept_deltas):
+    """Delta per write, and a resume from anywhere: `query` polls one write a
+    tick; a page rendered at each position it passed, patched by what
+    `changes_after` that position gives (a delta of the rows after it, or a
+    reset when they are not all kept), equals a fresh render of the end."""
+    data = tmp_path / "data"
+    notifier = Switch(up=True)
+    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+        store.append(A, 1_000, 0.1)
+    pages = {}
+    options = {"writes_per_poll": 1, "kept_deltas": kept_deltas, **page_renderers()}
+    with open_live_shard(data, None, **options) as live:
+        while live.tick():
+            pass
+        t = 1_000
+        for host, value, up in RESUME_STEPS:
+            notifier.up = up
+            with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+                t += 1_000
+                store.append(A if host == "a" else B, t, value)
+            behind = True
+            while behind:
+                behind = live.tick()
+                pages[live.position] = page_of(live._explorer.view)
+        fresh = shown(page_of(live._explorer.view))
+        assert len(pages) > len(RESUME_STEPS)
+        for position, page in pages.items():
+            event = live.changes_after(position)
+            patched = page if event is None else apply_swaps(page, event.data)
+            assert shown(patched) == fresh, (position, event and event.kind)

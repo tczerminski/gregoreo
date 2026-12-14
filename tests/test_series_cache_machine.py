@@ -6,7 +6,7 @@ segments while they are still the hot tail's; and the live cache may be polled
 inside the writer, between a roll's RetentionForced and its delete.
 
 After every step, polled once, three readers must agree with a fresh read
-(`series_window` over `open_series_log`, Task 4's local start per chart):
+(`series_window` over `open_series_log`, a local start per chart):
 
 - the long-lived cache, followed since the first step (live; a `sleep` lets
   the writer go on for many segments unpolled, so it folds again);

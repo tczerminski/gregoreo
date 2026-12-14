@@ -12,16 +12,10 @@ from dataclasses import replace
 
 import pytest
 
-from gregoreo.application import series_cache
+from gregoreo.application import series_state
 from gregoreo.application.chart import Layout, LogMoved, LogRefused, Selector, series_window
-from gregoreo.application.series_cache import (
-    DEFAULT_CACHE_BYTES,
-    Block,
-    Cataloged,
-    Reset,
-    Rolled,
-    SeriesCache,
-)
+from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
+from gregoreo.application.series_feed import Block, Cataloged, Reset, Rolled
 from gregoreo.application.single_flight import Flights
 from gregoreo.domain import (
     Delivered,
@@ -68,6 +62,7 @@ class Script:
     def __init__(self) -> None:
         self.queued: list = []
         self.problem: str | None = None
+        self.doubt: str | None = None  # the port's: a scripted feed states it too
         self.segs: dict[int, dict[int, list[tuple[int, float]]]] = {}
         self.cols: dict[int, dict[int, list[list[tuple[int, float]]]]] = {}
         self.heads: dict[int, dict[int, int]] = {}
@@ -170,6 +165,27 @@ def test_a_series_past_the_window_in_a_segment_stops_the_read():
     calls = len(script.calls)
     assert _points(cache, "a", 0, 2) == [[1, 1.0]]
     assert script.calls[calls:] == [("columns", 0)]
+
+
+def test_a_window_ending_at_a_segments_newest_sample_reads_no_later_segment():
+    """An op count: the window [0, 2) ends exactly at the newest sample of the
+    series in segment 0 (t = 2). Samples are in time order, so no later
+    segment holds one before 2: reading segment 100 too would change no
+    answer, only cost a cold read."""
+    script = Script()
+    script.segs[0] = {0: [(1, 1.0), (2, 2.0)]}
+    script.segs[100] = {0: [(3, 3.0)]}
+    script.heads = {0: {}, 100: {0: 2}, 200: {0: 3}}
+    cache = SeriesCache(script)
+    script.queued = [
+        Cataloged(((5, 0, Labels.of(A)),), (), fresh=True),
+        Rolled(200, (_entry(0, 100, 2), _entry(100, 200, 3))),
+    ]
+    cache.poll()
+    assert _points(cache, "a", 0, 2) == [[1, 1.0]]
+    assert script.calls == [("columns", 0)]
+    assert _points(cache, "a", 0, 3) == [[1, 1.0], [2, 2.0]]
+    assert script.calls == [("columns", 0), ("columns", 100)]
 
 
 def test_a_compaction_switches_the_source_and_no_answer():
@@ -494,13 +510,13 @@ def test_a_fold_is_applied_without_the_lock(monkeypatch):
     # the lock only taken to swap it in; a fold of 2 x 64 MiB takes seconds.
     script, cache = _scripted()
     held: list[bool] = []
-    apply = series_cache._State.apply
+    apply = series_state.State.apply
 
     def watched(state, change):
         held.append(cache._lock.locked())
         apply(state, change)
 
-    monkeypatch.setattr(series_cache._State, "apply", watched)
+    monkeypatch.setattr(series_state.State, "apply", watched)
     script.heads[200] = {}
     script.queued = [Reset(), Rolled(200, ()), _sample(210, 0, 7, 7.0)]
     cache.poll()
@@ -525,7 +541,7 @@ def test_a_series_loaded_meanwhile_is_not_loaded_again():
     for _ in range(2):
         cache._flights.once((state, 0, 1), lambda: cache._series(state, 0, entry, 1))
     assert len(script.calls) == calls + 1
-    held = sum(series_cache._columns_bytes(c) for c in entry.series.values())
+    held = sum(series_state.columns_bytes(c) for c in entry.series.values())
     assert entry.size == state.cold_bytes == held
 
 
@@ -543,8 +559,8 @@ def test_a_block_decoded_meanwhile_is_not_decoded_again():
             (state, 0, (block.offset, block.within)), lambda: cache._block(state, 0, entry, block)
         )
     assert len(script.calls) == calls
-    held = sum(series_cache._columns_bytes(c) for c in entry.decoded.values())
-    held += sum(series_cache._block_bytes(b) for found in entry.blocks.values() for b in found)
+    held = sum(series_state.columns_bytes(c) for c in entry.decoded.values())
+    held += sum(series_state.block_bytes(b) for found in entry.blocks.values() for b in found)
     assert entry.size == state.cold_bytes == held
 
 

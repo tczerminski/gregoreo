@@ -111,6 +111,22 @@ def test_an_id_older_than_the_deltas_kept_gets_a_reset(tmp_path):
         assert live.changes_after((-1, -1)).kind == "reset"
 
 
+def test_a_resume_from_inside_a_dropped_delta_is_a_reset(tmp_path):
+    """A client at the first row of a delta no longer kept lacks that delta's
+    other rows: a reset, never a delta of what is kept, which would skip
+    them silently. The bound is the dropped delta's last row."""
+    data = tmp_path / "data"
+    with audit_writer(data) as audit, live_of(data, kept_deltas=1) as live:
+        live.tick()  # caught up on the empty audit: what follows is live
+        audit.append(restored(1, 2))
+        live.tick()  # one delta of two rows
+        audit.append(restored(3))
+        live.tick()  # the first delta is dropped
+        first, second, _ = fresh(data).view.timeline_positions(None, 10)[::-1]
+        assert live.changes_after(first).kind == "reset"
+        assert lsns_of(live.changes_after(second).data.split("\n")) == [3]
+
+
 def test_the_deltas_kept_are_bounded(tmp_path):
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data, kept_deltas=3) as live:

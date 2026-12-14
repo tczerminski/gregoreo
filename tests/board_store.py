@@ -114,9 +114,11 @@ class Pager(Receipts):
         return super().notify(notification)
 
 
-def board_store(data: Path) -> dict[str, list[tuple[int, float]]]:
+def board_store(data: Path, status: list | None = None) -> dict[str, list[tuple[int, float]]]:
     """Writes the board's audit and series; returns each host's samples, in
-    order, as written (the marble engine's input)."""
+    order, as written (the marble engine's input). `status`, when given,
+    receives ingest's own status view as the store closes (what `/status`
+    shows): the reference the board's counts are held to."""
     pager = Pager()
     written: dict[str, list[tuple[int, float]]] = {}
     clock = iter(range(WALL, WALL + 10_000_000, 1_000))
@@ -160,4 +162,6 @@ def board_store(data: Path) -> dict[str, list[tuple[int, float]]]:
             t += STEP
         t += (GAP_STEPS - 1) * STEP
         put(E, t, 0.2)  # past patient's max_gap
+        if status is not None:
+            status.append(store.status_view())
     return written

@@ -9,13 +9,9 @@ import pytest
 
 from gregoreo.application import fragments
 from gregoreo.application.evidence import timeline
-from gregoreo.application.fragments import (
-    alert_href,
-    check_href,
-    delta_fragments,
-    problem_count,
-    timeline_page,
-)
+from gregoreo.application.fragments import delta_fragments, problem_count
+from gregoreo.application.page_parts import alert_href, check_href
+from gregoreo.application.timeline_html import timeline_page
 from gregoreo.domain import DeliveryFailing, DeliveryRestored
 from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
 from tests.audit_entries import (
@@ -129,7 +125,7 @@ def test_a_failing_delivery_shows_as_a_banner_and_in_the_header():
     found = tree(page)
     [banner] = found.by_id("problems").having("data-problem")
     assert banner.attrs["data-problem"] == "delivery_failing"
-    assert banner.attrs["data-not-notified"] == "1"
+    assert banner.attrs["data-owed"] == "1"
     assert "1" in found.by_id("problem-count").text()
 
 

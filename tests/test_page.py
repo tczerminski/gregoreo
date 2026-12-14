@@ -12,7 +12,7 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from gregoreo import open_live_shard
-from gregoreo.application.fragments import PAGE_RENDERERS, PAGE_ROWS
+from gregoreo.application.fragments import PAGE_ROWS, page_renderers
 from gregoreo.application.live_shard import START, UNKNOWN, Event, event_id, parse_event_id
 from gregoreo.infrastructure import static_files
 from gregoreo.infrastructure.query_http import ASSETS, Stream, respond
@@ -278,7 +278,7 @@ def test_a_page_and_its_stream_miss_nothing_written_between_them(tmp_path):
     data = tmp_path / "data"
     with (
         audit_writer(data) as audit,
-        serving(data, coalesce=0.01, live_options=PAGE_RENDERERS) as (url, live),
+        serving(data, coalesce=0.01, live_options=page_renderers()) as (url, live),
     ):
         audit.append(restored(1))
         wait_until(lambda: live.shard()["lsn"] == 1 and live.shard()["reader"]["caught_up"])
@@ -593,7 +593,7 @@ def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_p
     data = tmp_path / "data"
     with (
         audit_writer(data) as audit,
-        open_live_shard(data, None, **PAGE_RENDERERS) as live,
+        open_live_shard(data, None, **page_renderers()) as live,
     ):
         audit.append(restored(*range(1, PAGE_ROWS * 2 + 1)))
         live.tick()
@@ -650,7 +650,7 @@ def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(tmp_path
     in_flight: list[str] = []
     with (
         audit_writer(data) as audit,
-        open_live_shard(data, None, **PAGE_RENDERERS) as live,
+        open_live_shard(data, None, **page_renderers()) as live,
     ):
         audit.append(restored(*range(1, lsn + 1)))
         live.tick()
