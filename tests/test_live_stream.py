@@ -209,24 +209,27 @@ def test_a_follower_without_an_id_starts_from_now(tmp_path):
     assert lsns_of(events[0].data.split("\n")) == [2]
 
 
-def test_fifty_writes_within_the_window_arrive_as_at_most_two_events(tmp_path):
-    """A burst of 50 writes, each folded by its own tick, inside one coalescing
-    window: one or two events, holding every entry once, in order. The window
-    is a second and the burst takes milliseconds (no syncs, ticks by hand), so
-    the burst is inside it without measuring time."""
+def test_fifty_writes_within_the_window_arrive_as_one_event(tmp_path):
+    """A burst of 50 writes, each folded by its own tick, all inside one
+    coalescing window: one event, holding every entry once, in order. The
+    window is held open by a gate until the 50th tick, so no clock decides."""
     data = tmp_path / "data"
     with audit_writer(data) as audit, live_of(data) as live:
         live.tick()
-        events, thread = follow_in_thread(live, None, coalesce=1.0, keepalive=60)
+        gate = Gated()
+        live._halt = gate  # the follower's coalescing wait is on it
+        events, thread = follow_in_thread(live, None, coalesce=60, keepalive=60)
         wait_until(lambda: live.followers == 1)
         for lsn in range(1, 51):
             audit.append(restored(lsn))
             live.tick()
-        wait_until(lambda: sum(len(e.data.split("\n")) for e in events) == 50)
+        assert gate.entered.wait(10)  # the first change opened the window
+        gate.release.set()  # the window ends after the 50th tick
+        wait_until(lambda: len(events) == 1)
         live.stop()
         thread.join(5)
-    assert 1 <= len(events) <= 2
-    assert sum((lsns_of(e.data.split("\n")) for e in events), []) == list(range(1, 51))
+    [event] = events
+    assert lsns_of(event.data.split("\n")) == list(range(1, 51))
 
 
 def test_an_idle_follower_is_sent_keepalives_and_a_failed_send_frees_it(tmp_path):
@@ -276,6 +279,24 @@ class Watched(threading.Event):
     def wait(self, timeout=None):
         self.entered.set()
         return super().wait(timeout)
+
+
+class Gated(Watched):
+    """A Watched whose wait lasts until `release`, whatever its timeout: the
+    test, not a clock, says when a coalescing window ends."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.release = threading.Event()
+
+    def wait(self, timeout=None):
+        self.entered.set()
+        self.release.wait()
+        return self.is_set()
+
+    def set(self) -> None:
+        super().set()
+        self.release.set()
 
 
 def test_stop_cuts_a_coalescing_wait_short(tmp_path):
@@ -406,3 +427,27 @@ def test_a_fold_that_raises_resets_its_followers(tmp_path):
             live.tick()
         event = live.changes_after(start)
     assert event.kind == "reset" and json.loads(event.data)["lsn"] == 1
+
+
+def test_a_fold_that_raises_wakes_its_followers_with_a_reset(tmp_path):
+    """A waiting follower is woken by the failed fold, not by its keepalive (a
+    minute here): its reset comes at once."""
+    data = tmp_path / "data"
+    with audit_writer(data) as audit, live_of(data) as live:
+        live.tick()
+        events, thread = follow_in_thread(live, None, coalesce=0, keepalive=60)
+        wait_until(lambda: live.followers == 1)
+        audit.append(restored(1, 2))
+        view = live._explorer.view
+
+        def apply(entry, offset):
+            type(view).apply(view, entry, offset)
+            raise RuntimeError("a bug in the fold")
+
+        view.apply = apply
+        with pytest.raises(RuntimeError):
+            live.tick()
+        wait_until(lambda: len(events) == 1, timeout=10)
+        live.stop()
+        thread.join(5)
+    assert events[0].kind == "reset"

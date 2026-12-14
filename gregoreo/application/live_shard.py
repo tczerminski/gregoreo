@@ -7,10 +7,11 @@ handlers call the answers (`shard`, `check`, `alert`, `timeline`,
 `series`) and the stream's followers call `follow`. They share one lock,
 which guards the view and the deltas kept:
 
-- `tick` polls the series cache first, without it (the cache has its own
+- `tick` reads one bounded poll of the audit (`writes_per_poll` whole
+  writes) and polls the series cache without it (the cache has its own
   locks, and its reads never wait on its poll's disk reads:
-  series_cache.py), then holds it while it folds one bounded poll of the
-  audit (`writes_per_poll` whole writes). Why that order: `tick`.
+  series_cache.py), then holds it while it folds what it read. Why that
+  order: `tick`.
 - An answer holds it while it builds its dicts from the view, and nothing
   else: a chart takes its episode's evidence under it, and reads its points
   through the cache without it, so a cold read (up to seconds) holds up no
@@ -249,29 +250,38 @@ class LiveShard:
     # The poller.
 
     def tick(self) -> bool:
-        """One poll of both: the series cache's new records, then at most
-        `writes_per_poll` audit writes folded. True when audit writes may still
-        wait.
+        """One poll of both: at most `writes_per_poll` audit writes read, the
+        series cache's new records, then those writes folded. True when audit
+        writes may still wait.
 
-        The cache first: `ingest` writes a batch to the WAL before its audit
-        entries, so a cache polled before the audit holds every series the
-        audit then names, and a chart read at any moment finds the series of
-        every alert the view shows. Polled after, a chart read between the
-        two found an alert whose series the cache didn't hold yet, and said
-        "no series" for an alert firing on one. Options were polling the
-        cache under the view's lock (a chart then waits on the disk) or this
-        order, which costs nothing.
+        The order: the audit read, then the cache polled, then the audit
+        applied. `ingest` writes a batch to the WAL before its audit entries,
+        so every audit entry folded was read before the cache poll began, and
+        its WAL record precedes it: the cache holds every series the view
+        names, and a chart read at any moment finds the series of every alert
+        the view shows. The other orders each leave a gap where a chart says
+        "no series" for an alert firing on one: folding the audit before the
+        poll (a chart read between the two), or polling first and reading
+        the audit after (a batch landing between the poll and the read is
+        folded with its series not polled yet, until the next tick). Options
+        for the order were these three, or noting the audit's readable end
+        before the poll and folding only up to it (the same rule, with a
+        second pass over the same bytes); reading first costs nothing, the
+        follower having one consumer, this thread, and the lock is held only
+        to apply.
         """
+        read = self._explorer.read(self._writes_per_poll)
         self._series.poll()
         with self._lock:
             live = self._explorer.caught_up
             try:
-                rows = self._explorer.refresh(self._writes_per_poll)
+                rows = self._explorer.apply(read)
             except Exception:
                 # The view moved by the entries applied before the failure,
                 # with no delta of them: every client older than now is reset,
-                # never left with a gap it can't see.
+                # never left with a gap it can't see, and woken to get it.
                 self._forget()
+                self._changed.notify_all()
                 raise
             if rows:
                 if live:

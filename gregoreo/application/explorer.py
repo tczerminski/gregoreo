@@ -14,6 +14,7 @@ also owns the medium and closes it, as the opener of a medium always does.
 """
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from gregoreo.config import Config
@@ -33,6 +34,15 @@ class AuditSource(Protocol):
     def poll(self, max_writes: int | None = None) -> list[AuditEntry]: ...
 
 
+@dataclass(frozen=True)
+class AuditRead:
+    """Whole audit writes read and not applied yet: each entry with the offset of
+    its write; `behind` when the read stopped at its bound."""
+
+    entries: tuple[tuple[AuditEntry, int], ...]
+    behind: bool
+
+
 class Explorer:
     """A `ShardView` kept up to date from `source`, and `config`'s definitions.
 
@@ -44,6 +54,7 @@ class Explorer:
     def __init__(self, source: AuditSource, config: Config | None) -> None:
         self._source = source
         self.view = ShardView()
+        self._caught_up = False
         # identity -> definition, built once: the config is fixed for the
         # reader's life, and a check's definition() is pure. Options were
         # asking the config at each answer (a loop over every check per
@@ -61,20 +72,33 @@ class Explorer:
 
     @property
     def caught_up(self) -> bool:
-        """Whether the last refresh folded every whole write there was: False
+        """Whether the last read applied held every whole write there was: False
         before the first, and after one that stopped at its `max_writes`."""
-        return not self._source.behind
+        return self._caught_up
 
-    def refresh(self, max_writes: int | None = None) -> list[tuple[tuple[int, int], AuditEntry]]:
-        """Fold the whole writes appended since the last refresh, at most
-        `max_writes` of them (all with None); each entry folded, with its
-        place in audit.log, the view's `position` once it was applied."""
+    def read(self, max_writes: int | None = None) -> AuditRead:
+        """The whole writes appended since the last read, at most `max_writes` of
+        them (all with None), not applied yet: `apply` folds them. Two steps
+        so a reader can do something between reading the audit and changing
+        the view (`query` polls its series cache there: live_shard.py, `tick`)."""
         entries = self._source.poll(max_writes)
+        return AuditRead(
+            tuple(zip(entries, self._source.last_offsets, strict=True)), self._source.behind
+        )
+
+    def apply(self, read: AuditRead) -> list[tuple[tuple[int, int], AuditEntry]]:
+        """Fold what `read` read, in order; each entry folded, with its place in
+        audit.log, the view's `position` once it was applied."""
         folded = []
-        for entry, offset in zip(entries, self._source.last_offsets, strict=True):
+        for entry, offset in read.entries:
             self.view.apply(entry, offset)
             folded.append((self.view.position, entry))
+        self._caught_up = not read.behind
         return folded
+
+    def refresh(self, max_writes: int | None = None) -> list[tuple[tuple[int, int], AuditEntry]]:
+        """`read`, then `apply`: the whole writes appended since the last read."""
+        return self.apply(self.read(max_writes))
 
     def definition(self, identity: str) -> Mapping[str, object] | None:
         """The definition of the config's check whose identity is `identity`

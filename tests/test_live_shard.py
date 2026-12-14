@@ -348,3 +348,39 @@ def test_a_chart_read_between_the_two_polls_of_a_tick_never_says_no_series(tmp_p
         live.tick()  # the hook: nothing open yet (the audit is folded after it)
         live.tick()  # the hook: hot{host="b"} open, its series polled a tick ago
     assert [chart["points"] for chart in charts] == [[[2_000, 0.99]]]
+
+
+def test_a_batch_ingest_writes_after_the_cache_poll_is_not_folded_before_its_series(tmp_path):
+    """`ingest` writes a batch to the WAL, then its audit entries. A tick reads the
+    audit first and polls the cache second, so a batch that lands after the
+    cache's poll (here: injected right after it returns) is not folded by
+    that tick: after every complete tick, every open alert's chart has its
+    series."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.1)
+    with open_live_shard(data, tenant(hot()), clock_ms=lambda: NOW) as live:
+        live.tick()
+        cache = live._series
+
+        class Racing:
+            problem = None
+
+            def __getattr__(self, name):
+                return getattr(cache, name)
+
+            def poll(self):
+                cache.poll()
+                with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+                    store.append(B, 2_000, 0.99)
+
+        live._series = Racing()
+        live.tick()
+        live._series = cache
+        charts = []
+        for _ in range(2):
+            for alert in live.shard()["open_alerts"]:
+                charts.append(live.series("hot", alert["group_key"], alert["opened"]["lsn"]))
+            live.tick()
+    assert [chart["note"] for chart in charts] == [None]
+    assert [chart["points"] for chart in charts] == [[[2_000, 0.99]]]
