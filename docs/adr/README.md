@@ -51,3 +51,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0044 | [The check language and the config compiler](0044-the-check-language-and-the-config-compiler.md) | Accepted as direction; every part planned |
 | 0046 | [Measure what transfers: published numbers are ones the Rust version keeps](0046-measure-what-transfers.md) | Accepted; partly supersedes 0016 |
 | 0047 | [Tests by a separate author: the tests come first, and the implementer may not touch them](0047-tests-by-a-separate-author.md) | Accepted |
+| 0048 | [Domain-driven design: one language, a pure domain, facts as events](0048-domain-driven-design.md) | Accepted |
