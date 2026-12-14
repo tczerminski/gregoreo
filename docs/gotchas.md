@@ -856,15 +856,17 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   samples.
 - **Where:** `_no_samples` in `gregoreo/application/svg.py`.
 
-### An event glyph can stand a few pixels after its time
+### An event glyph can stand a few pixels off its time
 
 - **You might expect:** each event glyph under the strip exactly at its
   time.
 - **What happens:** a decision and its delivery share a time (a delivery is
   placed at its decision); their glyphs would print one over the other.
   The later one in time order is nudged right by a glyph's width (7
-  units), and so on along a run of them. Its title still says its LSN and
-  its clock.
+  units), and so on along a run of them; a run that would pass the strip's
+  right edge is nudged left from it instead, its last glyph ending at the
+  edge, so glyphs before a run's time can stand early. Each title still
+  says its LSN and its clock.
 - **Why:** one merged mark would give a timed decision and a placed
   delivery one title and one dashed tick; nudging keeps one mark per fact.
 - **Where:** `episode_strip` in `gregoreo/application/strips.py`.

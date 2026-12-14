@@ -660,7 +660,8 @@ tells the truth about the model.
   wall time, or "not sent ✗" since the first decision that waits; the
   check), a chart fitted to the episode, its time strip with a legend of
   exactly the states and event glyphs it draws (an event glyph that would
-  overprint its neighbour is nudged right by a glyph's width), a marble
+  overprint its neighbour is nudged a glyph's width, right, or left from
+  the strip's edge), a marble
   diagram per edge drawn at the page's text size, and its facts in audit
   order.
 

@@ -208,13 +208,21 @@ def episode_strip(
         )
     y += LANE + GAP
     # Events whose glyphs would overprint (a decision and its delivery share
-    # a time) are nudged right, each a glyph's width past the one before.
-    # Merging them into one mark instead would give a timed fact and a placed
-    # one a single title and a single tick. The cost: a nudged glyph stands a
-    # few px past its time; its title still says the time.
-    last = float("-inf")
-    for t, glyph, colour, title, wall in sorted(events(evidence, facts, decisions)):
-        at = last = max(x(t) - 3, last + GLYPH_WIDTH)
+    # a time) are nudged right, each a glyph's width past the one before; a
+    # run that would pass the strip's right edge is then nudged left from
+    # it, the last glyph ending at the edge. Merging them into one mark
+    # instead would give a timed fact and a placed one a single title and a
+    # single tick. The cost: a nudged glyph stands a few px off its time; its
+    # title still says the time.
+    marks = sorted(events(evidence, facts, decisions))
+    xs: list[float] = []
+    for t, *_ in marks:
+        xs.append(max(x(t) - 3, xs[-1] + GLYPH_WIDTH if xs else float("-inf")))
+    limit = width - GLYPH_WIDTH
+    for i in reversed(range(len(xs))):
+        xs[i] = limit = min(xs[i], limit)
+        limit -= GLYPH_WIDTH
+    for at, (_, glyph, colour, title, wall) in zip(xs, marks, strict=True):
         # A wall-clock fact: a dashed tick under its glyph says "placed, not timed".
         tick = (
             f'<line x1="{_n(at + 3)}" y1="{_n(y + 15)}" x2="{_n(at + 3)}" y2="{_n(y + LANE)}"'
