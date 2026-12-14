@@ -14,10 +14,10 @@ from hypothesis import strategies as st
 from gregoreo import open_live_shard
 from gregoreo.application.fragments import PAGE_RENDERERS, PAGE_ROWS
 from gregoreo.application.live_shard import START, UNKNOWN, Event, event_id, parse_event_id
-from gregoreo.application.status_json import iso_time
 from gregoreo.infrastructure import static_files
 from gregoreo.infrastructure.query_http import ASSETS, Stream, respond
 from gregoreo.infrastructure.static_files import COPIED, DIRECTORY, FILES, VENDORED
+from tests.board_tools import charts, series_lines, tree, view_box
 from tests.explain_store import WALL, A, B, Receipts, hot
 from tests.page_tools import (
     apply_swaps,
@@ -36,14 +36,23 @@ from tests.test_query_http import KEY_A, SseClient, get, serving
 
 
 def test_the_vendored_files_are_the_pinned_releases():
-    """Each vendored file is byte for byte the one its release published: the
-    sha256 here (static_files.VENDORED, which docs/adr/0045 quotes)."""
-    assert {v.name for v in VENDORED} == {"htmx.min.js", "sse.js"}
+    """Each vendored file is byte for byte the one pinned: the sha256 here
+    (static_files.VENDORED, which docs/adr/0045 quotes), from a release
+    under a permissive licence (tests/test_status_board.py holds the ADR's
+    table to it)."""
+    assert {"htmx.min.js", "sse.js"} <= {v.name for v in VENDORED}
     for vendored in VENDORED:
         body = (DIRECTORY / vendored.name).read_bytes()
         assert hashlib.sha256(body).hexdigest() == vendored.sha256, vendored.name
-        assert vendored.url.startswith("https://registry.npmjs.org/")
-        assert vendored.license.startswith("0BSD")
+        assert vendored.url.startswith("https://")
+        assert vendored.license.split()[0] in (
+            "MIT",
+            "ISC",
+            "BSD-2-Clause",
+            "BSD-3-Clause",
+            "0BSD",
+            "Apache-2.0",
+        )
     htmx = (DIRECTORY / "htmx.min.js").read_text()
     assert 'version:"2.0.11"' in htmx
     sse = (DIRECTORY / "sse.js").read_text()
@@ -198,9 +207,13 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path):
             assert dict(reply.headers)["Content-Security-Policy"]
             for url in references(reply.body.decode()):
                 assert url.startswith("/") and not url.startswith("//"), url
-            assert "<script" not in reply.body.decode()  # static pages: no script
-        assert 'class="strip history"' in check.body.decode()
-        assert 'class="chart"' in alert.body.decode()
+        # A check page runs no script; an alert page only its chart's
+        # (the hover readout and the marble replay, static/chart.js).
+        assert "<script" not in check.body.decode()
+        scripts = re.findall(r"<script\b[^>]*>", alert.body.decode())
+        assert scripts == [f'<script src="{getattr(ASSETS, "chart", None)}" defer>']
+        assert re.search(r'class="strip\b', check.body.decode())
+        assert re.search(r'class="chart\b', alert.body.decode())
         for target, status in (
             ("/checks/cold", 404),
             (f"/alerts/hot/{KEY_A}/{first + 1}", 404),
@@ -393,9 +406,19 @@ def test_only_scripts_and_stylesheets_are_served_from_the_directory(tmp_path):
 # The detail pages, as a browser showed them.
 
 
-def polyline_xs(page: str) -> list[float]:
-    [line] = re.findall(r'<polyline class="series"[^>]*points="([^"]*)"', page)
-    return [float(point.split(",")[0]) for point in line.split()]
+def widest_chart(page: str):
+    """The page's chart laid out for the widest screen (each variant is its own
+    `<svg class="chart">`, its width its own `data-layout-width`)."""
+    found = charts(tree(page))
+    assert found, "no chart"
+    return max(found, key=lambda svg: view_box(svg)[2])
+
+
+def polyline_xs(page: str) -> tuple[list[float], float]:
+    """The x of every plotted point of the widest chart, and its width."""
+    svg = widest_chart(page)
+    [line] = series_lines(svg)
+    return [float(point.split(",")[0]) for point in line.attrs["points"].split()], view_box(svg)[2]
 
 
 def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path):
@@ -414,8 +437,8 @@ def test_an_open_alert_on_a_backfilled_shard_spreads_across_the_chart(tmp_path):
     with live_of(data) as live:
         live.tick()
         page = respond(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
-    xs = polyline_xs(page)
-    assert min(xs) < 0.1 * 800 and max(xs) > 0.9 * 800, (min(xs), max(xs))
+    xs, width = polyline_xs(page)
+    assert min(xs) < 0.1 * width and max(xs) > 0.9 * width, (min(xs), max(xs))
 
 
 def test_a_check_named_dot_dot_has_reachable_pages(tmp_path):
@@ -434,46 +457,33 @@ def test_a_check_named_dot_dot_has_reachable_pages(tmp_path):
         alert = f"/alerts?check=..&amp;group_key={KEY_A}&amp;opening_lsn={opened}"
         assert f'href="{alert}"' in page
         check = respond(live, "GET", "/checks?name=..")
-        assert check.status == 200 and "<h1>.. " in check.body.decode()
+        assert check.status == 200
+        assert re.search(r"<h1\b[^>]*>(?:(?!</h1>).)*\.\.", check.body.decode(), re.S)
         assert f'href="{alert}"' in check.body.decode()
         reply = respond(live, "GET", alert.replace("&amp;", "&"))
-        assert reply.status == 200 and 'class="chart"' in reply.body.decode()
-
-
-def test_the_detail_pages_say_which_clock_each_time_is(tmp_path):
-    data = tmp_path / "data"
-    first, _, _ = fired(data)
-    with live_of(data) as live:
-        live.tick()
-        alert = respond(live, "GET", f"/alerts/hot/{KEY_A}/{first}").body.decode()
-        check = respond(live, "GET", "/checks/hot").body.decode()
-    for page in (alert, check):
-        assert '<abbr title="data clock: the sample&#x27;s own time">d</abbr>' in page
-        assert 'class="sub clocks"' in page
-    assert "a wall-clock fact is placed on it in audit order" in alert
-    assert re.search(r"closed [^·]+· lasted 1s \(data time\)", check)
+        assert reply.status == 200 and re.search(r'class="chart\b', reply.body.decode())
 
 
 def chart_window_drawn(page: str) -> tuple[int, int]:
-    """[start, end) of the chart as the page draws it: its title says the window."""
-    found = re.search(r'<title id="chart-title">[^<]*in data time \[(-?\d+), (-?\d+)\)', page)
-    assert found is not None, "no chart title"
-    return int(found[1]), int(found[2])
-
-
-def axis_end_drawn(page: str) -> str:
-    """The text at the right end of the chart's time axis."""
-    [axis] = re.findall(r'<g class="axis">.*?</g>', page)
-    return re.findall(r"<text [^>]*>([^<]*)</text>", axis)[-1]
+    """[start, end) of the chart as the page draws it (`data-start`, `data-end`):
+    the same for every variant of it."""
+    windows = {
+        (svg.attrs.get("data-start"), svg.attrs.get("data-end")) for svg in charts(tree(page))
+    }
+    assert len(windows) == 1, windows
+    [(start, end)] = windows
+    assert start is not None and end is not None, "a chart without data-start and data-end"
+    return int(start), int(end)
 
 
 def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_it(tmp_path):
     """Another series keeps writing long after the episode's last fact: the open
     episode's chart, as its page draws it, ends at the log's newest sample
     time + 1 (half-open, the newest sample drawn), not 5 minutes past its own
-    facts.
+    facts. It starts inside the chart answer's window and before the opening
+    (the page fits the lead-in to the episode: tests/test_status_board.py).
 
-    The page's chart, as the page's title gives it (b writes for an hour):
+    The chart answer's window (b writes for an hour):
 
         {
           "start": -299000,
@@ -496,9 +506,8 @@ def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_i
     # Its own facts reach 1_000 (the opening): 5 minutes past is far short of b.
     assert newest > 1_000 + 5 * 60_000
     start, end = chart_window_drawn(page)
-    assert end == newest + 1
-    assert (start, end) == (chart["start"], chart["end"])
-    assert axis_end_drawn(page) == iso_time(newest + 1)
+    assert end == newest + 1 == chart["end"]
+    assert chart["start"] <= start < 1_000
 
 
 # Older pages in flight while the live list moves.

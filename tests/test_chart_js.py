@@ -1,0 +1,349 @@
+"""The alert page's script, `static/chart.js`, under node (tests/js/chart_harness.js),
+against the alert page the server renders for the board (tests/board_store.py).
+
+Opt-in (`-m js`, like tests/test_shard_js.py): skipped where `node` is absent.
+
+    uv run pytest -m js --no-cov
+
+Two jobs of the script, each held to what the server wrote:
+
+- **The hover readout** shows the value and the time of the plotted point
+  nearest the pointer, or the one the keyboard moved to, and a crosshair at
+  its x. It reads them from the SVG's `data-t` and `data-v` (one per vertex
+  of each series line, in the order of its `points`); it computes nothing.
+  The differential: the values the server wrote are replaced, for one
+  scenario, by tokens no y coordinate could give (`<i>7</i>`), and the
+  readout must show those tokens, as text.
+- **The marble replay** reveals a diagram step by step (`data-step`), the
+  count, phase and notify rows in step with the values, from a click on its
+  "▶ replay" button; nothing plays on load, and under reduced motion a
+  click shows the whole diagram at once.
+"""
+
+import json
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.board_tools import as_json, charts, plotted, series_lines, tree, view_box
+from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+
+pytestmark = [
+    pytest.mark.js,
+    pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed"),
+]
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "gregoreo" / "infrastructure" / "static" / "chart.js"
+HARNESS = ROOT / "tests" / "js" / "chart_harness.js"
+SCALE = 2
+"""The chart is shown at twice its own width: a pointer's clientX is twice the
+viewBox x it points at."""
+
+
+def run(*scenarios: dict) -> list[list]:
+    assert SCRIPT.is_file(), "no static/chart.js"
+    done = subprocess.run(
+        ["node", str(HARNESS)],
+        input=json.dumps({"script": str(SCRIPT), "scenarios": list(scenarios)}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+@pytest.fixture(scope="module")
+def page(board):  # noqa: F811
+    """The alert page of slow on host a, its first episode: closed, so it has
+    two marble diagrams (its opening and its resolving)."""
+    found = [
+        a
+        for a in board.alerts
+        if a["check"] == "slow"
+        and a["evidence"]["group"].get("host") == "a"
+        and a["evidence"]["closed"] is not None
+    ]
+    assert found, "no closed episode of slow on a"
+    return tree(found[0]["html"])
+
+
+def body_of(page) -> list[dict]:
+    [body] = page.tagged("body")
+    return [as_json(child) for child in body.children if not isinstance(child, str)]
+
+
+def scenario(page, steps, *, width: float, reduced: bool = False, body=None) -> dict:
+    return {
+        "body": body_of(page) if body is None else body,
+        "rect": {"width": width * SCALE, "height": 440},
+        "reduced": reduced,
+        "steps": steps,
+    }
+
+
+def clock_text(t: int) -> str:
+    return time.strftime("%H:%M:%S", time.gmtime(t / 1000))
+
+
+def points_of(svg) -> list[tuple[float, float, int, str]]:
+    """Every plotted point of a chart, by time."""
+    return sorted((p for line in series_lines(svg) for p in plotted(line)), key=lambda p: p[2])
+
+
+def readouts(answer: list[dict]) -> list[str]:
+    return [found["text"] for found in answer]
+
+
+# The hover readout.
+
+
+def test_nothing_shows_and_nothing_runs_on_load(page):
+    [answers] = run(
+        scenario(
+            page,
+            [["query", "[data-readout]"], ["query", "[data-hidden]"], ["pending"]],
+            width=view_box(charts(page)[0])[2],
+        )
+    )
+    texts, hidden, pending = answers
+    assert all(t.strip() == "" for t in readouts(texts)), texts
+    assert hidden == [] and pending == 0
+
+
+def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(page):
+    for index, svg in enumerate(charts(page)):
+        width = view_box(svg)[2]
+        points = points_of(svg)
+        assert len(points) >= 3
+        for aim, _, _, _ in (points[0], points[len(points) // 2], points[-1]):
+            # The nearest by x, the earliest of a tie (decimation keeps up to
+            # four points in one pixel column).
+            pointer = aim + 0.2
+            x, _, t, v = min(points, key=lambda p: (abs(p[0] - pointer), p[2]))
+            [answers] = run(
+                scenario(
+                    page,
+                    [
+                        ["pointer", ["svg.chart", index], pointer * SCALE],
+                        ["query", "[data-readout]", ["svg.chart", index]],
+                        ["query", "[data-crosshair]", ["svg.chart", index]],
+                    ],
+                    width=width,
+                )
+            )
+            texts, crosshairs = answers
+            shown = " ".join(readouts(texts))
+            assert v in shown and clock_text(t) in shown and "data" in shown, (shown, v, t)
+            assert crosshairs, "no crosshair"
+            for line in crosshairs:
+                assert abs(float(line["attrs"]["x1"]) - x) < 0.05
+                assert abs(float(line["attrs"]["x2"]) - x) < 0.05
+
+
+def test_the_keyboard_moves_the_readout_point_by_point(page):
+    svg = charts(page)[0]
+    points = points_of(svg)
+    target = ["svg.chart", 0]
+    query = ["query", "[data-readout]", target]
+    [answers] = run(
+        scenario(
+            page,
+            [
+                ["focus", target],
+                ["key", target, "End"],
+                query,
+                ["key", target, "ArrowLeft"],
+                query,
+                ["key", target, "Home"],
+                query,
+                ["key", target, "ArrowLeft"],
+                query,
+                ["key", target, "ArrowRight"],
+                query,
+                ["blur", target],
+                query,
+            ],
+            width=view_box(svg)[2],
+        )
+    )
+    last, before_last, first, still_first, second, gone = (" ".join(readouts(a)) for a in answers)
+    for shown, (_, _, t, v) in (
+        (last, points[-1]),
+        (before_last, points[-2]),
+        (first, points[0]),
+        (still_first, points[0]),
+        (second, points[1]),
+    ):
+        assert v in shown and clock_text(t) in shown, (shown, v)
+    assert gone.strip() == ""
+
+
+def test_the_readout_leaves_with_the_pointer(page):
+    svg = charts(page)[0]
+    x = points_of(svg)[0][0]
+    target = ["svg.chart", 0]
+    [answers] = run(
+        scenario(
+            page,
+            [
+                ["pointer", target, x * SCALE],
+                ["leave", target],
+                ["query", "[data-readout]", target],
+            ],
+            width=view_box(svg)[2],
+        )
+    )
+    assert " ".join(readouts(answers[0])).strip() == ""
+
+
+def test_the_readout_shows_the_servers_values_as_text_never_its_own(page):
+    """Each value token replaced by one no y coordinate gives, markup included:
+    the readout shows the token, as text."""
+    body = body_of(page)
+
+    def swap(node: dict) -> None:
+        if "attrs" not in node:
+            return
+        if "data-v" in node["attrs"]:
+            count = len(node["attrs"]["data-v"].split())
+            node["attrs"]["data-v"] = " ".join(f"<i>{i}</i>" for i in range(count))
+        for child in node.get("children", ()):
+            swap(child)
+
+    for node in body:
+        swap(node)
+    svg = charts(page)[0]
+    points = points_of(svg)
+    # The token of the point at index 2 of its own line.
+    line = series_lines(svg)[0]
+    x, _, _, _ = plotted(line)[2]
+    [answers] = run(
+        scenario(
+            page,
+            [
+                ["pointer", ["svg.chart", 0], x * SCALE],
+                ["query", "[data-readout]", ["svg.chart", 0]],
+            ],
+            width=view_box(svg)[2],
+            body=body,
+        )
+    )
+    shown = " ".join(readouts(answers[0]))
+    assert "<i>2</i>" in shown, shown
+    assert len(points) > 2
+
+
+# The marble replay.
+
+
+def diagrams(page) -> list:
+    """The page's marble diagrams: its opening's and its resolving's."""
+    found = [n for n in page.tagged("svg") if "marbles" in n.classes()]
+    assert len(found) == 2, f"{len(found)} marble diagrams, not 2"
+    return found
+
+
+def steps_of(answer: list[dict]) -> tuple[set[int], set[int]]:
+    shown = {int(a["attrs"]["data-step"]) for a in answer if not a["hidden"]}
+    hidden = {int(a["attrs"]["data-step"]) for a in answer if a["hidden"]}
+    return shown, hidden
+
+
+def test_a_replay_reveals_one_step_at_a_time_and_ends_whole(page):
+    for diagram in diagrams(page):
+        ident = diagram.attrs["id"]
+        count = len({n.attrs["data-step"] for n in diagram.having("data-step")})
+        button = [f'button[aria-controls="{ident}"]', 0]
+        query = ["query", "[data-step]", [f"svg#{ident}", 0]]
+        steps = [["click", button], query]
+        for _ in range(count - 1):
+            steps += [["advance"], query]
+        steps += [["advance"], ["pending"], query, ["query", "[data-hidden]"]]
+        [answers] = run(scenario(page, steps, width=800))
+        # The queries' answers: after the click, then after each advance.
+        progress = [steps_of(a) for a in answers[0 : 2 * count - 1 : 2]]
+        for k, (shown, hidden) in enumerate(progress):
+            assert shown == set(range(k + 1)), (k, shown)
+            assert hidden == set(range(k + 1, count)), (k, hidden)
+        pending, final, anywhere = answers[-3], answers[-2], answers[-1]
+        assert pending == 0, "a timer runs on a settled screen"
+        assert steps_of(final) == (set(range(count)), set())
+        assert anywhere == []
+
+
+def test_a_replay_shows_the_count_phase_and_notify_of_a_step_with_its_value(page):
+    diagram = diagrams(page)[0]
+    ident = diagram.attrs["id"]
+    [answers] = run(
+        scenario(
+            page,
+            [
+                ["click", [f'button[aria-controls="{ident}"]', 0]],
+                ["advance"],
+                ["query", "[data-step]", [f"svg#{ident}", 0]],
+            ],
+            width=800,
+        )
+    )
+    # Every element of step 1 (the value's column and its rows' marbles) shows
+    # together; none of step 2 does.
+    _, found = answers
+    by_step: dict[int, set[bool]] = {}
+    for element in found:
+        by_step.setdefault(int(element["attrs"]["data-step"]), set()).add(element["hidden"])
+    assert by_step[1] == {False}
+    assert all(hidden == {True} for step, hidden in by_step.items() if step > 1)
+
+
+def test_under_reduced_motion_a_replay_shows_everything_at_once(page):
+    diagram = diagrams(page)[0]
+    ident = diagram.attrs["id"]
+    [answers] = run(
+        scenario(
+            page,
+            [
+                ["click", [f'button[aria-controls="{ident}"]', 0]],
+                ["query", "[data-hidden]"],
+                ["pending"],
+            ],
+            width=800,
+            reduced=True,
+        )
+    )
+    assert answers == [[], 0]
+
+
+def test_a_second_click_starts_the_replay_again(page):
+    diagram = diagrams(page)[0]
+    ident = diagram.attrs["id"]
+    button = [f'button[aria-controls="{ident}"]', 0]
+    query = ["query", "[data-step]", [f"svg#{ident}", 0]]
+    [answers] = run(
+        scenario(
+            page, [["click", button], ["advance"], ["advance"], ["click", button], query], width=800
+        )
+    )
+    shown, _ = steps_of(answers[-1])
+    assert shown == {0}
+
+
+def test_one_diagrams_replay_leaves_the_other_whole(page):
+    first, second = diagrams(page)[:2]
+    [answers] = run(
+        scenario(
+            page,
+            [
+                ["click", [f'button[aria-controls="{first.attrs["id"]}"]', 0]],
+                ["query", "[data-step]", [f"svg#{second.attrs['id']}", 0]],
+            ],
+            width=800,
+        )
+    )
+    _, hidden = steps_of(answers[0])
+    assert hidden == set()

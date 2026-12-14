@@ -19,13 +19,9 @@ from gregoreo.application.fact_text import GLYPHS, glyph, words
 from gregoreo.application.facts import fact
 from gregoreo.application.fragments import (
     PAGE_ROWS,
-    check_row,
-    checks_section,
     delta_fragments,
     fact_row,
-    open_alerts,
     page_model,
-    problems,
     reader_event,
     reader_fragment,
     reset_fragments,
@@ -40,6 +36,7 @@ from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.domain.episodes import Position
 from gregoreo.domain.shard_view import ShardView
 from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
+from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.page_tools import apply_swaps, every_kind, real_store, shown, structure
 from tests.stores import open_disk_store
@@ -85,12 +82,17 @@ def test_the_shard_page_renders_every_section_from_a_fixture_view():
         *("timeline", "timeline-rows", "timeline-older", "timeline-more", "stream"),
     ):
         assert f'id="{ident}"' in page, ident
-    assert "Open alerts · 2" in page
-    assert "Problems · 1" in page and ">⚠ 1 problem</a>" in page
+    found = tree(page)
+    assert len(found.by_id("open-alerts").having("data-notified")) == 2
+    assert [b.attrs["data-problem"] for b in found.by_id("problems").having("data-problem")] == [
+        "check_quarantined"
+    ]
     assert 'sse-connect="/events?after=1-0"' in page
     assert 'sse-swap="delta,reset,reader"' in page
-    rows = re.findall(r'<li id="f-(\d+)" class="fact k-([a-z_]+)', page)
-    assert rows == [(str(e.lsn), fact(e)["kind"]) for e in view.timeline(None, PAGE_ROWS)]
+    # Every timeline fact has its row, by id, newest first (a collapsed run's
+    # rows included).
+    rows = re.findall(r'<li id="f-(\d+)"', page)
+    assert rows == [str(e.lsn) for e in view.timeline(None, PAGE_ROWS)]
     assert_html_whole(page)
 
 
@@ -107,7 +109,8 @@ def test_every_fact_kind_has_its_words_glyph_and_title():
         html = fact_row(row)
         assert words(row) != row["kind"], row  # worded, not just named
         assert f"LSN {row['lsn']}" in html
-        assert glyph(row)[0] in html
+        # Its glyph, or its icon from the sprite beside its words.
+        assert glyph(row)[0] in html or "<use " in html
 
 
 def test_a_fact_of_a_kind_not_known_here_still_shows():
@@ -118,74 +121,24 @@ def test_a_fact_of_a_kind_not_known_here_still_shows():
 
 def test_sections_say_none_when_empty_and_render_from_an_empty_view():
     page = page_of(ShardView())
-    assert "Open alerts · 0" in page and "Problems · 0" in page
-    assert (
-        '<ol id="timeline-rows" class="facts"></ol><ol id="timeline-older" class="facts"></ol>'
-        '<div id="timeline-more"></div>'
-    ) in page
-    assert ">no problems</a>" in page
-    assert 'id="lsn" title="the last audit entry folded">LSN -1' in page
+    found = tree(page)
+    assert found.by_id("open-alerts").having("data-notified") == []
+    assert found.by_id("problems").having("data-problem") == []
+    assert found.by_id("timeline-rows").tagged("li") == []
+    assert found.by_id("timeline-older").tagged("li") == []
+    assert found.by_id("timeline-more").children == []
+    assert "LSN -1" in found.by_id("lsn").text()
+    assert found.having("data-empty"), "an empty section says so, marked as an empty state"
 
 
 def test_the_reader_says_caught_up_catching_up_or_why_it_stopped():
-    assert "✓ caught up" in reader_fragment(READER)
-    assert "◌ catching up" in reader_fragment({**READER, "caught_up": False})
+    assert "caught up" in tree(reader_fragment(READER)).text()
+    assert "catching up" in tree(reader_fragment({**READER, "caught_up": False})).text()
     degraded = reader_fragment({**READER, "audit_problem": "torn", "poller_failure": "E: x"})
-    assert "audit: torn" in degraded and "poller stopped: E: x" in degraded
+    assert "torn" in tree(degraded).text() and "E: x" in tree(degraded).text()
     assert "degraded" in degraded
-    assert reader_event(READER).startswith('<span hx-swap-oob="true" id="reader"')
-
-
-def test_check_rows_carry_state_by_word_as_well_as_colour():
-    rows = {
-        "live": {
-            "name": "a",
-            "section": "live",
-            "live_identity": "a@1",
-            "firing": 0,
-            "quarantine": None,
-            "ended": None,
-        },
-        "firing": {
-            "name": "b",
-            "section": "live",
-            "live_identity": "b@1",
-            "firing": 2,
-            "quarantine": None,
-            "ended": None,
-        },
-        "quarantined": {
-            "name": "c",
-            "section": "quarantined",
-            "live_identity": "c@1",
-            "firing": 0,
-            "quarantine": None,
-            "ended": None,
-        },
-        "dead": {
-            "name": "d",
-            "section": "dead",
-            "live_identity": None,
-            "firing": 0,
-            "quarantine": None,
-            "ended": 9,
-        },
-        "subscribed": {
-            "name": "e",
-            "section": "dead",
-            "live_identity": None,
-            "firing": 0,
-            "quarantine": None,
-            "ended": None,
-        },
-    }
-    assert "○ OK" in check_row(rows["live"])
-    assert "● FIRING" in check_row(rows["firing"]) and "2 firing" in check_row(rows["firing"])
-    assert "◐ FROZEN" in check_row(rows["quarantined"])
-    assert "removed at LSN 9" in check_row(rows["dead"])
-    assert "no config runs it" in check_row(rows["subscribed"])
-    section = checks_section(list(rows.values()))
-    assert "Live · 2" in section and "Quarantined · 1" in section and "Dead · 2" in section
+    event = reader_event(READER)
+    assert 'hx-swap-oob="true"' in event and 'id="reader"' in event
 
 
 def test_a_subscribed_check_is_dead(tmp_path):
@@ -198,7 +151,8 @@ def test_a_subscribed_check_is_dead(tmp_path):
         model = page_model(explorer.view)
     [row] = model["checks"]
     assert (row["name"], row["section"]) == ("hot", "dead")
-    assert "no config runs it" in checks_section(model["checks"])
+    [shown_row] = tree(shard_page(model, READER, "1-0")).having("data-check", "hot")
+    assert shown_row.attrs["data-state"] == "dead"
 
 
 # From a real store's audit.
@@ -220,14 +174,19 @@ def test_every_page_renders_from_a_real_store(tmp_path):
             for address in episodes
         ]
         checks = [check_page(check(view, name, explorer.definition)) for name in ("hot", "nanny")]
-    assert "Problems · 2" in page  # nanny quarantined, delivery failing
-    assert "◐ FROZEN" in page and "⚠ failing" in page
+    banners = tree(page).by_id("problems").having("data-problem")
+    assert sorted(b.attrs["data-problem"] for b in banners) == [
+        "check_quarantined",
+        "delivery_failing",
+    ]
     for html in [page, *pages, *checks]:
         assert_html_whole(html)
-    assert any("FROZEN" in p and "derived from the quarantine" in p for p in pages)
-    assert any("wait behind the failing delivery" in p for p in pages)
-    assert all('id="chart"' in p and 'class="strip"' in p for p in pages)
-    assert all('class="strip history"' in c for c in checks)
+    headers = [tree(p).tagged("h1")[0] for p in pages]
+    assert any(b.attrs["data-badge"] == "frozen" for h in headers for b in h.having("data-badge"))
+    knows = [n for p in pages for n in tree(p).having("data-card", "who-knows")]
+    assert any("not sent" in n.text() for n in knows)  # waits behind the failing delivery
+    assert all('class="chart' in p and re.search(r'class="strip\b', p) for p in pages)
+    assert all(re.search(r'class="strip\b', c) for c in checks)
 
 
 def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
@@ -241,12 +200,15 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
     chart = {**CHART, "points": [[1_000, 0.95], [2_000, 0.5]], "end": 400_000, "note": None}
     html = episode_page(found, chart)
-    assert html.count('class="threshold"') == 2
+    for svg in [n for n in tree(html).tagged("svg") if "chart" in n.classes()]:
+        groups = [g.classes() for g in svg.tagged("g")]
+        assert sum("threshold" in c for c in groups) == 2
+        assert sum("marker" in c for c in groups) == 2  # the opening and the closing decisions
     assert "threshold 0.9" in html and "threshold 0.8" in html
-    assert html.count('<g class="marker">') == 2  # the opening and the closing decisions
-    assert '<span class="badge st-ok">○ OK</span>' in html  # closed by a sample
-    assert "lasted" not in html  # an episode page says its two times; its check page the span
-    assert "PENDING: recorded from the next release" in html
+    # Closed by a sample: resolved, never the green OK of a state.
+    [h1] = tree(html).tagged("h1")
+    assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["resolved"]
+    assert "recorded from the next release" not in html
 
 
 def test_an_episode_closed_by_removal_reads_removed_and_its_legend_has_no_pending(tmp_path):
@@ -259,15 +221,18 @@ def test_an_episode_closed_by_removal_reads_removed_and_its_legend_has_no_pendin
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
     html = episode_page(found, CHART)
-    assert "× removed" in html
-    assert "PENDING</span>" not in html.split('class="legend"')[1].split("</p>")[0]
+    [h1] = tree(html).tagged("h1")
+    assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["removed"]
+    [legend] = tree(html).having("data-legend")
+    assert "pending" not in {b.attrs["data-badge"] for b in legend.having("data-badge")}
 
 
 def test_the_legend_lists_pending_and_resolving_only_when_their_facts_exist():
     found = fixture_evidence(("ok", "pending", 100), ("pending", "firing", 200))
-    legend = episode_page(found, CHART).split('class="legend"')[1].split("</p>")[0]
-    assert "PENDING" in legend and "RESOLVING" not in legend
-    assert "hatched" in legend
+    [legend] = tree(episode_page(found, CHART)).having("data-legend")
+    states = {b.attrs["data-badge"] for b in legend.having("data-badge")}
+    assert "pending" in states and "resolving" not in states
+    assert "PENDING" in legend.text()
 
 
 def test_the_timeline_page_appends_rows_and_brings_its_own_next_button():
@@ -371,10 +336,10 @@ def test_a_script_label_renders_inert_everywhere(tmp_path):
         assert_html_whole(html)
         assert "&lt;script&gt;" in html
     shard_html = pages[0]
-    # The check's name on its card and row, its quarantine's subject and error,
-    # and the failing delivery's error: each escaped where it lands.
-    assert shard_html.count("<b>&lt;script&gt;alert(&quot;x&quot;)") >= 1  # the card
-    assert "Problems · 2" in shard_html
+    # The check's name on its row, its quarantine's subject and error, and the
+    # failing delivery's error: each escaped where it lands.
+    assert shard_html.count("&lt;script&gt;alert(&quot;x&quot;)") >= 1
+    assert len(tree(shard_html).by_id("problems").having("data-problem")) == 2
 
 
 COLLIDING = frozenset({"hot", "b", "host", "__name__"})
@@ -466,10 +431,11 @@ def test_any_text_in_a_fragment_stays_in_its_place(text):
         "notification": {"identity": text, "lsn": 2},
         "error": text,
     }
+    # The alerts, the problems and the checks are rendered from a view, not a
+    # dict, on the status board: their text is held by the store-driven fuzz
+    # above (`test_any_text_never_breaks_out_of_its_element_or_attribute`).
+    del answer, row
     for html, plain in (
-        (open_alerts(answer), open_alerts(_plain(answer, text))),
-        (problems(answer), problems(_plain(answer, text))),
-        (check_row(row), check_row(_plain(row, text))),
         (reader_fragment(reader), reader_fragment(_plain(reader, text))),
         (fact_row(failing), fact_row(_plain(failing, text))),
     ):
@@ -519,14 +485,22 @@ def test_a_restored_delivery_changes_only_the_problems_and_the_timeline():
         DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30)),
         DeliveryRestoredEntry(4, DeliveryRestored(40)),
     )
-    assert sections_in(delta_fragments(view, rows)) == {
-        *("lsn", "problems", "problem-count", "+timeline-rows")
-    }
+    # The alert it blocked is notified now: its row (✓) and its check's count
+    # (1 of 1 notified) change with the banner.
+    sent = sections_in(delta_fragments(view, rows))
+    assert {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"} <= sent
 
 
 def test_a_decision_changes_the_alerts_and_checks_and_no_timeline_row():
     view, rows = folded(config(1, "cpu@v1"), firing(2))
-    assert sections_in(delta_fragments(view, rows)) == {"lsn", "open-alerts", "checks"}
+    sent = sections_in(delta_fragments(view, rows))
+    # The banners may come with it (a decision while a delivery fails is one
+    # more not notified); no timeline row does.
+    assert (
+        {"lsn", "open-alerts", "checks"}
+        <= sent
+        <= {*("lsn", "open-alerts", "checks", "problems", "problem-count")}
+    )
 
 
 def test_a_leader_change_changes_only_the_lsn_and_the_timeline():
@@ -646,7 +620,7 @@ def test_page_rows_bound_the_first_render():
     a button for the rest (the first config is cpu's, not the shard's)."""
     view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 50)])
     page = page_of(view)
-    lsns = [int(lsn) for lsn in re.findall(r'<li id="f-(\d+)" class="fact', page)]
+    lsns = [int(lsn) for lsn in re.findall(r'<li id="f-(\d+)"', page)]
     assert lsns == list(range(PAGE_ROWS + 49, 49, -1))
     assert 'hx-get="/fragments/timeline?before=50"' in page
 

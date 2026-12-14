@@ -30,6 +30,7 @@ from gregoreo.application.svg import (
     segment,
 )
 from gregoreo.infrastructure.static_files import DIRECTORY
+from tests.board_tools import css_blocks, tree
 from tests.page_tools import segments, structure
 
 AA = 4.5
@@ -92,15 +93,13 @@ def test_yellow_means_quarantine_and_frozen_only():
     note) has its own hue, never yellow and never a state's."""
     assert INFO not in {*STATE_COLOURS.values(), ORANGE}
     css = (DIRECTORY / "shard.css").read_text()
-    yellow = [line.strip() for line in css.splitlines() if "var(--yellow)" in line]
-    assert yellow == [
-        ".badge.st-frozen { background: var(--yellow); }",
-        ".g.frozen { color: var(--yellow); }",
-    ]
-    for rule in (".reader.behind", ".derived", ".note"):
-        assert re.search(re.escape(rule) + r" \{[^}]*var\(--info\)", css), rule
+    # Every rule in yellow is about a quarantine or what it froze.
+    for head, body in css_blocks(css):
+        if "var(--yellow)" in body:
+            assert re.search(r"frozen|quarantin", head[-1]), head[-1]
     note = chart_svg({"start": 0, "end": 10, "points": [], "note": "n"}, 100, 50)
-    assert f'class="note" x="8" y="25" fill="{INFO}"' in note
+    notes = [t for t in tree(note).tagged("text") if "note" in t.classes()]
+    assert notes and all(t.attrs.get("fill") == INFO for t in notes)
 
 
 def test_hatched_badges_are_striped_like_the_strips():
@@ -237,14 +236,16 @@ def test_a_chart_of_ten_thousand_points_is_bounded_by_its_width():
 
 
 def test_the_chart_labels_its_time_axis_in_data_time():
-    drawn = chart_svg({**window([[0, 1.0]]), "start": 0, "end": 86_400_000}, 800, 200)
-    axis = re.search(r'<g class="axis"><title>([^<]*)</title>(.*?)</g>', drawn)
-    assert "data time" in axis[1]
-    assert re.findall(r">([^<]+)</text>", axis[2]) == [
-        "1970-01-01T00:00:00Z",
-        "data time",
-        "1970-01-02T00:00:00Z",
-    ]
+    """The axis says its clock on screen (`data`); its times are short on
+    screen and whole (ISO) in its tooltip."""
+    drawn = tree(chart_svg({**window([[0, 1.0]]), "start": 0, "end": 86_400_000}, 800, 200))
+    shown = [t.text() for t in drawn.tagged("text")]
+    assert any(re.search(r"\bdata\b", t) for t in shown), shown
+    assert not any(re.search(r"\d{4}-\d\d-\d\dT", t) for t in shown), shown
+    titles = " ".join(
+        "".join(c for c in t.children if isinstance(c, str)) for t in drawn.tagged("title")
+    )
+    assert "1970-01-01T00:00:00Z" in titles and "1970-01-02T00:00:00Z" in titles, titles
 
 
 def test_a_segment_carries_its_word_or_its_glyph():

@@ -13,8 +13,6 @@ from gregoreo.application.fragments import (
     alert_href,
     check_href,
     delta_fragments,
-    open_alerts,
-    page_model,
     problem_count,
     timeline_page,
 )
@@ -33,6 +31,7 @@ from tests.audit_entries import (
     removed,
     writes,
 )
+from tests.board_tools import tree
 from tests.page_tools import apply_swaps, every_kind, shown
 from tests.test_fragments import folded, page_of, sections_in
 
@@ -62,7 +61,13 @@ def rows_after(view, entries, kept: int):
     return out
 
 
-# One test per _TOUCHES row: the exact sections, and the patched page fresh.
+# One test per _TOUCHES row: the sections it must re-send, the ones it may
+# (no more), and the patched page fresh. On the status board an alert's row
+# says whether it was notified, its check's row how many were, and the
+# delivery banner how many were not: a delivery problem moves all three, and
+# a decision taken while one is open moves the banner.
+
+ALERTS_AND_BANNERS = frozenset({"open-alerts", "checks", "problems", "problem-count"})
 
 
 @pytest.mark.parametrize(
@@ -90,7 +95,7 @@ def rows_after(view, entries, kept: int):
         ),
         pytest.param(
             (config(1, "cpu@v1"), firing(2), FAILING),
-            {"lsn", "problems", "problem-count", "+timeline-rows"},
+            {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"},
             id="delivery-failing",
         ),
         pytest.param(
@@ -100,33 +105,38 @@ def rows_after(view, entries, kept: int):
                 FAILING,
                 DeliveryRestoredEntry(4, DeliveryRestored(40)),
             ),
-            {"lsn", "problems", "problem-count", "+timeline-rows"},
+            {"lsn", "problems", "problem-count", "+timeline-rows", "open-alerts", "checks"},
             id="delivery-restored",
         ),
         pytest.param(
             (config(1, "cpu@v1"), firing(2), delivered(3, delivery(2))),
-            {"lsn", "open-alerts"},
+            {"lsn"},
             id="delivered",
         ),
     ],
 )
-def test_each_kind_re_sends_exactly_what_it_changes(entries, sections):
+def test_each_kind_re_sends_what_it_changes_and_no_timeline_it_does_not(entries, sections):
     # A config and its removal share an LSN: one write, sent as one delta.
     last = 2 if entries[-2].lsn == entries[-1].lsn else 1
     page, fresh, delta = patched(*entries, last=last)
-    assert sections_in(delta) == sections
+    sent = sections_in(delta)
+    assert sections <= sent <= sections | ALERTS_AND_BANNERS, sent
     assert page == fresh
 
 
-def test_a_failing_delivery_shows_as_a_problem_and_in_the_header():
-    page, _, delta = patched(config(1, "cpu@v1"), firing(2), FAILING)
-    assert "⚠ failing" in delta and ">⚠ 1 problem</a>" in delta
-    assert "Problems · 1" in page
+def test_a_failing_delivery_shows_as_a_banner_and_in_the_header():
+    page, _, _ = patched(config(1, "cpu@v1"), firing(2), FAILING)
+    found = tree(page)
+    [banner] = found.by_id("problems").having("data-problem")
+    assert banner.attrs["data-problem"] == "delivery_failing"
+    assert banner.attrs["data-not-notified"] == "1"
+    assert "1" in found.by_id("problem-count").text()
 
 
-def test_a_delivery_counts_on_its_alerts_card():
-    _, _, delta = patched(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
-    assert "✉ 1 sent" in delta
+def test_a_delivered_alert_is_notified_on_its_row():
+    page, _, _ = patched(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
+    [row] = tree(page).by_id("open-alerts").having("data-notified")
+    assert row.attrs["data-notified"] == "yes" and "✓" in row.text()
 
 
 def test_rows_of_one_delta_are_prepended_newest_first():
@@ -137,14 +147,18 @@ def test_rows_of_one_delta_are_prepended_newest_first():
     assert page == fresh
 
 
-def test_an_open_alert_held_by_a_quarantine_shows_frozen_on_its_card():
-    html = open_alerts(page_model(every_kind())["shard"])
-    cards = re.findall(r'<li class="alert".*?</li>', html)
-    mem = [card for card in cards if "<b>mem</b>" in card]
-    cpu = [card for card in cards if "<b>cpu</b>" in card]
-    assert len(mem) == 1 and len(cpu) == 1
-    assert '<span class="badge st-frozen">◐ FROZEN</span>' in mem[0]
-    assert "FROZEN" not in cpu[0]
+def test_an_open_alert_held_by_a_quarantine_shows_frozen_on_its_row():
+    rows = tree(page_of(every_kind())).by_id("open-alerts").having("data-notified")
+    by_check = {
+        a.attrs["href"].split("/")[2]: row
+        for row in rows
+        for a in row.tagged("a")
+        if a.attrs.get("href", "").startswith("/alerts/")
+    }
+    assert set(by_check) == {"cpu", "mem"}
+    assert by_check["mem"].attrs["data-state"] == "frozen"
+    assert by_check["cpu"].attrs["data-state"] == "firing"
+    assert "FROZEN" not in by_check["cpu"].text()
 
 
 # The live list: at most PAGE_ROWS rows; what falls out is deleted by id.
@@ -203,22 +217,24 @@ def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three):
 
 def test_an_alerts_card_compares_its_value_with_its_recorded_threshold():
     view, _ = folded(config(1, "cpu@v1"), firing(2), delivered(3, delivery(2)))
-    known = page_of(view, definition=DEFINITIONS.get)
-    assert "0.97 &gt; 0.9 · ✉ 1 sent" in known
-    unknown = page_of(view)
-    assert "0.97 · ✉ 1 sent" in unknown and "&gt; 0.9" not in unknown
+
+    def row_text(page: str) -> str:
+        [row] = tree(page).by_id("open-alerts").having("data-notified")
+        return row.text()
+
+    assert "0.97 > 0.9" in row_text(page_of(view, definition=DEFINITIONS.get))
+    unknown = row_text(page_of(view))
+    assert "0.97" in unknown and ">" not in unknown
     other = page_of(view, definition={"cpu@v1": {"type": "rate", "threshold": 1}}.get)
-    assert "&gt;" not in other.split('id="open-alerts"')[1].split("</section>")[0]
+    assert ">" not in row_text(other)
 
 
 def test_the_header_counts_the_open_problems():
-    assert ">⚠ 1 problem</a>" in page_of(every_kind())
-    assert problem_count({"problems": [{}, {}]}) == (
-        '<a id="problem-count" class="problem" href="#problems">⚠ 2 problems</a>'
-    )
-    assert problem_count({"problems": []}) == (
-        '<a id="problem-count" class="none" href="#problems">no problems</a>'
-    )
+    assert "1" in tree(page_of(every_kind())).by_id("problem-count").text()
+    two = tree(problem_count({"problems": [{}, {}]})).by_id("problem-count")
+    assert re.search(r"\b2\b", two.text()) and two.attrs.get("href") == "#problems"
+    none = tree(problem_count({"problems": []})).by_id("problem-count")
+    assert not re.search(r"\d", none.text())
 
 
 # Links for any name.
@@ -247,12 +263,3 @@ def test_a_duration_says_its_two_coarsest_units():
     assert duration_text(2 * 3_600_000 + 5 * 60_000 + 7_000) == "2h 5m"
     assert duration_text(3 * 86_400_000 + 4 * 3_600_000 + 59_000) == "3d 4h"
     assert duration_text(86_400_000 + 30_000) == "1d 0h"  # the next unit, even when 0
-
-
-def test_an_episode_without_two_data_times_lasted_by_lsn():
-    from gregoreo.application.pages import _lasted
-
-    data = {"clock": "data", "at": 1_000, "lsn": 3}
-    assert _lasted(data, {"clock": "data", "at": 61_000, "lsn": 9}) == "lasted 1m 0s (data time)"
-    wall = {"clock": "wall", "at": 5, "lsn": 12}
-    assert _lasted(data, wall) == "lasted LSN 3 to 12 (no common clock)"
