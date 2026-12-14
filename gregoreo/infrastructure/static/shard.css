@@ -136,6 +136,8 @@ time { white-space: nowrap; color: var(--muted); }
 .banner .err { color: var(--muted); grid-column: 1 / -1; overflow-wrap: anywhere; }
 .banner.frozen { background: #2a2618; border-color: #5a4c28; border-left-color: var(--yellow); }
 .banner.frozen .what { color: var(--yellow); }
+/* Muted text on the frozen banner's yellow-brown ground is 4.35:1, under AA. */
+.banner.frozen time, .banner.frozen .err { color: var(--text); }
 
 /* Rows: a check, an open alert, a series, an episode. On a phone a row is
    its name and its state, the rest below. */
