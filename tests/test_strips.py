@@ -2,6 +2,7 @@
 (strips.py). From real stores' evidence, and from fixture evidence for what no
 store writes yet (PENDING, RESOLVING)."""
 
+import html
 import math
 import re
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo.application.evidence import check, evidence
+from gregoreo.application.status_json import iso_time
 from gregoreo.application.strips import (
     GROUP_LANES,
     episode_strip,
@@ -20,7 +22,7 @@ from gregoreo.application.strips import (
     when,
 )
 from gregoreo.domain.checks import ThresholdCheck
-from tests.explain_store import TEMP, WALL, A, NanBuggy, Receipts, Switch, hot, nanny, tenant
+from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.page_tools import segments
 from tests.stores import open_disk_store
 from tests.test_evidence import explored, only_episode
@@ -462,3 +464,61 @@ def test_past_the_group_lanes_the_rest_are_counted():
     assert lanes[-1] == "+3 more groups (their episodes are listed below)"
     height = int(re.search(r'viewBox="0 0 800 (\d+)"', drawn)[1])
     assert height == 14 + (1 + GROUP_LANES) * (12 + 18 + 4) + 12
+
+
+DAY = 86_400_000
+
+
+def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(data):
+    """Group b's producer is a day behind: its NaN fails nanny while a's alert
+    fires. On a's strip FROZEN starts at or after a's last data-time fact,
+    never a day back at b's sample time (where a was not even firing yet);
+    every place in audit order is at or after the one before it. The
+    quarantine's mark names the failing sample and its own time.
+
+    The quarantine's fact row, in a's episode:
+
+        {
+          "kind": "check_quarantined",
+          "clock": "wall",
+          "failure": {
+            "labels": {
+              "__name__": "temp",
+              "host": "b"
+            },
+            "timestamp": 1000,
+            "value": "NaN"
+          }
+        }
+    """
+    with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
+        store.append(A, DAY + 1_000, 0.95)
+        store.append(B, 1_000, math.nan)
+    found = explained(data, "nanny", tenant(nanny()))
+    facts = placed(found)
+    [(_, quarantine)] = [(t, row) for t, row in facts if row["kind"] == "check_quarantined"]
+    assert quarantine["failure"]["timestamp"] == 1_000  # the setting: b lags a day
+    last_data = max(row["at"] for _, row in facts if row["clock"] == "data")
+    assert last_data == DAY + 1_000
+    places = [t for t, _ in facts]
+    assert places == sorted(places), places
+    assert all(t >= last_data for t, row in facts if row["kind"] == "check_quarantined")
+
+    spans = state_spans(found, facts, 0, 2 * DAY)
+    # OK until a opened (not cut a day early at b's sample), then FROZEN from
+    # a's last data-time fact on: a's FIRING is covered, never pushed back.
+    assert spans[0].kind == "ok" and spans[0].end == DAY + 1_000
+    frozen = spans[-1]
+    assert frozen.kind == "frozen" and frozen.start >= last_data
+    assert all(s.start >= last_data for s in spans[1:]), spans
+
+    drawn = episode_strip(found, 0, 2 * DAY, 800)
+    states = assert_every_state_segment_has_text(drawn)
+    assert states[0]["class"] == "seg s-ok" and states[-1]["class"] == "seg s-frozen"
+    marks = re.findall(r'<g class="mark wall"><title>([^<]*)</title>', drawn)
+    [title] = [html.unescape(m) for m in marks if m.startswith("quarantined")]
+    # Its failing sample, by its labels, and that sample's own (data) time.
+    assert 'host="b"' in title, title
+    # Its time: ISO, or in ms as a decision's inputs say theirs ("at 1000").
+    assert iso_time(1_000) in title or "at 1000 " in f"{title} ", title
+    assert "wall clock" in title  # the quarantine's own clock, as before

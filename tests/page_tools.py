@@ -238,3 +238,70 @@ def real_store(data: Path) -> None:
         store.append(A, 4_000, math.nan)
         notifier.up = False
         store.append(B, 5_000, 0.1)
+
+
+# The timeline's older pages, as the page takes them.
+
+_BUTTON = re.compile(r'hx-get="/fragments/timeline\?before=(\d+)"')
+_CARRIED = re.compile(r'\bdata-before="(\d+)"')
+
+
+def older_button(page: str) -> int | None:
+    """The `before` the page's "older facts" button asks for, None without one.
+    A page has one button at most."""
+    found = _BUTTON.findall(page)
+    assert len(found) <= 1, found
+    return int(found[0]) if found else None
+
+
+def carried_before(response: str) -> int | None:
+    """The `before` an older page says it answers (`data-before="N"`, once),
+    None when it says none."""
+    found = _CARRIED.findall(response)
+    assert len(found) <= 1, found
+    return int(found[0]) if found else None
+
+
+def _main(response: str) -> str:
+    """A response without its out-of-band elements: what htmx swaps into the
+    request's target."""
+    at, out = 0, []
+    while found := re.search(r'<([a-zA-Z][a-zA-Z0-9-]*)\s[^>]*hx-swap-oob="', response[at:]):
+        start = at + found.start()
+        out.append(response[at:start])
+        at = element(response, start)
+    out.append(response[at:])
+    return "".join(out)
+
+
+def arrive_older(page: str, response: str) -> str:
+    """`page` once an older page (`/fragments/timeline?before=N`) arrives, by
+    the page's contract: a page that carries its `before` and finds the
+    page's button asking for another one is stale (the list moved under the
+    request) and is dropped; otherwise its out-of-band parts are swapped as
+    htmx does, and the rest replaces the button (`#timeline-more`, the
+    request's target, outerHTML).
+
+    A response that carries no `before` is swapped whatever the page holds:
+    what htmx does with one, the button's target re-read by id."""
+    carried = carried_before(response)
+    current = older_button(page)
+    if carried is not None and carried != current:
+        return page
+    page = apply_swaps(page, response)
+    if current is None:
+        return page
+    s, e = by_id(page, "timeline-more")
+    return page[:s] + _main(response) + page[e:]
+
+
+def timeline_lsns(page: str) -> tuple[list[int], list[int]]:
+    """The LSNs of the shard timeline's rows as the page shows them, in
+    document order: those of the live list (#timeline-rows), and the rest
+    of the timeline section's (the older pages loaded)."""
+    s, e = by_id(page, "timeline")
+    section = page[s:e]
+    rs, re_ = by_id(section, "timeline-rows")
+    live = [int(n) for n in re.findall(r'<li id="f-(\d+)"', section[rs:re_])]
+    older = [int(n) for n in re.findall(r'<li id="f-(\d+)"', section[:rs] + section[re_:])]
+    return live, older

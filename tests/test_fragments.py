@@ -276,7 +276,9 @@ def test_the_timeline_page_appends_rows_and_brings_its_own_next_button():
     view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, 7)])
     page = timeline(view, 5, 2)
     html = timeline_page(page)
-    assert html.startswith('<ol hx-swap-oob="beforeend:#timeline-older">')
+    # Its rows' element appends to the older list (its other attributes, such
+    # as the `before` it answers, in any order).
+    assert re.match(r'<ol\b[^>]*\bhx-swap-oob="beforeend:#timeline-older"[^>]*>', html)
     assert 'hx-get="/fragments/timeline?before=3"' in html
     assert timeline_page(timeline(view, 3, 2)).endswith('<div id="timeline-more"></div>')
     assert timeline_rows(page).count("<li") == 2

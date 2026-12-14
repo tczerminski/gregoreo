@@ -8,14 +8,26 @@ import re
 import threading
 import urllib.parse
 
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
+
 from gregoreo import open_live_shard
 from gregoreo.application.fragments import PAGE_RENDERERS, PAGE_ROWS
-from gregoreo.application.live_shard import START, Event, event_id
+from gregoreo.application.live_shard import START, UNKNOWN, Event, event_id, parse_event_id
+from gregoreo.application.status_json import iso_time
 from gregoreo.infrastructure import static_files
 from gregoreo.infrastructure.query_http import ASSETS, Stream, respond
 from gregoreo.infrastructure.static_files import COPIED, DIRECTORY, FILES, VENDORED
-from tests.explain_store import WALL, A, Receipts, hot
-from tests.page_tools import apply_swaps, shown
+from tests.explain_store import WALL, A, B, Receipts, hot
+from tests.page_tools import (
+    apply_swaps,
+    arrive_older,
+    by_id,
+    carried_before,
+    older_button,
+    shown,
+    timeline_lsns,
+)
 from tests.stores import open_disk_store
 from tests.test_live_shard import audit_writer, fired, live_of, restored, wait_until
 from tests.test_query_http import KEY_A, SseClient, get, serving
@@ -440,3 +452,218 @@ def test_the_detail_pages_say_which_clock_each_time_is(tmp_path):
         assert 'class="sub clocks"' in page
     assert "a wall-clock fact is placed on it in audit order" in alert
     assert re.search(r"closed [^·]+· lasted 1s \(data time\)", check)
+
+
+def chart_window_drawn(page: str) -> tuple[int, int]:
+    """[start, end) of the chart as the page draws it: its title says the window."""
+    found = re.search(r'<title id="chart-title">[^<]*in data time \[(-?\d+), (-?\d+)\)', page)
+    assert found is not None, "no chart title"
+    return int(found[1]), int(found[2])
+
+
+def axis_end_drawn(page: str) -> str:
+    """The text at the right end of the chart's time axis."""
+    [axis] = re.findall(r'<g class="axis">.*?</g>', page)
+    return re.findall(r"<text [^>]*>([^<]*)</text>", axis)[-1]
+
+
+def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_it(tmp_path):
+    """Another series keeps writing long after the episode's last fact: the open
+    episode's chart, as its page draws it, ends at the log's newest sample
+    time + 1 (half-open, the newest sample drawn), not 5 minutes past its own
+    facts.
+
+    The page's chart, as the page's title gives it (b writes for an hour):
+
+        {
+          "start": -299000,
+          "end": 3602001
+        }
+    """
+    data = tmp_path / "data"
+    hour = 3_600_000
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        opened = store.append(A, 1_000, 0.95)
+        store.append(A, 2_000, 0.97)
+        # b never crosses the threshold: it opens nothing, and is the newest data.
+        for minute in range(1, 61):
+            store.append(B, 2_000 + minute * 60_000, 0.5)
+    newest = 2_000 + hour
+    with live_of(data) as live:
+        live.tick()
+        page = respond(live, "GET", f"/alerts/hot/{KEY_A}/{opened}").body.decode()
+        _, chart = live.alert_chart("hot", KEY_A, opened)
+    # Its own facts reach 1_000 (the opening): 5 minutes past is far short of b.
+    assert newest > 1_000 + 5 * 60_000
+    start, end = chart_window_drawn(page)
+    assert end == newest + 1
+    assert (start, end) == (chart["start"], chart["end"])
+    assert axis_end_drawn(page) == iso_time(newest + 1)
+
+
+# Older pages in flight while the live list moves.
+
+
+def first_page(live) -> tuple[str, tuple[int, int]]:
+    """The shard page as served, and the position its stream starts at."""
+    page = respond(live, "GET", "/").body.decode()
+    after = re.search(r'sse-connect="/events\?after=([^"]*)"', page)[1]
+    return page, START if after == "" else parse_event_id(after)
+
+
+def ask_older(live, page: str) -> tuple[int, str] | None:
+    """What the page's "older facts" button asks, and the answer, as served."""
+    before = older_button(page)
+    if before is None:
+        return None
+    reply = respond(live, "GET", f"/fragments/timeline?before={before}")
+    assert reply.status == 200
+    return before, reply.body.decode()
+
+
+def outside_timeline(page: str) -> str:
+    s, e = by_id(page, "timeline")
+    return shown(page[:s] + page[e:])
+
+
+def assert_timeline_whole(page: str, live) -> None:
+    """The page's timeline is the shard's, newest first, with no row lost or
+    shown twice: the live list is the newest PAGE_ROWS exactly, the older
+    pages continue it with no gap, the button asks for what comes next, and
+    the rest of the page is a fresh render's."""
+    expected = [row["lsn"] for row in live.timeline(None, 1 << 30)["facts"]]
+    ids = re.findall(r'\bid="(f-\d+)"', page)
+    assert len(ids) == len(set(ids)), "an id twice"
+    rows, older = timeline_lsns(page)
+    assert rows == expected[:PAGE_ROWS]
+    seen = rows + older
+    assert seen == expected[: len(seen)], "a row lost or out of place"
+    assert older_button(page) == (seen[-1] if len(seen) < len(expected) else None)
+    fresh = respond(live, "GET", "/").body.decode()
+    assert outside_timeline(page) == outside_timeline(fresh)
+    s, e = by_id(page, "timeline-rows")
+    fs, fe = by_id(fresh, "timeline-rows")
+    assert page[s:e] == fresh[fs:fe]
+
+
+def test_an_older_page_carries_the_before_it_was_asked_for(tmp_path):
+    """So a page can tell a stale answer (one asked before the list moved) from
+    the one its button asks for now."""
+    data = tmp_path / "data"
+    with audit_writer(data) as audit, open_live_shard(data, None) as live:
+        audit.append(restored(*range(1, PAGE_ROWS * 3 + 1)))
+        live.tick()
+        for before in (PAGE_ROWS * 2 + 1, PAGE_ROWS + 7, 2):
+            reply = respond(live, "GET", f"/fragments/timeline?before={before}")
+            assert reply.status == 200
+            body = reply.body.decode()
+            assert carried_before(body) == before, body[:300]
+            assert all(int(lsn) < before for lsn in re.findall(r'<li id="f-(\d+)"', body))
+
+
+def test_older_pages_taken_in_turn_are_the_whole_timeline_once_each(tmp_path):
+    """No list moves: every answer is the one the button asks for, and is taken."""
+    data = tmp_path / "data"
+    total = PAGE_ROWS * 3 + 4
+    with audit_writer(data) as audit, open_live_shard(data, None) as live:
+        audit.append(restored(*range(1, total + 1)))
+        live.tick()
+        page, _ = first_page(live)
+        while (asked := ask_older(live, page)) is not None:
+            page = arrive_older(page, asked[1])
+            assert_timeline_whole(page, live)
+        rows, older = timeline_lsns(page)
+    assert rows + older == list(range(total, 0, -1))
+
+
+def test_an_older_page_in_flight_while_a_delta_trims_the_list_loses_no_row(tmp_path):
+    """The list is the newest PAGE_ROWS; "older" asks for the rows below its
+    oldest; two new rows push its two oldest out (and clear the older pages,
+    and reset the button); then the answer arrives. Taken, the two rows
+    pushed out would be on no list: it is stale, and the page drops it."""
+    data = tmp_path / "data"
+    with (
+        audit_writer(data) as audit,
+        open_live_shard(data, None, **PAGE_RENDERERS) as live,
+    ):
+        audit.append(restored(*range(1, PAGE_ROWS * 2 + 1)))
+        live.tick()
+        page, position = first_page(live)
+        before, answer = ask_older(live, page)
+        assert before == PAGE_ROWS + 1  # the live list's oldest
+        audit.append(restored(PAGE_ROWS * 2 + 1, PAGE_ROWS * 2 + 2))
+        live.tick()
+        event = live.changes_after(position)
+        assert event.kind == "delta"
+        page = apply_swaps(page, event.data)
+        assert older_button(page) == PAGE_ROWS + 3  # the button moved
+        page = arrive_older(page, answer)
+        assert_timeline_whole(page, live)
+        # And the button, asked again, brings the rows the stale answer would
+        # have skipped.
+        _, again = ask_older(live, page)
+        page = arrive_older(page, again)
+        assert_timeline_whole(page, live)
+        rows, older = timeline_lsns(page)
+        assert PAGE_ROWS + 1 in older and PAGE_ROWS + 2 in older
+
+
+OLDER_STEPS = st.lists(
+    st.one_of(
+        st.tuples(
+            st.just("write"), st.sampled_from([1, 2, PAGE_ROWS - 1, PAGE_ROWS, PAGE_ROWS + 1])
+        ),
+        st.tuples(st.just("ask")),
+        st.tuples(st.just("arrive"), st.integers(0, 3)),
+        st.tuples(st.just("reset")),
+    ),
+    min_size=1,
+    max_size=10,
+)
+
+
+@settings(deadline=None, max_examples=25)
+@given(steps=OLDER_STEPS)
+@example(steps=[("ask",), ("write", 2), ("arrive", 0)])
+@example(steps=[("ask",), ("ask",), ("arrive", 0), ("arrive", 0)])
+@example(steps=[("ask",), ("arrive", 0), ("ask",), ("write", 1), ("arrive", 0)])
+@example(steps=[("ask",), ("write", PAGE_ROWS), ("arrive", 0)])
+@example(steps=[("ask",), ("reset",), ("arrive", 0)])
+@example(steps=[("ask",), ("arrive", 0), ("ask",), ("reset",), ("arrive", 0), ("ask",)])
+def test_a_page_with_older_pages_in_flight_never_loses_or_repeats_a_row(tmp_path_factory, steps):
+    """The page-vs-fresh-render machine with older pages in flight: a real audit
+    and LiveShard; steps write rows (each a delta the page swaps in), ask
+    for an older page (answered now, taken later), take one of the answers
+    in flight (in any order), or reconnect (a reset). After each, the
+    page's timeline is the shard's, no row lost, no `f-N` id twice."""
+    data = tmp_path_factory.mktemp("older") / "data"
+    lsn = PAGE_ROWS * 2 + 5
+    in_flight: list[str] = []
+    with (
+        audit_writer(data) as audit,
+        open_live_shard(data, None, **PAGE_RENDERERS) as live,
+    ):
+        audit.append(restored(*range(1, lsn + 1)))
+        live.tick()
+        page, position = first_page(live)
+        for step in steps:
+            match step:
+                case ("write", count):
+                    audit.append(restored(*range(lsn + 1, lsn + count + 1)))
+                    lsn += count
+                    live.tick()
+                    event = live.changes_after(position)
+                    assert event.kind == "delta"
+                    page, position = apply_swaps(page, event.data), event.position
+                case ("ask",):
+                    asked = ask_older(live, page)
+                    if asked is not None:
+                        in_flight.append(asked[1])
+                case ("arrive", index):
+                    if in_flight:
+                        page = arrive_older(page, in_flight.pop(index % len(in_flight)))
+                case ("reset",):
+                    event = live.changes_after(UNKNOWN)
+                    assert event.kind == "reset"
+                    page, position = apply_swaps(page, event.data), event.position
+            assert_timeline_whole(page, live)
