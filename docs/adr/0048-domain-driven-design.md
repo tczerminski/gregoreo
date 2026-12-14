@@ -54,6 +54,20 @@ Decided: option 3.
   (`record`). Its state changes only in `apply`, and `apply` is the same
   code live and at recovery (ADR 0001, ADR 0042). `apply` is deterministic
   and free of side effects.
+- **Lifecycles are explicit finite state machines.** Anything with a
+  lifecycle is modelled as an explicit state machine, not as a set of
+  booleans and timestamps: a check's series (`ThresholdPhase`: OK, PENDING,
+  FIRING, RESOLVING; ADR 0005, ADR 0043), delivery (a two-state machine, ADR
+  0038), and later alerts with escalation, silences, quarantine and re-arm.
+  The states are an `Enum`; the allowed transitions are written in one place;
+  each transition is caused by a fact and, when others must see it, emits a
+  fact. A transition that is not allowed is refused, never ignored. Every
+  machine is drawn (a marble diagram in `docs/checks.md`, or a state diagram)
+  and tested by an equivalence state machine against a model, edge by edge.
+  Why: with flags, the states that cannot exist (FIRING and resolved at
+  once) can be represented, and nothing names the edges a reader asks about
+  ("why did it fire?" is "which fact took this edge?"). A machine makes every
+  edge a fact, so it can be explained, audited and replayed.
 - **Policies** ("whenever this fact, then that command") and **read models**
   (projections, `ShardView`) are derived from facts and never are the
   truth. They can be rebuilt from the log.
@@ -76,7 +90,7 @@ Decided: option 3.
 
 - Reviews can check these rules mechanically: an import outside the
   domain, a new event without an audit encoding or an event-storming sticky,
-  a term missing from the glossary.
+  a term missing from the glossary, a lifecycle kept in flags.
 - An architecture test for the import rule is planned. Today
   `tests/test_check_purity.py` enforces it only for `gregoreo/domain/checks/`.
 - The Rust port inherits the same language, so the differential tests
