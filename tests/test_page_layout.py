@@ -863,9 +863,11 @@ def test_an_alert_page_has_no_legend(board):  # noqa: F811
         assert page.all(lambda n: "legend" in n.classes()) == [], alert["check"]
 
 
-EPISODE_TIMELINE = "episode timeline"
-"""The left column's heading, the glossary's term: the episode's facts in
-order, as the status page's shard timeline holds the shard's."""
+TIMELINE_HEADING = "timeline"
+"""The left column's visible heading. The glossary's term is "Episode
+timeline" (the episode's facts in order, as the status page's shard
+timeline holds the shard's), and the hook `#episode-timeline` keeps it;
+on the episode's own page "episode" says nothing the page does not."""
 
 
 def _alert_pages(board, tmp_path) -> list[tuple[dict, str]]:  # noqa: F811
@@ -884,7 +886,7 @@ def _alert_pages(board, tmp_path) -> list[tuple[dict, str]]:  # noqa: F811
 def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(board, tmp_path):  # noqa: F811
     """Under the chart and the strip, after the marble diagrams (full width
     until the replay's stepper takes their place), one group of two
-    columns: `section#episode-timeline` (its heading EPISODE_TIMELINE, the
+    columns: `section#episode-timeline` (its heading TIMELINE_HEADING, the
     episode's facts in audit order, each row's title opening with its
     `LSN n`), then `section#definitions` (its heading "definition…"): the
     definition of each version the episode ran under, open, never a
@@ -913,7 +915,7 @@ def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(bo
 
         timeline = main.by_id("episode-timeline")
         heading = one(timeline.tagged("h2"), "h2").text().lower()
-        assert heading.startswith(EPISODE_TIMELINE), heading
+        assert heading.startswith(TIMELINE_HEADING) and "episode" not in heading, heading
         rows = [li for ol in timeline.tagged("ol") for li in ol.children if isinstance(li, Node)]
         assert [r.attrs.get("title", "").split(" ·")[0] for r in rows] == [
             f"LSN {f['lsn']}" for f in e["facts"]

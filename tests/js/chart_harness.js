@@ -41,6 +41,9 @@
 //                                 when given) as {"attrs", "text", "hidden"}:
 //                                 `hidden` when it or an ancestor has data-hidden
 //   ["pending"]                   answers the number of pending timers
+//   ["sse", type, data, id?]      a stream message: htmx:sseMessage (bubbles) on
+//                                 the first [sse-swap] element, else the body,
+//                                 detail {type, data, lastEventId}
 //   ["oob", node]                 an out-of-band swap as htmx 2 does it: the
 //                                 element whose id is `node`'s gets
 //                                 htmx:oobBeforeSwap (bubbles; detail
@@ -58,8 +61,8 @@
 // compound selectors and the descendant and child combinators, closest,
 // matches, dataset, classList, textContent, children and parents,
 // createElementNS, appendChild, addEventListener with { once },
-// getBoundingClientRect, matchMedia, setTimeout, setInterval and
-// requestAnimationFrame). `innerHTML`, `outerHTML` and `insertAdjacentHTML`
+// getBoundingClientRect, `hidden` (the attribute, reflected), matchMedia,
+// setTimeout, setInterval and requestAnimationFrame). `innerHTML`, `outerHTML` and `insertAdjacentHTML`
 // throw: the readout writes text, never markup. Attribute names are matched
 // without case, as the HTML parser lowers them (the server's `viewBox` is
 // read back as `viewbox` by tests/board_tools.py).
@@ -342,6 +345,13 @@ class Element {
   }
   get parentElement() {
     return this.parentNode instanceof Element ? this.parentNode : null;
+  }
+  // `hidden` reflects the attribute, as a browser's does.
+  get hidden() {
+    return this.hasAttribute("hidden");
+  }
+  set hidden(value) {
+    this.toggleAttribute("hidden", !!value);
   }
   get isConnected() {
     let n = this;
@@ -672,6 +682,14 @@ function run(source, scenario) {
         old.remove();
         dispatch(fresh, makeEvent("htmx:oobAfterSwap", true, { detail }), window);
       }
+    } else if (kind === "sse") {
+      // A stream message as htmx's SSE extension passes it on: htmx:sseMessage
+      // on the element that swaps that event (`sse-swap`), else the body,
+      // bubbling, its detail the MessageEvent's type, data and lastEventId.
+      const [type, data, lastEventId] = args;
+      const swapper = doc.querySelectorAll("[sse-swap]")[0] || doc.body;
+      const detail = { type, data, lastEventId: lastEventId || "" };
+      dispatch(swapper, makeEvent("htmx:sseMessage", true, { detail }), window);
     } else if (kind === "pending") {
       answers.push(timers.size);
     } else {

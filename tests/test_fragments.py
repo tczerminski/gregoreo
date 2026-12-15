@@ -240,8 +240,9 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
 
 def test_an_episode_closed_by_removal_reads_removed_and_its_strip_draws_no_pending(tmp_path):
     """Closed by a removal (no time of its own): the title chip and the status
-    card say removed, the status card ends with the removal's LSN and says
-    no duration; the strip draws no PENDING (no fact says it waited)."""
+    card say removed, the status card (headed "status", not "current
+    status") ends with the removal's LSN and says no duration; the page
+    opens no stream; the strip draws no PENDING (no fact says it waited)."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
@@ -256,6 +257,9 @@ def test_an_episode_closed_by_removal_reads_removed_and_its_strip_draws_no_pendi
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["removed"]
     status = one(page.having("data-card", "status"), "status cards")
     assert [b.attrs["data-badge"] for b in status.having("data-badge")] == ["removed"]
+    # Closed: its state will not change again, so no "current", and no stream.
+    assert one(status.tagged("h2"), "headings").text() == "status"
+    assert page.having("sse-connect") == [] and page.having("id", "newer-facts") == []
     assert page.having("data-span") == []
     [link] = [a for a in status.tagged("a") if "LSN" in a.text()]
     assert link.text() == f"LSN {found['closed']['lsn']}"

@@ -462,3 +462,105 @@ def test_the_boards_rows_each_get_their_own_name(board):  # noqa: F811
     for key, name in names.items():
         assert IDENT.fullmatch(name) and name not in ("none", "auto"), (key, name)
     assert len(set(names.values())) == len(names)
+
+
+# The newer facts indicator, on an open episode's page (tests/test_newer_facts.py
+# pins the markup and the deltas' `data-fact-check`): run under the page
+# harness, on the page as the server rendered it, with the stream's messages
+# as htmx's SSE extension passes them on (`htmx:sseMessage`).
+
+
+def _open_page(board) -> str:  # noqa: F811
+    [alert] = [a for a in board.alerts if a["check"] == "hot" and a["evidence"]["closed"] is None][
+        :1
+    ]
+    return alert["html"]
+
+
+def _delta_of(check: str) -> str:
+    """A delta carrying one decision of `check`, as the stream sends it."""
+    view, rows = folded(config(1, f"{check}@v1"), firing(2, check=check))
+    return delta_fragments(view, rows)
+
+
+def _indicator(answer: list[dict]) -> bool:
+    """Whether the one #newer-facts is shown (no `hidden` attribute)."""
+    [element] = answer
+    return "hidden" not in element["attrs"]
+
+
+def _with_check(body: list[dict], check: str) -> list[dict]:
+    """The page's body with its indicator waiting for `check` instead."""
+
+    def walk(node: dict) -> dict:
+        if "text" in node:
+            return node
+        attrs = dict(node["attrs"])
+        if attrs.get("id") == "newer-facts":
+            attrs["data-check"] = check
+        return {**node, "attrs": attrs, "children": [walk(c) for c in node["children"]]}
+
+    return [walk(node) for node in body]
+
+
+def test_a_delta_with_a_fact_of_the_pages_check_shows_the_newer_facts_link(board):  # noqa: F811
+    """Hidden on load; another check's delta, a check whose name only starts
+    with this one's, and a reader message naming it leave it hidden; a delta
+    with a fact of this check shows it, and it stays shown."""
+    body = body_of(_open_page(board))
+    query = ["query", "#newer-facts"]
+    steps = [
+        query,
+        ["sse", "delta", _delta_of("cpu"), "10-0"],
+        query,
+        ["sse", "delta", _delta_of("hotter"), "11-0"],
+        query,
+        ["sse", "reader", '<span id="reader" data-fact-check="hot">hot</span>', "11-0"],
+        query,
+        ["sse", "delta", _delta_of("hot"), "12-0"],
+        query,
+        ["sse", "delta", _delta_of("cpu"), "13-0"],
+        query,
+    ]
+    [answers] = run_page({"body": body, "steps": steps})
+    assert [_indicator(a) for a in answers] == [False, False, False, False, True, True]
+
+
+def test_a_hostile_check_name_is_matched_whole(board):  # noqa: F811
+    """The page's check and the delta's name compared as the names they are:
+    the attribute decoded, never a substring."""
+    name = "a\"b<c>&d'e"
+    body = _with_check(body_of(_open_page(board)), name)
+    steps = [
+        ["sse", "delta", _delta_of("a"), "10-0"],
+        ["query", "#newer-facts"],
+        ["sse", "delta", _delta_of(name), "11-0"],
+        ["query", "#newer-facts"],
+    ]
+    [answers] = run_page({"body": body, "steps": steps})
+    assert [_indicator(a) for a in answers] == [False, True]
+
+
+def test_showing_the_indicator_changes_nothing_else_on_the_page(board):  # noqa: F811
+    """No card, chart or section is swapped live: everything but the
+    indicator reads as it did, as of the header's LSN."""
+    body = body_of(_open_page(board))
+    steps = [
+        ["query", "main *"],
+        ["sse", "delta", _delta_of("hot"), "12-0"],
+        ["query", "main *"],
+        ["query", "#newer-facts"],
+    ]
+    [answers] = run_page({"body": body, "steps": steps})
+    before, after, indicator = answers
+    assert _indicator(indicator)
+    assert [(e["attrs"], e["text"]) for e in after] == [(e["attrs"], e["text"]) for e in before]
+
+
+def test_the_status_page_takes_a_named_delta_without_an_indicator():
+    """The status page has no #newer-facts: a delta naming a check changes
+    nothing the script looks for there, and raises nothing."""
+    before, _, _ = a_delta()
+    steps = [["sse", "delta", _delta_of("cpu"), "10-0"], ["query", "#newer-facts"]]
+    [answers] = run_page({"body": body_of(before), "steps": steps})
+    assert answers == [[]]

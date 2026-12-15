@@ -309,10 +309,11 @@ def placement(node: Node, name: str) -> tuple[float, float]:
     """Where `node`'s `name` (x, x1, cx) puts it on its picture, as two parts:
     a share of the picture's width, in its viewBox's units (it moves with
     the picture's width), and an offset in CSS px (it does not). Read from
-    the attribute, from each `translate(dx)` transform up to the picture,
-    and from the `x` of each SVG it is nested in (one with no viewBox: a
-    place, not a scale). Inside an SVG with a viewBox every number is in
-    that viewBox's units: it moves with the width too. At most one share."""
+    the attribute (and a text's `dx`), from each `translate(dx)` transform
+    up to the picture, and from the `x` of each SVG it is nested in (one
+    with no viewBox: a place, not a scale). Inside an SVG with a viewBox
+    every number is in that viewBox's units: it moves with the width too.
+    At most one share."""
     top = picture(node)
     layout = view_box(top)[2]
     path = [node]
@@ -336,6 +337,8 @@ def placement(node: Node, name: str) -> tuple[float, float]:
             offset += float(value)
 
     add(node.attrs.get(name, "0"))
+    if name == "x" and "dx" in node.attrs:
+        add(node.attrs["dx"])  # a text's shift from its x
     for at in path:
         if at is not node and at is not top and at.tag == "svg":
             add(at.attrs.get("x", "0"))

@@ -1274,11 +1274,19 @@ def test_the_server_writes_every_plotted_points_time_and_value(board):
 
 
 def test_the_alert_page_runs_only_the_chart_script_and_the_check_page_none(board):
+    """A closed episode's page runs the chart's script alone. An open one's also
+    runs the stream's (htmx, its SSE extension, shard.js), for its newer facts
+    indicator (tests/test_newer_facts.py); every one from this server."""
     script = re.compile(r"<script\b[^>]*>")
     chart = getattr(ASSETS, "chart", None)
     assert chart is not None, "Assets has no `chart` (static/chart.js)"
+    stream = {ASSETS.htmx, ASSETS.sse, ASSETS.js}
     for alert in board.alerts:
-        assert script.findall(alert["html"]) == [f'<script src="{chart}" defer>']
+        found = script.findall(alert["html"])
+        assert f'<script src="{chart}" defer>' in found
+        srcs = {re.search(r'src="([^"]*)"', tag)[1] for tag in found}
+        want = {chart} | (stream if alert["evidence"]["closed"] is None else set())
+        assert srcs == want and len(found) == len(want), (alert["check"], found)
     for _, html in board.checks.values():
         assert "<script" not in html
 

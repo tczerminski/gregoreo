@@ -102,11 +102,13 @@ def test_yellow_means_quarantine_and_frozen_only():
     assert notes and all(t.attrs.get("fill") == INFO for t in notes)
 
 
-def test_hatched_badges_are_striped_like_the_strips():
+def test_no_rule_styles_a_hatched_badge_no_page_draws():
+    """Only the alert page's legend drew a PENDING or RESOLVING badge, striped
+    like the strip's segments. The legend is gone, and with it every page's
+    hatched badge: its rules would style nothing."""
     css = (DIRECTORY / "shard.css").read_text()
-    for state, colour in (("pending", "red"), ("resolving", "green")):
-        rule = re.search(r"\.badge\.hatched\.st-" + state + r" \{([^}]*)\}", css)[1]
-        assert f"repeating-linear-gradient(45deg, var(--{colour})" in rule
+    selectors = [s.strip() for head, _ in css_blocks(css) for s in head[-1].split(",")]
+    assert [s for s in selectors if ".badge.hatched" in s] == []
 
 
 def test_links_are_underlined_not_told_by_colour_alone():
