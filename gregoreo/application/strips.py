@@ -69,6 +69,12 @@ FONT = 11
 """The strip's text size, and its event icons' width and height."""
 GAP = 4
 CAPTION = 12
+LEAST_SCALE = 672 / 800
+"""The least a strip is stretched, its width shown over its own: a wide one's
+800 units on a 720 px screen less its 24 px gutters (shard.css), and a
+phone's 343 on a 320 px screen less its 16 px ones (288 / 343, about the
+same). Its event icons' nudges are worked out at this scale, so they hold
+at every wider one."""
 WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
 """What a wall-clock mark's title says of its place on a data-time axis."""
 _PLACES = {
@@ -184,11 +190,14 @@ def episode_strip(
     # As the chart (svg.py, "A picture at the page's size"): the bands and
     # the segments on a stretched plot, every word and icon at the page's
     # size over it.
-    plot = [defs(), f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>']
+    plot = [f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>']
     parts = [
         f'<svg class="strip" width="100%" height="{height}" role="img"'
         f' aria-labelledby="{ident}-title" font-size="{FONT}">',
         f'<title id="{ident}-title">The episode by data time: versions, states, events</title>',
+        # The hatches, for what is hatched: drawn at the page's size, never on
+        # the plot (svg.py, "A hatch keeps its angle").
+        defs(),
     ]
     y = GAP
     for band in version_spans(evidence, facts, end) if versions else ():
@@ -230,27 +239,45 @@ def episode_strip(
     # The cost: a nudged icon stands a few px off its time; its title still
     # says the time. Text glyphs were options too, and ⚠ and ✉ fell back to
     # a symbol font at half the height of ◆.
+    #
+    # An icon is drawn at the page's size on a picture that stretches, so it
+    # is placed in two parts: its fact's x, a share of the width (it moves
+    # with the stretch), and its offset from there, in px (it does not): an
+    # `<svg x="P%">` with no viewBox places, the `<use>` in it is offset. The
+    # offset is half an icon left, so the icon's centre is on its fact at
+    # every width, plus its nudge. The nudges are worked out in px at the
+    # least scale the strip is shown at (LEAST_SCALE): wider, facts at
+    # different times only move apart and an icon only moves away from the
+    # right edge, so what neither overprints nor clips there holds at every
+    # width. Options were placing an icon by its left edge as a share (its
+    # centre drifts by half an icon times the stretch: 11 px at 2400 px) or
+    # nudges as shares (two icons at one time drawn 3 icons apart at 3x).
     marks = sorted(events(evidence, facts, decisions), key=lambda mark: mark[0])
-    xs: list[float] = []
+    lefts: list[float] = []
     for t, *_ in marks:
-        xs.append(max(x(t) - FONT / 2, xs[-1] + FONT if xs else float("-inf")))
-    limit = width - FONT
-    for i in reversed(range(len(xs))):
-        xs[i] = limit = min(xs[i], limit)
+        least = x(t) * LEAST_SCALE - FONT / 2
+        lefts.append(max(least, lefts[-1] + FONT if lefts else float("-inf")))
+    limit = width * LEAST_SCALE - FONT
+    for i in reversed(range(len(lefts))):
+        lefts[i] = limit = min(lefts[i], limit)
         limit -= FONT
-    for left, (_, symbol, colour, title, wall) in zip(xs, marks, strict=True):
+    for left, (t, symbol, colour, title, wall) in zip(lefts, marks, strict=True):
+        # From the fact's x to the icon's left edge, in px; to a thousandth of
+        # a px, so two icons a nudge apart never round into each other.
+        offset = f"{round(left - x(t) * LEAST_SCALE, 3):g}"
+        centre = f"{round(left - x(t) * LEAST_SCALE + FONT / 2, 3):g}"
         # A wall-clock fact: a dashed tick under its icon says "placed, not timed".
-        centre = share(left + FONT / 2, width)
         tick = (
             f'<line x1="{centre}" y1="{px(y + 15)}" x2="{centre}" y2="{px(y + LANE)}"'
             f' stroke="{MUTED}" stroke-dasharray="2 2"/>'
         )
         parts.append(
             f'<g class="mark{" wall" if wall else ""}"><title>{esc(title)}</title>'
-            f'{tick if wall else ""}<use href="{ICONS}#{esc(symbol)}" x="{at(left)}"'
-            f' y="{px(y + 2)}" width="{FONT}" height="{FONT}" color="{colour}"/></g>'
+            f'<svg x="{at(x(t))}" overflow="visible">'
+            f'{tick if wall else ""}<use href="{ICONS}#{esc(symbol)}" x="{offset}"'
+            f' y="{px(y + 2)}" width="{FONT}" height="{FONT}" color="{colour}"/></svg></g>'
         )
-    parts.insert(2, stretched(width, height, "".join(plot)))
+    parts.insert(3, stretched(width, height, "".join(plot)))
     parts.append("</svg>")
     return "".join(parts)
 
@@ -287,7 +314,9 @@ def version_spans(evidence: dict, facts: list[tuple[int, dict]], end: int) -> li
 
 def _version_band(band: Span, x, y: float, evidence: dict, of: int) -> tuple[str, str]:
     """A version's band, for the stretched plot, and its word (and its chip),
-    at the page's size (`episode_strip`)."""
+    at the page's size (`episode_strip`). A band whose definition was not
+    recorded is hatched, so it is drawn whole at the page's size (svg.py,
+    "A hatch keeps its angle")."""
     identity = band.kind
     known = evidence["definitions"].get(identity, {}).get("definition") is not None
     index = (
@@ -311,15 +340,17 @@ def _version_band(band: Span, x, y: float, evidence: dict, of: int) -> tuple[str
             f'<rect x="{share(x0 + 1, of)}" y="{px(y + 2)}" width="{px(len(text) * 7 + 4)}"'
             f' height="{LANE - 4}" fill="{BACKGROUND}"/>'
         )
+    place = px if known else (lambda value: share(value, of))
     drawn = (
         f'<g class="band"><title>{esc(title)}</title>'
-        f'<rect x="{px(x0)}" y="{px(y)}" width="{px(width)}" height="{LANE}" fill="{fill}"/></g>'
+        f'<rect x="{place(x0)}" y="{px(y)}" width="{place(width)}" height="{LANE}"'
+        f' fill="{fill}"/></g>'
     )
     said = (
         f'{chip}<text x="{share(x0 + 3, of)}" y="{px(y + LANE / 2 + 4)}" fill="{ink}">'
         f"{esc(text)}</text>"
     )
-    return drawn, said
+    return (drawn, said) if known else ("", drawn + said)
 
 
 def state_spans(evidence: dict, facts: list[tuple[int, dict]], start: int, end: int) -> list[Span]:

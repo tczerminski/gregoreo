@@ -209,7 +209,13 @@ svg.strip.lane { display: block; width: 100%; height: 16px; }
 .card h2 { margin: 0 0 4px; }
 .card .v { overflow-wrap: anywhere; }
 .card .v.no { color: var(--orange); font-weight: bold; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+/* The strip's legend: its states, then its events. An item never breaks
+   inside itself, so a phone wraps whole items; items stand 16 px apart
+   (over three times an icon's .35em from its word: an icon reads as its
+   own word's, not the one before), the two groups 32 px. */
+.legend { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 4px 0; }
+[data-legend-group] { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+[data-legend-group] [data-icon] { white-space: nowrap; }
 /* Two layouts of one picture (a chart, its strip, a marble diagram): the
    phone's drawn for 343 px, its text 11 px; the wide one from 720 px. */
 .wide { display: none; }

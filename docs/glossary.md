@@ -1039,9 +1039,10 @@ samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 **Stretched plot (`svg.stretched`, `svg.share`).** The inner SVG of a chart or
 a time strip: the layout's viewBox drawn across the whole picture,
 `preserveAspectRatio="none"`, its strokes non-scaling. It holds what lies
-on the data's axes (rects, lines, the series); every word, icon and dot is
-in the outer SVG, at the page's size, its x a share (%) of the width. A
-wider screen draws the picture wider, never taller. → `application/svg.py`,
+on the data's axes (rects, lines, the series); every word, icon and dot,
+and whatever is hatched, is in the outer SVG, at the page's size, its x a
+share (%) of the width (an icon's plus an offset in px, so its centre stays
+on its fact). A wider screen draws the picture wider, never taller. → `application/svg.py`,
 [gotcha](gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
 
 **Tenant.** One log, one config, one TTL: a data directory and the config

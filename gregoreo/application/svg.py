@@ -43,10 +43,17 @@ so it stays the width it says. Options were an HTML overlay for the text
 picture out at its real width (the server's markup itself wrong without
 it), or several layouts picked by the screen's width (their text still
 scaling between the breakpoints). The cost: a word's and an icon's offset
-from their point (a label 6 units right of its dot, an icon's width) is
-in layout units, so it stretches with the plot: an event icon's centre
-and its wall tick part by 5.5 × (stretch − 1) px, about 11 px at 2400 px
-(docs/gotchas.md).
+from their point (a label 6 units right of its dot) is in layout units,
+so it stretches with the plot, a few px at most. An event icon, whose
+centre must sit on its fact, is placed by its fact's share plus an offset
+in px (strips.py, `episode_strip`; docs/gotchas.md).
+
+A hatch keeps its angle. A pattern on the stretched plot stretches too: its
+45° stripes lean flat and spread at 3x. So whatever is filled with a hatch
+(a PENDING or RESOLVING segment, a version band whose definition was not
+recorded, a chart's no-samples band) is drawn in the outer SVG, its x and
+width shares of the picture's, and its pattern's tile in user space: the
+page's pixels.
 """
 
 import html
@@ -185,7 +192,11 @@ def segment(
     and its word, or its glyph when the word doesn't fit (`<text
     data-seg="key">`, at the page's size: module docstring). A hatched
     state's text sits on a dark chip (text on stripes has no contrast to
-    speak of); a solid state's is dark on its colour."""
+    speak of); a solid state's is dark on its colour.
+
+    A hatched segment is drawn whole at the page's size, its x and width
+    shares of the picture's (`share`), and nothing of it on the plot
+    (module docstring, "A hatch keeps its angle")."""
     word = label or STATE_LABELS.get(state, state)
     glyph = STATE_GLYPHS.get(state, "?")
     # A segment too narrow for its glyph carries none: glyphs of neighbouring
@@ -205,10 +216,12 @@ def segment(
         ink = colour
     else:
         ink, chip = BACKGROUND, ""
+    hatched = state in HATCHED
+    place = (lambda value: share(value, of)) if hatched else px
     drawn = (
         f'<g class="seg s-{esc(state)}" data-seg="{esc(key)}"><title>{esc(title)}</title>'
-        f'<rect x="{px(x)}" y="{px(y)}" width="{px(max(width, 1.0))}" height="{px(height)}"'
-        f' fill="{state_fill(state)}"/></g>'
+        f'<rect x="{place(x)}" y="{px(y)}" width="{place(max(width, 1.0))}"'
+        f' height="{px(height)}" fill="{state_fill(state)}"/></g>'
     )
     said = chip + (
         f'<text data-seg="{esc(key)}" x="{share(x + 3, of)}" y="{px(middle)}" fill="{ink}">'
@@ -216,7 +229,7 @@ def segment(
         if text
         else ""
     )
-    return drawn, said
+    return ("", drawn + said) if hatched else (drawn, said)
 
 
 def px(value: float) -> str:
@@ -395,9 +408,7 @@ def chart_svg(
         )
     last = runs[-1][-1][0] if runs else None
     if open_end and last is not None and last < end - 1:
-        band, label = _no_samples(ident, last, x(last), right, top, bottom, width)
-        plot.append(band)
-        marks.append(label)
+        marks.append(_no_samples(ident, last, x(last), right, top, bottom, width))
     for t0, t1, value, title in thresholds:
         x1 = x(min(t1, end))
         plot.append(
@@ -496,7 +507,7 @@ def plot_x(t: int, start: int, end: int, width: int) -> float:
 
 def _no_samples(
     ident: str, last: int, at: float, right: float, top: float, bottom: float, width: int
-) -> tuple[str, str]:
+) -> str:
     """Where an open episode's series has no more samples: a muted label at its
     last one, and a hatched band from there to the plot's right edge.
 
@@ -507,21 +518,20 @@ def _no_samples(
     Options were cutting the window at the series' own last sample (the
     alert is still open after it: the window would hide how long) or this.
 
-    The band and the label apart: the band is drawn on the stretched plot,
-    the label at the page's size (`chart_svg`).
+    Both at the page's size (`chart_svg`): the label, a word, and the band,
+    a hatch (module docstring, "A hatch keeps its angle"), its x and width
+    shares of the chart's.
     """
     hatch = f"{esc(ident)}-gap"
-    band = (
+    return (
         f"<defs>{_hatch(hatch, MUTED)}</defs>"
-        f'<rect data-no-samples="" x="{px(at)}" y="{px(top)}" width="{px(right - at)}"'
-        f' height="{px(bottom - top)}" fill="url(#{hatch})" fill-opacity="0.25">'
+        f'<rect data-no-samples="" x="{share(at, width)}" y="{px(top)}"'
+        f' width="{share(right - at, width)}" height="{px(bottom - top)}" fill="url(#{hatch})"'
+        f' fill-opacity="0.25">'
         f"<title>no samples after {esc(iso_time(last))} (data clock)</title></rect>"
-    )
-    label = (
         f'<text data-last-sample="" x="{share(at - 4, width)}" y="{px(bottom - 6)}" fill="{MUTED}"'
         f' text-anchor="end">last sample {esc(_clock(last))} data</text>'
     )
-    return band, label
 
 
 def round_ticks(low: float, high: float, wanted: int = 4) -> list[str]:

@@ -234,17 +234,23 @@ def _strips(evidence: Json, start: int, end: int) -> str:
 
 def _legend(evidence: Json, start: int, end: int) -> str:
     """The badges of exactly the states the strip draws, and the icons of
-    exactly the events it draws, each with its word."""
+    exactly the events it draws, each with its word: two groups, states then
+    events, so a reader sees which kind each item is, and each item whole
+    (shard.css). Never an empty group: a strip draws at least one state, and
+    the transition that opened the episode is an event."""
     facts = placed(evidence)
     drawn = {span.kind for span in state_spans(evidence, facts, start, end)}
     shown = "".join(badge(state) for state in STATES if state in drawn)
     marked = dict.fromkeys(symbol for _, symbol, _, _, _ in events(evidence, facts, {}))
-    shown += "".join(
-        f'<span data-icon="{esc(symbol)}">{icon(symbol)}{esc(EVENT_WORDS.get(symbol, "decision"))}'
-        "</span>"
+    items = "".join(
+        f'<span data-icon="{esc(symbol)}">{icon(symbol)}'
+        f"{esc(EVENT_WORDS.get(symbol, 'decision'))}</span>"
         for symbol in marked
     )
-    return f'<div class="legend" data-legend="">{shown}</div>'
+    return (
+        f'<div class="legend" data-legend=""><div data-legend-group="states">{shown}</div>'
+        f'<div data-legend-group="events">{items}</div></div>'
+    )
 
 
 def _why(evidence: Json, page: str) -> str:

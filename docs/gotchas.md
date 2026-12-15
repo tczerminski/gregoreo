@@ -879,11 +879,12 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   stretched SVG (the viewBox, `preserveAspectRatio="none"`, 100 % × 100 %)
   holds the rects, lines and series. Its strokes are
   `vector-effect: non-scaling-stroke`; otherwise a 1.5 px line would be
-  4.5 px wide when stretched three times. A label's or an icon's offset
-  from its point is in layout units, so it stretches a little with the
-  plot: an event icon is placed by its left edge, so its centre and its
-  dashed wall tick (at the layout's centre) part by 5.5 × (stretch − 1)
-  px: about 11 px when an 800-unit strip is drawn 2400 px wide.
+  4.5 px wide when stretched three times. A pattern stretches too (its 45°
+  stripes lean flat), so whatever is hatched (PENDING, RESOLVING, a version
+  whose definition was not recorded, the no-samples band) is drawn in the
+  outer SVG, its x and width in %, its tile in user space. A label's
+  offset from its dot is in layout units, so it stretches a little with
+  the plot.
 - **Testing lesson:** a font-size attribute says nothing about the drawn
   size; a test must check that no ancestor up to the picture has a
   viewBox (`tests/test_page_layout.py`).
@@ -891,6 +892,30 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `gregoreo/application/svg.py`, `episode_strip` in
   `gregoreo/application/strips.py`, and the `vector-effect` rule in
   `gregoreo/infrastructure/static/shard.css`.
+
+### An icon's anchor is its centre in a stretched picture
+
+- **You might expect:** an event icon placed at `x = fact − w/2` (its left
+  edge) as a share of the strip's width to stay centred on its fact.
+- **What happens:** the share stretches with the picture and the icon's
+  width (11 px) does not. Placed by its left edge, its centre misses the
+  fact by w/2 × (stretch − 1) px: about 11 px when an 800-unit strip is
+  shown 2400 px wide. A nudge that keeps two icons at one time apart,
+  written as a share, grows the same way: 11 units drawn as 33 px.
+- **What the strip does:** an icon is placed in two parts. A nested
+  `<svg x="P%" overflow="visible">`, with no viewBox, is the fact's x, a
+  share of the width. The `<use>` inside it is offset in px: −w/2 plus its
+  nudge. The dashed wall tick sits at the same offset + w/2. The nudges
+  are worked out in px at the least scale the strip is shown at
+  (`LEAST_SCALE`, 672 / 800). Wider, facts only move apart and an icon
+  only moves away from the right edge, so what neither overprints nor
+  clips there holds at every width.
+- **Testing lesson:** a position read as one number in layout units can't
+  tell an anchor from an offset; the tests read `(share, px offset)`
+  (`placement` in `tests/board_tools.py`) and check every scale from
+  672 / 800 to 3.
+- **Where:** `episode_strip` and `LEAST_SCALE` in
+  `gregoreo/application/strips.py`.
 
 ### An open alert's line can stop mid-chart
 
