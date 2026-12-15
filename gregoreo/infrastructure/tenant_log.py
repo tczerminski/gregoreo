@@ -1581,7 +1581,7 @@ class TenantLog:
         # The stale older ones too, read only for their header: those are
         # deleted at the end of _replay as well. Only the header, not to the
         # end: a non-strict recover() read whole syncs the file (a drive
-        # flush on macOS), for a file about to be deleted. Options were
+        # flush), for a file about to be deleted. Options were
         # strict=True (no sync, but it still reads the whole file, and
         # refuses the start over damage in a file of which only the header
         # matters), or stopping after the first record (this). A

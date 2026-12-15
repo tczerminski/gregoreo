@@ -82,7 +82,7 @@ RETRY_AFTER_S = 60.0
 # How much of a `.col` one posted item appends: what a batch may wait behind (a
 # few hundred KiB per gap between batches). Each record is synced on its own
 # (ADR 0039: every append is), so 256 KiB is four 64 KiB records, four fsyncs
-# between two batches (a few ms each on Linux, more with F_FULLFSYNC on macOS).
+# between two batches (a few ms each on Linux).
 # Smaller: a batch waits less, and a `.col` takes more gaps (and more queue
 # round trips) to write; larger: fewer gaps, a longer wait for whoever comes
 # next. A slice holds at least one record, so any value makes progress.

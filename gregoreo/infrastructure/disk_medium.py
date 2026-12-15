@@ -39,7 +39,7 @@ class FileOps:
         return os.pread(fd, n, offset)
 
     def fsync(self, fd: int) -> None:
-        # The WAL's sync: F_FULLFSYNC on macOS, fdatasync elsewhere.
+        # The WAL's sync: fdatasync.
         wal.sync(fd)
 
     def truncate(self, fd: int, size: int) -> None:
@@ -49,7 +49,7 @@ class FileOps:
         os.unlink(path)
 
     def sync_directory(self, path: str | os.PathLike) -> None:
-        # F_FULLFSYNC on macOS, fsync elsewhere, on an O_DIRECTORY fd.
+        # fsync on an O_DIRECTORY fd.
         wal.sync_directory(path)
 
     def listdir(self, path: str | os.PathLike) -> list[str]:

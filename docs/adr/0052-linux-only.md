@@ -56,8 +56,10 @@ Decided: option 2.
   otherwise need.
 - Developing needs Docker. The uv cache is a named volume, so a rebuild after
   a changed lock file downloads only what changed.
-- The macOS entry in CI and the macOS-only sync code are removed by their own
-  changes; until then they stay as they are.
+- The macOS entry in CI and the macOS-only sync code were removed by their
+  own changes: `wal.py` syncs with `os.fdatasync` and a directory with
+  `os.fsync`, with no platform branch. The benchmark tooling under `bench/`
+  keeps its platform branches until it moves into a container.
 - The image's base is pinned to a patch tag (`python:3.14.11-slim`), so every
   gate run sees the same CPython. A floating tag let `http.server` change
   between 3.14.5 and 3.14.11 under three tests. Cost: a base bump is manual,
