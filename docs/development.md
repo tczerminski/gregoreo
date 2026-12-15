@@ -123,7 +123,8 @@ Four more markers are left out of the plain run too:
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about
   1 s): `uv run pytest -m js --no-cov`. Skipped without `node`, so a
-  skipped run is not a green one.
+  skipped run is not a green one. CI runs it in its own `js` job, which
+  fails on a skip as on a failing test.
 - `lazyfs` runs `ingest` over LazyFS in a Linux container and cuts the
   power 15 times (about 30 s warm, a few minutes for the first image
   build): `uv run pytest -m lazyfs --no-cov`, with `DOCKER_HOST` set as
@@ -144,6 +145,10 @@ a pull request, with `-m process` and `-m js`:
 ```sh
 GREGOREO_HYPOTHESIS=deep uv run pytest -q
 ```
+
+CI runs the deep profile nightly and on demand, as the `deep` job of
+[.github/workflows/nightly.yml](../.github/workflows/nightly.yml): new
+random examples every night, outside the coverage gate.
 
 ## Running the benchmarks
 

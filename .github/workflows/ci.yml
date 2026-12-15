@@ -77,6 +77,10 @@ jobs:
       - name: Node is there
         run: node --version
       - name: Page scripts under node (a skip fails)
+        # `shell: bash` runs the step with -eo pipefail: without it (GitHub's
+        # default is `bash -e`) the pipe's status is tee's, and a failing
+        # test would pass the step.
+        shell: bash
         run: |
           uv run --locked pytest -m js --no-cov -v -rs | tee js.log
           if grep -q "SKIPPED" js.log; then echo "a js test was skipped"; exit 1; fi
