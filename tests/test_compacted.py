@@ -1255,6 +1255,74 @@ def test_a_col_refuses_a_decision_caused_before_the_log_s_start():
         list(expand(damaged))
 
 
+# expand reads each decision at its real LSN, as skim does. The two forgeries
+# below sit on either side of the one boundary an entry alone can check: a
+# cause exactly at LSN 0 (the log's first byte, accepted) and one byte before
+# it (refused). Every hash is made right, the chain's included, so nothing
+# but the LSN expand gives the entry decides. An LSN off by any amount fails
+# one side: too low refuses the first, too high accepts the second. Which
+# decision is forged picks what the LSN must have counted before it: the
+# first rides after a definition and its sample in one record; the last
+# comes after a whole non-EVENTS record (ConfigApplied) and a sample.
+
+
+def _back_forged(records, which: int, back: int):
+    """The segment's records with decision `which` given BACK `back`, and their
+    `.col`: RECORDS and the chain hash forged alike, so the `.col` holds
+    exactly the forged records."""
+    entry, sample = _decided_in(records)[which]
+    kind = bytes([3 if isinstance(entry.event, SeriesPhaseChanged) else 4])
+    item = kind + decision_codec.encode(entry.event, entry.lsn - sample)
+    forged_item = kind + decision_codec.encode(entry.event, back)
+    assert sum(p.count(item) for _, _, p in records) == 1
+    forged = [(lsn, rtype, p.replace(item, forged_item)) for lsn, rtype, p in records]
+
+    col = _compacted(records)
+    head, blocks, streams = _sections(col)
+    assert streams[RecordType.COL_RECORDS].count(item) == 1
+    streams[RecordType.COL_RECORDS] = streams[RecordType.COL_RECORDS].replace(item, forged_item)
+    chain = hashlib.sha256()
+    for record in forged:
+        hash_record(chain, *record)
+    return forged, _assemble(_header(head, chain_hash=chain.digest()), blocks, streams), entry
+
+
+def test_the_forged_chain_hash_is_the_one_build_writes():
+    # The control for the forgeries: hashed the same way, the records as
+    # written give the chain hash build put in the header.
+    records = _decided_segment()
+    head, _, _ = _sections(_compacted(records))
+    chain = hashlib.sha256()
+    for record in records:
+        hash_record(chain, *record)
+    assert struct.unpack("<B16sQQ32s32s", head[0][1])[5] == chain.digest()
+
+
+@pytest.mark.parametrize("which", [0, -1], ids=["after-its-definition", "after-a-fact-record"])
+def test_a_decision_caused_exactly_at_lsn_0_expands_and_skims(which):
+    records = _decided_segment()
+    lsn = _decided_in(records)[which][0].lsn
+    assert lsn <= 0xFFFF  # a BACK can reach LSN 0
+    forged, col, entry = _back_forged(records, which, back=lsn)
+    assert list(expand(col)) == forged
+    [read] = [r for r in compacted.skim(col).events if r.lsn == lsn]
+    assert read == dataclasses.replace(entry, cause=0)
+
+
+@pytest.mark.parametrize("which", [0, -1], ids=["after-its-definition", "after-a-fact-record"])
+def test_a_decision_caused_one_byte_before_lsn_0_is_refused_by_expand_as_by_skim(which):
+    records = _decided_segment()
+    lsn = _decided_in(records)[which][0].lsn
+    assert lsn + 1 <= 0xFFFF
+    _, col, _ = _back_forged(records, which, back=lsn + 1)
+    with pytest.raises(WalCorrupted) as skimmed:
+        compacted.skim(col)
+    with pytest.raises(WalCorrupted) as expanded:
+        list(expand(col))
+    said = f"a decision at LSN {lsn} caused before the log's start"
+    assert str(skimmed.value) == str(expanded.value) == said
+
+
 # The property: any segment of samples, definitions, facts and decisions,
 # compacted, expands to its records byte for byte, and skims to what they
 # say. Biased toward the cases a decision's place makes rare: several

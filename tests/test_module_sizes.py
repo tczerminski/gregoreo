@@ -1,0 +1,58 @@
+"""Module sizes: the rule in AGENTS.md ("Modules") held by a test.
+
+New modules stay under about 600 lines, and `store.py` and `tenant_log.py`,
+which are due to be split (ADR 0044, "Order"), don't grow. A rule a reader
+has to remember drifts: each change adds a few lines, and no single one of
+them looks like the one that broke it. So the limits are numbers here.
+
+Why fixed ceilings and not "no bigger than on master": the test then needs
+no git and no network, runs the same in every checkout, and a split that
+shrinks a module lowers its ceiling by a one-line change in the same
+commit, so the space freed is not quietly filled again.
+
+The ceilings:
+- `store.py`: 2453 lines, 60 below the 2513 it had before a batch's
+  admission moved to `gregoreo/application/admission.py`;
+- `tenant_log.py`: 2819, what it has;
+- every module of `gregoreo/` added with check decisions recorded in the
+  WAL (ADR 0049), listed by name: 600 each.
+"""
+
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+SPLIT_DUE = {
+    "gregoreo/application/store.py": 2513 - 60,
+    "gregoreo/infrastructure/tenant_log.py": 2819,
+}
+
+NEW_MODULE_LIMIT = 600
+NEW_MODULES = [
+    "gregoreo/application/admission.py",
+    "gregoreo/domain/checks/batch.py",
+    "gregoreo/domain/checks/decisions.py",
+    "gregoreo/domain/checks/kinds.py",
+    "gregoreo/domain/checks/phases.py",
+    "gregoreo/infrastructure/decision_codec.py",
+    "gregoreo/infrastructure/phase_entry_codec.py",
+    "gregoreo/infrastructure/wire.py",
+]
+
+
+def _lines(module: str) -> int:
+    # Read, never skipped when missing: a listed module that is gone is a
+    # finding (the list is stale, or a move lost it), not a pass.
+    return len((ROOT / module).read_text(encoding="utf-8").splitlines())
+
+
+@pytest.mark.parametrize("module", sorted(SPLIT_DUE))
+def test_a_module_due_to_be_split_does_not_grow(module):
+    assert _lines(module) <= SPLIT_DUE[module]
+
+
+@pytest.mark.parametrize("module", NEW_MODULES)
+def test_a_new_module_stays_under_the_limit(module):
+    assert _lines(module) <= NEW_MODULE_LIMIT
