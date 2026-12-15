@@ -1017,7 +1017,7 @@ itself. At one SOURCE_LSN, per check identity, its phase entries (by
 series) come before its alert's transitions, as in the WAL. A recorded
 *alert change* audits as the `TransitionEntry` (kind 0) its *alert
 transition* makes, byte for byte. → [`domain/audit.py`](../gregoreo/domain/audit.py),
-[`infrastructure/decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+[`infrastructure/phase_entry_codec.py`](../gregoreo/infrastructure/phase_entry_codec.py)
 
 **Physical hash.** The sha256 over a `.col`'s records as written, carried
 in `COL_END` and named by its `SegmentCompacted`. Integrity of the file,
