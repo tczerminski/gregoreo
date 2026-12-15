@@ -32,6 +32,7 @@ SPLIT_DUE = {
 NEW_MODULE_LIMIT = 600
 NEW_MODULES = [
     "gregoreo/application/admission.py",
+    "gregoreo/application/deciding.py",
     "gregoreo/domain/checks/batch.py",
     "gregoreo/domain/checks/decisions.py",
     "gregoreo/domain/checks/kinds.py",

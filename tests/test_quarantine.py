@@ -534,7 +534,7 @@ _SEGMENT = 200
 # Wide enough that a test's first three batches roll the log once, after the
 # last of them: their samples stay in the hot tail a restart warms checks up
 # from, and a check quarantined in them has no section in the snapshot.
-_WIDE = 300
+_WIDE = 450
 
 
 def _open(kind: str, medium: MemoryMedium, checks, notifier=None, clock=lambda: 1_234, **kw):
@@ -656,9 +656,12 @@ def test_a_crash_between_l_and_f_gets_its_fact_from_recovery():
     assert len(_of(medium, CheckQuarantined)) == 1
 
 
-def test_an_environmental_error_and_a_crash_before_f_leave_no_quarantine():
-    # Something that was never durable did not happen: replay applies L
-    # cleanly, so the check is healthy, and its decision at L is owed.
+def test_an_environmental_error_and_a_crash_before_f_leave_a_mismatch():
+    # The check raised while deciding L, so L's record holds no decision of
+    # it, and the crash came before its fact. Replay applies L cleanly and
+    # decides FIRING there: the record and the replay disagree, which the
+    # start reports (a mismatch, docs/adr/0049) and leaves the medium as it
+    # was. Before decisions were recorded, the replayed FIRING was owed.
     def scenario(m):
         store = _memory_store([Flaky()], Down(), medium=m)
         store.append(CPU, 1, 0.5)
@@ -666,11 +669,11 @@ def test_an_environmental_error_and_a_crash_before_f_leave_no_quarantine():
             store.append(CPU, 2, 1.0)
 
     medium = _crashed_before_the_fact(scenario)
-    store = _memory_store([Flaky()], Down(), medium=medium)
-    assert store.quarantined == ()
-    assert [p.kind for p in store.problems()] == ["delivery_failing"]  # owed, can't go out
+    before = _files(medium)
+    with pytest.raises(AssertionError):
+        _memory_store([Flaky()], Down(), medium=medium)
+    assert _files(medium) == before
     assert _of(medium, CheckQuarantined) == []
-    assert [(t.check, t.to_state) for t in store.pending] == [("flaky", FIRING)]
 
 
 @pytest.mark.parametrize("kind", KINDS)

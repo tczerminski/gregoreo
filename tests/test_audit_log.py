@@ -561,8 +561,9 @@ def test_a_write_too_big_for_a_record_spans_several_and_reads_whole():
     assert closing.drop.note == _LONG_NOTE
     # The header, the config's write, the trigger's write, its round's
     # (the notifier is down: DeliveryFailing), then the drop's write: the
-    # drop and its closing, each with the note, in three records.
-    assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 3
+    # drop, its series' phase closing (out of FIRING, docs/adr/0049) and its
+    # alert's closing, each with the note, in four records.
+    assert len(_audit_records(m)) == 1 + 1 + 1 + 1 + 4
 
 
 def test_an_unfinished_write_at_the_tail_is_cut_then_derived_again():
@@ -993,13 +994,21 @@ def test_a_refused_log_keeps_its_torn_audit_tail():
 
 
 def test_a_torn_audit_tail_is_cut_and_caught_up():
-    m = _audited_medium()
-    with snap._open(m, [_hot()], snap._down()) as s:
+    # One segment: a crash that tears the drop's audit write leaves no roll
+    # after it (a roll comes after its write's audit), so no snapshot lies
+    # past the drop, and the start derives every entry of the write again:
+    # the drop, its series' phase closing and its alert's closing. With a
+    # roll after the drop, the drop's phase closing would be the snapshot's
+    # to know, and no crash leaves that state.
+    m = MemoryMedium()
+    with snap._open(m, [_hot()], snap._down(), segment_size=1 << 20) as s:
+        s.append(host("a"), 1, 99.0)
+        s.drop_series({"host": "a"}, "gone")
         audit = list(s.audit())
     m = m.crash()
     *_, last = _audit_records(m)
     m._files[AUDIT].entries[-1] = snap._TORN  # the last entry's write was torn
-    with snap._open(m, [_hot()], snap._down()) as s:
+    with snap._open(m, [_hot()], snap._down(), segment_size=1 << 20) as s:
         assert list(s.audit()) == audit
     assert _audit_records(m)[-1] == last
 
@@ -1234,10 +1243,13 @@ def test_an_ha_change_handed_over_without_its_sample_is_not_encoded():
 
 
 def test_leader_change_reads_on_its_own_in_the_audit():
+    from gregoreo.domain.audit import PhaseEntry
+
     # Written by the store: the change at its own LSN, before the sample it
     # let in and what that sample decided; the HA config applied at the
     # start before it; the delivery round last. Nothing else is needed to
-    # read "a leads eu from 1 ms".
+    # read "a leads eu from 1 ms". The sample's decisions are its series'
+    # phase entry, then its alert's transition (docs/adr/0049).
     store = _store(MemoryMedium(), Clock(1_000), [_hot()], ha=HaConfig())
     with store as s:
         [lsn] = s.append_batch(
@@ -1248,6 +1260,7 @@ def test_leader_change_reads_on_its_own_in_the_audit():
         HaConfigEntry,
         ConfigEntry,
         HaLeaderEntry,
+        PhaseEntry,
         TransitionEntry,
         DeliveredEntry,
     ]
@@ -1260,7 +1273,7 @@ def test_leader_change_reads_on_its_own_in_the_audit():
         HaLeaderChanged("eu", None, "a", 1),
         DecidingSample(Labels.of({**CPU, "gregoreo_cluster": "eu"}), 99.0),
     )
-    assert change.lsn < entries[3].lsn == lsn
+    assert change.lsn < entries[3].lsn == entries[4].lsn == lsn
 
 
 # --- Problems as facts: quarantine, failing and restored delivery ---------------
@@ -1661,6 +1674,24 @@ def _operator_drop(lsn: int, *series: Labels) -> OperatorDropEntry:
 
 _TTL_DROP = TtlDropEntry(500, 1_500, 1, SeriesId(7), SeriesId(7))
 
+OK_PHASE, PENDING_PHASE, FIRING_PHASE = (
+    ThresholdPhase.OK,
+    ThresholdPhase.PENDING,
+    ThresholdPhase.FIRING,
+)
+
+
+def _sampled_phase(lsn: int, frm, to, value: float):
+    """A sample's edge of series WEB of cpu@v1 at `lsn`, time `lsn * 10`; the
+    window the table asks for: opened, or no wait (that sample alone)."""
+    from gregoreo.domain.audit import PhaseEntry
+
+    t = lsn * 10
+    sample = DecidingSample(ae.WEB, value)
+    return PhaseEntry(
+        lsn, "cpu", "v1", ae.WEB, frm, to, t, Window(t, 1), Cause.SAMPLE, sample, None
+    )
+
 
 def _orders() -> dict[str, tuple]:
     """Name: (control, the same damaged in one place, what the refusal says).
@@ -1677,7 +1708,9 @@ def _orders() -> dict[str, tuple]:
         "a transition before its phase entry": (
             [ae.phase(500), ae.firing(500)],
             [ae.firing(500), ae.phase(500)],
-            "out of order",
+            # Refused at the transition, which has no phase entry before it,
+            # or at the phase entry after it: either is the damage.
+            "out of order|without its phase entry",
         ),
         "a phase entry twice": (
             [ae.phase(500), ae.firing(500)],
@@ -1729,6 +1762,30 @@ def _orders() -> dict[str, tuple]:
             [by_series[0], by_series[1], by_series[3], by_series[2]],
             "out of order",
         ),
+        # A sample's alert transition comes right after its series' phase
+        # entry of the same identity, which crosses FIRING the same way: the
+        # store records them so (docs/adr/0049), as the WAL's decoder holds
+        # the alert change to its phase change.
+        "a sample's transition with no phase entry": (
+            [ae.phase(500), ae.firing(500)],
+            [ae.firing(500)],
+            "without its phase entry",
+        ),
+        "a sample's transition after another series' phase entry": (
+            [ae.phase(500, series=ae.WEB), ae.firing(500, group=ae.WEB)],
+            [ae.phase(500, series=ae.DB), ae.firing(500, group=ae.WEB)],
+            "without its phase entry",
+        ),
+        "a sample's transition after a phase entry not crossing FIRING": (
+            [ae.phase(500), ae.firing(500)],
+            [_sampled_phase(500, OK_PHASE, PENDING_PHASE, 0.97), ae.firing(500)],
+            "without its phase entry",
+        ),
+        "a sample's resolve after a phase entry that fires": (
+            [_sampled_phase(500, FIRING_PHASE, OK_PHASE, 0.12), ae.resolved(500)],
+            [ae.phase(500), ae.resolved(500)],
+            "without its phase entry",
+        ),
     }
 
 
@@ -1744,6 +1801,10 @@ _ORDER_NAMES = [
     "an operator's closing after a TTL drop",
     "a drop's phase entries not by series",
     "a drop's phase entry after its identity's closing",
+    "a sample's transition with no phase entry",
+    "a sample's transition after another series' phase entry",
+    "a sample's transition after a phase entry not crossing FIRING",
+    "a sample's resolve after a phase entry that fires",
 ]
 
 

@@ -584,6 +584,19 @@ def test_quarantined_check_has_no_section_and_warms_up():
         assert checks[1].state(SeriesId(1)).state.value == "ok"
 
 
+class _DecidesNothing:
+    """A check's batch (CheckBatch's three calls) for a check that decides nothing."""
+
+    def define(self, series_id, labels) -> None:
+        pass
+
+    def decide(self, series_id, sample) -> list:
+        return []
+
+    def undo(self) -> None:
+        pass
+
+
 def test_a_check_without_a_codec_warms_up():
     class Plain:
         """A Check that is no SeriesCheck: it has no section, so it replays everything."""
@@ -598,6 +611,12 @@ def test_a_check_without_a_codec_warms_up():
 
         def drain(self):
             return []
+
+        def decided(self):
+            return []
+
+        def batch(self):
+            return _DecidesNothing()
 
         def alerts(self):
             return []

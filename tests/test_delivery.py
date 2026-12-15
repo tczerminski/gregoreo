@@ -488,14 +488,16 @@ def test_the_facts_are_audited_in_lsn_order_with_their_batch():
     kinds = [type(e).__name__ for e in entries]
     assert kinds == [
         "ConfigEntry",
-        "TransitionEntry",  # cpu_high fires at the poisoned sample
-        "TransitionEntry",  # cpu_very_high too
+        "PhaseEntry",  # cpu_high's series fires at the poisoned sample
+        "TransitionEntry",  # and its alert
+        "PhaseEntry",  # cpu_very_high's too
+        "TransitionEntry",
         "CheckQuarantinedEntry",
         "DeliveredEntry",  # cpu_high went out
         "DeliveryFailingEntry",  # cpu_very_high did not
     ]
     assert [e.lsn for e in entries] == sorted(e.lsn for e in entries)
-    assert entries[1].lsn == entries[2].lsn == poisoned < entries[3].lsn
+    assert {e.lsn for e in entries[1:5]} == {poisoned} and poisoned < entries[5].lsn
     # And a restart's catch-up leaves them as they are.
     with _tenant_store(m.crash(), Clock(5), healthy(), FlakyNotifier(down=True)) as store:
         assert list(store.audit())[: len(entries)] == entries

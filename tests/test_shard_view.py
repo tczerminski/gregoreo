@@ -756,12 +756,12 @@ def test_every_check_fact_and_delivery_carries_its_place_in_the_audit():
     # read back from audit.log instead.
     view = CheckedView()
     view.apply(config(3, "cpu@v1"), 40)
-    # One sample, two groups: decisions at one LSN go by group (AuditScanner).
+    # Two samples of one batch, one write: each its own index in it.
     view.apply(firing(7, group=DB), 41)
-    view.apply(firing(7), 41)
-    view.apply(delivered(8, delivery(7), delivery(7, group=DB)), 45)
-    view.apply(config(9), 46)
-    view.apply(removed(9), 46)
+    view.apply(firing(8), 41)
+    view.apply(delivered(9, delivery(8), delivery(7, group=DB)), 45)
+    view.apply(config(10), 46)
+    view.apply(removed(10), 46)
     assert view.check_positions("cpu") == (Position(40, 0), Position(46, 0), Position(46, 1))
     db, web = view.episodes("cpu")
     # The removing config, then its removal: one write, indexes 0 and 1.

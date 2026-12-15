@@ -29,6 +29,7 @@ from gregoreo.domain.audit import (
     DeliveredEntry,
     DropCause,
     HaLeaderEntry,
+    PhaseEntry,
     TransitionEntry,
 )
 from gregoreo.domain.checks.base import Cause, CheckState
@@ -161,14 +162,52 @@ class CheckedView(ShardView):
         super().__init__()
         self._scanner = AuditScanner()
         self._write_of: dict[int, int] = {}
+        self._last: AuditEntry | None = None
 
     def apply(self, entry: AuditEntry, offset: int) -> None:
+        if _unphased(entry, self._last):
+            # The store writes a sample's alert transition right after its
+            # series' phase entry, and the scanner refuses one without it.
+            # The fixtures are about alerts, so the rule is given the phase
+            # entry a fixture leaves out: the series crossing FIRING with no
+            # wait, which the transition says happened. The view is not given
+            # it: what the view makes of phase entries has tests of its own.
+            self._scanner._order(_phase_of(entry))
         self._scanner._order(entry)
+        self._last = entry
         assert offset >= self.offset, "writes come in file order"
         assert self._write_of.setdefault(entry.lsn, offset) == offset, (
             f"SOURCE_LSN {entry.lsn} split over two writes"
         )
         super().apply(entry, offset)
+
+
+def _unphased(entry: AuditEntry, last: AuditEntry | None) -> bool:
+    return (
+        isinstance(entry, TransitionEntry)
+        and entry.cause is Cause.SAMPLE
+        and not (isinstance(last, PhaseEntry) and last.lsn == entry.lsn)
+    )
+
+
+def _phase_of(transition: TransitionEntry) -> PhaseEntry:
+    assert transition.sample is not None
+    edge = {
+        (CheckState.OK, CheckState.FIRING): (ThresholdPhase.OK, ThresholdPhase.FIRING),
+        (CheckState.FIRING, CheckState.OK): (ThresholdPhase.FIRING, ThresholdPhase.OK),
+    }[(transition.from_state, transition.to_state)]
+    return PhaseEntry(
+        transition.lsn,
+        transition.check,
+        transition.version,
+        transition.sample.labels,
+        *edge,
+        transition.timestamp,
+        Window(transition.timestamp, 1),
+        Cause.SAMPLE,
+        transition.sample,
+        None,
+    )
 
 
 def writes(entries: Sequence[AuditEntry], first: int = 100) -> list[tuple[int, AuditEntry]]:
