@@ -9,12 +9,19 @@ clock, beside the chart's start and end.
   `<text>` and a `<title>`. Its `data-times` lists, ascending, the times
   (ms) it stands for: the chart's start (the first tick), its end (the
   last) and the events' times, each in exactly one tick.
-- **A label says its time.** The first tick's label holds the start's
-  HH:MM:SS, the last's the end's, and any other the earliest of its
-  times'. Its tooltip holds every time it stands for, whole (ISO 8601).
+- **A label says a decision's time, at its x.** A tick holding a decision
+  is labelled with the earliest decision it holds: its HH:MM:SS, the label
+  placed at that decision's x. Only a tick holding no decision says the
+  start's time (at the start) or the end's (at the end). An event's time
+  is what the axis is for; the start and end are bounded by the chart's
+  edges already. A merge that labelled the start hid FIRED, the alert's
+  own time (3 s after the start on the demo's cpu_high), at every width,
+  and on a phone both of its decisions. The tooltip holds every time the
+  tick stands for, whole (ISO 8601).
 - **The date once, and again where the day changes.** The first label holds
-  its date (YYYY-MM-DD). A later one holds a date only where its day is not
-  the one before it's. No other text of the chart holds a date.
+  the date (YYYY-MM-DD) of the time it says. A later one holds a date only
+  where the day of the time it says is not the one before it's. No other
+  text of the chart holds a date.
 - **Ticks that collide merge.** Two labels that would overprint each other
   are one tick, its times all in its `data-times` and its tooltip.
 - **No overlap.** No text overprints another (tests/test_chart_words.py,
@@ -33,7 +40,7 @@ from hypothesis import strategies as st
 
 from gregoreo.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.application.svg import chart_svg
-from tests.board_tools import Node, charts, tree, view_box
+from tests.board_tools import Node, charts, placement, tree, view_box
 from tests.hypothesis_profiles import examples
 from tests.test_chart_words import THRESHOLD, _episodes, assert_no_text_overprints_another
 from tests.test_status_board import board  # noqa: F401  (the module's fixture)
@@ -74,14 +81,26 @@ def _tooltip(tick: Node) -> str:
     return "".join(c for c in titles[0].children if isinstance(c, str))
 
 
-def _shown(ticks: list[Node], i: int, start: int, end: int) -> int:
-    """The time tick `i`'s label says: the start's, the end's, else its
-    earliest."""
-    if i == 0:
-        return start
-    if i == len(ticks) - 1:
-        return end
-    return min(_times(ticks[i]))
+def _shown(tick: Node, events: set[int], start: int, end: int) -> int:
+    """The time a tick's label says: its earliest decision's, else the
+    start's, else the end's."""
+    held = [t for t in _times(tick) if t in events]
+    if held:
+        return min(held)
+    return start if start in _times(tick) else end
+
+
+GUTTER, MARGIN = 40.0, 4.0
+"""The chart's plot runs from GUTTER to its width less MARGIN, units (room
+for the y ticks' numbers on the left; application/svg.py)."""
+AT = 0.5
+"""How far a label's x may stand from its time's, CSS px."""
+
+
+def plot_x(t: int, start: int, end: int, width: float) -> float:
+    """Where data time `t` stands on a chart `width` units wide over
+    [start, end), units."""
+    return GUTTER + (t - start) * (width - GUTTER - MARGIN) / (end - start)
 
 
 def assert_the_axis_ticks(svg: Node, events: list[int], said) -> None:
@@ -95,12 +114,20 @@ def assert_the_axis_ticks(svg: Node, events: list[int], said) -> None:
     assert times == sorted({start, end, *events}), (said, times, sorted({start, end, *events}))
     assert start in _times(ticks[0]) and end in _times(ticks[-1]), (said, times)
     day = None
+    width = view_box(svg)[2]
+    scales = (1.0,) if width == PHONE_WIDTH else (1368 / 800, 1824 / 800, 2400 / 800)
     for i, tick in enumerate(ticks):
         label, tooltip = _label(tick), _tooltip(tick)
         for t in _times(tick):
             assert _iso(t) in tooltip, (said, label, _iso(t), tooltip)
-        shown = _shown(ticks, i, start, end)
+        shown = _shown(tick, set(events), start, end)
         assert _clock(shown) in label, (said, i, label, _clock(shown))
+        [text] = tick.tagged("text")
+        anchor, offset = placement(text, "x")
+        due = plot_x(shown, start, end, width)
+        for scale in scales:
+            gap = abs(anchor * scale + offset - due * scale)
+            assert gap <= AT, (said, i, label, scale, "not at its time's x", gap)
         dates = DATE.findall(label)
         if _day(shown) == day:
             assert dates == [], (said, i, label, "the day has not changed")
@@ -151,6 +178,93 @@ def test_a_one_day_chart_says_its_date_once(board):  # noqa: F811
             found = [d for t in svg.tagged("text") for d in DATE.findall(t.text())]
             assert found == ["2024-12-12"], (i, alert["check"], found)
             assert DATE.search(_label(x_ticks(svg)[0])), (i, _label(x_ticks(svg)[0]))
+
+
+def _labelled_at(svg: Node, t: int) -> Node:
+    """The one tick whose label says `t`'s time, standing at `t`'s x."""
+    start, end = int(svg.attrs["data-start"]), int(svg.attrs["data-end"])
+    found = [tick for tick in x_ticks(svg) if t in _times(tick)]
+    assert len(found) == 1, [_times(tick) for tick in x_ticks(svg)]
+    [tick] = found
+    assert _clock(t) in _label(tick), (_label(tick), _clock(t))
+    [text] = tick.tagged("text")
+    anchor, offset = placement(text, "x")
+    width = view_box(svg)[2]
+    assert abs(anchor + offset - plot_x(t, start, end, width)) <= AT, (anchor, offset)
+    return tick
+
+
+def test_every_alert_pages_axis_says_when_it_fired(board):  # noqa: F811
+    """The opening is the episode's own time, the one its page is headed
+    by: on every alert page of the board, wide and phone, a tick's label
+    says it, at the opening's x. The opening is its episode's first
+    decision, so whatever it merged with, its tick says it."""
+    for alert in board.alerts:
+        opened = alert["evidence"]["opened"]["at"]
+        for svg in charts(tree(alert["html"])):
+            _labelled_at(svg, opened)
+
+
+THREE_SECONDS = 1_734_000_003_000
+"""2024-12-12T10:40:03Z: the opening, 3 s after the chart's start."""
+
+
+@pytest.fixture(scope="module")
+def three_seconds_in(tmp_path_factory) -> dict:
+    """The alert page of an episode that fired 3 s after its chart starts, as
+    `query` serves it (the demo's cpu_high fired 2.5 s after its start):
+    `hot` (0.9) on host a, below the threshold at 10:40:00 (the chart's
+    start, 3 s before the opening), above it from 10:40:03, back below at
+    10:40:09. The chart ends half the episode after it, at 10:40:12. The
+    start's label and the opening's would cross at the least width (672
+    px), so the two are one tick, on the wide chart and on the phone."""
+    from gregoreo import open_live_shard
+    from tests.explain_store import WALL, A, Receipts, hot, tenant
+    from tests.stores import open_disk_store
+    from tests.test_status_board import Board
+
+    data = tmp_path_factory.mktemp("three-seconds") / "data"
+    clock = iter(range(WALL, WALL + 1_000_000, 1_000))
+    samples = [(-3, 0.3), (0, 0.95), (2, 0.95), (4, 0.95), (6, 0.2), (9, 0.3), (12, 0.3)]
+    written = {"a": [(THREE_SECONDS + s * SECOND, v) for s, v in samples]}
+    with open_disk_store(data, [hot()], Receipts(), lambda: next(clock)) as store:
+        for at, value in written["a"]:
+            store.append(A, at, value)
+    with open_live_shard(data, tenant(hot())) as live:
+        for _ in range(10_000):
+            live.tick()
+            if live.shard()["reader"]["caught_up"]:
+                break
+        assert live.shard()["reader"]["caught_up"]
+        [alert] = Board(data, written, live).alerts
+    return alert
+
+
+def test_a_decision_3_s_after_the_start_is_labelled_at_its_dot(three_seconds_in):
+    """FIRED at 10:40:03, 3 s after the start: the label says 10:40:03,
+    dated (the first label), at FIRED's x: 229 of 800 units on the wide
+    chart (40 + 3/12 of its 756-unit plot), 114.75 of 343 on the phone's
+    (40 + 3/12 of 299). The start, 10:40:00, is said only in the tick's
+    tooltip. Both decisions are labelled on the phone too."""
+    resolved = THREE_SECONDS + 6 * SECOND
+    events = [THREE_SECONDS, resolved]
+    assert sorted(set(_events(three_seconds_in["evidence"]))) == events
+    wide, narrow = charts(tree(three_seconds_in["html"]))
+    for svg, x in ((wide, 229.0), (narrow, 114.75)):
+        said = view_box(svg)[2]
+        assert int(svg.attrs["data-start"]) == THREE_SECONDS - 3 * SECOND, svg.attrs
+        assert int(svg.attrs["data-end"]) == THREE_SECONDS + 9 * SECOND, svg.attrs
+        assert_the_axis_ticks(svg, events, said)
+        assert_no_text_overprints_another(svg, said)
+        tick = _labelled_at(svg, THREE_SECONDS)
+        assert DATE.findall(_label(tick)) == ["2024-12-12"], _label(tick)
+        assert "10:40:03" in _label(tick), _label(tick)
+        assert "2024-12-12T10:40:00Z" in _tooltip(tick), _tooltip(tick)
+        assert "10:40:00" not in _label(tick), _label(tick)
+        [text] = tick.tagged("text")
+        anchor, offset = placement(text, "x")
+        assert abs(anchor + offset - x) <= AT, (said, anchor, offset, x)
+        assert "10:40:09" in " ".join(_label(t) for t in x_ticks(svg)), said
 
 
 MIDNIGHT = 1_734_048_000_000
