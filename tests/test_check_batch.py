@@ -10,8 +10,10 @@ The generator is biased towards the places a batch could disagree with
 `apply`: values exactly at the threshold (not above it), NaNs, steps just
 under, at and just over `max_gap`, runs of samples one short of a
 `Samples(n)` debounce and runs that reach it, several series in two groups
-(so firing counts are shared), unobserved series, and series defined in
-the middle of the batch.
+(so firing counts are shared), unobserved series, series defined in the
+middle of the batch, dips that cancel a resolving window, and silences
+past `max_gap` that restart a running one. A drawn unit is sometimes
+undone, as for a sample the log refuses, and the twin never sees it.
 """
 
 import math
@@ -108,45 +110,63 @@ def histories(draw):
     params = {
         "debounce": draw(st.sampled_from(FORMS)),
         "resolve_debounce": draw(st.sampled_from(FORMS)),
-        "max_gap": draw(st.sampled_from([None, GAP])),
+        # Mostly set: a restart needs it, and RESOLVING_CANCELLED and
+        # WINDOW_RESTARTED were reached in under 3% of examples before.
+        "max_gap": draw(st.sampled_from([None, GAP, GAP])),
     }
     before = draw(st.integers(1, 4))  # series defined before the batch: 1..before
     unobserved = draw(st.sets(st.integers(1, 6), max_size=2))
     ops = []
     defined = before
     for _ in range(draw(st.integers(1, 40))):
-        kind = draw(st.sampled_from(["sample", "sample", "run", "define"]))
+        kind = draw(st.sampled_from(["sample", "sample", "run", "dip", "gap", "define"]))
         if kind == "define" and defined < 6:
             defined += 1
             ops.append(("define", defined))
             continue
         series = draw(st.integers(1, defined))
-        if kind == "run":
+        if kind == "dip":
+            # Below once, then above: from FIRING with a resolve debounce,
+            # RESOLVING_ENTERED and then RESOLVING_CANCELLED.
+            ops.extend([("sample", series, 1, 0.0, _undo(draw)), ("sample", series, 1, 1.0, False)])
+        elif kind == "gap":
+            # Twice on one side, the second past max_gap: inside PENDING or
+            # RESOLVING, WINDOW_RESTARTED.
+            value = draw(st.sampled_from([0.0, 1.0]))
+            ops.extend(
+                [("sample", series, 1, value, False), ("sample", series, GAP + 1, value, False)]
+            )
+        elif kind == "run":
             # A run on one side, one short of a Samples(n) debounce for that side, or reaching it.
             above = draw(st.booleans())
             form = params["debounce" if above else "resolve_debounce"]
             n = form.n if isinstance(form, Samples) else 2
             length = max(1, n - 1) if draw(st.booleans()) else n
             value = 1.0 if above else 0.0
-            ops.extend(("sample", series, 1, value) for _ in range(length))
+            ops.extend(("sample", series, 1, value, False) for _ in range(length))
         else:
-            ops.append(
-                ("sample", series, draw(st.sampled_from(STEPS)), draw(st.sampled_from(VALUES)))
-            )
+            step, value = draw(st.sampled_from(STEPS)), draw(st.sampled_from(VALUES))
+            ops.append(("sample", series, step, value, _undo(draw)))
     split = draw(st.integers(0, len(ops)))
     return params, before, unobserved, ops[:split], ops[split:]
 
 
+def _undo(draw) -> bool:
+    """Rarely: the unit is undone, as the store does for a sample the log refuses."""
+    return draw(st.sampled_from([False] * 7 + [True]))
+
+
 def _play(ops, clock, emit):
-    """Turns ops into events: a definition, or a sample at its series' next time."""
+    """Turns ops into events: a definition, or a sample at its series' next
+    time, and whether its unit is undone."""
     for op in ops:
         if op[0] == "define":
             clock[op[1]] = 0
-            emit(op[1], None)
+            emit(op[1], None, False)
         else:
-            _, series, step, value = op
+            _, series, step, value, undo = op
             clock[series] += step
-            emit(series, Sample(clock[series], value))
+            emit(series, Sample(clock[series], value), undo)
 
 
 @settings(
@@ -163,7 +183,7 @@ def test_decide_equals_apply(history):
         clock[n] = 0
         t.history(SeriesDefined(SeriesId(n), _labels(n, n not in unobserved)))
 
-    def into_history(n, sample):
+    def into_history(n, sample, _undo):
         if sample is None:
             t.history(SeriesDefined(SeriesId(n), _labels(n, n not in unobserved)))
         else:
@@ -176,16 +196,28 @@ def test_decide_equals_apply(history):
     batch = t.check.batch()
     tentative, applied = [], []
     mid_batch = set()
+    # A unit is a decide with the define right before it; the property
+    # undoes only a decide with no define before it, since the twin has
+    # already applied that definition.
+    defined_last = False
 
-    def into_batch(n, sample):
+    def into_batch(n, sample, undo):
+        nonlocal defined_last
         series_id = SeriesId(n)
         if sample is None:
             labels = _labels(n, n not in unobserved)
             batch.define(series_id, labels)
             applied.extend(t.twin_decides(SeriesDefined(series_id, labels)))
             mid_batch.add(n)
+            defined_last = True
             return
         decided = batch.decide(series_id, sample)
+        if undo and not defined_last:
+            # Refused by the log: taken back, and skipped on the twin.
+            batch.undo()
+            event("a unit undone" + (" after deciding" if decided else ""))
+            return
+        defined_last = False
         expected = t.twin_decides(SampleAppended(series_id, sample))
         assert decided == expected
         if decided and n in mid_batch:

@@ -67,6 +67,7 @@ from gregoreo.domain.audit import (
     TtlDropEntry,
 )
 from gregoreo.domain.checks import (
+    AlertChanged,
     AlertTransition,
     Cause,
     CheckRemoved,
@@ -74,6 +75,7 @@ from gregoreo.domain.checks import (
     Duration,
     MalformedState,
     Samples,
+    SeriesPhaseChanged,
     ThresholdCheck,
 )
 from gregoreo.domain.episodes import group_key
@@ -169,6 +171,7 @@ from gregoreo.infrastructure.wal import (
     parse_records,
 )
 from tests.explain_store import WALL, A, Receipts, hot
+from tests.hypothesis_profiles import examples
 from tests.rw_reference import encode_write_request
 from tests.stores import open_disk_store
 from tests.test_compacted import (
@@ -211,7 +214,8 @@ def _encode(events) -> bytes:
         return encode_delivery_failing(events[0])
     if len(events) == 1 and isinstance(events[0], DeliveryRestored):
         return encode_delivery_restored(events[0])
-    assert all(isinstance(e, SampleAppended | SeriesDefined | HaLeaderChanged) for e in events)
+    entries = SampleAppended | SeriesDefined | HaLeaderChanged | SeriesPhaseChanged | AlertChanged
+    assert all(isinstance(e, entries) for e in events)
     return encode_events(events).data
 
 
@@ -869,6 +873,303 @@ def _failing_payload(draw):
 @given(_failing_payload())
 def test_delivery_failing_shaped_payload_decodes_exactly_or_is_corruption(payload):
     _decodes_exactly_or_refuses(payload, RecordType.DELIVERY_FAILING)
+
+
+# --- decisions in an EVENTS record --------------------------------------------
+#
+# Valid units, [SeriesDefined?, SampleAppended, decisions...], built field by
+# field, then (mostly) one field damaged: BACK off by one or onto a
+# definition, a decision of another series than its sample, an illegal
+# phase pair, a count of 0 or a count of 2 on an opened window, identities
+# swapped, a phase change dropped from before its alert change or written
+# twice, an alert pair other than OK <-> FIRING, a check name that is not
+# UTF-8; and rarely the payload cut short or followed by a byte. Each is
+# rare, so the first refusal doesn't hide the rest (see _rarely).
+
+# (from, to) codes of the sample-caused moves, and whether each opens a window.
+_LEGAL_PAIRS = [
+    (0, 1, True),
+    (1, 0, False),
+    (1, 2, False),
+    (0, 2, False),
+    (2, 3, True),
+    (3, 2, False),
+    (3, 0, False),
+    (2, 0, False),
+    (1, 1, True),
+    (3, 3, True),
+]
+# The alert pair each crossing move may carry: (OK, FIRING) into FIRING,
+# (FIRING, OK) out of it.
+_ALERT_PAIRS = {(0, 2): (0, 2), (1, 2): (0, 2), (2, 0): (2, 0), (3, 0): (2, 0)}
+_MUTATIONS = [
+    "back+1",
+    "back-1",
+    "back onto a definition",
+    "another series",
+    "phase pair",
+    "count 0",
+    "count 2",
+    "identities swapped",
+    "phase change dropped",
+    "phase change twice",
+    "alert pair",
+    "alert reversed",
+    "phase change not crossing",
+    "definition after the sample",
+    "check not UTF-8",
+    "group damaged",
+]
+# The damage no record the encoder writes can hold; the others may draw a
+# legal value again (a phase pair, a count of 2 on a window that waited).
+_ALWAYS_REFUSED = frozenset(_MUTATIONS) - {"phase pair", "count 2", "alert pair", "group damaged"}
+_GROUPS = st.dictionaries(st.text(min_size=1, max_size=2), st.text(max_size=2), max_size=2)
+
+
+def _labels_bytes(pairs: dict[str, str]) -> bytes:
+    """Labels as the log writes them: COUNT u32, then NAME and VALUE, sorted by name."""
+    return struct.pack("<I", len(pairs)) + b"".join(
+        _str_bytes(name) + _str_bytes(value) for name, value in sorted(pairs.items())
+    )
+
+
+def _decision_bytes(decision: dict, back: int) -> bytes:
+    head = struct.pack("<HQBB", back, decision["series"], decision["from"], decision["to"])
+    names = _str_or_raw(decision["check"]) + _str_or_raw(decision["version"])
+    if decision["kind"] == "phase":
+        window = struct.pack("<QI", decision["since"], decision["count"])
+        return b"\x03" + head + window + names
+    return b"\x04" + head + names + decision["labels"]
+
+
+def _str_or_raw(value: str | bytes) -> bytes:
+    raw = value if isinstance(value, bytes) else value.encode()
+    return struct.pack("<H", len(raw)) + raw
+
+
+@st.composite
+def _decision_units(draw):
+    units = []
+    for _ in range(draw(st.integers(1, 3))):
+        series = draw(st.integers(1, 3))
+        identities = sorted(
+            draw(st.sets(st.tuples(st.text(max_size=2), st.text(max_size=2)), max_size=3))
+        )
+        groups = []
+        for check, version in identities:
+            frm, to, opens = draw(st.sampled_from(_LEGAL_PAIRS))
+            count = 1 if opens else draw(st.sampled_from([1, 2, 2**32 - 1]))
+            phase = dict(
+                kind="phase",
+                series=series,
+                check=check,
+                version=version,
+                since=draw(st.sampled_from([0, 15, 2**64 - 1])),
+                count=count,
+                delta=0,
+                onto_definition=False,
+            )
+            phase["from"], phase["to"] = frm, to
+            alert = None
+            if (frm, to) in _ALERT_PAIRS and draw(st.booleans()):
+                alert = dict(
+                    kind="alert",
+                    series=series,
+                    check=check,
+                    version=version,
+                    labels=_labels_bytes(draw(_GROUPS)),
+                    delta=0,
+                    onto_definition=False,
+                )
+                alert["from"], alert["to"] = _ALERT_PAIRS[frm, to]
+            groups.append([phase] + ([alert] if alert else []))
+        units.append(
+            dict(
+                definition=draw(st.booleans()),
+                series=series,
+                t=draw(st.integers(0, 2**64 - 1)),
+                value=draw(st.floats(allow_nan=False)),
+                groups=groups,
+            )
+        )
+    return units
+
+
+def _mutate(draw, units) -> str:
+    """Damage one field of the units in place; the mutation's name, or "none"
+    when the drawn one has nothing to damage (no decision of its kind)."""
+    how = draw(st.sampled_from(["none", *_MUTATIONS]))
+    places = [(u, g, d) for u in units for g in u["groups"] for d in g]
+    phases = [p for p in places if p[2]["kind"] == "phase"]
+    alerts = [p for p in places if p[2]["kind"] == "alert"]
+    swappable = [u for u in units if len(u["groups"]) > 1]
+    candidates = {
+        "phase pair": phases,
+        "count 0": phases,
+        "count 2": phases,
+        "phase change twice": phases,
+        "phase change dropped": alerts,
+        "alert pair": alerts,
+        "alert reversed": alerts,
+        "phase change not crossing": alerts,
+        "group damaged": alerts,
+        "identities swapped": swappable,
+    }.get(how, places)
+    if how == "none" or not candidates:
+        return "none"
+    picked = draw(st.sampled_from(candidates))
+    if how == "identities swapped":
+        picked["groups"][0], picked["groups"][1] = picked["groups"][1], picked["groups"][0]
+        return how
+    unit, group, d = picked
+    match how:
+        case "back+1":
+            d["delta"] = 1
+        case "back-1":
+            d["delta"] = -1
+        case "back onto a definition":
+            unit["definition"], d["onto_definition"] = True, True
+        case "another series":
+            d["series"] = d["series"] % 3 + 1
+        case "phase pair":
+            d["from"], d["to"] = draw(st.integers(0, 4)), draw(st.integers(0, 4))
+        case "count 0":
+            d["count"] = 0
+        case "count 2":
+            d["count"] = 2
+        case "phase change dropped":
+            group.pop(0)
+        case "phase change twice":
+            group.insert(0, dict(d))
+        case "alert pair":
+            d["from"], d["to"] = draw(st.integers(0, 3)), draw(st.integers(0, 3))
+        case "alert reversed":
+            d["from"], d["to"] = d["to"], d["from"]
+        case "phase change not crossing":
+            # RESOLVING -> FIRING: into FIRING, but the alert was open already.
+            group[0].update({"from": 3, "to": 2, "count": 2})
+        case "definition after the sample":
+            unit["definition"] = "after"
+        case "check not UTF-8":
+            d["check"] = b"\xff"
+        case "group damaged":
+            d["labels"] = _raw_labels(draw)
+    return how
+
+
+def _serialize(units) -> tuple[bytes, list[tuple[int, int]]]:
+    """The payload, and (offset, length) of each decision entry in it."""
+    parts, size, places = [], 0, []
+    for unit in units:
+        definition = b"\x01" + struct.pack("<QB", unit["series"], 1) + b"\x08__name__\x03cpu"
+        definition_at = size
+        if unit["definition"] is True:
+            parts.append(definition)
+            size += len(definition)
+        sample_at = size
+        entry = b"\x00" + struct.pack("<QQd", unit["series"], unit["t"], unit["value"])
+        parts.append(entry)
+        size += len(entry)
+        if unit["definition"] == "after":
+            # Between the sample and its decisions, where no unit puts one.
+            parts.append(definition)
+            size += len(definition)
+        for group in unit["groups"]:
+            for d in group:
+                back = size - (definition_at if d["onto_definition"] else sample_at) + d["delta"]
+                entry = _decision_bytes(d, back)
+                parts.append(entry)
+                places.append((size, len(entry)))
+                size += len(entry)
+    return b"".join(parts), places
+
+
+@st.composite
+def _decision_payload(draw):
+    """(payload, (offset, length) of each decision entry, the damage done)."""
+    units = draw(_decision_units())
+    how = _mutate(draw, units)
+    event(f"mutation: {how}")
+    payload, places = _serialize(units)
+    damaged = _cut_or_tail(draw, payload)
+    return damaged, places, how if damaged == payload else "cut or tail"
+
+
+def _causes_hold(recorded: list[Recorded]) -> None:
+    """Every decision decoded points at the nearest sample before it, of its series."""
+    nearest = None
+    for r in recorded:
+        if isinstance(r.event, SampleAppended):
+            nearest = r
+        elif isinstance(r.event, SeriesPhaseChanged | AlertChanged):
+            assert nearest is not None
+            assert r.cause == nearest.lsn
+            assert r.event.series_id == nearest.event.series_id
+        else:
+            assert r.cause is None
+
+
+@settings(max_examples=examples(300))
+@given(_decision_payload())
+def test_decision_shaped_events_payload_decodes_exactly_or_is_corruption(drawn):
+    payload, _, how = drawn
+    try:
+        recorded = list(decode_record(_LSN, RecordType.EVENTS, payload))
+    except WalCorrupted:
+        event("refused")
+        assert how != "none"  # valid units, undamaged, are read
+        return
+    event("accepted")
+    # Judged by the damage done, not only by the encoder: an encoder and a
+    # decoder that share one wrong rule would still agree with each other.
+    assert how not in _ALWAYS_REFUSED
+    assert _encode([r.event for r in recorded]) == payload
+    _causes_hold(recorded)
+
+
+def _entry_decodes_exactly_or_refuses(lsn: int, item: bytes) -> None:
+    from gregoreo.infrastructure import decision_codec
+    from gregoreo.infrastructure.event_log import decode_entry
+
+    try:
+        recorded = decode_entry(lsn, item)
+    except WalCorrupted:
+        event("refused")
+        return
+    event("accepted")
+    assert recorded.lsn == lsn
+    if isinstance(recorded.event, SeriesPhaseChanged | AlertChanged):
+        back = lsn - recorded.cause
+        assert item[:1] + decision_codec.encode(recorded.event, back) == item
+    else:
+        assert recorded.cause is None
+        assert encode_events([recorded.event]).data == item
+        assert not isinstance(recorded.event, SampleAppended)
+
+
+@settings(max_examples=examples(300))
+@given(_decision_payload(), st.data())
+def test_a_decision_entry_alone_decodes_exactly_or_is_corruption(drawn, data):
+    # What a `.col` does with a non-sample entry: decodes it without its
+    # neighbours. Only the entry-level rules apply, so a BACK off by one
+    # still decodes, to a cause one byte off.
+    payload, places, _ = drawn
+    places = [(at, n) for at, n in places if at < len(payload)]
+    if not places:
+        return
+    at, n = data.draw(st.sampled_from(places), label="entry")
+    item = bytearray(payload[at : at + n])
+    if _rarely(data.draw):
+        # One byte of it flipped: a field the generator never damages (the
+        # series, SINCE, a string's length) gets its turn.
+        flip = data.draw(st.integers(0, len(item) - 1), label="flip at")
+        item[flip] ^= data.draw(st.integers(1, 255), label="xor")
+    _entry_decodes_exactly_or_refuses(_LSN + HEADER_SIZE + at, bytes(item))
+
+
+@given(st.sampled_from([b"\x03", b"\x04", b""]), st.binary(max_size=80))
+def test_any_bytes_as_one_entry_decode_exactly_or_are_corruption(head, tail):
+    _entry_decodes_exactly_or_refuses(_LSN + HEADER_SIZE + 0xFFFF, head + tail)
 
 
 # Any text, lone surrogates included (st.text leaves them out).
