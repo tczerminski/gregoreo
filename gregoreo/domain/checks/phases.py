@@ -66,7 +66,12 @@ class IllegalTransition(ValueError):
     """
 
 
-_OK, _PENDING, _FIRING, _RESOLVING = ThresholdPhase
+# Bound by name, never unpacked from the enum by position: reordering the
+# members must not relabel the table or the codes below.
+_OK = ThresholdPhase.OK
+_PENDING = ThresholdPhase.PENDING
+_FIRING = ThresholdPhase.FIRING
+_RESOLVING = ThresholdPhase.RESOLVING
 _E = PhaseEdge
 
 # Keyed by (before, after, cause) rather than (before, after): DROPPED and

@@ -108,11 +108,8 @@ def _describe(debounce: Debounce | None) -> dict[str, int] | None:
 class ThresholdCheck(SeriesCheck[ThresholdState]):
     """Fires once the value has stayed above `threshold` for `debounce`,
     and resolves once it has stayed at or below it for `resolve_debounce`.
-
-             above          held ≥ debounce           below        held ≥ resolve_debounce
-        OK ────────▶ PENDING ────────────▶ FIRING ──────────▶ RESOLVING ──────────────────▶ OK
-         ▲              │                    ▲                    │
-         └──── below ───┘                    └────── above ───────┘
+    The phase machine, its diagram and its one transition table are in
+    `phases.py`.
 
     With no debounce (`None`) the windowed phase is skipped (OK -> FIRING, FIRING -> OK).
 
