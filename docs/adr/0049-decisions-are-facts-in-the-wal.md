@@ -55,7 +55,12 @@ Option 4.
   differ from the recorded ones is quarantined at the sample's LSN, through
   the existing `CheckQuarantined` fact (`DecisionMismatch`). Rule: a change
   of what `evaluate` decides must change the check's definition, and so its
-  identity (ADR 0026).
+  identity (ADR 0026). Until that quarantine lands, a mismatch raises
+  `AssertionError` where it is met: live, after the record is durable; on
+  replay, before the start has written anything, so the medium is left as
+  found. Options were logging it (silent, which the record exists to
+  prevent) or stopping. Cost: one check that does not reproduce its record
+  stops the whole shard until then.
 - **Every edge is recorded, in the WAL and in the audit.** There is no
   aggregation in the WAL, so recorded == folded stays exact. Aggregation,
   if a measured number asks for it, is an audit-side policy.
@@ -66,6 +71,56 @@ Option 4.
   refused by number. No reader of 5 is kept while nothing is deployed
   (ADR 0042).
 
+## Decided while implementing
+
+- **A unit too big for one record refuses its sample.** A sample's
+  decisions are part of its unit, and a unit never spans records (a reader
+  holds a decision to the sample BACK entries before it, in the same
+  record). A new series with very long labels that fires at once (its
+  definition, the sample, the phase change and an alert change naming a
+  long group) can pass 64 KiB. Options were splitting a unit across
+  records (BACK would then cross records, and a crash between them leaves
+  a sample without its decisions) or refusing the sample as unencodable,
+  undoing its tentative decisions. Decided: refuse. Cost: such a sample is
+  lost; the series' next sample, deciding nothing, fits.
+- **A raise while deciding.** A check whose tentative `decide` raises at a
+  sample records nothing for the rest of its batch: its overlay may be half
+  written. Its decisions for the batch's earlier samples stay: they came
+  from a state still trusted, are encoded with their samples already, and
+  a replay reproduces them. Once the raising sample is durable, the check
+  is quarantined there, before the sample is applied, as if `apply` had
+  raised. If the log refuses that sample, the raise is taken back with it,
+  silence included: nothing of it happened, and `apply` decides the
+  batch's later samples as if it never was. Options were undoing the
+  check's whole batch (its earlier units are encoded) or this. Cost: what
+  the raising batch left open (a definition written before the raise) stays
+  until a later definition of that series overwrites it; nothing reads it
+  before.
+- **Two orders for one sample's decisions.** The WAL orders them by the
+  tuple `(check, version)`, the audit by the string `check@version`; the
+  two differ for names one of which extends the other (`"a" < "a-b"`, but
+  `"a-b@…" < "a@…"`, since `-` sorts before `@`). Each log's order was
+  fixed by its own reader (the WAL's canonical order, the audit's scanner).
+  Options were changing one reader (a format change for no gain) or
+  sorting each log by its own key. Decided: each by its own. Cost: the
+  audit is not the WAL's order copied, so a writer must sort.
+- **Catch-up by cause.** A recorded decision is audited at its sample's
+  LSN, not its own, so recovery compares a decision's cause with the
+  audit's last SOURCE_LSN: a decision whose sample the audit already holds
+  is skipped by the audit's append, which drops anything at or below its
+  last SOURCE_LSN. Options were auditing a decision at its own LSN (an
+  entry that no longer sits with the sample that explains it) or this.
+- **Which decisions are compared.** Those of an identity that is applied
+  and whose history is continuous with the one that recorded: past the
+  last `ConfigApplied` (in the retained log) that left the identity out.
+  A check re-added, or whose quarantine a `ConfigApplied` closed, warms up
+  over the hot tail and decides where the record holds nothing of it.
+  Options were comparing every applied identity (such a check would be
+  refused at the next start) or this. Live, every check is past that
+  point. A check warming up, held until its snapshot, before the hot tail
+  or quarantined is not compared at all. Cost: a returning check's
+  decisions before its `ConfigApplied` are not checked against anything.
+
 ## Consequences
 
 - `evaluate` runs twice per sample on the live path (once tentatively, once
@@ -75,7 +130,8 @@ Option 4.
   op-count test.
 - There is no re-arm yet. A release that changes what `evaluate` decides
   without changing the definition quarantines the affected checks at the
-  next start, and they stay quarantined.
+  next start, and they stay quarantined (until the quarantine lands, it
+  stops that start).
 - Flapping costs bytes in both logs. The measured numbers are added here
   when measured (bytes only; ADR 0046).
 - The explorer reads PENDING and RESOLVING from facts: lanes, durations and
@@ -87,6 +143,6 @@ Each recorded decision is audited too, since the audit holds every domain event 
 
 - **A lifecycle edge (`SeriesPhaseChanged`)** becomes a `PhaseEntry`, audit kind 13. There is one layout for every edge. An edge that opens no window writes HAS_WINDOW 0 with SINCE 0 and COUNT 0, and any other value is refused. The series is written once, in its cause (the sample's labels, or the dropped series), and never repeated in the entry.
 - **An alert change (`AlertChanged`)** is audited as the same kind-0 `TransitionEntry` that an `AlertTransition` produces for the same decision, byte for byte. Readers of the audit see one kind of transition whichever path produced it.
-- **Order at one source LSN:** by identity ascending. Within one identity, its phase entries come first, then its transitions. So the audit tells why a series moved before it tells what the alert did.
+- **Order at one source LSN:** by identity ascending, as the string `check@version` (see "Two orders for one sample's decisions"). Within one identity, its phase entries come first, then its transitions. So the audit tells why a series moved before it tells what the alert did.
 
 Options for the alert change were a new kind (two kinds for one meaning in the audit), or this reuse. Decided: reuse, because the audit's language already names it.
