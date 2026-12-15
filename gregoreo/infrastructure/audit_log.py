@@ -85,12 +85,6 @@ from gregoreo.domain.checks.base import (
     CheckRemoved,
 )
 from gregoreo.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
-from gregoreo.infrastructure.decision_codec import (
-    alert_entry,
-    decode_phase_body,
-    encode_phase_body,
-    phase_entry,
-)
 from gregoreo.infrastructure.event_log import (
     _CODE_REASON,
     _REASON_CODE,
@@ -119,6 +113,12 @@ from gregoreo.infrastructure.event_log import (
     encode_segment_compacted,
 )
 from gregoreo.infrastructure.medium import RecordFile
+from gregoreo.infrastructure.phase_entry_codec import (
+    alert_entry,
+    decode_phase_body,
+    encode_phase_body,
+    phase_entry,
+)
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 AUDIT = "audit.log"
@@ -165,7 +165,7 @@ _COUNT = struct.Struct("<I")
 _TTL = struct.Struct("<qIQQ")
 # HA_LEADER_CHANGED: the WAL's change payload, then the causing sample's
 # LABELS and VALUE (NaN kept bit for bit). HA_CONFIG_APPLIED: the WAL's payload.
-# SERIES_PHASE_CHANGED: decision_codec.py, with the decisions' WAL entries.
+# SERIES_PHASE_CHANGED: phase_entry_codec.py.
 # CHECK_QUARANTINED, DELIVERY_FAILING, DELIVERY_RESTORED: the WAL's payloads,
 # as the facts' own records hold them (event_log.py). Why the WAL's payload
 # and not an audit-only layout: each fact already names everything by labels

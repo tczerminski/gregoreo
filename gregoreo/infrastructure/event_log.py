@@ -34,6 +34,16 @@ from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure import decision_codec
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
+# Re-exported: the log's readers and writers import these from here, as
+# they did before the primitives moved to their own leaf module (wire.py).
+from gregoreo.infrastructure.wire import (
+    EntryType,
+    _decode_str,
+    _encode_str,
+    decode_labels,
+    encode_labels,
+)
+
 
 class RecordType(IntEnum):
     # 0 and 1 were records of a single sample and a single definition, before
@@ -135,21 +145,6 @@ class RecordType(IntEnum):
     # has, and the physical hash of every record before it. A `.col` without
     # it is unfinished (as a catalog generation without CATALOG_END).
     COL_END = 27
-
-
-class EntryType(IntEnum):
-    """What one entry inside an EVENTS record is."""
-
-    SAMPLE = 0
-    DEFINITION = 1
-    # A new leader for an HA cluster (docs/adr/0034): an entry, not a record
-    # type, so it shares the record, the CRC and the sync of the sample it
-    # lets in.
-    HA_LEADER_CHANGED = 2
-    # A check's decisions, right after the sample that caused them, in the
-    # canonical order (decision_codec.py, docs/adr/0049).
-    SERIES_PHASE_CHANGED = 3
-    ALERT_CHANGED = 4
 
 
 # Inside an EVENTS payload, entries follow each other: TYPE u8, then the entry.
@@ -868,13 +863,6 @@ def _encode_entry(event: DomainEvent | Decision, back: int | None) -> bytes:
     raise TypeError(f"unsupported event {event!r}")
 
 
-def _encode_str(s: str) -> bytes:
-    raw = s.encode("utf-8")
-    if len(raw) > 0xFFFF:
-        raise ValueError(f"string too long for the log: {s[:40]!r}...")
-    return _U16.pack(len(raw)) + raw
-
-
 def _encode_delivery(d: Delivery) -> bytes:
     return b"".join(
         (
@@ -893,50 +881,6 @@ def _encode_delivery(d: Delivery) -> bytes:
             _encode_str(d.reference),
         )
     )
-
-
-def encode_labels(labels: Labels) -> bytes:
-    """COUNT (u32), then NAME and VALUE per pair as u16-length strings.
-
-    Roomier than a definition's u8 lengths (encode_definition): deliveries
-    and snapshots copy labels of whatever the log accepted, and it costs
-    nothing there. Shared with the snapshot codec, so labels are one format.
-    """
-    return b"".join(
-        (_U32.pack(len(labels.pairs)), *(_encode_str(x) for pair in labels.pairs for x in pair))
-    )
-
-
-def decode_labels(payload: bytes, pos: int) -> tuple[Labels, int]:
-    """Labels `encode_labels` wrote at `pos`, and where they end; WalCorrupted otherwise."""
-    if pos + _U32.size > len(payload):
-        raise WalCorrupted("truncated labels")
-    (count,) = _U32.unpack_from(payload, pos)
-    pos += _U32.size
-    pairs = []
-    # Not preallocated from the count: a corrupt count of 4 billion fails at
-    # the first string that isn't there, having allocated nothing.
-    for _ in range(count):
-        name, pos = _decode_str(payload, pos)
-        value, pos = _decode_str(payload, pos)
-        pairs.append((name, value))
-    try:
-        return Labels(tuple(pairs)), pos
-    except ValueError:
-        raise WalCorrupted("labels not sorted or not unique") from None
-
-
-def _decode_str(payload: bytes, pos: int) -> tuple[str, int]:
-    if pos + _U16.size > len(payload):
-        raise WalCorrupted("truncated string")
-    (length,) = _U16.unpack_from(payload, pos)
-    pos += _U16.size
-    if pos + length > len(payload):
-        raise WalCorrupted("truncated string")
-    try:
-        return payload[pos : pos + length].decode("utf-8"), pos + length
-    except UnicodeDecodeError:
-        raise WalCorrupted("bad string") from None
 
 
 def _decode_delivered(payload: bytes) -> Delivered:

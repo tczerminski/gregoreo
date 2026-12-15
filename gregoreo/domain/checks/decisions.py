@@ -28,17 +28,13 @@ from gregoreo.domain.checks.phases import (
     PhaseEdge,
     ThresholdPhase,
     Window,
+    check_window,
     edge_of,
 )
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.series import SeriesId
 
 __all__ = ["AlertChanged", "Decision", "SeriesPhaseChanged"]
-
-# The edges that open a window at their sample: it holds that sample only.
-_OPENED = frozenset(
-    {PhaseEdge.PENDING_ENTERED, PhaseEdge.RESOLVING_ENTERED, PhaseEdge.WINDOW_RESTARTED}
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,12 +65,7 @@ class SeriesPhaseChanged:
     def __post_init__(self) -> None:
         # The pair first, so an illegal move is an IllegalTransition whatever
         # its window: the table's refusal is the one that matters.
-        edge = self.edge
-        out_of_firing = edge is PhaseEdge.DROPPED and self.from_phase is ThresholdPhase.FIRING
-        if (self.window is None) is not out_of_firing:
-            raise ValueError(f"{edge.name} out of {self.from_phase.name} has the wrong window")
-        if edge in _OPENED and self.window.count != 1:
-            raise ValueError(f"{edge.name} opens a window with its first sample only")
+        check_window(self.edge, self.from_phase, self.window)
 
     @property
     def edge(self) -> PhaseEdge:

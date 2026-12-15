@@ -1579,6 +1579,21 @@ key: the last `n` samples, or the points of the last `d` of data time
 same two forms as a debounce, whose window is `Window` in the code.
 → [docs/check-language.md](check-language.md), Section 5.5
 
+**Window rule (`phases.check_window`).** Which *window* a *phase edge*
+records: none only for a `DROPPED` out of FIRING, every other edge one;
+an edge that opens a window (`PENDING_ENTERED`, `RESOLVING_ENTERED`,
+`WINDOW_RESTARTED`) with a count of 1. Next to `edge_of`, the other half
+of what makes a phase change possible; `SeriesPhaseChanged` and
+`PhaseEntry` both call it, so the rule lives in one place.
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+
+**Wire primitives (`wire`).** The log's one string format (u16 length,
+UTF-8: `_encode_str`, `_decode_str`), its one labels format (`encode_labels`,
+`decode_labels`) and the codes of the entries in an EVENTS record
+(`EntryType`). A leaf module every codec imports, so the log's codec and the
+decision codec do not import each other; `event_log` re-exports them.
+→ [`infrastructure/wire.py`](../gregoreo/infrastructure/wire.py)
+
 **Writer thread.** The one thread that calls the store: it merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between
 them. Only it changes the medium. → [ADR 0033](adr/0033-remote-write-ingestion.md),

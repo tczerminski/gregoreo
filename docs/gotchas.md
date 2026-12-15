@@ -679,7 +679,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   200 bytes more per edge, and a body whose copies disagree would decode
   to an entry that encodes back to other bytes.
 - **Where:** `PhaseEntry` in `gregoreo/domain/audit.py`,
-  `encode_phase_body` in `gregoreo/infrastructure/decision_codec.py`.
+  `encode_phase_body` in `gregoreo/infrastructure/phase_entry_codec.py`.
 
 ## Operations
 

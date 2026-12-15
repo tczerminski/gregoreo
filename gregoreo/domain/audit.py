@@ -19,8 +19,7 @@ import math
 from dataclasses import dataclass, field
 
 from gregoreo.domain.checks.base import AlertTransition, Cause, CheckRemoved, CheckState
-from gregoreo.domain.checks.decisions import SeriesPhaseChanged
-from gregoreo.domain.checks.phases import ThresholdPhase, Window
+from gregoreo.domain.checks.phases import ThresholdPhase, Window, check_window, edge_of
 from gregoreo.domain.delivery import Delivered
 from gregoreo.domain.events import (
     CheckQuarantined,
@@ -174,18 +173,10 @@ class PhaseEntry:
     drop: DropCause | None
 
     def __post_init__(self) -> None:
-        # The decision's own rules, by building it: one place for the table
-        # and the windows. The series ID is not part of the rules (nor of the
-        # entry), so any one does. Options were a copy of those rules here
-        # (two to keep in step) or a helper made public for this alone.
-        SeriesPhaseChanged(
-            self.check,
-            self.version,
-            SeriesId(0),
-            self.from_phase,
-            self.to_phase,
-            self.window,
-            self.cause,
+        # The decision's own rules (phases.py): the pair through the
+        # transition table first, then the window rule.
+        check_window(
+            edge_of(self.from_phase, self.to_phase, self.cause), self.from_phase, self.window
         )
         # The table refuses CONFIG, so the cause is a sample's or a drop's.
         if (self.sample is not None) is not (self.cause is Cause.SAMPLE):

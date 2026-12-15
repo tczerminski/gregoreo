@@ -126,6 +126,32 @@ class Window:
             raise ValueError("a window holds at least one sample")
 
 
+# The edges that open a window at their sample: it holds that sample only.
+_OPENED = frozenset({_E.PENDING_ENTERED, _E.RESOLVING_ENTERED, _E.WINDOW_RESTARTED})
+
+
+def check_window(edge: PhaseEdge, before: ThresholdPhase, window: Window | None) -> None:
+    """The window rule: which window an edge out of `before` records.
+    ValueError for any other.
+
+    An opened one (PENDING_ENTERED, RESOLVING_ENTERED, WINDOW_RESTARTED)
+    holds its sample only, a count of 1; every edge has a window but a
+    DROPPED out of FIRING, which has none (no window runs in FIRING).
+
+    Next to `edge_of`, as the second half of what makes a phase change
+    one that can happen. Both SeriesPhaseChanged and the audit's PhaseEntry
+    call it, so the rule lives in one place. Options were PhaseEntry
+    building a SeriesPhaseChanged with a placeholder series to borrow its
+    checks (a value that means nothing, made only to be thrown away) or a
+    copy of the rule in each (two to keep in step).
+    """
+    out_of_firing = edge is PhaseEdge.DROPPED and before is ThresholdPhase.FIRING
+    if (window is None) is not out_of_firing:
+        raise ValueError(f"{edge.name} out of {before.name} has the wrong window")
+    if edge in _OPENED and window.count != 1:
+        raise ValueError(f"{edge.name} opens a window with its first sample only")
+
+
 # Explicit codes, as for CheckState (checks/base.py): not the enum's order,
 # so renaming or reordering a member keeps the meaning of stored bytes. One
 # table for every format that writes a phase (the state codec today), so two
