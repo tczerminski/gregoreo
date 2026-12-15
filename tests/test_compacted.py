@@ -13,7 +13,7 @@ import struct
 from compression import zstd
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo import open_memory_store
@@ -33,9 +33,17 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.checks import CheckState, ThresholdCheck
-from gregoreo.infrastructure import compacted
-from gregoreo.infrastructure.column_codec import encode_block, varint
+from gregoreo.domain.checks import (
+    AlertChanged,
+    Cause,
+    CheckState,
+    SeriesPhaseChanged,
+    ThresholdCheck,
+    ThresholdPhase,
+)
+from gregoreo.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
+from gregoreo.infrastructure import compacted, decision_codec
+from gregoreo.infrastructure.column_codec import encode_block, read_varint, varint
 from gregoreo.infrastructure.compacted import (
     COL_RECORD_TARGET,
     MAX_BLOCK_SAMPLES,
@@ -63,6 +71,7 @@ from gregoreo.infrastructure.tenant_log import (
     segment_name,
 )
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from tests.hypothesis_profiles import examples
 
 LOG = bytes(range(16))
 _U64 = 2**64
@@ -1086,3 +1095,237 @@ def test_skim_refuses_a_record_too_big_to_be_one():
     streams[RecordType.COL_FRAME] = bytes([RecordType.EVENTS]) + varint(3000) + b"\x01" * 3000
     with pytest.raises(WalCorrupted, match="rebuilt record of 75000"):
         compacted.skim(_assemble(head, blocks, streams))
+
+
+# --- decisions: entries of their sample's record, carried by RECORDS ---------------
+#
+# A check's decisions (SeriesPhaseChanged, AlertChanged) are entries of the
+# EVENTS record of the sample that caused them, each with BACK, the bytes
+# back to that sample's entry (docs/adr/0049). In a `.col` they are items of
+# RECORDS like any other non-sample entry, TYPE byte included, and FRAME
+# says 0 for each. Read alone (event_log.decode_entry), each still names its
+# cause: its own LSN less BACK. The segments are written by the log's own
+# encoder (TenantLog.encode, the WAL's), never taken from a `.col`.
+
+_V1, _V2 = "0123456789abcdef", "fedcba9876543210"
+_P_OK, _P_PENDING, _P_FIRING, _P_RESOLVING = (
+    ThresholdPhase.OK,
+    ThresholdPhase.PENDING,
+    ThresholdPhase.FIRING,
+    ThresholdPhase.RESOLVING,
+)
+_DECISION = (SeriesPhaseChanged, AlertChanged)
+
+
+def _fired(series: int, check: str = "cpu_high", version: str = _V1) -> SeriesPhaseChanged:
+    return SeriesPhaseChanged(
+        check, version, SeriesId(series), _P_PENDING, _P_FIRING, Window(980, 3)
+    )
+
+
+def _alert_fired(series: int, check: str = "cpu_high", version: str = _V1) -> AlertChanged:
+    return AlertChanged(
+        check, version, Labels.of({"dc": "x"}), SeriesId(series), CheckState.OK, CheckState.FIRING
+    )
+
+
+def _entered(series: int, check: str, version: str = _V1) -> SeriesPhaseChanged:
+    return SeriesPhaseChanged(check, version, SeriesId(series), _P_OK, _P_PENDING, Window(1_000, 1))
+
+
+# A closed segment's steps whose records hold decisions: several on one
+# sample (two identities, one of them with its alert change), one after a
+# definition's sample, a fact between, and the segment's last sample decided
+# too.
+_DECIDED_STEPS = [
+    [
+        [
+            SeriesDefined(SeriesId(0), Labels.of({"__name__": "s0"})),
+            *_sample(0, 1_000, 97.5),
+            _fired(0),
+            _alert_fired(0),
+            _entered(0, "disk_full"),
+        ],
+        _sample(1, 1_000, 1.0),
+        [*_sample(1, 1_010, 2.0), _entered(1, "cpu_high", _V2)],
+    ],
+    ConfigApplied("sha", ("a@1",), 5),
+    [_sample(0, 1_020, 3.0), [*_sample(0, 1_030, 4.0), _fired(0, "zz")]],
+]
+
+
+def _decided_segment() -> list[tuple[int, int, bytes]]:
+    return _closed_segment(_DECIDED_STEPS)
+
+
+def _decided_in(records) -> list:
+    """Each decision of the segment's records with the LSN of the sample
+    entry before it in its record: the WAL's own decoder, not a `.col`."""
+    out = []
+    for lsn, rtype, payload in records:
+        if rtype != RecordType.EVENTS:
+            continue
+        sample = None
+        for entry in decode_record(lsn, rtype, payload):
+            if isinstance(entry.event, SampleAppended):
+                sample = entry.lsn
+            elif isinstance(entry.event, _DECISION):
+                out.append((entry, sample))
+    return out
+
+
+def test_a_segment_with_decisions_expands_byte_for_byte():
+    records = _decided_segment()
+    decided = _decided_in(records)
+    assert len(decided) == 5  # the segment holds what the steps wrote
+    col = _compacted(records)
+    assert list(expand(col)) == records
+    assert is_complete(col)
+    # Each decision is one item of RECORDS, its TYPE byte included, as the
+    # log writes it: TYPE, then the codec's entry with BACK to its sample.
+    written = [
+        bytes([3 if isinstance(r.event, SeriesPhaseChanged) else 4])
+        + decision_codec.encode(r.event, r.lsn - sample)
+        for r, sample in decided
+    ]
+    _, _, streams = _sections(col)
+    entries = [item for item, entry in _items(streams) if entry]
+    assert [i for i in entries if i[0] in (3, 4)] == written
+
+
+def _items(streams) -> list[tuple[bytes, bool]]:
+    """RECORDS' items, each with whether it is an entry of an EVENTS record
+    (FRAME's code 0) or a whole record's payload, read by the format's
+    layout (compacted.py's docstring)."""
+    stream, frame = streams[RecordType.COL_RECORDS], streams[RecordType.COL_FRAME]
+    items, item_at, frame_at = [], 0, 0
+
+    def take(entry: bool) -> None:
+        nonlocal item_at
+        length, item_at = read_varint(stream, item_at)
+        items.append((stream[item_at : item_at + length], entry))
+        item_at += length
+
+    while frame_at < len(frame):
+        rtype, frame_at = frame[frame_at], frame_at + 1
+        if rtype != RecordType.EVENTS:
+            take(False)
+            continue
+        count, frame_at = read_varint(frame, frame_at)
+        for _ in range(count):
+            code, frame_at = read_varint(frame, frame_at)
+            if code == 0:
+                take(True)
+    assert item_at == len(stream)
+    return items
+
+
+def test_skim_yields_decisions_with_their_cause():
+    records = _decided_segment()
+    skimmed = compacted.skim(_compacted(records)).events
+    decisions = [r for r in skimmed if isinstance(r.event, _DECISION)]
+    # Each at its LSN, its cause the LSN of its sample's entry.
+    assert decisions == [r for r, _ in _decided_in(records)]
+    assert [r.cause for r in decisions] == [sample for _, sample in _decided_in(records)]
+    assert all(r.cause is not None and r.cause < r.lsn for r in decisions)
+    # And beside them, the rest of what the segment holds, as expand says it.
+    assert skimmed == _expanded_answer(records)
+
+
+def test_a_col_refuses_a_decision_caused_before_the_log_s_start():
+    # Read alone, a decision's cause is its LSN less BACK; one before LSN 0
+    # names a sample no log holds. Forged in RECORDS, every hash but the
+    # chain's made right: skim, which reads entries alone and checks no
+    # chain, refuses it there.
+    records = _decided_segment()
+    col = _compacted(records)
+    head, blocks, streams = _sections(col)
+    stream = streams[RecordType.COL_RECORDS]
+    compacted.skim(_assemble(head, blocks, streams))  # the control, reassembled, reads
+    first, sample = _decided_in(records)[0]
+    assert first.lsn < 0xFFFF  # so a BACK of 0xFFFF lands before LSN 0
+    item = bytes([3]) + decision_codec.encode(first.event, first.lsn - sample)
+    forged = bytes([3]) + decision_codec.encode(first.event, 0xFFFF)
+    assert stream.count(item) == 1
+    streams[RecordType.COL_RECORDS] = stream.replace(item, forged)
+    damaged = _assemble(head, blocks, streams)
+    with pytest.raises(WalCorrupted, match="before the log's start"):
+        compacted.skim(damaged)
+    with pytest.raises(WalCorrupted):
+        list(expand(damaged))
+
+
+# The property: any segment of samples, definitions, facts and decisions,
+# compacted, expands to its records byte for byte, and skims to what they
+# say. Biased toward the cases a decision's place makes rare: several
+# decisions on one sample, and a decision on the segment's last sample
+# (its record the last the frame rebuilds, the decisions its last items).
+
+_IDENTITIES = [("cpu_high", _V1), ("cpu_high", _V2), ("disk_full", _V1), ("é", "1")]
+_SAMPLE_MOVES = [
+    (frm, to, edge) for (frm, to, cause), edge in TRANSITIONS.items() if cause is Cause.SAMPLE
+]
+_OPENS = {PhaseEdge.PENDING_ENTERED, PhaseEdge.RESOLVING_ENTERED, PhaseEdge.WINDOW_RESTARTED}
+_CROSSES = {
+    PhaseEdge.FIRED: (CheckState.OK, CheckState.FIRING),
+    PhaseEdge.RESOLVED: (CheckState.FIRING, CheckState.OK),
+}
+_GROUP = st.dictionaries(
+    st.sampled_from(["dc", "host"]), st.text(min_size=1, max_size=3), max_size=2
+).map(Labels.of)
+
+
+@st.composite
+def _decisions(draw, series: int) -> list:
+    """A sample's decisions in their canonical order: identities ascending,
+    each a phase change, then its alert change when the move crosses FIRING."""
+    n = draw(st.sampled_from([1, 2, 2, 3, 4]))  # mostly several
+    identities = sorted(draw(st.permutations(_IDENTITIES))[:n])
+    out = []
+    for check, version in identities:
+        frm, to, edge = draw(st.sampled_from(_SAMPLE_MOVES))
+        count = 1 if edge in _OPENS else draw(st.sampled_from([1, 2, 2**32 - 1]))
+        window = Window(draw(st.sampled_from([0, 980, _U64 - 1])), count)
+        out.append(SeriesPhaseChanged(check, version, SeriesId(series), frm, to, window))
+        if edge in _CROSSES and draw(st.booleans()):
+            alert_from, alert_to = _CROSSES[edge]
+            group = draw(_GROUP)
+            out.append(AlertChanged(check, version, group, SeriesId(series), alert_from, alert_to))
+    return out
+
+
+@st.composite
+def _decided(draw) -> list:
+    series = draw(_SERIES)
+    head = []
+    if draw(st.booleans()):
+        head = [SeriesDefined(SeriesId(series), Labels.of({"__name__": f"s{series}"}))]
+    sample = _sample(series, draw(_TIMESTAMPS), draw(_VALUES))
+    return [*head, *sample, *draw(_decisions(series))]
+
+
+_UNITS = st.one_of(_decided(), _decided(), _SAMPLE_EVENTS, _DEFINITION_EVENTS, _HA_EVENTS)
+
+
+@st.composite
+def _steps_with_decisions(draw) -> list:
+    steps = draw(st.lists(st.lists(_UNITS, min_size=1, max_size=5) | _FACTS, max_size=6))
+    if not steps or draw(st.booleans()):
+        steps.append([draw(_decided())])  # the segment's last sample decided
+    units = [unit for step in steps if isinstance(step, list) for unit in step]
+    per_sample = [sum(isinstance(e, _DECISION) for e in unit) for unit in units]
+    last = steps[-1]
+    last_decided = isinstance(last, list) and isinstance(last[-1][-1], _DECISION)
+    event(f"a decision on the segment's last sample: {last_decided}")
+    event(f"several decisions on one sample: {any(n > 1 for n in per_sample)}")
+    event(f"an alert change: {any(isinstance(e, AlertChanged) for u in units for e in u)}")
+    return _in_time_order(steps)
+
+
+@settings(deadline=None, max_examples=examples(60))
+@given(_steps_with_decisions())
+def test_a_segment_with_decisions_expands_and_skims_as_its_records_say(steps):
+    records = _closed_segment(steps)
+    col = _compacted(records)
+    assert list(expand(col)) == records
+    assert compacted.skim(col).events == _expanded_answer(records)

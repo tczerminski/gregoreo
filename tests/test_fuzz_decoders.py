@@ -105,6 +105,7 @@ from gregoreo.infrastructure.column_codec import (
     encode_block,
     encode_timestamps,
     encode_values,
+    varint,
 )
 from gregoreo.infrastructure.compacted import (
     _encode_index,
@@ -175,14 +176,19 @@ from tests.hypothesis_profiles import examples
 from tests.rw_reference import encode_write_request
 from tests.stores import open_disk_store
 from tests.test_compacted import (
+    _DECIDED_STEPS,
     LOG,
+    _assemble,
     _closed_segment,
+    _decided_in,
     _defined,
     _expanded_answer,
+    _items,
     _on_medium,
     _reseal,
     _sample,
     _seal,
+    _sections,
 )
 from tests.test_query_http import serving
 
@@ -2454,9 +2460,9 @@ def _col_exact_or_refused(col) -> None:
             assert zstd.decompress(again) == zstd.decompress(block[12:])
 
 
-def _damaged_col(data) -> list[tuple[int, int, bytes]]:
-    """A real `.col`, one record damaged and mostly sealed again (see above)."""
-    col = list(data.draw(st.sampled_from(_real_cols())))
+def _damaged_col(data, cols=_real_cols) -> list[tuple[int, int, bytes]]:
+    """A real `.col` of `cols()`, one record damaged and mostly sealed again (see above)."""
+    col = list(data.draw(st.sampled_from(cols())))
     at = data.draw(st.integers(0, len(col) - 1))
     offset, rtype, payload = col[at]
     match data.draw(st.sampled_from(["bytes", "under zstd", "type", "drop", "copy"])):
@@ -2517,6 +2523,20 @@ def test_a_damaged_col_expands_exactly_or_is_corruption(data):
     _col_exact_or_refused(_damaged_col(data))
 
 
+@functools.cache
+def _decided_cols() -> tuple[tuple[tuple[int, int, bytes], ...], ...]:
+    """The `.col` of a segment whose records hold decisions: several on one
+    sample, and on its last sample (tests/test_compacted.py). Built when a
+    test runs, not when this module is collected."""
+    return (tuple(_on_medium(build(LOG, 0, _closed_segment(_DECIDED_STEPS)).records)),)
+
+
+@settings(deadline=None)
+@given(st.data())
+def test_a_damaged_col_with_decisions_expands_exactly_or_is_corruption(data):
+    _col_exact_or_refused(_damaged_col(data, _decided_cols))
+
+
 @settings(deadline=None)
 @given(st.lists(st.tuples(_COL_TYPES, st.binary(max_size=48)), max_size=8), st.booleans())
 def test_any_col_records_expand_exactly_or_are_corruption(records, sealed):
@@ -2524,6 +2544,95 @@ def test_any_col_records_expand_exactly_or_are_corruption(records, sealed):
     if sealed and is_complete(col) and len(col[-1][2]) >= 32:
         col = _reseal(col)
     _col_exact_or_refused(col)
+
+
+# A `.col` whose RECORDS hold one decision item damaged, every hash but the
+# chain's made right. expand refuses it whatever the damage: an item that
+# still decodes rebuilds other bytes than the segment's, which its chain
+# hash refuses. skim reads each entry alone and checks no chain: it refuses
+# what no entry alone can hold, and may read the rest (a BACK one off reads
+# as a cause one byte off; the physical hash guards the pairing).
+_ITEM_DAMAGE = [
+    "back 0",
+    "cause before the log's start",
+    "back off by one",
+    "count 0",
+    "unknown type",
+    "phase and alert swapped",
+    "truncated",
+    "trailing byte",
+    "check not UTF-8",
+    "a sample instead",
+    "byte flipped",
+]
+_ITEM_ALWAYS_REFUSED = frozenset(_ITEM_DAMAGE) - {
+    "back off by one",
+    "phase and alert swapped",
+    "byte flipped",
+}
+
+
+@settings(deadline=None, max_examples=examples(200))
+@given(st.data())
+def test_a_col_whose_records_hold_a_damaged_decision_is_refused(data):
+    records = _closed_segment(_DECIDED_STEPS)
+    head, blocks, streams = _sections(list(_decided_cols()[0]))
+    items = _items(streams)
+    decisions = [i for i, (item, entry) in enumerate(items) if entry and item[0] in (3, 4)]
+    items = [item for item, _ in items]
+    decided = _decided_in(records)
+    assert len(decisions) == len(decided)
+    k = data.draw(st.integers(0, len(decisions) - 1), label="decision")
+    at, (entry, _) = decisions[k], decided[k]
+    item = bytearray(items[at])
+    # A phase change: TYPE|BACK u16|SERIES_ID u64|FROM|TO|SINCE u64|COUNT u32|CHECK.
+    # An alert change: TYPE|BACK u16|SERIES_ID u64|FROM|TO|CHECK.
+    check_at = 1 + 2 + 8 + 2 + (12 if item[0] == 3 else 0)
+    how = data.draw(st.sampled_from(_ITEM_DAMAGE), label="damage")
+    match how:
+        case "back 0":
+            item[1:3] = struct.pack("<H", 0)
+        case "cause before the log's start":
+            item[1:3] = struct.pack("<H", entry.lsn + 1)
+        case "back off by one":
+            (back,) = struct.unpack_from("<H", item, 1)
+            item[1:3] = struct.pack("<H", back + data.draw(st.sampled_from([-1, 1])))
+        case "count 0" if item[0] == 3:
+            item[21:25] = struct.pack("<I", 0)
+        case "count 0":
+            how = "none"
+        case "unknown type":
+            item[0] = data.draw(st.sampled_from([0x05, 0x09, 0xFF]))
+        case "phase and alert swapped":
+            item[0] ^= 3 ^ 4
+        case "truncated":
+            del item[data.draw(st.integers(1, len(item) - 1)) :]
+        case "trailing byte":
+            item.append(0)
+        case "check not UTF-8":
+            item[check_at + 2] = 0xFF
+        case "a sample instead":
+            item = bytearray(b"\x00" + struct.pack("<QQd", entry.event.series_id, 1, 1.0))
+        case "byte flipped":
+            flip = data.draw(st.integers(0, len(item) - 1), label="flip at")
+            item[flip] ^= data.draw(st.integers(1, 255), label="xor")
+    event(f"damage: {how}")
+    event(f"decision: {type(entry.event).__name__}")
+    if how == "none":
+        return
+    items[at] = bytes(item)
+    streams[RecordType.COL_RECORDS] = b"".join(varint(len(i)) + i for i in items)
+    damaged = _assemble(head, blocks, streams)
+    with pytest.raises(WalCorrupted):
+        list(expand(damaged))
+    try:
+        skim(damaged)
+    except WalCorrupted:
+        event("skim refused")
+    else:
+        event("skim read it")
+        assert how not in _ITEM_ALWAYS_REFUSED, how
+    _col_exact_or_refused(damaged)
 
 
 # The selective read (the read API, tests/test_read_series.py): a damaged

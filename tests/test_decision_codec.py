@@ -625,3 +625,16 @@ def test_decode_entry_reads_one_alone():
     for i, want in expected.items():
         item = encoded.data[bounds[i] : bounds[i + 1]]
         assert decode_entry(want.lsn, item) == want
+
+
+@pytest.mark.parametrize("entry", [phase_entry(), alert_entry()], ids=["phase", "alert"])
+def test_decode_entry_refuses_a_cause_before_the_log_s_start(entry):
+    # Read alone, a decision's cause is its LSN less BACK. A cause at LSN 0
+    # is the log's first byte; one below it names a sample no log holds,
+    # and no writer puts an entry there.
+    from gregoreo.infrastructure.event_log import decode_entry
+
+    (back,) = struct.unpack_from("<H", entry, 1)
+    assert decode_entry(back, entry).cause == 0  # the control: the cause at LSN 0
+    with pytest.raises(WalCorrupted, match="before the log's start"):
+        decode_entry(back - 1, entry)

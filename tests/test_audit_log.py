@@ -1618,6 +1618,8 @@ def test_a_drop_s_phase_change_is_audited_with_its_drop_and_the_series_labels():
         encode_entry(Audited(4096, change, drop=drop))
     with pytest.raises(ValueError):  # exactly the dropped series' labels
         encode_entry(Audited(4096, change, labels=(_SERIES, _SERIES), drop=drop))
+    # Its time is the drop's `at`: a sample's time, handed over too, is not read.
+    assert encode_entry(Audited(4096, change, labels=(_SERIES,), drop=drop, timestamp=1)) == entry
 
 
 @pytest.mark.parametrize("group", [Labels(()), Labels.of({"host": "a"})])
