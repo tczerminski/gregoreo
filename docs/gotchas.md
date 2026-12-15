@@ -235,6 +235,23 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** `Deciding` in `gregoreo/application/deciding.py`,
   `append_batch` in `gregoreo/application/store.py`.
 
+### A WAL can hold decisions the audit never shows
+
+- **You might expect:** every recorded `SeriesPhaseChanged` and
+  `AlertChanged` in the WAL to be in the audit too.
+- **What happens:** a check whose `apply` raises at a sample is quarantined
+  there, but its decisions for the batch's later samples were decided
+  before the write and are durable already. They stay in the WAL, *inert*:
+  not compared, not audited, given to no projection, live and after a
+  restart alike. The audit and the explorer keep the check's alerts as the
+  quarantine froze them.
+- **Why:** a quarantined check is frozen; an audit that said its alert
+  resolved would contradict the store, which holds it firing. Only a check
+  whose tentative side and `apply` disagree gets here, which the check
+  contract forbids.
+- **Where:** `inert` in `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
 ### A start whose replay decides other than the log recorded stops
 
 - **You might expect:** a replay rebuilds a check's decisions and goes on.

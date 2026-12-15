@@ -94,8 +94,11 @@ Option 4.
   batch's later samples as if it never was. Options were undoing the
   check's whole batch (its earlier units are encoded) or this. Cost: what
   the raising batch left open (a definition written before the raise) stays
-  until a later definition of that series overwrites it; nothing reads it
-  before.
+  for the rest of the batch, unread: the registry may reuse the refused
+  series' ID, but a series defined in the batch goes only to the checks
+  that observe it, and each of those defines it afresh; a check that
+  doesn't observe it is never asked about that ID. The overlay dies with
+  the batch.
 - **Two orders for one sample's decisions.** The WAL orders them by the
   tuple `(check, version)`, the audit by the string `check@version`; the
   two differ for names one of which extends the other (`"a" < "a-b"`, but
@@ -110,6 +113,18 @@ Option 4.
   is skipped by the audit's append, which drops anything at or below its
   last SOURCE_LSN. Options were auditing a decision at its own LSN (an
   entry that no longer sits with the sample that explains it) or this.
+- **A decision recorded after its check was quarantined is inert.** A
+  sample's decisions are decided before the write, so they can't know that
+  `apply` will raise at an earlier sample of the same batch, and once the
+  record is durable they can't be unwritten. A decision whose check was
+  quarantined at or before its sample stays in the WAL and is nothing
+  else: not compared, not audited, given to no projection, live and on
+  replay alike. A quarantined check is frozen with its open alerts, and the
+  audit must not say one resolved while the store holds it firing. Only a
+  check whose tentative side and `apply` disagree gets here, which the
+  check contract forbids. Options were also refusing such entries in the
+  decoders, or flagging them for readers (more code, for no reader that
+  needs it), or this. Cost: dead bytes in the WAL for a broken check.
 - **Which decisions are compared.** Those of an identity that is applied
   and whose history is continuous with the one that recorded: past the
   last `ConfigApplied` (in the retained log) that left the identity out.

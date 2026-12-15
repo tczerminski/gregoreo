@@ -12,6 +12,7 @@ from gregoreo.application.deciding import (
     audit_order,
     closings,
     compared,
+    inert,
     refuse,
 )
 from gregoreo.application.delivery import Notifier, Silent, delivery_order, identity_of
@@ -468,10 +469,8 @@ class TimeSeriesStore:
         # order: Problems has them, the others get them in order (_record).
         self._queued: list[Recorded[DomainEvent]] = []
         self._salvaged: list[AlertTransition] = []  # from quarantined checks, not yet drained
-        # docs/adr/0049. Recorded decisions held to those apply decides again,
-        # live and on replay (_dispatch), and the audit's entries the
-        # dispatches made of them and of a drop's phase closings, for the
-        # write's audit (_audit) or recovery's catch-up.
+        # docs/adr/0049. Recorded decisions held to apply's (_dispatch), and the
+        # audit entries made of them and of drops' closings (_audit, catch-up).
         self._ledger = DecisionLedger()
         self._made: list[Audited] = []
         # Series -> the projections its samples go to, in projection order.
@@ -1831,15 +1830,16 @@ class TimeSeriesStore:
                         self._quarantine(projection, entry, error)
                 refuse(*self._ledger.applied(entry, decided))
             case SeriesPhaseChanged() | AlertChanged():
-                # docs/adr/0049. A recorded decision, right after its sample:
+                # docs/adr/0049. A recorded decision not inert (deciding.inert):
                 # held to what apply just decided again, audited at its sample,
                 # and, as the problem facts below, to every projection that is
                 # neither an Observer nor a check. Not to a check: it decides
                 # its own, and one that read another's could decide by it.
-                refuse(self._ledger.recorded(entry))
-                labels = self._registry.labels_of(entry.event.series_id)
-                self._made.append(self._ledger.fact(entry, labels))  # type: ignore[arg-type]
-                self._apply_to(entry, self._bystanders())
+                if not inert(entry, self._quarantined):  # type: ignore[arg-type]
+                    refuse(self._ledger.recorded(entry))
+                    labels = self._registry.labels_of(entry.event.series_id)
+                    self._made.append(self._ledger.fact(entry, labels))  # type: ignore[arg-type]
+                    self._apply_to(entry, self._bystanders())
             case SeriesDefined(series_id, labels):
                 route = []
                 for projection in tuple(self._projections):

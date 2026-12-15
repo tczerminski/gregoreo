@@ -16,6 +16,7 @@ The store keeps the wiring; what a decision is in the audit (`fact`,
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from gregoreo.domain import Labels, Projection, Recorded, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.domain.audit import Audited, DecidingSample
@@ -112,9 +113,13 @@ class Deciding:
         # check's decisions too, or the write and every replay mismatch.
         # What the raising batch left open (a definition written before
         # decide raised) is not taken back: its entry is the refused
-        # series', which a later define overwrites, and nothing reads it
-        # before. Options were reverting it too (code no test can tell
-        # from this) or this; the cost is a stale entry until then.
+        # series', and nothing reads it. The registry may reuse that series
+        # ID in the batch, but a define the check doesn't observe writes
+        # nothing over it, so what keeps it unread is the route: a series
+        # defined in the batch goes only to the checks that observe it
+        # (_observes), and a check that does defines it afresh. The batch,
+        # stale entry included, dies with the batch. Options were reverting
+        # it too (code no test can tell from this) or this.
         for check, _ in self._raised.pop(sample, []):  # type: ignore[arg-type]
             self._silent.discard(id(check))
         if defined is not None:
@@ -210,6 +215,39 @@ class DecisionLedger:
             sample=DecidingSample(labels, sample.value),
             timestamp=sample.timestamp,
         )
+
+
+class Stopped(Protocol):
+    """A projection out of dispatch from `lsn` on (the store's Quarantine)."""
+
+    @property
+    def projection(self) -> Projection: ...
+    @property
+    def lsn(self) -> int: ...
+
+
+def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
+    """Whether a recorded decision is inert (docs/adr/0049): its check was
+    quarantined at or before the sample that caused it. An inert decision
+    stays in the WAL and is nothing else: not compared, not audited, given
+    to no projection."""
+    # Decided before the write, a sample's decisions can't know that apply
+    # will raise at an earlier sample of the same batch; once the record is
+    # durable they can't be unwritten either. A quarantined check is frozen,
+    # its open alerts with it, so its decisions past that point must not
+    # reach the audit (which would say an alert resolved that the store
+    # holds firing) nor a projection. Only a check whose tentative side and
+    # apply disagree gets here, which the check contract forbids. Options
+    # were also refusing such an entry in the decoders or flagging it for
+    # readers (more code, for no reader that needs it) or this. Cost: dead
+    # bytes in the WAL for a broken check. Live, the quarantine is in place
+    # by the time its decisions are dispatched; on replay, _obey has run.
+    identity = f"{entry.event.check}@{entry.event.version}"
+    assert entry.cause is not None  # a recorded decision always has its sample
+    return any(
+        getattr(q.projection, "identity", None) == identity and q.lsn <= entry.cause
+        for q in quarantined
+    )
 
 
 def compared(

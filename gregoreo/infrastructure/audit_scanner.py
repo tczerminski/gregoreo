@@ -100,8 +100,8 @@ class AuditScanner:
         # Imported here, not at the top: audit_log imports this module (its
         # recovery and reads scan with it), so a top-level import either way
         # is a cycle. Options were moving the audit's codec out of audit_log
-        # too (a far larger move, and every importer of the codec changes)
-        # or this.
+        # too, into a module of its own that audit_log re-exports (one more
+        # move commit, about 150 to 250 lines, no importer changes), or this.
         from gregoreo.infrastructure.audit_log import CHUNK, decode_audit_record, decode_write
 
         if rtype != RecordType.AUDIT:

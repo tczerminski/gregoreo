@@ -83,7 +83,9 @@ or not at all, with no second sync. Once the record is durable, `apply`
 decides the same again and changes the check, and the `DecisionLedger`
 holds the two to each other; replay does the same with what the log
 recorded. Only decisions a sample causes are recorded: a drop's closings
-and a config's announcements stay derived at their own record's LSN.
+and a config's announcements stay derived at their own record's LSN. A
+decision whose check `apply` quarantined at an earlier sample of the batch
+is inert: kept in the WAL, and nothing else.
 
 ```mermaid
 flowchart LR
@@ -108,6 +110,7 @@ flowchart LR
   check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy
   group --> transition[AlertTransition, cause = sample]:::event
   recorded --> ledger{{"after the write, and on replay: what apply decides again = what was recorded (DecisionLedger); a mismatch stops the store"}}:::policy
+  recorded --> inert{{"its check quarantined at or before the sample (apply raised earlier in the batch) → inert: kept in the WAL, not compared, not audited, to no projection"}}:::policy
   check --> ledger
   check -. raised .-> quarantine{{"a projection that raises is quarantined, the store goes on; a check also gets a CheckQuarantined fact (section 7)"}}:::policy
   transition --> pending[pending notifications]:::read
