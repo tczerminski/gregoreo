@@ -81,9 +81,9 @@ Option 4.
     there the comparison ends at the next entry dispatched instead, with
     the same outcome: a config applies no sample and forgets no labels; a
     check it keeps is quarantined at the sample as before, and one it
-    removes is skipped, as the fact would be out of force. A drop would take the
-    sample's labels, which the quarantine's cause names, and a later
-    sample would move the check past the state a quarantine at this
+    removes is skipped, as the fact would be out of force. A drop would
+    take the sample's labels, which the quarantine's cause names, and a
+    later sample would move the check past the state a quarantine at this
     sample keeps. Options were ending it when the next sample opens, after
     its checks applied it (both of those go wrong), or carrying the labels
     in the mismatch (fixes the first only). Cost: one check of every

@@ -164,12 +164,11 @@ class DecisionLedger:
     decided (`applied`), then hands it each recorded decision that follows
     the sample in the log (`recorded`), until the first entry that is not
     one of them ends it (`ended`; `close` at the end of a batch or of the
-    log). Compared in order, by `==`: the
-    canonical order is part of what was recorded, so a set would let a
-    reordered record through. An identity not among those that applied the
-    sample is not compared: before the hot tail, held until its snapshot,
-    warming up, quarantined or removed, its check decided nothing to hold
-    the record to.
+    log). Compared in order, by `==`: the canonical order is part of what
+    was recorded, so a set would let a reordered record through. An
+    identity not among those that applied the sample is not compared:
+    before the hot tail, held until its snapshot, warming up, quarantined
+    or removed, its check decided nothing to hold the record to.
     """
 
     def __init__(self) -> None:
@@ -179,8 +178,11 @@ class DecisionLedger:
     def applied(
         self, sample: Recorded[SampleAppended], decided: Mapping[str, list[Decision]]
     ) -> None:
-        """Open `sample`, decided as `decided` by identity. The previous sample's
-        comparison has ended already (`ended`, at this sample, or `close`)."""
+        """Open `sample`, decided as `decided` by identity.
+
+        Precondition: the caller has ended the previous sample with `ended`
+        (at this sample) or `close`. What that sample left unmatched is
+        overwritten here, unchecked."""
         self._sample, self._expected = sample, {i: list(d) for i, d in decided.items()}
 
     def recorded(self, entry: Recorded[Decision]) -> Mismatch | None:
