@@ -667,6 +667,20 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   file alone. It never deletes data it can't account for.
 - **Where:** ADR [0040](adr/0040-compacted-segments.md) ("Recovery").
 
+### A phase entry's series is not in its bytes
+
+- **You might expect:** `PhaseEntry.series` written in the audit body, as
+  its other fields are.
+- **What happens:** the body holds the series' labels once, in its cause:
+  the sample's labels or the dropped series'. `PhaseEntry` refuses a
+  `series` different from them (`ValueError`), so an entry built with
+  another one can't be encoded, and a decoded one always has its cause's.
+- **Why:** one encoding per fact. Two copies of the labels would be 20 to
+  200 bytes more per edge, and a body whose copies disagree would decode
+  to an entry that encodes back to other bytes.
+- **Where:** `PhaseEntry` in `gregoreo/domain/audit.py`,
+  `encode_phase_body` in `gregoreo/infrastructure/decision_codec.py`.
+
 ## Operations
 
 ### A corrupted log exits 65, and `ingest` won't repair it

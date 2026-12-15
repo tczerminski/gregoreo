@@ -69,6 +69,7 @@ from gregoreo.domain.audit import (
     HaConfigEntry,
     HaLeaderEntry,
     OperatorDropEntry,
+    PhaseEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TransitionEntry,
@@ -82,6 +83,13 @@ from gregoreo.domain.checks.base import (
     AlertTransition,
     Cause,
     CheckRemoved,
+)
+from gregoreo.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
+from gregoreo.infrastructure.decision_codec import (
+    alert_entry,
+    decode_phase_body,
+    encode_phase_body,
+    phase_entry,
 )
 from gregoreo.infrastructure.event_log import (
     _CODE_REASON,
@@ -134,6 +142,7 @@ class AuditKind(IntEnum):
     DELIVERY_FAILING = 10
     DELIVERY_RESTORED = 11
     SEGMENT_COMPACTED = 12
+    SERIES_PHASE_CHANGED = 13
 
 
 _FLAG = struct.Struct("<B")  # 0: the write ends in this record; 1: it goes on
@@ -156,6 +165,7 @@ _COUNT = struct.Struct("<I")
 _TTL = struct.Struct("<qIQQ")
 # HA_LEADER_CHANGED: the WAL's change payload, then the causing sample's
 # LABELS and VALUE (NaN kept bit for bit). HA_CONFIG_APPLIED: the WAL's payload.
+# SERIES_PHASE_CHANGED: decision_codec.py, with the decisions' WAL entries.
 # CHECK_QUARANTINED, DELIVERY_FAILING, DELIVERY_RESTORED: the WAL's payloads,
 # as the facts' own records hold them (event_log.py). Why the WAL's payload
 # and not an audit-only layout: each fact already names everything by labels
@@ -261,6 +271,8 @@ def _segment_compacted(audited: Audited) -> SegmentCompactedEntry:
 # (encode_entry), rather than being left out (docs/adr/0031).
 AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
     AlertTransition: _transition,
+    SeriesPhaseChanged: phase_entry,
+    AlertChanged: alert_entry,
     CheckRemoved: _check_removed,
     ConfigApplied: _config,
     SeriesDropped: _dropped,
@@ -290,6 +302,7 @@ def encode_entry(audited: Audited) -> AuditEntry:
 
 _KINDS: dict[type, AuditKind] = {
     TransitionEntry: AuditKind.TRANSITION,
+    PhaseEntry: AuditKind.SERIES_PHASE_CHANGED,
     CheckRemovedEntry: AuditKind.CHECK_REMOVED,
     ConfigEntry: AuditKind.CONFIG_APPLIED,
     OperatorDropEntry: AuditKind.SERIES_DROPPED_OPERATOR,
@@ -347,6 +360,8 @@ def _encode_body(entry: AuditEntry) -> bytes:
                     encode_labels(entry.drop.series),
                 ]
             return b"".join(parts)
+        case PhaseEntry():
+            return encode_phase_body(entry)
         case CheckRemovedEntry():
             return _encode_str(entry.check) + _encode_str(entry.version)
         case ConfigEntry():
@@ -380,7 +395,7 @@ def _encode_body(entry: AuditEntry) -> bytes:
             return encode_check_quarantined(entry.fact)
         case DeliveryFailingEntry():
             return encode_delivery_failing(entry.fact)
-        case DeliveryRestoredEntry():  # pragma: no branch (the thirteen kinds are every entry)
+        case DeliveryRestoredEntry():  # pragma: no branch (the fourteen kinds are every entry)
             return encode_delivery_restored(entry.fact)
 
 
@@ -391,6 +406,8 @@ def decode_body(kind: int, body: bytes, lsn: int) -> AuditEntry:
         match kind:
             case AuditKind.TRANSITION:
                 entry: AuditEntry = _decode_transition(body, lsn)
+            case AuditKind.SERIES_PHASE_CHANGED:
+                entry = decode_phase_body(body, lsn)
             case AuditKind.CHECK_REMOVED:
                 check, pos = _decode_str(body, 0)
                 version, pos = _decode_str(body, pos)
@@ -563,12 +580,18 @@ def decode_audit_header(rtype: int, payload: bytes) -> bytes:
 
 def _rank(entry: AuditEntry) -> tuple:
     """Where an entry goes among those of its SOURCE_LSN: the fact first, then the
-    decisions in the store's delivery order (closings, identity, group)."""
+    decisions in the store's delivery order: a removed check's closing, then
+    per identity its series' phase entries (by series), then its alert's
+    transitions (by group). Phase before transition because a series' edge
+    is what moves its group's alert (FIRED fires it, RESOLVED resolves it),
+    as the WAL records them (decision_codec.CanonicalOrder)."""
     match entry:
         case CheckRemovedEntry():
             return (1, 0, f"{entry.check}@{entry.version}", ())
+        case PhaseEntry():
+            return (1, 1, f"{entry.check}@{entry.version}", 0, entry.series.pairs)
         case TransitionEntry():
-            return (1, 1, f"{entry.check}@{entry.version}", entry.group.pairs)
+            return (1, 1, f"{entry.check}@{entry.version}", 1, entry.group.pairs)
     return (0,)
 
 
@@ -577,9 +600,9 @@ def _caused(decision: AuditEntry, fact: AuditEntry | None) -> bool:
     match decision:
         case CheckRemovedEntry() | TransitionEntry(cause=Cause.CONFIG):
             return isinstance(fact, ConfigEntry)
-        case TransitionEntry(cause=Cause.SAMPLE):
+        case TransitionEntry(cause=Cause.SAMPLE) | PhaseEntry(cause=Cause.SAMPLE):
             return fact is None
-    assert isinstance(decision, TransitionEntry) and decision.drop is not None
+    assert isinstance(decision, TransitionEntry | PhaseEntry) and decision.drop is not None
     if isinstance(fact, OperatorDropEntry):
         return decision.drop.reason is DropReason.OPERATOR and decision.drop.note == fact.note
     return isinstance(fact, TtlDropEntry) and decision.drop.reason is DropReason.TTL

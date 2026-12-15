@@ -305,6 +305,7 @@ replay, `ingest` compares each recomputed decision with the recorded one.
 flowchart LR
   facts[AlertTransition · CheckRemoved · ConfigApplied · SeriesDropped · RetentionForced · SegmentCompacted · Delivered · HaLeaderChanged · HaConfigApplied · CheckQuarantined · DeliveryFailing · DeliveryRestored]:::event --> keep{{"every domain event but raw data → audit, after the WAL, before the caller hears"}}:::policy
   escalated[Escalated]:::planned --> keep
+  decided[SeriesPhaseChanged · AlertChanged: a PhaseEntry, audit kind 13, and the alert's TransitionEntry, once the write path records them]:::planned -.-> keep
   keep --> auditlog[TenantLog: audit.log]:::aggregate
   crash{{"audit behind the WAL after a crash → derive again, append what it lacks"}}:::policy --> auditlog
   auditlog --> audit[audit]:::read
