@@ -14,6 +14,7 @@ from gregoreo.application.deciding import (
     compared,
     inert,
     mismatched,
+    wants,
 )
 from gregoreo.application.delivery import Notifier, Silent, delivery_order, identity_of
 from gregoreo.config import Retention
@@ -1754,7 +1755,7 @@ class TimeSeriesStore:
             try:
                 projection.apply(entry)
                 match entry.event:
-                    case SeriesDefined(series_id, labels) if _wants(projection, labels):
+                    case SeriesDefined(series_id, labels) if wants(projection, labels):
                         wanted[series_id] = labels
                     case SeriesDropped(series_ids):
                         # Gone, so no route to join (docs/adr/0030).
@@ -1846,7 +1847,7 @@ class TimeSeriesStore:
                     try:
                         projection.apply(entry)
                         self._touch(projection)
-                        if _wants(projection, labels):
+                        if wants(projection, labels):
                             route.append(projection)
                     except Exception as error:
                         self._quarantine(projection, entry, error)
@@ -2149,7 +2150,7 @@ class TimeSeriesStore:
         self._checks = [c for c in held.all_checks if id(c) in alive]
         self._check_ids = {id(c) for c in self._checks}
         self._routes = {
-            series_id: tuple(p for p in self._projections if _wants(p, series_labels))
+            series_id: tuple(p for p in self._projections if wants(p, series_labels))
             for series_id, series_labels in labels.items()
         }
         try:
@@ -2427,15 +2428,6 @@ class _Held:
 
 def _ignore(lsn: int) -> None:
     """on_durable's default: nobody is told."""
-
-
-def _wants(projection: Projection, labels: Labels) -> bool:
-    """Whether samples of a series with these labels go to the projection."""
-    # getattr, not isinstance(projection, Observer): isinstance against a
-    # runtime-checkable Protocol inspects every member on every call, and this
-    # runs for each projection on each new series (9,000 at once in a spike).
-    observes = getattr(projection, "observes", None)
-    return observes is None or observes(labels)
 
 
 def _cause(

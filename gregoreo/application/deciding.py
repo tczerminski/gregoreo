@@ -33,8 +33,8 @@ class Deciding:
     A series the store knows goes to the checks of its route, as its sample
     will after the write; one defined earlier in this batch has no route
     yet, so it goes to the checks that observe it (all of them for a check
-    with no `observes`, as `_wants` routes it in the store). Asking the same
-    question the store asks keeps the tentative route the applied one.
+    with no `observes`). Asking the store's own question (`wants`, which
+    routes its samples too) keeps the tentative route the applied one.
 
     Per sample the decisions come in the canonical order the log refuses
     any other in (decision_codec.CanonicalOrder): by `(check, version)`,
@@ -73,7 +73,7 @@ class Deciding:
                 case SeriesDefined(series_id):
                     defined = series_id
                     self._defined[series_id] = [
-                        c for c in self._checks.values() if _observes(c, labels)
+                        c for c in self._checks.values() if wants(c, labels)
                     ]
                 case SampleAppended(series_id, sample):
                     appended = event
@@ -117,7 +117,7 @@ class Deciding:
         # ID in the batch, but a define the check doesn't observe writes
         # nothing over it, so what keeps it unread is the route: a series
         # defined in the batch goes only to the checks that observe it
-        # (_observes), and a check that does defines it afresh. The batch,
+        # (wants), and a check that does defines it afresh. The batch,
         # stale entry included, dies with the batch. Options were reverting
         # it too (code no test can tell from this) or this.
         for check, _ in self._raised.pop(sample, []):  # type: ignore[arg-type]
@@ -136,8 +136,12 @@ class Deciding:
         return batch
 
 
-def _observes(check: Check, labels: Labels) -> bool:
-    observes = getattr(check, "observes", None)
+def wants(projection: Projection, labels: Labels) -> bool:
+    """Whether samples of a series with these labels go to the projection."""
+    # getattr, not isinstance(projection, Observer): isinstance against a
+    # runtime-checkable Protocol inspects every member on every call, and this
+    # runs for each projection on each new series (9,000 at once in a spike).
+    observes = getattr(projection, "observes", None)
     return observes is None or observes(labels)
 
 
