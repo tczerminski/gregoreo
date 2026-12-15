@@ -67,7 +67,18 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
     found = explained(data, config=tenant(hot(0.8)))
     old, new = f"hot@{hot().version}", f"hot@{hot(0.8).version}"
     drawn = episode_strip(found, 0, 10_000, 800)
-    bands = re.findall(r'<g class="band"><title>([^<]*)</title><rect [^>]*fill="([^"]*)"', drawn)
+    found = re.findall(
+        r'<g class="band"><title>([^<]*)</title><rect x="([^"]*)"[^>]*fill="([^"]*)"', drawn
+    )
+    # Along the axis (a hatched band is drawn apart from the plot, at a share
+    # of the strip's width: its hatch keeps its angle).
+    bands = [
+        (title, fill)
+        for _, title, fill in sorted(
+            (float(x[:-1]) * 8 if x.endswith("%") else float(x), title, fill)
+            for title, x, fill in found
+        )
+    ]
     assert [title.split(" · LSN")[0] for title, _ in bands] == [
         f"{old} · definition not recorded",
         new,
@@ -146,7 +157,11 @@ def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data):
     assert walls and all("placed" in title for title in walls)
     assert all("wall clock" in title or "(no clock)" in title for title in walls)
     assert any("config change" in title for title in walls)
-    assert re.search(r'<g class="mark wall"><title>[^<]*</title><line [^>]*stroke-dasharray', drawn)
+    # The tick under the icon, in the mark or in the SVG that places it.
+    assert re.search(
+        r'<g class="mark wall"><title>[^<]*</title>(?:<svg [^>]*>)?<line [^>]*stroke-dasharray',
+        drawn,
+    )
     timed = re.findall(r'<g class="mark"><title>([^<]*)</title>', drawn)
     assert timed and not any("placed" in title for title in timed)
     assert all("data clock" in title for title in timed)

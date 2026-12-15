@@ -99,15 +99,20 @@ class Segments(HTMLParser):
         self._depth = 0
         self._field: str | None = None
         self._word: str | None = None
+        self.layout: float | None = None
+        """The first viewBox's width seen: what a width in % is a share of."""
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
+        if tag == "svg" and self.layout is None and "viewbox" in values:
+            self.layout = float(values["viewbox"].split()[2])
         if tag == "text" and self._in is None and "data-seg" in values:
             self._word = values["data-seg"]
             self.words.setdefault(self._word, "")
         elif tag == "g" and "seg" in (values.get("class") or "").split():
             self._in = {"class": values["class"], "title": "", "text": "", "fill": None}
             self._in["width"] = None
+            self._in["x"] = None
             self._in["data-seg"] = values.get("data-seg")
             self._depth = 0
         elif self._in is not None:
@@ -118,6 +123,7 @@ class Segments(HTMLParser):
             if tag == "rect" and self._in["fill"] is None:
                 self._in["fill"] = values.get("fill")
                 self._in["width"] = values.get("width")
+                self._in["x"] = values.get("x")
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
@@ -147,9 +153,17 @@ def segments(svg: str) -> list[dict]:
     parser = Segments()
     parser.feed(svg)
     for seg in parser.found:
+        for name in ("x", "width"):
+            if (seg[name] or "").endswith("%"):
+                # A segment drawn at the page's size (a hatch keeps its angle):
+                # a share of the picture's width, in the picture's units.
+                assert parser.layout is not None, seg
+                seg[name] = f"{float(seg[name][:-1]) * parser.layout / 100:g}"
         key = seg.pop("data-seg")
         seg["text"] += parser.words.get(key, "") if key is not None else ""
-    return parser.found
+    # Along the axis, as a reader sees them: a segment drawn outside the
+    # stretched plot may come later in the markup than its neighbours.
+    return sorted(parser.found, key=lambda seg: float(seg.pop("x") or 0))
 
 
 _TAG = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)\b[^>]*?(/?)>")

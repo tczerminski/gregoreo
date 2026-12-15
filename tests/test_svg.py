@@ -248,22 +248,35 @@ def test_the_chart_labels_its_time_axis_in_data_time():
     assert "1970-01-01T00:00:00Z" in titles and "1970-01-02T00:00:00Z" in titles, titles
 
 
+def _segment(state: str, x: float, width: float, title: str) -> str:
+    """A segment on an 800-unit picture, its two parts as a picture holds them:
+    what is drawn (in the stretched plot) and what is said (its word, at the
+    page's size), joined."""
+    drawn, said = segment(state, x, 0, width, 18, title, key="k", of=800)
+    assert "<text" not in drawn, drawn  # a word never stretches with the plot
+    return f'<svg viewBox="0 0 800 18">{drawn}</svg>{said}'
+
+
 def test_a_segment_carries_its_word_or_its_glyph():
-    wide = segments(segment("firing", 0, 0, 200, 18, "LSN 3"))
-    narrow = segments(segment("firing", 0, 0, 10, 18, "LSN 3"))
+    wide = segments(_segment("firing", 0, 200, "LSN 3"))
+    glyph = svg.STATE_GLYPHS["firing"]
+    room = len(glyph) * svg.GLYPH_WIDTH + 4  # its glyph fits; "FIRING" does not
+    short = segments(_segment("firing", 0, room, "LSN 3"))
+    narrow = segments(_segment("firing", 0, 10, "LSN 3"))
     assert [(s["text"], s["title"]) for s in wide] == [("FIRING", "LSN 3")]
-    # Too narrow for its glyph (GLYPH_WIDTH and its margins): no text, a title.
+    assert [(s["text"], s["title"]) for s in short] == [(glyph, "LSN 3")]
+    # Too narrow for its glyph (svg.GLYPH_WIDTH and its margins): no text, a title.
     assert [(s["text"], s["title"]) for s in narrow] == [("", "LSN 3")]
-    hatched = segment("pending", 0, 0, 200, 18, "LSN 4")
+    hatched = _segment("pending", 0, 200, "LSN 4")
     assert 'fill="url(#hatch-pending)"' in hatched
     assert segments(hatched)[0]["text"] == "PENDING"
     assert f'fill="{BACKGROUND}"' in hatched  # the word's chip: no text on stripes
-    plain = segments(segment("removed", 0, 0, 200, 18, "LSN 5"))
+    plain = segments(_segment("removed", 0, 200, "LSN 5"))
     assert plain[0]["text"] == "removed"
-    unknown = segments(segment("someday", 0, 0, 2, 18, "LSN 6"))
+    unknown = segments(_segment("someday", 0, 2, "LSN 6"))
     assert (unknown[0]["text"], unknown[0]["title"]) == ("", "LSN 6")
-    assert segments(segment("someday", 0, 0, 200, 18, "LSN 6"))[0]["text"] == "someday"
-    assert 'width="1"' in segment("ok", 5, 0, 0, 18, "an instant")  # never invisible
+    assert segments(_segment("someday", 0, 200, "LSN 6"))[0]["text"] == "someday"
+    assert 'width="1"' in _segment("ok", 5, 0, "an instant")  # never invisible
 
 
 def test_every_hatched_state_has_its_pattern():

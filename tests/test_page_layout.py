@@ -17,7 +17,7 @@ the cards' `.cards`, and the rules that pick them.
 
 import re
 
-from tests.board_tools import Node, css_blocks, font_sizes, one, tree
+from tests.board_tools import Node, badges, css_blocks, font_sizes, one, tree
 from tests.test_status_board import (
     CSS,
     PHONE,
@@ -400,8 +400,12 @@ def test_a_wide_chart_and_its_strip_draw_their_text_and_marks_at_the_pages_size(
         for glyph in glyphs:
             scaled = [a.attrs["viewbox"] for a in _up_to(glyph, svg) if "viewbox" in a.attrs]
             assert scaled == [], (what, glyph.tag, glyph.attrs, scaled)
-            x = glyph.attrs.get("cx" if glyph.tag == "circle" else "x", "")
-            assert re.fullmatch(r"-?\d+(?:\.\d+)?%", x), (what, glyph.tag, glyph.attrs)
+            # Placed at a share of the picture's width: its own x, or the x
+            # of an SVG it is nested in (a place, not a scale: no viewBox).
+            places = [glyph.attrs.get("cx" if glyph.tag == "circle" else "x", "")]
+            places += [a.attrs.get("x", "") for a in _up_to(glyph, svg)[:-1] if a is not glyph]
+            shares = [p for p in places if re.fullmatch(r"-?\d+(?:\.\d+)?%", p)]
+            assert len(shares) == 1, (what, glyph.tag, glyph.attrs, places)
         sizes = font_sizes(svg)
         assert sizes and min(sizes) >= MIN_FONT and max(sizes) <= MAX_FONT, (what, sizes)
 
@@ -442,6 +446,8 @@ def test_a_wide_chart_and_its_strip_get_wider_not_taller(board):  # noqa: F811
                 shape.attrs,
             )
         for inner in svg.tagged("svg")[1:]:
+            if "viewbox" not in inner.attrs:
+                continue  # a place for a mark, not a scale (its glyphs: above)
             assert _stretched(inner), (what, inner.attrs)
             for shape in inner.walk():
                 if shape.attrs.get("stroke", "none") == "none":
@@ -607,3 +613,176 @@ def test_a_crumbs_link_reads_as_a_link_and_is_a_24_px_target(board):  # noqa: F8
                 sizes = [_font_px(v) for v in _declared(link, prop)]
                 assert sizes and min(s or 0 for s in sizes) >= TARGET, (link.attrs, prop, sizes)
     assert links
+
+
+# The strip's marks and hatches on a stretched plot.
+
+CENTRED = 1.0
+"""How far an icon's centre may stand from where it belongs, CSS px."""
+
+
+def test_an_event_icon_is_centred_on_its_fact_at_every_width(board):  # noqa: F811
+    """At 2560 px the ✓ at the FIRING → OK boundary stood about 10 px left of
+    it, and the bell right of the flame: each icon was placed by its left
+    edge, a share of the strip's width (`x - w/2` in its units), so its
+    centre missed by w/2 × (stretch - 1) px. At every scale a wide strip is
+    shown at, an icon's centre is on its fact's x (a decision and the
+    quarantine), and of two at one time the later is an icon's width right
+    of it, in px (the delivery): the nudge is the page's, not the plot's."""
+    from gregoreo.application.pages import CHART_WIDTH
+    from gregoreo.application.strips import episode_strip
+    from gregoreo.application.svg import plot_x
+    from tests.test_status_board import (
+        SCALES,
+        a_decision_its_delivery_and_a_quarantine,
+        event_marks,
+        fact_symbol,
+        mark_box,
+    )
+
+    e, t1, t2 = a_decision_its_delivery_and_a_quarantine(board)
+    start, end = t1 - 60_000, t2 + 60_000
+    strip = tree(episode_strip(e, start, end, CHART_WIDTH)).tagged("svg")[0]
+    x1, x2 = (plot_x(t, start, end, CHART_WIDTH) for t in (t1, t2))
+    decision = fact_symbol(e["facts"][0])
+    w = float(strip.attrs["font-size"])
+    for scale in SCALES:
+        centres = {
+            symbol: left + width / 2
+            for symbol, left, width, _ in (mark_box(m, scale) for m in event_marks(strip))
+        }
+        expected = {decision: x1 * scale, "mail": x1 * scale + w, "snowflake": x2 * scale}
+        assert centres.keys() == expected.keys(), centres
+        for symbol, x in expected.items():
+            assert abs(centres[symbol] - x) <= CENTRED, (scale, symbol, centres[symbol], x)
+
+
+def _pattern_fills(svg: Node) -> list[Node]:
+    """Every element of `svg` filled or stroked with a pattern (`url(#…)`)."""
+    patterns = {p.attrs.get("id") for p in svg.tagged("pattern")}
+    return [
+        n
+        for n in svg.walk()
+        if any(
+            (found := re.fullmatch(r"url\(#([\w-]+)\)", n.attrs.get(a, "")))
+            and found[1] in patterns
+            for a in ("fill", "stroke")
+        )
+    ]
+
+
+def test_no_hatch_is_stretched_with_the_plot(board):  # noqa: F811
+    """PENDING's and RESOLVING's hatches and the no-samples band's were filled
+    in the stretched plot (`preserveAspectRatio="none"`): on a wide screen
+    their 45° lines leaned flat and their spacing grew. On every page no
+    element filled with a pattern sits in an SVG that does not keep its
+    aspect, and every pattern's tile is in user space
+    (`patternUnits="userSpaceOnUse"`, never its box's): its lines keep
+    their angle and spacing at every width."""
+    from gregoreo.application.pages import CHART_WIDTH
+    from gregoreo.application.strips import episode_strip
+    from tests.test_strips import fixture_evidence
+
+    hatched = fixture_evidence(
+        ("ok", "pending", 100),
+        ("pending", "firing", 200),
+        ("firing", "resolving", 300),
+        ("resolving", "firing", 400),
+    )
+    # The board's pages (an open chart's no-samples band, the rows' strips)
+    # and a strip with PENDING and RESOLVING drawn.
+    pages = [*board.pages(), episode_strip(hatched, 0, 500, CHART_WIDTH)]
+    filled = 0
+    for html in pages:
+        root = tree(html)
+        for pattern in root.tagged("pattern"):
+            assert pattern.attrs.get("patternunits") == "userSpaceOnUse", pattern.attrs
+        for svg in root.tagged("svg"):
+            if svg.inside(lambda n: n.tag == "svg"):
+                continue  # a nested one: its outermost SVG reads it
+            for node in _pattern_fills(svg):
+                filled += 1
+                stretched = [
+                    a.attrs.get("class", "") or a.attrs.get("viewbox")
+                    for a in node.ancestors()
+                    if a.tag == "svg" and a.attrs.get("preserveaspectratio") == "none"
+                ]
+                assert stretched == [], (node.tag, node.attrs, stretched)
+    assert filled >= 3, filled
+
+
+# The strip's legend: states and events, each item a unit.
+
+ITEM_GAP = 12
+"""The least gap between two legend items, CSS px."""
+
+
+def _length(value: str) -> float:
+    """A length in CSS px at the page's font (px, em, rem; 0)."""
+    found = re.fullmatch(r"(-?\d*\.?\d+)(px|em|rem)?", value.strip())
+    assert found is not None, f"a length this test does not read: {value}"
+    unit = found[2] or "px"
+    return float(found[1]) * {"px": 1, "em": FONT, "rem": ROOT_FONT}[unit]
+
+
+def _column_gap(node: Node) -> float:
+    """The gap the stylesheet puts between `node`'s items, left to right."""
+    gaps = [_length(_tokens(v)[-1]) for v in _declared(node, "gap")]
+    gaps += [_length(v) for v in _declared(node, "column-gap")]
+    assert gaps, (node.attrs, "no gap")
+    return min(gaps)
+
+
+def _inner_gap(item: Node) -> float:
+    """The widest gap inside an item: its own gap, or its icon's right margin."""
+    inner = [_length(_tokens(v)[-1]) for v in _declared(item, "gap")]
+    for icon in item.tagged("svg"):
+        for value in _declared(icon, "margin"):
+            parts = _tokens(value)
+            inner.append(_length(parts[1] if len(parts) > 1 else parts[0]))
+        inner += [_length(v) for v in _declared(icon, "margin-right")]
+    return max(inner, default=0.0)
+
+
+def test_the_legend_is_states_then_events_each_item_a_unit_with_room_around_it(board):  # noqa: F811
+    """ "OK FIRING ⚡ decision: FIRING 🔕 delivery failing ✓ decision: OK" ran
+    together: one space between a label and the next icon. The legend is two
+    groups, `[data-legend-group="states"]` (the badges) then
+    `[data-legend-group="events"]` (the `[data-icon]` items), each a
+    wrapping flex row; an item never breaks inside itself (`white-space:
+    nowrap`), so a phone wraps whole items; between two items a gap of
+    ITEM_GAP px or more and at least twice the gap inside an item (its
+    icon's margin); between the groups a larger gap than between items,
+    or a separator (the events group's left border)."""
+    seen = 0
+    for alert in board.alerts:
+        legend = one(tree(alert["html"]).having("data-legend"), "legends")
+        groups = [g for g in legend.children if isinstance(g, Node)]
+        names = [g.attrs.get("data-legend-group") for g in groups]
+        assert names in (["states"], ["states", "events"]), names
+        assert badges(groups[0]) and len(badges(groups[0])) == len(badges(legend))
+        assert len(legend.having("data-icon")) == sum(
+            len(g.having("data-icon")) for g in groups[1:]
+        )
+        for node in (legend, *groups):
+            assert "flex" in _declared(node, "display"), (node.attrs, _declared(node, "display"))
+            assert "wrap" in _declared(node, "flex-wrap"), node.attrs
+        between = []
+        for group in groups:
+            items = [i for i in group.children if isinstance(i, Node)]
+            assert items, group.attrs
+            gap = _column_gap(group)
+            between.append(gap)
+            for item in items:
+                seen += 1
+                assert _declared(item, "white-space") == {"nowrap"}, item.attrs
+                assert gap >= max(ITEM_GAP, 2 * _inner_gap(item)), (item.attrs, gap)
+        if len(groups) == 2:
+            border = _declared(groups[1], "border-left") | _declared(
+                groups[1], "border-inline-start"
+            )
+            assert border or _column_gap(legend) > max(between), (
+                _column_gap(legend),
+                between,
+            )
+    assert seen

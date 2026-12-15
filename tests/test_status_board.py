@@ -57,12 +57,12 @@ from tests.board_tools import (
     Node,
     badges,
     charts,
-    coordinate,
     css_blocks,
     first_badge,
     font_sizes,
     icons,
     one,
+    placement,
     plotted,
     runs,
     segment_states,
@@ -968,13 +968,22 @@ def symbol_of(use: Node) -> str:
     return found[1]
 
 
-def mark_box(mark: Node) -> tuple[str, float, float, float]:
-    """An event mark's icon: its symbol, x, width and height. One `<use>` of the
-    sprite, no text glyph (⚠ and ✉ fell back to a symbol font at half the
-    height of ◆)."""
+SCALES = (672 / 800, 1.0, 2.0, 3.0)
+"""How far a wide strip is stretched: its 800 units shown from 672 px (a
+720 px screen less its gutters) to 2400 px (the page's cap). A phone's
+343 units are shown at 343 px or less."""
+
+
+def mark_box(mark: Node, scale: float = 1.0) -> tuple[str, float, float, float]:
+    """An event mark's icon: its symbol, its left edge in CSS px on its strip
+    shown `scale` times its own width (its share of the width scaled, its
+    offset in px not), its width and height. One `<use>` of the sprite, no
+    text glyph (⚠ and ✉ fell back to a symbol font at half the height of
+    ◆). At scale 1, px are the strip's own units."""
     [use] = mark.tagged("use")
     assert mark.tagged("text") == [], "an event mark is an icon, not a glyph"
-    box = (coordinate(use, "x"), float(use.attrs["width"]), float(use.attrs["height"]))
+    anchor, offset = placement(use, "x")
+    box = (anchor * scale + offset, float(use.attrs["width"]), float(use.attrs["height"]))
     return (symbol_of(use), *box)
 
 
@@ -1048,9 +1057,10 @@ def test_no_two_event_marks_overprint(board):
         said = [title for _, _, _, title, _ in events(e, placed(e), {})]
         for strip in strips(tree(alert["html"]).by_id("strip")):
             marks = event_marks(strip)
-            boxes = sorted(mark_box(m)[1:3] for m in marks)
-            for (x, w), (x_next, _) in zip(boxes, boxes[1:], strict=False):
-                assert x_next >= x + w - 0.05, (alert["check"], boxes)
+            for scale in SCALES:
+                boxes = sorted(mark_box(m, scale)[1:3] for m in marks)
+                for (x, w), (x_next, _) in zip(boxes, boxes[1:], strict=False):
+                    assert x_next >= x + w - 0.05, (alert["check"], scale, boxes)
             titles = [title_text(m) for m in marks]
             assert len(titles) == len(said)
             for title in said:
@@ -1058,11 +1068,12 @@ def test_no_two_event_marks_overprint(board):
 
 
 def assert_no_event_mark_clipped(strip: Node, said: str) -> None:
-    """Each event mark's icon lies inside its strip's viewBox."""
+    """Each event mark's icon lies inside its strip, at every scale it is shown at."""
     width = view_box(strip)[2]
     for mark in event_marks(strip):
-        _, x, w, _ = mark_box(mark)
-        assert x >= 0 and x + w <= width + 0.05, (said, x, w, width)
+        for scale in SCALES:
+            _, x, w, _ = mark_box(mark, scale)
+            assert x >= -0.05 and x + w <= width * scale + 0.05, (said, scale, x, w, width)
 
 
 def a_decision_its_delivery_and_a_quarantine(board) -> tuple[dict, int, int]:
@@ -1105,7 +1116,8 @@ def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board):
 
 
 def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board):
-    """A wall-clock fact's dashed tick is drawn at its icon's centre: x + w/2."""
+    """A wall-clock fact's dashed tick is drawn at its icon's centre, x + w/2,
+    at every scale the strip is shown at."""
     from gregoreo.application.pages import CHART_WIDTH
     from gregoreo.application.strips import episode_strip
 
@@ -1115,8 +1127,11 @@ def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board):
     assert len(walls) == 2  # the delivery and the quarantine
     for mark in walls:
         [line] = mark.tagged("line")
-        _, x, w, _ = mark_box(mark)
-        assert abs(coordinate(line, "x1") - (x + w / 2)) <= 0.05, (line.attrs, x, w)
+        anchor, offset = placement(line, "x1")
+        for scale in SCALES:
+            _, x, w, _ = mark_box(mark, scale)
+            tick = anchor * scale + offset
+            assert abs(tick - (x + w / 2)) <= 0.05, (scale, line.attrs, x, w)
         assert line.attrs["x1"] == line.attrs["x2"]
 
 

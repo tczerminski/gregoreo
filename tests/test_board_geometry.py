@@ -73,7 +73,7 @@ def segments(svg: Node) -> list[tuple[str, float, float, Node]]:
             continue
         [state] = [c[2:] for c in g.classes() if c.startswith("s-")]
         rect = g.tagged("rect")[0]
-        out.append((state, float(rect.attrs["x"]), float(rect.attrs["width"]), g))
+        out.append((state, coordinate(rect, "x"), coordinate(rect, "width"), g))
     return out
 
 
@@ -385,7 +385,7 @@ def test_an_open_alerts_line_that_ends_early_says_its_last_sample(board):  # noq
             assert re.search(rf"last sample {clock_text(t)} data", label.text()), label.text()
             band = one(bands, f"no-samples bands on {alert['check']}'s open chart")
             left, right = plot_edges(chart)
-            x0, width = float(band.attrs["x"]), float(band.attrs["width"])
+            x0, width = coordinate(band, "x"), coordinate(band, "width")
             assert abs(x0 - x) <= TOLERANCE, (x0, x)
             assert abs(x0 + width - right) <= TOLERANCE, (x0 + width, right)
             assert band.attrs.get("fill", "").startswith("url(#"), band.attrs

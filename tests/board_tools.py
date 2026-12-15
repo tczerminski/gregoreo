@@ -300,6 +300,51 @@ def picture(node: Node) -> Node:
     raise AssertionError(f"<{node.tag} {node.attrs}> is in no chart or strip")
 
 
+def placement(node: Node, name: str) -> tuple[float, float]:
+    """Where `node`'s `name` (x, x1, cx) puts it on its picture, as two parts:
+    a share of the picture's width, in its viewBox's units (it moves with
+    the picture's width), and an offset in CSS px (it does not). Read from
+    the attribute, from each `translate(dx)` transform up to the picture,
+    and from the `x` of each SVG it is nested in (one with no viewBox: a
+    place, not a scale). Inside an SVG with a viewBox every number is in
+    that viewBox's units: it moves with the width too. At most one share."""
+    top = picture(node)
+    layout = view_box(top)[2]
+    path = [node]
+    for at in node.ancestors():
+        path.append(at)
+        if at is top:
+            break
+    scaled = any(a.tag == "svg" and "viewbox" in a.attrs for a in path)
+    anchor = offset = 0.0
+    shares = 0
+
+    def add(value: str) -> None:
+        nonlocal anchor, offset, shares
+        value = value.strip().removesuffix("px")
+        if value.endswith("%"):
+            anchor += float(value[:-1]) * layout / 100
+            shares += 1
+        elif scaled:
+            anchor += float(value)
+        else:
+            offset += float(value)
+
+    add(node.attrs.get(name, "0"))
+    for at in path:
+        if at is not node and at is not top and at.tag == "svg":
+            add(at.attrs.get("x", "0"))
+        transform = at.attrs.get("transform")
+        if transform is not None:
+            found = re.fullmatch(
+                r"\s*translate\(\s*(-?[\d.]+)(?:px)?(?:[\s,]+-?[\d.]+(?:px)?)?\s*\)\s*", transform
+            )
+            assert found, f"a transform this test does not read: {transform}"
+            add(found[1])
+    assert shares <= 1, (node.tag, node.attrs)
+    return anchor, offset
+
+
 def coordinate(node: Node, name: str) -> float:
     """An x coordinate of `node` in its picture's own units: a number as it
     is, a percentage of the picture's width (a mark placed on a picture
