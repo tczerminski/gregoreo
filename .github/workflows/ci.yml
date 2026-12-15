@@ -27,12 +27,9 @@ jobs:
         run: uv run --locked ruff format --check
 
   test:
-    # Both platforms: durability uses fdatasync on Linux and F_FULLFSYNC on macOS.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # Linux only (docs/adr/0052): gregoreo supports no other platform, so
+    # macOS runs were dropped from CI.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -41,8 +38,7 @@ jobs:
       - name: Sync method
         run: uv run --locked python -c "from gregoreo.infrastructure.wal import SYNC_METHOD; print(SYNC_METHOD)"
       # pytest's addopts run coverage, and fail_under = 100 fails the step
-      # below 100% branch coverage (docs/adr/0024). Each OS skips the other
-      # one's sync branch (pragma in wal.py), so the gate holds on both.
+      # below 100% branch coverage (docs/adr/0024).
       # GitHub sets CI=true, which loads the derandomized Hypothesis profile
       # (tests/conftest.py): the same examples, and so the same coverage, on
       # every run.
@@ -51,8 +47,7 @@ jobs:
       # The tests that start and kill a real `python -m gregoreo ingest`
       # (kill -9 at seeded random moments, a second ingest on the same data):
       # deselected from the step above by pytest's addopts, as the container
-      # tests are, so they run here, on both OSes (flock and F_FULLFSYNC on
-      # macOS, fdatasync on Linux). --no-cov: their code runs in child
+      # tests are, so they run here. --no-cov: their code runs in child
       # processes, and in-process tests of main keep the gate at 100%.
       - name: Tests that kill a real ingest process
         timeout-minutes: 10
@@ -90,7 +85,7 @@ jobs:
 
   containers:
     # Real Prometheus and vmagent in containers (tests/containers, ADR 0024
-    # "Real senders"). Linux only: GitHub's macOS runners have no Docker.
+    # "Real senders").
     # Outside the coverage gate (--no-cov), as they are deselected from the
     # job above; a few minutes of real scrapes and sends. The images are
     # pinned by digest in tests/containers/conftest.py.

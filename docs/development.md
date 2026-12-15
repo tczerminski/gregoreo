@@ -24,8 +24,7 @@ uv run ruff format
 ```
 
 CI runs the tests, the linter and a formatting check on every push to
-`master` and on pull requests; it still runs on Linux and macOS until the
-macOS-specific sync branch is removed in its own change (ADR 0052).
+`master` and on pull requests, on Linux only (ADR 0052).
 
 ## How it is tested
 
@@ -37,7 +36,7 @@ prototype ([ADR 0024](adr/0024-tested-like-sqlite.md)). Correctness first,
 speed later ([ADR 0022](adr/0022-python-prototype-correctness-first-rust-later.md)).
 
 - **100% branch coverage, enforced.** Every `pytest` runs coverage with
-  `branch = true` and `fail_under = 100`, on Linux and macOS in CI. Branch,
+  `branch = true` and `fail_under = 100`, in CI. Branch,
   not line: an `if` whose `else` never ran is an untested decision. Below
   100, a new untested branch would hide among old ones. The gate holds
   without the fuzz tests too, so coverage comes from behaviour tests, not
@@ -132,8 +131,7 @@ skip into a failure.
 Four more markers are left out of the plain run too:
 
 - `process` starts and `kill -9`s real `python -m gregoreo ingest`
-  processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it
-  on Linux and macOS.
+  processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it.
 - `js` runs the status page's script (`gregoreo/infrastructure/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about
