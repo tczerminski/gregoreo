@@ -35,6 +35,38 @@ class Admitted:
     count: int
 
 
+@dataclass(frozen=True)
+class BatchResult:
+    """What became of each sample of a batch, by its index in the batch.
+
+    `lsns[i]` is the LSN of sample i, or None if it was rejected or a
+    duplicate; `rejected` lists (i, error) for those refused, in batch order.
+    A rejected sample left no trace: nothing of it was written or applied.
+
+    `duplicates` lists, in batch order, the indices of samples accepted as
+    already written: the same series, time and value (bit for bit) as a
+    retained sample or an earlier one of this batch. They are accepted, so
+    not in `rejected`, and wrote nothing, so their LSN is None.
+
+    `not_leader` lists, in batch order, the indices of samples dropped as an
+    HA replica's that isn't its cluster's leader (docs/adr/0034). Answered
+    as accepted, so the sender doesn't resend them; they wrote nothing, so
+    their LSN is None.
+    """
+
+    # Why None and not the original sample's LSN: the registry keeps samples,
+    # not where the log put them, and finding it means an index per sample
+    # or a read of the log. Nobody needs it yet: a remote-write retry only
+    # needs to hear "accepted".
+    #
+    # Defaults, so a new outcome is one more field without touching every
+    # caller.
+    lsns: tuple[int | None, ...]
+    rejected: tuple[tuple[int, Exception], ...]
+    duplicates: tuple[int, ...] = ()
+    not_leader: tuple[int, ...] = ()
+
+
 def admit(
     samples: Iterable[tuple[Mapping[str, str], int, float]],
     batch: RecordBatch,

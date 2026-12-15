@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from typing import Protocol
 
-from gregoreo.domain.checks import Notification
+from gregoreo.domain.checks import AlertTransition, CheckRemoved, Notification
 from gregoreo.domain.delivery import Receipt
 
 
@@ -42,3 +42,24 @@ class Refusing(Notifier):
 
     def notify(self, notification: Notification) -> Sequence[Receipt]:
         raise NotifierUnavailable("no notifier is configured")
+
+
+def _order(n: Notification) -> tuple[int, int, str, tuple[tuple[str, str], ...]]:
+    """Delivery order: LSN; at one LSN closings first; then identity, then group.
+
+    A total order on what a notification is, not on how it was drained:
+    checks are drained in the order they were touched since the last
+    drain, which differs between a live store, a full replay and a restart
+    from a snapshot, so ties at one LSN would go out in different orders.
+    Closings first: they share an LSN only with announcements (a
+    ConfigApplied's), and a changed check's old identity must be closed
+    before its new one fires, or a receiver grouping by check name could
+    close the new alert. By identity alone the content hash would decide.
+    """
+    if isinstance(n, CheckRemoved):
+        return (n.lsn, 0, f"{n.check}@{n.version}", ())
+    return (n.lsn, 1, _identity(n), n.group.pairs)
+
+
+def _identity(decision: AlertTransition) -> str:
+    return f"{decision.check}@{decision.version}"

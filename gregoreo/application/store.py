@@ -5,8 +5,8 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Protocol
 
-from gregoreo.application.admission import admit
-from gregoreo.application.delivery import Notifier, Silent
+from gregoreo.application.admission import BatchResult, admit
+from gregoreo.application.delivery import Notifier, Silent, _identity, _order
 from gregoreo.config import Retention
 from gregoreo.domain import (
     CheckQuarantined,
@@ -267,38 +267,6 @@ class EventLog(Protocol):
         deleting nothing, once its SegmentCompacted is durable: committed, the
         `.col` holds the segment, and what remains is to retire the `.seg`."""
         ...
-
-
-@dataclass(frozen=True)
-class BatchResult:
-    """What became of each sample of a batch, by its index in the batch.
-
-    `lsns[i]` is the LSN of sample i, or None if it was rejected or a
-    duplicate; `rejected` lists (i, error) for those refused, in batch order.
-    A rejected sample left no trace: nothing of it was written or applied.
-
-    `duplicates` lists, in batch order, the indices of samples accepted as
-    already written: the same series, time and value (bit for bit) as a
-    retained sample or an earlier one of this batch. They are accepted, so
-    not in `rejected`, and wrote nothing, so their LSN is None.
-
-    `not_leader` lists, in batch order, the indices of samples dropped as an
-    HA replica's that isn't its cluster's leader (docs/adr/0034). Answered
-    as accepted, so the sender doesn't resend them; they wrote nothing, so
-    their LSN is None.
-    """
-
-    # Why None and not the original sample's LSN: the registry keeps samples,
-    # not where the log put them, and finding it means an index per sample
-    # or a read of the log. Nobody needs it yet: a remote-write retry only
-    # needs to hear "accepted".
-    #
-    # Defaults, so a new outcome is one more field without touching every
-    # caller.
-    lsns: tuple[int | None, ...]
-    rejected: tuple[tuple[int, Exception], ...]
-    duplicates: tuple[int, ...] = ()
-    not_leader: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2430,24 +2398,3 @@ def _cause(
 
 def _is_observer(projection: Projection) -> bool:
     return getattr(projection, "observes", None) is not None
-
-
-def _order(n: Notification) -> tuple[int, int, str, tuple[tuple[str, str], ...]]:
-    """Delivery order: LSN; at one LSN closings first; then identity, then group.
-
-    A total order on what a notification is, not on how it was drained:
-    checks are drained in the order they were touched since the last
-    drain, which differs between a live store, a full replay and a restart
-    from a snapshot, so ties at one LSN would go out in different orders.
-    Closings first: they share an LSN only with announcements (a
-    ConfigApplied's), and a changed check's old identity must be closed
-    before its new one fires, or a receiver grouping by check name could
-    close the new alert. By identity alone the content hash would decide.
-    """
-    if isinstance(n, CheckRemoved):
-        return (n.lsn, 0, f"{n.check}@{n.version}", ())
-    return (n.lsn, 1, _identity(n), n.group.pairs)
-
-
-def _identity(decision: AlertTransition) -> str:
-    return f"{decision.check}@{decision.version}"
