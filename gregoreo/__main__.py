@@ -233,7 +233,8 @@ def main(
 
 
 def _verify(data: Path, config_dir: Path | None) -> str:
-    """The line `verify` prints, or a refusal (65 for a mismatch)."""
+    """What `verify` prints: its line, then one per quarantine its replay found;
+    or a refusal (65 for a mismatch of the log's bytes)."""
     config = None if config_dir is None else _config(config_dir)
     try:
         medium = DiskMedium(data, base_of, read_only=True)
@@ -270,7 +271,7 @@ def _verify(data: Path, config_dir: Path | None) -> str:
             ) from None
     line = f"verified {report.segments} segments, LSN [{report.start}, {report.end})"
     if report.sections_restored:
-        return line
+        return "\n".join([line, *report.quarantined])
     # Said, not left out: an operator reads "verified" as "everything was
     # checked". On the same line, so the output stays one line a script can
     # read, and on stdout with it: it qualifies the success, it reports no

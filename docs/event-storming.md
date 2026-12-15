@@ -85,7 +85,10 @@ holds the two to each other; replay does the same with what the log
 recorded. Only decisions a sample causes are recorded: a drop's closings
 and a config's announcements stay derived at their own record's LSN. A
 decision whose check `apply` quarantined at an earlier sample of the batch,
-or at that sample itself, is inert: kept in the WAL, and nothing else.
+or at that sample itself, is inert: kept in the WAL, and nothing else. A
+check that decides other than its record, live or on replay, is
+quarantined at that sample with a `DecisionMismatch`; its recorded
+decisions there stay audited.
 
 ```mermaid
 flowchart LR
@@ -109,8 +112,9 @@ flowchart LR
   route --> check[check: threshold, per series: debounce as a count of samples or a duration]:::aggregate
   check --> group{{"first series of a group FIRING → trigger; last one leaves → resolve"}}:::policy
   group --> transition[AlertTransition, cause = sample]:::event
-  recorded --> ledger{{"after the write, and on replay: what apply decides again = what was recorded (DecisionLedger); a mismatch stops the store"}}:::policy
-  recorded --> inert{{"its check quarantined at or before the sample (apply raised at it or earlier in the batch) → inert: kept in the WAL, not compared, not audited, to no projection"}}:::policy
+  recorded --> ledger{{"after the write, and on replay: what apply decides again = what was recorded (DecisionLedger); the first difference → quarantine the check at that sample, DecisionMismatch"}}:::policy
+  ledger --> mismatch[CheckQuarantined, DecisionMismatch]:::event
+  recorded --> inert{{"its check quarantined before the sample, or at it but not by a DecisionMismatch (apply raised at it or earlier in the batch) → inert: kept in the WAL, not compared, not audited, to no projection"}}:::policy
   check --> ledger
   check -. raised .-> quarantine{{"a projection that raises is quarantined, the store goes on; a check also gets a CheckQuarantined fact (section 7)"}}:::policy
   transition --> pending[pending notifications]:::read
@@ -358,6 +362,7 @@ the audit keeps them past retention.
 ```mermaid
 flowchart LR
   check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
+  check -. decided other than its record, DecisionMismatch .-> quarantined
   quarantined --> frozen{{"its open alerts stay open, frozen: nothing resolved"}}:::policy
   notifier[notifier] -. round ends failed, none open .-> failing[DeliveryFailing]:::event
   notifier --> restored[DeliveryRestored]:::event
@@ -402,7 +407,7 @@ flowchart LR
   replay --> finish[finish_recovery: cut torn tails, complete the catalog, delete stale files]:::command
   finish --> live[live mode: the store may write from here on]:::aggregate
   live --> settle[settle the checks, audit catch-up, a RetentionForced's deletes, evict past the TTL]:::command
-  settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up → append CheckQuarantined"}}:::policy
+  settle --> missing{{"a quarantined check with no fact in force at its L, also one that raised in warm-up or did not reproduce its record (DecisionMismatch) → append CheckQuarantined"}}:::policy
   missing --> ha[HaConfigApplied, if the HA config changed]:::event
   ha --> config[ConfigApplied, if the identities changed or something must close]:::event
   config --> deliver[first delivery round and its fact; no roll, as live]:::command

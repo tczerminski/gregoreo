@@ -5,7 +5,9 @@
 - Refines: [0001](0001-wal-is-the-source-of-truth.md) (a decision is now a
   record, not only a replay's result), [0031](0031-audit-log.md) (the audit
   holds the recorded decisions), [0045](0045-query-process-and-explain.md)
-  (PENDING and RESOLVING are read from facts)
+  (PENDING and RESOLVING are read from facts),
+  [0038](0038-problems-are-facts.md) (an environmental error and a crash
+  before its fact may now leave a quarantine)
 - Supersedes: the earlier direction that PENDING facts would be derived and
   kept in the audit only
 
@@ -55,12 +57,37 @@ Option 4.
   differ from the recorded ones is quarantined at the sample's LSN, through
   the existing `CheckQuarantined` fact (`DecisionMismatch`). Rule: a change
   of what `evaluate` decides must change the check's definition, and so its
-  identity (ADR 0026). Until that quarantine lands, a mismatch raises
-  `AssertionError` where it is met: live, after the record is durable; on
-  replay, before the start has written anything, so the medium is left as
-  found. Options were logging it (silent, which the record exists to
-  prevent) or stopping. Cost: one check that does not reproduce its record
-  stops the whole shard until then.
+  identity (ADR 0026).
+  - **The quarantine.** The check is quarantined at the mismatching
+    sample's LSN, that sample its cause, as if its `apply` had raised
+    there: live in the same write; on replay, the fact is written after
+    recovery, as for any quarantine replay makes, and a second start obeys
+    it and writes nothing. The error is `DecisionMismatch`, its message
+    `recorded <decision or "nothing"> / recomputed <decision or
+    "nothing">`: the first difference at that sample in canonical order,
+    even when it is found only as the next sample opens ("recomputed but
+    not recorded"). One quarantine per check: its later differences write
+    nothing. The other checks go on deciding. `gregoreo verify` reports
+    every quarantine its read-only replay finds, one line each, and still
+    exits 0: the log is not damaged. Options were stopping the store (one
+    check's bug stops every alert of the shard, at every start; this
+    branch's first form, an `AssertionError`) or logging it (silent, which
+    the record exists to prevent). Cost: a check whose release changed
+    what `evaluate` decides stays quarantined until it is replaced.
+  - **Its recorded decisions at that sample are audited.** They are what
+    ran live and may have been delivered: the WAL is the truth, and the
+    mismatch says only that replay no longer agrees with it. Its decisions
+    at later samples are inert (below). Options were making them inert too
+    (an audit missing what was delivered, and a restart that obeys the
+    fact after a crash before the write's audit would audit other entries
+    than the live write did) or this. Cost: the audit shows decisions a
+    fixed check would not make; the quarantine beside them says why.
+  - **An environmental error and a crash before its fact.** ADR 0038 had
+    it leave nothing. When the error hit while deciding too, the record
+    lacks what a clean replay decides at that sample, so the start now
+    quarantines the check there as a `DecisionMismatch`. When only `apply`
+    hit it, replay reproduces the record and nothing is written, as
+    before.
 - **Every edge is recorded, in the WAL and in the audit.** There is no
   aggregation in the WAL, so recorded == folded stays exact. Aggregation,
   if a measured number asks for it, is an audit-side policy.
@@ -118,7 +145,8 @@ Option 4.
   `apply` will raise at an earlier sample of the same batch, or at that
   sample itself, and once the
   record is durable they can't be unwritten. A decision whose check was
-  quarantined at or before its sample stays in the WAL and is nothing
+  quarantined before its sample, or at it for any reason but a
+  `DecisionMismatch` (above), stays in the WAL and is nothing
   else: not compared, not audited, given to no projection, live and on
   replay alike. A quarantined check is frozen with its open alerts, and the
   audit must not say one resolved while the store holds it firing. Only a
@@ -146,8 +174,7 @@ Option 4.
   op-count test.
 - There is no re-arm yet. A release that changes what `evaluate` decides
   without changing the definition quarantines the affected checks at the
-  next start, and they stay quarantined (until the quarantine lands, it
-  stops that start).
+  next start, and they stay quarantined.
 - Flapping costs bytes in both logs. The measured numbers are added here
   when measured (bytes only; ADR 0046).
 - The explorer reads PENDING and RESOLVING from facts: lanes, durations and

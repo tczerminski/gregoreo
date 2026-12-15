@@ -252,18 +252,44 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** `inert` in `gregoreo/application/deciding.py`, ADR
   [0049](adr/0049-decisions-are-facts-in-the-wal.md).
 
-### A start whose replay decides other than the log recorded stops
+### A check whose replay decides other than the log recorded is quarantined
 
 - **You might expect:** a replay rebuilds a check's decisions and goes on.
 - **What happens:** replay holds every sample's recorded decisions to what
-  the check decides again, in order (`DecisionLedger`). A difference stops
-  the start with an `AssertionError`, before it has written anything, so
-  the data directory is left as found. A release that changes what
-  `evaluate` decides without changing the check's definition (and so its
-  identity) does exactly that.
-- **Why:** a check that doesn't reproduce its own record can't be trusted.
-  Quarantining that check as a fact, instead of stopping, is the decided
-  next step.
+  the check decides again, in order (`DecisionLedger`). At the first
+  difference the check is quarantined at that sample's LSN with a
+  `DecisionMismatch` (`recorded … / recomputed …`), and the start writes
+  its fact; the other checks go on. A release that changes what `evaluate`
+  decides without changing the check's definition (and so its identity)
+  does exactly that, at the first sample it decides differently.
+  `gregoreo verify` reports it and exits 0.
+- **Why:** a check that doesn't reproduce its own record can't be trusted;
+  one such check is its own problem, not the shard's.
+- **Where:** `mismatched` in `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A mismatch's own recorded decisions are audited, an apply raise's are not
+
+- **You might expect:** a quarantined check's decisions at the sample it
+  was quarantined at treated alike, whatever quarantined it.
+- **What happens:** at the sample of a `DecisionMismatch`, the recorded
+  decisions stay in the audit: they are what ran live, and may have gone
+  out. At the sample where `apply` raised, they are inert: the check broke
+  on that sample. Later samples' decisions are inert either way.
+- **Where:** `inert` in `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### An environmental error and a crash before its fact can quarantine at the next start
+
+- **You might expect:** an error that doesn't repeat, with no fact written,
+  to leave no trace (ADR 0038).
+- **What happens:** when the error hit the check while it decided the
+  sample too (an out of memory in `evaluate`), the sample's record holds
+  none of its decisions there. The next start's clean replay decides
+  them, so it quarantines the check at that sample as a
+  `DecisionMismatch` (`recorded nothing / recomputed …`) and writes the
+  fact. If only `apply` hit it, replay reproduces the record and nothing
+  is written.
 - **Where:** ADR [0049](adr/0049-decisions-are-facts-in-the-wal.md).
 
 ### A check coming back is held to the record only from its config on
@@ -838,7 +864,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
   | code | meaning |
   |---|---|
-  | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)` |
+  | 0 | the log checks out; stdout: `verified N segments, LSN [START, END)`, followed without `--config` by `; check sections checked at the codec level only (no --config)`; with `--config`, one more line per check its replay quarantined: `<identity> quarantined at LSN <n>: <error type>: <message>` (a `DecisionMismatch` too: a check's problem, not damage) |
   | 65 | a mismatch, naming the segment and the check (`segment S: ...`) |
   | 75 | the log changed under every pass (a busy `ingest`): nothing found damaged, run it again later |
   | 2 | unusable arguments, an unreadable segment (EACCES), or no log: none of the log's files, or one caught mid-creation, which holds nothing acknowledged. A catalog and audit log whose segments are all gone is 65, as for `ingest` |

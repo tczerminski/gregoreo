@@ -14,7 +14,7 @@ The store keeps the wiring; what a decision is in the audit (`fact`,
 `closings`, `audit_order`) is here, next to how it was decided.
 """
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -23,7 +23,7 @@ from gregoreo.domain.audit import Audited, DecidingSample
 from gregoreo.domain.checks import AlertTransition, Cause, Check, CheckRemoved, Notification
 from gregoreo.domain.checks.batch import CheckBatch
 from gregoreo.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
-from gregoreo.domain.events import DomainEvent, SeriesDropped
+from gregoreo.domain.events import DomainEvent, ErrorValue, SeriesDropped
 
 
 class Deciding:
@@ -224,13 +224,15 @@ class Stopped(Protocol):
     def projection(self) -> Projection: ...
     @property
     def lsn(self) -> int: ...
+    @property
+    def error(self) -> ErrorValue: ...
 
 
 def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
     """Whether a recorded decision is inert (docs/adr/0049): its check was
-    quarantined at or before the sample that caused it. An inert decision
-    stays in the WAL and is nothing else: not compared, not audited, given
-    to no projection."""
+    quarantined before the sample that caused it, or at that sample for any
+    reason but a `DecisionMismatch`. An inert decision stays in the WAL and
+    is nothing else: not compared, not audited, given to no projection."""
     # Decided before the write, a sample's decisions can't know that apply
     # will raise at that sample or an earlier one of the batch; once the record is
     # durable they can't be unwritten either. A quarantined check is frozen,
@@ -242,10 +244,24 @@ def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
     # readers (more code, for no reader that needs it) or this. Cost: dead
     # bytes in the WAL for a broken check. Live, the quarantine is in place
     # by the time its decisions are dispatched; on replay, _obey has run.
+    #
+    # But at the sample of the check's own DecisionMismatch: the decisions
+    # recorded there are what ran live, and may have gone out; the WAL is
+    # the truth, and the mismatch says only that replay no longer agrees
+    # with it. After an apply raise, the check broke on that very sample, so
+    # what it decided there is not trusted. Options were making them inert
+    # as well (an audit missing what was delivered, and a restart that obeys
+    # the fact after a crash before the write's audit would audit other
+    # entries than the live write) or this. Cost: the audit shows decisions
+    # a fixed check would not make; the quarantine beside them says why.
     identity = f"{entry.event.check}@{entry.event.version}"
     assert entry.cause is not None  # a recorded decision always has its sample
     return any(
-        getattr(q.projection, "identity", None) == identity and q.lsn <= entry.cause
+        getattr(q.projection, "identity", None) == identity
+        and (
+            q.lsn < entry.cause
+            or (q.lsn == entry.cause and q.error.type != DecisionMismatch.__name__)
+        )
         for q in quarantined
     )
 
@@ -267,16 +283,35 @@ def compared(
     return identity in applied and lsn > left_out.get(identity, -1)
 
 
-def refuse(*found: Mismatch | None) -> None:
-    """Raise for a mismatch: a record its own replay does not reproduce.
+class DecisionMismatch(Exception):
+    """A check that does not reproduce its recorded decisions: `recorded <decision
+    or "nothing"> / recomputed <decision or "nothing">`, the first difference
+    at its sample in canonical order (docs/adr/0049)."""
 
-    For now a mismatch stops whoever met it. On replay that is before the
-    start has written anything, so the medium is left as found. Options
-    were logging it (silent: what the record exists to prevent) or
-    stopping; quarantining the check, as a fact, is the decided next step
-    (docs/adr/0049)."""
-    if mismatches := [m for m in found if m is not None]:
-        raise AssertionError(f"recorded decisions differ from replayed ones: {mismatches}")
+    def __init__(self, mismatch: Mismatch) -> None:
+        recorded, recomputed = (
+            "nothing" if d is None else str(d) for d in (mismatch.recorded, mismatch.recomputed)
+        )
+        super().__init__(f"recorded {recorded} / recomputed {recomputed}")
+
+
+def mismatched(
+    found: Iterable[Mismatch | None],
+    checks: Iterable[Check],
+    quarantine: Callable[[Check, Recorded[SampleAppended], Exception], None],
+) -> None:
+    """Quarantine the check of each mismatch at its sample (`quarantine`, the
+    store's), once: a check already out, or out by an earlier one of `found`,
+    is skipped, so its first difference is the one its fact names."""
+    # A quarantine, not a stop: one check that doesn't reproduce its record
+    # is that check's problem, and the others go on deciding, as for a
+    # check whose apply raises (docs/adr/0007). Options were stopping the
+    # store (one check's bug stops every tenant's alerts, at every start)
+    # or logging it (silent: what the record exists to prevent).
+    running = {c.identity: c for c in checks}
+    for m in found:
+        if m is not None and (check := running.pop(m.identity, None)) is not None:
+            quarantine(check, m.sample, DecisionMismatch(m))
 
 
 def closings(

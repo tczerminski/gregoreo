@@ -13,7 +13,7 @@ from gregoreo.application.deciding import (
     closings,
     compared,
     inert,
-    refuse,
+    mismatched,
 )
 from gregoreo.application.delivery import Notifier, Silent, delivery_order, identity_of
 from gregoreo.config import Retention
@@ -665,7 +665,7 @@ class TimeSeriesStore:
         # The starts no entry reached: a segment holding no event yet (the
         # newest, right after a roll) is still one live rolled into.
         self._cross(starts, crossed, None)
-        refuse(*self._ledger.close())
+        mismatched(self._ledger.close(), self._checks, self._quarantine)
         if held is not None:
             delivered, decided = self._restore(held)
         # The replay is over: every entry from here on is new, so past the
@@ -746,11 +746,11 @@ class TimeSeriesStore:
         # away: at the first moment the store may write. A crash before it
         # is durable leaves the same log, so the next start writes it then.
         #
-        # An environmental error and a crash before F leave neither: replay
-        # applies L cleanly, the check is healthy, and nothing is written.
-        # Something that was never durable did not happen. Options were
-        # writing nothing for a quarantine replay made (a problem nobody
-        # sees) or this; a plain projection gets none, as live.
+        # An environmental error and a crash before F: a clean replay either
+        # reproduces L's record (the check is healthy, nothing is written) or
+        # not, and quarantines the check at L, a DecisionMismatch (docs/adr/0049).
+        # Options were writing nothing for a quarantine replay made (a
+        # problem nobody sees) or this; a plain projection gets none, as live.
         for quarantine in self._quarantined:
             check = quarantine.projection
             if (
@@ -942,7 +942,7 @@ class TimeSeriesStore:
                         for check, error in deciding.raised(event):  # type: ignore[arg-type]
                             self._quarantine(check, Recorded(lsn, event), error)
                     self._dispatch(Recorded(lsn, event, event_lsns[at] if i > at else None))
-            refuse(*self._ledger.close())
+            mismatched(self._ledger.close(), self._checks, self._quarantine)
             # The batch's facts (a check raised) to the projections, after
             # every record of it: the LSN below then counts them too.
             self._flush()
@@ -1828,7 +1828,7 @@ class TimeSeriesStore:
                                 decided[identity] = made
                     except Exception as error:
                         self._quarantine(projection, entry, error)
-                refuse(*self._ledger.applied(entry, decided))
+                mismatched(self._ledger.applied(entry, decided), self._checks, self._quarantine)
             case SeriesPhaseChanged() | AlertChanged():
                 # docs/adr/0049. A recorded decision not inert (deciding.inert):
                 # held to what apply just decided again, audited at its sample,
@@ -1836,7 +1836,7 @@ class TimeSeriesStore:
                 # neither an Observer nor a check. Not to a check: it decides
                 # its own, and one that read another's could decide by it.
                 if not inert(entry, self._quarantined):  # type: ignore[arg-type]
-                    refuse(self._ledger.recorded(entry))
+                    mismatched([self._ledger.recorded(entry)], self._checks, self._quarantine)
                     labels = self._registry.labels_of(entry.event.series_id)
                     self._made.append(self._ledger.fact(entry, labels))  # type: ignore[arg-type]
                     self._apply_to(entry, self._bystanders())

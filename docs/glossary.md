@@ -479,9 +479,18 @@ last. Compared in order, by `==`. A `Mismatch` is one difference: recorded
 but not decided again, decided again but not recorded, or both and unequal.
 Only identities whose history is continuous with the record's are held to
 it (applied, and past the last `ConfigApplied` that left them out). A
-mismatch stops the store for now (`refuse`, an `AssertionError`); a start
-meets it before it writes anything.
+mismatch quarantines its check (`mismatched`, a *decision mismatch*).
 → [`application/deciding.py`](../gregoreo/application/deciding.py)
+
+**Decision mismatch (`DecisionMismatch`).** The error a check is
+quarantined with when it does not reproduce its recorded decisions: at the
+sample's LSN, that sample its cause, live at once and on replay after
+recovery, one fact per check. Its message is `recorded <decision or
+"nothing"> / recomputed <decision or "nothing">`, the first difference at
+that sample in canonical order. The check's recorded decisions at that
+sample stay audited; later ones are *inert*. `gregoreo verify` reports it.
+→ [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
+[`application/deciding.py`](../gregoreo/application/deciding.py)
 
 **Decision entry (`EntryType.SERIES_PHASE_CHANGED` = 3,
 `EntryType.ALERT_CHANGED` = 4).** A *decision* a sample caused, written
@@ -779,10 +788,11 @@ range read finds its blocks here, from `COL_END`, without reading the
 others. `expand` checks it against the blocks. → [ADR 0040](adr/0040-compacted-segments.md), "The read API"
 
 **Inert decision (`inert`).** A decision recorded in the WAL for a
-sample at or after the LSN its check was quarantined at, which happens
-when `apply` raises at an earlier sample of the same batch, or at that
-sample itself, after the batch's decisions were written. It stays in the WAL and is nothing else:
-not compared by the *decision ledger*, not audited, given to no
+sample after the LSN its check was quarantined at, or at that LSN unless
+the quarantine is a *decision mismatch*. It happens when `apply` raises
+at an earlier sample of the same batch, or at that sample itself, after
+the batch's decisions were written. It stays in the WAL and is nothing
+else: not compared by the *decision ledger*, not audited, given to no
 projection. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`application/deciding.py`](../gregoreo/application/deciding.py)
 
