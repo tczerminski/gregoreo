@@ -658,6 +658,14 @@ an *aggregating shard*, written there as a fact, so that the
 aggregating shard's *watermark* is not held back for ever and "shard N
 is silent" is an ordinary check. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
+**Illegal transition (`IllegalTransition`).** A move of a series between
+phases that the *transition table* has no row for: OK → RESOLVING, PENDING →
+RESOLVING, FIRING → PENDING, RESOLVING → PENDING, staying in OK or FIRING,
+or any move a config causes. It is refused, never ignored: `edge_of` raises
+it, and so does a threshold check's `evaluate` if its match ever produced
+such a move, which quarantines the check. A `ValueError`.
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+
 **Index (`COL_INDEX`).** The `.col`'s table of blocks: per block its series,
 record offset, place within the record, count, time and value ranges. A
 range read finds its blocks here, from `COL_END`, without reading the
@@ -927,6 +935,16 @@ the rest of the path is. Its markup is ARIA's breadcrumb navigation
 the notifier, in LSN order. Kept in every snapshot, so a restart still owes
 them. Not the PENDING series state of a check (a series waiting out its
 `debounce`). → [ADR 0006](adr/0006-at-least-once-delivery.md)
+
+**Phase edge (`PhaseEdge`).** The name of one allowed move of a series in
+the threshold phase machine: `PENDING_ENTERED`, `PENDING_CANCELLED`, `FIRED`,
+`RESOLVING_ENTERED`, `RESOLVING_CANCELLED`, `RESOLVED`, `WINDOW_RESTARTED`
+(a sample past `max_gap` restarts the running *window* and keeps the
+phase) and `DROPPED` (the series was dropped). Named for what happened, not
+for the pair of phases: OK → FIRING and PENDING → FIRING are both `FIRED`.
+`ThresholdCheck.edge(before, after)` names the edge one sample took, or
+None when the phase is the same and no window restarted (a count going up).
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
 
 **Physical hash.** The sha256 over a `.col`'s records as written, carried
 in `COL_END` and named by its `SegmentCompacted`. Integrity of the file,
@@ -1384,6 +1402,14 @@ Anything else that doesn't read as valid records is corruption: recovery
 refuses (`WalCorrupted`, exit 65) and changes nothing.
 → [ADR 0003](adr/0003-sync-every-record-and-torn-tail-recovery.md)
 
+**Transition table (`phases.TRANSITIONS`, `edge_of`).** The one place the
+threshold phase machine's rule lives: 13 rows keyed (before, after, cause),
+10 caused by a sample and 3 by a dropped series, each naming its *phase
+edge*. `edge_of(before, after, cause)` looks a move up and raises an
+*illegal transition* for anything else. Not the *second look*'s
+`TRANSITIONS`, the follower machine's own table in `query`.
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
+
 **TTL (`Retention.ttl_ms`).** How long a tenant keeps its data, 15 days by
 default (`"retention"` in `tenant.json`). Samples older than the wall clock
 minus the TTL are refused at ingestion, skipped by reads, and deleted with
@@ -1450,6 +1476,12 @@ measures how much data has arrived, a tick how much time has passed for
 people (escalation). Today there is none: samples must arrive in strict
 order per series (vmagent with `-remoteWrite.queues=1`). Its own ADR is
 planned. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 4: the watermark"
+
+**Window (`Window`).** A running debounce window of a PENDING or RESOLVING
+series: `since`, the data time of its first sample, and `count`, the samples
+in it, at least 1 (a window opens with its first sample, so an empty one is
+refused). OK and FIRING have none. See *debounce*.
+→ [`checks/phases.py`](../gregoreo/domain/checks/phases.py)
 
 **Window (of an operator, planned).** The points an operator keeps per
 key: the last `n` samples, or the points of the last `d` of data time
