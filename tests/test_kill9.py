@@ -46,8 +46,12 @@ import time
 
 import pytest
 
+from gregoreo.domain import CheckQuarantined, SampleAppended, SeriesDefined
+from gregoreo.domain.checks import SeriesPhaseChanged, ThresholdPhase
+from gregoreo.domain.checks.phases import Window
 from tests.ingest_process import IngestProcess
-from tests.kill_rule import check, recovered, sent_batches, write_config
+from tests.kill_rule import CHECK, check, recovered, sent_batches, write_config
+from tests.stores import disk_events
 
 KILLS = 20
 # Killed without waiting for the bind: the first at once after Popen, so before
@@ -65,6 +69,42 @@ WAIT_S = 30.0  # for a `.col` to appear: only ever reached when the test fails
 
 def _cols(data) -> list[str]:
     return [name for name in os.listdir(data / "wal") if name.endswith(".col")]
+
+
+def decisions_whole(kill: int, data, out: dict) -> None:
+    """Every sample with its decisions, and no check quarantined (docs/adr/0049).
+
+    The check fires on every host at its first sample above its threshold
+    (batch n's value is n, so values only grow), so a host whose firing
+    sample the log still holds has, right after it in its record, the phase change OK -> FIRING with
+    the window (its timestamp, 1), and no host has one anywhere else. A
+    record cut by the kill is whole or gone, so the rule holds after every
+    kill; and the record replays as it was written, so no start quarantined
+    the check (a DecisionMismatch would be a fact in the log)."""
+    first = {}  # phase -> the value of its first batch above the threshold
+    for n, (_, phase) in sorted(out["sent"].items()):
+        if n > CHECK["threshold"]:
+            first.setdefault(phase, n)
+    events = disk_events(data)
+    hosts: dict = {}
+    expected, found = [], []
+    for i, recorded in enumerate(events):
+        event = recorded.event
+        assert not isinstance(event, CheckQuarantined), f"kill {kill}: {event}"
+        if isinstance(event, SeriesDefined):
+            hosts[event.series_id] = dict(event.labels.pairs)["host"]
+        elif isinstance(event, SampleAppended):
+            phase = int(hosts[event.series_id].split("-")[0][1:])
+            if int(event.sample.value) == first.get(phase):
+                expected.append((recorded.lsn, event.series_id, event.sample.timestamp))
+        elif isinstance(event, SeriesPhaseChanged):
+            sample = events[i - 1] if events[i - 1].lsn == recorded.cause else None
+            assert sample is not None, f"kill {kill}: a decision away from its sample"
+            assert (event.from_phase, event.to_phase) == (ThresholdPhase.OK, ThresholdPhase.FIRING)
+            assert event.window == Window(sample.event.sample.timestamp, 1)
+            found.append((recorded.cause, event.series_id, event.window.since))
+    assert found == expected, f"kill {kill}: samples without their decisions"
+    out["decided"] = out.get("decided", 0) + len(found)
 
 
 def _until_a_new_col(data, process, before: set[str]) -> None:
@@ -138,6 +178,7 @@ def test_kill9_at_random_points_recovers(tmp_path):
         now = int(time.time() * 1000)
         found = recovered(data)
         check(kill, found, out, now)
+        decisions_whole(kill, data, out)
         deleted_any = deleted_any or bool(out["acked"] - found.keys())
 
     final = IngestProcess(config, data)
@@ -164,3 +205,5 @@ def test_kill9_at_random_points_recovers(tmp_path):
     # one in the instant between the wait and the kill), and recovery read
     # it (`recovered` reads the log through each `.col`).
     assert kills_with_new_col
+    # Records with decisions were among those the kills cut and recovery read.
+    assert out["decided"]

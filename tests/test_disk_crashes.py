@@ -21,7 +21,7 @@ from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
 from gregoreo.domain import Labels, SampleAppended, SeriesDefined
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
-from gregoreo.infrastructure.tenant_log import base_of, catalog_name
+from gregoreo.infrastructure.tenant_log import TenantLog, base_of, catalog_name
 from gregoreo.infrastructure.writer import LogFailed, Writer
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
 from tests.test_retention import Clock
@@ -688,6 +688,203 @@ def test_the_restart_sweep_catches_a_restart_that_forgets_its_fsyncs(tmp_path):
         for_each_syscall_failure(
             _restart(base, journal), _check(journal), ops=lambda r: ForgetsFsync(r, seed=root)
         )
+
+
+# --- batches holding decisions, and a check that does not reproduce them ---------------
+#
+# docs/adr/0049. Each sample's decisions are in its record, and a check whose
+# applied decisions differ from its recorded ones is quarantined at that
+# sample, as a fact. A cut anywhere must leave the record whole or gone, and
+# a recovery whose state (events, check states, quarantines, audit entries,
+# pending notifications) is the uncrashed run's after the same ops; a second
+# recovery changes no byte. `forgetful` records nothing and fires when it
+# applies, `liar` records each window one ms early (mismatches in the second
+# batch, quarantined live in that write, and by recovery when the cut came
+# before its fact, its recorded entries audited all the same); `hot` waits
+# two samples.
+
+_DECIDING_SIZE = 600
+_DECIDING_OPS: list[tuple[str, list]] = [
+    ("batch", [(A, 1, 10.0), (B, 1, 10.0)]),
+    ("batch", [(A, 2, 99.0), (B, 2, 99.0)]),  # hot PENDING twice; forgetful mismatches at a2
+    ("batch", [(A, 3, 99.0), (B, 3, 10.0)]),  # hot fires a, cancels b: the notifier is down
+    ("batch", [(A, 4, 10.0), (B, 4, 99.0)]),
+    ("batch", [(A, 5, 10.0), (B, 5, 99.0)]),
+    ("compact", []),
+    ("batch", [(A, 6, 99.0), (B, 6, 10.0)]),
+]
+
+
+def _deciding_checks() -> list:
+    from gregoreo.domain.checks import Samples, ThresholdCheck
+    from tests.test_decision_mismatch import Liar
+    from tests.test_decisions_recorded import Forgetful
+
+    return [
+        Forgetful("forgetful", CPU, 50.0),
+        Liar("liar", CPU, 50.0),
+        ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"]),
+    ]
+
+
+def _deciding_store(m: DiskMedium, checks: list | None = None) -> TimeSeriesStore:
+    from tests.test_snapshots import _down
+
+    checks = _deciding_checks() if checks is None else checks
+    # One log ID for every run, so the references' `.col` hashes are the crashed runs'.
+    log = TenantLog(m, _DECIDING_SIZE, new_log_id=lambda: bytes(16))
+    try:
+        return TimeSeriesStore(log, checks, _down(), Clock(1_000))
+    except BaseException:
+        log.close()
+        raise
+
+
+def _deciding_scenario(journal: list[int], upto: int = len(_DECIDING_OPS)):
+    """The ops up to `upto`; `journal` counts those that returned."""
+    from tests.stores import compact_inline
+
+    def scenario(ops: CachingOps) -> None:
+        journal.clear()
+        with DiskMedium(ops.root, base_of, ops=ops) as m, _deciding_store(m) as s:
+            journal.append(0)  # the store opened
+            for kind, batch in _DECIDING_OPS[:upto]:
+                if kind == "batch":
+                    assert not s.append_batch(batch).rejected
+                else:
+                    assert compact_inline(s) is not None
+                journal.append(len(journal))
+
+    return scenario
+
+
+def _deciding_state(root) -> tuple:
+    """What a start of `root` makes of it, through the real calls without syncs."""
+    from tests.stores import events_from
+
+    m = DiskMedium(root, base_of, ops=_Unsynced())
+    try:
+        checks = _deciding_checks()
+        with _deciding_store(m, checks) as s:
+            events = [(r.lsn, r.event, r.cause) for r in events_from(s._log)]
+            quarantined = [(q.projection.name, q.lsn, q.error) for q in s.quarantined]
+            return (
+                events,
+                [c.snapshot() for c in checks if c.name not in {n for n, _, _ in quarantined}],
+                quarantined,
+                list(s.audit()),
+                s.pending,
+            )
+    finally:
+        m.close()
+
+
+def _deciding_references(tmp_path) -> list[tuple]:
+    """The uncrashed run's state after each number of ops (0: the store opened)."""
+    references = []
+    for upto in range(len(_DECIDING_OPS) + 1):
+        ops = CachingOps(tmp_path / f"reference-{upto}")
+        _deciding_scenario([], upto)(ops)
+        root = ops.crash()
+        references.append(_deciding_state(root))
+        shutil.rmtree(root)
+    return references
+
+
+def test_the_deciding_scenario_records_rolls_compacts_and_quarantines_a_mismatch(tmp_path):
+    from gregoreo.domain import CheckQuarantined
+    from gregoreo.domain.checks import AlertChanged, SeriesPhaseChanged
+
+    journal: list[int] = []
+    ops = CachingOps(tmp_path / "data")
+    _deciding_scenario(journal)(ops)
+    root = ops.crash()
+    events, _, quarantined, audit, pending = _deciding_state(root)
+    kinds = {type(e) for _, e, _ in events}
+    assert {SeriesPhaseChanged, AlertChanged, CheckQuarantined} <= kinds
+    a2 = next(
+        lsn for lsn, e, _ in events if isinstance(e, SampleAppended) and e.sample.timestamp == 2
+    )
+    assert sorted((name, lsn, error.type) for name, lsn, error in quarantined) == [
+        ("forgetful", a2, "DecisionMismatch"),
+        ("liar", a2, "DecisionMismatch"),
+    ]
+    assert pending and audit
+    with DiskMedium(root, base_of) as m, _deciding_store(m) as s:
+        assert len(s._log.segments()) > 2
+        assert any(segment.compacted for segment in s._log.segments())
+    assert len(journal) == len(_DECIDING_OPS) + 1
+
+
+def test_every_system_call_crash_of_a_deciding_batch_recovers_its_state(tmp_path):
+    from gregoreo.domain import CheckQuarantined
+    from tests.stores import disk_events
+
+    references = _deciding_references(tmp_path)
+    journal: list[int] = []
+    # The cuts that left the mismatching batch durable and its fact not: the
+    # quarantine is then recovery's to make and write. Counted, so the sweep
+    # is known to reach them.
+    fact_left_to_recovery = 0
+
+    def check(root) -> None:
+        nonlocal fact_left_to_recovery
+        if len(journal) - 1 == 1:  # one batch returned: the mismatching one in flight
+            found = disk_events(_copy(root, tmp_path / "peek"))
+            shutil.rmtree(tmp_path / "peek")
+            durable = any(
+                isinstance(e.event, SampleAppended) and e.event.sample.timestamp == 2 for e in found
+            )
+            if durable and not any(isinstance(e.event, CheckQuarantined) for e in found):
+                fact_left_to_recovery += 1
+        state = _deciding_state(root)
+        done = len(journal) - 1  # ops that returned; the one in flight may be in or out
+        allowed = references[max(done, 0) : done + 2]
+        assert state in allowed, f"after {done} ops: a state no run of the ops leaves"
+        tree = _tree(root)
+        assert _deciding_state(root) == state
+        assert _tree(root) == tree, "a second recovery changed the directory"
+
+    calls = for_each_syscall_failure(_deciding_scenario(journal), check)
+    assert calls > 100
+    # 6 of 206 calls when written: the clean and torn cuts at the facts' writes and syncs.
+    assert fact_left_to_recovery > 0, "no cut came between the batch and its fact"
+
+
+def test_a_deciding_record_and_its_fact_cut_at_any_byte_recover_whole_or_not_at_all(tmp_path):
+    # The second batch's record (samples and decisions) and the fact of the
+    # quarantine it causes, cut at every byte, with the audit as it was
+    # before the batch: the state is the one before the batch or after it.
+    ops = CachingOps(tmp_path / "base")
+    _deciding_scenario([], 1)(ops)
+    base = ops.crash()
+    ops = CachingOps(tmp_path / "full")
+    _deciding_scenario([], 2)(ops)
+    full = ops.crash()
+    # The segment the batch's record went to: base's active one, which it
+    # grew (a roll after the batch began another, which the cut leaves out).
+    [segment] = [
+        os.path.join("wal", name)
+        for name in os.listdir(base / "wal")
+        if name.endswith(".seg")
+        and (full / "wal" / name).read_bytes() != (base / "wal" / name).read_bytes()
+    ]
+    start = len((base / segment).read_bytes())
+    data = (full / segment).read_bytes()
+    assert data[:start] == (base / segment).read_bytes() and len(data) > start
+    without = _deciding_state(_copy(base, tmp_path / "without"))
+    whole = _deciding_state(_copy(full, tmp_path / "whole"))
+    assert without != whole
+    for cut in range(start, len(data) + 1):
+        crashed = _copy(base, tmp_path / f"cut-{cut}")
+        (crashed / segment).write_bytes(data[:cut])
+        state = _deciding_state(crashed)
+        assert state in (without, whole), cut
+        if cut in (start, start + 1, len(data) - 1, len(data)):
+            tree = _tree(crashed)
+            assert _deciding_state(crashed) == state, cut
+            assert _tree(crashed) == tree, cut
+        shutil.rmtree(crashed)
 
 
 # --- the model itself: CachingOps keeps only what a power cut keeps -------------

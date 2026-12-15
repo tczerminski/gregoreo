@@ -23,9 +23,18 @@ from gregoreo.domain import (
     Recorded,
     SampleAppended,
     SeriesDefined,
+    SeriesId,
 )
 from gregoreo.domain.audit import CheckQuarantinedEntry
-from gregoreo.domain.checks import AlertTransition, CheckRemoved, CheckState, ThresholdCheck
+from gregoreo.domain.checks import (
+    AlertTransition,
+    CheckRemoved,
+    CheckState,
+    SeriesPhaseChanged,
+    ThresholdCheck,
+    ThresholdPhase,
+)
+from gregoreo.domain.checks.phases import Window
 from gregoreo.domain.open_alerts import OpenAlerts
 from gregoreo.domain.problems import Problem
 from gregoreo.domain.snapshot import Snapshot
@@ -656,12 +665,12 @@ def test_a_crash_between_l_and_f_gets_its_fact_from_recovery():
     assert len(_of(medium, CheckQuarantined)) == 1
 
 
-def test_an_environmental_error_and_a_crash_before_f_leave_a_mismatch():
+def test_an_environmental_error_and_a_crash_before_f_quarantine_as_a_mismatch():
     # The check raised while deciding L, so L's record holds no decision of
     # it, and the crash came before its fact. Replay applies L cleanly and
-    # decides FIRING there: the record and the replay disagree, which the
-    # start reports (a mismatch, docs/adr/0049) and leaves the medium as it
-    # was. Before decisions were recorded, the replayed FIRING was owed.
+    # decides FIRING there: the record and the replay disagree, so the start
+    # quarantines the check at L as a DecisionMismatch, the sample its
+    # cause, and writes the fact. A second start obeys it and writes nothing.
     def scenario(m):
         store = _memory_store([Flaky()], Down(), medium=m)
         store.append(CPU, 1, 0.5)
@@ -669,11 +678,35 @@ def test_an_environmental_error_and_a_crash_before_f_leave_a_mismatch():
             store.append(CPU, 2, 1.0)
 
     medium = _crashed_before_the_fact(scenario)
+    [failed] = [
+        r.lsn
+        for r in _logged(medium)
+        if isinstance(r.event, SampleAppended) and r.event.sample.timestamp == 2
+    ]
+    end = _logged(medium)[-1].lsn
+    fired = SeriesPhaseChanged(
+        "flaky",
+        Flaky().version,
+        SeriesId(1),
+        ThresholdPhase.OK,
+        ThresholdPhase.FIRING,
+        Window(2, 1),
+    )
+    error = ErrorValue("DecisionMismatch", f"recorded nothing / recomputed {fired}")
+    store = _memory_store([Flaky()], Down(), medium=medium)
+    assert [(q.lsn, q.error) for q in store.quarantined] == [(failed, error)]
+    [fact] = _of(medium, CheckQuarantined)
+    assert fact.lsn > end
+    assert fact.event == CheckQuarantined(
+        Flaky().identity, failed, QuarantineCause(Labels.of(CPU), 2, 1.0, failed), error, 1_234
+    )
+    [problem] = store.problems()
+    assert (problem.id, problem.kind, problem.error) == (fact.lsn, "check_quarantined", error)
+    store.close()
     before = _files(medium)
-    with pytest.raises(AssertionError):
-        _memory_store([Flaky()], Down(), medium=medium)
+    medium = medium.crash()
+    _memory_store([Flaky()], Down(), medium=medium).close()
     assert _files(medium) == before
-    assert _of(medium, CheckQuarantined) == []
 
 
 @pytest.mark.parametrize("kind", KINDS)

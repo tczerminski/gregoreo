@@ -16,17 +16,21 @@ import os
 import random
 import shutil
 import struct
+from dataclasses import replace
 
 import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
+from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     CheckQuarantined,
     ConfigApplied,
     DropReason,
+    ErrorValue,
     HaLeaderChanged,
     Labels,
+    QuarantineCause,
     Recorded,
     Sample,
     SampleAppended,
@@ -686,15 +690,41 @@ class Forgetful(ThresholdCheck):
         return _Forgets(self)
 
 
-def test_a_live_mismatch_at_a_batch_s_last_sample_stops_that_write():
+def _forgotten(at: int) -> ErrorValue:
+    """Forgetful's mismatch at its sample of time `at`: series 1 fired there."""
+    check = Forgetful("forgetful", CPU, 50.0)
+    fired = SeriesPhaseChanged(check.name, check.version, SeriesId(1), OK, FIRING, Window(at, 1))
+    return ErrorValue("DecisionMismatch", f"recorded nothing / recomputed {fired}")
+
+
+def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write():
     # The ledger compares a sample's decisions when the next sample opens, or
-    # when the write ends: a mismatch at the batch's last sample surfaces at
-    # this write, not at the next write or the next start.
-    with (
-        _open(MemoryMedium(), [Forgetful("forgetful", CPU, 50.0)]) as s,
-        pytest.raises(AssertionError),
-    ):
-        s.append_batch([(host("a"), 1, 99.0)])
+    # when the write ends: a mismatch at the batch's last sample quarantines
+    # the check in this write, at that sample, not at the next write or the
+    # next start. The write itself stands: its sample is durable.
+    m = MemoryMedium()
+    with _open(m, [Forgetful("forgetful", CPU, 50.0)]) as s:
+        [a] = s.append_batch([(host("a"), 1, 99.0)]).lsns
+        assert a is not None
+        assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
+        [fact] = [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
+    assert fact.event.failed_lsn == a and fact.event.error == _forgotten(1)
+    assert fact.event.cause == QuarantineCause(Labels.of(host("a")), 1, 99.0, a)
+    found = _files(m)
+    with _open(m.crash(), [Forgetful("forgetful", CPU, 50.0)]) as s:
+        assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
+    assert _files(m) == found  # obeyed: nothing more written
+
+
+def test_a_live_mismatch_mid_batch_quarantines_once_at_its_sample():
+    # Found when the next sample opens, after the check applied that one too:
+    # quarantined at the first, once, though it decided at the second as well.
+    m = MemoryMedium()
+    with _open(m, [Forgetful("forgetful", CPU, 50.0)]) as s:
+        a, b = s.append_batch([(host("a"), 1, 99.0), (host("b"), 1, 99.0)]).lsns
+        assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
+    assert [e.event.failed_lsn for e in _log(m) if isinstance(e.event, CheckQuarantined)] == [a]
+    assert b is not None
 
 
 # --- the audit -----------------------------------------------------------------------
@@ -1165,23 +1195,35 @@ def _forge_since(m: MemoryMedium, since: int) -> None:
     raise AssertionError("no phase change to forge")
 
 
-def test_a_forged_window_is_caught_at_replay():
+def test_a_forged_window_quarantines_the_check_at_replay():
     # A record whose window is not the one the check decides: SINCE 6 for a
     # sample at 7. The codec accepts it (an opened window has count 1, any
-    # SINCE), replay decides (7, 1) again, and the comparison catches it,
-    # before the start has changed anything.
+    # SINCE), replay decides (7, 1) again, and the comparison quarantines
+    # the check at the sample, as a fact the start writes: the same for the
+    # full read. A second start obeys the fact and writes nothing.
+    def checks():
+        return [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2))]
+
     m = MemoryMedium()
-    with _open(m, [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2))]) as s:
-        s.append(host("a"), 7, 99.0)
+    with _open(m, checks()) as s:
+        [seven] = s.append_batch([(host("a"), 7, 99.0)]).lsns
     m = m.crash()
     _forge_since(m, 6)
     [forged] = [e.event for e in _log(m) if isinstance(e.event, SeriesPhaseChanged)]
     assert forged.window == Window(6, 1)
+    honest = replace(forged, window=Window(7, 1))
+    error = ErrorValue("DecisionMismatch", f"recorded {forged} / recomputed {honest}")
+    full = snap.FullRead(_copy(m), 1 << 20, read_only=True)
+    with TimeSeriesStore(full, checks(), None, Clock(1_000), read_only=True) as s:
+        assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
+    end = _log(m)[-1].lsn
+    with _open(m, checks()) as s:
+        assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
+    [fact] = [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
+    assert fact.lsn > end and (fact.event.failed_lsn, fact.event.error) == (seven, error)
     found = _files(m)
-    with pytest.raises(AssertionError):
-        _open(_copy(m), [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2))])
-    with pytest.raises(AssertionError):
-        _open(m, [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2))])
+    with _open(m.crash(), checks()) as s:
+        assert [(q.lsn, q.error) for q in s.quarantined] == [(seven, error)]
     assert _files(m) == found
 
 

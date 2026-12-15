@@ -24,7 +24,7 @@ from hypothesis import strategies as st
 from gregoreo import LogKeptMoving, LogNotCreated, VerifyReport, _verify_pass, verify_log
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Config, Retention
-from gregoreo.domain import Delivered, Labels, SeriesDefined
+from gregoreo.domain import Delivered, ErrorValue, Labels, SeriesDefined
 from gregoreo.domain.audit import Audited
 from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.infrastructure import compacted, snapshot_codec
@@ -47,6 +47,7 @@ from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.stores import (
     compact_inline,
     copied,
+    memory_events,
     open_disk_store,
     open_full_read_store,
     read_segment,
@@ -1160,6 +1161,36 @@ def test_a_read_only_store_never_finishes_recovery():
     log = TenantLog(m, SIZE, full_read=True)
     TimeSeriesStore(log, [_hot()], None, clock=Clock(10**6), read_only=True).close()
     assert log._unrepaired is not None
+    assert _files(m) == before
+
+
+class _Still(ThresholdCheck):
+    """hot's definition, so its identity; its evaluate never moves a series."""
+
+    def evaluate(self, current, sample):
+        return current
+
+
+def test_verify_reports_a_mismatch_and_writes_nothing():
+    # The active segment of "busy" holds a decision of hot. Replayed with a
+    # check of hot's identity that decides nothing, verify's read-only store
+    # quarantines it at that sample as a DecisionMismatch, which is how
+    # verify reports it, and writes nothing: no fact, no audit, no repair.
+    b = _built()
+    m = copied(b.busy)
+    recorded = [e for e in memory_events(copied(m)) if e.cause is not None and e.lsn >= b.active]
+    k = min(e.cause for e in recorded)
+    first = next(e.event for e in recorded if e.cause == k)
+    error = ErrorValue("DecisionMismatch", f"recorded {first} / recomputed nothing")
+    still = _Still("hot", CPU, 50.0)
+    assert still.identity == _hot().identity
+    before = _files(m)
+    log = TenantLog(m, SIZE, full_read=True, read_only=True)
+    with TimeSeriesStore(log, [still], None, clock=Clock(10**6), read_only=True) as store:
+        assert [(q.projection, q.lsn, q.error) for q in store.quarantined] == [(still, k, error)]
+    assert _files(m) == before
+    config = Config(Retention(ttl_ms=TTL), SIZE, (_Still("hot", CPU, 50.0),))
+    assert verify_log(m, config).sections_restored  # no refusal: a check's problem, not damage
     assert _files(m) == before
 
 
