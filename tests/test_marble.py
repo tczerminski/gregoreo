@@ -195,10 +195,10 @@ def test_the_marble_type_is_comparable_and_hashable_by_value() -> None:
 # --- The fact: row ------------------------------------------------------------
 
 FACTS = """\
-check:   threshold 0.9, debounce 2
-value:   0.1  0.95  0.95  0.1
-phase:   OK   PEND  FIRE  OK
-fact:    .    +P    FIRE  OK
+check:  threshold 0.9, debounce 2
+value:  0.1  0.95  0.95  0.1
+phase:  OK   PEND  FIRE  OK
+fact:   .    +P    FIRE  OK
 """
 
 
@@ -231,7 +231,7 @@ def test_fact_row_without_a_wait_fires_and_resolves_at_once() -> None:
 
 
 def test_fact_row_with_a_wrong_token_fails_naming_the_column() -> None:
-    wrong = FACTS.replace("fact:    .    +P    FIRE  OK", "fact:    .    +P    +P    OK")
+    wrong = FACTS.replace("fact:   .    +P    FIRE  OK", "fact:   .    +P    +P    OK")
     with pytest.raises(MarbleError) as caught:
         verify(wrong, origin="docs/checks.md", first_line=40)
     message = str(caught.value)
