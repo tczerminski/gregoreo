@@ -837,8 +837,9 @@ never gone out: the rows on screen were the wrong population. The view
 keeps the set as it folds (`ShardView.owed`): started at the first
 `DeliveryFailing` from the decisions after its LSN not delivered, added
 to by each decision while it fails, a delivery taking its own out, and
-`DeliveryRestored` clearing it, so a delta stays O(1) and never scans
-every episode. It is `ingest`'s own pending count, held by a
+`DeliveryRestored` clearing it. A delta stays O(1) and never scans
+every episode, with two exceptions: the entry that starts an outage
+reads the deliveries once, and a removal costs O(owed). It is `ingest`'s own pending count, held by a
 differential test against `/status`, because it follows `ingest`'s rule
 for what it will send: a removed identity's closing (one notice per
 identity, whatever it closed, even nothing) supersedes every earlier
