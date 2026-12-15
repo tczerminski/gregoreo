@@ -14,6 +14,9 @@ The ceilings:
 - `store.py`: 2453 lines, 60 below the 2513 it had before a batch's
   admission moved to `gregoreo/application/admission.py`;
 - `tenant_log.py`: 2819, what it has;
+- `audit_log.py`: 800, below the 806 it reached when the scanner refused a
+  sample's transition without its phase entry, once the scanner moved to
+  `gregoreo/infrastructure/audit_scanner.py`;
 - every module of `gregoreo/` added with check decisions recorded in the
   WAL (ADR 0049), listed by name: 600 each.
 """
@@ -27,6 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SPLIT_DUE = {
     "gregoreo/application/store.py": 2513 - 60,
     "gregoreo/infrastructure/tenant_log.py": 2819,
+    "gregoreo/infrastructure/audit_log.py": 800,
 }
 
 NEW_MODULE_LIMIT = 600
@@ -37,6 +41,7 @@ NEW_MODULES = [
     "gregoreo/domain/checks/decisions.py",
     "gregoreo/domain/checks/kinds.py",
     "gregoreo/domain/checks/phases.py",
+    "gregoreo/infrastructure/audit_scanner.py",
     "gregoreo/infrastructure/decision_codec.py",
     "gregoreo/infrastructure/phase_entry_codec.py",
     "gregoreo/infrastructure/wire.py",

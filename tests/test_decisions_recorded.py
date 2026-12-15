@@ -482,6 +482,124 @@ def test_a_check_raising_when_deciding_a_refused_sample_is_never_undone():
     assert not [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
 
 
+class BuggyOn66(ThresholdCheck):
+    """A deterministic bug: deciding 66.0 raises, in decide and in apply alike."""
+
+    def _decide(self, series_id, group, before, firing, sample):
+        if sample.value == 66.0:
+            raise ZeroDivisionError("bug")
+        return super()._decide(series_id, group, before, firing, sample)
+
+
+_WIDE_NAMES = [f"l{i:03}" for i in range(130)]
+_WIDE = {**CPU, **{n: "v" * 250 for n in _WIDE_NAMES}}  # a group too big to share a record
+
+
+def _fold_agrees(m: MemoryMedium, checks) -> None:
+    """Each fresh check, fed the log, decides at each sample exactly what the
+    log recorded of its identity there, and the log records nothing else."""
+    events = _log(m)
+    recorded: dict[tuple[str, int], list] = {}
+    for entry in events:
+        if _is_decision(entry):
+            d = entry.event
+            recorded.setdefault((f"{d.check}@{d.version}", entry.cause), []).append(d)
+    for check in checks:
+        applied = False
+        for entry in events:
+            match entry.event:
+                case ConfigApplied(_, identities):
+                    applied = check.identity in identities
+                case SeriesPhaseChanged() | AlertChanged():
+                    continue
+            check.apply(entry)
+            decided = check.decided()
+            check.drain()
+            if isinstance(entry.event, SampleAppended) and applied:
+                assert recorded.pop((check.identity, entry.lsn), []) == decided, entry
+    assert recorded == {}
+
+
+def _decisions_by_sample(m: MemoryMedium) -> list[tuple[Labels, float, list]]:
+    """Each sample by its labels and value, with its decisions: what a run
+    recorded, whatever records and LSNs it took."""
+    labels = {
+        e.event.series_id: e.event.labels for e in _log(m) if isinstance(e.event, SeriesDefined)
+    }
+    return [
+        (labels[sample.event.series_id], sample.event.sample.value, [d.event for d in ds])
+        for sample, ds in _units(_log(m))
+    ]
+
+
+@pytest.mark.parametrize(
+    "refused, checks",
+    [
+        # A sender's label the log can't hold, and a value that hits a check's
+        # bug, in one batch: the bug raises in decide and in apply alike.
+        (_UNENCODABLE, lambda: [BuggyOn66("buggy", CPU, 50.0)]),
+        # A check that raises only while deciding, and another whose decisions
+        # make the unit too big for a record.
+        (
+            _WIDE,
+            lambda: [
+                RaisesWhenDeciding("fragile", CPU, 50.0),
+                ThresholdCheck("wide", CPU, 50.0, independent_by=_WIDE_NAMES),
+            ],
+        ),
+    ],
+    ids=["unencodable", "too-big"],
+)
+def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(refused, checks):
+    # The raise came deciding a sample that never happened: the log refused
+    # its unit. So the check is not silent for the rest of the batch: the
+    # next sample is decided and recorded, the write succeeds, a restart
+    # succeeds, nothing is quarantined, and the log is what a fresh fold
+    # decides, the same as the two samples sent in two batches.
+    batch = [(refused, 1, 66.0), (host("a"), 1, 99.0)]
+    m = MemoryMedium()
+    with _open(m, checks()) as s:
+        result = s.append_batch(batch)
+        assert [i for i, _ in result.rejected] == [0]
+        assert s.quarantined == ()
+    control = MemoryMedium()
+    with _open(control, checks()) as s:
+        for sample in batch:
+            s.append_batch([sample])
+    assert _decisions_by_sample(m) == _decisions_by_sample(control)
+    [(_, _, decided)] = _decisions_by_sample(m)
+    assert {d.check for d in decided} == {c.name for c in checks()}  # the raising one too
+    _fold_agrees(m, checks())
+    with _open(m.crash(), checks()) as s:
+        assert s.quarantined == ()
+    assert not [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
+
+
+class _Forgets(CheckBatch):
+    def decide(self, series_id, sample):
+        super().decide(series_id, sample)
+        return []  # the tentative side forgets what it decided
+
+
+class Forgetful(ThresholdCheck):
+    """Decides nothing tentatively, and FIRING when it applies: a check whose
+    record and replay disagree at every deciding sample."""
+
+    def batch(self):
+        return _Forgets(self)
+
+
+def test_a_live_mismatch_at_a_batch_s_last_sample_stops_that_write():
+    # The ledger compares a sample's decisions when the next sample opens, or
+    # when the write ends: a mismatch at the batch's last sample surfaces at
+    # this write, not at the next write or the next start.
+    with (
+        _open(MemoryMedium(), [Forgetful("forgetful", CPU, 50.0)]) as s,
+        pytest.raises(AssertionError),
+    ):
+        s.append_batch([(host("a"), 1, 99.0)])
+
+
 # --- the audit -----------------------------------------------------------------------
 
 
@@ -581,6 +699,19 @@ def test_a_dropped_pending_series_ends_its_lifecycle_in_the_audit():
     )
     # Derived at the drop, never written to the WAL.
     assert [e.event.to_phase for e in _log(m) if _is_decision(e)] == [PENDING]
+
+
+def test_a_subscribed_check_s_drop_closing_stays_out_of_the_audit():
+    # A subscribed check decides, but nothing of it is recorded: not its
+    # samples' decisions, and not its closings at a drop either.
+    m = MemoryMedium()
+    with _open(m) as s:
+        s.subscribe(_per_host())
+        s.append(host("a"), 1, 99.0)  # FIRING in the subscribed check
+        s.drop_series({"host": "a"}, "gone")
+        audit = list(s.audit())
+    assert [e for e in audit if isinstance(e, PhaseEntry | TransitionEntry)] == []
+    assert _decisions(m) == []
 
 
 def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides():
