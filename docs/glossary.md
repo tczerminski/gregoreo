@@ -23,6 +23,14 @@ it is full, it rolls. Never deleted by retention, never compacted. Not the
 same as the *hot tail*, which also includes the newest closed segment.
 → [ADR 0025](adr/0025-segments-and-series-catalog.md)
 
+**Admission (`admit`, `Admitted`).** What becomes of each sample of a batch
+before anything is written: refused (an empty label value, one HA label
+alone, out of order, too old, a conflict, unencodable), dropped as a
+non-leader's, a duplicate, or accepted with its events encoded. It writes
+and applies nothing, undoing what a refused sample decided; `Admitted` is
+what `append_batch` then makes durable.
+→ [`application/admission.py`](../gregoreo/application/admission.py)
+
 **Aggregating shard (planned).** A full shard whose input is facts that
 other shards report: each written to its own WAL with its *provenance*,
 duplicates dropped by it, and global checks (*`all_firing`*,

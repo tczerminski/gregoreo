@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, Protocol
 
+from gregoreo.application.admission import admit
 from gregoreo.application.delivery import Notifier, Silent
 from gregoreo.config import Retention
 from gregoreo.domain import (
@@ -21,7 +22,6 @@ from gregoreo.domain import (
     HaConfigApplied,
     HaLeaderChanged,
     Labels,
-    OutOfOrderSample,
     Projection,
     QuarantineCause,
     Recorded,
@@ -931,81 +931,16 @@ class TimeSeriesStore:
         # batch is durable, so push latency grows by the time to write the
         # rest of the batch. Bad samples are rejected one by one rather than
         # failing the batch, as Prometheus does, so one stale sample doesn't
-        # lose a scrape.
-        #
-        # docs/adr/0034. HA first, then the registry, per sample: the leader
-        # decides which samples exist and strips the replica label, so the
-        # registry sees one series per pair. Only a sample the registry then
-        # takes elects or moves anything: when it refuses one, or finds it a
-        # duplicate (replay never sees a duplicate, so live must not count
-        # one either: docs/adr/0034), the HA decision is undone and its change
-        # discarded, as a definition is undone for a sample the log can't
-        # encode. A change goes before its sample, in the same entry list, so
-        # both are in one record: durable together or not at all.
-        batch = self._registry.batch(*self._bounds())
-        ha = self._ha.batch()
-        accepted: list[tuple[int, list[DomainEvent], DecidingSample]] = []
-        encoded: list[Any] = []
-        rejected: list[tuple[int, Exception]] = []
-        duplicates: list[int] = []
-        not_leader: list[int] = []
-        count = 0
-        for index, (labels, timestamp, value) in enumerate(samples):
-            count += 1
-            # docs/adr/0037. A label with an empty value is no label (the
-            # decoders drop it, `normalize_labels`), so a sample still holding
-            # one came by a path that skipped the rule, and stored as given it
-            # would be a second series next to the one without the label.
-            # Options were dropping the label here (the store would silently
-            # change what it was given and hide the path's bug; nor could it
-            # see a name sent twice, it gets a dict), trusting the decoders
-            # (the next path to forget the rule drifts again, in silence) or
-            # refusing it (this), as an out-of-order sample is refused. First
-            # in the loop, before HA decides: a refused sample elects nothing,
-            # so it needs no undo and touches no registry state.
-            empty = next((name for name, value in labels.items() if not value), None)
-            if empty is not None:
-                rejected.append((index, ValueError(f"label {empty!r} has an empty value")))
-                continue
-            try:
-                stripped, change = ha.decide(labels, timestamp)
-            except ValueError as error:  # one of the two HA labels alone
-                rejected.append((index, error))
-                continue
-            if stripped is None:
-                # A non-leader's: dropped, answered as accepted. Undoing it
-                # would change nothing, and nothing below can refuse it.
-                not_leader.append(index)
-                continue
-            try:
-                events = batch.record(Labels.of(stripped), Sample(timestamp, value))
-            except (OutOfOrderSample, ValueError) as error:
-                ha.undo()
-                rejected.append((index, error))
-                continue
-            if not events:
-                # A duplicate (RecordBatch): accepted, but nothing to write
-                # or show checks, which have seen it once already.
-                ha.undo()
-                duplicates.append(index)
-                continue
-            if change is not None:
-                events = [change, *events]
-            try:
-                encoded.append(self._log.encode(events))
-            except ValueError as error:
-                batch.undo()  # its definition must not be used by later samples
-                ha.undo()  # nor its election or takeover
-                rejected.append((index, error))
-                continue
-            # The sample as stored, which a change's audit entry carries as its
-            # cause: the WAL event holds neither its labels nor its value.
-            accepted.append((index, events, DecidingSample(Labels.of(stripped), value)))
-        lsns: list[int | None] = [None] * count
-        if accepted:
+        # lose a scrape. Per sample, what is written or refused, and why, is
+        # admission's (application/admission.py).
+        admitted = admit(
+            samples, self._registry.batch(*self._bounds()), self._ha.batch(), self._log.encode
+        )
+        lsns: list[int | None] = [None] * admitted.count
+        if admitted.accepted:
             facts: list[Audited] = []
-            for position, event_lsns in self._log.append_encoded(encoded):
-                index, events, sample = accepted[position]
+            for position, event_lsns in self._log.append_encoded(admitted.encoded):
+                index, events, sample = admitted.accepted[position]
                 for event, lsn in zip(events, event_lsns, strict=True):
                     if isinstance(event, HaLeaderChanged):
                         facts.append(Audited(lsn, event, sample=sample))
@@ -1019,7 +954,12 @@ class TimeSeriesStore:
             self._durable(self._durable_lsn)
             self._audit(facts, self._decided())
             self.deliver()
-        return BatchResult(tuple(lsns), tuple(rejected), tuple(duplicates), tuple(not_leader))
+        return BatchResult(
+            tuple(lsns),
+            tuple(admitted.rejected),
+            tuple(admitted.duplicates),
+            tuple(admitted.not_leader),
+        )
 
     def deliver(self) -> None:
         """Notify pending transitions in LSN order, stopping at the first failure.
