@@ -930,6 +930,25 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   samples.
 - **Where:** `_no_samples` in `gregoreo/application/svg.py`.
 
+### "Newer facts" can show for a fact of another episode, or one the page holds
+
+- **You might expect:** an open episode's page to show "newer facts ·
+  reload" only when that episode got a new fact.
+- **What happens:** it shows for any fact of the page's check: a decision
+  of another group, a quarantine, a delivery, a removal. It can also show
+  for a fact the page already holds, when that fact was folded between
+  the page's stream position and its evidence read. An HA leader change
+  or a restored delivery, which join an open episode's facts but name no
+  check, does not show it, and neither does a config.
+- **Why:** a delta names each fact's check (`data-fact-check`), not its
+  episode: the board's stream knows checks, and matching episodes would
+  need the evidence join in the browser. The position is taken before the
+  evidence is read, so a fact in between is sent again (one reload too
+  many) rather than lost (a stale page with no sign).
+- **Where:** `_fact_checks` in `gregoreo/application/fragments.py`,
+  `_episode_page` in `gregoreo/infrastructure/query_http.py`,
+  `static/shard.js`.
+
 ### An event icon can stand a few pixels off its time
 
 - **You might expect:** each event icon under the strip centred exactly

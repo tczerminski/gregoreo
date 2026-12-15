@@ -617,8 +617,9 @@ Options for the page:
   and later the MCP server all show that one interpretation. The browser
   only swaps HTML; the page's own script (`static/shard.js`) is a few dozen
   lines: it moves the stream's URL to each event's id, drops an older
-  timeline page that a delta made stale, and marks a row a delta changed
-  for a moment. The alert page's (`static/chart.js`) shows the chart's
+  timeline page that a delta made stale, marks a row a delta changed
+  for a moment, and on an open episode's page shows the newer facts
+  indicator. The alert page's (`static/chart.js`) shows the chart's
   readout and replays the marble diagram, from what the server wrote.
 
 Options for the stream were polling each section every 2 s (every client
@@ -690,24 +691,49 @@ tells the truth about the model.
   check's state and a closed alert is no check; three or more resolved of
   one series in a row are one line, with how long each lasted), its definitions
   collapsed, its own facts newest first.
-- **An alert's page: why did it happen, and who knows?** Its badges, a card
-  of four (why: the deciding value against the threshold; since: the
-  opening with its clock, and only that; status: the episode's state now,
-  how long it has fired so far while open, and once closed when it closed
-  and how long it lasted; who knows: each delivery with its wall time, or
-  "not sent ✗" since the first decision that waits). Each number is said
-  once, and each card that states a fact ends with that fact's evidence
-  line, `LSN n`, linked to its row. The check's own card went: the check
-  is in the breadcrumb and the title. Then a chart fitted to the episode,
-  its time strip (each event the sprite's icon for its kind, the facts
+- **An alert's page: why did it happen, and who knows?** Its h1 names the
+  episode, not the check: its opening time and its state badges, the
+  largest text above the chart (20 to 24 px), about 8 px under the
+  breadcrumb and at least 24 px over the cards. The check is named once
+  above the chart, in the breadcrumb. Then a card of four (why: the
+  deciding value against the threshold; since: the opening with its clock,
+  and only that; status, headed "current status" while the episode is open
+  and "status" once it is closed: the episode's state, how long it has
+  fired so far while open, and once closed when it closed and how long it
+  lasted; who knows: each delivery with its wall time, or "not sent ✗"
+  since the first decision that waits). Each number is said once, and each
+  card that states a fact ends with that fact's evidence line, `LSN n`,
+  linked to its row. The check's own card went: the check is in the
+  breadcrumb and the title. Then a chart fitted to the episode, each
+  decision's dot carrying its word (FIRING, RESOLVED, or PENDING and
+  RESOLVING for a debounce's wait) beside it, at the
+  dot's place plus a px offset so it stays there at every width, and
+  ending at the dot near the right edge so it is never clipped; its time
+  strip (each event the sprite's icon for its kind, the facts
   list's and the banners': one mark for one thing; an icon that would
   overprint its neighbour is nudged an icon's width, right, or left from
   the strip's edge), with no legend: each segment and each icon is an
   image of its own whose title names its state or its fact. Then a marble
   diagram per edge drawn at the page's text size, full width, and under
-  it two columns: the episode timeline (its facts in audit order) and the
-  definition of each version the episode ran under, open, each with the
-  LSN of a version change inside the episode.
+  it two columns: the episode timeline, headed "timeline" (its facts in
+  audit order), and the definition of each version the episode ran under,
+  open, each with the LSN of a version change inside the episode; where a
+  definition came from (today always the config) is in its identity's
+  tooltip, not on a line of its own.
+  The page is the evidence as of one LSN, which its header names, and is
+  never patched live. An open episode goes on, though, so its page listens
+  to the status page's stream (`/events`) from the position it was
+  rendered at, and shows a hidden link, "newer facts · reload" (the newer
+  facts indicator), once a delta names a fact of its check
+  (`data-fact-check`). A closed episode's page opens no stream. Options
+  were patching the cards live (a second kind of delta, rendered per page
+  and per follower, for pages mostly read once) or no sign at all (an
+  open page left on screen goes stale without a word).
+- **Every page's header bar**: the logo about 28 px high and the wordmark
+  at 16 px on the left, which LSN the page is as of on the right, muted,
+  12 px of padding above and below and a hairline rule under it, so the
+  page has a first thing to look at and the header reads apart from the
+  page.
 
 The rules every page keeps:
 

@@ -301,6 +301,11 @@ def _check_page(live: LiveShard, name: str) -> Reply:
 
 def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
     key, lsn = _group_key(key), _lsn(opened, "opening LSN")
+    # Where an open episode's page listens for newer facts from: the position
+    # taken before its evidence is read, so a fact folded in between is sent
+    # again on the stream (the indicator shows for a fact the page already
+    # holds, a reload too many) and never lost (the page silently stale).
+    _, _, position = live.snapshot(lambda view: None)
     episode = live.alert_chart(name, key, lsn)
     if episode is None:
         return _found(None, f"episode {name}/{key}/{lsn}")
@@ -318,6 +323,7 @@ def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
             decisions=decisions,
             newest=live.newest(),
             lead=live.lead_in(evidence, chart),
+            stream=event_id(position),
         )
     )
 

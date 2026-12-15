@@ -18,7 +18,9 @@ every page.
 
 Why these pages are not live: each is the evidence as of one LSN, and its
 header says which; a reader reloads for a newer one. Options were a stream
-per page (a second kind of delta, for pages read once) or this.
+per page (a second kind of delta, for pages read once) or this. An open
+episode's page only says when a newer fact of its check has landed (its
+newer facts indicator, `episode_page`).
 """
 
 from collections.abc import Collection, Mapping, Sequence
@@ -27,6 +29,7 @@ from gregoreo.application.alert_cards import (
     definition_html,
     episode_state,
     episode_timeline,
+    identity_title,
     opening_threshold,
     since,
     status,
@@ -36,6 +39,7 @@ from gregoreo.application.alert_cards import (
 )
 from gregoreo.application.fact_text import title, words
 from gregoreo.application.facts import Json
+from gregoreo.application.fragments import stream_url
 from gregoreo.application.marbles import diagrams
 from gregoreo.application.page_parts import (
     BARE,
@@ -86,7 +90,8 @@ def _definitions(definitions: Json) -> str:
     items = []
     for identity, entry in definitions.items():
         items.append(
-            f'<li><details><summary title="{esc(identity)}">{icon("settings")}'
+            f'<li><details><summary title="{esc(identity_title(identity, entry))}">'
+            f"{icon('settings')}"
             f"{esc(screen_text(identity))}</summary>{definition_html(entry)}</details></li>"
         )
     return (
@@ -95,8 +100,8 @@ def _definitions(definitions: Json) -> str:
     )
 
 
-def _as_of(assets: Assets, lsn: int) -> str:
-    return header(assets, f'<span class="sub">as of LSN {esc(lsn)}</span>')
+def _as_of(assets: Assets, lsn: int, newer: str = "") -> str:
+    return header(assets, f'<span class="sub">as of LSN {esc(lsn)}</span>{newer}')
 
 
 def _breadcrumb(*crumbs: str) -> str:
@@ -226,6 +231,7 @@ def episode_page(
     decisions: Mapping[int, tuple[int, int]] = {},
     newest: int | None = None,
     lead: Sequence[Sequence[object]] = (),
+    stream: str | None = None,
 ) -> str:
     """An alert's episode: why it fired, who knows, what happened to it.
 
@@ -236,17 +242,44 @@ def episode_page(
     may reach past the log's newest sample, `fitted`); `lead`, the series'
     samples before the chart's window (chart.py's `lead_window`), where a
     diagram's wait may begin. Left out, a diagram that needs them is not
-    drawn (marbles.py, the honesty guard)."""
+    drawn (marbles.py, the honesty guard). `stream`: the stream position
+    (an event id) as of the evidence, from which an open episode's page
+    listens for newer facts; left out, it opens no stream.
+
+    The newer facts indicator: the page is the evidence as of one LSN, and
+    an open episode goes on. Its page listens to the status page's stream
+    (`/events`) from where it was rendered, and the script (static/shard.js)
+    shows "newer facts · reload", a link to the page itself, once a delta
+    names a fact of its check (`data-fact-check`). Nothing on the page is
+    swapped live: every card stays as of the LSN the header names, and a
+    reader reloads for a newer one. Options were patching the page's cards
+    live (a second kind of delta, rendered per page and per follower) or
+    no sign at all (an open page goes stale without a word). A closed
+    episode's facts are all in: its page opens no stream."""
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
+    # The h1 names the episode, by its opening and its state: the check is
+    # named once above it, in the breadcrumb, and twice read as noise.
+    opened = evidence["opened"]
     heading = (
-        f'<h1><span class="name" title="{esc(evidence["identity"])}">{esc(evidence["check"])}'
-        f" · {esc(screen_text(group_text(evidence['group'])))}</span>"
+        f"<h1>{time_html(opened['at'], opened['clock'])}"
+        f'<span class="sub" title="{esc(evidence["identity"])}">'
+        f"{esc(screen_text(group_text(evidence['group'])))}</span>"
         + "".join(badge(state) for state in episode_state(evidence))
         + "</h1>"
     )
+    live = stream is not None and evidence["closed"] is None
+    newer = (
+        f'<span id="newer-facts" hidden data-check="{esc(evidence["check"])}">'
+        f'<a href="{esc(href)}">newer facts · reload</a></span>'
+        if live
+        else ""
+    )
+    # The stream's one swapper takes deltas and swaps nothing: the script
+    # reads them (htmx:sseMessage) and the page stays as of its LSN.
+    swapper = '<div sse-swap="delta" hx-swap="none" hidden></div>' if live else ""
     start, end = fitted(evidence, chart, newest)
     body = (
-        _as_of(assets, evidence["lsn"])
+        _as_of(assets, evidence["lsn"], newer)
         + '<main class="alert">'
         + _breadcrumb(
             f'<a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>',
@@ -262,9 +295,12 @@ def episode_page(
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
         f"{diagrams(evidence, [*lead, *chart['points']], decisions)}</section>"
         f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
-        f'<div class="column">{versions(evidence)}</div></div></main>'
+        f'<div class="column">{versions(evidence)}</div></div></main>{swapper}'
     )
-    return document(f"{evidence['check']} · gregoreo", body, assets, scripts=(assets.chart,))
+    attrs = f' hx-ext="sse" sse-connect="{esc(stream_url(stream))}"' if live else ""
+    return document(
+        f"{evidence['check']} · gregoreo", body, assets, live=attrs, scripts=(assets.chart,)
+    )
 
 
 # The check page.

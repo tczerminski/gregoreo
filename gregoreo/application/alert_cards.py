@@ -43,12 +43,25 @@ def opening_threshold(evidence: Json) -> float | None:
 
 
 def definition_html(entry: Json) -> str:
-    """A definition's JSON and where it came from, or the note saying why
-    none is recorded."""
+    """A definition's JSON, or the note saying why none is recorded."""
     if entry["definition"] is None:
         return f'<p class="note" data-empty="">{esc(entry["note"])}</p>'
     text = json.dumps(entry["definition"], indent=2, ensure_ascii=False)
-    return f'<pre>{esc(text)}</pre><div class="sub">{esc(entry["source"])}</div>'
+    return f"<pre>{esc(text)}</pre>"
+
+
+def identity_title(identity: str, entry: Json) -> str:
+    """An identity line's tooltip: the whole identity, and where its definition
+    came from when one is recorded (`hot@7f64… · definition from the config`).
+
+    Why in the tooltip and not on a line under the JSON: every definition
+    comes from the config today, so a line saying "config" under each said
+    nothing a reader needed. The evidence answer keeps `source`; once the
+    audit records definitions too (a second source), a visible mark is due
+    only where the source differs."""
+    if entry["definition"] is None:
+        return identity
+    return f"{identity} · definition from the {entry['source']}"
 
 
 def _anchor(row: Json) -> str:
@@ -112,15 +125,18 @@ def since(evidence: Json, page: str) -> str:
 
 
 def status(evidence: Json, page: str, newest: int | None) -> str:
-    """The episode's state now, as the title chip says it. While open, how
-    long it has fired so far, and no evidence line: the state now is no fact
-    yet. Once closed, when, how long it lasted (by data time; nothing when a
-    clock is the wall's), and the closing's LSN."""
+    """The episode's state, as the title chip says it. While open ("current
+    status"), how long it has fired so far, and no evidence line: the state
+    now is no fact yet. Once closed ("status"), when, how long it lasted (by
+    data time; nothing when a clock is the wall's), and the closing's LSN."""
     opened, closed = evidence["opened"], evidence["closed"]
     state = "".join(badge(s) for s in episode_state(evidence))
+    # Headed "current status" while open: "status" alone did not say whether
+    # it was the state now or the one the episode ended in. Once closed, its
+    # state will not change again, and "current" would say it might.
     if closed is None:
         return (
-            f'<div class="card" data-card="status"><h2>status</h2>'
+            f'<div class="card" data-card="status"><h2>current status</h2>'
             f'<div class="v">{state}</div>{firing_html(opened, None, newest)}</div>'
         )
     lasted = (
@@ -161,8 +177,10 @@ def episode_timeline(evidence: Json) -> str:
     the episode's own timeline, as the status page's shard timeline is the
     shard's."""
     rows = "".join(fact_row(row, _anchor(row)) for row in evidence["facts"])
+    # Headed "timeline": on the episode's own page, "episode" says nothing the
+    # page does not. The term (docs/glossary.md) and the hook keep the name.
     return (
-        f'<section id="episode-timeline"><h2>episode timeline · {len(evidence["facts"])}</h2>'
+        f'<section id="episode-timeline"><h2>timeline · {len(evidence["facts"])}</h2>'
         f'<ol class="facts">{rows}</ol></section>'
     )
 
@@ -187,7 +205,8 @@ def versions(evidence: Json) -> str:
             if identity in (row["change"]["from"], row["change"]["to"])
         ]
         items.append(
-            f'<li data-identity="{esc(identity)}"><div title="{esc(identity)}">{icon("settings")}'
+            f'<li data-identity="{esc(identity)}">'
+            f'<div title="{esc(identity_title(identity, entry))}">{icon("settings")}'
             f"{esc(screen_text(identity))}"
             + "".join(f' <span class="sub">{esc(s)}</span>' for s in said)
             + f"</div>{definition_html(entry)}</li>"

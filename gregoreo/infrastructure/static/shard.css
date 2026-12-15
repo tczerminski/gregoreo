@@ -42,7 +42,12 @@ a#problem-count.none { color: var(--muted); }
 a#problem-count.problem { color: var(--orange); }
 a:focus-visible, button:focus-visible, svg.chart:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
-h1 { font-size: 16px; margin: 8px 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* The top of a page has a hierarchy: the header bar, the way back, then the
+   h1, the largest text above the content, 8 px under the breadcrumb (they
+   read as one group) and 24 px over the content (which starts below them).
+   At 16 px with 8 px both ways, header, breadcrumb, h1 and cards read as
+   one block of one size. */
+h1 { font-size: 22px; margin: 8px 0 24px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 h2 {
   font-size: 12px;
   font-weight: normal;
@@ -52,7 +57,20 @@ h2 {
   margin: 16px 0 6px;
 }
 
-.top { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+/* The header bar: padded above and below (`padding-block` only, so its left
+   edge stays the page's) and ruled off from it; the wordmark beside the
+   logo (28 px, page_parts.py) at 16 px, and which LSN the page is as of
+   on its right, muted: meta, not part of the name. */
+.top {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding-block: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.home b { font-size: 16px; }
+.top .sub, #lsn { margin-left: auto; color: var(--muted); }
 .sub, .none, i { color: var(--muted); }
 /* Yellow is quarantine and frozen only: notes are information. */
 .note { color: var(--info); }
@@ -98,19 +116,6 @@ svg.i {
 .badge.st-frozen { background: var(--yellow); }
 .badge.st-resolved { background: var(--grey); color: var(--text); }
 .badge.st-removed, .badge.st-dead { background: var(--panel); color: var(--muted); }
-/* On its way: striped in the destination's colour, as the strips hatch it,
-   the words on a solid chip of the background (text on stripes has no
-   contrast to speak of); the word says which. */
-.badge.hatched { padding: 2px 4px; }
-.badge.hatched.st-pending {
-  background: repeating-linear-gradient(45deg, var(--red) 0 3px, var(--bg) 3px 6px);
-}
-.badge.hatched.st-resolving {
-  background: repeating-linear-gradient(45deg, var(--green) 0 3px, var(--bg) 3px 6px);
-}
-.badge.hatched .chip { background: var(--bg); padding: 0 4px; border-radius: 2px; }
-.badge.hatched.st-pending .chip { color: var(--red); }
-.badge.hatched.st-resolving .chip { color: var(--green); }
 
 .g.st-firing, .g.st-pending { color: var(--red); }
 .g.st-ok, .g.st-resolving { color: var(--green); }

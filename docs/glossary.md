@@ -395,7 +395,8 @@ group's labels. → `domain/episodes.py`, `domain/shard_view.py`, [ADR 0045](adr
 its episode's facts in audit order (`#episode-timeline`), each row with
 its id (a decision's `d-<lsn>`, any other fact's `f-<lsn>`), beside the
 definitions of the versions the episode ran under. What the shard
-timeline is to the status page, this is to one episode. →
+timeline is to the status page, this is to one episode. Headed "timeline"
+on the alert page, where "episode" says nothing the page does not. →
 `application/alert_cards.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Equivalence machine.** A Hypothesis state machine (`RuleBasedStateMachine`)
@@ -690,6 +691,16 @@ can simulate crashes and torn writes); `DiskMedium` is files under the data
 directory, every append synced. The core sees only the protocol.
 → [ADR 0023](adr/0023-core-first-over-a-storage-medium.md),
 [ADR 0039](adr/0039-the-disk-medium.md)
+
+**Newer facts indicator (`#newer-facts`, `pages.episode_page`).** On an
+open episode's alert page, a hidden link in the header, "newer facts ·
+reload", to the page itself. The page listens to the status page's stream
+(`/events`) from the position it was rendered at; `static/shard.js` shows
+the link once a `delta` names a fact of the page's check
+(`data-fact-check`, `fragments.delta_fragments`). Nothing else is swapped:
+the page stays the evidence as of the LSN its header names. A closed
+episode's page opens no stream. → `application/pages.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
 sample and the LSN it was written at, in every snapshot (since codec
@@ -1035,6 +1046,13 @@ a check's: how is it behaving?; an alert's: why, and who knows?), problems
 first with their impact, every state a colour, an icon and a word, every
 time with its clock. → `application/fragments.py`, `application/pages.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Status card (`alert_cards.status`, `data-card="status"`).** The alert page's
+card of the episode's state, as the title chip says it. Headed "current
+status" while the episode is open (how long it has fired so far), and
+"status" once it is closed (when, how long it lasted, and the closing's
+evidence line): its state will not change again.
+→ `application/alert_cards.py`
 
 **Status page (`fragments.status_page`).** (named Shard page until
 2026-12-15) The explorer's page: open alerts, problems, checks by section,

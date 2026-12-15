@@ -319,7 +319,12 @@ def document(
 
 
 def header(assets: Assets, rest: str) -> str:
+    """The header bar: the logo and the wordmark, then `rest`. The logo is
+    31 × 28, the mark's own shape (its viewBox, 98 × 88) at about 28 px high:
+    sized by its attributes, so its box is known before the file loads and
+    nothing below it moves. At 22 × 20 it was the size of the text under it,
+    and the top of the page had no first thing to look at."""
     return (
         f'<header class="top"><a class="home" href="/"><img src="{esc(assets.mark)}" alt=""'
-        f' width="22" height="20"><b>gregoreo</b></a>{rest}</header>'
+        f' width="31" height="28"><b>gregoreo</b></a>{rest}</header>'
     )

@@ -48,6 +48,7 @@ from gregoreo.application.page_parts import ICONS, KIND_ICONS, STATE_ICONS
 from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg import (
     BACKGROUND,
+    LEAST_SCALE,
     MUTED,
     NEUTRAL_HUES,
     PROBLEM,
@@ -69,12 +70,6 @@ FONT = 11
 """The strip's text size, and its event icons' width and height."""
 GAP = 4
 CAPTION = 12
-LEAST_SCALE = 672 / 800
-"""The least a strip is stretched, its width shown over its own: a wide one's
-800 units on a 720 px screen less its 24 px gutters (shard.css), and a
-phone's 343 on a 320 px screen less its 16 px ones (288 / 343, about the
-same). Its event icons' nudges are worked out at this scale, so they hold
-at every wider one."""
 WALL_NOTE = "placed in audit order, at the data time of the data-time fact before it"
 """What a wall-clock mark's title says of its place on a data-time axis."""
 _PLACES = {

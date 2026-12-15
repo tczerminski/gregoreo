@@ -42,11 +42,11 @@ so it stays the width it says. Options were an HTML overlay for the text
 (positioned by `style`, which the CSP forbids), a script re-laying the
 picture out at its real width (the server's markup itself wrong without
 it), or several layouts picked by the screen's width (their text still
-scaling between the breakpoints). The cost: a word's and an icon's offset
-from their point (a label 6 units right of its dot) is in layout units,
-so it stretches with the plot, a few px at most. An event icon, whose
-centre must sit on its fact, is placed by its fact's share plus an offset
-in px (strips.py, `episode_strip`; docs/gotchas.md).
+scaling between the breakpoints). A word or an icon that must sit beside
+its point is placed by the point's share plus an offset in px (`dx`), so
+it stays there however far the plot is stretched: a decision's word on
+the chart (`chart_svg`), an event icon on the strip (strips.py,
+`episode_strip`; docs/gotchas.md).
 
 A hatch keeps its angle. A pattern on the stretched plot stretches too: its
 45° stripes lean flat and spread at 3x. So whatever is filled with a hatch
@@ -348,8 +348,8 @@ def chart_svg(
     `thresholds`: (from, to, value, title) dashed lines, one per definition
     version that has a recorded threshold, over the time it held, each
     labelled `> value`. `markers`: (timestamp, value, state, title)
-    decisions, a dot each in its state's colour; the first FIRING one is
-    labelled, the opening. `shade`: (from, to), the time the alert fired.
+    decisions, a dot each in its state's colour and its word
+    (`DECISION_WORDS`) beside it. `shade`: (from, to), the time the alert fired.
     Every point is placed by data time on [start, end), the axis the strip
     under it shares (strips.py, `plot_x`). `ident` names the chart's title
     element and its hatch (a page with two layouts of one chart gives each
@@ -433,15 +433,20 @@ def chart_svg(
             f'<polyline class="series" fill="none" stroke="{LINE}" stroke-width="1.5"'
             f' points="{line}" data-t="{times}" data-v="{said}"/>'
         )
-    opening = next((m for m in markers if m[2] == "firing"), None)
-    for marker in markers:
-        t, value, state, title = marker
+    for t, value, state, title in markers:
         colour = STATE_COLOURS.get(state, TEXT)
+        word = DECISION_WORDS[state]
+        # Every decision carries its word, at its dot: x is the dot's share and
+        # `dx` 6 px, so the word stays beside its dot however far the plot is
+        # stretched (6 layout units were 18 px at 2400 px). Near the right
+        # edge it ends at the dot instead, so it never runs past the picture:
+        # decided at the least scale, where a word starting right of its dot
+        # reaches furthest past the edge relative to the width.
+        late = x(t) * LEAST_SCALE + 6 + len(word) * WORD_ADVANCE > width * LEAST_SCALE
+        side = ' dx="-6" text-anchor="end"' if late else ' dx="6"'
         label = (
-            f'<text class="label" x="{at(x(t) + 6)}" y="{px(y(value) - 6)}" fill="{TEXT}">'
-            "FIRING</text>"
-            if marker is opening
-            else ""
+            f'<text class="label" x="{at(x(t))}"{side} y="{px(y(value) - 6)}" fill="{TEXT}">'
+            f"{esc(word)}</text>"
         )
         marks.append(
             f'<g class="marker"><title>{esc(title)}</title>'
@@ -484,6 +489,23 @@ def chart_svg(
         + "".join(marks)
         + "</svg>"
     )
+
+
+LEAST_SCALE = 672 / 800
+"""The least a picture is stretched, its width shown over its own: a wide one's
+800 units on a 720 px screen less its 24 px gutters (shard.css), and a
+phone's 343 on a 320 px screen less its 16 px ones (288 / 343, about the
+same). A strip's event icons' nudges and a chart's decision words' anchors
+are worked out at this scale, so they hold at every wider one."""
+WORD_ADVANCE = 7.2
+"""One character of the chart's 11 px monospace, px, rounded up (an advance
+of 0.65 em; Menlo's is 0.6): how wide a decision's word is drawn at most."""
+DECISION_WORDS = {**STATE_LABELS, "ok": "RESOLVED"}
+"""A decision dot's word, by the state it moves to: its state's label
+(FIRING for the opening, PENDING or RESOLVING for a debounce's wait),
+except a move back to OK, which reads RESOLVED, the edge's name
+(docs/glossary.md): "OK" beside an alert's last dot would read as the
+check's state, not as the alert ending."""
 
 
 GUTTER = 40.0

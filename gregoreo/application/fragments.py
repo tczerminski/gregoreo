@@ -459,6 +459,23 @@ def _board(view: ShardView, definition: Definition, newest: int | None) -> list[
     ]
 
 
+def _fact_checks(entry: AuditEntry) -> list[str]:
+    """The checks a fact is of: a decision's, a removal's, a quarantine's, a
+    failing delivery's, each check a round delivered to. None for a config
+    (it changes the checks it names by way of their decisions and removals,
+    each a fact of its own) or a fact of no check (drops, HA, compaction)."""
+    match entry:
+        case TransitionEntry() | CheckRemovedEntry():
+            return [entry.check]
+        case CheckQuarantinedEntry():
+            return [check_name(entry.fact.identity)]
+        case DeliveryFailingEntry():
+            return [entry.fact.check]
+        case DeliveredEntry():
+            return list(dict.fromkeys(d.check for d in entry.delivered.deliveries))
+    return []
+
+
 def delta_fragments(
     view: ShardView,
     rows: Sequence[tuple[tuple[int, int], AuditEntry]],
@@ -467,8 +484,8 @@ def delta_fragments(
 ) -> str:
     """The `delta` event: the board's sections when `rows` (the entries folded
     since the client's position) can have moved them (`_BOARD`), rendered
-    from `view` as it is, and the new timeline rows, newest first,
-    prepended."""
+    from `view` as it is, the new timeline rows, newest first, prepended,
+    and the check of each fact in `rows` that has one (`data-fact-check`)."""
     parts = [_oob(lsn_fragment(view.lsn))]
     if any(isinstance(entry, _BOARD) for _, entry in rows):
         parts += _board(view, definition, newest)
@@ -479,6 +496,18 @@ def delta_fragments(
     ]
     if new:
         parts += _timeline_delta(view, new)
+    # Each fact's check, named for an open episode's page (pages.py, its newer
+    # facts indicator), which listens to this stream with no board to patch.
+    # A hidden element, not out of band: the status page's swapper takes the
+    # delta with `hx-swap="none"`, so it lands nowhere there. Options were a
+    # second event for alert pages (a second renderer per follower, for a
+    # word) or the page's script reading the board's rows (an alert page has
+    # none, and a fact of no row, a delivery, would go unseen).
+    parts += [
+        f'<i hidden data-fact-check="{esc(name)}"></i>'
+        for _, entry in rows
+        for name in _fact_checks(entry)
+    ]
     return "".join(parts)
 
 

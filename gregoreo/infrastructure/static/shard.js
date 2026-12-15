@@ -1,5 +1,6 @@
-// The status page's one script of its own (application/fragments.py,
-// `status_page`), a file so the page's CSP allows no eval and no inline script.
+// The stream's one script of our own, on the status page (application/fragments.py,
+// `status_page`) and on an open episode's page (application/pages.py,
+// `episode_page`), a file so the page's CSP allows no eval and no inline script.
 //
 // After any stream message, the stream's own URL moves to that message's id:
 // a stream the SSE extension opens again (it does, once the browser gave one
@@ -11,6 +12,40 @@ document.addEventListener("htmx:sseMessage", function (event) {
   var id = event.detail && event.detail.lastEventId;
   if (id) {
     document.body.setAttribute("sse-connect", "/events?after=" + encodeURIComponent(id));
+  }
+});
+
+// The newer facts indicator, on an open episode's page: a delta that names a
+// fact of the page's check (`data-fact-check`, application/fragments.py)
+// shows "newer facts · reload" (#newer-facts, hidden until then, naming its
+// check in `data-check`). Nothing else on the page changes: every card stays
+// as of the LSN its header names. Once shown it stays shown: the page is
+// out of date until reloaded. Names are compared whole, decoded from the
+// attribute as the server escaped them (html.escape), so a check "hot"
+// never matches "hotter". Read with a regular expression, not parsed into
+// a document: the delta's markup is the server's, and the names are all
+// this needs. Only `delta`: a `reader` message carries no fact.
+var ENTITIES = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#x27;": "'" };
+
+function factChecks(data) {
+  var found = /\bdata-fact-check="([^"]*)"/g;
+  var names = [];
+  var match;
+  while ((match = found.exec(data))) {
+    names.push(match[1].replace(/&(?:amp|lt|gt|quot|#x27);/g, function (entity) {
+      return ENTITIES[entity];
+    }));
+  }
+  return names;
+}
+
+document.addEventListener("htmx:sseMessage", function (event) {
+  var indicator = document.getElementById("newer-facts");
+  if (!indicator || event.detail.type !== "delta") {
+    return;
+  }
+  if (factChecks(event.detail.data).indexOf(indicator.getAttribute("data-check")) >= 0) {
+    indicator.hidden = false;
   }
 });
 
