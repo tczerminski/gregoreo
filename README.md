@@ -55,7 +55,10 @@ optimized, and not meant for production use
 The production version is planned in Rust: data-oriented, fast, and tested
 against the Python version as its oracle
 ([ADR 0036](docs/adr/0036-target-language-rust.md)). So the numbers below
-measure the idea in its slowest form.
+are only the ones that carry over to Rust: bytes, I/O, counts of outcomes,
+scaling. Latency, CPU and memory against other engines come back with the
+Rust version; in this one they would measure the interpreter, not the
+design ([ADR 0046](docs/adr/0046-measure-what-transfers.md)).
 
 ## Proof in numbers
 
@@ -64,31 +67,30 @@ machine, the caveats and every configuration.
 
 | What | gregoreo | Compared with | Source |
 |---|---|---|---|
-| Detection latency, median (p99), 10,000 series, 100 checks | 164 ms (302 ms) | VictoriaMetrics + vmalert every 15 s: 39.6 s (44.7 s) | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
-| Anomalies alerted, same run | 466 of 466 | vmalert every 60 s: 305 of 466 | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
-| Whole-stack CPU and RSS, 10,000 series, 100 checks | 28.4 millicores, 88.2 MiB | VictoriaMetrics + vmalert every 15 s: 12.6 millicores, 111 MiB | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
-| Whole-stack CPU and RSS, 100,000 series, 100 checks | 315 millicores, 568 MiB | VictoriaMetrics + vmalert every 15 s: 90.8 millicores, 224 MiB | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
+| Anomalies alerted, 10,000 series, 100 checks | 466 of 466 | vmalert every 60 s: 305 of 466 | [STACK.md at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/stack/STACK.md) |
 | Anomalies shorter than 60 s that never fire | 0 of 120 (all anomalies) | a poller every 60 s: 91% | [push vs poll at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/push-poll/SUMMARY.md) |
-| WAL append per sample, one sync per scrape instead of per sample (N=100) | 14.3 µs | 336 µs | [push vs poll at `b8cd80e`](https://github.com/tczerminski/gregoreo/blob/b1f7113/docs/bench/push-poll/SUMMARY.md) |
-| Start with 40 closed segments: time, peak RSS, bytes read | 0.172 s, 35.9 MiB, 2.2 MB | the full read before: 5.98 s, 265.9 MiB, 84.6 MB | [ADR 0042](docs/adr/0042-local-recovery.md#measurements), [raw runs](docs/bench/recovery/2026-12-13.txt), 2026-12-13 |
+| WAL syncs per scrape of N samples (up to 64 KiB) | 1: one record per batch | one per sample: N | [ADR 0013](docs/adr/0013-group-commit-one-record-per-batch.md) |
+| Bytes read at a start with 40 closed segments | 2.2 MB, flat from 4 to 40 closed segments | the full read before: 84.6 MB | [ADR 0042](docs/adr/0042-local-recovery.md#measurements), [raw runs](docs/bench/recovery/2026-12-13.txt), 2026-12-13 |
 | Bytes per sample, real node_exporter data, 8 MiB segments | 1.135 in a `.col` | 25.11 in the WAL | [ADR 0040](docs/adr/0040-compacted-segments.md#measurements), 2026-12-12 |
+| Bytes per sample on the same samples as VictoriaMetrics, real node_exporter data, segments sized for one full block per series | 1.050 (15 s scrape), 0.947 (1 s) in a `.col`, every bit given back | VictoriaMetrics: 0.459, 0.407, with 1.62% and 1.50% of all values given back changed outside the shifted series | [ADR 0041](docs/adr/0041-codec-corpus.md#measurements), [raw reports](docs/bench/codec-corpus/2026-12-13/), 2026-12-13 |
 
 What the numbers say, plainly:
 
-- **Latency is the point.** gregoreo alerts within the write; vmalert waits
-  for its next evaluation, and by default looks 30 s into the past to
-  avoid incomplete data.
-- **It costs more CPU, and not for alerting.** At 100,000 series and 100
-  checks, alerting adds 64.7 millicores to gregoreo against vmalert's 79.7.
-  The gap is ingest: 251 millicores with no checks, against 11.2 for
-  VictoriaMetrics alone. About two thirds of ingest's CPU is decoding
-  remote write, nearly all of it the protobuf decoded by hand in Python
-  ([ADR 0014](docs/adr/0014-alerting-cost-against-a-real-stack.md#where-ingests-cpu-goes-2026-12-13)).
-- **The stack run is from `b8cd80e`.** It already had the compactor but
-  closed too few segments to compact any, and its memory predates the
-  bound to the hot tail ([ADR 0042](docs/adr/0042-local-recovery.md)).
-  CI on master regenerates the reports, so the rows above link the run
-  they quote; the [latest report](docs/bench/stack/STACK.md) may differ.
+- **One sync per scrape, not per sample.** A scrape is one WAL record and
+  one sync (group commit), up to 64 KiB a record, so syncs follow scrapes,
+  not samples.
+- **A start reads the hot tail only.** Bytes read stay flat as closed
+  history grows, so start time and memory don't grow with the TTL.
+- **It stores more bytes, losslessly.** On the same samples, a `.col`
+  takes about 2.3 times VictoriaMetrics' storage. VictoriaMetrics gave
+  1.5 to 1.6% of all the values back changed (at most one part in 10^12), so
+  this compares lossless with lossy storage. Why its codec is smaller is
+  not measured yet: splitting timestamp bytes from value bytes on each
+  side would tell
+  ([ADR 0041](docs/adr/0041-codec-corpus.md#measurements)).
+- **The anomaly counts are from `b8cd80e`.** CI on master regenerates the
+  reports, so the rows above link the run they quote; the
+  [latest report](docs/bench/stack/STACK.md) may differ.
 
 ## Why write-path alerting
 
@@ -353,21 +355,20 @@ Details and how to run each suite: [docs/development.md](docs/development.md#how
 
 ## Benchmarks
 
-Charts from the latest master, regenerated by CI on every change
+The benchmarks run in CI on every change to master
 ([`bench.yml`](.github/workflows/bench.yml),
-[ADR 0016](docs/adr/0016-benchmarks-in-ci-charts-in-the-readme.md)). They
-come from a shared GitHub runner, so the absolute numbers are noisy; each
-footer names the commit and machine. Full reports:
+[ADR 0016](docs/adr/0016-benchmarks-in-ci-charts-in-the-readme.md)) and
+keep their full reports for tracking:
 [push vs poll](docs/bench/push-poll/SUMMARY.md),
-[gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/STACK.md). How to
+[gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/STACK.md). Their
+timings are Python's and stay internal; the README shows only what
+transfers ([ADR 0046](docs/adr/0046-measure-what-transfers.md)). How to
 run them: [docs/development.md](docs/development.md#running-the-benchmarks).
+Compacted storage against VictoriaMetrics on the same real samples (bytes
+per sample, from committed node_exporter corpora):
+[ADR 0041](docs/adr/0041-codec-corpus.md#measurements).
 
-![Detection latency, gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/charts/stack-latency.svg)
-![CPU of the whole stack, gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/charts/stack-cpu.svg)
-![Memory of the whole stack, gregoreo vs VictoriaMetrics + vmalert](docs/bench/stack/charts/stack-memory.svg)
 ![Anomalies a poller never fires for](docs/bench/push-poll/charts/missed.svg)
-![Push latency vs poll latency, in-process model](docs/bench/push-poll/charts/latency.svg)
-![Group commit: WAL append cost per sample](docs/bench/push-poll/charts/group-commit.svg)
 
 ## Further reading
 

@@ -1318,3 +1318,151 @@ test here, and to the Rust port, which is tested against this version.
 - **Where:** `tests/test_eviction.py`
   (`test_old_newest_then_new_sample_then_delete_live_equals_restart`,
   `test_a_roll_reads_no_segment`).
+
+### The committed corpora are anonymized, so four series' bits differ from a raw capture
+
+- **What you might expect:** `bench/corpus/*.jsonl.zst` is exactly what
+  Prometheus received from node_exporter.
+- **What happens instead:** `python -m bench corpus anonymize` replaced host
+  labels (`instance`, uname, DMI, MAC) and moved every timestamp by one
+  constant so the first sample is at 2026-01-01T00:00:00Z. The values of
+  `node_time_seconds`, `node_boot_time_seconds`, `process_start_time_seconds`
+  and `go_memstats_last_gc_time_seconds` are wall-clock seconds, so they were
+  shifted by the same offset: their float bits, and so how well they compress,
+  differ slightly from a raw capture. Every other value, every delta between
+  timestamps and every sample count is bit-identical.
+- **Why it does not matter for bytes:** both databases are fed the same
+  anonymized input, so the size comparison between them is fair; the absolute
+  bytes per sample can differ a little from a raw capture of the same machine.
+  The replay moves the corpus to "now" anyway, so the fixed epoch changes no
+  measurement.
+- **Where it does matter:** the read-back of VictoriaMetrics' samples. The
+  committed corpora were shifted in binary float, which left
+  `process_start_time_seconds` one ulp off its three decimals
+  (1767225592.5640001), and VictoriaMetrics gave every one of those values
+  back changed (4,200 and 4,496). The series was then repaired
+  (`python -m bench corpus round`, `round_series`: back to three decimals,
+  refused beyond 2 ulp, recorded in `meta.rounded`), and the re-run
+  measured it: VictoriaMetrics now gives every value back bit for bit. So
+  those differences were the shift's, not the database's. The report still
+  counts differences in the shifted series apart (`WALL_CLOCK_SECONDS`):
+  `node_time_seconds` and `go_memstats_last_gc_time_seconds` keep the
+  binary shift's bits, and the lossy verdict rests on the other series.
+  The anonymizer now shifts in decimal (next entry).
+- **And the files are dated anyway:** they carry no identifier and no
+  absolute time, but the commit that added them is dated, so the gaps'
+  wall-clock times can be bounded from the repository's history.
+- **Where:** `bench/corpus_anonymize.py`, `bench/corpus/README.md`, ADR
+  [0041](adr/0041-codec-corpus.md) ("Measurements").
+
+### A shift of a float value must be decimal, not a binary float add
+
+- **What you might expect:** moving a wall-clock value by an offset is
+  `value + offset_ms / 1000`.
+- **What happens instead:** both the offset in seconds and the sum are
+  rounded to binary, so a value with three decimals can come out with
+  seventeen significant digits: 1797177592.564 moved back by
+  29,951,991.999 s becomes 1767225600.5649998, not 1767225600.565 (the
+  committed corpora held values such as 1767225592.5640001 this way, until
+  repaired). The value now has digits no exporter wrote: it compresses
+  worse, and a database that gives back a short decimal's double instead
+  (VictoriaMetrics changed every such value; repaired to the short
+  decimal, every one came back bit for bit) is blamed
+  for "losing" digits the shift invented.
+- **What to do:** add in decimal and round once:
+  `float(Decimal(repr(value)) + Decimal(offset_ms) / 1000)`. `repr` is the
+  shortest decimal that reads back as the same double, the offset in
+  milliseconds is exact, and the sum fits `decimal`'s 28 digits, so a short
+  decimal stays short. A whole-second offset with a binary add would also
+  be exact, but only if the epoch dropped its milliseconds too.
+- **Where:** `bench/corpus_anonymize.py` (`_shift_value`).
+
+### The corpus comparison replays the samples at "now", not when they were recorded
+
+- **What you might expect:** `python -m bench corpus compare` replays a
+  corpus at its own timestamps (2026-01-01 for the committed ones).
+- **What happens instead:** `corpus_compare.shift` moves every timestamp by
+  one constant so the newest sample lands a minute before `now`, the wall
+  clock floored to the hour, and both databases get the same shifted
+  samples. A window that would cross the start of a UTC month moves back to
+  end before it (VictoriaMetrics partitions by month, and two partitions
+  would be another number). The report records `now` and where the newest
+  sample landed.
+- **Why:** gregoreo's TTL counts from the wall clock and would refuse
+  samples as old as the recording (pinning `now` to the corpus' own end was
+  tried and refused with 400s), and VictoriaMetrics' retention would drop
+  them too. One constant keeps every delta and delta-of-delta.
+- **The cost:** two runs in different hours write different absolute
+  timestamps, so the `.col` total can differ by a few bytes (absolute times
+  sit in headers and varints). Runs within one hour are byte-repeatable.
+- **Where:** `bench/corpus_compare.py`, ADR [0041](adr/0041-codec-corpus.md).
+
+### Both sides of the corpus comparison divide by the samples sent, not by what they stored
+
+- **What you might expect:** VictoriaMetrics' bytes per sample is its
+  storage size over its own `vm_rows`, as its sizing guide computes it.
+- **What happens instead:** both headlines divide by the corpus' sample
+  count, the samples sent. `vm_rows` is printed beside it (`VM rows vs
+  sent`), and gregoreo's run fails unless its `.col` indexes count exactly
+  the corpus' samples.
+- **Why:** a database that dropped or merged rows would look cheaper per
+  stored row. The question is what it costs to keep this input; the same
+  denominator on both sides answers it. On the committed corpora the two
+  agree (VictoriaMetrics stores every row sent), so today the choice
+  changes no number, only what a future difference would mean.
+- **Where:** `bench/corpus_compare.py` (`render`, `measure_gregoreo`), ADR
+  [0041](adr/0041-codec-corpus.md).
+
+### The committed 15 s corpus has two holes in every series, from a sleeping laptop
+
+- **What you might expect:** a 17.5-hour recording at 15 s spans 17.5
+  hours, with a sample every 15 s.
+- **What happens instead:** `node-15s.jsonl.zst` spans 18 h 23 min, and
+  every series has the same two holes (about 38 and 16 minutes, listed in
+  `meta.gaps`), where the recording machine slept. The count is still
+  complete, 4,200 samples a series: the collector's duration runs on a
+  monotonic clock, which stops while the machine sleeps.
+- **Why it is kept:** a gap is real data (a restarted Prometheus leaves
+  one), both databases get the same gaps, and it costs each codec two
+  irregular delta-of-delta steps per series among 4,200 regular ones.
+- **Where:** [`bench/corpus/README.md`](../bench/corpus/README.md), ADR
+  [0041](adr/0041-codec-corpus.md).
+
+### The corpus comparison heads with the full segments, not every segment
+
+- **What you might expect:** `CORPUS.md`'s figures for a target cover every
+  segment the replay made.
+- **What happens instead:** the headline columns cover the full segments
+  only, every segment but the last, and the all-segments columns sit beside
+  them. The last segment is the only one cut by the corpus' end rather than
+  by the segment size: at a target of 4,096 a committed corpus (4,200 or
+  4,496 samples a series) leaves a last segment of 112 or 408 a series, and
+  its small blocks would pass for the 4,096 the target asked for. The cut
+  is made at measurement, so no corpus has to be cut to a multiple of a
+  target; with a single segment the row says there is no full one.
+- **Where:** `bench/corpus_compare.py` (`GregoreoRow`, `gregoreo_row`), ADR
+  [0041](adr/0041-codec-corpus.md) ("Measurements").
+
+### VictoriaMetrics gives some values back changed, so the byte comparison is lossless against lossy
+
+- **What you might expect:** both databases in the corpus comparison give
+  back exactly the floats they were sent, so their bytes per sample compare
+  like for like.
+- **What happens instead:** the read-back exports every sample from
+  VictoriaMetrics and compares it bitwise with the corpus. Outside the
+  series the anonymization shifted, 1.5 to 1.6% of the node_exporter values
+  come back changed (43,660 of 2,692,200 at 15 s), all in series with many
+  significant digits (accumulated seconds counters,
+  `node_timex_frequency_adjustment_ratio`), by at most about one part in
+  10^12. Timestamps all come back exactly. gregoreo's `.col` gives back
+  every bit (its builder checks).
+- **What it means:** the 2.3 times more bytes gregoreo stores is lossless
+  storage set against lossy storage; how much of VictoriaMetrics' smaller
+  size the rounding buys is not measured. Splitting timestamp bytes from
+  value bytes on each side would tell where its advantage comes from.
+- **What the read-back cannot see:** the JSON export writes every NaN as
+  `null` and -0.0 as `0`, so a NaN payload (a stale marker against a plain
+  NaN) and the sign of zero are counted as unchecked. The committed corpora
+  hold neither.
+- **Where:** `bench/corpus_compare.py` (`read_back`), ADR
+  [0041](adr/0041-codec-corpus.md) ("Measurements").

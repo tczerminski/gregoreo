@@ -247,6 +247,21 @@ runs from its LSN on (and the config repo's commit). Written when the set
 changes. Identities that left get a `CheckRemoved`; new ones announce
 where their warm-up ended. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
+**Corpus (`Corpus`, `read_corpus`, `corpus_digest`; `bench/corpus/`).**
+Real samples kept in a neutral file, so the same input can be replayed into
+gregoreo and into VictoriaMetrics and their stored bytes per sample
+compared. One zstd frame of JSON lines: a header with `meta`, then one line
+per series with its labels, int64 millisecond timestamps and float64 bit
+patterns as hex, bit-exact (stale markers included). Benchmark input, not
+gregoreo state: no WAL, no `.col`. `corpus_digest` is a sha256 over a
+canonical byte layout, so two readers (Python, later Rust) can show they
+read the same samples. The two committed corpora are anonymized captures of
+a node_exporter, with one series repaired after anonymizing
+(`round_series`, `python -m bench corpus round`: rounded back to the
+decimals its exporter wrote, refused beyond 2 ulp, recorded in
+`meta.rounded`). → [ADR 0041](adr/0041-codec-corpus.md),
+[`bench/corpus/README.md`](../bench/corpus/README.md)
+
 **Crash sweep.** A test that cuts a scenario at every write (or every
 system call) it makes, one cut per run, and checks what recovery makes of
 each cut: that it starts, keeps everything acknowledged, and reaches only
@@ -772,6 +787,16 @@ before a log exists; the store never calls `finish_recovery` and refuses
 every write. So it writes nothing on any medium and runs beside `ingest`.
 → [ADR 0042](adr/0042-local-recovery.md), "`gregoreo verify`"
 
+**Read-back (`corpus_compare.read_back`, `ReadBack`).** In the corpus
+comparison, every sample exported again from VictoriaMetrics after its
+size was measured, matched to the corpus by labels and timestamp, and
+compared as float64 bits: how many differ, by how much, in which metrics,
+and how many are missing, extra or at a timestamp the export repeated.
+Examples are one per metric that differs, unshifted series first. It
+says whether a size figure is lossless or lossy storage. NaN payloads and
+the sign of -0.0 are unchecked (the export writes `null` and `0`).
+→ [ADR 0041](adr/0041-codec-corpus.md)
+
 **Reader event.** A stream event holding the reader state (caught up, and
 why following stopped). Every stream gets one on connect, after its
 catch-up, and one at each change of the state after that. A browser's own
@@ -812,6 +837,16 @@ store replays from the first, and the registry rolls at the others.
 what `verify` reports. It replaced `TenantLog.read()`.
 → [ADR 0042](adr/0042-local-recovery.md)
 
+**Replay shift (`corpus_compare.shift`).** Moving every timestamp of a
+corpus by one constant before it is replayed, so its newest sample lands a
+minute before `now`: unshifted, the samples are as old as the collection
+and the TTL (and VictoriaMetrics' retention) would drop them. One constant
+keeps every delta and delta-of-delta. `now` is the wall clock floored to
+the hour, the same for both databases and recorded in the report; a window
+that would cross a UTC month's start moves back before it. Not the
+anonymization's shift, which moved the committed corpora to a fixed epoch
+once. → [ADR 0041](adr/0041-codec-corpus.md)
+
 **Replica (HA).** One member of an HA cluster, named by the replica label
 (`__replica__` by default), which gregoreo strips before storing.
 → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
@@ -849,6 +884,18 @@ Not the decision's `cause` key (`sample`, `config`, `series_dropped`,
 **Roll.** Closing the active segment when it is full and starting a new
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
+
+**Samples per series per segment (`samples_per_series`, `measured_samples_per_series`, `full_measured_samples_per_series`).**
+How many samples one series has in one segment, and so the most one of its
+`.col` blocks can hold (at most `MAX_BLOCK_SAMPLES`). It is what decides a
+block's per-block overhead: the first, undeltaed timestamp and value and
+the zstd frame are paid once per block. It depends on how many series share
+a segment: 641 series in a 64 MiB segment get about 4,000 each, 100,000
+series about 26. The corpus comparison sweeps it by segment size (targets
+26, 64, 512, 4096; `segment_size_for`) and reports the measured average,
+never the target, as the figure: over the full segments (every one but the
+last, which the corpus' end cuts short) and over all of them. → [ADR 0041](adr/0041-codec-corpus.md),
+[ADR 0040](adr/0040-compacted-segments.md)
 
 **Second look (`SecondLook`, `judge`, `TRANSITIONS`).** The machine both
 `query` followers judge each poll with: FOLLOWING, DOUBTING (a *doubt*)

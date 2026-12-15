@@ -3,7 +3,9 @@
 - Status: Accepted; amended 2026-12-12 by [0042](0042-local-recovery.md)
   (a start expands no `.col`; `SegmentCompacted` carries the size; the
   rule a range read holds a record to); noted 2026-12-13: `threshold` is
-  the only check type ([0043](0043-one-check-type.md))
+  the only check type ([0043](0043-one-check-type.md)); measured
+  2026-12-13 against VictoriaMetrics on the same samples
+  ([0041](0041-codec-corpus.md))
 - Date: 2026-12-12
 - Refines: [0025](0025-segments-and-series-catalog.md) (a segment has two
   forms), [0027](0027-snapshot-at-the-start-of-each-segment.md) (the head
@@ -27,8 +29,11 @@ wrong for the two readers to come:
   storage and keeps them for years. Whatever format a closed segment has is
   the format paid for, per byte, for that long.
 
-Prometheus and VictoriaMetrics store about 1 to 2 bytes per sample by
-keeping each series' samples together (columnar) and encoding times and
+Prometheus and VictoriaMetrics store about 1 to 2 bytes per sample (the
+figures they publish, for their own workloads; on the same samples as
+gregoreo, VictoriaMetrics stores 0.41 to 0.46, and gives 1.5 to 1.6% of all
+the values back changed in their last digits, ADR [0041](0041-codec-corpus.md))
+by keeping each series' samples together (columnar) and encoding times and
 values for what they are. The goal here was the same, with gregoreo's
 rules kept: the WAL stays the only source of truth, compaction is lossless
 down to every bit and every LSN, alert latency doesn't move, and every
@@ -599,11 +604,15 @@ over few samples, and the head and streams are about a fifth of the file.
 - **Bytes per sample fall as samples per series per block grow.** At the
   default 64 MiB a series has about 4,000 samples per segment, one block
   (`MAX_BLOCK_SAMPLES` = 4096) each, so the default should land at or
-  below the 8 MiB figure. Not measured at 64 MiB: a segment takes about
-  70 minutes to fill at this rate, and the first `.col` needs three.
-- **In the range of Prometheus' and VictoriaMetrics' 1 to 2 bytes per
-  sample**, the target set for compaction, losslessly, NaN payloads
-  included.
+  below the 8 MiB figure. Not measured here at 64 MiB (a segment takes
+  about 70 minutes to fill at this rate, and the first `.col` needs
+  three); the corpus replay below measured segments sized for one full
+  block per series (4,088 samples a series): 0.947 at 1 s.
+- **Within the 1 to 2 bytes per sample set as compaction's target**,
+  losslessly, NaN payloads included. That target came from the figures
+  Prometheus and VictoriaMetrics publish for their own workloads; on the
+  same samples, VictoriaMetrics stores less than half of gregoreo's bytes,
+  and gives 1.5 to 1.6% of all the values back changed (below).
 - **The all-raw value mode isn't needed here.** For every block of the
   8 MiB run, an all-raw encoding (8 bytes a value, the same timestamps,
   zstd) would be smaller for 317 of 1,923 blocks and save 0.7% of the
@@ -614,6 +623,63 @@ over few samples, and the head and streams are about a fifth of the file.
 - **One run of each size, one host.** The ratio depends on the data:
   full-precision gauges compress less than counters (see the codec's weak
   spot above).
+
+### Bytes per sample against VictoriaMetrics, on the same samples (corpus replay)
+
+ADR [0041](0041-codec-corpus.md): two committed node_exporter corpora
+(641 series; 15 s and 1 s scrapes) replayed into gregoreo, once per
+segment size, and into VictoriaMetrics v1.158.0, the same samples on both
+sides. gregoreo's figures are over the full segments (every one but the
+last, which the corpus' end cuts short), each over its own samples;
+VictoriaMetrics' over the samples sent. `.col` is the whole files;
+"blocks" includes each block's 12-byte head. The 4,088 row is segments
+sized for one full block per series (65,638,400 bytes), not the default
+64 MiB: a real 64 MiB segment at 641 series gives about 4,180 samples a
+series, so a second, small block per series, roughly 1.5% more bytes per
+sample (estimated, not run). An ARM64 laptop (Apple Silicon) running the
+containers in a Podman VM, 2026-12-13; raw reports under
+[docs/bench/codec-corpus/2026-12-13/](../bench/codec-corpus/2026-12-13/).
+
+| samples per series per segment (full segments) | 15 s: blocks | 15 s: `.col` | 1 s: blocks | 1 s: `.col` |
+|---|---|---|---|---|
+| 26.0 | 3.030 | 5.254 | 2.937 | 5.195 |
+| 63.9 | 2.074 | 2.867 | 2.011 | 2.809 |
+| 511.5 | 1.218 | 1.306 | 1.140 | 1.228 |
+| 4,088 | 1.043 | **1.050** | 0.940 | **0.947** |
+| VictoriaMetrics storage (with indexdb) | | **0.459** (0.495) | | **0.407** (0.425) |
+
+- **At full blocks, gregoreo stores about 2.3 times VictoriaMetrics'
+  bytes** (2.1 to 2.2 times its storage with indexdb), **lossless against
+  lossy**: every sample was read back from VictoriaMetrics and compared
+  bitwise. Outside the wall-clock series the corpora's anonymization
+  shifted, 43,660 of 2,692,200 samples (1.62% of all) at 15 s and 43,232
+  of 2,881,936 (1.50%) at 1 s came back changed, by at most about one part
+  in 10^12: values one ulp off a short decimal came back as that decimal,
+  and 13-to-17-digit values (scheduler seconds, a clock ratio) changed
+  from about their 12th or 13th digit. Two still-shifted series add 6,377 and
+  6,763, counted apart; the repaired `process_start_time_seconds` comes
+  back bit for bit (ADR 0041). gregoreo's `.col` gives back every bit. The
+  ratio holds with that qualifier only.
+- **Why VictoriaMetrics is smaller is not measured.** The codec, not the
+  `.col`'s overhead, makes the difference (the blocks alone are 1.043 and
+  0.940); splitting timestamp bytes from value bytes on each side would
+  tell which part, and how much the rounding buys.
+- **Per-block overhead dominates below a few hundred samples per series
+  per segment.** At 512 the blocks cost 17% (15 s) and 21% (1 s) more than
+  full ones; at 64 twice, at 26 three times (the first, undeltaed timestamp
+  and value, the block head and a zstd frame, over few samples), and the
+  whole `.col` adds its per-segment head, streams and index: 0.09 B/sample
+  at 512, 0.8 at 64, 2.2 to 2.3 at 26. Projected from these 641 series in
+  smaller segments, a proxy, not measured on such a tenant: one with
+  40,000 to 100,000 series in a 64 MiB segment would pay 2.0 to 2.9 times
+  the full-block bytes in blocks alone (15 s; 2.1 to 3.1 at 1 s), 2.7 to
+  5.0 times in the whole `.col` (3.0 to 5.5 at 1 s). VictoriaMetrics was
+  not run at short blocks; it merges parts across time, so its blocks are
+  not bounded by a segment.
+- Both are inputs to the next decision (a format version 2 codec, or
+  merging `.col` files across segments into longer blocks), not part of
+  this ADR. Every row, the read-back and the replay's limits: ADR 0041,
+  "Measurements".
 
 ### The writer's fsyncs per roll
 

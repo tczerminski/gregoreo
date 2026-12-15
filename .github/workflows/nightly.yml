@@ -65,3 +65,41 @@ jobs:
         env:
           GREGOREO_HYPOTHESIS: deep
         run: uv run --locked pytest --no-cov -q
+
+  codec-corpus:
+    # `.col` against VictoriaMetrics on the committed real corpora
+    # (bench/corpus/, tests/containers/test_codec_corpus.py): each corpus is
+    # replayed into gregoreo once per target and into a pinned VictoriaMetrics
+    # once, and the report is printed with -s. Docker is on ubuntu-latest, so
+    # the pinned image runs as it does under Podman locally. Outside the
+    # coverage gate (--no-cov): it exercises bench/, which is not measured.
+    runs-on: ubuntu-latest
+    # 90 minutes. The estimate: on an ARM64 laptop with the normal syncs on, one
+    # replay of a synthetic 4.08 M-sample, 1000-series corpus (17 h at 15 s)
+    # took 146 s at 26 samples per series and 140 s at 4096. Two corpora of
+    # that size times four targets is about 20 minutes of replay, plus
+    # VictoriaMetrics' merge wait and the image pull, say 30 in all; a CI
+    # runner may be twice as slow, so about 60. 90 leaves a margin over that
+    # and still stops a hang well before GitHub's 6 hours. If a night nears
+    # it, cut the sweep of the second corpus (the test's targets), not the
+    # timeout.
+    timeout-minutes: 90
+    env:
+      GREGOREO_IT_REQUIRE_RUNTIME: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Codec corpus against VictoriaMetrics
+        run: uv run --locked pytest -m containers --no-cov tests/containers/test_codec_corpus.py -s
+      # The test writes CORPUS.md and corpus.json under bench/results/; the
+      # numbers must outlive the log. `if: always()`: a failed night's
+      # partial reports are the evidence.
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codec-corpus-reports
+          path: bench/results/
+          if-no-files-found: ignore

@@ -53,6 +53,44 @@ def main() -> None:
         action="append",
         help="COL_RECORD_TARGET in bytes, repeatable (default: the format's, 64 KiB)",
     )
+    corpus_p = sub.add_parser(
+        "corpus", help="real samples in a neutral file, for codec comparisons"
+    )
+    corpus_sub = corpus_p.add_subparsers(dest="action", required=True)
+    collect_p = corpus_sub.add_parser(
+        "collect", help="record Prometheus scraping node_exporter, through remote write"
+    )
+    collect_p.add_argument("--interval", type=int, default=15, help="scrape interval, seconds")
+    collect_p.add_argument(
+        "--duration", default="17h", help="how long to record: 90s, 3m or 17h (default 17h)"
+    )
+    collect_p.add_argument("--out", type=Path, required=True, help="the corpus file to write")
+    compare_p = corpus_sub.add_parser(
+        "compare", help="replay a corpus into gregoreo and VictoriaMetrics and report bytes/sample"
+    )
+    compare_p.add_argument(
+        "corpus", type=Path, help="a corpus file, e.g. bench/corpus/node-15s.jsonl.zst"
+    )
+    compare_p.add_argument(
+        "--target",
+        type=int,
+        action="append",
+        help="samples per series per segment, repeatable (default: 26 64 512 4096)",
+    )
+    anonymize_p = corpus_sub.add_parser(
+        "anonymize", help="write a copy of a corpus without host-identifying labels and times"
+    )
+    anonymize_p.add_argument("source", metavar="IN", type=Path, help="the corpus to read")
+    anonymize_p.add_argument("target", metavar="OUT", type=Path, help="the corpus file to write")
+    round_p = corpus_sub.add_parser(
+        "round",
+        help="write a copy of a corpus with one series rounded to N decimals (a repair; "
+        "refuses a value more than 2 ulp from its rounded decimal)",
+    )
+    round_p.add_argument("source", metavar="IN", type=Path, help="the corpus to read")
+    round_p.add_argument("target", metavar="OUT", type=Path, help="the corpus file to write")
+    round_p.add_argument("--metric", required=True, help="the series' __name__")
+    round_p.add_argument("--decimals", type=int, required=True, help="places after the point")
     args = parser.parse_args()
 
     if args.command == "run":
@@ -91,6 +129,51 @@ def main() -> None:
         from bench.compaction import run as run_compaction
 
         run_compaction(args.data, tuple(args.target or DEFAULT_TARGETS))
+    elif args.command == "corpus" and args.action == "compare":
+        from bench import corpus_compare
+        from bench.corpus import CorpusError
+
+        targets = tuple(args.target or corpus_compare.DEFAULT_TARGETS)
+        # Only the ways the inputs can be wrong are caught, and only around
+        # `load`: a ValueError from deep inside a replay is a bug and keeps
+        # its traceback. CorpusError is a ValueError, listed for the reader.
+        try:
+            corpus = corpus_compare.load(args.corpus, targets)
+        except (OSError, CorpusError, corpus_compare.CompareError) as error:
+            parser.error(f"{args.corpus}: {error}")
+        result = corpus_compare.compare_corpus(corpus, args.corpus.name, targets)
+        print(corpus_compare.write_report(result) / "CORPUS.md")
+    elif args.command == "corpus" and args.action == "anonymize":
+        from bench.corpus import CorpusError
+        from bench.corpus_anonymize import anonymize_file
+
+        try:
+            anonymized = anonymize_file(args.source, args.target)
+        except (OSError, CorpusError, ValueError) as error:
+            parser.error(f"{args.source}: {error}")
+        print(f"{args.target}: {len(anonymized.series)} series, {anonymized.samples()} samples")
+    elif args.command == "corpus" and args.action == "round":
+        from bench.corpus import CorpusError
+        from bench.corpus_anonymize import round_file
+
+        try:
+            _, changed = round_file(args.source, args.target, args.metric, args.decimals)
+        except (OSError, CorpusError, ValueError) as error:
+            parser.error(f"{args.source}: {error}")
+        print(f"{args.target}: {changed} values of {args.metric} changed")
+    elif args.command == "corpus":
+        from bench.corpus_collect import collect, parse_duration
+
+        try:
+            duration = parse_duration(args.duration)
+        except ValueError as error:
+            parser.error(str(error))
+        corpus = collect(args.out, args.interval, duration)
+        print(
+            f"{args.out}: {len(corpus.series)} series, {corpus.samples()} samples, "
+            f"{corpus.meta['duplicates']} duplicates, {len(corpus.meta['gaps'])} gaps, "
+            f"{len(corpus.meta['ragged_edges'])} ragged edges"
+        )
     elif args.command == "validate":
         from bench.validate import validate
 

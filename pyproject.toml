@@ -50,9 +50,11 @@ show_missing = true
 # is its oracle (tests/rw_reference.py). Never runtime dependencies.
 bench = [
     "cramjam>=2.15.0",
+    "docker>=7.2.0",
     "matplotlib>=3.11.2",
     "protobuf>=7.37.0",
     "psutil>=7",
+    "testcontainers>=4.15.0",
 ]
 dev = [
     "cramjam>=2.15.0",
