@@ -286,6 +286,42 @@ def test_undo_takes_back_a_definition_with_its_sample_and_its_firing_count():
     assert isinstance(decided[-1], AlertChanged)
 
 
+def test_undo_restores_what_an_earlier_unit_of_the_batch_wrote():
+    # The undone unit overwrote the batch's own entries, not the check's: undo
+    # must put back the earlier unit's values, not fall back to the check's.
+    t = Twins(debounce=Samples(3))
+    t.history(SeriesDefined(SeriesId(1), _labels(1)))
+    t.settle()
+    batch = t.check.batch()
+    first = (SeriesId(1), Sample(10, 1.0))
+    assert batch.decide(*first) == t.twin_decides(SampleAppended(*first))  # PENDING (10, 1)
+    batch.decide(SeriesId(1), Sample(20, 1.0))  # PENDING (10, 2), which the log refuses
+    batch.undo()
+    # Back at (10, 1), so t=30 is the second sample: no decision. From the
+    # check's OK it would enter PENDING instead.
+    third = (SeriesId(1), Sample(30, 1.0))
+    assert batch.decide(*third) == t.twin_decides(SampleAppended(*third)) == []
+
+
+def test_undo_restores_a_firing_count_an_earlier_unit_of_the_batch_wrote():
+    t = Twins()  # no wait: a sample above fires at once
+    for n in (2, 4):  # both in group x
+        t.history(SeriesDefined(SeriesId(n), _labels(n)))
+    t.settle()
+    batch = t.check.batch()
+    first = (SeriesId(2), Sample(10, 1.0))
+    assert len(batch.decide(*first)) == 2  # FIRED, and group x's alert: count 1
+    t.twin_decides(SampleAppended(*first))
+    batch.decide(SeriesId(4), Sample(10, 1.0))  # FIRED, count 2, which the log refuses
+    batch.undo()
+    # Back at a count of 1, so series 2 resolving is the last one out and
+    # closes the alert. From the check's count of 0 it would not.
+    resolve = (SeriesId(2), Sample(20, 0.0))
+    decided = batch.decide(*resolve)
+    assert decided == t.twin_decides(SampleAppended(*resolve))
+    assert isinstance(decided[-1], AlertChanged)
+
+
 def test_undo_with_nothing_to_take_back_is_refused():
     t = _busy()
     batch = t.check.batch()
