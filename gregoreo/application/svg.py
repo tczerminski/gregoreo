@@ -224,10 +224,14 @@ def chart_svg(
     marks = []
     # No text over another (`_clear`): each text is placed in order, the
     # axis' times, the note, the y ticks, the last sample's label, the
-    # threshold's labels, then the decisions' words, each kept only where it
+    # decisions' words, then the threshold's labels, each kept only where it
     # stands clear of those placed before it, at every width the chart is
-    # shown at. What must be read to read the chart (its axes) comes first;
-    # a word left out still says itself in its dot's title.
+    # shown at. What must be read to read the chart (its axes) comes first,
+    # then the facts: a decision is one, and its word gives way to nothing
+    # but the axes, while a threshold is seen as its line, whose title says
+    # its value. Placed before the words, `> 0.9` took RESOLVED's left at a
+    # resolve at the right edge, the commonest resolve. Whatever is left out
+    # still says itself in its mark's title.
     axis_y = height - 3
     placed = [
         _box(left, 0, "start", _clock(start), axis_y),
@@ -264,18 +268,6 @@ def chart_svg(
             f' x2="{px(x1)}" y2="{px(y(value))}"'
             f' stroke="{RED}" stroke-dasharray="4 3"/></g>'
         )
-        # Its label apart, with the same title: a word is never on the plot.
-        # A label that would overprint an earlier text (another version's
-        # label, the last sample's) is left out: its line's title still says it.
-        said = f"> {value:g}"
-        box = _box(x1 - 2, 0, "end", said, y(value) - 4)
-        if _clear(box, placed, width):
-            placed.append(box)
-            marks.append(
-                f'<g class="threshold-label"><title>{esc(title)}</title>'
-                f'<text x="{at(x1 - 2)}" y="{px(y(value) - 4)}" fill="{RED}" text-anchor="end">'
-                f"{esc(said)}</text></g>"
-            )
     for run in runs:
         kept = decimate(run, max(int(right - left), 1), start, end)
         line = " ".join(f"{px(x(t))},{px(y(v))}" for t, v in kept)
@@ -293,8 +285,8 @@ def chart_svg(
         # stretched (6 layout units were 18 px at 2400 px). Right of the dot,
         # else ending at it (near the right edge, or where the right side is
         # taken), else left out: a flap's words a second apart overprinted
-        # each other on a phone, and a resolve at the right edge lay on the
-        # threshold's label at every width.
+        # each other on a phone. A resolve at the right edge lay on the
+        # threshold's label at every width: the label gives way (below).
         label = ""
         for dx, anchor in ((6, "start"), (-6, "end")):
             box = _box(x(t), dx, anchor, word, y(value) - 6)
@@ -311,6 +303,21 @@ def chart_svg(
             f'<circle cx="{at(x(t))}" cy="{px(y(value))}" r="3.5" fill="{colour}"'
             f' stroke="{BACKGROUND}"/>{label}</g>'
         )
+    for _, t1, value, title in thresholds:
+        x1 = x(min(t1, end))
+        # Its label apart, with the same title: a word is never on the plot.
+        # A label that would overprint an earlier text (a decision's word,
+        # the last sample's label, another version's label) is left out: its
+        # line's title still says the value.
+        said = f"> {value:g}"
+        box = _box(x1 - 2, 0, "end", said, y(value) - 4)
+        if _clear(box, placed, width):
+            placed.append(box)
+            marks.append(
+                f'<g class="threshold-label"><title>{esc(title)}</title>'
+                f'<text x="{at(x1 - 2)}" y="{px(y(value) - 4)}" fill="{RED}" text-anchor="end">'
+                f"{esc(said)}</text></g>"
+            )
     # The time axis: where it starts and ends, in data time (the axis' clock),
     # short on screen; whole, in ISO, in its title.
     marks.append(

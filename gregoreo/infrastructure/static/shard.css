@@ -46,8 +46,9 @@ a:focus-visible, button:focus-visible, svg.chart:focus-visible { outline: 2px so
    the page's heading (`.crumbs`, its last crumb the h1), the largest text
    above the content, 24 px over it. The h1 takes the path's size. Its time
    is in the text's colour: muted, the largest text above the chart was the
-   least emphasised. */
-h1 { font-size: inherit; margin: 0; display: inline-flex; gap: 8px; align-items: center; }
+   least emphasised. Its time and its badges wrap onto a second line where
+   a phone has no room for both: kept on one, they ran 20 px past it. */
+h1 { font-size: inherit; margin: 0; display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 h1 time { color: var(--text); }
 h2 {
   font-size: 12px;
@@ -231,18 +232,29 @@ figure.marble figcaption { display: flex; gap: 12px; align-items: center; color:
 .marble.wide svg.marbles { max-width: 100%; height: auto; }
 #definitions summary { cursor: pointer; }
 /* The path, "status › check › group › opening", is the page's heading: one
-   line at heading size, its last crumb the h1. The crumbs above the current
-   page are muted (quieter than it, and still underlined: a link is never
-   told by colour alone), each a target of at least 24 px (WCAG 2.2, target
-   size); the separator is drawn here, so it is no crumb's text. The path
-   wraps between crumbs, never inside one; a group too long for a line
-   (a hostile 200-character label) is cut short, whole in its title. */
+   line at heading size, its last crumb the h1. Its size is fluid, 16 px on
+   a 320 px phone up to 22 px from about 1440 px (`clamp()`, no step at a
+   breakpoint): at 22 px a phone's path took three lines and 99 px before
+   any content. The crumbs above the current page are muted (quieter than
+   it, and still underlined: a link is never told by colour alone), each a
+   target of at least 24 px (WCAG 2.2, target size); the separator is drawn
+   here, so it is no crumb's text. The path wraps between crumbs, never
+   inside one; a crumb may shrink to its line (`min-width: 0`), and a group
+   too long for a line (a hostile 200-character label) is cut short, whole
+   in its title, with room left for the separator before it (2ch: "›" and
+   its 8 px margin). */
 nav[aria-label="breadcrumb"] { margin: 8px 0 24px; }
-.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 22px; }
-.crumbs li { white-space: nowrap; max-width: 100%; }
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  font-size: clamp(16px, 0.75rem + 1.2vw, 22px);
+}
+.crumbs li { white-space: nowrap; max-width: 100%; min-width: 0; }
 .crumbs li + li::before { content: "›"; color: var(--muted); margin-right: 8px; }
 .crumbs a { color: var(--muted); display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; }
-.crumbs .group { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.crumbs .group { display: inline-block; max-width: calc(100% - 2ch); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 /* A pointer target: at least 24 px high (WCAG 2.2, target size). */
 summary { min-height: 24px; }
 

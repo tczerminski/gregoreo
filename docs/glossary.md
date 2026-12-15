@@ -740,9 +740,11 @@ Each declares its data-time semantics, its state bound per key (so a
 check's cost is known at load, and one over budget is refused) and the
 evidence it contributes to an explanation. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
-**Path (`page_parts.path`, `.crumbs`).** The heading of every page, one
-line: `status › <check> › <group> › <opening> <state>` on an alert's page,
-`status › <check>` on a check's, and `status` alone on the status page.
+**Path (`page_parts.path`, `.crumbs`).** The heading of every page:
+`status › <check> › <group> › <opening> <state>` on an alert's page (no
+group crumb for a check that groups nothing), `status › <check>` on a
+check's, and `status` alone on the status page. 16 px on a phone up to
+22 px from about 1440 px; it wraps between crumbs, never inside one.
 Each crumb above the page is muted, a link where there is a page to go to
 (`status` to `/`, the check to its page); the last crumb is the page
 itself (`aria-current="page"`) and its one h1. "status" is lowercase, as

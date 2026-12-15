@@ -249,12 +249,21 @@ def episode_page(
     # The path is the heading: status, the check, the group, then the h1,
     # which names the episode by its opening and its state. The check is
     # named once above the chart, as a crumb, and the opening's time once,
-    # in the h1 (there is no since card to say it again).
+    # in the h1 (there is no since card to say it again). A check that
+    # groups nothing has one group, no labels: its crumb, "(one group)",
+    # took a phone's whole line to say nothing, so there is none.
     opened = evidence["opened"]
+    group = (
+        [
+            f'<span class="group" title="{esc(evidence["identity"])}">'
+            f"{esc(screen_text(group_text(evidence['group'])))}</span>"
+        ]
+        if evidence["group"]
+        else []
+    )
     heading = path(
         f'<a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>',
-        f'<span class="group" title="{esc(evidence["identity"])}">'
-        f"{esc(screen_text(group_text(evidence['group'])))}</span>",
+        *group,
         current=time_html(opened["at"], opened["clock"])
         + "".join(badge(state) for state in episode_state(evidence)),
     )

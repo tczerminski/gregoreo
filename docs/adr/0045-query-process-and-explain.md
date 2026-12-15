@@ -694,12 +694,17 @@ tells the truth about the model.
   one series in a row are one line, with how long each lasted), its definitions
   collapsed, its own facts newest first.
 - **An alert's page: why did it happen, and who knows?** Its path is its
-  heading, one line at 20 to 24 px, the largest text above the chart:
-  `status › <check> › <group> › <opening> <state>`. The crumbs above the
+  heading, the largest text above the chart, 22 px from about 1440 px and
+  down to 16 px on a 320 px phone (`clamp()`, so the path takes two short
+  lines there, not three of 99 px): `status › <check> › <group> ›
+  <opening> <state>`, the group's crumb only for a check that groups by
+  labels (a check that groups nothing has one group, and "(one group)"
+  took a phone's whole line to say nothing). The crumbs above the
   page are links where there is a page to go to, muted; the last is the
   h1, which names the episode, not the check: its opening time, in the
   text's colour, and its state badges. The path wraps between crumbs,
-  never inside one, and stands at least 24 px over the cards. The check is
+  never inside one (the h1's time and badges may take two lines), no
+  crumb wider than the screen, and stands at least 24 px over the cards. The check is
   named once above the chart, as a crumb, and the opening time once, in
   the h1. Options were a breadcrumb over an h1 (two lines, and the
   opening's time said in both) or this. Then three cards (why: the
@@ -936,13 +941,18 @@ the page's size.
   sections (`.columns`) and the alert page's cards (`.cards`) are grids of
   `repeat(auto-fit, minmax(min(100%, <least>), 1fr))`: a column is never
   narrower than 600 px (what the open alerts' row needs), a card 240 px,
-  so a phone gets one, a 1440 px screen two columns and four cards, and a
-  wider one more room in each. The page is capped only past 2400 px,
+  so a phone gets one, a 1440 px screen two columns and the alert page's
+  three cards side by side, and a wider one more room in each. The page is capped only past 2400 px,
   centred, where lines that long no longer read as one; a cap of 1200 px
   left 700 px of a 1920 px screen empty. A column is `min-width: 0`, so a
   long line in a `<pre>` scrolls inside it instead of widening the page.
   An open alert's duration has a track of its own width (`max-content`):
   a fixed 10em held "firing 5s" and not "firing 20h 47m data so far".
+  The path, the page's heading, is fluid too: `clamp(16px, 0.75rem +
+  1.2vw, 22px)`, a crumb may shrink to its line (`min-width: 0`), the
+  h1's time and badges wrap, and a cut group leaves room for the
+  separator, so no crumb is wider than a 320 px phone's line; at a fixed
+  22 px the h1's time and badge ran 20 px past a phone's screen.
   Options were fixed breakpoints per layout (a width between them either
   cramped or half empty) or this. The cost: how many columns a screen
   gets follows from the least widths, not from a table a reader can look
@@ -969,17 +979,23 @@ the page's size.
   line with the width.
 - **No text of a chart over another.** Its texts are placed in order (the
   axis' times, a note, the y ticks, the last sample's label, the
-  threshold's labels, the decisions' words), each kept only where it
+  decisions' words, then the threshold's labels), each kept only where it
   stands inside the picture and clear of those placed before it, at both
   widths. The last sample's label is centred on its sample at the plot's
   foot, slid along as far as it must to stand over the plot, so it is
   always clear of the ticks and the axis; a decision's word tries the
-  right of its dot, then the left. A label or a word clear nowhere is
-  left out, and its mark's title still says it. Options
+  right of its dot, then the left. A decision is a fact, and its word
+  gives way only to the axes; a threshold is seen as its dashed line, so
+  its label is the one that gives way: at a resolve at the right edge just
+  under the threshold, the commonest resolve, RESOLVED stays and `> 0.9`
+  is left out, the line's title still saying the value. A word or a label
+  clear nowhere is left out, and its mark's title still says it. Options
   were every word always drawn (a flap's words overprinted each other on
-  a phone, and a resolve at the right edge lay on `> 0.9` at every width)
-  or shrinking the text (unreadable on a phone). The cost: a dense
-  episode's chart may show fewer words than dots.
+  a phone, and a resolve at the right edge lay on `> 0.9` at every width),
+  the threshold's label placed first (it then took RESOLVED's place) or
+  shrinking the text (unreadable on a phone). The cost: a chart may show
+  its threshold without its label, and words a second apart (a flap on a
+  phone) may show fewer words than dots.
 
 ### How it is measured: only what transfers
 

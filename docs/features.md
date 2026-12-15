@@ -588,7 +588,8 @@ there is no authentication.
   its episode timeline beside the definitions of the versions it ran
   under. An open alert's page shows "newer facts · reload" once a fact of
   its episode lands. Every page is headed by its path (`status › check ›
-  group › opening`), and fills the screen's width in as many columns as
+  group › opening`, the group only for a check that groups by labels),
+  smaller on a phone, and fills the screen's width in as many columns as
   fit. htmx and its SSE extension are vendored and pinned by sha256; the
   page runs no inline script and no eval.
 - **The API**, the same answers as JSON: `/api/shard`, `/api/checks/{name}`,
