@@ -162,7 +162,9 @@ class DecisionLedger:
 
     The store opens each sample with what the identities that applied it
     decided (`applied`), then hands it each recorded decision that follows
-    the sample in the log (`recorded`). Compared in order, by `==`: the
+    the sample in the log (`recorded`), until the first entry that is not
+    one of them ends it (`ended`; `close` at the end of a batch or of the
+    log). Compared in order, by `==`: the
     canonical order is part of what was recorded, so a set would let a
     reordered record through. An identity not among those that applied the
     sample is not compared: before the hot tail, held until its snapshot,
@@ -176,12 +178,10 @@ class DecisionLedger:
 
     def applied(
         self, sample: Recorded[SampleAppended], decided: Mapping[str, list[Decision]]
-    ) -> list[Mismatch]:
-        """Open `sample`, decided as `decided` by identity; returns what the
-        previous sample's record left unmatched."""
-        left = self.close()
+    ) -> None:
+        """Open `sample`, decided as `decided` by identity. The previous sample's
+        comparison has ended already (`ended`, at this sample, or `close`)."""
         self._sample, self._expected = sample, {i: list(d) for i, d in decided.items()}
-        return left
 
     def recorded(self, entry: Recorded[Decision]) -> Mismatch | None:
         """A recorded decision of the open sample, against the next one its

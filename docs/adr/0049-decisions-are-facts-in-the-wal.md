@@ -67,22 +67,27 @@ Option 4.
     "nothing">`: the first difference at that sample in canonical order,
     even when it is found only at the next entry ("recomputed but not
     recorded"). One quarantine per check: its later differences write
-    nothing.
-  - **Where a sample's comparison ends.** At the first entry after the
-    sample that is not one of its decisions (the next sample, a drop, a
-    config, the end of the batch or of the log), before that entry
-    applies. A drop would take the sample's labels, which the
-    quarantine's cause names, and a later sample would move the check past
-    the state a quarantine at this sample keeps. Options were ending it
-    when the next sample opens, after its checks applied it (both of those
-    go wrong), or carrying the labels in the mismatch (fixes the first
-    only). Cost: one check of every entry. The other checks go on deciding. `gregoreo verify` reports
+    nothing. The other checks go on deciding. `gregoreo verify` reports
     every quarantine its read-only replay finds, one line each, and still
     exits 0: the log is not damaged. Options were stopping the store (one
     check's bug stops every alert of the shard, at every start; this
     branch's first form, an `AssertionError`) or logging it (silent, which
     the record exists to prevent). Cost: a check whose release changed
     what `evaluate` decides stays quarantined until it is replaced.
+  - **Where a sample's comparison ends.** At the first entry after the
+    sample that is not one of its decisions (the next sample, a drop, a
+    config, the end of the batch or of the log), before that entry
+    applies. On replay a `ConfigApplied` is applied outside dispatch, so
+    there the comparison ends at the next entry dispatched instead, with
+    the same outcome: a config applies no sample and forgets no labels; a
+    check it keeps is quarantined at the sample as before, and one it
+    removes is skipped, as the fact would be out of force. A drop would take the
+    sample's labels, which the quarantine's cause names, and a later
+    sample would move the check past the state a quarantine at this
+    sample keeps. Options were ending it when the next sample opens, after
+    its checks applied it (both of those go wrong), or carrying the labels
+    in the mismatch (fixes the first only). Cost: one check of every
+    entry.
   - **Its recorded decisions at that sample are audited.** They are what
     ran live and may have been delivered: the WAL is the truth, and the
     mismatch says only that replay no longer agrees with it. Its decisions

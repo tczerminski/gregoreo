@@ -1832,7 +1832,7 @@ class TimeSeriesStore:
                                 decided[identity] = made
                     except Exception as error:
                         self._quarantine(projection, entry, error)
-                mismatched(self._ledger.applied(entry, decided), self._checks, self._quarantine)
+                self._ledger.applied(entry, decided)
             case SeriesPhaseChanged() | AlertChanged():
                 # docs/adr/0049. A recorded decision not inert (deciding.inert):
                 # held to what apply just decided again, audited at its sample,
