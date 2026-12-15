@@ -724,6 +724,11 @@ tells the truth about the model.
   a fact, so its word is its edge's name in the past tense: FIRED,
   RESOLVED, or PENDING ENTERED and RESOLVING ENTERED for a debounce's
   wait; FIRING beside the opening's dot read as the check's state. The
+  word is looked up by the state the decision enters, so it is the edge's
+  past tense for every edge recorded today (OK to FIRING and back); a
+  decision from RESOLVING back to FIRING, an aborted resolve, would read
+  FIRED, though nothing fired. Naming such an edge needs the word keyed by
+  both states, which waits for phase facts in the log. The
   state words (FIRING, OK) stay with what lasts: the strip's segments and
   the chart's red band. Its time axis has a tick at each dot, besides its
   start and end (see "The page's layout"); no text of the chart over
@@ -947,15 +952,15 @@ the page's size.
   `repeat(auto-fit, minmax(min(100%, <least>), 1fr))`: a column is never
   narrower than 600 px (what the open alerts' row needs), a card 240 px,
   so a phone gets one, a 1440 px screen two columns and the alert page's
-  three cards side by side, and a wider one more room in each. The page is capped only past 2400 px,
-  centred, where lines that long no longer read as one; a cap of 1200 px
+  three cards side by side, and a wider one more room in each. The page
+  is capped only past 2400 px, centred, where lines that long no longer read as one; a cap of 1200 px
   left 700 px of a 1920 px screen empty. A column is `min-width: 0`, so a
   long line in a `<pre>` scrolls inside it instead of widening the page.
   An open alert's duration has a track of its own width (`max-content`):
   a fixed 10em held "firing 5s" and not "firing 20h 47m data so far".
   The path, the page's heading, is fluid too: `clamp(16px, 0.75rem +
-  1.2vw, 22px)`, a crumb is never wider than its line, the h1's time and badges wrap, and a cut group leaves room for the
-  separator, so no crumb is wider than a 320 px phone's line; at a fixed
+  1.2vw, 22px)`, a crumb is never wider than its line, the h1's time and
+  badges wrap, and a cut group leaves room for the separator, so no crumb is wider than a 320 px phone's line; at a fixed
   22 px the h1's time and badge ran 20 px past a phone's screen.
   Options were fixed breakpoints per layout (a width between them either
   cramped or half empty) or this. The cost: how many columns a screen
@@ -983,8 +988,8 @@ the page's size.
   line with the width.
 - **A tick on the time axis at each event.** Besides the chart's start
   and end, the axis has a tick under each decision's dot, its label the
-  time on the chart's clock (HH:MM:SS, the end's followed by "data", the
-  clock the axis runs on), its title every time it stands for, whole
+  time on the chart's clock (HH:MM:SS; the last tick's label, which may
+  say a decision's time, ends in "data", the clock the axis runs on), its title every time it stands for, whole
   (ISO). The date is said on the first tick, and again on a tick where
   the day changes: on every tick it would make each label three times as
   wide. Ticks whose labels would overprint each other (a flap's dots a
@@ -1000,10 +1005,18 @@ the page's size.
   staggered on two lines (a phone's chart has no height for a third
   collision). The cost: a merged tick shows one time on screen, the rest
   in its tooltip, so a phone's axis may have no label at its start or
-  end. A merge is decided at the least and the most width, since one
-  picture serves every width, so a label that would fit at 2560 px may
-  still be merged. Later point facts (acked, escalated) get ticks
-  by the same rule.
+  end. On a phone, a chart across midnight may merge into one label,
+  the later day's: the earlier day is then named only in the tooltips.
+  A merge is decided at the least and the most width, since one picture
+  serves every width, so a label that would fit at 2560 px may still be
+  merged. The merge is greedy, the first crossing first, and every merge
+  works the labels out again: with two dots, all an episode has today,
+  it labels as many decisions as the best layout does; with three or
+  more it may label fewer (a merged label moves left to its earliest
+  decision, and the last grows by "data", so merges cascade leftwards),
+  and its work grows with the square of the dots. Both are deferred
+  until more point facts (acked, escalated, mute windows) reach the
+  axis, by the same rule.
 - **No text of a chart over another.** Its texts are placed in order (the
   axis' ticks, a note, the y ticks, the last sample's label, the
   decisions' words, then the threshold's labels), each kept only where it

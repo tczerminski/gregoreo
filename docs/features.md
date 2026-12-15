@@ -583,9 +583,9 @@ there is no authentication.
   definitions and its facts. A page per alert, as of the LSN it was
   rendered at: its cards (why it opened, its status, who knows, each
   ending with the LSN of the fact it states), a chart in data time with
-  each decision's word at its dot (FIRED, RESOLVED) and a tick on its
-  time axis under each, dated where the day changes, a time strip of versions, states and
-  events, the check's machine around each edge as a marble diagram, and
+  each decision's word at its dot (FIRED, RESOLVED) and each decision's
+  time on a tick of its time axis (close times share one), dated where
+  the day changes, a time strip of versions, states and events, the check's machine around each edge as a marble diagram, and
   its episode timeline beside the definitions of the versions it ran
   under. An open alert's page shows "newer facts · reload" once a fact of
   its episode lands. Every page is headed by its path (`status › check ›

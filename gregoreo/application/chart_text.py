@@ -109,9 +109,10 @@ def axis_ticks(
     line), or merging (this): a merged tick says one time and lists every
     time in its title, so no time is lost, only shown in a
     tooltip. Adjacent labels are enough to compare: each label holds the
-    place of the time it says, and those are in time order, so two labels that cross
-    also cross the label between them. Merging may change which label
-    holds a date, so the labels are worked out again after each merge.
+    place of the time it says, and those are in time order, so of two
+    labels that cross, at least one crosses the label between them.
+    Merging may change which label holds a date, so the labels are worked
+    out again after each merge.
     On a phone, a start and an end on two days with no event between are
     one tick, the start's, the end said only in its title.
     """
@@ -119,12 +120,12 @@ def axis_ticks(
     while True:
         labels = _labels(groups, set(events), start, end, x, y, width)
         boxes = [text_box(at, 0, anchor, label, y) for at, anchor, label in labels]
-        crossing = [
+        crossing = (
             i for i in range(1, len(boxes)) if not stands_clear(boxes[i], [boxes[i - 1]], width)
-        ]
-        if not crossing:
+        )
+        i = next(crossing, None)
+        if i is None:
             break
-        i = crossing[0]
         groups[i - 1 : i + 1] = [groups[i - 1] + groups[i]]
     drawn = "".join(
         f'<g class="x-tick" data-times="{" ".join(str(t) for t in times)}">'

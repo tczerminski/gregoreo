@@ -317,10 +317,12 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py)
 
 **Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
-dot on an alert's chart: its edge's name in the past tense, FIRED,
-RESOLVED, PENDING ENTERED or RESOLVING ENTERED, since a dot is an event.
-A state word (FIRING, OK; `STATE_LABELS`) names what lasts, a strip's
-segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+dot on an alert's chart, since a dot is an event: FIRED, RESOLVED,
+PENDING ENTERED or RESOLVING ENTERED. It is looked up by the state the
+decision enters, so it names the edge in the past tense for every edge
+recorded today (OK to FIRING and back); a RESOLVING to FIRING dot would
+read FIRED. A state word (FIRING, OK; `STATE_LABELS`) names what lasts, a
+strip's segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **`Delivered`.** The domain fact a delivery round writes: each notification
 sent, to whom, how, where and when, and the LSN up to which everything

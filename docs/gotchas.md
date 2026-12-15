@@ -944,11 +944,30 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   may have no label at its start or end; only a tick holding no decision
   says the start's or the end's time. The date is on the first tick and
   on a tick where the day changes, by the time each says.
+  On a phone, a chart across midnight may be one label, the later day's,
+  the earlier day named only in the tooltips. With three or more dots the
+  greedy merge (first crossing first) may label fewer decisions than a
+  best layout would, and its work grows with the square of the dots;
+  both are deferred until more point facts reach the axis (today an
+  episode has at most two dots).
 - **Why:** a dropped label would leave its time on no tick, and a second
   row of labels has no room on a phone's chart. A decision is what the
   axis is for; a tick that said the start hid FIRED, 3 s after it, at
   every width.
 - **Where:** `axis_ticks` in `gregoreo/application/chart_text.py`.
+
+### A decision dot's word names the state it enters, not its edge
+
+- **You might expect:** a dot's past-tense word (FIRED, RESOLVED) to name
+  the edge it decided.
+- **What happens:** the word is looked up by the state the decision
+  enters (`DECISION_WORDS`). For every edge recorded today, OK to FIRING
+  and back, that is the edge's past tense. A RESOLVING to FIRING dot, an
+  aborted resolve, would read FIRED, though nothing fired, and a PENDING
+  to OK dot RESOLVED.
+- **Why:** an alert transition is only OK to FIRING or back until phase
+  facts are in the log; keying the word by both states waits for them.
+- **Where:** `DECISION_WORDS` in `gregoreo/application/svg.py`.
 
 ### "Newer facts" can show for a fact of the whole check, or one the page holds
 
