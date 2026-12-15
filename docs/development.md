@@ -1,6 +1,21 @@
 # Developing, testing and benchmarking gregoreo
 
-Requires Python 3.14 and [uv](https://docs.astral.sh/uv/).
+gregoreo supports Linux only ([ADR 0052](adr/0052-linux-only.md)), so the
+gates run in a Linux container. Requires [Docker](https://docs.docker.com/get-docker/).
+
+```sh
+docker compose --profile dev run --rm gates
+```
+
+The service builds the `dev` stage of the `Dockerfile` (Python 3.14, uv, the
+project's dependencies, a non-root user), mounts the worktree read-only, copies
+it into a writable directory and runs the gates of `AGENTS.md` there, so no
+`.hypothesis`, `__pycache__` or `.coverage` reaches the host tree. The uv cache
+is a named volume: a changed lock file downloads only the packages that
+changed. `docker compose --profile dev down -v` removes it.
+
+Inside a Linux environment with Python 3.14 and
+[uv](https://docs.astral.sh/uv/) the commands run directly:
 
 ```sh
 uv run pytest
@@ -9,8 +24,8 @@ uv run ruff format
 ```
 
 CI runs the tests, the linter and a formatting check on every push to
-`master` and on pull requests; the tests run on Linux and macOS, which make
-writes durable differently (`fdatasync` and `F_FULLFSYNC`).
+`master` and on pull requests; it still runs on Linux and macOS until the
+macOS-specific sync branch is removed in its own change (ADR 0052).
 
 ## How it is tested
 

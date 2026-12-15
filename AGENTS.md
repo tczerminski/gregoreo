@@ -10,6 +10,14 @@ A time-series database that runs alerting checks in the write path, so every ale
 
 All green before a branch is offered for review or a PR. The one exception is the test author's RED commit, which records the failing output in its message.
 
+gregoreo supports Linux only (ADR 0052), so the gates run in a Linux container. On macOS, and anywhere else, run all of them with:
+
+```sh
+docker compose --profile dev run --rm gates
+```
+
+The service mounts the worktree read-only and runs the commands below on a copy, so nothing leaks into the host tree. Inside a Linux environment (the container, CI) the commands run directly:
+
 ```sh
 find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
 PYTHONDONTWRITEBYTECODE=1 uv run pytest -q

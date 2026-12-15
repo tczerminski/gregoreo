@@ -1,0 +1,36 @@
+# Development tooling. `docker compose --profile dev run --rm gates` runs the
+# gates of AGENTS.md in a Linux container (ADR 0052).
+services:
+  gates:
+    profiles: [dev]
+    build:
+      context: .
+      target: dev
+    volumes:
+      # Read-only: the run cannot change the host tree, so neither .hypothesis
+      # nor __pycache__ nor .coverage leaks into it. Options: a writable bind
+      # mount (simplest, but leaves root-or-uid-mismatched files and stale
+      # bytecode on the host) or a copy. Decided: a copy, made in the command
+      # below. Cost: a copy of the tree on every run (a few MiB, well under a
+      # second).
+      - .:/src:ro
+      - uv-cache:/uv-cache
+    # tar skips the host's virtualenv, git data and other worktrees; the image's
+    # /opt/venv is used instead. The five commands are the ones in AGENTS.md,
+    # "Gates"; the copy is fresh, so the bytecode-clearing line is a no-op here
+    # but kept so the list stays the same as the one run by hand.
+    command:
+      - bash
+      - -euxc
+      - |
+        rm -rf /work/* /work/.[!.]*
+        tar -C /src --exclude=.venv --exclude=.git --exclude=.worktrees --exclude=.superpowers --exclude=.hypothesis --exclude=.pytest_cache --exclude=.coverage --exclude=__pycache__ -cf - . | tar -C /work -xf -
+        cd /work
+        find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
+        PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest -q
+        PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest -q --ignore=tests/test_fuzz_decoders.py
+        uv run --frozen ruff check
+        uv run --frozen ruff format --check
+
+volumes:
+  uv-cache:
