@@ -928,26 +928,54 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Why:** cutting the window at the series' own last sample would hide how
   long the alert has stayed open since; drawing the line on would invent
   samples.
-- **Where:** `_no_samples` in `gregoreo/application/svg.py`.
+- **Where:** `_no_samples` in `gregoreo/application/svg.py`; the label is
+  centred on the line's end, slid along to stand over the plot: ending
+  there, on a phone's chart it ran over the y ticks.
 
-### "Newer facts" can show for a fact of another episode, or one the page holds
+### "Newer facts" can show for a fact of the whole check, or one the page holds
 
 - **You might expect:** an open episode's page to show "newer facts ·
   reload" only when that episode got a new fact.
-- **What happens:** it shows for any fact of the page's check: a decision
-  of another group, a quarantine, a delivery, a removal. It can also show
-  for a fact the page already holds, when that fact was folded between
-  the page's stream position and its evidence read. An HA leader change
-  or a restored delivery, which join an open episode's facts but name no
+- **What happens:** it shows for a fact of the page's episode (a decision,
+  a failing delivery or a delivery of its group) and for a fact of every
+  episode of its check, which names no group: a removal, a quarantine, a
+  delivery of a removed check's closing. It can also show for a fact the
+  page already holds, when that fact was folded between the page's
+  stream position and its evidence read. An HA leader change or a
+  restored delivery, which join an open episode's facts but name no
   check, does not show it, and neither does a config.
-- **Why:** a delta names each fact's check (`data-fact-check`), not its
-  episode: the board's stream knows checks, and matching episodes would
-  need the evidence join in the browser. The position is taken before the
+- **Why:** a delta names each fact's check (`data-fact-check`) and, for a
+  fact of one episode, its group key (`data-fact-group`), which with the
+  check names the episode; matching on the check alone lit a per-host
+  check's page for every host's fact. The position is taken before the
   evidence is read, so a fact in between is sent again (one reload too
   many) rather than lost (a stale page with no sign).
-- **Where:** `_fact_checks` in `gregoreo/application/fragments.py`,
-  `_episode_page` in `gregoreo/infrastructure/query_http.py`,
-  `static/shard.js`.
+- **Where:** `_fact_episodes` and `_fact_marker` in
+  `gregoreo/application/fragments.py`, `_episode_page` in
+  `gregoreo/infrastructure/query_http.py`, `static/shard.js`.
+
+### `hx-swap="none"` still runs a message's out-of-band swaps
+
+- **You might expect:** an element that takes a stream's message with
+  `sse-swap="delta" hx-swap="none"` to swap nothing into the page.
+- **What happens:** `hx-swap="none"` stops only the main swap. htmx still
+  runs every `hx-swap-oob` element in the message. A delta is the status
+  page's: its trim carries `<li hx-swap-oob="delete" id="f-<lsn>">` for
+  the rows the shard timeline pushed out, and an alert page's episode
+  timeline uses the same `f-<lsn>` ids, so an open alert's page lost a
+  fact row (a delivery failing, the who knows card's evidence) once 50
+  newer facts arrived. The page only listens: an element with
+  `hx-trigger="sse:delta"` and no request attribute (`hx-get` and the
+  like) gets the message as events (`sse:delta`, then `htmx:sseMessage`,
+  whose detail is the message), and the SSE extension hands it to no
+  swap.
+- **Testing lesson:** the node harness runs no htmx, so "the script changes
+  nothing else" held for the script while the page still swapped. The
+  harness now follows the SSE extension's two paths (`registerSSE`): an
+  `sse-swap` element's message is a swap, an `hx-trigger` one's only
+  events, and a test asserts no swap on an alert page.
+- **Where:** `episode_page` in `gregoreo/application/pages.py`,
+  `static/sse.js` (`registerSSE`), `tests/js/chart_harness.js`.
 
 ### An event icon can stand a few pixels off its time
 

@@ -16,27 +16,41 @@ document.addEventListener("htmx:sseMessage", function (event) {
 });
 
 // The newer facts indicator, on an open episode's page: a delta that names a
-// fact of the page's check (`data-fact-check`, application/fragments.py)
-// shows "newer facts · reload" (#newer-facts, hidden until then, naming its
-// check in `data-check`). Nothing else on the page changes: every card stays
-// as of the LSN its header names. Once shown it stays shown: the page is
-// out of date until reloaded. Names are compared whole, decoded from the
-// attribute as the server escaped them (html.escape), so a check "hot"
-// never matches "hotter". Read with a regular expression, not parsed into
-// a document: the delta's markup is the server's, and the names are all
-// this needs. Only `delta`: a `reader` message carries no fact.
+// fact of the page's episode shows "newer facts · reload" (#newer-facts,
+// hidden until then, naming its episode by its check, `data-check`, and its
+// group key, `data-group`). Each fact of a delta is a marker
+// (application/fragments.py, `_fact_marker`): its check (`data-fact-check`)
+// and, for a fact of one episode, its group key (`data-fact-group`). A
+// marker of the page's check is the page's when it names the page's group,
+// or no group at all: a removal or a quarantine is a fact of every episode
+// of its check. Matched on the check alone, a per-host check's page lit for
+// every host's fact, within seconds on a check with many series.
+//
+// Nothing else on the page changes: every card stays as of the LSN its
+// header names. The page listens by `hx-trigger="sse:delta"` (pages.py), so
+// the SSE extension hands the message to no swap, only to this listener. Once
+// shown it stays shown: the page is out of date until reloaded. Values are
+// compared whole, decoded from the attribute as the server escaped them
+// (html.escape), so a check "hot" never matches "hotter". Read with regular
+// expressions, not parsed into a document: the delta's markup is the
+// server's, and the markers are all this needs. Only `delta`: a `reader`
+// message carries no fact.
 var ENTITIES = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#x27;": "'" };
 
-function factChecks(data) {
-  var found = /\bdata-fact-check="([^"]*)"/g;
-  var names = [];
+function decoded(value) {
+  return value.replace(/&(?:amp|lt|gt|quot|#x27);/g, function (entity) {
+    return ENTITIES[entity];
+  });
+}
+
+function factEpisodes(data) {
+  var found = /<i hidden data-fact-check="([^"]*)"(?: data-fact-group="([^"]*)")?>/g;
+  var facts = [];
   var match;
   while ((match = found.exec(data))) {
-    names.push(match[1].replace(/&(?:amp|lt|gt|quot|#x27);/g, function (entity) {
-      return ENTITIES[entity];
-    }));
+    facts.push({ check: decoded(match[1]), group: match[2] === undefined ? null : decoded(match[2]) });
   }
-  return names;
+  return facts;
 }
 
 document.addEventListener("htmx:sseMessage", function (event) {
@@ -44,7 +58,12 @@ document.addEventListener("htmx:sseMessage", function (event) {
   if (!indicator || event.detail.type !== "delta") {
     return;
   }
-  if (factChecks(event.detail.data).indexOf(indicator.getAttribute("data-check")) >= 0) {
+  var check = indicator.getAttribute("data-check");
+  var group = indicator.getAttribute("data-group");
+  var ours = factEpisodes(event.detail.data).some(function (fact) {
+    return fact.check === check && (fact.group === null || fact.group === group);
+  });
+  if (ours) {
     indicator.hidden = false;
   }
 });

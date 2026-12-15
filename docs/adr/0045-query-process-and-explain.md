@@ -596,8 +596,8 @@ true answers says what is known and what is not.
 ### The page: server-rendered HTML, htmx and SSE
 
 The page is HTML rendered by the server (`application/fragments.py`,
-`pages.py`, `page_parts.py`, `marbles.py`, `strips.py`, `svg_parts.py`, `svg.py`) from the
-same answers the API gives.
+`pages.py`, `page_parts.py`, `marbles.py`, `strips.py`, `svg_parts.py`,
+`svg.py`) from the same answers the API gives.
 The live stream is Server-Sent Events: each tick that folded live changes
 keeps a delta; an event carries the page's fragments that the delta can
 change, swapped by htmx out of band. An event's id is the position of the
@@ -667,9 +667,10 @@ their content.
 Decided: each page answers one question at first glance, and every picture
 tells the truth about the model.
 
-- **The shard page: is anything wrong, and does anyone know?** First after
-  the header, a banner per open problem with its impact counted from the
-  very rows the page lists below it (a failing delivery: how many
+- **The status page: is anything wrong, and does anyone know?** First after
+  its path (its one crumb, "status", the page's heading), a banner per
+  open problem with its impact counted from the very rows the page lists
+  below it (a failing delivery: how many
   notifications are owed, below; a quarantine: how many alerts it froze), its
   age, its error and a link that lands on its fact (a delivery's on the
   timeline, a quarantine's on its check's page). A log the reader can't
@@ -680,9 +681,10 @@ tells the truth about the model.
   with its value against its threshold, since when, how long it has
   fired so far, and "sent ✓" or "not sent ✗"), and the shard timeline,
   newest first.
-- **A check's page: how is this check behaving?** Its state as the
-  header's badge (FIRING with its count, FROZEN, dead, OK) and what it
-  watches (`> 0.9 on temp, per host`), a row per series it fired for (its
+- **A check's page: how is this check behaving?** Its path, `status ›
+  <check>`, the check's name its h1 with its state's badge (FIRING with
+  its count, FROZEN, dead, OK), and under it what it watches (`> 0.9 on
+  temp, per host`), a row per series it fired for (its
   state, for how long, `×N / 10 min` when it flaps, and its history
   strip, agreeing by construction: the badge is the strip's last
   segment), its episodes (open
@@ -691,24 +693,31 @@ tells the truth about the model.
   check's state and a closed alert is no check; three or more resolved of
   one series in a row are one line, with how long each lasted), its definitions
   collapsed, its own facts newest first.
-- **An alert's page: why did it happen, and who knows?** Its h1 names the
-  episode, not the check: its opening time and its state badges, the
-  largest text above the chart (20 to 24 px), about 8 px under the
-  breadcrumb and at least 24 px over the cards. The check is named once
-  above the chart, in the breadcrumb. Then a card of four (why: the
-  deciding value against the threshold; since: the opening with its clock,
-  and only that; status, headed "current status" while the episode is open
-  and "status" once it is closed: the episode's state, how long it has
-  fired so far while open, and once closed when it closed and how long it
-  lasted; who knows: each delivery with its wall time, or "not sent ✗"
-  since the first decision that waits). Each number is said once, and each
-  card that states a fact ends with that fact's evidence line, `LSN n`,
-  linked to its row. The check's own card went: the check is in the
-  breadcrumb and the title. Then a chart fitted to the episode, each
+- **An alert's page: why did it happen, and who knows?** Its path is its
+  heading, one line at 20 to 24 px, the largest text above the chart:
+  `status › <check> › <group> › <opening> <state>`. The crumbs above the
+  page are links where there is a page to go to, muted; the last is the
+  h1, which names the episode, not the check: its opening time, in the
+  text's colour, and its state badges. The path wraps between crumbs,
+  never inside one, and stands at least 24 px over the cards. The check is
+  named once above the chart, as a crumb, and the opening time once, in
+  the h1. Options were a breadcrumb over an h1 (two lines, and the
+  opening's time said in both) or this. Then three cards (why: the
+  deciding value against the threshold; status, headed "current status"
+  while the episode is open and "status" once it is closed: the episode's
+  state, how long it has fired so far while open, and once closed when it
+  closed and how long it lasted; who knows: each delivery with its wall
+  time, or "not sent ✗" since the first decision that waits). Each number
+  is said once, and each card that states a fact ends with that fact's
+  evidence line, `LSN n`, linked to its row. The check's own card went
+  (the check is in the path and the title), and so did a since card,
+  whose one line, the opening's time, the h1 says; the opening's LSN is
+  why's evidence line. Then a chart fitted to the episode, each
   decision's dot carrying its word (FIRING, RESOLVED, or PENDING and
   RESOLVING for a debounce's wait) beside it, at the
   dot's place plus a px offset so it stays there at every width, and
-  ending at the dot near the right edge so it is never clipped; its time
+  ending at the dot near the right edge so it is never clipped; no text
+  of the chart over another (see "The page's layout"); its time
   strip (each event the sprite's icon for its kind, the facts
   list's and the banners': one mark for one thing; an icon that would
   overprint its neighbour is nudged an icon's width, right, or left from
@@ -724,13 +733,22 @@ tells the truth about the model.
   never patched live. An open episode goes on, though, so its page listens
   to the status page's stream (`/events`) from the position it was
   rendered at, and shows a hidden link, "newer facts · reload" (the newer
-  facts indicator), once a delta names a fact of its check
-  (`data-fact-check`). A closed episode's page opens no stream. Options
-  were patching the cards live (a second kind of delta, rendered per page
-  and per follower, for pages mostly read once) or no sign at all (an
-  open page left on screen goes stale without a word).
+  facts indicator, a polite live region), once a delta names a fact of
+  its episode: its check (`data-fact-check`) and its group key
+  (`data-fact-group`), or no group for a fact of every episode of the
+  check (a removal, a quarantine). Matched on the check alone, a per-host
+  check's page lit for every host's fact. The page listens by
+  `hx-trigger="sse:delta"`, which hands the message to no swap: an
+  `sse-swap` element's message goes to htmx's swap, whose out-of-band
+  part `hx-swap="none"` does not stop, and a delta's trim deleted fact
+  rows of the episode timeline by their ids. A closed episode's page
+  opens no stream. Options were patching the cards live (a second kind of
+  delta, rendered per page and per follower, for pages mostly read once)
+  or no sign at all (an open page left on screen goes stale without a
+  word).
 - **Every page's header bar**: the logo about 28 px high and the wordmark
-  at 16 px on the left, which LSN the page is as of on the right, muted,
+  at 16 px on the left, and right after them which LSN the page is as of,
+  muted (on the right, across a wide screen, it was easy to miss),
   12 px of padding above and below and a hairline rule under it, so the
   page has a first thing to look at and the header reads apart from the
   page.
@@ -775,7 +793,7 @@ The rules every page keeps:
 - **The version lane only when the version changed inside the window**: one
   band naming the version the header already names is noise.
 - **A row's history strip is bucketed**, on one axis per page. Every row
-  strip of a page shares [lo, hi) of LSNs (the shard page's ends just past
+  strip of a page shares [lo, hi) of LSNs (the status page's ends just past
   the checks' last fact, a check page's at its answer's LSN), cut into at
   most 63 columns, each its worst state (FROZEN over FIRING over OK over
   dead), and a cap at the end, 12 units wide, in the state now: at most
@@ -909,6 +927,60 @@ version it in explorer part 2, where the `pending` key changes anyway,
 and to put MCP after part 2, so no agent ever reads an unversioned
 shape. Until then a client of the API must expect it to change.
 
+### The page's layout
+
+Decided: the page is as wide as the screen, and every picture is drawn at
+the page's size.
+
+- **Fluid columns, no breakpoint deciding how many.** The groups of
+  sections (`.columns`) and the alert page's cards (`.cards`) are grids of
+  `repeat(auto-fit, minmax(min(100%, <least>), 1fr))`: a column is never
+  narrower than 600 px (what the open alerts' row needs), a card 240 px,
+  so a phone gets one, a 1440 px screen two columns and four cards, and a
+  wider one more room in each. The page is capped only past 2400 px,
+  centred, where lines that long no longer read as one; a cap of 1200 px
+  left 700 px of a 1920 px screen empty. A column is `min-width: 0`, so a
+  long line in a `<pre>` scrolls inside it instead of widening the page.
+  An open alert's duration has a track of its own width (`max-content`):
+  a fixed 10em held "firing 5s" and not "firing 20h 47m data so far".
+  Options were fixed breakpoints per layout (a width between them either
+  cramped or half empty) or this. The cost: how many columns a screen
+  gets follows from the least widths, not from a table a reader can look
+  up.
+- **A picture at the page's size: two SVGs.** A picture drawn in a viewBox
+  and set to its box's width scales everything in it by the box's width
+  over the viewBox's: at 2560 px a chart laid out 800 wide was 650 px tall
+  and its 11-unit text 32 px. So a chart or a strip is an outer SVG with
+  no viewBox, its box's width and a fixed height in px, in which every
+  word, icon and dot is drawn at the page's size, its x a share of the
+  width plus an offset in px; and inside it a stretched SVG (the layout's
+  viewBox, `preserveAspectRatio="none"`, `role="none"`: a container, not
+  an image of its own) for what lies on the data's axes: rects, lines,
+  the series, their strokes `vector-effect: non-scaling-stroke`. A hatch
+  is drawn in the outer SVG, its tile in the page's pixels, so its
+  stripes keep their angle. Options were an HTML overlay for the text
+  (positioned by `style`, which the CSP forbids), a script re-laying the
+  picture out at its real width (the server's markup wrong without it),
+  or several layouts picked by the screen's width (their text still
+  scaling between the breakpoints). The cost: a text's place is a share
+  plus an offset, so whatever must keep clear of another is worked out at
+  the least and the most width a picture is shown at (672 and 2400 px for
+  the wide one), and holds between, since every edge moves in a straight
+  line with the width.
+- **No text of a chart over another.** Its texts are placed in order (the
+  axis' times, a note, the y ticks, the last sample's label, the
+  threshold's labels, the decisions' words), each kept only where it
+  stands inside the picture and clear of those placed before it, at both
+  widths. The last sample's label is centred on its sample at the plot's
+  foot, slid along as far as it must to stand over the plot, so it is
+  always clear of the ticks and the axis; a decision's word tries the
+  right of its dot, then the left. A label or a word clear nowhere is
+  left out, and its mark's title still says it. Options
+  were every word always drawn (a flap's words overprinted each other on
+  a phone, and a resolve at the right edge lay on `> 0.9` at every width)
+  or shrinking the text (unreadable on a phone). The cost: a dense
+  episode's chart may show fewer words than dots.
+
 ### How it is measured: only what transfers
 
 Published measures are those that hold on another machine and in another
@@ -930,7 +1002,7 @@ What this cut measured, by that rule:
   four times the history; the same chart again, or a chart in the hot
   tail, reads nothing (`tests/test_series_cache.py`).
 - A JSON answer opens no file at 2, 40 or 200 episodes.
-- The shard page is 21 073, 21 710 and 22 013 bytes at 100, 1 000 and
+- The status page is 21 073, 21 710 and 22 013 bytes at 100, 1 000 and
   10 000 audit entries, a delta event 430 to 438 bytes rendering one row:
   flat, growing only with the digits of LSNs and offsets.
 - A resume renders at most 5 000 rows (`KEPT_ROWS`); one older than the

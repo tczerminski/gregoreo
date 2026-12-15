@@ -249,8 +249,10 @@ def share(value: float, width: float) -> str:
 def stretched(width: int, height: int, body: str) -> str:
     """`body`, in units of a `width` × `height` layout, stretched across its
     picture's whole box, whatever its aspect (module docstring, "A picture
-    at the page's size")."""
+    at the page's size"). `role="none"`: a container, not an image of its
+    own. Unnamed, it read as an image wrapping the strip's segments, whose
+    own names an image's presentational children may lose."""
     return (
         f'<svg viewBox="0 0 {width} {height}" preserveAspectRatio="none"'
-        f' width="100%" height="100%">{body}</svg>'
+        f' width="100%" height="100%" role="none">{body}</svg>'
     )

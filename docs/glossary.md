@@ -98,11 +98,6 @@ read decodes only its own bytes. Its times strictly increase, which every
 reader of a block checks (`read_block`). Not a record.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Breadcrumb (`pages._breadcrumb`, `.crumbs`).** The way back at the top of
-a check's and an alert's page, above its heading: "Status › check" and
-"Status › check › opening time", each level above a link, the page itself
-`aria-current`. "Status" leads to `/`. → `application/pages.py`
-
 **Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
 most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
 (`SEVERITY`: FROZEN, FIRING, OK, dead), neighbours of one state joined: a
@@ -417,7 +412,7 @@ and the planned MCP server all show, and the shape every future check
 operator's facts must read as. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Evidence line (`alert_cards._evidence`).** The last line of an alert page's
-card that states a fact (why, since, status once closed, who knows when
+card that states a fact (why, status once closed, who knows when
 someone was told or a failing delivery holds the decisions): `LSN n`, the
 fact's LSN, linked to its row in the episode timeline; a delivery, which
 has no row there, to the time strip; a fact older than the episode to the
@@ -694,12 +689,16 @@ directory, every append synced. The core sees only the protocol.
 
 **Newer facts indicator (`#newer-facts`, `pages.episode_page`).** On an
 open episode's alert page, a hidden link in the header, "newer facts ·
-reload", to the page itself. The page listens to the status page's stream
-(`/events`) from the position it was rendered at; `static/shard.js` shows
-the link once a `delta` names a fact of the page's check
-(`data-fact-check`, `fragments.delta_fragments`). Nothing else is swapped:
-the page stays the evidence as of the LSN its header names. A closed
-episode's page opens no stream. → `application/pages.py`,
+reload", to the page itself, a polite live region (`role="status"`). The
+page listens to the status page's stream (`/events`) from the position it
+was rendered at, by `hx-trigger="sse:delta"`, which swaps nothing;
+`static/shard.js` shows the link once a `delta` names a fact of the
+page's episode: its check (`data-fact-check`, beside the indicator's
+`data-check`) and its group key (`data-fact-group`, beside `data-group`),
+or no group key for a fact of every episode of the check (a removal, a
+quarantine; `fragments._fact_marker`). Nothing else is swapped: the page
+stays the evidence as of the LSN its header names. A closed episode's
+page opens no stream. → `application/pages.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
@@ -741,6 +740,15 @@ Each declares its data-time semantics, its state bound per key (so a
 check's cost is known at load, and one over budget is refused) and the
 evidence it contributes to an explanation. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
+**Path (`page_parts.path`, `.crumbs`).** The heading of every page, one
+line: `status › <check> › <group> › <opening> <state>` on an alert's page,
+`status › <check>` on a check's, and `status` alone on the status page.
+Each crumb above the page is muted, a link where there is a page to go to
+(`status` to `/`, the check to its page); the last crumb is the page
+itself (`aria-current="page"`) and its one h1. "status" is lowercase, as
+the rest of the path is. Its markup is ARIA's breadcrumb navigation
+(`nav aria-label="breadcrumb"`). → `application/page_parts.py`
+
 **Pending (`store.pending`).** Notifications decided but not yet accepted by
 the notifier, in LSN order. Kept in every snapshot, so a restart still owes
 them. Not the PENDING series state of a check (a series waiting out its
@@ -772,8 +780,8 @@ anchored though the segment before it is gone or not read.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), amendment
 
 **Problem banner (`fragments.problems_section`).** The status page's first
-section: one banner per open problem, with its impact counted from the
-rows the page lists below it (`data-not-notified`: open alerts a failing
+section, under its path: one banner per open problem, with its impact
+counted from the rows the page lists below it (`data-not-notified`: open alerts a failing
 delivery left not notified; `data-frozen`: alerts a quarantine froze),
 its age with its clock, its error, and a link that lands on its fact. A
 log the reader can't read is a banner too (`fragments.log_banner`,
@@ -1048,10 +1056,11 @@ time with its clock. → `application/fragments.py`, `application/pages.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Status card (`alert_cards.status`, `data-card="status"`).** The alert page's
-card of the episode's state, as the title chip says it. Headed "current
-status" while the episode is open (how long it has fired so far), and
-"status" once it is closed (when, how long it lasted, and the closing's
-evidence line): its state will not change again.
+card of the episode's state, as the h1's badges say it, one of its three
+cards (why, status, who knows). Headed "current status" while the episode
+is open (how long it has fired so far), and "status" once it is closed
+(when, how long it lasted, and the closing's evidence line): its state
+will not change again.
 → `application/alert_cards.py`
 
 **Status page (`fragments.status_page`).** (named Shard page until

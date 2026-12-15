@@ -61,6 +61,7 @@ from gregoreo.application.page_parts import (
     group_text,
     header,
     icon,
+    path,
     screen_text,
     time_html,
 )
@@ -82,7 +83,8 @@ from gregoreo.domain.audit import (
     DeliveryRestoredEntry,
     TransitionEntry,
 )
-from gregoreo.domain.episodes import Position
+from gregoreo.domain.episodes import Position, group_key
+from gregoreo.domain.labels import Labels
 from gregoreo.domain.shard_view import ShardView
 
 __all__ = [
@@ -366,7 +368,8 @@ def status_page(model: Json, reader: Json, position: str, assets: Assets = BARE)
             f'<span class="where">shard explorer</span> {lsn_fragment(model["lsn"])}'
             f" {problem_count(answer)} {reader_status(reader)}",
         )
-        + f'<main class="board">{problems_section(model)}{log_banner(reader)}'
+        # The path, the page's heading, as on every page: here its one crumb.
+        + f'<main class="board">{path()}{problems_section(model)}{log_banner(reader)}'
         # Side by side where the screen holds both (shard.css, `.columns`):
         # the checks and the open alerts, then the timeline. The banners stay
         # above, the whole width: impact first.
@@ -459,21 +462,34 @@ def _board(view: ShardView, definition: Definition, newest: int | None) -> list[
     ]
 
 
-def _fact_checks(entry: AuditEntry) -> list[str]:
-    """The checks a fact is of: a decision's, a removal's, a quarantine's, a
-    failing delivery's, each check a round delivered to. None for a config
-    (it changes the checks it names by way of their decisions and removals,
-    each a fact of its own) or a fact of no check (drops, HA, compaction)."""
+def _fact_episodes(entry: AuditEntry) -> list[tuple[str, Labels | None]]:
+    """The episodes a fact is of, each as its check and its group: a
+    decision's, a failing delivery's, each (check, group) a round delivered
+    to, once, in the round's order. A fact of every episode of a check has
+    no group (None): a removal, which closes them all, a quarantine, which
+    freezes them all, and a delivery of a removed check's closing. None for
+    a config (it changes the checks it names by way of their decisions and
+    removals, each a fact of its own) or a fact of no check (drops, HA,
+    compaction)."""
     match entry:
-        case TransitionEntry() | CheckRemovedEntry():
-            return [entry.check]
+        case TransitionEntry():
+            return [(entry.check, entry.group)]
+        case CheckRemovedEntry():
+            return [(entry.check, None)]
         case CheckQuarantinedEntry():
-            return [check_name(entry.fact.identity)]
+            return [(check_name(entry.fact.identity), None)]
         case DeliveryFailingEntry():
-            return [entry.fact.check]
+            return [(entry.fact.check, entry.fact.group)]
         case DeliveredEntry():
-            return list(dict.fromkeys(d.check for d in entry.delivered.deliveries))
+            return list(dict.fromkeys((d.check, d.group) for d in entry.delivered.deliveries))
     return []
+
+
+def _fact_marker(check: str, group: Labels | None) -> str:
+    """A fact's marker in a delta: its check, and its episode's group key when
+    it is one episode's (`data-fact-group`)."""
+    key = "" if group is None else f' data-fact-group="{esc(group_key(group))}"'
+    return f'<i hidden data-fact-check="{esc(check)}"{key}></i>'
 
 
 def delta_fragments(
@@ -485,7 +501,8 @@ def delta_fragments(
     """The `delta` event: the board's sections when `rows` (the entries folded
     since the client's position) can have moved them (`_BOARD`), rendered
     from `view` as it is, the new timeline rows, newest first, prepended,
-    and the check of each fact in `rows` that has one (`data-fact-check`)."""
+    and the episode of each fact in `rows` that has one (`data-fact-check`,
+    `data-fact-group`: `_fact_marker`)."""
     parts = [_oob(lsn_fragment(view.lsn))]
     if any(isinstance(entry, _BOARD) for _, entry in rows):
         parts += _board(view, definition, newest)
@@ -496,17 +513,17 @@ def delta_fragments(
     ]
     if new:
         parts += _timeline_delta(view, new)
-    # Each fact's check, named for an open episode's page (pages.py, its newer
-    # facts indicator), which listens to this stream with no board to patch.
-    # A hidden element, not out of band: the status page's swapper takes the
+    # Each fact's episode (its check, and its group key when it is one
+    # episode's), named for an open episode's page (pages.py, its newer facts
+    # indicator), which listens to this stream with no board to patch. A
+    # hidden element, not out of band: the status page's swapper takes the
     # delta with `hx-swap="none"`, so it lands nowhere there. Options were a
     # second event for alert pages (a second renderer per follower, for a
     # word) or the page's script reading the board's rows (an alert page has
-    # none, and a fact of no row, a delivery, would go unseen).
+    # none, and a fact of no row, a delivery, would go unseen). Matched on
+    # the check alone, a per-host check's page lit for every host's fact.
     parts += [
-        f'<i hidden data-fact-check="{esc(name)}"></i>'
-        for _, entry in rows
-        for name in _fact_checks(entry)
+        _fact_marker(check, group) for _, entry in rows for check, group in _fact_episodes(entry)
     ]
     return "".join(parts)
 

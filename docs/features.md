@@ -576,13 +576,21 @@ the two newest segments are always in memory, about 16 bytes a sample).
 `--host` and `--port` choose where it listens: 127.0.0.1 by default, since
 there is no authentication.
 
-- **The page**, server-rendered HTML, live over Server-Sent Events: open
-  alerts and problems, checks by section, the shard's own timeline (HA,
-  drops, retention, compaction), a page per check (its history strip by
-  LSN) and per alert (a chart in data time, a time strip of versions,
-  states and events, every fact and delivery). htmx and its SSE extension
-  are vendored and pinned by sha256; the page runs no inline script and no
-  eval.
+- **The page**, server-rendered HTML, live over Server-Sent Events. The
+  status page: open alerts and problems, checks by section, the shard's
+  own timeline (HA, drops, retention, compaction). A page per check: its
+  series, each with its history strip by LSN, its episodes, its
+  definitions and its facts. A page per alert, as of the LSN it was
+  rendered at: its cards (why it opened, its status, who knows, each
+  ending with the LSN of the fact it states), a chart in data time with
+  each decision's word at its dot, a time strip of versions, states and
+  events, the check's machine around each edge as a marble diagram, and
+  its episode timeline beside the definitions of the versions it ran
+  under. An open alert's page shows "newer facts · reload" once a fact of
+  its episode lands. Every page is headed by its path (`status › check ›
+  group › opening`), and fills the screen's width in as many columns as
+  fit. htmx and its SSE extension are vendored and pinned by sha256; the
+  page runs no inline script and no eval.
 - **The API**, the same answers as JSON: `/api/shard`, `/api/checks/{name}`,
   `/api/alerts/{check}/{group_key}/{opening_lsn}` (an episode's evidence),
   `/api/timeline?before=LSN&limit=N`, `/api/series?check=&group_key=&opening_lsn=`

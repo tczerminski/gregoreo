@@ -1,8 +1,8 @@
 """An alert page's cards and its two columns (pages.py's `episode_page` sets
-them around its chart and strip): the cards say why it opened, since when,
-its state now and who knows, each ending with the evidence line of the fact
-it states; under the marble diagrams, the episode timeline beside the
-definitions of the versions it ran under.
+them around its chart and strip): the cards say why it opened, its state
+now and who knows, each ending with the evidence line of the fact it states
+(when it opened is the page's h1, said once); under the marble diagrams,
+the episode timeline beside the definitions of the versions it ran under.
 
 Pure functions, dicts in and HTML out, every value through `esc`, from
 page_parts.py's parts.
@@ -109,17 +109,6 @@ def why(evidence: Json, page: str) -> str:
     )
     return (
         f'<div class="card" data-card="why"><h2>why</h2>{said}'
-        f"{_evidence(evidence, page, opened['lsn'])}</div>"
-    )
-
-
-def since(evidence: Json, page: str) -> str:
-    """When it opened, and only that: how long it fired and when it ended are
-    the status card's, said once."""
-    opened = evidence["opened"]
-    return (
-        f'<div class="card" data-card="since"><h2>since</h2>'
-        f'<div class="v">{time_html(opened["at"], opened["clock"])}</div>'
         f"{_evidence(evidence, page, opened['lsn'])}</div>"
     )
 

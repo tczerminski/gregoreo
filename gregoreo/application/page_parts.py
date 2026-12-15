@@ -328,3 +328,30 @@ def header(assets: Assets, rest: str) -> str:
         f'<header class="top"><a class="home" href="/"><img src="{esc(assets.mark)}" alt=""'
         f' width="31" height="28"><b>gregoreo</b></a>{rest}</header>'
     )
+
+
+FIRST_CRUMB = "status"
+"""The path's first crumb, the status page's own name: lowercase, as every
+other step of the path is (check names, groups, the wordmark), so the path
+reads in one case."""
+
+
+def path(*crumbs: str, current: str | None = None) -> str:
+    """The page's path, which is its heading: "status", then each page above
+    this one (HTML, a link where there is a page to go to), then this page's
+    own crumb, the page's one h1 (`current`, its inner HTML), `aria-current`
+    and no link. Without `current`, the status page's: its one crumb,
+    "status", the h1.
+
+    Why one line and not a breadcrumb over an h1: the two lines said the
+    page's place twice (an alert's opening time stood in both), and the top
+    of the page read as a stack of small lines. Options were the breadcrumb
+    above an h1 (two lines, a repeat), the h1 alone with a link back (one
+    level only) or this: the path is the heading, its last crumb the h1."""
+    above = () if current is None else (f'<a href="/">{FIRST_CRUMB}</a>', *crumbs)
+    items = "".join(f"<li>{crumb}</li>" for crumb in above)
+    return (
+        f'<nav aria-label="breadcrumb"><ol class="crumbs">{items}'
+        f'<li aria-current="page"><h1>{FIRST_CRUMB if current is None else current}</h1></li>'
+        "</ol></nav>"
+    )

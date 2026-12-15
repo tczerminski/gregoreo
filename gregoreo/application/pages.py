@@ -3,7 +3,7 @@ the LSN it was rendered at (the status page, live, is fragments.py's). Each
 answers one question (docs/adr/0045, the status board):
 
 - an alert (`episode_page`): why did it happen, and who knows? Its state
-  as badges, its cards (why, since, status, who knows: alert_cards.py), a
+  as badges, its cards (why, status, who knows: alert_cards.py), a
   chart fitted to the episode (`fitted`) in a wide and a phone layout, its
   time strip, the check's machine around each edge as a marble diagram
   (marbles.py), and its episode timeline beside its versions' definitions;
@@ -31,7 +31,6 @@ from gregoreo.application.alert_cards import (
     episode_timeline,
     identity_title,
     opening_threshold,
-    since,
     status,
     versions,
     who_knows,
@@ -55,6 +54,7 @@ from gregoreo.application.page_parts import (
     group_text,
     header,
     icon,
+    path,
     screen_text,
     time_html,
 )
@@ -102,19 +102,6 @@ def _definitions(definitions: Json) -> str:
 
 def _as_of(assets: Assets, lsn: int, newer: str = "") -> str:
     return header(assets, f'<span class="sub">as of LSN {esc(lsn)}</span>{newer}')
-
-
-def _breadcrumb(*crumbs: str) -> str:
-    """The way back, above the page's heading: "Status", then each page above
-    this one, each a link (HTML), then this page, `aria-current`. Why: the
-    header's "← shard" was small, muted and one level only; a trail says
-    where the page sits and leads to each level above it."""
-    *above, here = crumbs
-    items = "".join(f"<li>{crumb}</li>" for crumb in above)
-    return (
-        f'<nav aria-label="breadcrumb"><ol class="crumbs"><li><a href="/">Status</a></li>'
-        f'{items}<li aria-current="page">{here}</li></ol></nav>'
-    )
 
 
 # The alert page.
@@ -250,43 +237,56 @@ def episode_page(
     an open episode goes on. Its page listens to the status page's stream
     (`/events`) from where it was rendered, and the script (static/shard.js)
     shows "newer facts · reload", a link to the page itself, once a delta
-    names a fact of its check (`data-fact-check`). Nothing on the page is
-    swapped live: every card stays as of the LSN the header names, and a
-    reader reloads for a newer one. Options were patching the page's cards
-    live (a second kind of delta, rendered per page and per follower) or
-    no sign at all (an open page goes stale without a word). A closed
-    episode's facts are all in: its page opens no stream."""
+    names a fact of its episode (`data-fact-check` its check, and
+    `data-fact-group` its group key, or none for a fact of every episode
+    of the check). Nothing on the page is swapped live: every card stays
+    as of the LSN the header names, and a reader reloads for a newer one.
+    Options were patching the page's cards live (a second kind of delta,
+    rendered per page and per follower) or no sign at all (an open page
+    goes stale without a word). A closed episode's facts are all in: its
+    page opens no stream."""
     href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
-    # The h1 names the episode, by its opening and its state: the check is
-    # named once above it, in the breadcrumb, and twice read as noise.
+    # The path is the heading: status, the check, the group, then the h1,
+    # which names the episode by its opening and its state. The check is
+    # named once above the chart, as a crumb, and the opening's time once,
+    # in the h1 (there is no since card to say it again).
     opened = evidence["opened"]
-    heading = (
-        f"<h1>{time_html(opened['at'], opened['clock'])}"
-        f'<span class="sub" title="{esc(evidence["identity"])}">'
-        f"{esc(screen_text(group_text(evidence['group'])))}</span>"
-        + "".join(badge(state) for state in episode_state(evidence))
-        + "</h1>"
+    heading = path(
+        f'<a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>',
+        f'<span class="group" title="{esc(evidence["identity"])}">'
+        f"{esc(screen_text(group_text(evidence['group'])))}</span>",
+        current=time_html(opened["at"], opened["clock"])
+        + "".join(badge(state) for state in episode_state(evidence)),
     )
     live = stream is not None and evidence["closed"] is None
+    # A polite live region: shown, it is announced when a screen reader is
+    # idle, never interrupting; hidden, it is silent.
     newer = (
-        f'<span id="newer-facts" hidden data-check="{esc(evidence["check"])}">'
+        f'<span id="newer-facts" hidden role="status" aria-live="polite"'
+        f' data-check="{esc(evidence["check"])}" data-group="{esc(evidence["group_key"])}">'
         f'<a href="{esc(href)}">newer facts · reload</a></span>'
         if live
         else ""
     )
-    # The stream's one swapper takes deltas and swaps nothing: the script
-    # reads them (htmx:sseMessage) and the page stays as of its LSN.
-    swapper = '<div sse-swap="delta" hx-swap="none" hidden></div>' if live else ""
+    # The stream's one listener hands its deltas to no swap. An `sse-swap`
+    # element's message goes to htmx's swap, and `hx-swap="none"` stops only
+    # the main swap, not the message's out-of-band ones: a delta is the
+    # status page's, its trim deletes `<li id="f-<lsn>">` rows, and this
+    # page's episode timeline uses those ids, so an open page lost a fact
+    # row. An `hx-trigger="sse:delta"` element with no request attribute
+    # gets the message as events only (`htmx:sseMessage`, which the script
+    # reads) and swaps nothing. Options were the script cancelling
+    # htmx:sseBeforeMessage here (the page then one script error from the
+    # swap), a second event name for alert pages (a second renderer per
+    # follower) or this.
+    listener = '<div hx-trigger="sse:delta" hidden></div>' if live else ""
     start, end = fitted(evidence, chart, newest)
     body = (
         _as_of(assets, evidence["lsn"], newer)
         + '<main class="alert">'
-        + _breadcrumb(
-            f'<a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>',
-            time_html(evidence["opened"]["at"], evidence["opened"]["clock"]),
-        )
-        + f'{heading}<div class="cards">'
-        f"{why(evidence, href)}{since(evidence, href)}"
+        + heading
+        + '<div class="cards">'
+        f"{why(evidence, href)}"
         f"{status(evidence, href, newest)}{who_knows(evidence, href)}</div>"
         f"{_charts(evidence, chart, start, end)}"
         f"{_strips(evidence, start, end)}"
@@ -295,7 +295,7 @@ def episode_page(
         f'<section id="marbles"><h2>the check, sample by sample</h2>'
         f"{diagrams(evidence, [*lead, *chart['points']], decisions)}</section>"
         f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
-        f'<div class="column">{versions(evidence)}</div></div></main>{swapper}'
+        f'<div class="column">{versions(evidence)}</div></div></main>{listener}'
     )
     attrs = f' hx-ext="sse" sse-connect="{esc(stream_url(stream))}"' if live else ""
     return document(
@@ -453,7 +453,7 @@ def summary(check: Json) -> str:
     selector = series_text(Labels.of(definition["matcher"]))
     per = ", ".join(definition.get("independent_by") or ())
     said = f"> {float(definition['threshold']):g} on {selector}" + (f", per {per}" if per else "")
-    return f'<span class="sub">{esc(said)}</span>'
+    return f'<p class="sub">{esc(said)}</p>'
 
 
 def check_page(
@@ -478,13 +478,16 @@ def check_page(
     body = (
         _as_of(assets, check["lsn"])
         + '<main class="check">'
-        + _breadcrumb(esc(check["name"]))
-        + f'<h1><span class="name" title="{esc(runs)}">'
-        f"{esc(check['name'])}</span>{badge(state, count if state == 'firing' else None)}"
-        f"{summary(check)}</h1>"
+        + path(
+            current=f'<span class="name" title="{esc(runs)}">{esc(check["name"])}</span>'
+            f"{badge(state, count if state == 'firing' else None)}"
+        )
+        # The summary under the path, not in its last crumb: a crumb is never
+        # broken (shard.css), and with the summary in it no phone held it.
+        + summary(check)
         # Two columns where the screen holds both (shard.css, `.columns`):
         # what the check is doing, then what it is and what it did.
-        f'<div class="columns"><div class="column">{_series_rows(check, now)}'
+        + f'<div class="columns"><div class="column">{_series_rows(check, now)}'
         f"{_episodes(check, owed, newest)}</div>"
         f'<div class="column">{_definitions(check["definitions"])}'
         f'<section id="audit"><h2>facts · {len(check["facts"])}</h2><ol class="facts">'

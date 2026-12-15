@@ -42,12 +42,13 @@ a#problem-count.none { color: var(--muted); }
 a#problem-count.problem { color: var(--orange); }
 a:focus-visible, button:focus-visible, svg.chart:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 
-/* The top of a page has a hierarchy: the header bar, the way back, then the
-   h1, the largest text above the content, 8 px under the breadcrumb (they
-   read as one group) and 24 px over the content (which starts below them).
-   At 16 px with 8 px both ways, header, breadcrumb, h1 and cards read as
-   one block of one size. */
-h1 { font-size: 22px; margin: 8px 0 24px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* The top of a page has a hierarchy: the header bar, then the path, which is
+   the page's heading (`.crumbs`, its last crumb the h1), the largest text
+   above the content, 24 px over it. The h1 takes the path's size. Its time
+   is in the text's colour: muted, the largest text above the chart was the
+   least emphasised. */
+h1 { font-size: inherit; margin: 0; display: inline-flex; gap: 8px; align-items: center; }
+h1 time { color: var(--text); }
 h2 {
   font-size: 12px;
   font-weight: normal;
@@ -60,7 +61,8 @@ h2 {
 /* The header bar: padded above and below (`padding-block` only, so its left
    edge stays the page's) and ruled off from it; the wordmark beside the
    logo (28 px, page_parts.py) at 16 px, and which LSN the page is as of
-   on its right, muted: meta, not part of the name. */
+   right after it, muted: meta, not part of the name. On the right, across
+   a wide screen from the name, it was easy to miss. */
 .top {
   display: flex;
   gap: 12px;
@@ -70,7 +72,7 @@ h2 {
   border-bottom: 1px solid var(--line);
 }
 .home b { font-size: 16px; }
-.top .sub, #lsn { margin-left: auto; color: var(--muted); }
+.top .sub, #lsn { color: var(--muted); }
 .sub, .none, i { color: var(--muted); }
 /* Yellow is quarantine and frozen only: notes are information. */
 .note { color: var(--info); }
@@ -134,7 +136,8 @@ a.act, .card a { white-space: nowrap; }
 /* A group of sections that may sit side by side: as many columns as fit.
    auto-fit, so the width decides the count (a phone one, 1440 px two), not
    a breakpoint; a column is never narrower than 600 px, what a row of the
-   widest rows' grid needs (.rows.alerts, 40em of fixed tracks and gaps).
+   widest rows' grid needs (.rows.alerts: two 8em tracks, the gaps, and an
+   alert's duration, one line of up to about 17em).
    min(100%, ...), so on a screen narrower than that the one track is the
    box's width and never overflows a phone. */
 .columns {
@@ -227,12 +230,19 @@ figure.marble figcaption { display: flex; gap: 12px; align-items: center; color:
 /* At its own width (its FONT at the page's 13 px), never wider than its box. */
 .marble.wide svg.marbles { max-width: 100%; height: auto; }
 #definitions summary { cursor: pointer; }
-/* The way back, "Status › check › alert": links in the links' colour at the
-   body's size, each a target of at least 24 px (WCAG 2.2, target size); the
-   separator is drawn here, so it is no crumb's text. */
-.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+/* The path, "status › check › group › opening", is the page's heading: one
+   line at heading size, its last crumb the h1. The crumbs above the current
+   page are muted (quieter than it, and still underlined: a link is never
+   told by colour alone), each a target of at least 24 px (WCAG 2.2, target
+   size); the separator is drawn here, so it is no crumb's text. The path
+   wraps between crumbs, never inside one; a group too long for a line
+   (a hostile 200-character label) is cut short, whole in its title. */
+nav[aria-label="breadcrumb"] { margin: 8px 0 24px; }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 22px; }
+.crumbs li { white-space: nowrap; max-width: 100%; }
 .crumbs li + li::before { content: "›"; color: var(--muted); margin-right: 8px; }
-.crumbs a { display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; }
+.crumbs a { color: var(--muted); display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; }
+.crumbs .group { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 /* A pointer target: at least 24 px high (WCAG 2.2, target size). */
 summary { min-height: 24px; }
 
@@ -289,7 +299,9 @@ button {
   /* 24 px at 720 px, then 2.5 % of the screen: 48 px at 1920 px and wider. */
   body { padding: 14px clamp(24px, 2.5vw, 48px); }
   .rows.checks .row { grid-template-columns: minmax(0, 14em) 10em minmax(0, 1fr) 10em; }
-  .rows.alerts .row { grid-template-columns: minmax(0, 1fr) 8em minmax(0, 14em) 10em 8em; }
+  /* An alert's since cell, as wide as its one-line duration: "firing 400d 0h
+     data so far" outgrew a fixed 10em and ran over "sent ✓". */
+  .rows.alerts .row { grid-template-columns: minmax(0, 1fr) 8em minmax(0, 14em) max-content 8em; }
   .rows.series .row { grid-template-columns: minmax(0, 14em) 8em 8em 8em minmax(0, 1fr); }
   .rows.episodes .row { grid-template-columns: 8em minmax(0, 1fr) 10em 10em; }
   .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
