@@ -2592,3 +2592,79 @@ def test_a_firing_duration_is_one_line_of_its_own(board):
                 times += 1
                 assert _declared(time, "white-space") == {"nowrap"}, time.attrs
     assert spans and times
+
+
+def _resolved(node: Node, prop: str) -> str | None:
+    """`prop` as the cascade gives it to `node`, for an inherited property
+    (fill, stroke, color): the nearest of `node` and its ancestors that sets
+    it, a stylesheet rule before a presentation attribute (CSS wins over SVG
+    attributes); None when nothing sets it (the initial value: fill black,
+    stroke none). Rules with `>`, `+`, `~` or a pseudo-class are not read."""
+    for at in (node, *node.ancestors()):
+        if at.tag in ("#root", None):
+            break
+        declared = _declared(at, prop)
+        if declared:
+            assert len(declared) == 1, (at.tag, at.attrs, prop, declared)
+            return declared.pop()
+        if prop in at.attrs:
+            return at.attrs[prop]
+    return None
+
+
+def _token_values() -> dict[str, str]:
+    """The page's colour tokens (`:root`'s custom properties): name to value."""
+    css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S)
+    root = next(body for head, body in css_blocks(css) if head == [":root"])
+    return dict(re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", root))
+
+
+def test_every_event_mark_is_stroked_in_a_page_colour_not_filled_black(board):
+    """The sprite's symbols are bare paths: drawn as the page's icons are
+    (`svg.i`: no fill, a stroke in currentColor) or not at all. In the
+    event strip they inherited nothing, so each mark was a black shape on the
+    dark ground ("decision: OK" a filled black disc). Each mark's `<use>`
+    resolves to `fill: none`, `stroke: currentColor`, and a `color` that is
+    one of the page's colour tokens (as `var(--x)` or its value), never
+    black."""
+    tokens = _token_values()
+    allowed = set(tokens.values()) | {f"var({name})" for name in tokens}
+    marks = 0
+    for alert in board.alerts:
+        for g in tree(alert["html"]).tagged("g"):
+            if "mark" not in g.classes() or "change" in g.classes():
+                continue
+            for use in g.tagged("use"):
+                marks += 1
+                where = (alert["check"], use.attrs.get("href"))
+                assert _resolved(use, "fill") == "none", where
+                assert _resolved(use, "stroke") == "currentColor", where
+                colour = _resolved(use, "color")
+                assert colour in allowed, (where, colour)
+                assert colour not in ("black", "#000", "#000000"), where
+    assert marks
+
+
+CROSS_GLYPHS = "✗✕✖×"
+CROSS_ICONS = ("#x", "#circle-x", "#square-x", "#x-circle")
+
+
+def test_each_not_sent_says_its_cross_once(board):
+    """The alert page's "who knows" card read "✕ not sent ✗": the x icon and
+    the ✗ glyph, two crosses for one fact. Every element whose own words say
+    "not sent" (the who-knows card, a check page's episode row, an open
+    alert's row) holds exactly one cross: a glyph or an icon, not both."""
+    seen = {"alert": 0, "check": 0, "shard": 0}
+    pages = [("shard", board.shard_html)]
+    pages += [("check", html) for _, html in board.checks.values()]
+    pages += [("alert", a["html"]) for a in board.alerts]
+    for kind, html in pages:
+        for node in tree(html).walk():
+            own = " ".join(c for c in node.children if isinstance(c, str))
+            if "not sent" not in own:
+                continue
+            glyphs = sum(node.text().count(c) for c in CROSS_GLYPHS)
+            icons_ = sum(1 for t in use_targets(node) if t.endswith(CROSS_ICONS))
+            assert glyphs + icons_ == 1, (kind, node.attrs, node.text(), glyphs, icons_)
+            seen[kind] += 1
+    assert all(seen.values()), seen
