@@ -35,7 +35,7 @@ from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.domain.episodes import Position
 from gregoreo.domain.shard_view import ShardView
 from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
-from tests.board_tools import tree
+from tests.board_tools import one, segment_states, strips, tree
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.hypothesis_profiles import examples
 from tests.page_tools import apply_swaps, every_kind, real_store, shown, structure
@@ -238,7 +238,10 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
     assert "recorded from the next release" not in html
 
 
-def test_an_episode_closed_by_removal_reads_removed_and_its_legend_has_no_pending(tmp_path):
+def test_an_episode_closed_by_removal_reads_removed_and_its_strip_draws_no_pending(tmp_path):
+    """Closed by a removal (no time of its own): the title chip and the status
+    card say removed, the status card ends with the removal's LSN and says
+    no duration; the strip draws no PENDING (no fact says it waited)."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
         opened = store.append(A, 1_000, 0.95)
@@ -248,18 +251,35 @@ def test_an_episode_closed_by_removal_reads_removed_and_its_legend_has_no_pendin
         [episode] = explorer.view.episodes("hot")
         found = evidence(explorer.view, "hot", episode.group_key, opened, explorer.definition)
     html = episode_page(found, CHART)
-    [h1] = tree(html).tagged("h1")
+    page = tree(html)
+    [h1] = page.tagged("h1")
     assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["removed"]
-    [legend] = tree(html).having("data-legend")
-    assert "pending" not in {b.attrs["data-badge"] for b in legend.having("data-badge")}
+    status = one(page.having("data-card", "status"), "status cards")
+    assert [b.attrs["data-badge"] for b in status.having("data-badge")] == ["removed"]
+    assert page.having("data-span") == []
+    [link] = [a for a in status.tagged("a") if "LSN" in a.text()]
+    assert link.text() == f"LSN {found['closed']['lsn']}"
+    assert page.having("data-legend") == []
+    states = {s for strip in strips(page.by_id("strip")) for s in segment_states(strip)}
+    assert "pending" not in states and states, states
 
 
-def test_the_legend_lists_pending_and_resolving_only_when_their_facts_exist():
+def test_a_strip_draws_pending_and_resolving_only_when_their_facts_exist_and_names_them():
+    """Without a legend, a PENDING segment says what it is itself: its title
+    names its state."""
     found = fixture_evidence(("ok", "pending", 100), ("pending", "firing", 200))
-    [legend] = tree(episode_page(found, CHART)).having("data-legend")
-    states = {b.attrs["data-badge"] for b in legend.having("data-badge")}
-    assert "pending" in states and "resolving" not in states
-    assert "PENDING" in legend.text()
+    page = tree(episode_page(found, CHART))
+    assert page.having("data-legend") == []
+    pending = 0
+    for strip in strips(page.by_id("strip")):
+        states = segment_states(strip)
+        assert "pending" in states and "resolving" not in states, states
+        for g in strip.tagged("g"):
+            if "s-pending" in g.classes():
+                [title] = [c for c in g.children if getattr(c, "tag", None) == "title"]
+                assert "pending" in "".join(title.children).lower(), title.children
+                pending += 1
+    assert pending
 
 
 def test_the_timeline_page_appends_rows_and_brings_its_own_next_button():

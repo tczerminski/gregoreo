@@ -11,6 +11,7 @@ and `python -m gregoreo query` as real processes.
 
 import http.client
 import json
+import re
 import socket
 import threading
 import urllib.parse
@@ -509,6 +510,27 @@ def test_a_refused_http_0_9_request_gets_a_bare_json_body(served):
         while chunk := connection.recv(65536):
             answer += chunk
     assert set(json.loads(answer)) == {"error"}
+
+
+def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(served):
+    """`0 \\xa0 HTTP/1.1`: a method, a target that is the one byte 0xA0 (NBSP
+    in latin-1, as the standard library reads the line), and a version,
+    split by spaces. Counted with `str.split()`, which splits on NBSP too,
+    it was two words: the refusal kept HTTP/0.9 and went out as a bare body
+    with no status line (found by the socket fuzz test,
+    tests/test_fuzz_decoders.py). Three words separated by spaces: a status
+    line, then JSON `{"error"}`."""
+    url, _, _, _ = served
+    parsed = urllib.parse.urlsplit(url)
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+        connection.sendall(b"0 \xa0 HTTP/1.1\r\n\r\n")
+        answer = b""
+        while chunk := connection.recv(65536):
+            answer += chunk
+    assert re.match(rb"HTTP/1\.[01] [1-5]\d\d ", answer), answer[:80]
+    head, _, body = answer.partition(b"\r\n\r\n")
+    assert b"Content-Type: application/json; charset=utf-8" in head, head
+    assert set(json.loads(body)) == {"error"}
 
 
 def test_a_refused_head_request_gets_headers_only(served):

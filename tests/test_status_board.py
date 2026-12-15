@@ -835,12 +835,15 @@ def test_an_alert_headers_badge_is_its_state_never_ok_once_closed(board):
             assert states == [want], states
 
 
-def test_the_card_says_why_since_and_who_knows_each_with_its_clock(board):
+def test_the_card_says_why_since_status_and_who_knows_each_with_its_clock(board):
+    """Four cards: why, since, status and who knows. The check's card is gone:
+    the check is in the breadcrumb and the title, its definition beside the
+    episode timeline."""
     for alert in board.alerts:
         page = tree(alert["html"])
         e = alert["evidence"]
         cards = {n.attrs["data-card"]: n for n in page.having("data-card")}
-        assert set(cards) >= {"why", "since", "who-knows", "check"}, set(cards)
+        assert set(cards) == {"why", "since", "status", "who-knows"}, set(cards)
         why = cards["why"].text()
         opened = e["opened"]
         assert f"LSN {opened['lsn']}" in why, why
@@ -857,8 +860,6 @@ def test_the_card_says_why_since_and_who_knows_each_with_its_clock(board):
                 assert delivery["recipient"] in knows.text()
             stamps = [t.attrs.get("data-clock") for t in knows.tagged("time")]
             assert len(stamps) >= len(e["deliveries"]) and set(stamps) <= {"wall"}
-        links = [a.attrs.get("href") for a in cards["check"].tagged("a")]
-        assert check_href(alert["check"]) in links
 
 
 def drawn_window(svg: Node) -> tuple[int, int]:
@@ -941,12 +942,48 @@ def test_no_version_lane_unless_the_version_changed(board):
         assert bands == [], alert["check"]
 
 
-def test_the_legend_shows_only_the_states_drawn(board):
+def own_title(node: Node) -> str:
+    """The text of `node`'s own `<title>`, its first element child (the
+    tooltip, and its name to assistive technology); "" when it has none."""
+    first = next((c for c in node.children if isinstance(c, Node)), None)
+    if first is None or first.tag != "title":
+        return ""
+    return "".join(c for c in first.children if isinstance(c, str)).strip()
+
+
+def described(node: Node, what) -> str:
+    """`node` describes itself: an image of its own (`role="img"`) with a
+    non-empty `<title>` as its first child, and nothing above it hides it
+    from assistive technology (an ancestor `role="img"` makes its children
+    presentational; `aria-hidden` removes them). Its title."""
+    said = own_title(node)
+    assert said, (what, node.tag, node.attrs, "no title")
+    assert node.attrs.get("role") == "img", (what, node.attrs)
+    hidden = [
+        (a.tag, a.attrs.get("class"))
+        for a in node.ancestors()
+        if a.attrs.get("role") == "img" or a.attrs.get("aria-hidden") == "true"
+    ]
+    assert hidden == [], (what, hidden)
+    return said
+
+
+def test_every_segment_of_the_strip_says_its_state_without_a_legend(board):
+    """The legend under the strip went: each state segment describes itself,
+    its title naming its state (FIRING, OK, …) and read by assistive
+    technology as its name; its word, or its glyph, is on it
+    (tests/test_svg.py pins those)."""
+    seen = set()
     for alert in board.alerts:
-        page = tree(alert["html"])
-        drawn = {s for strip in strips(page) for s in segment_states(strip)}
-        legend = one(page.having("data-legend"), "legends")
-        assert {b.attrs["data-badge"] for b in badges(legend)} == drawn, alert["check"]
+        for strip in strips(tree(alert["html"]).by_id("strip")):
+            for g in strip.tagged("g"):
+                if "seg" not in g.classes():
+                    continue
+                [state] = [c[2:] for c in g.classes() if c.startswith("s-")]
+                said = described(g, alert["check"])
+                assert state in said.lower(), (alert["check"], state, said)
+                seen.add(state)
+    assert {"ok", "firing"} <= seen, seen
 
 
 def event_marks(strip: Node) -> list[Node]:
@@ -1031,19 +1068,52 @@ def test_every_event_mark_is_an_icon_at_the_strips_type_size(board):
     assert [symbol_of(u) for u in banner.tagged("use")][:1] == ["bell-off"]
 
 
-def test_every_event_icon_on_the_strip_is_in_its_legend(board):
-    """A ◆ and an ✉ drew under the strip with nothing to say what they are:
-    the legend names each icon the event lane draws (`data-icon`, the same
-    symbol, with its word), and only those."""
+KIND_WORDS = {
+    "transition": "decision",
+    "check_removed": "removed",
+    "check_quarantined": "quarantined",
+    "delivery_failing": "delivery failing",
+    "delivery_restored": "delivery restored",
+    "ha_leader_changed": "HA leader",
+    "delivery": "delivered",
+}
+"""What an event icon's title calls its fact: the words the legend gave it."""
+
+
+def assert_marks_name_their_facts(strip: Node, e: dict, what) -> int:
+    """Each event mark of `strip` describes itself (`described`): its title
+    names its fact, by its kind's word (KIND_WORDS) and its `LSN n`, and for
+    a decision the state it moved to. One mark per fact the lane draws (each
+    event kind, and each delivery). The number of marks."""
+    drawn = [r for r in e["facts"] if r["kind"] in EVENT_KINDS]
+    drawn += [{**d, "kind": "delivery"} for d in e["deliveries"]]
+    by_lsn = {r["lsn"]: r for r in drawn}
+    named = []
+    for mark in event_marks(strip):
+        said = described(mark, what)
+        # Its own LSN, after a separator: a delivery's words name its
+        # decision's LSN first.
+        lsn = re.search(r"· LSN (\d+)\b", said)
+        assert lsn is not None, (what, said)
+        row = by_lsn.get(int(lsn[1]))
+        assert row is not None, (what, said, sorted(by_lsn))
+        assert KIND_WORDS[row["kind"]].lower() in said.lower(), (what, said)
+        if row["kind"] == "transition":
+            assert row["to"] in said.lower(), (what, said)
+        named.append(row["lsn"])
+    assert sorted(named) == sorted(by_lsn), (what, named, sorted(by_lsn))
+    return len(named)
+
+
+def test_every_event_icon_on_the_strip_names_its_fact_without_a_legend(board):
+    """A ◆ and an ✉ drew under the strip with nothing to say what they are,
+    and then a legend said it once for all of them. The legend went: each
+    icon says which fact it is, as its tooltip and its accessible name."""
+    marks = 0
     for alert in board.alerts:
-        section = tree(alert["html"]).by_id("strip")
-        drawn = {mark_box(m)[0] for strip in strips(section) for m in event_marks(strip)}
-        legend = one(section.having("data-legend"), "legends")
-        named = {n.attrs["data-icon"]: n for n in legend.having("data-icon")}
-        assert set(named) == drawn, (alert["check"], set(named), drawn)
-        for symbol, entry in named.items():
-            assert [symbol_of(u) for u in entry.tagged("use")] == [symbol], entry.attrs
-            assert re.search(r"[a-z]{3,}", entry.text()), entry.text()
+        for strip in strips(tree(alert["html"]).by_id("strip")):
+            marks += assert_marks_name_their_facts(strip, alert["evidence"], alert["check"])
+    assert marks
 
 
 def test_no_two_event_marks_overprint(board):
@@ -1135,13 +1205,13 @@ def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board):
         assert line.attrs["x1"] == line.attrs["x2"]
 
 
-def test_every_kind_of_event_has_an_icon_the_legend_names(board):
+def test_every_kind_of_event_has_an_icon_that_names_its_fact(board):
     """Every kind `strips.events` draws (a decision with and without inputs,
     a removal, a quarantine, a failing and a restored delivery, an HA
-    leader change, a delivery) gets the facts list's symbol for it, and the
-    legend names each one drawn."""
-    from gregoreo.application.pages import _legend
-    from gregoreo.application.strips import events, placed
+    leader change, a delivery) gets the facts list's symbol for it, and its
+    icon's title names its fact."""
+    from gregoreo.application.pages import CHART_WIDTH
+    from gregoreo.application.strips import episode_strip, events, placed
 
     e = board.alert("hot", "a", open_=True)["evidence"]
     [decision] = [r for r in e["facts"] if r["kind"] == "transition"]
@@ -1163,9 +1233,8 @@ def test_every_kind_of_event_has_an_icon_the_legend_names(board):
     expected = {fact_symbol(row) for row in rows} | {"mail"}
     assert drawn == expected, drawn ^ expected
     assert drawn <= sprite_symbols()
-    legend = tree(_legend(every, t - 60_000, t + 60_000))
-    named = {n.attrs["data-icon"] for n in legend.having("data-icon")}
-    assert named == drawn, drawn ^ named
+    strip = tree(episode_strip(every, t - 60_000, t + 60_000, CHART_WIDTH)).tagged("svg")[0]
+    assert assert_marks_name_their_facts(strip, every, "every kind") == len(rows) + 1
 
 
 def test_no_event_mark_is_clipped(board):
@@ -2471,12 +2540,11 @@ def data_clocked(e: dict) -> bool:
     return e["opened"]["clock"] == "data" and (closed is None or closed["clock"] == "data")
 
 
-def since_card(alert: dict) -> Node:
-    [card] = [c for c in tree(alert["html"]).having("data-card") if c.attrs["data-card"] == "since"]
-    return card
+def status_card(alert: dict) -> Node:
+    return one(tree(alert["html"]).having("data-card", "status"), "status cards")
 
 
-def test_the_since_card_says_how_long_the_alert_fired_or_has_fired_so_far(board):
+def test_the_status_card_says_how_long_the_alert_fired_or_has_fired_so_far(board):
     """A resolved episode: resolved − opened, no "so far". An open one:
     newest − opened, and its span says it still runs (`data-running`, the
     words "so far")."""
@@ -2485,7 +2553,7 @@ def test_the_since_card_says_how_long_the_alert_fired_or_has_fired_so_far(board)
         e = alert["evidence"]
         if not data_clocked(e):
             continue
-        found = span(since_card(alert), "firing")
+        found = span(status_card(alert), "firing")
         assert found is not None, (alert["check"], e["group"])
         node, ms = found
         assert ms == firing_of(board, e), (alert["check"], ms)
@@ -2508,7 +2576,7 @@ def test_firing_is_what_the_fixtures_timestamps_say(board):
             if a["check"] == check and a["evidence"]["group"]["host"] == host
         ]
         found.sort(key=lambda a: a["evidence"]["opened"]["lsn"])
-        spans = [span(since_card(a), "firing") for a in found]
+        spans = [span(status_card(a), "firing") for a in found]
         assert None not in spans, (check, host)
         return [ms for _, ms in spans]
 
@@ -2534,7 +2602,13 @@ def test_a_firing_span_says_its_phase_its_length_and_its_clock(board):
             value, clock = time_parts(time)
             assert clock == "data", time.text()
             words = " ".join(node.text().split())
-            assert words in (f"firing {value} data", f"firing {value} data so far"), words
+            expected = {f"firing {value} data", f"firing {value} data so far"}
+            # An alert page's status card says how long a closed one lasted.
+            if "data-running" not in node.attrs and node.inside(
+                lambda n: n.attrs.get("data-card") == "status"
+            ):
+                expected = {f"lasted {value} data"}
+            assert words in expected, (words, expected)
             assert use_targets(time)[0].endswith("#activity")
             seen += 1
     assert seen > 0
@@ -2688,3 +2762,140 @@ def test_each_not_sent_says_its_cross_once(board):
             assert glyphs + icons_ == 1, (kind, node.attrs, node.text(), glyphs, icons_)
             seen[kind] += 1
     assert all(seen.values()), seen
+
+
+# The alert page's cards: its state now, and each fact's evidence line.
+
+
+def expected_badges(e: dict) -> list[str]:
+    """The episode's state now, as its title chip says it (by the evidence):
+    FIRING (FROZEN beside it while a quarantine holds it), or how it closed."""
+    if e["closed"] is None:
+        return ["firing", "frozen"] if frozen(e) else ["firing"]
+    return ["removed" if e["closed"]["cause"] == "removed" else "resolved"]
+
+
+def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board):
+    """The check's card went; in its place a status card says the episode's
+    state now (its badges, as the title chip), while FIRING how long so far,
+    and once closed when it closed and how long it lasted (`lasted 5s
+    data`). The since card keeps only the opening: one `<time>`, the
+    opening's, no span and no "until". Said once: the page holds one firing
+    span, in the status card, and of the cards that state the episode (all
+    but who knows) only the status card holds the closing's time."""
+    from gregoreo.application.status_json import iso_time
+
+    seen = {"open": 0, "closed": 0}
+    for alert in board.alerts:
+        e = alert["evidence"]
+        what = (alert["check"], e["group"], e["opened"]["lsn"])
+        page = tree(alert["html"])
+        cards = {c.attrs["data-card"]: c for c in page.having("data-card")}
+        status = cards["status"]
+        assert [b.attrs["data-badge"] for b in badges(status)] == expected_badges(e), what
+        h1 = one(page.tagged("h1"), "h1")
+        assert [b.attrs["data-badge"] for b in badges(h1)] == expected_badges(e), what
+
+        firing = [n for n in page.having("data-span") if n.attrs["data-span"] == "firing"]
+        assert len(firing) == (1 if data_clocked(e) else 0), (what, len(firing))
+        for node in firing:
+            assert node.inside(lambda n: n.attrs.get("data-card") == "status"), what
+
+        since = cards["since"]
+        [opened] = since.tagged("time")
+        assert opened.attrs["datetime"] == iso_time(e["opened"]["at"]), (what, opened.attrs)
+        assert since.having("data-span") == [] and "until" not in since.text(), what
+
+        closed = e["closed"]
+        if closed is None:
+            seen["open"] += 1
+            continue
+        seen["closed"] += 1
+        if closed["at"] is None:
+            continue  # a removal: no time of its own
+        end = iso_time(closed["at"])
+        holders = [
+            (name, t.attrs.get("data-clock"))
+            for name, card in cards.items()
+            if name != "who-knows"
+            for t in card.tagged("time")
+            if t.attrs.get("datetime") == end
+        ]
+        assert holders == [("status", closed["clock"])], (what, holders)
+    assert all(seen.values()), seen
+
+
+EVIDENCE_LINE = "evidence"
+"""The class of a card's last line: the LSN of the fact the card states."""
+
+
+def evidence_lsns(e: dict) -> dict[str, int | None]:
+    """The fact each card states, by its LSN (None: it states none). Why: the
+    deciding sample's decision, the opening. Since: the opening. Status: the
+    closing, once closed (while open, the state now is no fact yet). Who
+    knows: the failing delivery it waits behind, else the newest delivery,
+    else none ("nobody" is no fact)."""
+    closed, blocked = e["closed"], e["blocked_by"]
+    told = max((d["lsn"] for d in e["deliveries"]), default=None)
+    return {
+        "why": e["opened"]["lsn"],
+        "since": e["opened"]["lsn"],
+        "status": None if closed is None else closed["lsn"],
+        "who-knows": blocked["fact"] if blocked is not None else told,
+    }
+
+
+def test_every_card_that_states_a_fact_ends_with_its_lsn_on_a_line_of_its_own(board):
+    """Why put "LSN 485" on a line of its own under the data, who knows put it
+    inline ("… · LSN 510"), and its link led to the decision, LSN 485. Each
+    card that states a fact ends with that fact's evidence line, the same
+    in every card: its last element is a `div.evidence` holding one link
+    and nothing else, reading `LSN n`; no other link in the card says LSN.
+    A card that states no fact has no LSN link. Where the fact is in the
+    episode timeline, the link lands on it."""
+    seen = {name: 0 for name in ("why", "since", "status", "who-knows")}
+    for alert in board.alerts:
+        e = alert["evidence"]
+        here = alert_href(alert["check"], e["group_key"], e["opened"]["lsn"])
+        page = tree(alert["html"])
+        cards = {c.attrs["data-card"]: c for c in page.having("data-card")}
+        in_timeline = {f["lsn"] for f in e["facts"]}
+        for name, lsn in evidence_lsns(e).items():
+            card = cards[name]
+            what = (alert["check"], e["group"], e["opened"]["lsn"], name)
+            links = [a for a in card.tagged("a") if "LSN" in a.text()]
+            if lsn is None:
+                assert links == [], (what, [a.text() for a in links])
+                continue
+            [link] = links
+            assert link.text() == f"LSN {lsn}", (what, link.text())
+            last = [c for c in card.children if isinstance(c, Node)][-1]
+            assert last.tag == "div" and EVIDENCE_LINE in last.classes(), (what, last.attrs)
+            assert last.tagged("a") == [link] and last.text() == f"LSN {lsn}", (what, last.text())
+            if lsn in in_timeline:
+                lands_on_fact(board, here, link.attrs["href"], lsn)
+            seen[name] += 1
+    assert all(seen.values()), seen
+
+
+def test_every_badge_says_its_state_in_its_title(board):
+    """A badge describes itself as an icon does: its word on screen (its
+    accessible name; its icon is hidden), and a `title` (its tooltip)
+    naming its state, on every page."""
+    seen = set()
+    for html in board.pages():
+        for badge in badges(tree(html)):
+            state = badge.attrs["data-badge"]
+            assert state in badge.attrs.get("title", "").lower(), badge.attrs
+            assert badge.text(), badge.attrs
+            seen.add(state)
+    assert {"firing", "ok", "resolved", "frozen"} <= seen, seen
+
+
+def test_the_status_page_is_titled_status(board):
+    """The landing page is the status page (glossary): its `<title>` says
+    so, as the tab and a bookmark show it. Its word, not its separator."""
+    head = one(tree(board.status_html).tagged("head"), "head")
+    title = one(head.tagged("title"), "titles in the head")
+    words = re.findall(r"\w+", "".join(c for c in title.children if isinstance(c, str)))
+    assert "status" in words and "gregoreo" in words and "shard" not in words, words

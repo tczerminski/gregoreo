@@ -237,15 +237,20 @@ def first_badge(root: Node) -> Node:
 
 def icons(root: Node) -> list[Node]:
     """Every icon: an `<svg>` that draws a `<use>` of the sprite. A figure
-    (`role="img"`, such as the event strip whose marks are `<use>`s of the
-    sprite) is not an icon, nor is anything inside one: it carries its own
-    title and is read as one image."""
+    (any element with `role="img"`: a picture such as a chart, or one mark
+    of the episode's strip, whose icon is a `<use>` of the sprite) is not an
+    icon, nor is anything inside one, nor a picture whose every `<use>` is
+    inside one: each carries its own title and is read as one image."""
 
     def figure(n: Node) -> bool:
-        return n.tag == "svg" and n.attrs.get("role") == "img"
+        return n.attrs.get("role") == "img"
 
     return [
-        n for n in root.tagged("svg") if n.tagged("use") and not figure(n) and not n.inside(figure)
+        n
+        for n in root.tagged("svg")
+        if any(not use.inside(figure) for use in n.tagged("use"))
+        and not figure(n)
+        and not n.inside(figure)
     ]
 
 

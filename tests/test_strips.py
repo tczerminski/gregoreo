@@ -153,16 +153,16 @@ def test_a_wall_clock_fact_is_drawn_as_placed_and_says_where(data):
         store.append(A, 2_000, 0.5)
     found = explained(data, config=tenant(hot(0.8)))
     drawn = episode_strip(found, 0, 10_000, 800)
-    walls = re.findall(r'<g class="mark[^"]*wall"><title>([^<]*)</title>', drawn)
+    walls = re.findall(r'<g class="mark[^"]*wall"[^>]*><title>([^<]*)</title>', drawn)
     assert walls and all("placed" in title for title in walls)
     assert all("wall clock" in title or "(no clock)" in title for title in walls)
     assert any("config change" in title for title in walls)
     # The tick under the icon, in the mark or in the SVG that places it.
     assert re.search(
-        r'<g class="mark wall"><title>[^<]*</title>(?:<svg [^>]*>)?<line [^>]*stroke-dasharray',
+        r'<g class="mark wall"[^>]*><title>[^<]*</title>(?:<svg [^>]*>)?<line [^>]*stroke-dasharray',
         drawn,
     )
-    timed = re.findall(r'<g class="mark"><title>([^<]*)</title>', drawn)
+    timed = re.findall(r'<g class="mark"[^>]*><title>([^<]*)</title>', drawn)
     assert timed and not any("placed" in title for title in timed)
     assert all("data clock" in title for title in timed)
 
@@ -519,7 +519,7 @@ def test_a_quarantine_by_a_lagging_group_never_moves_frozen_back_along_the_axis(
     drawn = episode_strip(found, 0, 2 * DAY, 800)
     states = assert_every_state_segment_has_text(drawn)
     assert states[0]["class"] == "seg s-ok" and states[-1]["class"] == "seg s-frozen"
-    marks = re.findall(r'<g class="mark wall"><title>([^<]*)</title>', drawn)
+    marks = re.findall(r'<g class="mark wall"[^>]*><title>([^<]*)</title>', drawn)
     [title] = [html.unescape(m) for m in marks if m.startswith("quarantined")]
     # Its failing sample, by its labels, and that sample's own (data) time.
     assert 'host="b"' in title, title

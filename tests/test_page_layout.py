@@ -15,9 +15,10 @@ the class hooks `.columns` (a group) and `.column` (one of its columns),
 the cards' `.cards`, and the rules that pick them.
 """
 
+import json
 import re
 
-from tests.board_tools import Node, badges, css_blocks, font_sizes, one, tree
+from tests.board_tools import Node, css_blocks, font_sizes, one, tree
 from tests.test_status_board import (
     CSS,
     PHONE,
@@ -711,10 +712,16 @@ def test_no_hatch_is_stretched_with_the_plot(board):  # noqa: F811
     assert filled >= 3, filled
 
 
-# The strip's legend: states and events, each item a unit.
+# A link's target, seen: where an anchor lands, the page says so.
 
-ITEM_GAP = 12
-"""The least gap between two legend items, CSS px."""
+CLEARANCE = 24
+"""The least room a target keeps above it when the page scrolls to it, CSS
+px (`scroll-margin-top`): the header's line (its 20 px mark, a 24 px
+crumb), so a target never lands under it."""
+OUTLINE = 2
+"""The least width of a target's outline, CSS px (the focus ring's)."""
+HIGHLIGHT = 2.0
+"""The longest a target's highlight may run, seconds: a flash, not a state."""
 
 
 def _length(value: str) -> float:
@@ -725,64 +732,224 @@ def _length(value: str) -> float:
     return float(found[1]) * {"px": 1, "em": FONT, "rem": ROOT_FONT}[unit]
 
 
-def _column_gap(node: Node) -> float:
-    """The gap the stylesheet puts between `node`'s items, left to right."""
-    gaps = [_length(_tokens(v)[-1]) for v in _declared(node, "gap")]
-    gaps += [_length(v) for v in _declared(node, "column-gap")]
-    assert gaps, (node.attrs, "no gap")
-    return min(gaps)
+def _css() -> list[tuple[list[str], str]]:
+    return css_blocks(re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S))
 
 
-def _inner_gap(item: Node) -> float:
-    """The widest gap inside an item: its own gap, or its icon's right margin."""
-    inner = [_length(_tokens(v)[-1]) for v in _declared(item, "gap")]
-    for icon in item.tagged("svg"):
-        for value in _declared(icon, "margin"):
+def _keyframes() -> dict[str, str]:
+    """Each `@keyframes` name to its frames' declarations, joined."""
+    out: dict[str, str] = {}
+    for head, body in _css():
+        if head and head[0].startswith("@keyframes"):
+            name = head[0].split()[1]
+            out[name] = out.get(name, "") + body
+    return out
+
+
+def _picks_targeted(selector: str, node: Node) -> bool:
+    """Whether `selector` is `<selector>:target` and its `<selector>` picks
+    `node` (a bare `:target` picks any element). Read as the other rules are
+    (tag, `.class`, `#id`, `[attr]`, `[attr="v"]`, descendant)."""
+    selector = selector.strip()
+    if not selector.endswith(":target"):
+        return False
+    base = selector.removesuffix(":target")
+    base = f"{base}*" if not base or base[-1].isspace() else base
+    return _selector_matches(base.strip(), node)
+
+
+def _target_rules(node: Node) -> list[tuple[list[str], str]]:
+    """Every rule with a selector `<selector>:target` that picks `node`: its
+    at-rule heads and its declarations."""
+    return [
+        (head[:-1], body)
+        for head, body in _css()
+        if not any(h.startswith("@keyframes") for h in head[:-1])
+        and any(_picks_targeted(s, node) for s in head[-1].split(","))
+    ]
+
+
+def _reduced(heads: list[str]) -> bool:
+    return any("prefers-reduced-motion" in h and "reduce" in h for h in heads)
+
+
+def _anchor_targets(board) -> list[tuple[str, Node]]:  # noqa: F811
+    """Every element an `<a href="…#id">` of a page of the board lands on,
+    with the link that names it."""
+    from tests.test_status_board import resolve
+
+    out = []
+    for here, html in board.by_path.items():
+        for a in tree(html).tagged("a"):
+            href = a.attrs.get("href", "")
+            if "#" not in href:
+                continue
+            _, target = resolve(board, here, href)
+            if target is not None:
+                out.append((href, target))
+    return out
+
+
+def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(board):  # noqa: F811
+    """A banner's `LSN 510` scrolled the status page to its fact, and the
+    fact looked like every row around it: the reader had to guess which one
+    the link meant. Every element an in-page link lands on (`#problems`,
+    a fact's `#f-<lsn>` and a decision's `#d-<lsn>`) is picked by a
+    `:target` rule, outside any media query, that draws an outline of
+    OUTLINE px or more and runs one short highlight (an animation of at
+    most HIGHLIGHT s, once, whose keyframes change the background). Under
+    `prefers-reduced-motion: reduce` a rule picking it stops the animation,
+    and the outline stays (it is not in that block). A rule picking it
+    keeps CLEARANCE px above it when the page scrolls there
+    (`scroll-margin-top`, or the first value of `scroll-margin`)."""
+    found = _anchor_targets(board)
+    idents = {target.attrs["id"] for _, target in found}
+    assert "problems" in idents, idents
+    assert any(i.startswith("f-") for i in idents) and any(i.startswith("d-") for i in idents)
+    frames = _keyframes()
+    for href, target in found:
+        what = (href, target.tag, target.attrs.get("class"))
+        rules = _target_rules(target)
+        always = [body for heads, body in rules if not heads]
+        outlines = [v for body in always for v in _values(body, "outline")]
+        assert outlines, (what, "no outline")
+        for value in outlines:
+            width, *rest = _tokens(value)
+            assert _length(width) >= OUTLINE, (what, value)
+            assert {"solid", "dashed", "dotted", "double"} & set(rest), (what, value)
+        animations = [v for body in always for v in _values(body, "animation")]
+        assert animations, (what, "no highlight")
+        for value in animations:
             parts = _tokens(value)
-            inner.append(_length(parts[1] if len(parts) > 1 else parts[0]))
-        inner += [_length(v) for v in _declared(icon, "margin-right")]
-    return max(inner, default=0.0)
+            names = [p for p in parts if p in frames]
+            assert len(names) == 1, (what, value, sorted(frames))
+            assert re.search(r"background(?:-color)?\s*:", frames[names[0]]), frames[names[0]]
+            times = [p for p in parts if re.fullmatch(r"\d*\.?\d+m?s", p)]
+            assert times, (what, value)
+            seconds = float(re.sub(r"m?s$", "", times[0])) / (1000 if "ms" in times[0] else 1)
+            assert 0 < seconds <= HIGHLIGHT, (what, value)
+            counts = [p for p in parts if p == "infinite" or re.fullmatch(r"\d+", p)]
+            assert counts in ([], ["1"]), (what, value)
+        stopped = [
+            body
+            for head, body in _css()
+            if _reduced(head[:-1])
+            and any(
+                _selector_matches(s.strip(), target) or _picks_targeted(s, target)
+                for s in head[-1].split(",")
+            )
+        ]
+        assert any(re.search(r"animation\s*:\s*none", body) for body in stopped), what
+        assert not any(_reduced(heads) for heads, body in rules if _values(body, "outline")), what
+        margins = [v for body in always for v in _values(body, "scroll-margin-top")]
+        margins += [_tokens(v)[0] for body in always for v in _values(body, "scroll-margin")]
+        margins += list(_declared(target, "scroll-margin-top"))
+        margins += [_tokens(v)[0] for v in _declared(target, "scroll-margin")]
+        assert margins and min(_length(m) for m in margins) >= CLEARANCE, (what, margins)
 
 
-def test_the_legend_is_states_then_events_each_item_a_unit_with_room_around_it(board):  # noqa: F811
-    """ "OK FIRING ⚡ decision: FIRING 🔕 delivery failing ✓ decision: OK" ran
-    together: one space between a label and the next icon. The legend is two
-    groups, `[data-legend-group="states"]` (the badges) then
-    `[data-legend-group="events"]` (the `[data-icon]` items), each a
-    wrapping flex row; an item never breaks inside itself (`white-space:
-    nowrap`), so a phone wraps whole items; between two items a gap of
-    ITEM_GAP px or more and at least twice the gap inside an item (its
-    icon's margin); between the groups a larger gap than between items,
-    or a separator (the events group's left border)."""
-    seen = 0
+# The alert page under its chart: no legend; its timeline beside its definition.
+
+
+def test_an_alert_page_has_no_legend(board):  # noqa: F811
+    """The legend under the strip said again what each icon's and each
+    segment's own title says (tests/test_status_board.py pins those), and
+    pushed the page down by two rows. No alert page has one: no
+    `[data-legend]`, no `.legend`, no `[data-legend-group]`."""
     for alert in board.alerts:
-        legend = one(tree(alert["html"]).having("data-legend"), "legends")
-        groups = [g for g in legend.children if isinstance(g, Node)]
-        names = [g.attrs.get("data-legend-group") for g in groups]
-        assert names in (["states"], ["states", "events"]), names
-        assert badges(groups[0]) and len(badges(groups[0])) == len(badges(legend))
-        assert len(legend.having("data-icon")) == sum(
-            len(g.having("data-icon")) for g in groups[1:]
-        )
-        for node in (legend, *groups):
-            assert "flex" in _declared(node, "display"), (node.attrs, _declared(node, "display"))
-            assert "wrap" in _declared(node, "flex-wrap"), node.attrs
-        between = []
-        for group in groups:
-            items = [i for i in group.children if isinstance(i, Node)]
-            assert items, group.attrs
-            gap = _column_gap(group)
-            between.append(gap)
-            for item in items:
-                seen += 1
-                assert _declared(item, "white-space") == {"nowrap"}, item.attrs
-                assert gap >= max(ITEM_GAP, 2 * _inner_gap(item)), (item.attrs, gap)
-        if len(groups) == 2:
-            border = _declared(groups[1], "border-left") | _declared(
-                groups[1], "border-inline-start"
-            )
-            assert border or _column_gap(legend) > max(between), (
-                _column_gap(legend),
-                between,
-            )
-    assert seen
+        page = tree(alert["html"])
+        assert page.having("data-legend") == [], alert["check"]
+        assert page.having("data-legend-group") == [], alert["check"]
+        assert page.all(lambda n: "legend" in n.classes()) == [], alert["check"]
+
+
+EPISODE_TIMELINE = "episode timeline"
+"""The left column's heading, the glossary's term: the episode's facts in
+order, as the status page's shard timeline holds the shard's."""
+
+
+def _alert_pages(board, tmp_path) -> list[tuple[dict, str]]:  # noqa: F811
+    """Each alert page of the board, and one whose version changed inside
+    the episode (hot at 0.9 opens it, hot at 0.8 takes over), with its
+    evidence."""
+    from gregoreo.application.pages import episode_page
+    from tests.test_status_board import two_versions
+
+    two = two_versions(tmp_path)
+    chart = {"series": None, "start": 0, "end": 400_000, "note": None}
+    chart |= {"points": [[1_000, 0.95], [2_000, 0.5]], "beyond_retention": False}
+    return [(a["evidence"], a["html"]) for a in board.alerts] + [(two, episode_page(two, chart))]
+
+
+def test_an_alert_page_sets_its_episode_timeline_beside_the_checks_definition(board, tmp_path):  # noqa: F811
+    """Under the chart and the strip, after the marble diagrams (full width
+    until the replay's stepper takes their place), one group of two
+    columns: `section#episode-timeline` (its heading EPISODE_TIMELINE, the
+    episode's facts in audit order, each row's title opening with its
+    `LSN n`), then `section#definitions` (its heading "definition…"): the
+    definition of each version the episode ran under, open, never a
+    collapsed `<details>`. Each version is an element with
+    `data-identity="<name@version>"`, in the evidence's order; its
+    definition is a `<pre>` whose text is that definition's JSON (or, when
+    none is recorded, its note). When a config changed the version inside
+    the episode, each version shows that change's `LSN n`."""
+    pages = _alert_pages(board, tmp_path)
+    changed = 0
+    for e, html in pages:
+        what = (e["check"], e["group"], e["opened"]["lsn"])
+        main = main_of(tree(html))
+        marbles = main.by_id("marbles")
+        groups = [
+            g
+            for g in main.all(lambda n: "columns" in n.classes())
+            if g is not marbles and not g.inside(lambda n: n.attrs.get("id") == "marbles")
+        ]
+        group = one(groups, f".columns outside #marbles on {what}")
+        columns = [c for c in group.children if isinstance(c, Node) and "column" in c.classes()]
+        assert [_sections(c) for c in columns] == [["episode-timeline"], ["definitions"]], what
+        order = list(main.walk())
+        assert order.index(marbles) < order.index(group), what
+        assert _outside_groups(marbles), what
+
+        timeline = main.by_id("episode-timeline")
+        heading = one(timeline.tagged("h2"), "h2").text().lower()
+        assert heading.startswith(EPISODE_TIMELINE), heading
+        rows = [li for ol in timeline.tagged("ol") for li in ol.children if isinstance(li, Node)]
+        assert [r.attrs.get("title", "").split(" ·")[0] for r in rows] == [
+            f"LSN {f['lsn']}" for f in e["facts"]
+        ], what
+
+        definitions = main.by_id("definitions")
+        heading = one(definitions.tagged("h2"), "h2").text().lower()
+        assert heading.startswith("definition"), heading
+        assert definitions.tagged("details") == [], what
+        versions = definitions.having("data-identity")
+        assert [v.attrs["data-identity"] for v in versions] == list(e["definitions"]), what
+        changes = [
+            f["lsn"]
+            for f in e["facts"]
+            if f["kind"] == "config_applied"
+            and f.get("change") is not None
+            and f["change"]["from"] != f["change"]["to"]
+        ]
+        changed += bool(changes)
+        for version in versions:
+            entry = e["definitions"][version.attrs["data-identity"]]
+            if entry["definition"] is None:
+                assert entry["note"] in version.text(), (what, version.text())
+            else:
+                pre = one(version.tagged("pre"), "pre")
+                text = "".join(c for c in pre.children if isinstance(c, str))
+                assert json.loads(text) == entry["definition"], (what, text)
+            for lsn in changes:
+                assert re.search(rf"\bLSN {lsn}\b", version.text()), (what, version.text())
+    assert changed, "no version change inside an episode"
+
+
+def test_the_episode_timeline_is_a_glossary_term():
+    """The page's names are the glossary's (one language): the episode
+    timeline is defined there, beside the shard timeline."""
+    from tests.test_status_board import ROOT
+
+    glossary = (ROOT / "docs" / "glossary.md").read_text()
+    assert re.search(r"^\*\*Episode timeline\b", glossary, flags=re.M), "no glossary entry"
