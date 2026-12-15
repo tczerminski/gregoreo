@@ -37,6 +37,7 @@ from gregoreo.domain import (
 from gregoreo.domain.audit import (
     DecidingSample,
     DropCause,
+    OperatorDropEntry,
     PhaseEntry,
     TransitionEntry,
 )
@@ -582,6 +583,69 @@ def test_a_dropped_pending_series_ends_its_lifecycle_in_the_audit():
     assert [e.event.to_phase for e in _log(m) if _is_decision(e)] == [PENDING]
 
 
+def test_a_dropped_resolving_series_ends_its_lifecycle_as_a_fresh_fold_decides():
+    # RESOLVING is the one phase a drop leaves with the alert still firing:
+    # the series' closing (RESOLVING -> OK, its resolve window) and the
+    # alert's (FIRING -> OK) both. Derived at the drop's LSN, as every drop's
+    # closings are, never written to the WAL; audited in the drop's write,
+    # and derived again by a start that lost that write.
+    def check():
+        return ThresholdCheck(
+            "cooling", CPU, 50.0, resolve_debounce=Samples(3), independent_by=["host"]
+        )
+
+    live = check()
+    m = MemoryMedium()
+    with _open(m, [live], snap._down()) as s:
+        s.append(host("b"), 1, 10.0)  # DeliveryFailing from here on: the notifier is down
+        s.append_batch([(host("a"), 2, 99.0), (host("a"), 3, 10.0), (host("a"), 4, 10.0)])
+        audited = len(_records(m, AUDIT))
+        s.drop_series({"host": "a"}, "decommissioned")
+        audit = list(s.audit())
+    events = _log(m)
+    [drop] = [e for e in events if isinstance(e.event, SeriesDropped)]
+    a, group = Labels.of(host("a")), Labels((("host", "a"),))
+    assert [e.event for e in events if _is_decision(e)] == [
+        _phase(live, 2, OK, FIRING, 2, 1),
+        _alert(live, group, 2, ALERT_OK, ALERT_FIRING),
+        _phase(live, 2, FIRING, RESOLVING, 3, 1),
+    ]  # the drop's closings are not among them
+    cause = DropCause(DropReason.OPERATOR, "decommissioned", a)
+    closings = [e for e in audit if e.lsn == drop.lsn and not isinstance(e, OperatorDropEntry)]
+    assert closings == [
+        PhaseEntry(
+            drop.lsn, "cooling", live.version, a, RESOLVING, OK, drop.event.at,
+            Window(3, 2), Cause.SERIES_DROPPED, None, cause,
+        ),
+        TransitionEntry(
+            drop.lsn, "cooling", live.version, group, ALERT_FIRING, ALERT_OK,
+            drop.event.at, Cause.SERIES_DROPPED, None, cause,
+        ),
+    ]  # fmt: skip
+    # The differential: a fresh check fed the log decides the same closing.
+    fold = check()
+    for entry in events:
+        if not _is_decision(entry):
+            fold.apply(entry)
+            decided = fold.decided()
+            fold.drain()
+    assert [(d.from_phase, d.to_phase, d.window) for d in decided] == [
+        (RESOLVING, OK, Window(3, 2))
+    ]
+    whole = _audit_stream(m)
+    # A restart leaves the audit as it is; one that lost the drop's audit
+    # write derives the same closings again.
+    with _open(m.crash(), [check()], snap._down()):
+        pass
+    assert _audit_stream(m) == whole
+    m = m.crash()
+    del m._files[AUDIT].entries[audited:]
+    with _open(m, [check()], snap._down()) as s:
+        assert [e for e in s.audit() if e.lsn <= drop.lsn] == [
+            e for e in audit if e.lsn <= drop.lsn
+        ]
+
+
 # --- the audit's catch-up, and live equals restart -------------------------------------
 
 
@@ -995,8 +1059,20 @@ def _ops(draw):
     """A run: batches of samples, drops and restarts that change a check's version."""
     ops, t = [], 0
     for _ in range(draw(st.integers(2, 10))):
-        kind = draw(st.sampled_from(["batch"] * 6 + ["drop", "restart"]))
-        if kind == "batch":
+        kind = draw(st.sampled_from(["batch"] * 6 + ["drop", "restart", "cool", "cool"]))
+        if kind == "cool":
+            # Biased toward the rarest paths: a host fires, and is dropped
+            # FIRING, or after one low sample started its resolve window
+            # (RESOLVING where the definition waits to resolve), or after a
+            # high one cancelled that window.
+            name = draw(st.sampled_from("abc"))
+            tail = draw(st.sampled_from([[], [10.0], [10.0], [10.0, 99.0]]))
+            batch = []
+            for value in [99.0] * 5 + tail:
+                t += 1
+                batch.append((host(name), t, value))
+            ops += [("batch", batch), ("drop", name)]
+        elif kind == "batch":
             batch = []
             for _ in range(draw(st.integers(1, 6))):
                 # Biased: steps around max_gap (20), values at the threshold.
@@ -1008,7 +1084,9 @@ def _ops(draw):
             ops.append(("drop", draw(st.sampled_from("abc"))))
         else:
             ops.append(("restart", draw(st.integers(0, len(_DEFINITIONS) - 1))))
-    return draw(st.integers(0, len(_DEFINITIONS) - 1)), draw(st.booleans()), ops
+    # The definitions that wait to resolve (2, 4) twice as likely: only they
+    # have a RESOLVING phase to drop a series out of.
+    return draw(st.sampled_from([0, 1, 2, 2, 3, 4, 4])), draw(st.booleans()), ops
 
 
 def _fleet(definition: int, grouped: bool) -> list[ThresholdCheck]:
