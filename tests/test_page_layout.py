@@ -130,7 +130,7 @@ def _fixed_tracks(value: str) -> int:
 
 def _three_pages(board) -> dict[str, str]:  # noqa: F811
     return {
-        "board": board.shard_html,
+        "board": board.status_html,
         "check": board.checks["hot"][1],
         **{f"alert {i}": a["html"] for i, a in enumerate(board.alerts)},
     }
@@ -230,7 +230,7 @@ def test_the_board_puts_checks_and_open_alerts_beside_the_timeline(board):  # no
     """One group of two columns: the checks and the open alerts, then the
     shard timeline. The problem banners stay above it, the whole width:
     impact first."""
-    main = main_of(tree(board.shard_html))
+    main = main_of(tree(board.status_html))
     columns = one(_groups(main), ".columns groups")
     assert [_sections(c) for c in columns] == [["checks", "open-alerts"], ["timeline"]]
     for ident in ("problems", "reader-problem"):
@@ -582,7 +582,7 @@ def test_the_breadcrumb_heads_the_page_and_the_board_has_none(board):  # noqa: F
         nav = one(page.having("aria-label", "breadcrumb"), "breadcrumbs")
         h1 = one(main_of(page).tagged("h1"), "h1")
         assert order.index(nav) < order.index(h1)
-    assert tree(board.shard_html).having("aria-label", "breadcrumb") == []
+    assert tree(board.status_html).having("aria-label", "breadcrumb") == []
 
 
 def test_a_crumbs_link_reads_as_a_link_and_is_a_24_px_target(board):  # noqa: F811

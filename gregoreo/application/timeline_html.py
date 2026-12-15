@@ -1,4 +1,4 @@
-"""The shard page's timeline, as HTML: the facts that belong to no one check or
+"""The status page's timeline, as HTML: the facts that belong to no one check or
 alert (ShardView), newest first, a page of them at a time, and a run of a
 flapping delivery collapsed into one line that opens to every one of its
 facts. fragments.py renders the page and its stream around it; the stream's

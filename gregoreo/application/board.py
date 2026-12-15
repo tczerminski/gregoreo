@@ -1,4 +1,4 @@
-"""The shard page's board model: what its sections show (all but the
+"""The status page's board model: what its sections show (all but the
 timeline), as plain data, as of a view's LSN. fragments.py renders it,
 and its stream re-renders it when an entry can move the board.
 

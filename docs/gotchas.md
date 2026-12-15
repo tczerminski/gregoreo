@@ -829,7 +829,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   FIRING, then OK, then dead), and a 12-unit cap at the end in the state
   now. A check that flapped 240 times in a stretch shows that stretch red
   throughout. Every row of a page shares one axis, so a row that began
-  later starts with dead columns (no config ran it yet). On the shard
+  later starts with dead columns (no config ran it yet). On the status
   page the axis ends just past the checks' newest fact, not at the
   header's LSN: an entry that touches no check (a leader change, a
   compaction) moves no strip. The strip fills its cell, stretched, so it
@@ -859,7 +859,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   16 px, the width its chart and diagrams are drawn for.
 - **Where:** `.columns`, `.column` and `.cards` in
   `gregoreo/infrastructure/static/shard.css`; the groups in
-  `shard_page` (`fragments.py`), `check_page` (`pages.py`) and `diagrams`
+  `status_page` (`fragments.py`), `check_page` (`pages.py`) and `diagrams`
   (`marbles.py`); `tests/test_page_layout.py`.
 
 ### An SVG with a viewBox scales its text with the screen
@@ -952,7 +952,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 ### The shard timeline shows only the shard's own facts
 
-- **You might expect:** every audit entry on the shard page.
+- **You might expect:** every audit entry on the status page.
 - **What happens:** it lists facts that belong to no one check or alert (HA,
   delivery failing and restored, drops, retention, compaction, a config
   that changes no check). A transition or a quarantine is on its check's
@@ -964,7 +964,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   rows push rows out is dropped on arrival (its `data-before` is no longer
   what the button asks for; `static/shard.js`), so no row is lost below a
   gap and no id is shown twice. Clicking "older" again loads the right page.
-- **Why:** a shard page with every decision would be a log, not a summary;
+- **Why:** a status page with every decision would be a log, not a summary;
   and a page left open for days must not grow without bound.
 - **Where:** `gregoreo/application/fragments.py` (`PAGE_ROWS`,
   `_timeline_delta`, `timeline_page`), `gregoreo/infrastructure/static/shard.js`.
@@ -1032,7 +1032,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 - **You might expect:** a check removed from the config to disappear from
   the explorer.
-- **What happens:** it moves to the `dead` section of the shard page and
+- **What happens:** it moves to the `dead` section of the status page and
   `/api/shard`, with every episode, delivery and quarantine it ever had;
   `gregoreo explain` still explains its alerts.
 - **Why:** the audit outlives retention (ADR [0031](adr/0031-audit-log.md)),

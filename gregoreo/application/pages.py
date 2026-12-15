@@ -1,5 +1,5 @@
 """The shard explorer's static pages: an alert's episode and a check, each as of
-the LSN it was rendered at (the shard page, live, is fragments.py's). Each
+the LSN it was rendered at (the status page, live, is fragments.py's). Each
 answers one question (docs/adr/0045, the status board):
 
 - an alert (`episode_page`): why did it happen, and who knows? Its state
@@ -527,7 +527,7 @@ def check_page(
     owed: Collection[tuple[str, int]] = frozenset(),
 ) -> str:
     """A check: its state, its series, its episodes, its definitions and its own
-    facts, newest first (each with its id, `f-LSN`, which the shard page's
+    facts, newest first (each with its id, `f-LSN`, which the status page's
     quarantine banner links to). `newest`: the newest sample time the log
     holds, where the series' ages and open episodes' FIRING end (left out:
     the check's own last data-time edge, and no FIRING for an open one).

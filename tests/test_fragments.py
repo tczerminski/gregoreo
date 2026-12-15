@@ -24,7 +24,7 @@ from gregoreo.application.fragments import (
     page_renderers,
     reader_event,
     reset_fragments,
-    shard_page,
+    status_page,
 )
 from gregoreo.application.page_parts import fact_row
 from gregoreo.application.pages import check_page, episode_page
@@ -62,7 +62,7 @@ CHART = {
 
 
 def page_of(view: ShardView, reader=READER, definition=fragments.unknown) -> str:
-    return shard_page(page_model(view, definition), reader, "1-0")
+    return status_page(page_model(view, definition), reader, "1-0")
 
 
 def assert_html_whole(text: str) -> None:
@@ -80,7 +80,7 @@ def assert_html_whole(text: str) -> None:
 # Each fragment, from a fixture view holding every kind of fact.
 
 
-def test_the_shard_page_renders_every_section_from_a_fixture_view():
+def test_the_status_page_renders_every_section_from_a_fixture_view():
     view = every_kind()
     page = page_of(view)
     assert page.startswith("<!DOCTYPE html>")
@@ -178,7 +178,7 @@ def test_a_subscribed_check_is_dead(tmp_path):
         model = page_model(explorer.view)
     [row] = model["checks"]
     assert (row["name"], row["section"]) == ("hot", "dead")
-    [shown_row] = tree(shard_page(model, READER, "1-0")).having("data-check", "hot")
+    [shown_row] = tree(status_page(model, READER, "1-0")).having("data-check", "hot")
     assert shown_row.attrs["data-state"] == "dead"
 
 
@@ -362,11 +362,11 @@ def test_a_script_label_renders_inert_everywhere(tmp_path):
         assert "onerror=alert(1)>" not in html.replace("onerror=alert(1)&gt;", "")
         assert_html_whole(html)
         assert "&lt;script&gt;" in html
-    shard_html = pages[0]
+    status_html = pages[0]
     # The check's name on its row, its quarantine's subject and error, and the
     # failing delivery's error: each escaped where it lands.
-    assert shard_html.count("&lt;script&gt;alert(&quot;x&quot;)") >= 1
-    assert len(tree(shard_html).by_id("problems").having("data-problem")) == 2
+    assert status_html.count("&lt;script&gt;alert(&quot;x&quot;)") >= 1
+    assert len(tree(status_html).by_id("problems").having("data-problem")) == 2
 
 
 COLLIDING = frozenset({"hot", "b", "host", "__name__"})

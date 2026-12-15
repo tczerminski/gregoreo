@@ -1,5 +1,5 @@
-// The shard page's one script of its own (application/fragments.py,
-// `shard_page`), a file so the page's CSP allows no eval and no inline script.
+// The status page's one script of its own (application/fragments.py,
+// `status_page`), a file so the page's CSP allows no eval and no inline script.
 //
 // After any stream message, the stream's own URL moves to that message's id:
 // a stream the SSE extension opens again (it does, once the browser gave one

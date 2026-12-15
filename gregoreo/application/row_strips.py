@@ -30,7 +30,7 @@ def shared_axis(checks: list[dict]) -> tuple[int, int]:
     Why one axis, and why it ends at the checks' own last fact rather than at
     the shard's newest entry: rows side by side compare only on one axis (a
     row on its own axis stretched three facts over the width its neighbour
-    gave three hundred). And the shard page's strips are re-sent only when an
+    gave three hundred). And the status page's strips are re-sent only when an
     entry can move the board (fragments.py, `_BOARD`), while a live page must
     read as a fresh render after every delta: an axis to the shard's LSN
     would move on every entry of any kind (a leader change, a compaction),

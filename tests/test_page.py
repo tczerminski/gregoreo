@@ -514,7 +514,7 @@ def test_an_open_alerts_chart_ends_at_the_logs_newest_sample_as_the_page_draws_i
 
 
 def first_page(live) -> tuple[str, tuple[int, int]]:
-    """The shard page as served, and the position its stream starts at."""
+    """The status page as served, and the position its stream starts at."""
     page = respond(live, "GET", "/").body.decode()
     after = re.search(r'sse-connect="/events\?after=([^"]*)"', page)[1]
     return page, START if after == "" else parse_event_id(after)

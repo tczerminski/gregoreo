@@ -1,4 +1,4 @@
-"""The shard page's live parts (fragments.py): a test per `_TOUCHES` row, each
+"""The status page's live parts (fragments.py): a test per `_TOUCHES` row, each
 delta patching the page into a fresh render; new timeline rows newest first;
 the live list held to PAGE_ROWS; the alert cards' comparison and delivery
 count; the header's problem count; links for any check name."""

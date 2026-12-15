@@ -6,7 +6,7 @@ Routing and framing only. Every answer is a `LiveShard`'s
 (application/evidence.py); this module turns a request target into a call
 and the answer into bytes, and refuses what it can't route:
 
-    GET /                                               the shard page
+    GET /                                               the status page
     GET /checks/{name}                                  a check's page
     GET /checks?name=                                   the same, for "." and ".."
     GET /alerts/{check}/{group_key}/{opening_lsn}       an episode's page
@@ -103,7 +103,7 @@ from gregoreo.application.fragments import (
     PAGE_ROWS,
     Assets,
     page_model,
-    shard_page,
+    status_page,
     timeline_page,
 )
 from gregoreo.application.live_shard import (
@@ -273,11 +273,11 @@ def _html(text: str) -> Reply:
 
 
 def _page(live: LiveShard) -> Reply:
-    """The shard page, rendered at the position its stream then starts from."""
+    """The status page, rendered at the position its stream then starts from."""
     model, reader, position = live.snapshot(
         lambda view: page_model(view, live.definition, live.newest())
     )
-    return _html(shard_page(model, reader, event_id(position), ASSETS))
+    return _html(status_page(model, reader, event_id(position), ASSETS))
 
 
 def _static(name: str, version: str | None) -> Reply:

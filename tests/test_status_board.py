@@ -1,7 +1,7 @@
 """The shard explorer as a status board: each page answers its question at first
 glance, and every picture tells the truth about the model.
 
-- the shard page: is anything wrong, and does anyone know? Problem banners
+- the status page: is anything wrong, and does anyone know? Problem banners
   first, with their impact counted from the same rows the page lists; a
   checks table whose badges are the checks' states; open alerts with
   notified ✓ or ✗;
@@ -104,8 +104,8 @@ class Board:
         """ingest's own status view as its store closed (`/status`'s numbers)."""
         self.newest = max(t for samples in written.values() for t, _ in samples)
         self.shard = live.shard()
-        self.shard_html = _get(live, "/")
-        self.by_path = {"/": self.shard_html}
+        self.status_html = _get(live, "/")
+        self.by_path = {"/": self.status_html}
         """Every page served, by its path: where a link lands."""
         self.checks = {}
         for name in self.shard["checks"]["live"] + self.shard["checks"]["quarantined"]:
@@ -125,7 +125,7 @@ class Board:
                 )
 
     def pages(self) -> list[str]:
-        return [self.shard_html, *(html for _, html in self.checks.values())] + [
+        return [self.status_html, *(html for _, html in self.checks.values())] + [
             a["html"] for a in self.alerts
         ]
 
@@ -205,11 +205,11 @@ def main_of(page: Node) -> Node:
     return one(page.tagged("main"), "main")
 
 
-# The shard page: is anything wrong, and does anyone know?
+# The status page: is anything wrong, and does anyone know?
 
 
 def test_the_first_section_after_the_header_is_the_problem_banners(board):
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     first = next(c for c in main_of(page).children if isinstance(c, Node))
     assert first.attrs.get("id") == "problems", first.attrs
     banners = first.having("data-problem")
@@ -321,7 +321,7 @@ def test_every_banner_text_meets_aa_contrast(board):
             node = node.parent
         raise AssertionError(f"no rule gives {names}")
 
-    banners = tree(board.shard_html).having("data-problem")
+    banners = tree(board.status_html).having("data-problem")
     assert {b.attrs["data-problem"] for b in banners} >= {"delivery_failing", "check_quarantined"}
     checked = 0
     for banner in banners:
@@ -346,7 +346,7 @@ def test_every_banner_text_meets_aa_contrast(board):
 
 
 def test_each_open_alert_row_says_sent_or_not_sent_as_its_evidence_does(board):
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     rows = page.by_id("open-alerts").having("data-notified")
     assert len(rows) == len(board.shard["open_alerts"])
     expected = [
@@ -424,7 +424,7 @@ def test_the_delivery_banner_counts_the_notifications_owed_as_ingest_does(board)
         if a["evidence"]["blocked_by"] is not None
     )
     assert waiting == pending > 12, (waiting, pending)
-    banner = one(tree(board.shard_html).having("data-problem", "delivery_failing"), "banners")
+    banner = one(tree(board.status_html).having("data-problem", "delivery_failing"), "banners")
     assert int(attr(banner, "data-owed")) == pending
     said = OWED.search(banner.text())
     assert said and int(said[1]) == pending, banner.text()
@@ -493,7 +493,7 @@ def _wall():
 
 
 def _banner_owed(data, config) -> int:
-    """The shard page's owed count, as served: `data-owed` and its words agree."""
+    """The status page's owed count, as served: `data-owed` and its words agree."""
     with open_live_shard(data, config) as live:
         for _ in range(100):
             live.tick()
@@ -641,7 +641,7 @@ def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(bo
 
 
 def test_the_quarantine_banner_counts_the_alerts_it_froze_as_the_rows_do(board):
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     rows = page.by_id("open-alerts").having("data-notified")
     frozen_rows = [r for r in rows if attr(r, "data-state") == "frozen"]
     expected = [a for a in board.shard["open_alerts"] if frozen(evidence_of(board, a))]
@@ -655,7 +655,7 @@ def test_the_quarantine_banner_counts_the_alerts_it_froze_as_the_rows_do(board):
 
 
 def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board):
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     rows = page.by_id("checks").having("data-check")
     assert sorted(r.attrs["data-check"] for r in rows) == sorted(board.checks)
     for row in rows:
@@ -675,7 +675,7 @@ def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board):
 
 
 def test_each_open_alert_row_says_its_value_against_its_threshold(board):
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     rows = page.by_id("open-alerts").having("data-notified")
     for alert in board.shard["open_alerts"]:
         href = alert_href(alert["check"], alert["group_key"], alert["opened"]["lsn"])
@@ -689,7 +689,7 @@ def test_each_open_alert_row_says_its_value_against_its_threshold(board):
 
 
 def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path):
-    from gregoreo.application.fragments import page_model, shard_page
+    from gregoreo.application.fragments import page_model, status_page
     from tests.explain_store import WALL, A, Receipts, hot, warm
     from tests.stores import open_disk_store
     from tests.test_evidence import explored
@@ -701,7 +701,7 @@ def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path):
     with open_disk_store(data, [warm()], Receipts(), lambda: WALL):
         pass
     with explored(data) as explorer:
-        html = shard_page(page_model(explorer.view), _READER, "1-0")
+        html = status_page(page_model(explorer.view), _READER, "1-0")
     rows = {r.attrs["data-check"]: r for r in tree(html).having("data-check")}
     assert set(rows) == {"hot", "warm"}, set(rows)
     assert rows["hot"].attrs["data-state"] == "dead"
@@ -1027,7 +1027,7 @@ def test_every_event_mark_is_an_icon_at_the_strips_type_size(board):
             assert drawn == expected, (alert["check"], drawn, expected)
             seen |= drawn
     assert {"bell-off", "mail", "snowflake"} <= seen, seen
-    banner = one(tree(board.shard_html).having("data-problem", "delivery_failing"), "banners")
+    banner = one(tree(board.status_html).having("data-problem", "delivery_failing"), "banners")
     assert [symbol_of(u) for u in banner.tagged("use")][:1] == ["bell-off"]
 
 
@@ -1374,10 +1374,10 @@ def test_no_page_has_a_sentence_or_a_placeholder(board):
 
 
 def test_the_empty_shard_says_so_without_sentences(tmp_path):
-    from gregoreo.application.fragments import page_model, shard_page
+    from gregoreo.application.fragments import page_model, status_page
     from gregoreo.domain.shard_view import ShardView
 
-    page = tree(shard_page(page_model(ShardView()), _READER, ""))
+    page = tree(status_page(page_model(ShardView()), _READER, ""))
     assert sentences(page) == []
     assert page.by_id("problems").having("data-problem") == []
     assert page.by_id("open-alerts").having("data-notified") == []
@@ -1449,7 +1449,7 @@ def test_every_icon_is_a_symbol_of_the_sprite_and_has_words_beside_it(board):
 
 
 def test_states_problems_deliveries_clocks_and_facts_carry_icons(board):
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     holders = (
         page.having("data-problem")
         + badges(page)
@@ -1560,7 +1560,7 @@ def test_nothing_animates_on_first_load(board):
 
 
 def test_swaps_use_view_transitions(board):
-    meta = re.search(r'<meta name="htmx-config" content=\'([^\']*)\'>', board.shard_html)
+    meta = re.search(r'<meta name="htmx-config" content=\'([^\']*)\'>', board.status_html)
     assert meta is not None
     settings = json.loads(meta[1])
     assert settings["allowEval"] is False
@@ -1780,7 +1780,7 @@ def test_every_decision_a_diagram_links_lands_on_its_fact(board):
 def test_each_banners_lsn_link_lands_on_the_fact_that_opened_it(board):
     """The quarantine banner's `LSN N` linked to the check page's top, not to
     the quarantine; each banner's link lands on its fact."""
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     for banner, problem in zip(page.having("data-problem"), board.shard["problems"], strict=True):
         lsn = problem["since"]["lsn"]
         [link] = [a for a in banner.tagged("a") if f"LSN {lsn}" in a.text()]
@@ -1834,7 +1834,7 @@ def test_each_times_icon_is_its_clocks(board):
 
 def test_a_row_says_sent_or_not_sent_with_one_mark(board):
     """`sent ✓` beside a check icon read as "✓ ✓": the glyph or the icon, once."""
-    for row in tree(board.shard_html).by_id("open-alerts").having("data-notified"):
+    for row in tree(board.status_html).by_id("open-alerts").having("data-notified"):
         told = row.attrs["data-notified"] == "yes"
         glyph, symbol = ("✓", "#check") if told else ("✗", "#x")
         marks = row.text().count(glyph) + sum(t.endswith(symbol) for t in use_targets(row))
@@ -2106,7 +2106,7 @@ def test_a_reader_event_swaps_without_a_view_transition(board):
     """The reader's state comes every few seconds while catching up: swapped by
     an element of its own whose swap says `transition:false`, never by the
     one that swaps the board's deltas with a transition."""
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     swappers = page.having("sse-swap")
     by_event = {
         event.strip(): node for node in swappers for event in node.attrs["sse-swap"].split(",")
@@ -2141,7 +2141,7 @@ def test_a_new_banner_slides_in_and_a_closed_one_collapses_out():
     assert found == {"in": True, "out": True}, found
 
 
-# The shard page: an unreadable log is a problem like the others.
+# The status page: an unreadable log is a problem like the others.
 
 
 def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
@@ -2149,11 +2149,11 @@ def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
     (`data-problem="log_unreadable"`) with its words and an icon, above the
     checks, and it comes in the reader's own fragment, so the `reader` event
     that reports it shows it."""
-    from gregoreo.application.fragments import page_model, reader_event, shard_page
+    from gregoreo.application.fragments import page_model, reader_event, status_page
     from gregoreo.domain.shard_view import ShardView
 
     trouble = {**_READER, "audit_problem": "crc mismatch at offset 42"}
-    page = tree(shard_page(page_model(ShardView()), trouble, ""))
+    page = tree(status_page(page_model(ShardView()), trouble, ""))
     banner = one(page.having("data-problem", "log_unreadable"), "unreadable-log banners")
     assert "crc mismatch at offset 42" in banner.text()
     assert icons(banner)
@@ -2161,7 +2161,7 @@ def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
     assert order[0] is banner, "the banner comes before the checks"
     assert tree(reader_event(trouble)).having("data-problem", "log_unreadable")
     assert sentences(page) == [], sentences(page)
-    fine = tree(shard_page(page_model(ShardView()), _READER, ""))
+    fine = tree(status_page(page_model(ShardView()), _READER, ""))
     assert fine.having("data-problem", "log_unreadable") == []
 
 
@@ -2370,7 +2370,7 @@ def _main_rule_matches(selector: str, page_class: str) -> bool:
 def test_the_three_pages_share_one_max_width_at_most_and_row_strips_fill_their_cell(board):
     """No page has a max-width of its own: one rule covers all three, or none
     does (the pages are fluid; tests/test_page_layout.py)."""
-    pages_ = {"board": board.shard_html}
+    pages_ = {"board": board.status_html}
     pages_["check"] = board.checks["hot"][1]
     pages_["alert"] = board.alerts[0]["html"]
     for kind, html in pages_.items():
@@ -2403,7 +2403,7 @@ def test_no_rows_rule_reaches_a_row_strip(board):
     last compound asks for `.row` can pick an `svg` of the strip's classes."""
     found = [
         strip
-        for html in (board.shard_html, board.checks["hot"][1])
+        for html in (board.status_html, board.checks["hot"][1])
         for row in tree(html).having("data-check") + tree(html).having("data-group")
         for strip in strips(row)
     ]
@@ -2526,7 +2526,7 @@ def test_a_firing_span_says_its_phase_its_length_and_its_clock(board):
     """`firing 9m 45s data`, `firing 6m 30s data so far`: the phase word, then
     a data `<time>` as every age is (its icon, its length, `data`)."""
     pages = [tree(a["html"]) for a in board.alerts if data_clocked(a["evidence"])]
-    pages += [tree(board.shard_html)] + [tree(html) for _, html in board.checks.values()]
+    pages += [tree(board.status_html)] + [tree(html) for _, html in board.checks.values()]
     seen = 0
     for page in pages:
         for node in [n for n in page.having("data-span") if n.attrs["data-span"] == "firing"]:
@@ -2541,7 +2541,7 @@ def test_a_firing_span_says_its_phase_its_length_and_its_clock(board):
 
 
 def test_an_open_alert_row_says_how_long_it_has_been_firing(board):
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     rows = page.by_id("open-alerts").having("data-key")
     assert len(rows) == len(board.shard["open_alerts"]) > 0
     for row, alert in zip(rows, board.shard["open_alerts"], strict=True):
@@ -2597,7 +2597,7 @@ def test_a_firing_duration_is_one_line_of_its_own(board):
     `<time>`: the cell is two lines at most, the time and the duration. Read
     from the markup and the parsed stylesheet; no rule picking them says
     otherwise."""
-    pages = [board.shard_html, *(a["html"] for a in board.alerts)]
+    pages = [board.status_html, *(a["html"] for a in board.alerts)]
     pages += [html for _, html in board.checks.values()]
     spans = times = 0
     for html in pages:
@@ -2674,8 +2674,8 @@ def test_each_not_sent_says_its_cross_once(board):
     the ✗ glyph, two crosses for one fact. Every element whose own words say
     "not sent" (the who-knows card, a check page's episode row, an open
     alert's row) holds exactly one cross: a glyph or an icon, not both."""
-    seen = {"alert": 0, "check": 0, "shard": 0}
-    pages = [("shard", board.shard_html)]
+    seen = {"alert": 0, "check": 0, "status": 0}
+    pages = [("status", board.status_html)]
     pages += [("check", html) for _, html in board.checks.values()]
     pages += [("alert", a["html"]) for a in board.alerts]
     for kind, html in pages:

@@ -496,9 +496,9 @@ records. Each sample still has its own LSN.
 **History strip (`row_strips.row_strip`, `row_strips.shared_axis`, `strips.history_spans`).** A check's
 state by LSN (audit order, no clock): FROZEN where a quarantine held it,
 FIRING where an alert was open, OK where a config ran it, else dead. The
-shard page draws one per check row, a check's page one per series row;
+status page draws one per check row, a check's page one per series row;
 every row strip of a page shares one axis (`data-from`, `data-to`; the
-shard page's to just past the checks' newest fact, so an entry of no
+status page's to just past the checks' newest fact, so an entry of no
 check moves nothing) and is a bucketed strip ending in a now cap; a
 column's title counts the row's transitions inside it. A row's badge is
 its strip's last segment.
@@ -745,7 +745,7 @@ last (no hash for the log's first segment): the oldest link of the chain,
 anchored though the segment before it is gone or not read.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), amendment
 
-**Problem banner (`fragments.problems_section`).** The shard page's first
+**Problem banner (`fragments.problems_section`).** The status page's first
 section: one banner per open problem, with its impact counted from the
 rows the page lists below it (`data-not-notified`: open alerts a failing
 delivery left not notified; `data-frozen`: alerts a quarantine froze),
@@ -950,17 +950,7 @@ samples, the hot tail's and each series' newest (eviction by position):
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
-**Shard page (`fragments.shard_page`).** The explorer's page: open alerts,
-problems, checks by section, the timeline. Server-rendered HTML; its
-sections carry stable ids, and a `delta` event re-sends only the sections
-its entries can change (`delta_fragments`), swapped by htmx out of band,
-new timeline rows prepended. The live timeline holds the newest
-`PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>`), the rows it pushes
-out. Rendered at a position its stream starts from (`/events?after=`); its
-own script (`static/shard.js`) moves that URL to each event's id. The
-header counts the open problems. → `application/fragments.py`
-
-**Shard timeline.** The shard page's list of facts that belong to no one
+**Shard timeline.** The status page's list of facts that belong to no one
 check or alert: HA leader changes, delivery failing and restored, drops,
 retention, compaction, and configs that change no check. A check's facts
 are on its own page. → `application/fragments.py`
@@ -1025,11 +1015,22 @@ drop is processed as tenant time advances, so it replays the same, and the
 evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
 **Status board.** What the explorer's pages are: each answers one question
-at first glance (the shard page: is anything wrong, and does anyone know?;
+at first glance (the status page: is anything wrong, and does anyone know?;
 a check's: how is it behaving?; an alert's: why, and who knows?), problems
 first with their impact, every state a colour, an icon and a word, every
 time with its clock. → `application/fragments.py`, `application/pages.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Status page (`fragments.status_page`).** (named Shard page until
+2026-12-15) The explorer's page: open alerts, problems, checks by section,
+the timeline. Server-rendered HTML; its
+sections carry stable ids, and a `delta` event re-sends only the sections
+its entries can change (`delta_fragments`), swapped by htmx out of band,
+new timeline rows prepended. The live timeline holds the newest
+`PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>`), the rows it pushes
+out. Rendered at a position its stream starts from (`/events?after=`); its
+own script (`static/shard.js`) moves that URL to each event's id. The
+header counts the open problems. → `application/fragments.py`
 
 **Stream (`COL_RECORDS`, `COL_FRAME`).** The `.col`'s non-sample parts, each
 one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds

@@ -1,4 +1,4 @@
-"""The shard explorer's shard page, a status board: HTML built on the server from
+"""The shard explorer's status page, a status board: HTML built on the server from
 the evidence answers (evidence.py), in fragments a live stream swaps in
 place (docs/adr/0031). What the board's sections show, as data, is
 board.py's; an alert's and a check's pages are pages.py's; the parts all
@@ -36,7 +36,7 @@ few seconds, whether anything changed or not), or this: the stream sends
 only the sections a change touched (`delta_fragments`), each replacing its
 old self by id (`hx-swap-oob`), and new timeline rows prepended.
 
-The shard page carries its position (`sse-connect="/events?after=..."`),
+The status page carries its position (`sse-connect="/events?after=..."`),
 the audit position its sections were rendered at, so the stream starts
 exactly there: nothing that lands between the render and the connect is
 lost or sent twice. Every stream starts with the reader state (a `reader`
@@ -94,7 +94,7 @@ __all__ = [
     "problem_count",
     "reader_event",
     "reset_fragments",
-    "shard_page",
+    "status_page",
     "timeline_page",
     "unknown",
 ]
@@ -135,7 +135,7 @@ _BOARD = (
 def page_model(
     view: ShardView, definition: Definition = unknown, newest: int | None = None
 ) -> Json:
-    """What the shard page shows, as of the view's LSN."""
+    """What the status page shows, as of the view's LSN."""
     model = board_model(view, definition, newest)
     return {**model, "timeline": timeline(view, None, PAGE_ROWS)}
 
@@ -357,8 +357,8 @@ def stream_url(position: str) -> str:
     return f"/events?after={position}"
 
 
-def shard_page(model: Json, reader: Json, position: str, assets: Assets = BARE) -> str:
-    """The shard page, whole, rendered at `position` (an event id)."""
+def status_page(model: Json, reader: Json, position: str, assets: Assets = BARE) -> str:
+    """The status page, whole, rendered at `position` (an event id)."""
     answer = model["shard"]
     body = (
         header(

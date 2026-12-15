@@ -1,6 +1,6 @@
 """The parts every page of the shard explorer is built from: the document and
 its header, links, state badges, icons, times with their clocks, and a
-fact's row. fragments.py (the shard page and its stream) and pages.py (an
+fact's row. fragments.py (the status page and its stream) and pages.py (an
 alert's and a check's pages) compose them, so a badge, a time or a fact
 reads the same on every page.
 

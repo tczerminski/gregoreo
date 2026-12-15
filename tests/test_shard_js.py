@@ -1,4 +1,4 @@
-"""The shard page's script, `static/shard.js`, under node (tests/js/shard_harness.js).
+"""The status page's script, `static/shard.js`, under node (tests/js/shard_harness.js).
 
 Opt-in (`-m js`, like `containers`): it needs node, which the gate's Python
 environment doesn't have; skipped where `node` is absent. Run it with
@@ -318,7 +318,7 @@ def test_the_stream_url_follows_the_last_message():
 #
 # Run under tests/js/chart_harness.js, a small DOM built from the server's own
 # HTML (the stale-page rule above needs none, and keeps its own harness):
-# the shard page as rendered, then a delta's out-of-band sections swapped in
+# the status page as rendered, then a delta's out-of-band sections swapped in
 # as htmx 2 swaps them (htmx:oobBeforeSwap on the old section, the new one in
 # its place, htmx:oobAfterSwap on it).
 
@@ -456,7 +456,7 @@ def test_every_keyed_row_moves_under_a_name_its_key_gives_it():
 def test_the_boards_rows_each_get_their_own_name(board):  # noqa: F811
     """On the board (hostile labels in its alerts' keys, a 200-character host):
     every keyed row named, every name a CSS identifier, no two alike."""
-    [[answer]] = run_page({"body": body_of(board.shard_html), "steps": [["query", "[data-key]"]]})
+    [[answer]] = run_page({"body": body_of(board.status_html), "steps": [["query", "[data-key]"]]})
     names = transition_names(answer)
     assert len(names) >= 10
     for key, name in names.items():

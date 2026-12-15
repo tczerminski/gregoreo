@@ -78,7 +78,7 @@ def segments(svg: Node) -> list[tuple[str, float, float, Node]]:
 
 
 def row_strips(page: Node) -> list[tuple[Node, Node]]:
-    """Each row with a history strip, and its strip: the shard page's checks,
+    """Each row with a history strip, and its strip: the status page's checks,
     a check page's series."""
     rows = page.having("data-check") + page.having("data-group")
     return [(row, one(strips(row), f"strips in {row.attrs}")) for row in rows]
@@ -137,7 +137,7 @@ def test_a_phone_gets_a_strip_laid_out_for_its_width(board):  # noqa: F811
 
 
 def all_row_strips(served) -> list[tuple[str, Node, Node]]:
-    pages = [("/", tree(served.shard_html))]
+    pages = [("/", tree(served.status_html))]
     pages += [(name, tree(html)) for name, (_, html) in served.checks.items()]
     return [(where, row, strip) for where, page in pages for row, strip in row_strips(page)]
 
@@ -164,9 +164,9 @@ def test_no_glyph_sits_in_a_segment_narrower_than_the_glyph(board):  # noqa: F81
 
 def test_every_row_strip_of_a_page_shares_one_axis_to_its_newest_entry(board):  # noqa: F811
     """One fixed window per page, so rows compare: the same `data-from` and
-    `data-to` (LSNs, half-open) on every row strip; the shard page's ends
+    `data-to` (LSNs, half-open) on every row strip; the status page's ends
     after its newest entry (`#lsn`), a check page's after its answer's LSN."""
-    page = tree(board.shard_html)
+    page = tree(board.status_html)
     lsn = int(re.search(r"\d+", page.by_id("lsn").text())[0])
     axes = {(attr(s, "data-from"), attr(s, "data-to")) for _, s in row_strips(page)}
     assert len(axes) == 1, axes
