@@ -1,7 +1,6 @@
 import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import Enum
 
 from gregoreo.domain.checks.base import (
     CheckState,
@@ -10,21 +9,14 @@ from gregoreo.domain.checks.base import (
     finite_threshold,
 )
 from gregoreo.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration
+from gregoreo.domain.checks.phases import (
+    CODE_PHASE,
+    PHASE_CODE,
+    PhaseEdge,
+    ThresholdPhase,
+    edge_of,
+)
 from gregoreo.domain.series import Sample
-
-
-class ThresholdPhase(Enum):
-    """Where a series is in the threshold automaton.
-
-    Two phases run a clock: PENDING waits to fire, RESOLVING waits to
-    resolve. From the outside RESOLVING is still FIRING.
-    """
-
-    OK = "ok"
-    PENDING = "pending"
-    FIRING = "firing"
-    RESOLVING = "resolving"
-
 
 _PUBLIC = {
     ThresholdPhase.OK: CheckState.OK,
@@ -61,14 +53,6 @@ class ThresholdState:
         return _PUBLIC[self.phase]
 
 
-# Explicit codes, as for CheckState (checks/base.py): not the enum's order.
-_PHASE_CODE = {
-    ThresholdPhase.OK: 0,
-    ThresholdPhase.PENDING: 1,
-    ThresholdPhase.FIRING: 2,
-    ThresholdPhase.RESOLVING: 3,
-}
-_CODE_PHASE = {code: phase for phase, code in _PHASE_CODE.items()}
 # PHASE|HAS_SINCE|SINCE|COUNT|HAS_LAST_SEEN|LAST_SEEN. None is a flag byte
 # with a zero value, not a sentinel number: every u64 is a real timestamp, 0
 # too. COUNT sits right after SINCE because the two are one value, the
@@ -186,7 +170,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
     def encode_state(state: ThresholdState) -> bytes:
         since, last_seen = state.since, state.last_seen
         return _STATE.pack(
-            _PHASE_CODE[state.phase],
+            PHASE_CODE[state.phase],
             since is not None,
             since or 0,
             state.count,
@@ -199,7 +183,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         if len(data) != _STATE.size:
             raise MalformedState("threshold state has the wrong size")
         code, has_since, since, count, has_last, last_seen = _STATE.unpack(data)
-        if code not in _CODE_PHASE:
+        if code not in CODE_PHASE:
             raise MalformedState(f"unknown threshold phase {code}")
         # A flag is 0 or 1, and a missing value is 0: one encoding per state.
         if (
@@ -221,7 +205,7 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         # Options were letting evaluate repair such a state (it would hide a
         # bad snapshot instead of refusing it, and the repair is a guess) or
         # refusing it here (chosen): one encoding per state, as for the flags.
-        phase = _CODE_PHASE[code]
+        phase = CODE_PHASE[code]
         if bool(has_since) != (phase in _WINDOWED):
             raise MalformedState(f"threshold state's window does not fit phase {phase.name}")
         return ThresholdState(
@@ -231,7 +215,31 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
             last_seen if has_last else None,
         )
 
+    @staticmethod
+    def edge(before: ThresholdState, after: ThresholdState) -> PhaseEdge | None:
+        """The edge of the series lifecycle one sample took, or None for no fact.
+
+        A sample that keeps the phase is a fact only when it restarted the
+        running window (a sample past `max_gap`): `since` moved. A count going
+        up is no fact; the next phase change carries the window. Every other
+        pair is the table's to name or to refuse (phases.edge_of).
+        """
+        if before.phase is after.phase and before.since == after.since:
+            return None
+        return edge_of(before.phase, after.phase)
+
     def evaluate(self, current: ThresholdState, sample: Sample) -> ThresholdState:
+        after = self._step(current, sample)
+        # The table, not this match, says which moves exist. Options were
+        # trusting the match (two places that could drift apart) or asking
+        # the table for every move (chosen): a move the table lacks raises
+        # IllegalTransition, and the store quarantines the check instead of
+        # recording a phase nobody drew. The cost is one dict lookup a sample.
+        self.edge(current, after)
+        return after
+
+    def _step(self, current: ThresholdState, sample: Sample) -> ThresholdState:
+        """The match of the diagram: the state one sample moves `current` to."""
         now = sample.timestamp
         above = sample.value > self.threshold
         gap = (

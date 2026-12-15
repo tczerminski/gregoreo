@@ -10,7 +10,8 @@ from gregoreo.domain.checks.base import (
     SeriesCheck,
 )
 from gregoreo.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration, Samples
-from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
+from gregoreo.domain.checks.phases import ThresholdPhase
+from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdState
 
 __all__ = [
     "MAX_SAMPLES",
