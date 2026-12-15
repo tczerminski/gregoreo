@@ -4,8 +4,9 @@ import itertools
 import logging
 
 import pytest
-from hypothesis import settings
+from hypothesis import event, settings
 from hypothesis import strategies as st
+from hypothesis.control import currently_in_test_context
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from gregoreo import open_memory_store
@@ -1251,13 +1252,29 @@ class Toggle:
         return ()
 
 
+class Eager05(ThresholdCheck):
+    """hot's definition, so its identity, but 0.5 counts as above: a release
+    that changed what evaluate decides without changing the definition."""
+
+    def __init__(self) -> None:
+        super().__init__("hot", CPU, 0.9)
+
+    def evaluate(self, current, sample):
+        if sample.value == 0.5:
+            sample = dataclasses.replace(sample, value=1.0)
+        return super().evaluate(current, sample)
+
+
 _MACHINE_CONFIGS = [
     # Each one raising: in a bad environment (flaky), or on a value (buggy).
     lambda: [Flaky(), BuggyCheck(), ThresholdCheck("hot", CPU, 0.9)],
     # Both gone: their problems close, and coming back they are new checks.
     lambda: [ThresholdCheck("hot", CPU, 0.9)],
+    # hot's evaluate changed: what hot recorded at 0.5 does not replay
+    # (a DecisionMismatch), also when the series was dropped right after.
+    lambda: [Eager05()],
 ]
-_VALUES = st.lists(st.sampled_from([0.1, 1.0, POISON]), min_size=1, max_size=2)
+_VALUES = st.lists(st.sampled_from([0.1, 0.5, 1.0, POISON]), min_size=1, max_size=2)
 
 
 class LiveAndRecovered(RuleBasedStateMachine):
@@ -1283,6 +1300,7 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.config = 0
         self.t = 0
         self.seen = Seen()
+        self.dropped_next: set[int] = set()  # samples their series' drop follows
         self.store = self._open(self.medium, self.notifier, self.seen)
 
     def _open(self, medium, notifier, seen, full_read=True):
@@ -1319,6 +1337,20 @@ class LiveAndRecovered(RuleBasedStateMachine):
     def deliver(self):
         self.store.deliver()
 
+    @rule(host=st.integers(0, 1))
+    def drop(self, host):
+        last = self.store._durable_lsn
+        self.store.drop_series({"host": f"h{host}"}, "gone")
+        self.dropped_next.add(last)
+
+    @rule()
+    def append_then_drop(self):
+        # Biased: h0's sample at 0.5 directly followed by h0's drop, the shape
+        # where a mismatch at that sample must be found before the drop
+        # applies, while h0's labels are still known.
+        self.append([0.5])
+        self.drop(0)
+
     @rule(config=st.integers(0, len(_MACHINE_CONFIGS) - 1))
     def restart(self, config):
         self.store.close()
@@ -1326,6 +1358,12 @@ class LiveAndRecovered(RuleBasedStateMachine):
         self.medium = self.medium.crash()
         self.seen = Seen()
         self.store = self._open(self.medium, self.notifier, self.seen)
+        # Counted when Hypothesis runs the machine, not when a test steps it.
+        for q in self.store.quarantined if currently_in_test_context() else ():
+            if q.error.type == "DecisionMismatch":
+                event("restart: a DecisionMismatch quarantine")
+                if q.cause.lsn in self.dropped_next:
+                    event("restart: a mismatch at a sample its series' drop follows")
 
     @rule(values=_VALUES, n=st.integers(1, 6), torn=st.booleans())
     def crash_during_a_batch(self, values, n, torn):
@@ -1384,6 +1422,32 @@ def test_the_live_and_recovered_machine_reaches_quarantines_and_failing_delivery
     machine.recovered_agrees()
     # Buggy warms up into the poison again: quarantined, with a new fact.
     assert [p.subject for p in machine.store.problems()] == [BuggyCheck().identity]
+    machine.teardown()
+
+
+def test_the_machine_reaches_a_mismatch_at_a_dropped_series_last_sample():
+    # The shape a changed evaluate meets after a drop: hot records nothing at
+    # 0.5, h0 is dropped, and the restart's Eager05 fires there. Live and
+    # recovered alike: quarantined at h0's sample, never a failed start.
+    # After a roll, so the sample and the drop sit past the newest snapshot,
+    # where hot (restored there) applies the sample; before it, hot would sit
+    # the sample out and compare nothing.
+    machine = LiveAndRecovered()
+    while len(machine.store._log.segments()) < 2:
+        machine.append([0.1])
+    machine.append([0.5])
+    assert len(machine.store._log.segments()) == 2
+    [sample] = [
+        r.lsn
+        for r in _logged(machine.medium)
+        if isinstance(r.event, SampleAppended) and r.event.sample.value == 0.5
+    ]
+    machine.drop(0)
+    machine.restart(2)
+    assert [(q.lsn, q.error.type) for q in machine.store.quarantined] == [
+        (sample, "DecisionMismatch")
+    ]
+    machine.recovered_agrees()
     machine.teardown()
 
 

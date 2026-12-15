@@ -31,6 +31,7 @@ from gregoreo.domain import (
     QuarantineCause,
     Sample,
     SampleAppended,
+    SeriesDropped,
     SeriesId,
 )
 from gregoreo.domain.audit import CheckQuarantinedEntry, PhaseEntry, TransitionEntry
@@ -463,6 +464,93 @@ def test_the_other_checks_keep_deciding():
     _restarts_change_nothing(
         m, lambda: [double(Numb77), sound()], quarantined=[(hot().identity, a2)]
     )
+
+
+# --- a mismatch found late: after a drop, after the next sample ---------------------
+#
+# "Recomputed but not recorded" at a sample shows only once the sample's
+# decisions have ended. They end at the first entry that is not one of them,
+# before anything else is applied: a drop of that very series (its labels
+# then still known, for the quarantine's cause) or another sample (the check
+# then out before it applies it).
+
+
+@pytest.mark.parametrize("then", ["sample", "end"])
+def test_a_mismatch_at_a_dropped_series_last_sample_quarantines_at_it(then):
+    # Written with hot: a at 33 decides nothing; an operator drops a; then
+    # b's sample, or nothing. Replayed with Eager33, a at 33 fires: recomputed,
+    # not recorded. Not with a TTL drop: that comes at a roll, whose snapshot
+    # holds the check's section, so the check sits out a's sample on replay.
+    m = MemoryMedium()
+    with _open(m, [hot()]) as s:
+        [a] = s.append_batch([(host("a"), 1_000, 33.0)]).lsns
+        s.drop_series({"host": "a"}, "gone")
+        if then == "sample":
+            s.append_batch([(host("b"), 1_200, 10.0)])
+    [dropped] = [e for e in _log(m) if isinstance(e.event, SeriesDropped)]
+    assert dropped.lsn > a and dropped.event.series_ids == (SeriesId(1),)
+    assert not [e for e in _log(m) if a < e.lsn < dropped.lsn and e.cause is None]
+    end = _log(m)[-1].lsn
+    error = ErrorValue("DecisionMismatch", _message(None, _phase(1, OK, FIRING, 1_000, 1)))
+    cause = QuarantineCause(Labels.of(host("a")), 1_000, 33.0, a)
+    m = m.crash()
+    replayed = double(Eager33)
+    with _open(m, [replayed]) as s:
+        assert [(q.lsn, q.error, q.cause) for q in s.quarantined] == [(a, error, cause)]
+    [fact] = _facts(m)
+    assert fact.lsn > end
+    assert (fact.event.failed_lsn, fact.event.error, fact.event.cause) == (a, error, cause)
+
+
+def test_a_check_quarantined_at_a_sample_has_not_applied_the_next():
+    # Written with hot: a at 33 decides nothing, b at 99 fires. Replayed with
+    # Eager33, a's mismatch shows as b opens; quarantined at a, the check's
+    # state is the one after a, without b: as a fresh double fed the log up
+    # to a and no further holds it.
+    m = MemoryMedium()
+    with _open(m, [hot()], snap._down()) as s:
+        a, b = s.append_batch([(host("a"), 1, 33.0), (host("b"), 1, 99.0)]).lsns
+    fresh = double(Eager33)
+    for entry in _log(m):
+        if entry.lsn <= a and entry.cause is None:
+            fresh.apply(entry)
+    replayed = double(Eager33)
+    with _open(m.crash(), [replayed], snap._down()) as s:
+        assert [q.lsn for q in s.quarantined] == [a]
+    assert replayed.snapshot() == fresh.snapshot()
+    assert b > a
+
+
+class _ForgetsOn77(CheckBatch):
+    def decide(self, series_id, sample):
+        made = super().decide(series_id, sample)
+        return [] if sample.value == 77.0 else made
+
+
+class Forgets77(ThresholdCheck):
+    """Its tentative side forgets what it decides at 77.0, keeping its overlay."""
+
+    def batch(self):
+        return _ForgetsOn77(self)
+
+
+def test_a_mismatch_s_later_samples_stay_out_of_the_audit():
+    # a1 at 77: nothing recorded, apply fires: a mismatch at a1. a2 at 10: its
+    # RESOLVED recorded from the overlay. Quarantined at a1, the check's a2
+    # decisions are inert: the audit never says the frozen alert resolved,
+    # live or after a restart.
+    m = MemoryMedium()
+    with _open(m, [Forgets77("hot", CPU, 50.0)]) as s:
+        a1, a2 = s.append_batch([(host("a"), 1, 77.0), (host("a"), 2, 10.0)]).lsns
+        assert [(q.lsn, q.error.type) for q in s.quarantined] == [(a1, "DecisionMismatch")]
+        audit = [e for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry)]
+    assert audit == []
+    assert [type(e.event) for e in _log(m) if e.cause == a2] == [
+        SeriesPhaseChanged,
+        AlertChanged,
+    ]  # recorded, and inert
+    with _open(m.crash(), [Forgets77("hot", CPU, 50.0)]) as s:
+        assert [e for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry)] == []
 
 
 # --- every fixture log of the suite, replayed --------------------------------------------
