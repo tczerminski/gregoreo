@@ -87,30 +87,37 @@ def axis_ticks(
     and their labels' boxes, for the chart's other texts to keep clear of.
 
     A tick stands for its times (`data-times`, ms, ascending) and says them
-    whole in its title (ISO). Its label is one time's clock, the axis'
-    first the start's and its last the end's, ending in "data", the clock
-    the axis runs on; any other its earliest time's. A label holds its
-    date where the day is not the one before it's, so the first always
-    does: the date said once a day, not on every tick, whose labels it
-    would make three times as wide.
+    whole in its title (ISO). Its label says one of them, at that time's
+    place: the earliest decision it holds, else the start, else the end.
+    The last label ends in "data", the clock the axis runs on. A label
+    holds its date where the day of the time it says is not the one before
+    it's, so the first always does: the date said once a day, not on every
+    tick, whose labels it would make three times as wide.
+
+    Why a decision outranks the window's ends: the decisions are what the
+    axis is for, and the chart's edges already bound its start and end. A
+    merged tick that said the start hid FIRED, the alert's own time, 3 s
+    after a chart's start, at every width, and on a phone both of its
+    decisions. The cost: an end merged with a decision is said only in its
+    tick's title.
 
     Why ticks that collide merge: a decision's tick sits under its dot, and
     a flap puts dots a second apart, whose labels would overprint each other
     at any width. Options were dropping the later label (the time it stands
     for said nowhere on the axis), staggering labels on two lines (a phone's
     chart has no height to spare, and a third collision needs a third
-    line), or merging (this): a merged tick says its earliest time and
-    lists every time in its title, so no time is lost, only shown in a
-    tooltip. Adjacent labels are enough to compare: each label holds its
-    own anchor and the anchors are in time order, so two labels that cross
+    line), or merging (this): a merged tick says one time and lists every
+    time in its title, so no time is lost, only shown in a
+    tooltip. Adjacent labels are enough to compare: each label holds the
+    place of the time it says, and those are in time order, so two labels that cross
     also cross the label between them. Merging may change which label
     holds a date, so the labels are worked out again after each merge.
-    The cost: on a phone, a start and an end on two days with no event
-    between are one tick, the start's, the end said only in its title.
+    On a phone, a start and an end on two days with no event between are
+    one tick, the start's, the end said only in its title.
     """
     groups = [[t] for t in sorted({start, end, *events})]
     while True:
-        labels = _labels(groups, start, end, x)
+        labels = _labels(groups, set(events), start, end, x, y, width)
         boxes = [text_box(at, 0, anchor, label, y) for at, anchor, label in labels]
         crossing = [
             i for i in range(1, len(boxes)) if not stands_clear(boxes[i], [boxes[i - 1]], width)
@@ -130,18 +137,35 @@ def axis_ticks(
 
 
 def _labels(
-    groups: list[list[int]], start: int, end: int, x: Callable[[int], float]
+    groups: list[list[int]],
+    events: set[int],
+    start: int,
+    end: int,
+    x: Callable[[int], float],
+    y: float,
+    width: int,
 ) -> list[tuple[float, str, str]]:
-    """Each tick's label: where it stands, its anchor and its words. The
-    start's is anchored at its start and the end's at its end, so both stay
-    inside the picture; any other is centred on its time."""
+    """Each tick's label: where it stands, its anchor and its words. It stands
+    at the time it says. The start's is anchored at its start and the end's
+    at its end; a decision's is centred on it, else, near an edge, starts
+    or ends at it, whichever keeps it inside the picture."""
     labels, day = [], None
     for i, times in enumerate(groups):
-        last = i == len(groups) - 1
-        shown = start if i == 0 else end if last else times[0]
+        decisions = [t for t in times if t in events]
+        shown = min(decisions) if decisions else start if start in times else end
         iso = iso_time(shown)
         said = iso[11:19] if iso[:10] == day else f"{iso[:10]} {iso[11:19]}"
+        said += " data" if i == len(groups) - 1 else ""
         day = iso[:10]
-        anchor = "start" if i == 0 else "end" if last else "middle"
-        labels.append((x(shown), anchor, said + " data" if last else said))
+        anchors = ("start",) if shown == start else ("end",) if shown == end else _ANCHORS
+        anchor = next(
+            (a for a in anchors if stands_clear(text_box(x(shown), 0, a, said, y), [], width)),
+            anchors[-1],
+        )
+        labels.append((x(shown), anchor, said))
     return labels
+
+
+_ANCHORS = ("middle", "start", "end")
+"""A decision's label: centred on its time where it fits, else beginning
+there (near the left edge), else ending there (near the right)."""

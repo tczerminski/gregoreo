@@ -988,14 +988,21 @@ the page's size.
   (ISO). The date is said on the first tick, and again on a tick where
   the day changes: on every tick it would make each label three times as
   wide. Ticks whose labels would overprint each other (a flap's dots a
-  second apart) merge into one, which says its earliest time and lists
-  all of them in its title (`g.x-tick`, `data-times`). Options were the
-  start and end only (a dot's time read off a hover), dropping a
-  colliding label (its time on no tick), or labels staggered on two lines
-  (a phone's chart has no height for a third collision). The cost: a
-  merged tick shows one time on screen, the rest in its tooltip; on a
-  phone, a start and an end on two days with no dot between may merge
-  into the start's tick. Later point facts (acked, escalated) get ticks
+  second apart) merge into one, which lists all of its times in its title
+  (`g.x-tick`, `data-times`) and says one of them, at that time's place:
+  its earliest decision, else the start, else the end. A decision
+  outranks the window's ends because the decisions are what the axis is
+  for, while the chart's edges already bound its start and end: a merged
+  tick that said the start hid FIRED, the alert's own time, 3 s after
+  the chart's start, at every width, and on a phone both of its
+  decisions. Options were the start and end only (a dot's time read off
+  a hover), dropping a colliding label (its time on no tick), or labels
+  staggered on two lines (a phone's chart has no height for a third
+  collision). The cost: a merged tick shows one time on screen, the rest
+  in its tooltip, so a phone's axis may have no label at its start or
+  end. A merge is decided at the least and the most width, since one
+  picture serves every width, so a label that would fit at 2560 px may
+  still be merged. Later point facts (acked, escalated) get ticks
   by the same rule.
 - **No text of a chart over another.** Its texts are placed in order (the
   axis' ticks, a note, the y ticks, the last sample's label, the

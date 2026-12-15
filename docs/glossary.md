@@ -80,11 +80,12 @@ Today `ingest` writes `audit.log` itself, and decisions are not in the WAL.
 
 **Axis tick (`chart_text.axis_ticks`, `g.x-tick`).** A label on an
 alert chart's time axis: at the chart's start, at its end, and under each
-decision's dot. It says one time on the chart's clock (HH:MM:SS; the
-end's ends in "data"), with its date on the first tick and on a tick
-where the day changes; its title lists every time it stands for (ISO,
-`data-times` in ms). Ticks whose labels would overprint each other merge
-into one, which says the earliest. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-layout)
+decision's dot. It says one time on the chart's clock (HH:MM:SS; the last
+tick's ends in "data"), at that time's place, with its date on the first
+tick and on a tick where the day changes; its title lists every time it
+stands for (ISO, `data-times` in ms). Ticks whose labels would overprint
+each other merge into one, which says its earliest decision, else the
+start, else the end. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-layout)
 
 **Backlog (compaction).** The closed segments, older than the newest closed
 one, that are still `.seg`: waiting to be compacted, oldest first. Normal
