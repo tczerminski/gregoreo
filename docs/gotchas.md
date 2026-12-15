@@ -240,8 +240,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **You might expect:** every recorded `SeriesPhaseChanged` and
   `AlertChanged` in the WAL to be in the audit too.
 - **What happens:** a check whose `apply` raises at a sample is quarantined
-  there, but its decisions for the batch's later samples were decided
-  before the write and are durable already. They stay in the WAL, *inert*:
+  there, but its decisions for that sample and the batch's later ones
+  were decided before the write and are durable already. They stay in the WAL, *inert*:
   not compared, not audited, given to no projection, live and after a
   restart alike. The audit and the explorer keep the check's alerts as the
   quarantine froze them.

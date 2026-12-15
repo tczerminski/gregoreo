@@ -113,9 +113,10 @@ Option 4.
   is skipped by the audit's append, which drops anything at or below its
   last SOURCE_LSN. Options were auditing a decision at its own LSN (an
   entry that no longer sits with the sample that explains it) or this.
-- **A decision recorded after its check was quarantined is inert.** A
+- **A decision recorded once its check was quarantined is inert.** A
   sample's decisions are decided before the write, so they can't know that
-  `apply` will raise at an earlier sample of the same batch, and once the
+  `apply` will raise at an earlier sample of the same batch, or at that
+  sample itself, and once the
   record is durable they can't be unwritten. A decision whose check was
   quarantined at or before its sample stays in the WAL and is nothing
   else: not compared, not audited, given to no projection, live and on

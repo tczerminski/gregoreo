@@ -232,7 +232,7 @@ def inert(entry: Recorded[Decision], quarantined: Iterable[Stopped]) -> bool:
     stays in the WAL and is nothing else: not compared, not audited, given
     to no projection."""
     # Decided before the write, a sample's decisions can't know that apply
-    # will raise at an earlier sample of the same batch; once the record is
+    # will raise at that sample or an earlier one of the batch; once the record is
     # durable they can't be unwritten either. A quarantined check is frozen,
     # its open alerts with it, so its decisions past that point must not
     # reach the audit (which would say an alert resolved that the store

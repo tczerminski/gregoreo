@@ -780,8 +780,8 @@ others. `expand` checks it against the blocks. → [ADR 0040](adr/0040-compacted
 
 **Inert decision (`inert`).** A decision recorded in the WAL for a
 sample at or after the LSN its check was quarantined at, which happens
-when `apply` raises at an earlier sample of the same batch after the
-batch's decisions were written. It stays in the WAL and is nothing else:
+when `apply` raises at an earlier sample of the same batch, or at that
+sample itself, after the batch's decisions were written. It stays in the WAL and is nothing else:
 not compared by the *decision ledger*, not audited, given to no
 projection. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`application/deciding.py`](../gregoreo/application/deciding.py)
