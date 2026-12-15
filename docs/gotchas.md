@@ -1148,22 +1148,29 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `gregoreo/application/series_cache.py`, `LogInDoubt` and `series_window`
   in `gregoreo/application/chart.py`.
 
-### `str.split()` splits on NBSP, so a request line's words are counted on SP
+### A request line is HTTP/0.9 only when it is two words both by `split()` and by `split(" ")`
 
 - **You might expect:** `str.split()` with no argument to split on the
-  space and the tab, as in C or the shell.
-- **What happens:** it splits on every Unicode whitespace, NBSP (U+00A0)
-  among them. The standard library reads a request line as latin-1, so the
-  byte 0xA0 becomes NBSP: `0 \xa0 HTTP/1.1` counted with `split()` is two
-  words, which reads as an HTTP/0.9 request, whose refusal is a bare body
-  with no status line. `query`'s refusals count the words with
-  `split(" ")`: three, so the client that sent a version gets a status
-  line.
-- **Why:** a request line's only separator is SP (RFC 9112, section 3).
-  The cost: an HTTP/0.9 refusal with an extra space counts three words
-  and gets a status line.
+  space and the tab, as in C or the shell, so one count of the words to
+  tell an HTTP/0.9 request (two words) from one that sent a version.
+- **What happens:** `split()` splits on every Unicode whitespace, NBSP
+  (U+00A0) among them. The standard library reads a request line as
+  latin-1, so the byte 0xA0 becomes NBSP: `X \xa0 HTTP/1.1` counted with
+  `split()` is two words, which reads as an HTTP/0.9 request, whose refusal
+  is a bare body with no status line. Counting on SP alone opens the
+  mirror hole: `GET /\tHTTP/2.0` is two words on SP, but the standard
+  library's `parse_request` splits with `split()`, reads a version, refuses
+  it and leaves the request at HTTP/0.9, so the client that sent a version
+  would get no status line. `query`'s refusals send the bare body only
+  when both counts say two words; any other line gets a status line.
+- **Why:** a request line's only separator is SP (RFC 9112, section 3),
+  while `parse_request` decides what it read with `split()`; a line is
+  HTTP/0.9 only when both agree. The cost: an HTTP/0.9 refusal with a TAB
+  or an extra space (`BAD\t/`, `BAD / `) counts three words one way and
+  gets a status line.
 - **Where:** `send_error` in `gregoreo/infrastructure/query_http.py`; found
-  by the socket fuzz test in `tests/test_fuzz_decoders.py`.
+  by the socket fuzz test in `tests/test_fuzz_decoders.py`, then by a
+  review probe with a TAB and an NBSP before the version.
 
 ## Testing gregoreo
 
