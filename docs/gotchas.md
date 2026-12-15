@@ -1176,29 +1176,33 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `gregoreo/application/series_cache.py`, `LogInDoubt` and `series_window`
   in `gregoreo/application/chart.py`.
 
-### A request line is HTTP/0.9 only when it is two words both by `split()` and by `split(" ")`
+### Every refused request line gets a status line, HTTP/0.9's shape included
 
-- **You might expect:** `str.split()` with no argument to split on the
-  space and the tab, as in C or the shell, so one count of the words to
-  tell an HTTP/0.9 request (two words) from one that sent a version.
-- **What happens:** `split()` splits on every Unicode whitespace, NBSP
-  (U+00A0) among them. The standard library reads a request line as
-  latin-1, so the byte 0xA0 becomes NBSP: `X \xa0 HTTP/1.1` counted with
-  `split()` is two words, which reads as an HTTP/0.9 request, whose refusal
-  is a bare body with no status line. Counting on SP alone opens the
-  mirror hole: `GET /\tHTTP/2.0` is two words on SP, but the standard
-  library's `parse_request` splits with `split()`, reads a version, refuses
-  it and leaves the request at HTTP/0.9, so the client that sent a version
-  would get no status line. `query`'s refusals send the bare body only
-  when both counts say two words; any other line gets a status line.
-- **Why:** a request line's only separator is SP (RFC 9112, section 3),
-  while `parse_request` decides what it read with `split()`; a line is
-  HTTP/0.9 only when both agree. The cost: an HTTP/0.9 refusal with a TAB
-  or an extra space (`BAD\t/`, `BAD / `) counts three words one way and
-  gets a status line.
+- **You might expect:** a refusal of a request line shaped like HTTP/0.9
+  (two words, `BAD /`) to get HTTP/0.9's bare body, as the standard
+  library's `http.server` answers it, and the same answer on every
+  CPython 3.14.
+- **What happens:** `http.server` answers in whatever version
+  `parse_request` leaves in `request_version` when it refuses, and that
+  changed between patch versions: CPython 3.14.5 left HTTP/0.9 for
+  `BAD /` (a bare body, no status line), 3.14.11 clears it first (a status
+  line). The same server sent different bytes on the host and in the
+  gates container. Guessing from the line's words did not hold either:
+  `str.split()` also splits on NBSP (U+00A0, the byte 0xA0 as the line is
+  read in latin-1) and SP alone does not split on TAB, so `X \xa0 HTTP/1.1`
+  and `GET /\tHTTP/2.0` each counted two words one way and lost the status
+  line a client that sent a version needs. So `query`'s refusals
+  (`send_error`) always answer in HTTP/1.0: a status line, headers, then
+  JSON `{"error"}`. Only a real HTTP/0.9 request, a GET, keeps its bare
+  body, answered by its route.
+- **Why:** the answer is gregoreo's, the same bytes on every Python; a
+  request line's only separator is SP (RFC 9112, section 3), and no
+  count of its words decides a refusal's shape. The cost: a refused
+  HTTP/0.9 client reads a status line before its JSON.
 - **Where:** `send_error` in `gregoreo/infrastructure/query_http.py`; found
-  by the socket fuzz test in `tests/test_fuzz_decoders.py`, then by a
-  review probe with a TAB and an NBSP before the version.
+  by the socket fuzz test in `tests/test_fuzz_decoders.py`, a review probe
+  with a TAB and an NBSP before the version, and the Linux-container gates
+  on CPython 3.14.11.
 
 ## Testing gregoreo
 

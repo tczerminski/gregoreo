@@ -487,23 +487,21 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             431; a bad request line or version: 400; a version from 2.0 up:
             505), as JSON `{"error"}` like every other answer, not its HTML."""
             self.close_connection = True
-            # A version it refused leaves request_version at HTTP/0.9, which
-            # sends no status line; the client sent a version, so it gets one.
-            # A real HTTP/0.9 request (two words) keeps its bare body.
-            # A line is HTTP/0.9 only when it is two words both ways it can be
-            # split. On SP alone (RFC 9112, section 3): `str.split()` also
-            # splits on NBSP (U+00A0, the byte 0xA0 as the line is read in
-            # latin-1), so `X \xa0 HTTP/1.1` would count two words. And by
-            # `str.split()`, which the standard library's `parse_request` uses
-            # to find the version: `GET /\tHTTP/2.0` is two words on SP, but
-            # parse_request read three and refused the version, so counting
-            # on SP alone would leave it without a status line. Options were
-            # either count alone (each opens the other's hole) or both.
-            # Cost accepted: an HTTP/0.9 refusal with a TAB or an extra space
-            # (`BAD\t/`, `BAD / `) counts three words one way and gets a status
-            # line it can't read.
-            if len(self.requestline.split()) != 2 or len(self.requestline.split(" ")) != 2:
-                self.request_version = "HTTP/1.0"
+            # Every refusal goes out with a status line. Only a real HTTP/0.9
+            # request, a GET, keeps HTTP/0.9's bare body: its route answers
+            # it (`answer`), never this refusal of the standard library's
+            # (a target past 64 KiB aside, which is refused here too). What the
+            # standard library leaves in request_version when it refuses a
+            # line is its own, and it changed between patch versions:
+            # CPython 3.14.5 left HTTP/0.9 for `BAD /` (a bare body), 3.14.11
+            # clears it first (a status line). Options were guessing from the
+            # line's words which refusals a client could read as HTTP/0.9
+            # (two counts of the words, which TAB and NBSP each split one way
+            # only, and still at the patch version's mercy) or this: the
+            # answer is gregoreo's, the same bytes on every Python. Cost
+            # accepted: a refused HTTP/0.9 client reads a status line before
+            # its JSON body.
+            self.request_version = "HTTP/1.0"
             body = _json({"error": message or HTTPStatus(code).phrase}).body
             self.send_response(code, message)
             self.send_header("Content-Type", _JSON)
