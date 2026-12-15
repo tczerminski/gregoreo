@@ -23,6 +23,8 @@ stores of the size rule are folded from audit entries (tests/audit_entries.py).
 import re
 
 import pytest
+from hypothesis import event, example, given, settings
+from hypothesis import strategies as st
 
 from gregoreo.application.fragments import checks_section, delta_fragments, page_model
 from gregoreo.application.page_parts import clock_text
@@ -30,6 +32,7 @@ from gregoreo.application.svg import GLYPH_WIDTH
 from tests.audit_entries import DB, config, firing, resolved
 from tests.board_tools import Node, charts, font_sizes, one, plotted, series_lines, strips, tree
 from tests.board_tools import view_box as box
+from tests.hypothesis_profiles import examples
 from tests.test_fragments import folded
 from tests.test_status_board import (
     MIN_TEXT,
@@ -388,3 +391,31 @@ def test_a_closed_episodes_chart_has_no_no_samples_band(board):  # noqa: F811
     for alert in closed:
         for chart in charts(tree(alert["html"])):
             assert chart.having("data-no-samples") == [], alert["check"]
+
+
+@settings(deadline=None, max_examples=examples(40))
+@given(steps=st.lists(st.booleans(), min_size=5, max_size=150))
+@example(steps=[False] * 4 + [True])  # one decision on the LSN just past a column
+def test_each_column_counts_its_own_transitions_in_any_history(steps):
+    """Random histories of many columns: each step is cpu's next decision
+    (True: it fires or resolves, alternating) or one flap of mem, which
+    stretches the axis. Each column claims exactly cpu's decisions in its
+    LSNs, a decision on the first LSN past a column's end included in the
+    next column only; together, every decision once. The decisions are the
+    fixture's own, never read back from the page."""
+    entries, lsn, cpu, up = [config(1, "cpu@v1", "mem@v1")], 2, [], False
+    for decides in steps:
+        if decides:
+            entries.append((resolved if up else firing)(lsn))
+            cpu.append(lsn)
+            up = not up
+        else:
+            entries += [firing(lsn, "mem", group=DB), resolved(lsn + 1, "mem", group=DB)]
+            lsn += 1
+        lsn += 1
+    view, _ = folded(*entries)
+    counts = column_counts(strip_of(view, "cpu"))
+    for a, b, n in counts:
+        assert n == sum(1 for x in cpu if a <= x <= b), (a, b, n, cpu)
+        event(f"a decision just past a column: {any(x == b + 1 for x in cpu)}")
+    assert sum(n for _, _, n in counts) == len(cpu)

@@ -2,7 +2,8 @@
 
 Three: Hypothesis' default (local runs: random, with the example database);
 `ci`, loaded on the CI variable; and `deep`, loaded by `GREGOREO_HYPOTHESIS=deep`,
-which the final review and the pre-PR gate run:
+which the final review, the pre-PR gate and the nightly CI run
+(.github/workflows/nightly.yml) use:
 
     GREGOREO_HYPOTHESIS=deep uv run pytest -q
 
@@ -10,10 +11,11 @@ Why a deep profile at all. The fast gate runs every machine at a few dozen
 examples so that it stays a gate people run before each commit; a rare
 interleaving (a refold that races a compaction, found at 300 examples, not
 at 25) can slip past it. The deep run is the same tests with more examples,
-paid once per branch instead of once per commit. Options were raising every
-machine's count (a gate nobody waits for), a nightly job only (gregoreo has
-no nightly runner for the in-process suite yet), or this profile, selected
-by an environment variable so the command is the same everywhere.
+paid once per branch and once a night instead of once per commit. Options
+were raising every machine's count (a gate nobody waits for), a nightly job
+only (a rare failure found a day after the commit that caused it, never
+before a merge), or this profile, selected by an environment variable so the
+command is the same everywhere: the nightly job sets it too.
 
 Why `examples(n)` besides the profile: a test that sets `max_examples` itself
 (most machines do, to keep the fast gate fast) wins over any profile, so the

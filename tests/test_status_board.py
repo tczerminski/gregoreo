@@ -31,6 +31,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo import open_live_shard
+from gregoreo.application.delivery import NotifierUnavailable
 from gregoreo.application.fragments import delta_fragments
 from gregoreo.application.page_parts import alert_href, check_href
 from gregoreo.domain import DeliveryFailing, DeliveryRestored
@@ -72,8 +73,10 @@ from tests.board_tools import (
     use_targets,
     view_box,
 )
+from tests.explain_store import A, B, Receipts, hot, tenant, warm
 from tests.marble import Marble, _check_spec, run
 from tests.page_tools import apply_swaps, shown
+from tests.stores import open_disk_store
 from tests.test_fragments import folded, page_of
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -464,6 +467,116 @@ def test_the_owed_count_is_ingests_pending_count(tmp_path, name):
     assert int(attr(banner, "data-owed")) == pending, (name, banner.text())
     said = OWED.search(banner.text())
     assert said and int(said[1]) == pending, banner.text()
+
+
+class _Calls(Receipts):
+    """Tells the notifications whose call numbers are in `ok`; every other
+    call fails (the pager down)."""
+
+    def __init__(self, ok) -> None:
+        self.ok, self.calls = set(ok), 0
+
+    def notify(self, notification):
+        self.calls += 1
+        if self.calls not in self.ok:
+            raise NotifierUnavailable("pager down")
+        return super().notify(notification)
+
+
+def _wall():
+    clock = iter(range(1_765_000_000_000, 1_765_000_000_000 + 100_000, 1_000))
+    return lambda: next(clock)
+
+
+def _banner_owed(data, config) -> int:
+    """The shard page's owed count, as served: `data-owed` and its words agree."""
+    with open_live_shard(data, config) as live:
+        for _ in range(100):
+            live.tick()
+        html = _get(live, "/")
+    banner = one(tree(html).having("data-problem", "delivery_failing"), "delivery banners")
+    said = OWED.search(banner.text())
+    assert said and int(said[1]) == int(attr(banner, "data-owed")), banner.text()
+    return int(attr(banner, "data-owed"))
+
+
+REMOVALS = {
+    # (samples of host a and b before the restart, the config it restarts with)
+    "one-open-version-change": ([("a", 0.95)], "hot@0.99"),
+    "two-open-version-change": ([("a", 0.95), ("b", 0.95)], "hot@0.99"),
+    "fired-and-resolved-version-change": ([("a", 0.95), ("a", 0.5)], "hot@0.99"),
+    "one-open-removed": ([("a", 0.95)], "warm"),
+    "two-open-removed": ([("a", 0.95), ("b", 0.95)], "warm"),
+}
+"""A check's identity removed by a restart while the pager is down: ingest
+drops the identity's earlier pending decisions and owes one closing notice
+for it, whatever was open."""
+
+
+@pytest.mark.parametrize("name", list(REMOVALS))
+def test_a_check_removed_during_an_outage_owes_what_ingest_owes(tmp_path, name):
+    """The owed count after a removal is ingest's pending count: the closing
+    notice supersedes every earlier decision of its identity, owed or not.
+    The expected number is ingest's own status view, never the board's."""
+    samples, then = REMOVALS[name]
+    hosts = {"a": A, "b": B}
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], _Calls(()), _wall()) as store:
+        for i, (host, value) in enumerate(samples):
+            store.append(hosts[host], 1_000 * (i + 1), value)
+    checks = [hot(0.99)] if then == "hot@0.99" else [warm()]
+    with open_disk_store(data, checks, _Calls(()), _wall()) as store:
+        store.append(A, 10_000, 0.1)
+        pending = store.status_view().pending
+    assert pending >= 1
+    assert _banner_owed(data, tenant(hot(), *checks)) == pending, name
+
+
+def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path):
+    """hot and warm fire on one sample: two decisions at one LSN. The round
+    tells the first and fails on the second, and writes its Delivered before
+    its DeliveryFailing; the owing that starts at that LSN must leave out the
+    decision already told. Ingest holds one pending."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot(), warm()], _Calls({1}), _wall()) as store:
+        store.append(A, 1_000, 0.95)
+        pending = store.status_view().pending
+    assert pending == 1
+    assert _banner_owed(data, tenant(hot(), warm())) == pending
+
+
+def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(tmp_path):
+    """warm arrives with a config while hosts a and b are over its threshold:
+    both its episodes open at the config's LSN. The first announcement is
+    told, the second fails. On warm's page the told episode carries no ✗;
+    the other one does (each as its evidence says)."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot(0.99)], _Calls(range(1, 100)), _wall()) as store:
+        store.append(A, 1_000, 0.7)
+        store.append(B, 1_000, 0.7)
+    with open_disk_store(data, [hot(0.99), warm()], _Calls({1}), _wall()) as store:
+        assert store.status_view().pending == 1
+    config = tenant(hot(0.99), warm())
+    with open_live_shard(data, config) as live:
+        for _ in range(100):
+            live.tick()
+        answer = live.check("warm")
+        page = tree(_get(live, check_href("warm")))
+        told = {}
+        for e in answer["episodes"]:
+            evidence, _ = live.alert_chart("warm", e["group_key"], e["opened"]["lsn"])
+            told[alert_href("warm", e["group_key"], e["opened"]["lsn"])] = (
+                evidence["blocked_by"] is None
+            )
+    assert len(told) == 2 and sorted(told.values()) == [False, True], told
+    rows = page.having("data-episode")
+    assert len(rows) == 2
+    for row in rows:
+        [href] = [a.attrs["href"] for a in row.tagged("a")]
+        if told[href]:
+            assert row.attrs.get("data-notified") != "no" and "✗" not in row.text(), href
+        else:
+            assert row.attrs.get("data-notified") == "no" and "✗" in row.text(), href
 
 
 def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(board):
