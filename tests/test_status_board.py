@@ -1602,6 +1602,8 @@ def test_nothing_is_fixed_wider_than_a_phone(board):
         for prop, px in re.findall(r"(?<![-\w])((?:min-)?width|flex-basis)\s*:\s*(\d+)px", body):
             assert int(px) <= PHONE, (head, prop, px)
         for columns in re.findall(r"grid-template-columns\s*:\s*([^;]+)", body):
+            # `min(100%, Npx)` is never wider than its box, whatever N.
+            columns = re.sub(r"min\(\s*100%\s*,[^()]*\)", "", columns)
             assert sum(int(n) for n in re.findall(r"(\d+)px", columns)) <= PHONE, (head, columns)
     rules = [(head, body) for head, body in css_blocks(CSS.read_text())]
     phone = [
@@ -2349,7 +2351,9 @@ def _main_rule_matches(selector: str, page_class: str) -> bool:
     return classes <= {page_class}
 
 
-def test_the_three_pages_share_one_max_width_and_row_strips_fill_their_cell(board):
+def test_the_three_pages_share_one_max_width_at_most_and_row_strips_fill_their_cell(board):
+    """No page has a max-width of its own: one rule covers all three, or none
+    does (the pages are fluid; tests/test_page_layout.py)."""
     pages_ = {"board": board.shard_html}
     pages_["check"] = board.checks["hot"][1]
     pages_["alert"] = board.alerts[0]["html"]
@@ -2365,7 +2369,7 @@ def test_the_three_pages_share_one_max_width_and_row_strips_fill_their_cell(boar
         for head, _ in rules
         if all(any(_main_rule_matches(s, kind) for s in head[-1].split(",")) for kind in pages_)
     ]
-    assert len(covering) == 1, covering
+    assert len(covering) <= 1, covering
     for head, _ in rules:
         if head in covering:
             continue
