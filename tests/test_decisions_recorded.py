@@ -698,8 +698,8 @@ def _forgotten(at: int) -> ErrorValue:
 
 
 def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write():
-    # The ledger compares a sample's decisions when the next sample opens, or
-    # when the write ends: a mismatch at the batch's last sample quarantines
+    # The ledger ends a sample's comparison at the first entry that is not one
+    # of its decisions, or when the write ends: a mismatch at the batch's last sample quarantines
     # the check in this write, at that sample, not at the next write or the
     # next start. The write itself stands: its sample is durable.
     m = MemoryMedium()
@@ -1136,10 +1136,27 @@ def test_the_ledger_matches_what_was_recomputed_in_order():
     from gregoreo.application.deciding import DecisionLedger
 
     ledger = DecisionLedger()
-    assert ledger.applied(_sample(7), {_HOT.identity: [_FIRED, _OPENED]}) == []
+    assert ledger.applied(_sample(7), {_HOT.identity: [_FIRED, _OPENED]}) is None
     assert ledger.recorded(_entry(_FIRED, 30, 7)) is None
+    assert ledger.ended(_entry(_FIRED, 30, 7)) == []
     assert ledger.recorded(_entry(_OPENED, 70, 7)) is None
-    assert ledger.applied(_sample(120), {_HOT.identity: []}) == []
+    assert ledger.ended(_sample(120)) == []
+    assert ledger.applied(_sample(120), {_HOT.identity: []}) is None
+    assert ledger.close() == []
+
+
+def test_opening_a_sample_reports_nothing_its_end_does():
+    # applied only opens: what the previous sample left unmatched is said by
+    # ended (at the first entry that is not one of its decisions) or close,
+    # never by the next applied, which the store calls after ended.
+    from gregoreo.application.deciding import DecisionLedger, Mismatch
+
+    identity = _HOT.identity
+    ledger = DecisionLedger()
+    assert ledger.applied(_sample(7), {identity: [_FIRED]}) is None
+    assert ledger.ended(_entry(_OPENED, 30, 7)) == []  # one of its decisions: still open
+    assert ledger.ended(_sample(120)) == [Mismatch(identity, _sample(7), None, _FIRED)]
+    assert ledger.applied(_sample(120), {identity: []}) is None
     assert ledger.close() == []
 
 
@@ -1147,12 +1164,13 @@ def test_the_ledger_reports_each_way_to_differ():
     from gregoreo.application.deciding import DecisionLedger, Mismatch
 
     identity = _HOT.identity
-    # Recomputed but not recorded: said when the next sample opens, or at close.
+    # Recomputed but not recorded: said once the sample's decisions end, at
+    # the next entry that is not one of them, or at close.
     ledger = DecisionLedger()
     ledger.applied(_sample(7), {identity: [_FIRED]})
-    assert ledger.applied(_sample(120), {identity: []}) == [
-        Mismatch(identity, _sample(7), None, _FIRED)
-    ]
+    assert ledger.ended(_sample(120)) == [Mismatch(identity, _sample(7), None, _FIRED)]
+    ledger.applied(_sample(120), {identity: []})
+    assert ledger.ended(_sample(200)) == []
     ledger.applied(_sample(200), {identity: [_FIRED]})
     assert ledger.close() == [Mismatch(identity, _sample(200), None, _FIRED)]
     # Recorded but not recomputed.
