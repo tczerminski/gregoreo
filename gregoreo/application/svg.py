@@ -3,7 +3,8 @@ it the size of its pixels, not of its samples.
 
 Drawn with svg_parts.py's palette, escape and coordinates, by its "picture
 at the page's size" technique: a stretched plot for what lies on the data's
-axes, every word and dot at the page's pixels. svg.py is also the one
+axes, every word and dot at the page's pixels, each text placed by
+chart_text.py's rule (none over another). svg.py is also the one
 import of the pictures' parts (`__all__`), as the page's modules and tests
 know them.
 """
@@ -12,6 +13,13 @@ import math
 from collections.abc import Iterable, Sequence
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
+from gregoreo.application.chart_text import (
+    LEAST_SCALE,
+    WORD_ADVANCE,
+    Box,
+    stands_clear,
+    text_box,
+)
 from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg_parts import (
     BACKGROUND,
@@ -222,7 +230,7 @@ def chart_svg(
     # axes; `marks`, in the page's pixels, holds every word and dot.
     plot = [f'<rect width="{width}" height="{height}" fill="{PANEL}"/>']
     marks = []
-    # No text over another (`_clear`): each text is placed in order, the
+    # No text over another (`stands_clear`): each text is placed in order, the
     # axis' times, the note, the y ticks, the last sample's label, the
     # decisions' words, then the threshold's labels, each kept only where it
     # stands clear of those placed before it, at every width the chart is
@@ -234,12 +242,12 @@ def chart_svg(
     # still says itself in its mark's title.
     axis_y = height - 3
     placed = [
-        _box(left, 0, "start", _clock(start), axis_y),
-        _box((left + right) / 2, 0, "middle", "data", axis_y),
-        _box(right, 0, "end", _clock(end), axis_y),
+        text_box(left, 0, "start", _clock(start), axis_y),
+        text_box((left + right) / 2, 0, "middle", "data", axis_y),
+        text_box(right, 0, "end", _clock(end), axis_y),
     ]
     if window.get("note"):
-        placed.append(_box(left + 4, 0, "start", window["note"], height / 2))
+        placed.append(text_box(left + 4, 0, "start", window["note"], height / 2))
     if shade is not None:
         x0, x1 = x(max(shade[0], start)), x(min(shade[1], end))
         plot.append(
@@ -256,7 +264,7 @@ def chart_svg(
             f'<text class="tick" data-tick-y="{tick}" x="{at(left - 3)}" y="{px(y_at + 4)}"'
             f' fill="{MUTED}" text-anchor="end">{tick}</text>'
         )
-        placed.append(_box(left - 3, 0, "end", tick, y_at + 4))
+        placed.append(text_box(left - 3, 0, "end", tick, y_at + 4))
     last = runs[-1][-1][0] if runs else None
     if open_end and last is not None and last < end - 1:
         marks.append(_no_samples(ident, last, x(last), right, top, bottom, width, placed))
@@ -289,8 +297,8 @@ def chart_svg(
         # threshold's label at every width: the label gives way (below).
         label = ""
         for dx, anchor in ((6, "start"), (-6, "end")):
-            box = _box(x(t), dx, anchor, word, y(value) - 6)
-            if _clear(box, placed, width):
+            box = text_box(x(t), dx, anchor, word, y(value) - 6)
+            if stands_clear(box, placed, width):
                 placed.append(box)
                 side = f' dx="{dx}"' + (' text-anchor="end"' if anchor == "end" else "")
                 label = (
@@ -310,8 +318,8 @@ def chart_svg(
         # the last sample's label, another version's label) is left out: its
         # line's title still says the value.
         said = f"> {value:g}"
-        box = _box(x1 - 2, 0, "end", said, y(value) - 4)
-        if _clear(box, placed, width):
+        box = text_box(x1 - 2, 0, "end", said, y(value) - 4)
+        if stands_clear(box, placed, width):
             placed.append(box)
             marks.append(
                 f'<g class="threshold-label"><title>{esc(title)}</title>'
@@ -354,70 +362,6 @@ def chart_svg(
         + "".join(marks)
         + "</svg>"
     )
-
-
-LEAST_SCALE = 672 / 800
-"""The least a picture is stretched, its width shown over its own: a wide one's
-800 units on a 720 px screen less its 24 px gutters (shard.css), and a
-phone's 343 on a 320 px screen less its 16 px ones (288 / 343, about the
-same). A strip's event icons' nudges and a chart's texts' places are
-worked out at this scale and at MOST_SCALE, so they hold at every width
-between."""
-MOST_SCALE = 2400 / 800
-"""The most a picture is stretched: a wide one's 800 units at the page's cap,
-2400 px. A phone's is shown up to about twice its width (to a 720 px
-screen), well inside it."""
-WORD_ADVANCE = 7.2
-"""One character of the chart's 11 px monospace, px, rounded up (an advance
-of 0.65 em; Menlo's is 0.6): how wide a chart's text is drawn at most."""
-ASCENT = 0.8 * 11
-DESCENT = 0.2 * 11
-"""How far a line of the chart's 11 px text reaches above and below its
-baseline, px: a box one em tall, as a monospace face's glyphs fill it."""
-APART = 0.1
-"""The least room between two texts, and between a text and the picture's
-edge, px: more than the rounding of a coordinate written as a share (2.4
-hundredths of a px at 2400 px) plus one written to a tenth of a px."""
-
-Box = tuple[float, float, float, float, float]
-"""A text's box on a chart: its left edge as a place on the layout (units, it
-moves with the picture's width) plus an offset (px, it does not), its
-width, its top and its bottom (px)."""
-
-
-def _box(at: float, dx: float, anchor: str, text: str, y: float) -> Box:
-    """The box of `text` written at `at` (layout units) and `dx` (px), anchored
-    by `anchor` (`text-anchor`), its baseline at `y`."""
-    width = len(text) * WORD_ADVANCE
-    shift = {"start": 0.0, "middle": width / 2, "end": width}[anchor]
-    return at, dx - shift, width, y - ASCENT, y + DESCENT
-
-
-def _clear(box: Box, placed: Sequence[Box], width: int) -> bool:
-    """Whether `box` stands inside its chart's width, `width` units, and apart
-    from every box in `placed`, at every width the chart is shown at. Its
-    height needs no check: every text's baseline is inside the plot or on
-    the axis' line, with room above for its ascent.
-
-    Why two scales are enough: a text's edges move with the picture's scale
-    as a share plus a px offset, a straight line in the scale; so does the
-    distance between two edges. A distance that is positive at LEAST_SCALE
-    and at MOST_SCALE is positive at every scale between. Two boxes are
-    apart when one stands left of the other at both ends (a pair may swap
-    sides as the scale grows, and would cross between), or when they are
-    apart in height, which no scale changes."""
-    at, dx, w, top, bottom = box
-    scales = (LEAST_SCALE, MOST_SCALE)
-    if any(at * s + dx < APART or at * s + dx + w > width * s - APART for s in scales):
-        return False
-    for o_at, o_dx, o_w, o_top, o_bottom in placed:
-        if bottom + APART <= o_top or o_bottom + APART <= top:
-            continue
-        left_of = all(at * s + dx + w + APART <= o_at * s + o_dx for s in scales)
-        right_of = all(o_at * s + o_dx + o_w + APART <= at * s + dx for s in scales)
-        if not (left_of or right_of):
-            return False
-    return True
 
 
 DECISION_WORDS = {**STATE_LABELS, "ok": "RESOLVED"}
@@ -485,7 +429,7 @@ def _no_samples(
     least, most = (GUTTER - at) * LEAST_SCALE + half, (right - at) * LEAST_SCALE - half
     dx = round(max(least, min(0.0, most)), 1)
     y = bottom - 6
-    placed.append(_box(at, dx, "middle", said, y))
+    placed.append(text_box(at, dx, "middle", said, y))
     return (
         f"<defs>{hatch(gap, MUTED)}</defs>"
         f'<rect data-no-samples="" x="{share(at, width)}" y="{px(top)}"'
