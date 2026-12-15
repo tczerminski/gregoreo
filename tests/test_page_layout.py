@@ -17,7 +17,7 @@ the cards' `.cards`, and the rules that pick them.
 
 import re
 
-from tests.board_tools import Node, css_blocks, one, tree
+from tests.board_tools import Node, css_blocks, font_sizes, one, tree
 from tests.test_status_board import (
     CSS,
     PHONE,
@@ -336,3 +336,274 @@ def test_an_lsn_link_and_a_time_never_wrap_inside_themselves(board):  # noqa: F8
             times += 1
             assert _declared(time, "white-space") == {"nowrap"}, time.attrs
     assert links and times and cards, (links, times, cards)
+
+
+# The alert page's chart and strip on a wide screen: wider, not taller.
+
+GLYPHS = ("text", "use", "circle")
+"""What a picture draws at a size of its own: words, icons, dots. Stretched,
+a word is wider than it is tall and a dot an ellipse; scaled with the
+picture, all of them grow with the screen."""
+MIN_FONT, MAX_FONT = 11, 14
+"""A wide picture's text, CSS px: the page's own size, give or take."""
+MAX_HEIGHT = 400
+"""The tallest a wide chart or strip may be drawn, CSS px."""
+
+
+def _wide_pictures(board) -> list[tuple[str, Node]]:  # noqa: F811
+    """Each alert page's wide chart and wide strip (inside `.wide`)."""
+    return [
+        (f"{alert['check']} {kind}", svg)
+        for alert in board.alerts
+        for kind in ("chart", "strip")
+        for wide in tree(alert["html"]).by_id(kind).all(lambda n: "wide" in n.classes())
+        for svg in wide.children
+        if isinstance(svg, Node) and svg.tag == "svg"
+    ]
+
+
+def _up_to(node: Node, top: Node) -> list[Node]:
+    """The SVGs from `node` up to `top`, both included."""
+    out = []
+    for at in (node, *node.ancestors()):
+        if at.tag == "svg":
+            out.append(at)
+        if at is top:
+            return out
+    raise AssertionError(f"<{node.tag}> is not inside {top.attrs}")
+
+
+def _stretched(svg: Node) -> bool:
+    """An SVG drawn across its box whatever its width: a viewBox, no aspect
+    kept, as wide and as high as its box."""
+    return (
+        "viewbox" in svg.attrs
+        and svg.attrs.get("preserveaspectratio") == "none"
+        and svg.attrs.get("width") == "100%"
+        and svg.attrs.get("height") == "100%"
+    )
+
+
+def test_a_wide_chart_and_its_strip_draw_their_text_and_marks_at_the_pages_size(board):  # noqa: F811
+    """At 2560 px the chart's axis labels and the strip's "OK" and "FIRING"
+    were 32 px: the picture (a viewBox 800 wide, at 100 % of its box)
+    scaled its text with the screen. No word, icon or dot of a wide chart
+    or strip is inside an SVG with a viewBox, so each is drawn in the
+    page's pixels, at MIN_FONT to MAX_FONT; its x is a share of the
+    picture's width (`P%`), so it stays where the stretched plot puts its
+    point."""
+    found = _wide_pictures(board)
+    assert {what.split()[-1] for what, _ in found} == {"chart", "strip"}, found
+    for what, svg in found:
+        glyphs = [n for n in svg.walk() if n.tag in GLYPHS]
+        assert glyphs, what
+        for glyph in glyphs:
+            scaled = [a.attrs["viewbox"] for a in _up_to(glyph, svg) if "viewbox" in a.attrs]
+            assert scaled == [], (what, glyph.tag, glyph.attrs, scaled)
+            x = glyph.attrs.get("cx" if glyph.tag == "circle" else "x", "")
+            assert re.fullmatch(r"-?\d+(?:\.\d+)?%", x), (what, glyph.tag, glyph.attrs)
+        sizes = font_sizes(svg)
+        assert sizes and min(sizes) >= MIN_FONT and max(sizes) <= MAX_FONT, (what, sizes)
+
+
+def test_a_wide_chart_and_its_strip_get_wider_not_taller(board):  # noqa: F811
+    """At 1920 px the chart was 500 px tall, at 2560 px 650: its height
+    followed its width. A wide picture fills its box's width (`100%`), has
+    no viewBox of its own and a height in px of at most MAX_HEIGHT (an
+    attribute, or a rule in px or vh), so a wider screen draws it wider,
+    never taller. What it plots (the series, the state segments) is in a
+    stretched SVG across it, and each line there keeps its stroke width
+    (`vector-effect: non-scaling-stroke`): stretched, a 1 px line grew
+    to 3."""
+    for what, svg in _wide_pictures(board):
+        assert "viewbox" not in svg.attrs, (what, svg.attrs.get("viewbox"))
+        widths = [svg.attrs.get("width")] + [
+            v for _, _, body in _picking(svg) for v in _values(body, "width")
+        ]
+        assert "100%" in widths, (what, widths)
+        heights = [svg.attrs.get("height")] + [
+            v for _, _, body in _picking(svg) for v in _values(body, "height")
+        ]
+        heights = [h for h in heights if h is not None]
+        assert heights, (what, "no height")
+        for height in heights:
+            assert not re.search(r"%|vw|auto|cq", height), (what, height)
+            for number, unit in re.findall(r"(\d+(?:\.\d+)?)(px|vh)?", height):
+                limit = MAX_HEIGHT if unit in ("", "px") else 50
+                assert float(number) <= limit, (what, height)
+        plotted = svg.tagged("polyline") + [
+            r for g in svg.tagged("g") if "seg" in g.classes() for r in g.tagged("rect")
+        ]
+        assert plotted, what
+        for shape in plotted:
+            assert any(_stretched(a) for a in shape.ancestors() if a.tag == "svg"), (
+                what,
+                shape.tag,
+                shape.attrs,
+            )
+        for inner in svg.tagged("svg")[1:]:
+            assert _stretched(inner), (what, inner.attrs)
+            for shape in inner.walk():
+                if shape.attrs.get("stroke", "none") == "none":
+                    continue
+                effect = {shape.attrs.get("vector-effect")} | _declared(shape, "vector-effect")
+                assert "non-scaling-stroke" in effect, (what, shape.tag, shape.attrs)
+
+
+# The header and the page: one left edge at every width.
+
+EDGE = (
+    "width",
+    "max-width",
+    "margin",
+    "margin-inline",
+    "margin-left",
+    "margin-right",
+    "padding",
+    "padding-inline",
+    "padding-left",
+    "padding-right",
+)
+"""What decides where a block's content starts, left to right."""
+
+
+def _edge(node: Node) -> set[tuple[int, str, str]]:
+    """Every (screen width it applies from, property, value) the stylesheet
+    gives `node` of EDGE."""
+    return {
+        (floor, prop, value)
+        for floor, _, body in _picking(node)
+        for prop in EDGE
+        for value in _values(body, prop)
+    }
+
+
+def test_the_header_and_the_page_share_one_left_edge_at_every_width(board):  # noqa: F811
+    """At 2560 px `main` was capped at 2400 px and centred, starting at
+    x = 80, while the header (the logo, "← shard", the LSN) started at
+    x = 48. The header and `main` are siblings, and the stylesheet gives
+    them the same width, cap, margins and padding at every width: the same
+    rules, or one capped wrapper holding both and neither with its own."""
+    for kind, html in _three_pages(board).items():
+        page = tree(html)
+        header = one(page.tagged("header"), "header")
+        main = main_of(page)
+        assert header.parent is main.parent, (kind, header.parent.tag, main.parent.tag)
+        assert _edge(header) == _edge(main), (kind, sorted(_edge(header)), sorted(_edge(main)))
+
+
+# The way back: a breadcrumb on a check's and an alert's page.
+
+BODY_FONT = 13
+"""The page's body text, CSS px: a crumb's link is this size or larger."""
+TARGET = 24
+"""WCAG 2.2's least target size, CSS px, each side."""
+LINK_COLOURS = {"var(--link)", "var(--text)"}
+"""The tokens a crumb's link may be drawn in: the page's links' colour or its
+text's, both AA on the page (application/svg.py), never the muted one."""
+
+
+def _crumbs(page: Node, what: str) -> list[Node]:
+    """The breadcrumb's items: `<nav aria-label="breadcrumb">` with one `<ol>`."""
+    nav = one(page.having("aria-label", "breadcrumb"), f"breadcrumbs on {what}")
+    assert nav.tag == "nav", (what, nav.tag)
+    ol = one(nav.tagged("ol"), f"lists in {what}'s breadcrumb")
+    return [li for li in ol.children if isinstance(li, Node) and li.tag == "li"]
+
+
+def _trail(items: list[Node]) -> list[tuple[str, str | None, bool]]:
+    """Each crumb: its text, its link's href (None for none), and whether it
+    is the current page (`aria-current="page"` on it or inside it)."""
+    out = []
+    for li in items:
+        links = li.tagged("a")
+        current = any(n.attrs.get("aria-current") == "page" for n in li.walk())
+        # A separator (›) may be the crumb's own text or drawn by the stylesheet.
+        text = li.text().replace("›", "").strip()
+        out.append((text, links[0].attrs["href"] if links else None, current))
+    return out
+
+
+def _font_px(value: str) -> float | None:
+    """A font-size in CSS px at the page's font; None for a keyword."""
+    found = re.fullmatch(r"(\d+(?:\.\d+)?)(px|em|rem|%)", value.strip())
+    if found is None:
+        return None
+    scale = {"px": 1, "em": BODY_FONT, "rem": ROOT_FONT, "%": BODY_FONT / 100}
+    return float(found[1]) * scale[found[2]]
+
+
+def test_a_check_page_says_status_then_the_check_the_check_current(board):  # noqa: F811
+    """ "← shard" was small and muted in the header line: hard to find. A
+    check's page opens with "Status › <check>": Status a link to the
+    board, the check the current page."""
+    from gregoreo.application.page_parts import check_href
+
+    for name, (_, html) in board.checks.items():
+        trail = _trail(_crumbs(tree(html), name))
+        assert [(text, href) for text, href, _ in trail][:1] == [("Status", "/")], trail
+        assert len(trail) == 2 and trail[1][0] == name, trail
+        assert [current for *_, current in trail] == [False, True], trail
+        assert trail[1][1] in (None, check_href(name)), trail
+
+
+def test_an_alert_page_says_status_the_check_then_the_alerts_opening(board):  # noqa: F811
+    """An alert's page opens with "Status › <check> › <opened>": the first
+    two links (the board, the check's page), the last the current page, its
+    time the alert's opening (a `<time>` of the opening's moment)."""
+    from gregoreo.application.page_parts import check_href
+    from gregoreo.application.status_json import iso_time
+
+    for alert in board.alerts:
+        e = alert["evidence"]
+        trail = _trail(items := _crumbs(tree(alert["html"]), alert["check"]))
+        assert [(t, h) for t, h, _ in trail[:2]] == [
+            ("Status", "/"),
+            (e["check"], check_href(e["check"])),
+        ], trail
+        assert [current for *_, current in trail] == [False, False, True], trail
+        [time] = items[2].tagged("time")
+        assert time.attrs["datetime"] == iso_time(e["opened"]["at"]), (time.attrs, e["opened"])
+
+
+def test_the_breadcrumb_heads_the_page_and_the_board_has_none(board):  # noqa: F811
+    """Above the page's own heading, at the top; the board keeps its header
+    as it is, with no breadcrumb."""
+    pages = [html for _, html in board.checks.values()] + [a["html"] for a in board.alerts]
+    for html in pages:
+        page = tree(html)
+        order = list(page.walk())
+        nav = one(page.having("aria-label", "breadcrumb"), "breadcrumbs")
+        h1 = one(main_of(page).tagged("h1"), "h1")
+        assert order.index(nav) < order.index(h1)
+    assert tree(board.shard_html).having("aria-label", "breadcrumb") == []
+
+
+def test_a_crumbs_link_reads_as_a_link_and_is_a_24_px_target(board):  # noqa: F811
+    """Each crumb's link is drawn in the links' colour or the text's (never
+    muted), at the body's size or larger (no rule picking it or its crumb
+    makes its text smaller), and is a target of at least 24 × 24 px: a box
+    (`inline-flex`, `inline-block`, `flex`, `block`, `inline-grid`) with a
+    `min-height` and a `min-width` of 24 px or more."""
+    pages = [html for _, html in board.checks.values()] + [a["html"] for a in board.alerts]
+    links = 0
+    for html in pages:
+        page = tree(html)
+        nav = one(page.having("aria-label", "breadcrumb"), "breadcrumbs")
+        for link in nav.tagged("a"):
+            links += 1
+            colours = _declared(link, "color")
+            assert colours and colours <= LINK_COLOURS, (link.attrs, colours)
+            for at in (link, *link.ancestors()):
+                if at is nav.parent:
+                    break
+                for size in _declared(at, "font-size"):
+                    px = _font_px(size)
+                    assert px is not None and px >= BODY_FONT, (at.tag, size)
+            displays = _declared(link, "display")
+            boxes = {"inline-flex", "inline-block", "flex", "block", "inline-grid", "grid"}
+            assert displays and displays <= boxes, (link.attrs, displays)
+            for prop in ("min-height", "min-width"):
+                sizes = [_font_px(v) for v in _declared(link, prop)]
+                assert sizes and min(s or 0 for s in sizes) >= TARGET, (link.attrs, prop, sizes)
+    assert links

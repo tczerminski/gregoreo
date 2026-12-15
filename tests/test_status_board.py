@@ -57,6 +57,7 @@ from tests.board_tools import (
     Node,
     badges,
     charts,
+    coordinate,
     css_blocks,
     first_badge,
     font_sizes,
@@ -973,7 +974,7 @@ def mark_box(mark: Node) -> tuple[str, float, float, float]:
     height of ◆)."""
     [use] = mark.tagged("use")
     assert mark.tagged("text") == [], "an event mark is an icon, not a glyph"
-    box = (float(use.attrs["x"]), float(use.attrs["width"]), float(use.attrs["height"]))
+    box = (coordinate(use, "x"), float(use.attrs["width"]), float(use.attrs["height"]))
     return (symbol_of(use), *box)
 
 
@@ -1115,7 +1116,7 @@ def test_a_wall_marks_dashed_tick_stands_under_its_icons_centre(board):
     for mark in walls:
         [line] = mark.tagged("line")
         _, x, w, _ = mark_box(mark)
-        assert abs(float(line.attrs["x1"]) - (x + w / 2)) <= 0.05, (line.attrs, x, w)
+        assert abs(coordinate(line, "x1") - (x + w / 2)) <= 0.05, (line.attrs, x, w)
         assert line.attrs["x1"] == line.attrs["x2"]
 
 

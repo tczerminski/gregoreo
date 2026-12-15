@@ -87,20 +87,28 @@ def structure(text: str) -> Structure:
 
 class Segments(HTMLParser):
     """Each `<g class="seg ...">` of an SVG: its classes, its title, its text,
-    and its rect's fill and width."""
+    and its rect's fill and width. A segment drawn in a stretched plot has
+    its word outside it, at the page's size: `<text data-seg="K">` for the
+    `<g class="seg ..." data-seg="K">`, read as the segment's text."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.found: list[dict] = []
+        self.words: dict[str, str] = {}
         self._in: dict | None = None
         self._depth = 0
         self._field: str | None = None
+        self._word: str | None = None
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
-        if tag == "g" and "seg" in (values.get("class") or "").split():
+        if tag == "text" and self._in is None and "data-seg" in values:
+            self._word = values["data-seg"]
+            self.words.setdefault(self._word, "")
+        elif tag == "g" and "seg" in (values.get("class") or "").split():
             self._in = {"class": values["class"], "title": "", "text": "", "fill": None}
             self._in["width"] = None
+            self._in["data-seg"] = values.get("data-seg")
             self._depth = 0
         elif self._in is not None:
             if tag == "g":
@@ -115,6 +123,8 @@ class Segments(HTMLParser):
         self.handle_starttag(tag, attrs)
 
     def handle_endtag(self, tag):
+        if tag == "text":
+            self._word = None
         if self._in is None:
             return
         if tag in ("title", "text"):
@@ -127,6 +137,8 @@ class Segments(HTMLParser):
                 self._depth -= 1
 
     def handle_data(self, data):
+        if self._word is not None:
+            self.words[self._word] += data
         if self._in is not None and self._field is not None:
             self._in[self._field] += data
 
@@ -134,6 +146,9 @@ class Segments(HTMLParser):
 def segments(svg: str) -> list[dict]:
     parser = Segments()
     parser.feed(svg)
+    for seg in parser.found:
+        key = seg.pop("data-seg")
+        seg["text"] += parser.words.get(key, "") if key is not None else ""
     return parser.found
 
 

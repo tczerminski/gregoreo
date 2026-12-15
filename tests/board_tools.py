@@ -279,9 +279,35 @@ def charts(root: Node) -> list[Node]:
 
 
 def view_box(svg: Node) -> tuple[float, float, float, float]:
+    """A picture's own units: its viewBox, or, for one drawn at the page's
+    pixels (no viewBox, its text never scaled), the viewBox of the plot
+    stretched across it."""
     # The parser lowers attribute names, as a browser's HTML parser does.
-    x, y, w, h = (float(p) for p in svg.attrs["viewbox"].split())
+    found = svg.attrs.get("viewbox")
+    if found is None:
+        inner = [n for n in svg.walk() if n is not svg and n.tag == "svg" and "viewbox" in n.attrs]
+        assert inner, f"<svg {svg.attrs}> has no viewBox, nor a plot drawn in one"
+        found = inner[0].attrs["viewbox"]
+    x, y, w, h = (float(p) for p in found.split())
     return x, y, w, h
+
+
+def picture(node: Node) -> Node:
+    """The chart or strip `node` is drawn in (itself, or its nearest)."""
+    for at in (node, *node.ancestors()):
+        if at.tag == "svg" and ("chart" in at.classes() or "strip" in at.classes()):
+            return at
+    raise AssertionError(f"<{node.tag} {node.attrs}> is in no chart or strip")
+
+
+def coordinate(node: Node, name: str) -> float:
+    """An x coordinate of `node` in its picture's own units: a number as it
+    is, a percentage of the picture's width (a mark placed on a picture
+    drawn at the page's pixels) as that share of its viewBox's width."""
+    value = node.attrs[name]
+    if value.endswith("%"):
+        return float(value[:-1]) * view_box(picture(node))[2] / 100
+    return float(value)
 
 
 def font_sizes(svg: Node) -> list[float]:

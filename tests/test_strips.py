@@ -81,7 +81,7 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
     assert all("LSN" in s["title"] for s in states)
 
 
-TITLED = re.compile(r'<g class="([^"]*)"><title>([^<]*)</title>')
+TITLED = re.compile(r'<g class="([^"]*)"[^>]*><title>([^<]*)</title>')
 
 
 def assert_every_titled_element_has_an_lsn_and_a_clock(svg: str) -> list[tuple[str, str]]:

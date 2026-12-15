@@ -30,7 +30,17 @@ from gregoreo.application.fragments import checks_section, delta_fragments, page
 from gregoreo.application.page_parts import clock_text
 from gregoreo.application.svg import GLYPH_WIDTH
 from tests.audit_entries import DB, config, firing, resolved
-from tests.board_tools import Node, charts, font_sizes, one, plotted, series_lines, strips, tree
+from tests.board_tools import (
+    Node,
+    charts,
+    coordinate,
+    font_sizes,
+    one,
+    plotted,
+    series_lines,
+    strips,
+    tree,
+)
 from tests.board_tools import view_box as box
 from tests.hypothesis_profiles import examples
 from tests.test_fragments import folded
@@ -83,7 +93,7 @@ def plot_edges(chart: Node) -> tuple[float, float]:
     where its readout's text is anchored (right)."""
     [line] = chart.having("data-crosshair")
     [readout] = chart.having("data-readout")
-    return float(line.attrs["x1"]), float(readout.attrs["x"])
+    return coordinate(line, "x1"), coordinate(readout, "x")
 
 
 # The alert page: the strip is the chart's axis.
