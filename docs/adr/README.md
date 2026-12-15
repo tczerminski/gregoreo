@@ -7,7 +7,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0000 | [Record architecture decisions](0000-record-decisions.md) | Accepted |
 | 0001 | [The WAL is the single source of truth; checks are projections in the write path](0001-wal-is-the-source-of-truth.md) | Accepted |
 | 0002 | [WAL record format: LSN is the byte offset, CRC covers LSN and type](0002-wal-record-format.md) | Accepted |
-| 0003 | [Sync every record; a torn tail is cut off, anything else is corruption](0003-sync-every-record-and-torn-tail-recovery.md) | Accepted |
+| 0003 | [Sync every record; a torn tail is cut off, anything else is corruption](0003-sync-every-record-and-torn-tail-recovery.md) | Accepted; the macOS sync removed, Linux only (0052) |
 | 0004 | [Series are defined once in the log; samples carry a numeric ID](0004-series-definitions-and-ids.md) | Accepted |
 | 0005 | [Checks measure time from sample timestamps; NaN is no data](0005-data-time-in-checks.md) | Accepted; amended 2026-12-13: debounce is a count or a duration, 0043; absence decidable through a watermark, and wall-clock ticks for escalation, 0044 (planned) |
 | 0006 | [Check decisions are delivered at least once](0006-at-least-once-delivery.md) | Accepted; a stuck delivery made visible by 0038 |
@@ -43,7 +43,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0036 | [The production rewrite is in Rust, with a synchronous core and the Python prototype as its oracle](0036-target-language-rust.md) | Accepted; amended 2026-12-12: Python for readers, Rust data-oriented and fast |
 | 0037 | [Labels are normalized by one rule on every ingest path, and the store refuses an empty value](0037-labels-normalized-at-ingest.md) | Accepted |
 | 0038 | [Problems are facts: in the log, in the audit, and at `/status`](0038-problems-are-facts.md) | Accepted; amended 2026-12-12: the pre-pass reads the hot tail (0042) |
-| 0039 | [The disk medium: a directory of WAL files, one composition root, `python -m gregoreo ingest`](0039-the-disk-medium.md) | Accepted; supersedes the single-file mode; `WalCorrupted`'s exit code open |
+| 0039 | [The disk medium: a directory of WAL files, one composition root, `python -m gregoreo ingest`](0039-the-disk-medium.md) | Accepted; supersedes the single-file mode; `WalCorrupted`'s exit code open; the macOS sync removed, Linux only (0052) |
 | 0040 | [Compacted segments: closed history as columns, built in a child, committed by a fact](0040-compacted-segments.md) | Accepted; amended 2026-12-12: a start expands no `.col`, `SegmentCompacted` carries the size, a range read frames its record (0042); amended 2026-12-13: `threshold` is the only check type (0043); measured against VictoriaMetrics on the same samples (0041) |
 | 0041 | [The codec corpus: `.col` against VictoriaMetrics on the same real samples](0041-codec-corpus.md) | Accepted |
 | 0042 | [Local recovery: a start reads the hot tail, memory is the hot tail, `gregoreo verify` reads the rest](0042-local-recovery.md) | Accepted |

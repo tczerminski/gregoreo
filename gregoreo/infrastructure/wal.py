@@ -36,9 +36,12 @@ _SEED = struct.Struct("<QB")
 
 
 # The sync: Linux only (ADR 0052), so one call and no platform branch.
-# fdatasync, not fsync: it still flushes the file's size (needed to read
-# appended records back) but skips timestamps nobody reads, which can save a
-# journal commit. Both ask the drive to flush its write cache on Linux.
+# fdatasync flushes the data and the metadata needed to read it back (the
+# size and the block allocation) and skips only timestamps. An append grows
+# the file, so on the append path it costs the same journal commit as fsync;
+# it saves a commit only where nothing but timestamps changed (the sync at
+# open). Both ask the drive to flush its write cache, with write barriers on
+# (the default).
 SYNC_METHOD = "fdatasync"
 
 
@@ -373,8 +376,8 @@ class WriteAheadLog:
             # one's end) that never syncs this one: a power cut would then
             # leave a gap. Options were syncing before a roll only (every
             # later path relying on a file's end would have to remember) or
-            # here, once per writable file per start. Not free: a sync
-            # asks the drive to flush its cache even when nothing of this
+            # here, once per writable file per start. Not free: on ext4
+            # and XFS a sync asks the drive to flush its cache even when nothing of this
             # file is dirty.
             #
             # Not when `strict`: a closed segment can't hold unsynced bytes.
