@@ -41,7 +41,7 @@ version, the group, the series whose sample moved the alert, and the two
 states; no LSN and no sample, so the same decision made again on replay
 compares equal. The *alert transition* is the same decision as delivered,
 built from it. A drop's alert closing has none: it stays a derived
-`AlertTransition`. → [`checks/base.py`](../gregoreo/domain/checks/base.py), [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
+`AlertTransition`. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
 
 **Alert transition (`AlertTransition`).** A decision: an alert went OK →
 FIRING or back, at the LSN of the record that caused it (a sample, a

@@ -5,51 +5,42 @@ import struct
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from enum import Enum
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
+from gregoreo.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.domain.checks.kinds import (
+    CAUSE_CODE,
+    CODE_CAUSE,
+    CODE_STATE,
+    STATE_CODE,
+    Cause,
+    CheckState,
+)
 from gregoreo.domain.events import Recorded, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.projection import Projection
 from gregoreo.domain.series import Sample, SeriesId
 
-if TYPE_CHECKING:
-    # Only for annotations: decisions.py imports this module (Cause,
-    # AlertChanged), so a runtime import here would be a cycle.
-    from gregoreo.domain.checks.decisions import Decision, SeriesPhaseChanged
-
-
-class CheckState(Enum):
-    OK = "ok"
-    PENDING = "pending"
-    FIRING = "firing"
-
-
-# Explicit codes, not the enum's order or values: renaming or reordering a
-# state in code must not change what a stored snapshot means. (The log has
-# its own table for its records, infrastructure/event_log.py; a snapshot's
-# check state is encoded here, in the domain, next to the states it holds.)
-STATE_CODE = {CheckState.OK: 0, CheckState.PENDING: 1, CheckState.FIRING: 2}
-CODE_STATE = {code: state for state, code in STATE_CODE.items()}
-
-
-class Cause(Enum):
-    """What decided an alert transition: the record at its LSN (docs/adr/0030).
-
-    SAMPLE: a sample moved a series. CONFIG: a config announced where a new
-    check's alert stands. SERIES_DROPPED: the last firing series of the
-    alert was dropped.
-    """
-
-    SAMPLE = "sample"
-    CONFIG = "config"
-    SERIES_DROPPED = "series_dropped"
-
-
-# Explicit codes for the same reason as STATE_CODE: a stored pending
-# notification must keep its meaning when a member is renamed or reordered.
-CAUSE_CODE = {Cause.SAMPLE: 0, Cause.CONFIG: 1, Cause.SERIES_DROPPED: 2}
-CODE_CAUSE = {code: cause for cause, code in CAUSE_CODE.items()}
+__all__ = [
+    # Defined in kinds.py and decisions.py, re-exported here: every module
+    # that imported them from base keeps working.
+    "CAUSE_CODE",
+    "CODE_CAUSE",
+    "CODE_STATE",
+    "STATE_CODE",
+    "AlertChanged",
+    "AlertState",
+    "AlertTransition",
+    "Cause",
+    "Check",
+    "CheckRemoved",
+    "CheckState",
+    "MalformedState",
+    "Notification",
+    "SeriesCheck",
+    "SeriesState",
+    "finite_threshold",
+]
 
 
 class MalformedState(ValueError):
@@ -80,33 +71,6 @@ def finite_threshold(threshold: float) -> float:
 # bytes the check type encoded. Preceded by a u32 count.
 _COUNT = struct.Struct("<I")
 _SERIES_STATE = struct.Struct("<QI")
-
-
-@dataclass(frozen=True, slots=True)
-class AlertChanged:
-    """The alert of one group of `check@version` went OK -> FIRING or back,
-    as the log records it: the decision, with no LSN and no sample.
-
-    The same decision as `AlertTransition`, which is what the notifier gets
-    and is built from this one plus the entry and its sample. Two types,
-    not one: the recorded decision must compare equal when a replay decides
-    it again, so it holds only what the check decided; the delivered one is
-    self-contained for a receiver (labels, value, the LSN as identity).
-    Kept here beside AlertTransition, not in decisions.py, because
-    SeriesCheck builds it and decisions.py imports this module.
-    `series_id` is the series whose sample moved the alert.
-    """
-
-    check: str
-    version: str
-    group: Labels
-    series_id: SeriesId
-    from_state: CheckState
-    to_state: CheckState
-
-    def __post_init__(self) -> None:
-        if {self.from_state, self.to_state} != {CheckState.OK, CheckState.FIRING}:
-            raise ValueError("an alert goes from OK to FIRING or back")
 
 
 @dataclass(frozen=True, slots=True)
