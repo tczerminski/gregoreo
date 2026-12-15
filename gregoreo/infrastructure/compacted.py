@@ -77,7 +77,9 @@ from gregoreo.infrastructure.column_codec import (
     varint,
 )
 from gregoreo.infrastructure.event_log import (
+    EntryType,
     RecordType,
+    decode_entry,
     decode_record,
     decode_segment_header,
     encode_events,
@@ -1050,11 +1052,20 @@ def _non_sample(lsn: int, item: bytes) -> list[Recorded[DomainEvent]]:
     """An EVENTS entry from RECORDS, at `lsn` (the entry's own): one that is not
     a sample, as `build` stores them. A sample here, or two entries in one
     item, would rebuild the same bytes from a file `build` never writes, so
-    the format would have two encodings of one segment."""
-    entries = list(decode_record(lsn - HEADER_SIZE, RecordType.EVENTS, item))
-    if len(entries) != 1 or isinstance(entries[0].event, SampleAppended):
+    the format would have two encodings of one segment.
+
+    Read alone, through `decode_entry`, never as a record of one entry: a
+    decision is an entry of its sample's record and is refused out of it (no
+    sample before it), and its cause is `lsn` less its BACK, which only the
+    entry's real LSN gives. Its pairing with the sample is what the entry
+    alone can't show; the physical hash, and `expand`'s chain hash over the
+    rebuilt records, guard it.
+    """
+    # Refused here, before decode_entry, to keep the one message every
+    # refusal of a .col item that `build` never writes has had.
+    if item[:1] == bytes([EntryType.SAMPLE]):
         raise WalCorrupted("an entry in the .col's records is not one non-sample")
-    return entries
+    return [decode_entry(lsn, item)]
 
 
 def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes]]:
@@ -1105,6 +1116,11 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
     item_at = 0
 
     out = [(0, rtype, payload) for _, rtype, payload in records[1:head_end]]
+    # The LSN of the record being rebuilt, as skim tracks it: each item is
+    # checked at its real LSN, since a decision's BACK is refused when it
+    # reaches before LSN 0, and a placeholder LSN would refuse every one.
+    # The chain hash below checks the LSNs themselves.
+    lsn = header.start + sum(HEADER_SIZE + len(p) for _, _, p in out)
     frame_at = 0
     while frame_at < len(frame):
         rtype = frame[frame_at]
@@ -1112,17 +1128,20 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
         if rtype != RecordType.EVENTS:
             item, item_at = _next_item(items, item_at)
             out.append((0, rtype, item))
+            lsn += HEADER_SIZE + len(item)
             continue
         count, frame_at = read_varint(frame, frame_at)
         if count == 0:
             raise WalCorrupted("an events record of no entries in the frame")
-        parts = []
+        parts, size = [], 0
         for _ in range(count):
             code, frame_at = read_varint(frame, frame_at)
             if code == 0:
                 item, item_at = _next_item(items, item_at)
-                _non_sample(HEADER_SIZE, item)  # checked here; decoded again with the rest
+                # Checked here; decoded again with the rest.
+                _non_sample(lsn + HEADER_SIZE + size, item)
                 parts.append(item)
+                size += len(item)
                 continue
             if code > len(series):
                 raise WalCorrupted(f"the frame points at series {code} of {len(series)}")
@@ -1134,7 +1153,9 @@ def _expand(records: list[tuple[int, int, bytes]]) -> list[tuple[int, int, bytes
             # byte layout copied here: the two can't drift apart.
             event = SampleAppended(SeriesId(series_id), Sample(t, value))
             parts.append(encode_events([event]).data)
+            size += _SAMPLE_ENTRY_SIZE
         out.append((0, rtype, b"".join(parts)))
+        lsn += HEADER_SIZE + size
     if item_at != len(items):
         raise WalCorrupted("records in the .col no record holds")
     if any(next(rest, None) is not None for rest in pending.values()):

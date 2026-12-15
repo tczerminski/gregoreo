@@ -451,8 +451,10 @@ A drop's closings and a config's announcements are not entries.
 included, at the entry's own LSN: what a `.col` keeps outside its sample
 blocks. Only the entry-level checks apply (the transition table, the
 window, the alert pair, the strings, no trailing bytes); the place in a
-record is checked by `decode_record`. A sample, no entry or two entries
-are refused. → [`event_log.py`](../gregoreo/infrastructure/event_log.py)
+record is checked by `decode_record`. A sample, no entry, two entries,
+or a decision whose cause would be before the log's start (LSN 0) are
+refused. A `.col`'s non-sample items are read through it, by `skim` and
+`expand` alike. → [`event_log.py`](../gregoreo/infrastructure/event_log.py)
 
 **Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
 dot on an alert's chart, since a dot is an event: FIRED, RESOLVED,

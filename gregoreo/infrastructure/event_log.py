@@ -995,7 +995,8 @@ def decode_entry(lsn: int, item: bytes) -> Recorded[DomainEvent | Decision]:
     a `.col` stores outside its sample blocks. A decision's cause is `lsn -
     BACK`. Only the entry-level checks apply: the record that placed it is
     not at hand (a `.col` guards the pairing with its hashes instead).
-    WalCorrupted for no entry, a sample, more than one entry, or damage."""
+    WalCorrupted for no entry, a sample, more than one entry, a decision
+    whose cause would lie before LSN 0, or damage."""
     if not item:
         raise WalCorrupted("empty entry")
     if item[0] == EntryType.SAMPLE:
@@ -1003,6 +1004,11 @@ def decode_entry(lsn: int, item: bytes) -> Recorded[DomainEvent | Decision]:
     event, back, end = _decode_entry_at(item, 0)
     if end != len(item):
         raise WalCorrupted("trailing bytes after an entry")
+    # The one check of BACK an entry alone allows: its cause is in the log.
+    # A cause below 0 names a sample no log holds, so no writer wrote it;
+    # a cause at 0, the log's first byte, is accepted.
+    if back is not None and lsn - back < 0:
+        raise WalCorrupted(f"a decision at LSN {lsn} caused before the log's start")
     return Recorded(lsn, event, None if back is None else lsn - back)
 
 

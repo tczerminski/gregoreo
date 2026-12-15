@@ -462,8 +462,23 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   it. `decode_entry` reads one entry without its neighbours (as a `.col`
   stores non-sample entries), so a `BACK` one byte off decodes, to a cause
   one byte off. The pairing there is guarded by the `.col`'s physical hash
-  and `expand`'s chain hash instead.
+  and `expand`'s chain hash instead. The one check it makes of `BACK` is
+  that the cause is not before the log's start (`lsn - BACK >= 0`).
 - **Where:** `event_log.decode_entry`, `decision_codec.py`.
+
+### A `.col`'s items are checked at their real LSNs, even by `expand`
+
+- **You might expect:** `expand` can check a non-sample item of RECORDS at
+  any LSN, since it rebuilds the record's bytes and the chain hash checks
+  the LSNs afterwards.
+- **What happens:** it tracks the LSN of every rebuilt record through the
+  frame, as `skim` does, and checks each item at the LSN its entry has in
+  the segment. A decision read alone is refused when its cause, `lsn -
+  BACK`, would be before LSN 0, so checked at a placeholder (such as
+  `HEADER_SIZE`) every decision, `BACK` 25 or more, would be refused.
+- **Why:** an item is read through `decode_entry`, the one reader of an
+  entry alone, so `skim` and `expand` refuse the same items.
+- **Where:** `compacted._expand`, `compacted._non_sample`.
 
 ### A compaction cancelled by retention answers False, not an error
 
