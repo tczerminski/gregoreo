@@ -650,6 +650,28 @@ def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert():
     assert again.decisions == live.decisions
 
 
+class ApplyRaisesOn77(ThresholdCheck):
+    """apply raises on 77.0; its tentative decide does not (it fires)."""
+
+    def apply(self, entry):
+        if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 77.0:
+            raise ZeroDivisionError("bug in apply")
+        super().apply(entry)
+
+
+def test_a_check_quarantined_at_a_sample_leaves_that_sample_s_decisions_inert():
+    # The sample's own decisions (its series fires, so does the alert) are
+    # recorded before apply raises at it. Quarantined at that very LSN, the
+    # check's decisions there are inert too: kept in the WAL, never audited.
+    m = MemoryMedium()
+    with _open(m, [ApplyRaisesOn77("hot", CPU, 50.0)]) as s:
+        [a] = s.append_batch([(host("a"), 1, 77.0)]).lsns
+        assert [q.lsn for q in s.quarantined] == [a]
+        audit = [e for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry)]
+    assert [e.cause for e in _log(m) if _is_decision(e)] == [a, a]
+    assert audit == []
+
+
 class _Forgets(CheckBatch):
     def decide(self, series_id, sample):
         super().decide(series_id, sample)
