@@ -376,6 +376,68 @@ def test_verify_exits_0_and_prints_the_range(capsys, config, data):
     assert contents(data) == before
 
 
+def test_verify_reports_each_quarantine_its_replay_finds(capsys, config, data):
+    # The log was written by a check of hot's identity that never moves at
+    # 0.95, so it records nothing there; the configured hot fires there.
+    # verify's read-only replay quarantines hot at that sample and says so,
+    # one line per check after the range: identity, LSN, error type and
+    # message. It writes nothing, and exits 0: a check that does not
+    # reproduce its record is a check's problem, not damage to the log.
+    from gregoreo.domain import SeriesId
+    from gregoreo.domain.checks import SeriesPhaseChanged, ThresholdCheck, ThresholdPhase
+    from gregoreo.domain.checks.phases import Window
+
+    class Numb(ThresholdCheck):
+        def evaluate(self, current, sample):
+            return current if sample.value == 0.95 else super().evaluate(current, sample)
+
+    [configured] = load_config(config).checks
+    numb = Numb("hot", {"__name__": "temp"}, 0.9)
+    assert numb.identity == configured.identity
+    with open_disk_store(data, [numb]) as store:
+        store.append({"__name__": "temp"}, 1, 0.1)
+        fired = store.append({"__name__": "temp"}, 2, 0.95)
+        store.append({"__name__": "temp"}, 3, 0.1)
+    before = contents(data)
+    recomputed = SeriesPhaseChanged(
+        "hot", configured.version, SeriesId(1), ThresholdPhase.OK, ThresholdPhase.FIRING,
+        Window(2, 1),
+    )  # fmt: skip
+    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    out, err = capsys.readouterr()
+    first, *rest = out.splitlines()
+    assert first.startswith("verified 1 segments, LSN [0, ")
+    assert rest == [
+        f"{configured.identity} quarantined at LSN {fired}: "
+        f"DecisionMismatch: recorded nothing / recomputed {recomputed}"
+    ]
+    assert err == ""
+    assert contents(data) == before
+
+
+def test_verify_reports_a_quarantine_its_facts_say_too(capsys, config, data):
+    # A check of hot's identity that raised live on 0.5: its CheckQuarantined
+    # is in the log, the replay obeys it, and verify reports it the same way.
+    from gregoreo.domain import SampleAppended
+    from gregoreo.domain.checks import ThresholdCheck
+
+    class Buggy(ThresholdCheck):
+        def apply(self, entry):
+            if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 0.5:
+                raise ZeroDivisionError("bug in hot")
+            super().apply(entry)
+
+    [configured] = load_config(config).checks
+    with open_disk_store(data, [Buggy("hot", {"__name__": "temp"}, 0.9)]) as store:
+        store.append({"__name__": "temp"}, 1, 0.1)
+        failed = store.append({"__name__": "temp"}, 2, 0.5)
+    assert main(["verify", "--data", str(data), "--config", str(config)]) == 0
+    out, _ = capsys.readouterr()
+    assert out.splitlines()[1:] == [
+        f"{configured.identity} quarantined at LSN {failed}: ZeroDivisionError: bug in hot"
+    ]
+
+
 def test_verify_exits_65_naming_the_segment(capsys, config, data):
     # A byte flipped in an older segment: a start passes it (name, form and
     # size are right), verify reads it.
