@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from gregoreo.application.fact_text import CLOCKS, glyph, parts, title, words
 from gregoreo.application.facts import Json
 from gregoreo.application.status_json import iso_time
-from gregoreo.application.svg import HATCHED, STATE_LABELS, esc
+from gregoreo.application.svg import STATE_LABELS, esc
 
 ICONS = "/static/icons.svg?v=1.91.0"
 """The icon sprite's URL (static/icons.svg, Lucide 1.91.0).
@@ -178,16 +178,15 @@ BADGE_WORDS = {**STATE_LABELS, "resolved": "resolved"}
 
 def badge(state: str, count: int | None = None) -> str:
     """A state badge: its icon and its word (with `count` before a FIRING),
-    coloured by its class. A hatched state (on its way) is striped, its
-    words on a solid chip (shard.css). `data-badge` is the state, for the
-    page's tests and its readers alike."""
+    coloured by its class, its words again in its `title` (its tooltip, as
+    an event icon's). `data-badge` is the state, for the page's tests and
+    its readers alike."""
     word = BADGE_WORDS.get(state, state)
     said = f"{count} {word}" if count else word
-    text = f"{icon(STATE_ICONS.get(state, 'circle-x'))}{esc(said)}"
-    hatched = " hatched" if state in HATCHED else ""
-    if hatched:
-        text = f'<span class="chip">{text}</span>'
-    return f'<span class="badge st-{esc(state)}{hatched}" data-badge="{esc(state)}">{text}</span>'
+    return (
+        f'<span class="badge st-{esc(state)}" data-badge="{esc(state)}" title="{esc(said)}">'
+        f"{icon(STATE_ICONS.get(state, 'circle-x'))}{esc(said)}</span>"
+    )
 
 
 # Times.

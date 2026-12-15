@@ -219,7 +219,8 @@ def segment(
     hatched = state in HATCHED
     place = (lambda value: share(value, of)) if hatched else px
     drawn = (
-        f'<g class="seg s-{esc(state)}" data-seg="{esc(key)}"><title>{esc(title)}</title>'
+        f'<g class="seg s-{esc(state)}" data-seg="{esc(key)}" role="img">'
+        f"<title>{esc(title)}</title>"
         f'<rect x="{place(x)}" y="{px(y)}" width="{place(max(width, 1.0))}"'
         f' height="{px(height)}" fill="{state_fill(state)}"/></g>'
     )

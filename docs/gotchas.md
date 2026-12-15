@@ -976,7 +976,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **What happens:** an open alert's row and a check page's open episode
   say `firing … so far` from its opening to the newest sample the series
   log holds, in data time; with no new sample it stands still. A closed
-  episode says how long it fired, opening to closing. A closing with no
+  episode says how long it fired, opening to closing (on its alert page's
+  status card, `lasted … data`). A closing with no
   data time (a removal) or a wall-clock end says no duration. PENDING and
   RESOLVING say none, and a check row still has no count of series.
 - **Why:** data time is the alert's own clock: a wall-clock "so far" would
@@ -986,7 +987,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   read from the audit.
 - **Where:** `firing_html` in `gregoreo/application/page_parts.py`;
   `open_alerts` in `gregoreo/application/fragments.py`, `_episode` in
-  `gregoreo/application/pages.py`.
+  `gregoreo/application/pages.py`, `status` in
+  `gregoreo/application/alert_cards.py`.
 
 ### After a removal, the owed count is smaller than the decisions waiting
 

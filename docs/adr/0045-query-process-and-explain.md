@@ -691,16 +691,23 @@ tells the truth about the model.
   one series in a row are one line, with how long each lasted), its definitions
   collapsed, its own facts newest first.
 - **An alert's page: why did it happen, and who knows?** Its badges, a card
-  of four (why: the deciding value against the threshold and the LSN;
-  since: the opening with its clock; who knows: each delivery with its
-  wall time, or "not sent ✗" since the first decision that waits; the
-  check), a chart fitted to the episode, its time strip with a legend of
-  exactly the states and event icons it draws (each event the sprite's
-  icon for its kind, the facts list's and the banners': one mark for one
-  thing; an icon that would overprint its neighbour is nudged an icon's
-  width, right, or left from the strip's edge), a marble
-  diagram per edge drawn at the page's text size, and its facts in audit
-  order.
+  of four (why: the deciding value against the threshold; since: the
+  opening with its clock, and only that; status: the episode's state now,
+  how long it has fired so far while open, and once closed when it closed
+  and how long it lasted; who knows: each delivery with its wall time, or
+  "not sent ✗" since the first decision that waits). Each number is said
+  once, and each card that states a fact ends with that fact's evidence
+  line, `LSN n`, linked to its row. The check's own card went: the check
+  is in the breadcrumb and the title. Then a chart fitted to the episode,
+  its time strip (each event the sprite's icon for its kind, the facts
+  list's and the banners': one mark for one thing; an icon that would
+  overprint its neighbour is nudged an icon's width, right, or left from
+  the strip's edge), with no legend: each segment and each icon is an
+  image of its own whose title names its state or its fact. Then a marble
+  diagram per edge drawn at the page's text size, full width, and under
+  it two columns: the episode timeline (its facts in audit order) and the
+  definition of each version the episode ran under, open, each with the
+  LSN of a version change inside the episode.
 
 The rules every page keeps:
 
@@ -723,6 +730,10 @@ The rules every page keeps:
   view transition's root) never fades or cross-fades, and the reader's
   state, every few seconds while catching up, swaps with no transition
   (`transition:false`) through an element of its own.
+  The one flash a load may run is where a link lands (`:target`): it is
+  outlined and flashed once, and kept clear of the header
+  (`scroll-margin-top`); under reduced motion the outline stays and the
+  flash goes.
 - **A phone gets its own layout**, not a scaled-down one: nothing is fixed
   wider than 375 px, and the alert page carries a second chart, a second
   strip and a second marble diagram per edge laid out for 343 px, whose

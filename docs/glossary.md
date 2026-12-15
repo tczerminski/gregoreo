@@ -391,6 +391,13 @@ identity removed, the new one announcing FIRING at the config's LSN)
 continues it. `group_key` is the first 16 hex digits of the sha256 of the
 group's labels. → `domain/episodes.py`, `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
+**Episode timeline (`alert_cards.episode_timeline`).** An alert page's list of
+its episode's facts in audit order (`#episode-timeline`), each row with
+its id (a decision's `d-<lsn>`, any other fact's `f-<lsn>`), beside the
+definitions of the versions the episode ran under. What the shard
+timeline is to the status page, this is to one episode. →
+`application/alert_cards.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Equivalence machine.** A Hypothesis state machine (`RuleBasedStateMachine`)
 that runs random sequences of operations on two things that must agree,
 and checks they do after every step: a store and the same store
@@ -407,6 +414,14 @@ deliveries, the `definitions` of every identity it names, and its
 *derived claims*. The one shape `gregoreo explain`, `query`'s API and page,
 and the planned MCP server all show, and the shape every future check
 operator's facts must read as. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Evidence line (`alert_cards._evidence`).** The last line of an alert page's
+card that states a fact (why, since, status once closed, who knows when
+someone was told or a failing delivery holds the decisions): `LSN n`, the
+fact's LSN, linked to its row in the episode timeline; a delivery, which
+has no row there, to the time strip; a fact older than the episode to the
+status page's shard timeline. The same in every card.
+→ `application/alert_cards.py`
 
 **Eviction by position (`SeriesRegistry.roll`).** What keeps memory at the
 hot tail: at every roll each series drops its samples older than the new
@@ -953,7 +968,7 @@ place state changes, live and at recovery alike.
 **Shard timeline.** The status page's list of facts that belong to no one
 check or alert: HA leader changes, delivery failing and restored, drops,
 retention, compaction, and configs that change no check. A check's facts
-are on its own page. → `application/fragments.py`
+are on its own page; an episode's in its *episode timeline*. → `application/fragments.py`
 
 **`ShardView`.** The shard as its audit tells it: checks by name (live,
 quarantined, dead), alert *episodes*, deliveries, problems (through
@@ -1066,7 +1081,8 @@ under its chart, on the chart's data-time axis: versions (neutral hues,
 hatched when the definition is not recorded), state (OK green, FIRING red,
 FROZEN yellow; PENDING and RESOLVING hatched once their facts exist), and
 events, each the sprite's icon for its kind (*placed* ones over a dashed
-tick; its legend names each icon drawn, `EVENT_WORDS`). A check's
+tick). No legend: each segment and each event icon is an image of its own
+(`role="img"`) whose title names its state or its fact. A check's
 *history strip* is by LSN instead. Never colour alone: every segment carries a title with
 its state, its LSN and its clock, and a word or a glyph where one fits; a
 narrower segment, and every row strip's column, says its state in its title

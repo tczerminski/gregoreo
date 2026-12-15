@@ -1,0 +1,198 @@
+"""An alert page's cards and its two columns (pages.py's `episode_page` sets
+them around its chart and strip): the cards say why it opened, since when,
+its state now and who knows, each ending with the evidence line of the fact
+it states; under the marble diagrams, the episode timeline beside the
+definitions of the versions it ran under.
+
+Pure functions, dicts in and HTML out, every value through `esc`, from
+page_parts.py's parts.
+"""
+
+import json
+
+from gregoreo.application.fact_text import words
+from gregoreo.application.facts import Json
+from gregoreo.application.page_parts import (
+    age_html,
+    badge,
+    fact_row,
+    firing_html,
+    icon,
+    screen_text,
+    time_html,
+)
+from gregoreo.application.svg import esc
+
+
+def episode_state(evidence: Json) -> list[str]:
+    """The episode's badges: FIRING while open (FROZEN beside it while a
+    quarantine holds it now), or how it closed: resolved, or removed. Never
+    OK: OK is a check's state, and a closed alert is not a check."""
+    closed = evidence["closed"]
+    frozen = evidence["frozen_since"]
+    if closed is None:
+        held = frozen is not None and frozen["until"] is None
+        return ["firing"] + (["frozen"] if held else [])
+    return ["removed" if closed["cause"] == "removed" else "resolved"]
+
+
+def opening_threshold(evidence: Json) -> float | None:
+    definition = evidence["definitions"].get(evidence["opened"]["identity"], {}).get("definition")
+    value = None if definition is None else definition.get("threshold")
+    return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def definition_html(entry: Json) -> str:
+    """A definition's JSON and where it came from, or the note saying why
+    none is recorded."""
+    if entry["definition"] is None:
+        return f'<p class="note" data-empty="">{esc(entry["note"])}</p>'
+    text = json.dumps(entry["definition"], indent=2, ensure_ascii=False)
+    return f'<pre>{esc(text)}</pre><div class="sub">{esc(entry["source"])}</div>'
+
+
+def _anchor(row: Json) -> str:
+    """A fact's row id on the alert page: a decision's `d-<lsn>` (the marble
+    diagrams link there), any other fact's `f-<lsn>` (as on the check page),
+    so every card's evidence line lands on its row."""
+    return f"{'d' if row['kind'] == 'transition' else 'f'}-{row['lsn']}"
+
+
+def _evidence(evidence: Json, page: str, lsn: int) -> str:
+    """A card's last line: the LSN of the fact the card states, linked to its
+    row in the episode timeline.
+
+    Why one line, last, in every card: the why card put its LSN under the
+    data and who knows put its inline, so a reader could not tell which
+    number was the evidence. Said the same way in every card, the line
+    reads as "this card rests on that fact".
+
+    Where it lands: the fact's row in the episode timeline; a delivery,
+    which has no row there, on the time strip, where its icon's title names
+    its LSN; a fact older than the episode (a delivery failing before it
+    opened, which its decisions wait behind) on the status page's shard
+    timeline, where a fact of no one alert is listed."""
+    rows = {row["lsn"]: row for row in evidence["facts"]}
+    if lsn in rows:
+        href = f"{page}#{_anchor(rows[lsn])}"
+    elif any(d["lsn"] == lsn for d in evidence["deliveries"]):
+        href = f"{page}#strip"
+    else:
+        href = f"/#f-{lsn}"
+    return f'<div class="evidence"><a href="{esc(href)}">LSN {esc(lsn)}</a></div>'
+
+
+def why(evidence: Json, page: str) -> str:
+    """Why it opened: each deciding value against the threshold, then the
+    opening's LSN."""
+    opened = evidence["opened"]
+    threshold = opening_threshold(evidence)
+    values = [
+        f"{sample['value']} > {threshold:g}" if threshold is not None else str(sample["value"])
+        for sample in opened["inputs"]
+    ]
+    said = "".join(f'<div class="v">{esc(v)}</div>' for v in values) or (
+        f'<div class="v">{esc(opened["cause"])}</div>'
+    )
+    return (
+        f'<div class="card" data-card="why"><h2>why</h2>{said}'
+        f"{_evidence(evidence, page, opened['lsn'])}</div>"
+    )
+
+
+def since(evidence: Json, page: str) -> str:
+    """When it opened, and only that: how long it fired and when it ended are
+    the status card's, said once."""
+    opened = evidence["opened"]
+    return (
+        f'<div class="card" data-card="since"><h2>since</h2>'
+        f'<div class="v">{time_html(opened["at"], opened["clock"])}</div>'
+        f"{_evidence(evidence, page, opened['lsn'])}</div>"
+    )
+
+
+def status(evidence: Json, page: str, newest: int | None) -> str:
+    """The episode's state now, as the title chip says it. While open, how
+    long it has fired so far, and no evidence line: the state now is no fact
+    yet. Once closed, when, how long it lasted (by data time; nothing when a
+    clock is the wall's), and the closing's LSN."""
+    opened, closed = evidence["opened"], evidence["closed"]
+    state = "".join(badge(s) for s in episode_state(evidence))
+    if closed is None:
+        return (
+            f'<div class="card" data-card="status"><h2>status</h2>'
+            f'<div class="v">{state}</div>{firing_html(opened, None, newest)}</div>'
+        )
+    lasted = (
+        f'<span data-span="firing">lasted {age_html(opened["at"], closed["at"])}</span>'
+        if opened["clock"] == closed["clock"] == "data"
+        else ""
+    )
+    return (
+        f'<div class="card" data-card="status"><h2>status</h2>'
+        f'<div class="v">{state} {time_html(closed["at"], closed["clock"])}</div>{lasted}'
+        f"{_evidence(evidence, page, closed['lsn'])}</div>"
+    )
+
+
+def who_knows(evidence: Json, page: str) -> str:
+    """Who was told, and when (each delivery, its wall time); or that its
+    decisions were not sent, since the first that waits. Its evidence: the
+    failing delivery's fact it waits behind, else the newest delivery, else
+    none ("nobody" is no fact)."""
+    told = [
+        f'<div class="v" title="{esc(words({**d, "kind": "delivery"}))}">{icon("mail")}'
+        f"{esc(d['recipient'])} · {esc(d['channel'])} {time_html(d['at'], d['clock'])}</div>"
+        for d in evidence["deliveries"]
+    ]
+    blocked = evidence["blocked_by"]
+    newest = max((d["lsn"] for d in evidence["deliveries"]), default=None)
+    fact = newest if blocked is None else blocked["fact"]
+    if blocked is not None:
+        first = next(row for row in evidence["facts"] if row["lsn"] in blocked["decisions"])
+        told.append(f'<div class="v no">not sent ✗ {time_html(first["at"], first["clock"])}</div>')
+    body = "".join(told) or f'<div class="v">{icon("bell-off")}nobody</div>'
+    line = "" if fact is None else _evidence(evidence, page, fact)
+    return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{body}{line}</div>'
+
+
+def episode_timeline(evidence: Json) -> str:
+    """The episode's facts in audit order, each row with its id (`_anchor`):
+    the episode's own timeline, as the status page's shard timeline is the
+    shard's."""
+    rows = "".join(fact_row(row, _anchor(row)) for row in evidence["facts"])
+    return (
+        f'<section id="episode-timeline"><h2>episode timeline · {len(evidence["facts"])}</h2>'
+        f'<ol class="facts">{rows}</ol></section>'
+    )
+
+
+def versions(evidence: Json) -> str:
+    """The definition of each version the episode ran under, open (not a
+    collapsed `<details>`): beside the timeline, it is the context the
+    facts are read in. When a config changed the version inside the
+    episode, each version says the change's LSN, until or from it."""
+    changes = [
+        row
+        for row in evidence["facts"]
+        if row["kind"] == "config_applied"
+        and row.get("change") is not None
+        and row["change"]["from"] != row["change"]["to"]
+    ]
+    items = []
+    for identity, entry in evidence["definitions"].items():
+        said = [
+            f"{'until' if row['change']['from'] == identity else 'from'} LSN {row['lsn']}"
+            for row in changes
+            if identity in (row["change"]["from"], row["change"]["to"])
+        ]
+        items.append(
+            f'<li data-identity="{esc(identity)}"><div title="{esc(identity)}">{icon("settings")}'
+            f"{esc(screen_text(identity))}"
+            + "".join(f' <span class="sub">{esc(s)}</span>' for s in said)
+            + f"</div>{definition_html(entry)}</li>"
+        )
+    return (
+        f'<section id="definitions"><h2>definitions · {len(items)}</h2>'
+        f'<ul class="defs">{"".join(items)}</ul></section>'
+    )

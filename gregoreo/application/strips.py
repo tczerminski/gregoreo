@@ -191,8 +191,12 @@ def episode_strip(
     # the segments on a stretched plot, every word and icon at the page's
     # size over it.
     plot = [f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>']
+    # A group, not one image: each segment and each event mark is an image of
+    # its own (`role="img"`, its `<title>` its name), which is what replaced
+    # the legend. Inside an image they would be presentational, their names
+    # lost to assistive technology.
     parts = [
-        f'<svg class="strip" width="100%" height="{height}" role="img"'
+        f'<svg class="strip" width="100%" height="{height}" role="group"'
         f' aria-labelledby="{ident}-title" font-size="{FONT}">',
         f'<title id="{ident}-title">The episode by data time: versions, states, events</title>',
         # The hatches, for what is hatched: drawn at the page's size, never on
@@ -272,7 +276,7 @@ def episode_strip(
             f' stroke="{MUTED}" stroke-dasharray="2 2"/>'
         )
         parts.append(
-            f'<g class="mark{" wall" if wall else ""}"><title>{esc(title)}</title>'
+            f'<g class="mark{" wall" if wall else ""}" role="img"><title>{esc(title)}</title>'
             f'<svg x="{at(x(t))}" overflow="visible">'
             f'{tick if wall else ""}<use href="{ICONS}#{esc(symbol)}" x="{offset}"'
             f' y="{px(y + 2)}" width="{FONT}" height="{FONT}" color="{colour}"/></svg></g>'
@@ -421,20 +425,6 @@ def _overlay(spans: list[Span], over: Span) -> list[Span]:
             out.append(Span(over.end, span.end, span.kind, span.title))
     out.append(over)
     return sorted(out, key=lambda s: (s.start, s.end))
-
-
-EVENT_WORDS = {
-    "circle-check": "decision: OK",
-    "flame": "decision: FIRING",
-    "mail": "delivered",
-    "circle-x": "removed",
-    "snowflake": "quarantined",
-    "bell-off": "delivery failing",
-    "rotate-ccw": "delivery restored",
-    "server": "HA leader change",
-}
-"""Each event icon's word, for the strip's legend; a decision's icon is its
-state's (page_parts.STATE_ICONS), so a state not listed here reads "decision"."""
 
 
 def events(

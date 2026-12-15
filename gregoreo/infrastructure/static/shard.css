@@ -209,13 +209,6 @@ svg.strip.lane { display: block; width: 100%; height: 16px; }
 .card h2 { margin: 0 0 4px; }
 .card .v { overflow-wrap: anywhere; }
 .card .v.no { color: var(--orange); font-weight: bold; }
-/* The strip's legend: its states, then its events. An item never breaks
-   inside itself, so a phone wraps whole items; items stand 16 px apart
-   (over three times an icon's .35em from its word: an icon reads as its
-   own word's, not the one before), the two groups 32 px. */
-.legend { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 4px 0; }
-[data-legend-group] { display: flex; flex-wrap: wrap; gap: 6px 16px; }
-[data-legend-group] [data-icon] { white-space: nowrap; }
 /* Two layouts of one picture (a chart, its strip, a marble diagram): the
    phone's drawn for 343 px, its text 11 px; the wide one from 720 px. */
 .wide { display: none; }
@@ -254,12 +247,24 @@ button {
      (view-transition-name, from its data-key), and htmx runs a board
      delta as a view transition. The page itself (the root) neither fades
      nor cross-fades: on load, and on every delta, only named rows move.
-   - A banner that opens slides in; one that closes collapses out. */
+   - A banner that opens slides in; one that closes collapses out.
+   - Where a link lands flashes once, the one flash a load may run: the
+     reader asked for that row by following the link. */
 @keyframes changed {
   from { background: var(--grey); }
   to { background: transparent; }
 }
 [data-changed] { animation: changed 1.2s ease-out; }
+/* Where a link lands (#problems, a fact's row): outlined, and flashed once as
+   a changed row is, so a reader sees which row the link meant; the outline
+   stays, the flash goes under reduced motion (the block below). It stops
+   48 px below the top, never under the header's line when scrolled to. */
+:target {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+  animation: changed 1.2s ease-out;
+  scroll-margin-top: 48px;
+}
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
 .banner { view-transition-class: banner; }
 ::view-transition-new(*.banner):only-child { animation: slide-in .25s ease-out both; }
