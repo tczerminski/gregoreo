@@ -29,7 +29,9 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.checks import CheckState
 from gregoreo.domain.checks.base import CODE_STATE, STATE_CODE
+from gregoreo.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.domain.ha import HaConfig
+from gregoreo.infrastructure import decision_codec
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 
 
@@ -144,6 +146,10 @@ class EntryType(IntEnum):
     # type, so it shares the record, the CRC and the sync of the sample it
     # lets in.
     HA_LEADER_CHANGED = 2
+    # A check's decisions, right after the sample that caused them, in the
+    # canonical order (decision_codec.py, docs/adr/0049).
+    SERIES_PHASE_CHANGED = 3
+    ALERT_CHANGED = 4
 
 
 # Inside an EVENTS payload, entries follow each other: TYPE u8, then the entry.
@@ -322,11 +328,17 @@ class Encoded:
 # TenantLog.
 
 
-def encode_events(events: Sequence[DomainEvent]) -> Encoded:
-    """Encode the events of one sample, or raise ValueError if they can't be."""
+def encode_events(events: Sequence[DomainEvent | Decision]) -> Encoded:
+    """Encode the events of one sample, or raise ValueError if they can't be.
+
+    A decision follows its sample in the same list, in the canonical order
+    (decision_codec.CanonicalOrder), and gets BACK, its distance in bytes
+    from that sample's entry. One list may hold several units.
+    """
     parts, offsets, size = [], [], 0
+    order = decision_codec.CanonicalOrder(ValueError)
     for event in events:
-        entry = _encode_entry(event)
+        entry = _encode_entry(event, order.place(event, size))
         offsets.append(size)
         parts.append(entry)
         size += len(entry)
@@ -837,7 +849,7 @@ def decode_series_dropped(payload: bytes) -> SeriesDropped:
         raise WalCorrupted(f"drop record not as we write them: {error}") from None
 
 
-def _encode_entry(event: DomainEvent) -> bytes:
+def _encode_entry(event: DomainEvent | Decision, back: int | None) -> bytes:
     match event:
         case SampleAppended(series_id, Sample(timestamp, value)):
             try:
@@ -849,6 +861,10 @@ def _encode_entry(event: DomainEvent) -> bytes:
             return _U8.pack(EntryType.DEFINITION) + encode_definition(series_id, labels)
         case HaLeaderChanged():
             return _U8.pack(EntryType.HA_LEADER_CHANGED) + encode_ha_leader_changed(event)
+        case SeriesPhaseChanged():
+            return _U8.pack(EntryType.SERIES_PHASE_CHANGED) + decision_codec.encode(event, back)
+        case AlertChanged():
+            return _U8.pack(EntryType.ALERT_CHANGED) + decision_codec.encode(event, back)
     raise TypeError(f"unsupported event {event!r}")
 
 
@@ -994,26 +1010,56 @@ def decode_record(lsn: int, rtype: int, payload: bytes) -> Iterator[Recorded[Dom
             base, pos = lsn + HEADER_SIZE, 0
             if not payload:
                 raise WalCorrupted("empty events record")
+            order = decision_codec.CanonicalOrder(WalCorrupted)
             while pos < len(payload):
                 entry_lsn = base + pos
-                (etype,) = _U8.unpack_from(payload, pos)
-                pos += _U8.size
-                match etype:
-                    case EntryType.SAMPLE:
-                        if pos + _SAMPLE.size > len(payload):
-                            raise WalCorrupted("truncated sample")
-                        series_id, timestamp, value = _SAMPLE.unpack_from(payload, pos)
-                        pos += _SAMPLE.size
-                        event = SampleAppended(SeriesId(series_id), Sample(timestamp, value))
-                    case EntryType.DEFINITION:
-                        event, pos = decode_definition(payload, pos)
-                    case EntryType.HA_LEADER_CHANGED:
-                        event, pos = decode_ha_leader_changed(payload, pos)
-                    case _:
-                        raise WalCorrupted(f"unknown entry type {etype}")
-                yield Recorded(entry_lsn, event)
+                event, back, end = _decode_entry_at(payload, pos)
+                if order.place(event, pos) != back:
+                    raise WalCorrupted("decision BACK not on the start of its sample")
+                yield Recorded(entry_lsn, event, None if back is None else entry_lsn - back)
+                pos = end
         case _:
             raise WalCorrupted(f"unknown record type {rtype}")
+
+
+def _decode_entry_at(payload: bytes, pos: int) -> tuple[DomainEvent | Decision, int | None, int]:
+    """The entry at `pos`: its event, its BACK (None unless a decision), and
+    where it ends. Entry-level checks only; its place is the caller's."""
+    (etype,) = _U8.unpack_from(payload, pos)
+    pos += _U8.size
+    back = None
+    match etype:
+        case EntryType.SAMPLE:
+            if pos + _SAMPLE.size > len(payload):
+                raise WalCorrupted("truncated sample")
+            series_id, timestamp, value = _SAMPLE.unpack_from(payload, pos)
+            pos += _SAMPLE.size
+            event = SampleAppended(SeriesId(series_id), Sample(timestamp, value))
+        case EntryType.DEFINITION:
+            event, pos = decode_definition(payload, pos)
+        case EntryType.HA_LEADER_CHANGED:
+            event, pos = decode_ha_leader_changed(payload, pos)
+        case EntryType.SERIES_PHASE_CHANGED | EntryType.ALERT_CHANGED:
+            event, back, pos = decision_codec.decode(etype, payload, pos)
+        case _:
+            raise WalCorrupted(f"unknown entry type {etype}")
+    return event, back, pos
+
+
+def decode_entry(lsn: int, item: bytes) -> Recorded[DomainEvent | Decision]:
+    """One non-sample entry alone, TYPE byte included, at its own `lsn`: what
+    a `.col` stores outside its sample blocks. A decision's cause is `lsn -
+    BACK`. Only the entry-level checks apply: the record that placed it is
+    not at hand (a `.col` guards the pairing with its hashes instead).
+    WalCorrupted for no entry, a sample, more than one entry, or damage."""
+    if not item:
+        raise WalCorrupted("empty entry")
+    if item[0] == EntryType.SAMPLE:
+        raise WalCorrupted("a sample entry is not read alone")
+    event, back, end = _decode_entry_at(item, 0)
+    if end != len(item):
+        raise WalCorrupted("trailing bytes after an entry")
+    return Recorded(lsn, event, None if back is None else lsn - back)
 
 
 def encode_definition(series_id: SeriesId, labels: Labels) -> bytes:

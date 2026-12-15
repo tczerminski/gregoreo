@@ -125,6 +125,13 @@ stands for (ISO, `data-times` in ms). Ticks whose labels would overprint
 each other merge into one, which says its earliest decision, else the
 start, else the end. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-layout)
 
+**`BACK`.** The field of a *decision entry* that says how many bytes
+back its sample's entry starts: the decision's cause is its own LSN minus
+`BACK` (`Recorded.cause`). An offset, not the sample's LSN, so the entry
+stays small (u16) and still names its sample when read alone, as a `.col`
+reads it. Never 0; the record decoder refuses one that does not land on
+the nearest sample before it. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+
 **Backlog (compaction).** The closed segments, older than the newest closed
 one, that are still `.seg`: waiting to be compacted, oldest first. Normal
 for a moment after a roll; growing means a build keeps failing (see
@@ -161,6 +168,15 @@ the writer thread; it only reads.
 child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Canonical order (of a unit's decisions, `CanonicalOrder`).** The one
+order a sample's decisions are written in: right after the sample, by
+check identity `(check, version)` strictly ascending (code-point order),
+and for one identity the phase change, then its alert change if the alert
+moved. It starts again at each sample. The encoder (`encode_events`)
+refuses a list out of it with `ValueError`, the decoder (`decode_record`)
+refuses a record out of it as `WalCorrupted`: the same decisions are
+always the same bytes. → [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
 
 **Canonical validator (planned).** The part of `ingest` that takes bytes
 claiming to be the canonical form of a check definition and accepts or
@@ -421,6 +437,22 @@ them in the order they were made (per sample, the phase change and then
 the alert change it caused; per drop, one closing per series in ID order).
 It is an outbox of its own, apart from `drain()`, which hands the
 notifier its *alert transitions*. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py), [`checks/base.py`](../gregoreo/domain/checks/base.py)
+
+**Decision entry (`EntryType.SERIES_PHASE_CHANGED` = 3,
+`EntryType.ALERT_CHANGED` = 4).** A *decision* a sample caused, written
+as an entry of that sample's EVENTS record, after the sample, so the two
+are durable together or not at all. It holds `BACK`, the series, the
+moved phases or alert states (explicit codes), the window for a phase
+change, the check's name and version, and the group for an alert change.
+A drop's closings and a config's announcements are not entries.
+→ [`decision_codec.py`](../gregoreo/infrastructure/decision_codec.py)
+
+**`decode_entry`.** Reads one non-sample entry alone, its TYPE byte
+included, at the entry's own LSN: what a `.col` keeps outside its sample
+blocks. Only the entry-level checks apply (the transition table, the
+window, the alert pair, the strings, no trailing bytes); the place in a
+record is checked by `decode_record`. A sample, no entry or two entries
+are refused. → [`event_log.py`](../gregoreo/infrastructure/event_log.py)
 
 **Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
 dot on an alert's chart, since a dot is an event: FIRED, RESOLVED,

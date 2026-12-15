@@ -446,9 +446,24 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   Since one check type (2026-12-13, ADR [0043](adr/0043-one-check-type.md):
   the threshold state carries a sample count) the snapshot is version 5, so
   a version-4 log is refused the same way ("unknown snapshot version 4").
+  Since decisions are entries of their sample's record the snapshot is
+  version 6, and a version-5 log is refused ("unknown snapshot version 5"),
+  though no section of the snapshot changed: read without the number, such
+  a log would replay with every decision decided but not recorded.
 - **What to do:** start such a tenant from an empty data directory.
 - **Where:** `snapshot_codec._VERSION`, ADR [0042](adr/0042-local-recovery.md)
   ("Older logs are refused").
+
+### A decision entry read alone trusts its `BACK`
+
+- **You might expect:** every decoder of a decision entry checks that its
+  `BACK` lands on its sample.
+- **What happens:** only `decode_record`, which has the whole record, checks
+  it. `decode_entry` reads one entry without its neighbours (as a `.col`
+  stores non-sample entries), so a `BACK` one byte off decodes, to a cause
+  one byte off. The pairing there is guarded by the `.col`'s physical hash
+  and `expand`'s chain hash instead.
+- **Where:** `event_log.decode_entry`, `decision_codec.py`.
 
 ### A compaction cancelled by retention answers False, not an error
 
