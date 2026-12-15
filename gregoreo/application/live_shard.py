@@ -410,8 +410,8 @@ class LiveShard:
         with self._lock:
             return check(self._explorer.view, name, self._explorer.definition)
 
-    def owed_episodes(self, name: str) -> set[int]:
-        """The opening LSNs of the check's episodes with a notification owed."""
+    def owed_episodes(self, name: str) -> set[tuple[str, int]]:
+        """The check's episodes with a notification owed: (group key, opening LSN)."""
         with self._lock:
             return self._explorer.view.owed_episodes(name)
 

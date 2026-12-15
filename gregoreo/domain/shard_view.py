@@ -152,9 +152,9 @@ def _name(identity: str) -> str:
     return identity.rpartition("@")[0]
 
 
-def _owed_key(episode: EpisodeRecord, version: str, lsn: int) -> tuple[str, str, int, str, int]:
-    """A notification owed: its episode's address, its decision's version and LSN."""
-    return (episode.check, episode.key, episode.opening_lsn, version, lsn)
+type _Notice = tuple[str, str, Labels | None, int]
+"""A notification, as ingest sends it and a Delivery names it: (check,
+version, group, LSN); a removal's closing has no group (None)."""
 
 
 class ShardView:
@@ -194,15 +194,18 @@ class ShardView:
         self._last_config: Held | None = None
         # The episodes whose delivery failed since the last DeliveryRestored.
         self._failing: list[EpisodeRecord] = []
-        # Each decision an episode holds, in LSN order: (LSN, version, episodes).
-        self._decided_in_order: list[tuple[int, str, list[EpisodeRecord]]] = []
+        # Each notification a decision made, in LSN order: (LSN, notification,
+        # the episodes it tells of).
+        self._decided_in_order: list[tuple[int, _Notice, list[EpisodeRecord]]] = []
         # While delivery fails (from the failing decision's LSN, `_owed_from`):
-        # each (episode, version, decision LSN) at or after it with no delivery.
-        # Kept as the fold goes, so the board's count costs O(1) per entry.
-        # Options were counting at each answer (every episode's decisions,
-        # per delta) or this: a set that changes with the entries that move
-        # it, a tail of decisions read once when delivery starts failing.
-        self._owed: set[tuple[str, str, int, str, int]] = set()
+        # each notification at or after it with no delivery, with the episodes
+        # it tells of. Kept as the fold goes, so the board's count costs O(1)
+        # per entry. Options were counting at each answer (every episode's
+        # decisions, per delta) or this: a map that changes with the entries
+        # that move it, a tail of decisions read once when delivery starts
+        # failing. Its keys are ingest's own notifications, not episodes: its
+        # size is the number `/status` says is pending.
+        self._owed: dict[_Notice, list[EpisodeRecord]] = {}
         self._owed_from: int | None = None
         self._timeline: list[_Placed] = []
 
@@ -271,7 +274,7 @@ class ShardView:
                 for episode in self._failing:
                     episode.facts.append(held)
                 self._failing = []
-                self._owed, self._owed_from = set(), None
+                self._owed, self._owed_from = {}, None
                 self._place(entry)
             case _:
                 # Drops, retention, compaction, HA config, and a Delivered of
@@ -366,7 +369,7 @@ class ShardView:
             episode.closing_lsn, episode.closed_by = entry.lsn, "drop" if dropped else "sample"
         episode.facts.append(self._held(entry))
         self._decisions[(name, entry.version, group, entry.lsn)] = episode
-        self._decision(entry.lsn, entry.version, [episode])
+        self._decision(entry.lsn, (name, entry.version, group, entry.lsn), [episode])
 
     def _unhold(self, episode: EpisodeRecord) -> None:
         """Take an open episode out of its identity's: it closes, or moves to another."""
@@ -392,36 +395,41 @@ class ShardView:
             episode.facts.append(self._last_config)
             episode.facts.append(held)
         self._removals[(entry.check, entry.version, entry.lsn)] = closed
-        self._decision(entry.lsn, entry.version, closed)
+        # One closing notice per identity, whatever it closed (none at all
+        # when nothing was open), as ingest sends it.
+        self._decision(entry.lsn, (entry.check, entry.version, None, entry.lsn), closed)
 
-    def _decision(self, lsn: int, version: str, episodes: list[EpisodeRecord]) -> None:
-        """A decision held in `episodes`: owed at once while delivery fails (no
-        delivery can come before its decision)."""
-        self._decided_in_order.append((lsn, version, episodes))
+    def _decision(self, lsn: int, notice: _Notice, episodes: list[EpisodeRecord]) -> None:
+        """A notification a decision made, telling of `episodes`: owed at once
+        while delivery fails (no delivery can come before its decision)."""
+        self._decided_in_order.append((lsn, notice, episodes))
         if self._owed_from is not None:
-            self._owed.update(_owed_key(e, version, lsn) for e in episodes)
+            self._owe(notice, episodes)
+
+    def _owe(self, notice: _Notice, episodes: list[EpisodeRecord]) -> None:
+        # Mirrors ingest's own rule (TimeSeriesStore.__init__, where it rebuilds `_pending`):
+        # a removal's closing supersedes every earlier decision of its
+        # identity, owed or not, so only the closing stays owed. Options were
+        # owing every decision still (the banner then counts notices ingest
+        # will never send: 4 where `/status` says 1) or this. O(owed), once
+        # per removal: removals come only with a config, at a start.
+        check, version, group, _ = notice
+        if group is None:
+            for superseded in [n for n in self._owed if n[:2] == (check, version)]:
+                del self._owed[superseded]
+        self._owed[notice] = episodes
 
     def _start_owing(self, from_lsn: int) -> None:
-        """Delivery failed at the decision at `from_lsn`: every decision since,
-        with no delivery, is owed (evidence.py's `blocked_by`, per episode)."""
+        """Delivery failed at the decision at `from_lsn`: every notification
+        since, with no delivery, is owed (evidence.py's `blocked_by`, per
+        episode). The deliveries so far are read once, here, per outage."""
         self._owed_from = from_lsn
         start = bisect_left(self._decided_in_order, from_lsn, key=lambda d: d[0])
-        self._owed.update(
-            _owed_key(episode, version, lsn)
-            for lsn, version, episodes in self._decided_in_order[start:]
-            for episode in episodes
-            if not self._told(episode, version, lsn)
-        )
-
-    @staticmethod
-    def _told(episode: EpisodeRecord, version: str, lsn: int) -> bool:
-        """Whether a delivery of the episode acknowledged the decision."""
-        return any(
-            (d.version, d.lsn) == (version, lsn)
-            for held in episode.deliveries
-            if isinstance(held.entry, DeliveredEntry)
-            for d in held.entry.delivered.deliveries
-        )
+        told = {identity[:4] for identity in self._delivered}
+        for _, (check, version, group, lsn), episodes in self._decided_in_order[start:]:
+            # A Delivery names (check, version, group, LSN), in that order.
+            if (check, version, group, lsn) not in told:
+                self._owe((check, version, group, lsn), episodes)
 
     def _delivered_entry(self, entry: DeliveredEntry) -> None:
         for delivery in entry.delivered.deliveries:
@@ -459,7 +467,7 @@ class ShardView:
         held = [self._held(own) for _ in episodes]
         for episode, one in zip(episodes, held, strict=True):
             episode.deliveries.append(one)
-            self._owed.discard(_owed_key(episode, delivery.version, delivery.lsn))
+        self._owed.pop((delivery.check, delivery.version, delivery.group, delivery.lsn), None)
         if not episodes:
             # No decision of it in the audit (a subscribed check's), or a
             # removal that closed nothing: the check's, labelled by being here.
@@ -530,14 +538,21 @@ class ShardView:
         return self._problems.open()
 
     def owed(self) -> int:
-        """The notifications owed while delivery fails: the decisions, per
-        episode, at or after the failing one's LSN with no delivery (the sum
-        of every episode's `blocked_by`); 0 while delivery works."""
+        """The notifications owed while delivery fails: those at or after the
+        failing one's LSN with no delivery, a removal's closing superseding
+        its identity's earlier ones (ingest's pending count); 0 while
+        delivery works."""
         return len(self._owed)
 
-    def owed_episodes(self, check: str) -> set[int]:
-        """The opening LSNs of `check`'s episodes with a notification owed."""
-        return {opening for name, _, opening, _, _ in self._owed if name == check}
+    def owed_episodes(self, check: str) -> set[tuple[str, int]]:
+        """`check`'s episodes a notification owed tells of, each by its group
+        key and opening LSN (two groups' episodes can open at one LSN)."""
+        return {
+            (episode.key, episode.opening_lsn)
+            for (name, *_), episodes in self._owed.items()
+            if name == check
+            for episode in episodes
+        }
 
     def timeline(self, before: int | None, limit: int) -> list[AuditEntry]:
         """Up to `limit` timeline facts with a SOURCE_LSN below `before` (all with

@@ -828,8 +828,9 @@ a claim of absence made from a read known to be incomplete. So a held
 series read in doubt carries its note, and the page shows it.
 
 **Notifications owed.** A failing delivery's banner counts the
-notifications owed: every decision at or after the failing one that no
-delivery has acknowledged, over open and closed episodes alike. It was
+notifications owed: every notification at or after the failing one that
+no delivery has acknowledged, over open and closed episodes alike, as
+`ingest` counts them. It was
 the open alerts not notified, which after an unnotified resolve read
 "0 not notified" while two notifications (the FIRING and the OK) had
 never gone out: the rows on screen were the wrong population. The view
@@ -837,11 +838,18 @@ keeps the set as it folds (`ShardView.owed`): started at the first
 `DeliveryFailing` from the decisions after its LSN not delivered, added
 to by each decision while it fails, a delivery taking its own out, and
 `DeliveryRestored` clearing it, so a delta stays O(1) and never scans
-every episode. It equals the sum of the episodes' owed decisions and
-`ingest`'s own pending count, held by a differential test against
-`/status`. A check page's episode whose decision is owed carries "not
-sent ✗", a resolved one too. The cost: one tuple per owed decision held
-while a delivery fails, as `ingest` holds them.
+every episode. It is `ingest`'s own pending count, held by a
+differential test against `/status`, because it follows `ingest`'s rule
+for what it will send: a removed identity's closing (one notice per
+identity, whatever it closed, even nothing) supersedes every earlier
+decision of that identity, owed or not, so after a check is removed or
+its version changes during an outage only the closing is owed. So it is
+not the sum of the episodes' `blocked_by`, which still names a closed
+episode's untold decisions. A check page's episode a notification owed
+tells of carries "not sent ✗", a resolved one too; episodes are told
+apart by group and opening LSN, since two groups' episodes can open at
+one LSN. The cost: one entry per owed notification held while a
+delivery fails, as `ingest` holds them.
 
 **Durations: FIRING only, on the data clock.** An open alert's row and a
 check page's episode say how long it fired (`firing 4 min so far`,

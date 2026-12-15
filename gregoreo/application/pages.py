@@ -447,13 +447,13 @@ def _each(closed: list[Json]) -> str:
     return f'<div class="lasted">each {esc(said)}</div>' if said else ""
 
 
-def _episodes(check: Json, owed: Collection[int], newest: int | None) -> str:
+def _episodes(check: Json, owed: Collection[tuple[str, int]], newest: int | None) -> str:
     """Open episodes first, then each series' closed ones, newest first; a run
     of EPISODE_RUN or more of one series is one line that opens to them all."""
     frozen = check["section"] == "quarantined"
 
     def row(e: Json) -> str:
-        return _episode(check, e, frozen, e["opened"]["lsn"] in owed, newest)
+        return _episode(check, e, frozen, (e["group_key"], e["opened"]["lsn"]) in owed, newest)
 
     items = [row(e) for e in check["episodes"] if e["closed"] is None]
     for group, episodes in groups(check):
@@ -501,14 +501,14 @@ def check_page(
     assets: Assets = BARE,
     *,
     newest: int | None = None,
-    owed: Collection[int] = frozenset(),
+    owed: Collection[tuple[str, int]] = frozenset(),
 ) -> str:
     """A check: its state, its series, its episodes, its definitions and its own
     facts, newest first (each with its id, `f-LSN`, which the shard page's
     quarantine banner links to). `newest`: the newest sample time the log
     holds, where the series' ages and open episodes' FIRING end (left out:
     the check's own last data-time edge, and no FIRING for an open one).
-    `owed`: the opening LSNs of its episodes with a decision owed (the
+    `owed`: (group key, opening LSN) of its episodes with a decision owed (the
     view's `owed_episodes`), each marked not sent."""
     state, count = check_state(check)
     runs = check["live_identity"] or "no config runs it"

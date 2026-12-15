@@ -913,6 +913,23 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `open_alerts` in `gregoreo/application/fragments.py`, `_episode` in
   `gregoreo/application/pages.py`.
 
+### After a removal, the owed count is smaller than the decisions waiting
+
+- **You might expect:** the banner's "N notifications owed" to be the sum
+  of the decisions each alert page says wait behind the failing delivery.
+- **What happens:** when a check is removed, or its version changes, while
+  delivery fails, the banner counts one closing notice for that identity,
+  however many of its decisions waited (and one even when nothing was
+  open). An alert page's `blocked_by` still names the closed episode's
+  untold decisions.
+- **Why:** the count is `ingest`'s own pending count: a closing supersedes
+  every earlier decision of its identity, owed or not, so `ingest` will
+  send only the closing. Counting the superseded ones would promise
+  notifications that never go out.
+- **Where:** `ShardView._owe` in `gregoreo/domain/shard_view.py`; the rule
+  it mirrors, where `TimeSeriesStore.__init__` rebuilds `_pending` in
+  `gregoreo/application/store.py`.
+
 ### A check named `.` or `..` is linked by query, not by path
 
 - **You might expect:** `/checks/..` for a check named `..`.

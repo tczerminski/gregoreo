@@ -673,12 +673,14 @@ in the state now: always visible after any length of history, and the
 same state as the row's badge.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
-**Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: a
-decision at or after a failing delivery's LSN that no delivery has
-acknowledged, in an open or a closed episode. The view keeps the set as
-it folds (cleared by `DeliveryRestored`); the failing delivery's banner
-counts it (`N notifications owed`, `data-owed`), a check page's episode
-holding one says "not sent ✗". It equals `ingest`'s own pending count.
+**Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: one
+at or after a failing delivery's LSN that no delivery has acknowledged,
+in an open or a closed episode, counted by `ingest`'s rule: a removed
+identity's single closing notice supersedes its earlier decisions. The
+view keeps them as it folds (cleared by `DeliveryRestored`); the failing
+delivery's banner counts them (`N notifications owed`, `data-owed`), a
+check page's episode one tells of says "not sent ✗". It equals `ingest`'s
+own pending count, not the sum of the episodes' `blocked_by`.
 → `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **One alert per check (`independent_by`).** A check evaluates each series on
