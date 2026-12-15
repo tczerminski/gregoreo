@@ -281,7 +281,7 @@ def _who_knows(evidence: Json, page: str) -> str:
     if blocked is not None:
         first = next(row for row in evidence["facts"] if row["lsn"] in blocked["decisions"])
         told.append(
-            f'<div class="v no">{icon("x")}not sent ✗ {time_html(first["at"], first["clock"])}'
+            f'<div class="v no">not sent ✗ {time_html(first["at"], first["clock"])}'
             f' · <a href="{esc(page)}#d-{esc(first["lsn"])}">LSN {esc(blocked["fact"])}</a></div>'
         )
     body = "".join(told) or f'<div class="v">{icon("bell-off")}nobody</div>'
