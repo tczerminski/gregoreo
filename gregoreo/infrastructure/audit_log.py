@@ -85,6 +85,8 @@ from gregoreo.domain.checks.base import (
     CheckRemoved,
 )
 from gregoreo.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
+from gregoreo.domain.checks.phases import edge_of
+from gregoreo.infrastructure.decision_codec import _CROSSING
 from gregoreo.infrastructure.event_log import (
     _CODE_REASON,
     _REASON_CODE,
@@ -608,6 +610,25 @@ def _caused(decision: AuditEntry, fact: AuditEntry | None) -> bool:
     return isinstance(fact, TtlDropEntry) and decision.drop.reason is DropReason.TTL
 
 
+def _phased(entry: AuditEntry, previous: AuditEntry | None) -> bool:
+    """Whether a sample's alert transition comes right after its series' phase
+    entry, of its identity, crossing FIRING the same way (anything else: True).
+
+    The store audits a sample's decisions as the WAL records them (docs/adr/0049),
+    where the decoder holds an alert change to the phase change before it, so a
+    transition without one is damage. A drop's or a config's transition is
+    derived and needs none."""
+    if not (isinstance(entry, TransitionEntry) and entry.sample is not None):
+        return True
+    return (
+        isinstance(previous, PhaseEntry)
+        and (previous.lsn, previous.check, previous.version, previous.series)
+        == (entry.lsn, entry.check, entry.version, entry.sample.labels)
+        and _CROSSING.get(edge_of(previous.from_phase, previous.to_phase, previous.cause))
+        == (entry.from_state, entry.to_state)
+    )
+
+
 class AuditScanner:
     """Reads AUDIT records in file order into entries, refusing what we never write.
 
@@ -629,6 +650,7 @@ class AuditScanner:
         self._parts: list[bytes] = []
         self._lsn, self._rank = -1, (0,)
         self._fact: AuditEntry | None = None
+        self._previous: AuditEntry | None = None
 
     def feed(self, record_lsn: int, rtype: int, payload: bytes) -> list[AuditEntry]:
         """The entries of the write this record completes, if it does."""
@@ -667,6 +689,9 @@ class AuditScanner:
             raise WalCorrupted(
                 f"an audit decision at LSN {entry.lsn} without the record that caused it"
             )
+        if not _phased(entry, self._previous):
+            raise WalCorrupted(f"an alert transition at LSN {entry.lsn} without its phase entry")
+        self._previous = entry
 
 
 class AuditLog:

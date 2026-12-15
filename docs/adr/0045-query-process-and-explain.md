@@ -296,7 +296,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
 
 ```json
 {
-  "lsn": 685,
+  "lsn": 879,
   "check": "hot",
   "version": "a55873965d14cdb5",
   "identity": "hot@a55873965d14cdb5",
@@ -347,7 +347,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     ]
   },
   "closed": {
-    "lsn": 660,
+    "lsn": 757,
     "at": 1765000120000,
     "clock": "data",
     "cause": "sample",
@@ -375,7 +375,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
       "role": "cause",
       "position": {
         "offset": 100,
-        "index": 0
+        "index": 1
       },
       "identity": "hot@7f64dff54d058d02",
       "from": "ok",
@@ -395,12 +395,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "config_applied",
-      "lsn": 408,
+      "lsn": 505,
       "at": 1765000060000,
       "clock": "wall",
       "role": "cause",
       "position": {
-        "offset": 341,
+        "offset": 438,
         "index": 0
       },
       "sha": "",
@@ -416,12 +416,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "check_removed",
-      "lsn": 408,
+      "lsn": 505,
       "at": null,
       "clock": null,
       "role": "cause",
       "position": {
-        "offset": 341,
+        "offset": 438,
         "index": 1
       },
       "identity": "hot@7f64dff54d058d02",
@@ -429,12 +429,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "transition",
-      "lsn": 408,
+      "lsn": 505,
       "at": 1765000000000,
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 341,
+        "offset": 438,
         "index": 2
       },
       "identity": "hot@a55873965d14cdb5",
@@ -446,13 +446,13 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     },
     {
       "kind": "transition",
-      "lsn": 660,
+      "lsn": 757,
       "at": 1765000120000,
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 700,
-        "index": 0
+        "offset": 797,
+        "index": 1
       },
       "identity": "hot@a55873965d14cdb5",
       "from": "firing",
@@ -473,11 +473,11 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
   ],
   "deliveries": [
     {
-      "lsn": 296,
+      "lsn": 393,
       "at": 1765000000000,
       "clock": "wall",
       "position": {
-        "offset": 215,
+        "offset": 312,
         "index": 0
       },
       "also_at": [],
@@ -490,55 +490,55 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
       "reference": "ref-271"
     },
     {
-      "lsn": 461,
+      "lsn": 558,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 504,
+        "offset": 601,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 408,
+      "decision_lsn": 505,
       "identity": "hot@7f64dff54d058d02",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-408"
+      "reference": "ref-505"
     },
     {
-      "lsn": 461,
+      "lsn": 558,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 504,
+        "offset": 601,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 408,
+      "decision_lsn": 505,
       "identity": "hot@a55873965d14cdb5",
       "state": "firing",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-408"
+      "reference": "ref-505"
     },
     {
-      "lsn": 685,
+      "lsn": 879,
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 815,
+        "offset": 1009,
         "index": 0
       },
       "also_at": [],
-      "decision_lsn": 660,
+      "decision_lsn": 757,
       "identity": "hot@a55873965d14cdb5",
       "state": "ok",
       "recipient": "alice",
       "channel": "slack",
       "target": "#ops",
-      "reference": "ref-660"
+      "reference": "ref-757"
     }
   ],
   "pending": "recorded from the next release"

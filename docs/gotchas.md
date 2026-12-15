@@ -202,6 +202,65 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   problem.
 - **Where:** ADR [0007](adr/0007-quarantine.md), [0038](adr/0038-problems-are-facts.md).
 
+### A check's `evaluate` runs twice per sample live, once on replay
+
+- **You might expect:** each sample evaluated once by each check that
+  tracks its series.
+- **What happens:** live, a check decides each sample twice: once on the
+  side before the batch is written (`Deciding`, through its `CheckBatch`),
+  so the decisions go into the sample's record, and once in `apply`, after
+  the record is durable. Replay evaluates once. A NaN, or a series the
+  check doesn't track, reaches no `evaluate` either way.
+- **Why:** the check may change only once the record is durable, and its
+  decisions must be in that record. Options were a second record for the
+  decisions (one more sync per batch, and a crash between the two leaves
+  samples without them) or committing the tentative state (a second path
+  that changes a check). A constant factor in the reference; counted as
+  operations, never timed.
+- **Where:** `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A check that raises only while deciding is quarantined at that sample
+
+- **You might expect:** a check is quarantined only when its `apply` raises.
+- **What happens:** a check whose tentative `decide` raises at a sample
+  records nothing from that sample on in its batch, and once the sample is
+  durable it is quarantined there, its fact naming the sample, as if
+  `apply` had raised. Its decisions recorded for earlier samples of the
+  batch stay. If the log refuses that sample, nothing is quarantined:
+  nothing of it happened. The check stays silent for the rest of that
+  batch all the same.
+- **Why:** the earlier decisions came from a state still trusted, and a
+  replay reproduces them, then stops the check at the same sample.
+- **Where:** `Deciding` in `gregoreo/application/deciding.py`,
+  `append_batch` in `gregoreo/application/store.py`.
+
+### A start whose replay decides other than the log recorded stops
+
+- **You might expect:** a replay rebuilds a check's decisions and goes on.
+- **What happens:** replay holds every sample's recorded decisions to what
+  the check decides again, in order (`DecisionLedger`). A difference stops
+  the start with an `AssertionError`, before it has written anything, so
+  the data directory is left as found. A release that changes what
+  `evaluate` decides without changing the check's definition (and so its
+  identity) does exactly that.
+- **Why:** a check that doesn't reproduce its own record can't be trusted.
+  Quarantining that check as a fact, instead of stopping, is the decided
+  next step.
+- **Where:** ADR [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A check coming back is held to the record only from its config on
+
+- **You might expect:** every applied identity's replayed decisions are
+  compared with the recorded ones.
+- **What happens:** an identity a `ConfigApplied` left out and a later one
+  brought back (or whose quarantine a `ConfigApplied` closed) warms up over
+  the hot tail and may decide where the record holds nothing of it. Its
+  decisions are compared only past the last `ConfigApplied` that left it
+  out. A check warming up, held until its snapshot, before the hot tail or
+  quarantined is not compared at all.
+- **Where:** `compared` in `gregoreo/application/deciding.py`.
+
 ## Delivery
 
 ### A notification can arrive twice
@@ -695,6 +754,43 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   to an entry that encodes back to other bytes.
 - **Where:** `PhaseEntry` in `gregoreo/domain/audit.py`,
   `encode_phase_body` in `gregoreo/infrastructure/phase_entry_codec.py`.
+
+### A sample's unit can be too big for a record, though the sample fits
+
+- **You might expect:** a sample whose definition fits a record is
+  written.
+- **What happens:** a sample's decisions are part of its unit, and a unit
+  never spans records. A new series with very long labels that fires at
+  once (its definition, the sample, the phase change and an alert change
+  naming a long group) can pass 64 KiB: the sample is refused as
+  unencodable, and nothing of it is written or decided. The same series'
+  next sample, deciding nothing, fits.
+- **Where:** `encode_events` in `gregoreo/infrastructure/event_log.py`,
+  `admit` in `gregoreo/application/admission.py`.
+
+### A dropped series' phase closing is in the audit, not in the WAL
+
+- **You might expect:** every `SeriesPhaseChanged` the audit holds to be an
+  entry of the WAL.
+- **What happens:** only a sample's decisions are recorded. A drop's
+  closings (`cause = series_dropped`), like its alert closings, are derived
+  at the drop's LSN, audited in the drop's write, and derived again by a
+  start that lost that write.
+- **Where:** `closings` in `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### The WAL and the audit order one sample's decisions differently
+
+- **You might expect:** a sample's decisions in the same order in both
+  logs.
+- **What happens:** the WAL orders them by `(check, version)`, the audit by
+  the identity string `check@version`. They differ for names one of which
+  extends the other: `"a" < "a-b"`, but `"a-b@…" < "a@…"`, since `-` sorts
+  before `@`.
+- **Why:** each log's order was fixed by its own reader (the WAL's
+  `CanonicalOrder`, the audit's scanner); reusing the WAL's for the audit
+  would write an audit its own scanner refuses.
+- **Where:** `audit_order` in `gregoreo/application/deciding.py`.
 
 ## Operations
 

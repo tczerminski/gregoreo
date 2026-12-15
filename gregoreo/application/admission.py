@@ -2,9 +2,9 @@
 
 `admit` is the loop `TimeSeriesStore.append_batch` runs first: per sample,
 the empty-label guard, the HA decision, the registry's record (order,
-duplicates) and the log's encoder, with the undo each refusal needs. It
-writes nothing and applies nothing; `Admitted` is what the store then
-makes durable.
+duplicates), the checks' tentative decisions (docs/adr/0049) and the log's
+encoder, with the undo each refusal needs. It writes nothing and applies
+nothing; `Admitted` is what the store then makes durable.
 """
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -78,7 +78,9 @@ def admit(
     """Admit each sample of a batch, or refuse it, changing no state.
 
     `batch` and `ha` are the registry's and the leaders' batches, which
-    the caller discards or applies; `encode` is the log's encoder.
+    the caller discards or applies; `encode` is the log's encoder;
+    `decide` what the checks decide for a sample's events, written after
+    them in its unit, and `undo` its taking back (Deciding), None for none.
     """
     # docs/adr/0034. HA first, then the registry, per sample: the leader
     # decides which samples exist and strips the replica label, so the
@@ -136,11 +138,18 @@ def admit(
             continue
         if change is not None:
             events = [change, *events]
+        # Decided last, once nothing but the encoder can refuse the sample:
+        # its decisions are part of its unit, so a unit too big for a record
+        # with them refuses the sample, and the decisions are undone with it.
+        if decide is not None:
+            events = [*events, *decide(events, Labels.of(stripped))]
         try:
             encoded.append(encode(events))
         except ValueError as error:
             batch.undo()  # its definition must not be used by later samples
             ha.undo()  # nor its election or takeover
+            if undo is not None:
+                undo()  # nor its decisions
             rejected.append((index, error))
             continue
         # The sample as stored, which a change's audit entry carries as its

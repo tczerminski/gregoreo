@@ -69,6 +69,7 @@ from gregoreo.domain.audit import (
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     HaLeaderEntry,
+    PhaseEntry,
     TransitionEntry,
 )
 from gregoreo.domain.checks.base import Cause, CheckState
@@ -276,6 +277,13 @@ class ShardView:
                 self._failing = []
                 self._owed, self._owed_from = {}, None
                 self._place(entry)
+            case PhaseEntry():
+                # Not folded yet: a series' lifecycle is read from these once
+                # the view keeps it bounded per series (docs/adr/0049). Not
+                # placed on the timeline either: phase entries can come at
+                # sample rate, and a timeline row per edge is not the shard's
+                # story. The entry still takes its index in its write above.
+                pass
             case _:
                 # Drops, retention, compaction, HA config, and a Delivered of
                 # no deliveries (a round whose notifications nobody was to be

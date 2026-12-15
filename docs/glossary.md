@@ -25,10 +25,12 @@ same as the *hot tail*, which also includes the newest closed segment.
 
 **Admission (`admit`, `Admitted`).** What becomes of each sample of a batch
 before anything is written: refused (an empty label value, one HA label
-alone, out of order, too old, a conflict, unencodable), dropped as a
-non-leader's, a duplicate, or accepted with its events encoded. It writes
-and applies nothing, undoing what a refused sample decided; `Admitted` is
-what `append_batch` then makes durable.
+alone, an *out-of-order sample*, *too old*, a *sample conflict*,
+unencodable, its unit too big for a record), dropped as a non-leader's, a
+duplicate, or accepted with its events encoded, its *tentative decisions*
+(*deciding*) after it in its unit. It writes and applies nothing, undoing
+what a refused sample decided; `Admitted` is what `append_batch` then
+makes durable.
 → [`application/admission.py`](../gregoreo/application/admission.py)
 
 **Aggregating shard (planned).** A full shard whose input is facts that
@@ -48,8 +50,9 @@ went OK → FIRING or back, as the log records it. It holds the check, its
 version, the group, the series whose sample moved the alert, and the two
 states; no LSN and no sample, so the same decision made again on replay
 compares equal. The *alert transition* is the same decision as delivered,
-built from it. A drop's alert closing has none: it stays a derived
-`AlertTransition`. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
+built from it; the audit holds a sample's as the `TransitionEntry` made
+from the recorded one, not from the decision made again. A drop's alert
+closing has none: it stays a derived `AlertTransition`. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
 
 **Alert transition (`AlertTransition`).** A decision: an alert went OK →
 FIRING or back, at the LSN of the record that caused it (a sample, a
@@ -438,6 +441,17 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 [`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
 [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py)
 
+**Deciding (`Deciding`).** The write path's tentative side: per batch,
+each applied check's *check batch*, asked for a sample's decisions before
+the sample is written, so they go into its unit (`decide`), and taken
+back with a unit the log refuses (`undo`). A known series goes to the
+checks of its route, one defined in the batch to those that observe it.
+Decisions come out in the *canonical order*. A check whose `decide` raises
+is silent for the rest of the batch and quarantined at that sample once it
+is durable (`raised`); a refused sample quarantines nothing.
+→ [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
+[`application/deciding.py`](../gregoreo/application/deciding.py)
+
 **Decision (`Decision`, `SeriesCheck.decided()`).** What a check decided,
 as a domain event: a *series phase change* or an *alert change*
 (`type Decision = SeriesPhaseChanged | AlertChanged`). `decided()` drains
@@ -445,6 +459,18 @@ them in the order they were made (per sample, the phase change and then
 the alert change it caused; per drop, one closing per series in ID order).
 It is an outbox of its own, apart from `drain()`, which hands the
 notifier its *alert transitions*. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py), [`checks/base.py`](../gregoreo/domain/checks/base.py)
+
+**Decision ledger (`DecisionLedger`, `Mismatch`).** Holds a sample's
+recorded *decisions* to the ones `apply` just decided again, live and on
+replay: `applied` opens a sample with what each identity that applied it
+decided, `recorded` takes each decision entry after it, `close` ends the
+last. Compared in order, by `==`. A `Mismatch` is one difference: recorded
+but not decided again, decided again but not recorded, or both and unequal.
+Only identities whose history is continuous with the record's are held to
+it (applied, and past the last `ConfigApplied` that left them out). A
+mismatch stops the store for now (`refuse`, an `AssertionError`); a start
+meets it before it writes anything.
+→ [`application/deciding.py`](../gregoreo/application/deciding.py)
 
 **Decision entry (`EntryType.SERIES_PHASE_CHANGED` = 3,
 `EntryType.ALERT_CHANGED` = 4).** A *decision* a sample caused, written
@@ -942,6 +968,15 @@ in the state now: always visible after any length of history, and the
 same state as the row's badge.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
+**Out-of-order sample (`OutOfOrderSample`).** A sample not after its
+series' newest time (an earlier one of the same batch included) and at no
+time the series holds a sample at: refused, never written. At a time it
+holds, the sample is a duplicate (the same value) or a *sample conflict*.
+A resent sample no longer held (past the hot tail, past the TTL) is out of
+order too: it can no longer be told from a late one.
+→ [ADR 0033](adr/0033-remote-write-ingestion.md),
+[`domain/registry.py`](../gregoreo/domain/registry.py)
+
 **Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: one
 at or after a failing delivery's LSN that no delivery has acknowledged,
 in an open or a closed episode, counted by `ingest`'s rule: a removed
@@ -1223,6 +1258,13 @@ Not the decision's `cause` key (`sample`, `config`, `series_dropped`,
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
 
+**Sample conflict (`SampleConflict`).** A sample at a time its series
+holds a sample at, with another value: refused, naming both, never
+written. The same time and the same value (bit for bit) is a duplicate
+instead, accepted and written nowhere.
+→ [ADR 0033](adr/0033-remote-write-ingestion.md),
+[`domain/series.py`](../gregoreo/domain/series.py)
+
 **Samples per series per segment (`samples_per_series`, `measured_samples_per_series`, `full_measured_samples_per_series`).**
 How many samples one series has in one segment, and so the most one of its
 `.col` blocks can hold (at most `MAX_BLOCK_SAMPLES`). It is what decides a
@@ -1457,8 +1499,10 @@ learns that time passed with no data. → [docs/check-language.md](check-languag
 **Tentative decision.** A *decision* a *check batch* returns for a sample
 not yet durable, so it can be written in the same record as its sample.
 After the record is durable, `apply` decides the same one again and
-changes the check; a refused sample's tentative decisions are taken back
-with `undo`, and a discarded batch leaves nothing behind. → [`checks/batch.py`](../gregoreo/domain/checks/batch.py)
+changes the check, and the *decision ledger* holds the two to each other;
+a refused sample's tentative decisions are taken back with `undo`, and a
+discarded batch leaves nothing behind. *Deciding* asks each check for them.
+→ [`checks/batch.py`](../gregoreo/domain/checks/batch.py)
 
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`
@@ -1495,6 +1539,11 @@ checked against their bound every hour; `verify_log` runs at the end.
 **`TIMEOUT_S`.** How long (600 s) a build may run before its process is
 killed and the job given up; the segment stays a `.seg` and is retried
 after `RETRY_AFTER_S`. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Too old (`TooOld`).** A sample older than its tenant's TTL: refused at
+admission, since retention would delete it right away.
+→ [ADR 0029](adr/0029-retention-ttl-per-tenant.md),
+[`domain/series.py`](../gregoreo/domain/series.py)
 
 **Torn tail vs corruption.** A torn tail is a last record cut short by a
 crash mid-write: recovery cuts it off, since it was never acknowledged.

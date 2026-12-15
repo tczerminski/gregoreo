@@ -6,6 +6,14 @@ from types import MappingProxyType
 from typing import Any, Protocol
 
 from gregoreo.application.admission import BatchResult, admit
+from gregoreo.application.deciding import (
+    Deciding,
+    DecisionLedger,
+    audit_order,
+    closings,
+    compared,
+    refuse,
+)
 from gregoreo.application.delivery import Notifier, Silent, _identity, _order
 from gregoreo.config import Retention
 from gregoreo.domain import (
@@ -37,6 +45,7 @@ from gregoreo.domain import (
 )
 from gregoreo.domain.audit import DATA_EVENTS, Audited, AuditEntry, DecidingSample
 from gregoreo.domain.checks import (
+    AlertChanged,
     AlertTransition,
     Cause,
     Check,
@@ -44,6 +53,7 @@ from gregoreo.domain.checks import (
     MalformedState,
     Notification,
     SeriesCheck,
+    SeriesPhaseChanged,
 )
 from gregoreo.domain.ha import HaConfig, HaLeaders
 from gregoreo.domain.open_alerts import OpenAlerts
@@ -458,6 +468,12 @@ class TimeSeriesStore:
         # order: Problems has them, the others get them in order (_record).
         self._queued: list[Recorded[DomainEvent]] = []
         self._salvaged: list[AlertTransition] = []  # from quarantined checks, not yet drained
+        # docs/adr/0049. Recorded decisions held to those apply decides again,
+        # live and on replay (_dispatch), and the audit's entries the
+        # dispatches made of them and of a drop's phase closings, for the
+        # write's audit (_audit) or recovery's catch-up.
+        self._ledger = DecisionLedger()
+        self._made: list[Audited] = []
         # Series -> the projections its samples go to, in projection order.
         #
         # docs/adr/0011. Why route at all: handing every sample to every check and letting
@@ -534,7 +550,7 @@ class TimeSeriesStore:
         # check the log's read makes, to keep in step) or (c) deferring the
         # repairs (this): the log's reads stop at a torn tail until it is cut,
         # and it takes no write before.
-        self._facts, orphaned, removed = self._prepass(snapshot, recovered)
+        self._facts, orphaned, removed, self._left_out = self._prepass(snapshot, recovered)
         # Checks warm up from the hot tail (docs/adr/0040, "The hot tail": by
         # position, and a restart follows the same rule). A check warming up
         # here, one the snapshot has no section for, gets no sample older than
@@ -612,11 +628,14 @@ class TimeSeriesStore:
             self._obey(entry.lsn)
             # Before dispatch: a drop's labels are the registry's until then.
             # Anything not raw data, so an event type added later reaches
-            # the audit (and fails there without an encoder) by default.
+            # the audit (and fails there without an encoder) by default. But
+            # a recorded decision (the one entry with a cause): it is audited
+            # at its sample's LSN, by _dispatch (docs/adr/0049).
             if (
                 audited_to is not None
                 and entry.lsn > audited_to
                 and type(entry.event) not in DATA_EVENTS
+                and entry.cause is None
             ):
                 if isinstance(entry.event, HaLeaderChanged):
                     pending = len(facts)
@@ -640,9 +659,14 @@ class TimeSeriesStore:
                 cause = DecidingSample(labels, sample.sample.value)
                 facts[pending] = replace(facts[pending], sample=cause)
                 pending = None
+            # What the audit holds already (or there is none): not kept. An
+            # entry past audited_to whose cause is not, AuditLog.append skips.
+            if audited_to is None or entry.lsn <= audited_to:
+                self._made = []
         # The starts no entry reached: a segment holding no event yet (the
         # newest, right after a roll) is still one live rolled into.
         self._cross(starts, crossed, None)
+        refuse(*self._ledger.close())
         if held is not None:
             delivered, decided = self._restore(held)
         # The replay is over: every entry from here on is new, so past the
@@ -690,12 +714,8 @@ class TimeSeriesStore:
         if audited_to is None:
             self._log.audit([])
         else:
-            self._log.audit(
-                self._audit_order(
-                    facts,
-                    [n for n in decided if n.lsn > audited_to],
-                )
-            )
+            facts, self._made = [*facts, *self._made], []
+            self._log.audit(audit_order(facts, [n for n in decided if n.lsn > audited_to]))
         # A RetentionForced is written before its segment is deleted, so a
         # crash in between leaves segments it names: deleted now, whatever
         # the retention configured today, since the record says they went.
@@ -901,19 +921,28 @@ class TimeSeriesStore:
         # failing the batch, as Prometheus does, so one stale sample doesn't
         # lose a scrape. Per sample, what is written or refused, and why, is
         # admission's (application/admission.py).
-        admitted = admit(
-            samples, self._registry.batch(*self._bounds()), self._ha.batch(), self._log.encode
-        )
+        # docs/adr/0049. The applied checks decide each sample on the side
+        # first (Deciding), so its decisions are written in its unit.
+        deciding = Deciding([c for c in self._checks if c.identity in self._applied], self._routes)
+        registry, ha = self._registry.batch(*self._bounds()), self._ha.batch()
+        admitted = admit(samples, registry, ha, self._log.encode, deciding.decide, deciding.undo)
         lsns: list[int | None] = [None] * admitted.count
         if admitted.accepted:
             facts: list[Audited] = []
             for position, event_lsns in self._log.append_encoded(admitted.encoded):
                 index, events, sample = admitted.accepted[position]
-                for event, lsn in zip(events, event_lsns, strict=True):
+                # [HaLeaderChanged?, SeriesDefined?, SampleAppended, decisions...]
+                at = next(i for i, e in enumerate(events) if isinstance(e, SampleAppended))
+                lsns[index] = event_lsns[at]  # the sample's own, not its last decision's
+                for i, (event, lsn) in enumerate(zip(events, event_lsns, strict=True)):
                     if isinstance(event, HaLeaderChanged):
                         facts.append(Audited(lsn, event, sample=sample))
-                    self._dispatch(Recorded(lsn, event))
-                lsns[index] = event_lsns[-1]  # the sample: after its change, if any
+                    # A check whose decide raised at the sample: out before it
+                    # applies it, now that it is durable, as if apply had raised.
+                    for check, error in deciding.raised(event) if i == at else ():  # type: ignore[arg-type]
+                        self._quarantine(check, Recorded(lsn, event), error)
+                    self._dispatch(Recorded(lsn, event, event_lsns[at] if i > at else None))
+            refuse(*self._ledger.close())
             # The batch's facts (a check raised) to the projections, after
             # every record of it: the LSN below then counts them too.
             self._flush()
@@ -1447,7 +1476,8 @@ class TimeSeriesStore:
 
     def _decided(self) -> list[AlertTransition]:
         """Queue what the touched checks decided since the last drain, in delivery
-        order; returns those of applied identities, which the audit keeps."""
+        order; returns those of applied identities, which the audit keeps
+        but a sample's (audit_order: the audit has those as recorded)."""
         decided = sorted(self._drain_checks(), key=_order)
         # As replay does (_settle): a decision of an identity that isn't
         # applied (a check added with subscribe) is known to receivers only
@@ -1522,20 +1552,11 @@ class TimeSeriesStore:
         # until the next write) or this; append_batch flushes once more,
         # earlier, so the LSN it passes on_durable counts the fact.
         self._flush()
-        written, self._unaudited = self._unaudited, []
-        self._log.audit(self._audit_order([*facts, *written], decisions))
-
-    @staticmethod
-    def _audit_order(facts: list[Audited], decisions: Sequence[Notification]) -> list[Audited]:
-        """Facts and decisions as the audit holds them: by SOURCE_LSN, at one LSN the
-        fact first, then its decisions in delivery order (docs/adr/0031). A
-        drop's closing goes with its drop, for the reason and the note."""
-        drops = {a.lsn: a.event for a in facts if isinstance(a.event, SeriesDropped)}
-        keyed = [((a.lsn, 0), a) for a in facts] + [
-            ((n.lsn, 1, *_order(n)[1:]), Audited(n.lsn, n, drop=drops.get(n.lsn)))
-            for n in decisions
-        ]
-        return [a for _, a in sorted(keyed, key=lambda pair: pair[0])]
+        # And the entries its dispatches made (recorded decisions, a drop's
+        # phase closings: see _dispatch), in the audit's order (audit_order).
+        written, self._unaudited = [*self._unaudited, *self._made], []
+        self._made = []
+        self._log.audit(audit_order([*facts, *written], decisions))
 
     def audit(self) -> Iterator[AuditEntry]:
         """Read-only: the audit log, in order (docs/adr/0031); nothing for a log that
@@ -1755,6 +1776,7 @@ class TimeSeriesStore:
             self._routes[series_id] = (*self._routes[series_id], projection)
         if isinstance(projection, Check):
             projection.drain()  # decisions about the past: discard
+            projection.decided()  # as recorded too: none of them is
             self._checks.append(projection)
             self._check_ids.add(id(projection))
 
@@ -1762,6 +1784,10 @@ class TimeSeriesStore:
         # Facts written before this entry go first: projections see the log
         # in LSN order, live as on replay (see _record).
         self._flush(entry.lsn)
+        # A drop's series' labels, which its phase closings are audited with:
+        # the registry forgets them as it applies the drop, just below.
+        dropped = entry.event.series_ids if isinstance(entry.event, SeriesDropped) else ()
+        gone = {series_id: self._registry.labels_of(series_id) for series_id in dropped}
         # fatal on error: see the class docstring
         self._registry.apply(entry.event, entry.lsn)
         # max, not the LSN as is: a monotone value a monitor can watch, whatever
@@ -1785,14 +1811,35 @@ class TimeSeriesStore:
                 # about the whole retained log; the rule "checks warm up from
                 # the hot tail" (docs/adr/0040) is about checks.
                 cold = entry.lsn < self._hot_tail
+                # docs/adr/0049. What each check decided, taken at every
+                # sample so no outbox piles up, and held to the record (the
+                # decisions after this sample) where its history is continuous.
+                decided = {}
                 for projection in self._routes[series_id]:
                     if cold and id(projection) in self._check_ids:
                         continue
                     try:
                         projection.apply(entry)
                         self._touch(projection)
+                        if id(projection) in self._check_ids:
+                            made = projection.decided()  # type: ignore[attr-defined]
+                            if compared(
+                                projection.identity, entry.lsn, self._applied, self._left_out
+                            ):  # type: ignore[attr-defined]
+                                decided[projection.identity] = made  # type: ignore[attr-defined]
                     except Exception as error:
                         self._quarantine(projection, entry, error)
+                refuse(*self._ledger.applied(entry, decided))
+            case SeriesPhaseChanged() | AlertChanged():
+                # docs/adr/0049. A recorded decision, right after its sample:
+                # held to what apply just decided again, audited at its sample,
+                # and, as the problem facts below, to every projection that is
+                # neither an Observer nor a check. Not to a check: it decides
+                # its own, and one that read another's could decide by it.
+                refuse(self._ledger.recorded(entry))
+                labels = self._registry.labels_of(entry.event.series_id)
+                self._made.append(self._ledger.fact(entry, labels))  # type: ignore[arg-type]
+                self._apply_to(entry, self._bystanders())
             case SeriesDefined(series_id, labels):
                 route = []
                 for projection in tuple(self._projections):
@@ -1831,6 +1878,9 @@ class TimeSeriesStore:
                 for series_id in series_ids:
                     del self._routes[series_id]
                 self._apply_to(entry, list(self._projections))
+                # Each dropped series' lifecycle ends here (docs/adr/0049):
+                # derived, as the drop's alert closings, never recorded.
+                self._made += closings(entry, self._checks, self._applied, gone)  # type: ignore[arg-type]
             case HaLeaderChanged() | HaConfigApplied():
                 # docs/adr/0034. Then, as a Delivered, to every projection
                 # that isn't an Observer: checks are unaware of HA (they see
@@ -1870,7 +1920,7 @@ class TimeSeriesStore:
                 # not a check (this, as the problem facts above): the same
                 # set live and on replay, since both come here.
                 self._apply_to(entry, self._bystanders())
-            # No case for "none of these": the twelve are every kind of
+            # No case for "none of these": the fourteen are every kind of
             # DomainEvent, the union every caller is typed against, and
             # every event comes from the log's decoders or the store's own
             # writes, which make nothing else. (The registry, which ran
@@ -2261,11 +2311,12 @@ class TimeSeriesStore:
 
     def _prepass(
         self, snapshot: Snapshot | None, entries: Iterable[Recorded[DomainEvent]]
-    ) -> tuple[list[CheckQuarantined], set[str], set[str]]:
+    ) -> tuple[list[CheckQuarantined], set[str], set[str], dict[str, int]]:
         """Before replay: the quarantine facts in force, of configured identities,
-        by failed LSN; the identities not configured that one names; and the
+        by failed LSN; the identities not configured that one names; the
         identities the snapshot has a section for that a ConfigApplied after
-        it leaves out (see _hold).
+        it leaves out (see _hold); and per configured identity the LSN of the
+        last ConfigApplied that leaves it out (see deciding.compared).
 
         In force: in the snapshot's problems or the retained records, and not
         followed by a ConfigApplied that leaves its identity out. That one
@@ -2278,6 +2329,7 @@ class TimeSeriesStore:
         """
         in_force: dict[str, Recorded[CheckQuarantined]] = {}
         removed: set[str] = set()
+        left_out: dict[str, int] = {}
 
         def meet(fact: Recorded[CheckQuarantined]) -> None:
             known = in_force.get(fact.event.identity)
@@ -2295,6 +2347,7 @@ class TimeSeriesStore:
                 case ConfigApplied(identities=identities):
                     # A snapshot's fact may come after a record before it.
                     kept = set(identities)
+                    left_out |= dict.fromkeys(self._configured - kept, entry.lsn)
                     if snapshot is not None and entry.lsn > snapshot.lsn:
                         removed |= snapshot.checks.keys() - kept
                     in_force = {
@@ -2316,7 +2369,7 @@ class TimeSeriesStore:
             for fact in sorted(in_force.values(), key=lambda f: (f.event.failed_lsn, f.lsn))
             if fact.event.identity in self._configured
         ]
-        return facts, set(in_force) - self._configured, removed
+        return facts, set(in_force) - self._configured, removed, left_out
 
     def _obey(self, upto: int | None) -> None:
         """On replay: quarantine each check whose fact's failed LSN is at or before

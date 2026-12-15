@@ -203,6 +203,16 @@ class Check(Projection, Protocol):
 
     def drain(self) -> list[AlertTransition]: ...
 
+    def decided(self) -> list[Decision]:
+        """The decisions as the log records them, since the last call (the store's
+        to take after each record it applies: a second outbox, see SeriesCheck)."""
+        ...
+
+    def batch(self) -> CheckBatch:
+        """A batch's decisions before its samples are durable, the check left as
+        it was: `define`, `decide`, `undo` (see CheckBatch)."""
+        ...
+
     def alerts(self) -> list[AlertState]:
         """Every alert (group) the check has a series in, and its state now, by group."""
         ...

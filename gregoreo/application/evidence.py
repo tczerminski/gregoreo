@@ -23,7 +23,7 @@ once; read with the config that defines that very version. The head of the
 answer and its first fact:
 
     {
-      "lsn": 450,
+      "lsn": 644,
       "check": "hot",
       "version": "7f64dff54d058d02",
       "identity": "hot@7f64dff54d058d02",
@@ -37,7 +37,7 @@ answer and its first fact:
           "role": "cause",
           "position": {
             "offset": 100,
-            "index": 0
+            "index": 1
           },
           "identity": "hot@7f64dff54d058d02",
           "from": "ok",
