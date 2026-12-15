@@ -922,6 +922,8 @@ _MUTATIONS = [
 ]
 # The damage no record the encoder writes can hold; the others may draw a
 # legal value again (a phase pair, a count of 2 on a window that waited).
+# The sample-caused moves that neither fire nor resolve an alert.
+_NOT_CROSSING = [(f, t, o) for f, t, o in _LEGAL_PAIRS if (f, t) not in _ALERT_PAIRS]
 _ALWAYS_REFUSED = frozenset(_MUTATIONS) - {"phase pair", "count 2", "alert pair", "group damaged"}
 _GROUPS = st.dictionaries(st.text(min_size=1, max_size=2), st.text(max_size=2), max_size=2)
 
@@ -998,7 +1000,11 @@ def _decision_units(draw):
 def _mutate(draw, units) -> str:
     """Damage one field of the units in place; the mutation's name, or "none"
     when the drawn one has nothing to damage (no decision of its kind)."""
-    how = draw(st.sampled_from(["none", *_MUTATIONS]))
+    # "phase change not crossing" four times as likely as the rest: a wrong
+    # crossing rule hides in its damage only, split over six phase moves and
+    # two alert moves. At even odds a mutant accepting an alert change after
+    # RESOLVING_CANCELLED survived this file.
+    how = draw(st.sampled_from(["none", *_MUTATIONS, *["phase change not crossing"] * 3]))
     places = [(u, g, d) for u in units for g in u["groups"] for d in g]
     phases = [p for p in places if p[2]["kind"] == "phase"]
     alerts = [p for p in places if p[2]["kind"] == "alert"]
@@ -1011,7 +1017,7 @@ def _mutate(draw, units) -> str:
         "phase change dropped": alerts,
         "alert pair": alerts,
         "alert reversed": alerts,
-        "phase change not crossing": alerts,
+        "phase change not crossing": phases,
         "group damaged": alerts,
         "identities swapped": swappable,
     }.get(how, places)
@@ -1046,8 +1052,17 @@ def _mutate(draw, units) -> str:
         case "alert reversed":
             d["from"], d["to"] = d["to"], d["from"]
         case "phase change not crossing":
-            # RESOLVING -> FIRING: into FIRING, but the alert was open already.
-            group[0].update({"from": 3, "to": 2, "count": 2})
+            # A phase change that crosses nothing, carrying an alert change
+            # either way. Mostly RESOLVING -> FIRING (RESOLVING_CANCELLED):
+            # into FIRING, but the alert was open already, so a crossing rule
+            # that takes "into FIRING" for "fires the alert" accepts it.
+            # Measured: the event() counts below.
+            frm, to, opens = draw(st.sampled_from([(3, 2, False)] * 10 + _NOT_CROSSING))
+            d.update({"from": frm, "to": to, "count": 1 if opens else 2})
+            alert = dict(d, kind="alert", labels=_labels_bytes({}), delta=0)
+            alert["from"], alert["to"] = draw(st.sampled_from([(0, 2), (2, 0)]))
+            group[1:2] = [alert]
+            event(f"not crossing: {frm}->{to} carries alert {alert['from']}->{alert['to']}")
         case "definition after the sample":
             unit["definition"] = "after"
         case "check not UTF-8":
@@ -1923,6 +1938,177 @@ def test_a_damaged_audit_write_decodes_exactly_or_is_corruption(entries, data):
         at = data.draw(st.integers(0, len(stream) - 1))
         stream[at] = data.draw(st.integers(0, 255))
     _audit_write_decodes_exactly_or_refuses(bytes(stream[: data.draw(st.integers(0, len(stream)))]))
+
+
+# --- the series lifecycle in the audit: PhaseEntry, kind 13 (docs/adr/0049) -------
+
+_PHASES = dict(enumerate(["OK", "PENDING", "FIRING", "RESOLVING"]))
+
+
+@st.composite
+def _phase_entries(draw):
+    """A valid PhaseEntry: any edge of the table, a sample's or a drop's, with
+    the window its edge has."""
+    from gregoreo.domain.audit import PhaseEntry
+    from gregoreo.domain.checks import ThresholdPhase
+    from gregoreo.domain.checks.phases import Window
+
+    lsn, check, version, timestamp = draw(_U64), draw(_TEXT), draw(_TEXT), draw(_U64)
+    if draw(st.booleans()):
+        frm, to, opens = draw(st.sampled_from(_LEGAL_PAIRS))
+        count = 1 if opens else draw(st.integers(1, 2**32 - 1))
+        window = Window(draw(_U64), count)
+        sample = DecidingSample(draw(_LABELS), draw(st.floats(allow_nan=False)))
+        cause, drop, series = Cause.SAMPLE, None, sample.labels
+    else:
+        frm, to = draw(st.sampled_from([1, 2, 3])), 0
+        window = None if frm == 2 else Window(draw(_U64), draw(st.integers(1, 2**32 - 1)))
+        drop = draw(
+            st.builds(DropCause, st.just(DropReason.TTL), st.just(""), _LABELS)
+            | st.builds(DropCause, st.just(DropReason.OPERATOR), _NOTES, _LABELS)
+        )
+        cause, sample, series = Cause.SERIES_DROPPED, None, drop.series
+    return PhaseEntry(
+        lsn,
+        check,
+        version,
+        series,
+        ThresholdPhase[_PHASES[frm]],
+        ThresholdPhase[_PHASES[to]],
+        timestamp,
+        window,
+        cause,
+        sample,
+        drop,
+    )
+
+
+@given(st.lists(_AUDIT_ENTRIES | _phase_entries(), min_size=1, max_size=4))
+def test_a_valid_write_with_phase_entries_round_trips(entries):
+    chunks = [decode_audit_record(r) for r in write_records(entries)]
+    assert decode_write(b"".join(c for _, c in chunks)) == entries
+
+
+@given(_phase_entries(), st.data())
+def test_a_damaged_phase_entry_body_decodes_exactly_or_is_corruption(entry, data):
+    body = bytearray(encode_body(entry))
+    for _ in range(data.draw(st.integers(1, 3))):
+        at = data.draw(st.integers(0, len(body) - 1))
+        body[at] = data.draw(st.integers(0, 255))
+    cut = data.draw(st.integers(0, len(body)))
+    _audit_body_decodes_exactly_or_refuses(kind_of(entry), bytes(body[:cut]))
+
+
+# Built field by field, then (mostly) one field damaged, each damage rare
+# (see _rarely): which way a decoder that accepts too much shows.
+_PHASE_DAMAGE = [
+    "phase pair",
+    "cause",
+    "has window 2",
+    "window missing",
+    "window where none",
+    "since without window",
+    "count without window",
+    "count 0",
+    "count 2 opened",
+    "NaN value",
+    "TTL note",
+    "reason unknown",
+    "check not UTF-8",
+    "labels raw",
+]
+# The damage no entry the encoder writes can hold; the others may draw a
+# legal value again (a pair, a cause whose tail happens to read, labels).
+_PHASE_ALWAYS_REFUSED = frozenset(_PHASE_DAMAGE) - {"phase pair", "cause", "labels raw"}
+# (from, to, cause, opens a window): every row of the table, as codes.
+_PHASE_ROWS = [(f, t, 0, o) for f, t, o in _LEGAL_PAIRS] + [(1, 0, 2, False), (2, 0, 2, False), (3, 0, 2, False)]  # fmt: skip
+_NANS = [float("nan"), struct.unpack("<d", struct.pack("<Q", 0x7FF0000000000002))[0]]
+
+
+@st.composite
+def _phase_body(draw):
+    """(body, the damage done): a PhaseEntry's body built by hand."""
+    frm, to, cause, opens = draw(st.sampled_from(_PHASE_ROWS))
+    f = dict(frm=frm, to=to, cause=cause, check=_str_bytes(draw(st.text(max_size=3))))
+    f["has_window"] = 0 if (cause, frm) == (2, 2) else 1
+    f["since"] = draw(st.sampled_from([0, 15, 2**64 - 1])) if f["has_window"] else 0
+    f["count"] = 0 if not f["has_window"] else 1 if opens else draw(st.sampled_from([1, 2, 2**32 - 1]))  # fmt: skip
+    f["labels"], f["value"] = _labels_bytes(draw(_GROUPS)), draw(st.floats(allow_nan=False))
+    f["reason"] = draw(st.sampled_from([0, 1]))
+    f["note"] = "" if f["reason"] == 0 else draw(st.text(max_size=3))
+    how = draw(st.sampled_from(["none", *_PHASE_DAMAGE]))
+    applies = {
+        "window missing": f["has_window"] == 1,
+        "window where none": f["has_window"] == 0,
+        "since without window": f["has_window"] == 0,
+        "count without window": f["has_window"] == 0,
+        "count 0": f["has_window"] == 1,
+        "count 2 opened": opens,
+        "NaN value": cause == 0,
+        "TTL note": cause == 2,
+        "reason unknown": cause == 2,
+    }
+    if not applies.get(how, True):
+        how = "none"
+    match how:
+        case "phase pair":
+            f["frm"], f["to"] = draw(st.integers(0, 4)), draw(st.integers(0, 4))
+        case "cause":
+            f["cause"] = draw(st.integers(0, 3))
+        case "has window 2":
+            f["has_window"] = 2
+        case "window missing":
+            f.update(has_window=0, since=0, count=0)
+        case "window where none":
+            f.update(has_window=1, since=15, count=1)
+        case "since without window":
+            f["since"] = draw(st.sampled_from([1, 2**64 - 1]))
+        case "count without window":
+            f["count"] = draw(st.sampled_from([1, 2**32 - 1]))
+        case "count 0":
+            f["count"] = 0
+        case "count 2 opened":
+            f["count"] = 2
+        case "NaN value":
+            f["value"] = draw(st.sampled_from(_NANS))
+        case "TTL note":
+            f.update(reason=0, note=draw(st.text(min_size=1, max_size=3)))
+        case "reason unknown":
+            f["reason"] = draw(st.integers(2, 255))
+        case "check not UTF-8":
+            f["check"] = b"\x01\x00\xff"
+        case "labels raw":
+            f["labels"] = _raw_labels(draw)
+    event(f"phase damage: {how}")
+    event(f"phase row: {frm}->{to} cause {cause}")
+    body = (
+        f["check"]
+        + _str_bytes("0123456789abcdef")
+        + struct.pack("<BBBBQQI", f["frm"], f["to"], f["cause"], f["has_window"], 70_000, f["since"], f["count"])
+    )  # fmt: skip
+    if cause == 0:
+        body += f["labels"] + struct.pack("<d", f["value"])
+    else:
+        body += bytes([f["reason"]]) + _str_bytes(f["note"]) + f["labels"]
+    damaged = _cut_or_tail(draw, body)
+    return damaged, how if damaged == body else "cut or tail"
+
+
+@settings(max_examples=examples(300))
+@given(_phase_body())
+def test_phase_shaped_body_decodes_exactly_or_is_corruption(drawn):
+    body, how = drawn
+    try:
+        entry = decode_body(AuditKind.SERIES_PHASE_CHANGED, body, _LSN)
+    except WalCorrupted:
+        event("refused")
+        assert how != "none"  # a body built as the layout says is read
+        return
+    event("accepted")
+    # Judged by the damage done, not only by the encoder: an encoder and a
+    # decoder that share one wrong rule would still agree with each other.
+    assert how not in _PHASE_ALWAYS_REFUSED
+    assert (kind_of(entry), encode_body(entry)) == (AuditKind.SERIES_PHASE_CHANGED, body)
 
 
 @given(st.binary(max_size=24) | st.binary(min_size=16, max_size=16), _RECORD_TYPES)

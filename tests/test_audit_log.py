@@ -49,14 +49,18 @@ from gregoreo.domain.audit import (
     TtlDropEntry,
 )
 from gregoreo.domain.checks import (
+    AlertChanged,
     AlertTransition,
     Cause,
     CheckRemoved,
     CheckState,
     Samples,
+    SeriesPhaseChanged,
     ThresholdCheck,
+    ThresholdPhase,
 )
 from gregoreo.domain.checks.base import STATE_CODE
+from gregoreo.domain.checks.phases import Window
 from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.audit_log import (
     AUDIT,
@@ -78,6 +82,7 @@ from gregoreo.infrastructure.event_log import RecordType, encode_ha_leader_chang
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
+from tests import audit_entries as ae
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.stores import events_from, forget
@@ -110,7 +115,17 @@ def test_every_domain_event_type_is_audited_or_data(monkeypatch):
     # only for type checkers (events.py imports it under TYPE_CHECKING, to
     # avoid a cycle), so it is put in scope to evaluate the alias.
     monkeypatch.setattr(events, "Delivered", Delivered, raising=False)
-    members = set(typing.get_args(DomainEvent.__value__)) | {AlertTransition, CheckRemoved}
+    # A check's decisions are domain events too, recorded in their sample's
+    # WAL record (docs/adr/0049): named here so that leaving them out of the
+    # union, or out of AUDITED, fails. Put in scope as Delivered is, in case
+    # the union names them only for type checkers.
+    monkeypatch.setattr(events, "SeriesPhaseChanged", SeriesPhaseChanged, raising=False)
+    monkeypatch.setattr(events, "AlertChanged", AlertChanged, raising=False)
+    union = set(typing.get_args(DomainEvent.__value__))
+    assert {SeriesPhaseChanged, AlertChanged} <= union
+    assert {SeriesPhaseChanged, AlertChanged} <= set(AUDITED)
+    assert not {SeriesPhaseChanged, AlertChanged} & DATA_EVENTS
+    members = union | {AlertTransition, CheckRemoved}
     assert members <= set(AUDITED) | DATA_EVENTS
     assert set(AUDITED) | DATA_EVENTS == members
     assert not set(AUDITED) & DATA_EVENTS
@@ -1361,3 +1376,380 @@ def test_no_name_lives_in_the_code_only_for_the_tests():
     assert not hasattr(fragments, "PAGE_RENDERERS")
     assert "PAGE_RENDERERS" not in fragments.__all__
     assert not hasattr(series_cache, "Cataloged") and not hasattr(series_cache, "Rolled")
+
+
+# --- the series lifecycle: one entry per edge (docs/adr/0049) -------------------------
+#
+# PhaseEntry, kind 13: CHECK str | VERSION str | FROM u8 | TO u8 | CAUSE u8 |
+# HAS_WINDOW u8 | TIMESTAMP u64 | SINCE u64 | COUNT u32, then for a sample
+# LABELS | VALUE f64, for a drop REASON u8 | NOTE str | LABELS. Every byte
+# below is written by hand from that layout, never taken from the encoder.
+
+_V = "0123456789abcdef"  # a 16-digit version, as SeriesCheck.version makes them
+_SERIES = Labels.of({"__name__": "cpu", "host": "a"})
+_PENDING, _RESOLVING = ThresholdPhase.PENDING, ThresholdPhase.RESOLVING
+_P_OK, _P_FIRING = ThresholdPhase.OK, ThresholdPhase.FIRING
+
+# A sample's PENDING -> FIRING of {__name__="cpu", host="a"} at 70 000 ms, value
+# 97.5, after a window of 3 samples since 40 000 ms; check "cpu", version _V.
+_SAMPLE_BODY = bytes.fromhex(
+    "0300" "637075"  # CHECK "cpu"
+    "1000" "30313233343536373839616263646566"  # VERSION, 16 bytes
+    "01" "02" "00" "01"  # FROM PENDING, TO FIRING, CAUSE sample, HAS_WINDOW
+    "7011010000000000"  # TIMESTAMP 70 000
+    "409c000000000000"  # SINCE 40 000
+    "03000000"  # COUNT 3
+    "02000000"  # LABELS: two pairs, sorted by name
+    "0800" "5f5f6e616d655f5f" "0300" "637075"  # __name__ = cpu
+    "0400" "686f7374" "0100" "61"  # host = a
+    "0000000000605840"  # VALUE 97.5
+)  # fmt: skip
+# An operator's drop ("gone", at 5 000 ms) closing that series out of FIRING:
+# no window, so SINCE and COUNT are 0.
+_DROP_BODY = bytes.fromhex(
+    "0300" "637075"
+    "1000" "30313233343536373839616263646566"
+    "02" "00" "02" "00"  # FROM FIRING, TO OK, CAUSE series dropped, no window
+    "8813000000000000"  # TIMESTAMP 5 000: the drop's `at`
+    "0000000000000000" "00000000"  # SINCE, COUNT: none
+    "01" "0400" "676f6e65"  # REASON operator, NOTE "gone"
+    "02000000"
+    "0800" "5f5f6e616d655f5f" "0300" "637075"
+    "0400" "686f7374" "0100" "61"
+)  # fmt: skip
+
+
+def _phase_entry(**changes):
+    """The PhaseEntry _SAMPLE_BODY holds at SOURCE_LSN 4096, with `changes`."""
+    from gregoreo.domain.audit import PhaseEntry
+
+    entry = PhaseEntry(
+        lsn=4096,
+        check="cpu",
+        version=_V,
+        series=_SERIES,
+        from_phase=_PENDING,
+        to_phase=_P_FIRING,
+        timestamp=70_000,
+        window=Window(40_000, 3),
+        cause=Cause.SAMPLE,
+        sample=DecidingSample(_SERIES, 97.5),
+        drop=None,
+    )
+    return snap.dataclasses.replace(entry, **changes)
+
+
+def _drop_entry(**changes):
+    """The PhaseEntry _DROP_BODY holds at SOURCE_LSN 4096, with `changes`."""
+    fields = dict(
+        from_phase=_P_FIRING,
+        to_phase=_P_OK,
+        timestamp=5_000,
+        window=None,
+        cause=Cause.SERIES_DROPPED,
+        sample=None,
+        drop=DropCause(DropReason.OPERATOR, "gone", _SERIES),
+    )
+    return _phase_entry(**fields | changes)
+
+
+def test_the_phase_entry_kind_and_fields_are_the_ones_the_spec_fixes():
+    from gregoreo.domain.audit import PhaseEntry
+
+    # A stored code: changing it would change what an existing audit means.
+    assert AuditKind.SERIES_PHASE_CHANGED == 13
+    assert [f.name for f in snap.dataclasses.fields(PhaseEntry)] == [
+        "lsn",
+        "check",
+        "version",
+        "series",
+        "from_phase",
+        "to_phase",
+        "timestamp",
+        "window",
+        "cause",
+        "sample",
+        "drop",
+    ]
+
+
+def test_phase_entry_bytes_by_hand():
+    entry = _phase_entry()
+    assert encode_body(entry) == _SAMPLE_BODY
+    assert decode_body(13, _SAMPLE_BODY, 4096) == entry
+    # With its 13-byte head (SOURCE_LSN u64 | KIND u8 | LENGTH u32), a
+    # sample's entry is 65 + n + L bytes: n the check name's bytes, L the
+    # series' encoded labels (4 + 2 + 8 + 2 + 3 + 2 + 4 + 2 + 1 = 28).
+    stream = encode_write([entry])
+    assert stream == bytes.fromhex("0010000000000000" "0d" "53000000") + _SAMPLE_BODY  # fmt: skip
+    assert len(stream) == 65 + 3 + 28
+    assert decode_write(stream) == [entry]
+
+
+def test_a_drop_s_phase_entry_bytes_by_hand():
+    entry = _drop_entry()
+    assert encode_body(entry) == _DROP_BODY
+    assert decode_body(13, _DROP_BODY, 4096) == entry
+    # A TTL drop of a PENDING series: the window open at the drop, no note.
+    ttl = _drop_entry(
+        from_phase=_PENDING,
+        window=Window(40_000, 2),
+        drop=DropCause(DropReason.TTL, "", _SERIES),
+    )
+    body = (
+        _DROP_BODY[:23]
+        + bytes.fromhex("01" "00" "02" "01" "8813000000000000" "409c000000000000" "02000000")
+        + bytes.fromhex("00" "0000")
+        + _DROP_BODY[-28:]
+    )  # fmt: skip
+    assert encode_body(ttl) == body
+    assert decode_body(13, body, 4096) == ttl
+
+
+def _patch(body: bytes, at: int, raw: bytes) -> bytes:
+    return body[:at] + raw + body[at + len(raw) :]
+
+
+# Offsets in both bodies: FROM 23, TO 24, CAUSE 25, HAS_WINDOW 26, TIMESTAMP
+# 27, SINCE 35, COUNT 43, then the tail at 47: a sample's LABELS (pairs at 51
+# and 66) and VALUE at 75; a drop's REASON at 47, NOTE at 48, LABELS at 54.
+#
+# Each case: a valid control body, and the same body damaged in one place.
+# The control must decode, so a decoder refusing everything fails here.
+_COUNT_2 = _patch(_SAMPLE_BODY, 43, b"\x02")  # PENDING -> FIRING after 2 samples
+_NO_WAIT_2 = _patch(_COUNT_2, 23, b"\x00")  # OK -> FIRING, a window of 2: FIRED allows it
+_ENTERED = _patch(_patch(_SAMPLE_BODY, 23, b"\x02\x03"), 43, b"\x01")  # FIRING -> RESOLVING
+_PHASE_REFUSALS = [
+    ("unknown phase code", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 24, b"\x07")),
+    ("a pair not in the table (OK -> RESOLVING)", _ENTERED, _patch(_ENTERED, 23, b"\x00")),
+    ("a pair not in the table (FIRING -> PENDING)", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 23, b"\x02\x01")),
+    ("a config causes no series move", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 25, b"\x01")),
+    ("unknown cause", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 25, b"\x09")),
+    ("HAS_WINDOW past 1", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 26, b"\x02")),
+    ("no window on a sample's edge", _SAMPLE_BODY, _patch(_patch(_SAMPLE_BODY, 26, b"\x00"), 35, bytes(12))),
+    ("a window on a drop out of FIRING", _DROP_BODY, _patch(_patch(_DROP_BODY, 26, b"\x01"), 35, _SAMPLE_BODY[35:47])),
+    ("SINCE with no window", _DROP_BODY, _patch(_DROP_BODY, 35, b"\x01")),
+    ("COUNT with no window", _DROP_BODY, _patch(_DROP_BODY, 43, b"\x01")),
+    ("a window of no samples", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 43, b"\x00")),
+    ("an opened window of two samples (WINDOW_RESTARTED)", _COUNT_2, _patch(_COUNT_2, 24, b"\x01")),
+    ("an opened window of two samples (PENDING_ENTERED)", _NO_WAIT_2, _patch(_NO_WAIT_2, 24, b"\x01")),
+    ("a NaN sample decides nothing", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 75, bytes.fromhex("000000000000f87f"))),
+    ("a sample's labels not sorted", _SAMPLE_BODY, _SAMPLE_BODY[:51] + _SAMPLE_BODY[66:75] + _SAMPLE_BODY[51:66] + _SAMPLE_BODY[75:]),
+    ("check not UTF-8", _SAMPLE_BODY, _patch(_SAMPLE_BODY, 2, b"\xff")),
+    ("unknown drop reason", _DROP_BODY, _patch(_DROP_BODY, 47, b"\x02")),
+    ("a TTL drop with a note", _DROP_BODY[:47] + b"\x00\x00\x00" + _DROP_BODY[54:], _patch(_DROP_BODY, 47, b"\x00")),
+    ("cut short", _SAMPLE_BODY, _SAMPLE_BODY[:-1]),
+    ("a byte after", _SAMPLE_BODY, _SAMPLE_BODY + b"\x00"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("control", "damaged"), [c[1:] for c in _PHASE_REFUSALS], ids=[c[0] for c in _PHASE_REFUSALS]
+)
+def test_a_damaged_phase_entry_is_corruption(control, damaged):  # fmt: skip
+    entry = decode_body(13, control, 4096)
+    assert encode_body(entry) == control
+    with pytest.raises(WalCorrupted):
+        decode_body(13, damaged, 4096)
+
+
+def test_a_phase_entry_refuses_what_no_check_decides():
+    _phase_entry()  # the controls: valid
+    _drop_entry()
+    for changes in [
+        dict(from_phase=_P_OK, to_phase=_RESOLVING),  # not in the table
+        dict(from_phase=_P_FIRING, to_phase=_P_FIRING),  # staying in FIRING is no fact
+        dict(cause=Cause.CONFIG, sample=None),  # a config moves no series
+        dict(window=None),  # a sample's edge always has its window
+        dict(from_phase=_P_OK, to_phase=_PENDING, window=Window(70_000, 2)),  # opened: one sample
+        dict(sample=None),  # a sample's edge without its sample
+        dict(drop=DropCause(DropReason.OPERATOR, "gone", _SERIES)),  # and a drop as well
+        dict(sample=DecidingSample(_SERIES, float("nan"))),  # a NaN decides nothing
+        dict(series=Labels.of({"host": "b"})),  # another series than its sample's
+    ]:
+        with pytest.raises(ValueError):
+            _phase_entry(**changes)
+    for changes in [
+        dict(window=Window(40_000, 2)),  # out of FIRING, nothing was open
+        dict(from_phase=_PENDING),  # out of PENDING, its window was open
+        dict(drop=None),  # a drop's closing without its drop
+        dict(sample=DecidingSample(_SERIES, 1.0)),  # and a sample as well
+        dict(series=Labels.of({"host": "b"})),  # another series than the dropped one
+    ]:
+        with pytest.raises(ValueError):
+            _drop_entry(**changes)
+
+
+def test_a_phase_entry_a_layout_can_t_hold_is_refused_before_it_is_written():
+    for entry in (
+        _phase_entry(timestamp=-1),
+        _phase_entry(window=Window(-1, 3)),
+        _phase_entry(window=Window(40_000, 2**32)),
+        _drop_entry(timestamp=2**64),
+    ):
+        with pytest.raises(ValueError, match="can't be encoded"):
+            encode_body(entry)
+
+
+# --- what the store hands over: the recorded decisions ---------------------------
+
+
+def test_a_sample_s_phase_change_is_audited_with_its_sample_and_time():
+    change = SeriesPhaseChanged("cpu", _V, SeriesId(7), _PENDING, _P_FIRING, Window(40_000, 3))
+    sample = DecidingSample(_SERIES, 97.5)
+    entry = encode_entry(Audited(4096, change, sample=sample, timestamp=70_000))
+    assert entry == _phase_entry()
+    with pytest.raises(ValueError):  # the labels and value are not in the decision
+        encode_entry(Audited(4096, change, timestamp=70_000))
+    with pytest.raises(ValueError):  # nor is the sample's time
+        encode_entry(Audited(4096, change, sample=sample))
+
+
+def test_a_drop_s_phase_change_is_audited_with_its_drop_and_the_series_labels():
+    change = SeriesPhaseChanged(
+        "cpu", _V, SeriesId(7), _P_FIRING, _P_OK, None, Cause.SERIES_DROPPED
+    )
+    drop = SeriesDropped((SeriesId(3), SeriesId(7)), DropReason.OPERATOR, "gone", 5_000)
+    entry = encode_entry(Audited(4096, change, labels=(_SERIES,), drop=drop))
+    assert entry == _drop_entry()
+    with pytest.raises(ValueError):  # the reason and the note are the drop's
+        encode_entry(Audited(4096, change, labels=(_SERIES,)))
+    with pytest.raises(ValueError):  # the decision names no labels
+        encode_entry(Audited(4096, change, drop=drop))
+    with pytest.raises(ValueError):  # exactly the dropped series' labels
+        encode_entry(Audited(4096, change, labels=(_SERIES, _SERIES), drop=drop))
+
+
+@pytest.mark.parametrize("group", [Labels(()), Labels.of({"host": "a"})])
+@pytest.mark.parametrize(("frm", "to"), [(OK, FIRING), (FIRING, OK)])
+def test_an_alert_change_makes_the_same_entry_as_its_transition(group, frm, to):
+    # The audit says what was recorded (AlertChanged), in the entry it has
+    # always had for the decision as delivered (AlertTransition): kind 0,
+    # byte for byte, so a reader of the audit sees no difference.
+    recorded = AlertChanged("cpu", _V, group, SeriesId(7), frm, to)
+    delivered = AlertTransition(
+        "cpu", _V, group, frm, to, 4096, 70_000, SeriesId(7), _SERIES, 97.5, Cause.SAMPLE
+    )
+    sample = DecidingSample(_SERIES, 97.5)
+    entry = encode_entry(Audited(4096, recorded, sample=sample, timestamp=70_000))
+    assert isinstance(entry, TransitionEntry)
+    assert entry == encode_entry(Audited(4096, delivered))
+    assert encode_body(entry) == encode_body(encode_entry(Audited(4096, delivered)))
+    with pytest.raises(ValueError):
+        encode_entry(Audited(4096, recorded, timestamp=70_000))
+    with pytest.raises(ValueError):
+        encode_entry(Audited(4096, recorded, sample=sample))
+
+
+# --- the order at one SOURCE_LSN --------------------------------------------------
+#
+# Per identity ascending: its phase entries (by series), then its alert's
+# transitions (by group). A sample's phase entry has no fact before it; a
+# drop's has its drop, of the same reason (and note).
+
+
+def _scanned(*entries) -> list:
+    scanner = AuditScanner()
+    return [e for r in write_records(entries) for e in scanner.feed(0, RecordType.AUDIT, r)]
+
+
+def _operator_drop(lsn: int, *series: Labels) -> OperatorDropEntry:
+    return OperatorDropEntry(lsn, 1_000 + lsn, "gone", series)
+
+
+_TTL_DROP = TtlDropEntry(500, 1_500, 1, SeriesId(7), SeriesId(7))
+
+
+def _orders() -> dict[str, tuple]:
+    """Name: (control, the same damaged in one place, what the refusal says).
+    Built when a test runs: PhaseEntry is new, and a module that fails to
+    import would hide every other test in it."""
+    op, ttl = DropReason.OPERATOR, DropReason.TTL
+    by_series = [
+        _operator_drop(500, ae.DB, ae.WEB),
+        ae.phase(500, series=ae.DB, dropped=op),
+        ae.phase(500, series=ae.WEB, dropped=op),
+        ae.resolved(500, group=ae.WEB, cause=Cause.SERIES_DROPPED),
+    ]
+    return {
+        "a transition before its phase entry": (
+            [ae.phase(500), ae.firing(500)],
+            [ae.firing(500), ae.phase(500)],
+            "out of order",
+        ),
+        "a phase entry twice": (
+            [ae.phase(500), ae.firing(500)],
+            [ae.phase(500), ae.phase(500), ae.firing(500)],
+            "out of order",
+        ),
+        "identities not ascending": (
+            [ae.phase(500, "cpu"), ae.phase(500, "mem")],
+            [ae.phase(500, "mem"), ae.phase(500, "cpu")],
+            "out of order",
+        ),
+        "a transition after another identity's phase entry": (
+            [ae.phase(500, "cpu"), ae.firing(500, "cpu"), ae.phase(500, "mem")],
+            [ae.phase(500, "cpu"), ae.phase(500, "mem"), ae.firing(500, "cpu")],
+            "out of order",
+        ),
+        "a sample's phase entry after a fact at its LSN": (
+            [ae.config(499, "cpu@v1"), ae.phase(500)],
+            [ae.config(500, "cpu@v1"), ae.phase(500)],
+            "without the record that caused it",
+        ),
+        "a drop's closing without its drop": (
+            [_operator_drop(500, ae.WEB), ae.phase(500, dropped=op)],
+            [ae.phase(500, dropped=op)],
+            "without the record that caused it",
+        ),
+        "a drop's closing with another note than its drop's": (
+            [_operator_drop(500, ae.WEB), ae.phase(500, dropped=op)],
+            [_operator_drop(500, ae.WEB), ae.phase(500, dropped=op, note="other")],
+            "without the record that caused it",
+        ),
+        "a TTL closing after an operator's drop": (
+            [_TTL_DROP, ae.phase(500, dropped=ttl)],
+            [_operator_drop(500, ae.WEB), ae.phase(500, dropped=ttl)],
+            "without the record that caused it",
+        ),
+        "an operator's closing after a TTL drop": (
+            [_operator_drop(500, ae.WEB), ae.phase(500, dropped=op)],
+            [_TTL_DROP, ae.phase(500, dropped=op)],
+            "without the record that caused it",
+        ),
+        "a drop's phase entries not by series": (
+            by_series,
+            [by_series[0], by_series[2], by_series[1], by_series[3]],
+            "out of order",
+        ),
+        "a drop's phase entry after its identity's closing": (
+            by_series,
+            [by_series[0], by_series[1], by_series[3], by_series[2]],
+            "out of order",
+        ),
+    }
+
+
+_ORDER_NAMES = [
+    "a transition before its phase entry",
+    "a phase entry twice",
+    "identities not ascending",
+    "a transition after another identity's phase entry",
+    "a sample's phase entry after a fact at its LSN",
+    "a drop's closing without its drop",
+    "a drop's closing with another note than its drop's",
+    "a TTL closing after an operator's drop",
+    "an operator's closing after a TTL drop",
+    "a drop's phase entries not by series",
+    "a drop's phase entry after its identity's closing",
+]
+
+
+@pytest.mark.parametrize("name", _ORDER_NAMES)
+def test_the_scanner_orders_phase_entries_before_their_transitions(name):
+    cases = _orders()
+    assert list(cases) == _ORDER_NAMES
+    control, damaged, match = cases[name]
+    assert _scanned(*control) == control
+    with pytest.raises(WalCorrupted, match=match):
+        _scanned(*damaged)
