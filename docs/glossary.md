@@ -35,6 +35,14 @@ group with `independent_by`. It is FIRING while at least one series of its
 group fires, OK otherwise. Not a series' state: a series can be PENDING,
 an alert never is. → [ADR 0028](adr/0028-a-check-is-one-alert.md)
 
+**Alert change (`AlertChanged`).** A *decision*: the alert of one group
+went OK → FIRING or back, as the log records it. It holds the check, its
+version, the group, the series whose sample moved the alert, and the two
+states; no LSN and no sample, so the same decision made again on replay
+compares equal. The *alert transition* is the same decision as delivered,
+built from it. A drop's alert closing has none: it stays a derived
+`AlertTransition`. → [`checks/base.py`](../gregoreo/domain/checks/base.py), [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
+
 **Alert transition (`AlertTransition`).** A decision: an alert went OK →
 FIRING or back, at the LSN of the record that caused it (a sample, a
 config, a drop: its `cause`). Derived from the log, never written to it;
@@ -393,6 +401,14 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 [ADR 0005](adr/0005-data-time-in-checks.md),
 [`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
 [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py)
+
+**Decision (`Decision`, `SeriesCheck.decided()`).** What a check decided,
+as a domain event: a *series phase change* or an *alert change*
+(`type Decision = SeriesPhaseChanged | AlertChanged`). `decided()` drains
+them in the order they were made (per sample, the phase change and then
+the alert change it caused; per drop, one closing per series in ID order).
+It is an outbox of its own, apart from `drain()`, which hands the
+notifier its *alert transitions*. → [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py), [`checks/base.py`](../gregoreo/domain/checks/base.py)
 
 **Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
 dot on an alert's chart, since a dot is an event: FIRED, RESOLVED,
@@ -1068,6 +1084,11 @@ seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a t
 `.col`, catalog, audit) is a sequence of records.
 → [ADR 0002](adr/0002-wal-record-format.md)
 
+**Recorded cause (`Recorded.cause`).** For a recorded *decision*: the LSN
+of the sample that decided it; None for every other entry. The decision
+itself holds no LSN, so the place and the cause's place live on the
+`Recorded` around it. → [`events.py`](../gregoreo/domain/events.py)
+
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
 button under a marble diagram that reveals its columns (`data-step`) one
 at a time, the count, phase and notify rows with their value; a second
@@ -1202,6 +1223,14 @@ holds is `application/series_state.py`. → `application/series_cache.py`,
 **Series id (`SeriesId`).** A series' number, given once by its definition
 (`SeriesDefined`); samples carry it instead of their labels. Never reused,
 not even after a drop. → [ADR 0004](adr/0004-series-definitions-and-ids.md)
+
+**Series phase change (`SeriesPhaseChanged`).** A *decision*: one series
+of a check took one *phase edge* of its lifecycle, from `from_phase` to
+`to_phase`, with the *window* the edge records and its `cause` (a sample,
+or a dropped series). Its `edge` is looked up in the *transition table*,
+and a pair the table lacks, or a window the edge cannot have, is refused.
+One class for every edge, so the phase between two of them is constant.
+→ [`checks/decisions.py`](../gregoreo/domain/checks/decisions.py)
 
 **`SeriesRegistry`.** The aggregate of all series and their in-memory
 samples, the hot tail's and each series' newest (eviction by position):

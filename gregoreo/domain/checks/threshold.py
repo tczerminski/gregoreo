@@ -3,20 +3,23 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from gregoreo.domain.checks.base import (
+    Cause,
     CheckState,
     MalformedState,
     SeriesCheck,
     finite_threshold,
 )
 from gregoreo.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration
+from gregoreo.domain.checks.decisions import SeriesPhaseChanged
 from gregoreo.domain.checks.phases import (
     CODE_PHASE,
     PHASE_CODE,
     PhaseEdge,
     ThresholdPhase,
+    Window,
     edge_of,
 )
-from gregoreo.domain.series import Sample
+from gregoreo.domain.series import Sample, SeriesId
 
 _PUBLIC = {
     ThresholdPhase.OK: CheckState.OK,
@@ -108,6 +111,7 @@ def _describe(debounce: Debounce | None) -> dict[str, int] | None:
 class ThresholdCheck(SeriesCheck[ThresholdState]):
     """Fires once the value has stayed above `threshold` for `debounce`,
     and resolves once it has stayed at or below it for `resolve_debounce`.
+
     The phase machine, its diagram and its one transition table are in
     `phases.py`.
 
@@ -235,23 +239,80 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
         self.edge(current, after)
         return after
 
-    def _step(self, current: ThresholdState, sample: Sample) -> ThresholdState:
-        """The match of the diagram: the state one sample moves `current` to."""
-        now = sample.timestamp
-        above = sample.value > self.threshold
+    def phase_change(
+        self,
+        series_id: SeriesId,
+        before: ThresholdState,
+        after: ThresholdState | None,
+        sample: Sample | None,
+    ) -> SeriesPhaseChanged | None:
+        if after is None:
+            # Dropped: every series not in OK ends its lifecycle, with the
+            # window it had open (none out of FIRING).
+            if before.phase is ThresholdPhase.OK:
+                return None
+            window = None if before.since is None else Window(before.since, before.count)
+            return SeriesPhaseChanged(
+                self.name,
+                self.version,
+                series_id,
+                before.phase,
+                ThresholdPhase.OK,
+                window,
+                Cause.SERIES_DROPPED,
+            )
+        assert sample is not None  # a sample moved it: `after` is that sample's state
+        edge = self.edge(before, after)
+        if edge is None:
+            return None
+        window = self._window_of(edge, before, after, sample.timestamp)
+        return SeriesPhaseChanged(
+            self.name, self.version, series_id, before.phase, after.phase, window
+        )
+
+    def _window_of(
+        self, edge: PhaseEdge, before: ThresholdState, after: ThresholdState, now: int
+    ) -> Window:
+        """The window a sample-caused edge records (decisions.SeriesPhaseChanged).
+
+        A cancelled window is the one before the sample. A FIRED or RESOLVED
+        one is the window that held, the sample included: the same window
+        `_step` measured, from `_continued`, so the two can't disagree on a
+        gap; out of OK or FIRING (no wait) it is the sample alone. An opened
+        or restarted window is the one `after` holds, (now, 1).
+        """
+        match edge:
+            case PhaseEdge.PENDING_CANCELLED | PhaseEdge.RESOLVING_CANCELLED:
+                return Window(before.since, before.count)
+            case PhaseEdge.FIRED | PhaseEdge.RESOLVED if before.phase in _WINDOWED:
+                return Window(*self._continued(before, now))
+            case PhaseEdge.FIRED | PhaseEdge.RESOLVED:
+                return Window(now, 1)
+            case _:  # PENDING_ENTERED, RESOLVING_ENTERED, WINDOW_RESTARTED
+                return Window(after.since, after.count)
+
+    def _continued(self, current: ThresholdState, now: int) -> tuple[int, int]:
+        """The running window with the sample at `now` in it: (since, count).
+
+        A gap restarts it here, start and count alike: the samples before the
+        silence can't vouch for it, whichever measure the debounce uses.
+        """
         gap = (
             self.max_gap is not None
             and current.last_seen is not None
             and now - current.last_seen > self.max_gap
         )
-        # The running window with this sample in it. A gap restarts it here,
-        # start and count alike: the samples before the silence can't vouch
-        # for it, whichever measure the debounce uses. Only used by the two
-        # cases that continue a window; the others open one at (now, 1).
         if gap:
-            since, count = now, 1
-        else:
-            since, count = current.since, min(current.count + 1, _COUNT_MAX)
+            return now, 1
+        return current.since, min(current.count + 1, _COUNT_MAX)
+
+    def _step(self, current: ThresholdState, sample: Sample) -> ThresholdState:
+        """The match of the diagram: the state one sample moves `current` to."""
+        now = sample.timestamp
+        above = sample.value > self.threshold
+        # Only used by the two cases that continue a window; the others open
+        # one at (now, 1).
+        since, count = self._continued(current, now)
 
         match current.phase, above:
             case ThresholdPhase.OK, True:

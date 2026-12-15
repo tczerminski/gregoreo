@@ -459,3 +459,8 @@ class Recorded[E = DomainEvent]:
     # Generic with a default, so a projection says just `Recorded`, and code
     # that knows the event's type (a Delivered just written) can say so.
     event: E
+    # For a decision: the LSN of the sample that decided it; None for
+    # everything else. On the event it would make a decision unequal to the
+    # same one decided again before its place is known (a replay compares
+    # them with ==), so the place, and the cause's place, live here.
+    cause: int | None = None

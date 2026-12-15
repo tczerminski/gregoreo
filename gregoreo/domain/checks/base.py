@@ -6,12 +6,17 @@ from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from gregoreo.domain.events import Recorded, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.domain.labels import Labels
 from gregoreo.domain.projection import Projection
 from gregoreo.domain.series import Sample, SeriesId
+
+if TYPE_CHECKING:
+    # Only for annotations: decisions.py imports this module (Cause,
+    # AlertChanged), so a runtime import here would be a cycle.
+    from gregoreo.domain.checks.decisions import Decision, SeriesPhaseChanged
 
 
 class CheckState(Enum):
@@ -75,6 +80,33 @@ def finite_threshold(threshold: float) -> float:
 # bytes the check type encoded. Preceded by a u32 count.
 _COUNT = struct.Struct("<I")
 _SERIES_STATE = struct.Struct("<QI")
+
+
+@dataclass(frozen=True, slots=True)
+class AlertChanged:
+    """The alert of one group of `check@version` went OK -> FIRING or back,
+    as the log records it: the decision, with no LSN and no sample.
+
+    The same decision as `AlertTransition`, which is what the notifier gets
+    and is built from this one plus the entry and its sample. Two types,
+    not one: the recorded decision must compare equal when a replay decides
+    it again, so it holds only what the check decided; the delivered one is
+    self-contained for a receiver (labels, value, the LSN as identity).
+    Kept here beside AlertTransition, not in decisions.py, because
+    SeriesCheck builds it and decisions.py imports this module.
+    `series_id` is the series whose sample moved the alert.
+    """
+
+    check: str
+    version: str
+    group: Labels
+    series_id: SeriesId
+    from_state: CheckState
+    to_state: CheckState
+
+    def __post_init__(self) -> None:
+        if {self.from_state, self.to_state} != {CheckState.OK, CheckState.FIRING}:
+            raise ValueError("an alert goes from OK to FIRING or back")
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,6 +302,11 @@ class SeriesCheck[S: SeriesState](ABC):
         # with the series', in every snapshot) or this.
         self._firing: dict[Labels, int] = {}
         self._outbox: list[AlertTransition] = []
+        # The decisions as the log records them, drained by `decided()`. A
+        # second outbox, not the first one widened: `drain()` feeds the
+        # notifier and its callers expect transitions only; the two are
+        # taken by different consumers at different times.
+        self._decided: list[Decision] = []
 
     @property
     def independent_by(self) -> tuple[str, ...]:
@@ -336,6 +373,19 @@ class SeriesCheck[S: SeriesState](ABC):
     @abstractmethod
     def evaluate(self, current: S, sample: Sample) -> S: ...
 
+    def phase_change(
+        self, series_id: SeriesId, before: S, after: S | None, sample: Sample | None
+    ) -> SeriesPhaseChanged | None:
+        """The lifecycle edge a sample (`after` its state) or a drop (`after`
+        and `sample` None) made a series take, or None.
+
+        Not abstract: a check type without a phase machine records only its
+        alert changes. Options were an abstract method every check type must
+        write (a two-state type would invent phases it doesn't have) or this
+        default, which ThresholdCheck, the one check type, overrides.
+        """
+        return None
+
     def observes(self, labels: Labels) -> bool:
         """Whether this check tracks a series with these labels (see Observer)."""
         # The one place a check's selection is defined: apply uses it to start
@@ -364,6 +414,10 @@ class SeriesCheck[S: SeriesState](ABC):
                 before = self._states[series_id]
                 after = self.evaluate(before, sample)
                 self._states[series_id] = after
+                # The phase change first, then the alert change it caused:
+                # one canonical order, so a replay decides the same list.
+                if change := self.phase_change(series_id, before, after, sample):
+                    self._decided.append(change)
                 was, now = before.state is CheckState.FIRING, after.state is CheckState.FIRING
                 if was is now:
                     return  # OK <-> PENDING, or still firing: the alert can't change
@@ -372,16 +426,27 @@ class SeriesCheck[S: SeriesState](ABC):
                 self._firing[group] = count + (1 if now else -1)
                 # Only the first series in and the last one out move the alert.
                 if count == (0 if now else 1):
+                    alert = AlertChanged(
+                        self.name,
+                        self.version,
+                        group,
+                        series_id,
+                        CheckState.FIRING if was else CheckState.OK,
+                        CheckState.FIRING if now else CheckState.OK,
+                    )
+                    self._decided.append(alert)
+                    # What the notifier gets is built from the decision, so
+                    # the two can't disagree on the check, group or states.
                     self._outbox.append(
                         AlertTransition(
-                            self.name,
-                            self.version,
-                            group,
-                            CheckState.FIRING if was else CheckState.OK,
-                            CheckState.FIRING if now else CheckState.OK,
+                            alert.check,
+                            alert.version,
+                            alert.group,
+                            alert.from_state,
+                            alert.to_state,
                             entry.lsn,
                             sample.timestamp,
-                            series_id,
+                            alert.series_id,
                             self._labels[series_id],
                             sample.value,
                             Cause.SAMPLE,
@@ -410,6 +475,11 @@ class SeriesCheck[S: SeriesState](ABC):
                     labels = self._labels.pop(series_id)
                     state = self._states.pop(series_id)
                     group = self._groups.pop(series_id)
+                    # Each dropped series ends its lifecycle, in ID order. No
+                    # AlertChanged: the drop's alert closing below stays a
+                    # derived AlertTransition (the drop is the fact).
+                    if closing := self.phase_change(series_id, state, None, None):
+                        self._decided.append(closing)
                     if state.state is CheckState.FIRING:
                         self._firing[group] -= 1
                         if self._firing[group] == 0:
@@ -440,6 +510,11 @@ class SeriesCheck[S: SeriesState](ABC):
 
     def drain(self) -> list[AlertTransition]:
         decided, self._outbox = self._outbox, []
+        return decided
+
+    def decided(self) -> list[Decision]:
+        """The decisions since the last call, in the order they were made."""
+        decided, self._decided = self._decided, []
         return decided
 
     def alerts(self) -> list[AlertState]:
