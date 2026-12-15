@@ -397,7 +397,7 @@ def test_a_stale_catalog_generation_is_read_for_its_header_only_and_not_synced(t
     # A stale older generation (a compaction whose old file's delete never
     # happened) is only checked for its log id, then deleted: reading it to
     # its end would sync it (recover() syncs a non-strict file it read
-    # whole), an F_FULLFSYNC on macOS for a file about to go. A partial
+    # whole), a sync of a file about to go. A partial
     # newer generation (a crash while one was written) must still be found
     # partial, which takes reading it to its end.
     clock = Clock(1)

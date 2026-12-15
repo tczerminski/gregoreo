@@ -267,8 +267,8 @@ def test_events_shaped_payload_decodes_or_is_corruption(payload):
     _decodes_exactly_or_refuses(payload, RecordType.EVENTS)
 
 
-# No deadline: every append is synced (F_FULLFSYNC on macOS), and a slow CI
-# disk can take longer than Hypothesis' 200 ms per example without any bug.
+# No deadline: every append is synced, and a slow CI disk can take longer
+# than Hypothesis' 200 ms per example without any bug.
 @settings(deadline=None)
 @given(
     st.lists(st.binary(max_size=64), min_size=1, max_size=20),

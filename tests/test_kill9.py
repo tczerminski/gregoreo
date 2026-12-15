@@ -95,8 +95,9 @@ def test_kill9_at_random_points_recovers(tmp_path):
             # yet, so at least one kill lands before the bind and
             # `unbound_kills` below can't flake. It used to sleep up to 20 ms,
             # on the reasoning that a start takes longer; but a sleep is a
-            # lower bound only, and the macOS runners in CI overslept it past
-            # the bind (all four kills bound, `assert unbound_kills` failed).
+            # lower bound only, and the macOS runners CI had before ADR 0052
+            # overslept it past the bind (all four kills bound, `assert
+            # unbound_kills` failed).
             # Options were a longer margin (any number is a guess on a loaded
             # runner), a hook in ingest that pauses before binding (test-only
             # code in the product), or no sleep at all (this: the only margin

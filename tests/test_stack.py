@@ -178,8 +178,7 @@ def test_the_meter_counts_a_process_and_its_children():
     # resource tracker is one more): the footprint compared with
     # VictoriaMetrics + vmalert is the whole process tree's. Live children
     # by their own times and RSS; reaped ones by the parent's children_*
-    # times (psutil reports those as 0 on macOS: a child that exits during
-    # a window there loses its CPU, a known undercount).
+    # times.
     from bench import stack
 
     gone = _TreeProc(_TreeTimes(0, 0), 0)

@@ -435,7 +435,7 @@ def _disk_check(state: State):
     def check(root) -> None:
         # On the real files the crash left, without their syncs: the
         # restart's own durability is the two-phase sweep's (below), and
-        # each F_FULLFSYNC costs milliseconds on macOS (see _recovered in
+        # its syncs would only slow the sweep (see _recovered in
         # test_disk_crashes).
         _disk_verify(root, state)
 
