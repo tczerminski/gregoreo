@@ -58,3 +58,7 @@ Decided: option 2.
   a changed lock file downloads only what changed.
 - The macOS entry in CI and the macOS-only sync code are removed by their own
   changes; until then they stay as they are.
+- The image's base is pinned to a patch tag (`python:3.14.11-slim`), so every
+  gate run sees the same CPython. A floating tag let `http.server` change
+  between 3.14.5 and 3.14.11 under three tests. Cost: a base bump is manual,
+  and each one goes in its own commit.

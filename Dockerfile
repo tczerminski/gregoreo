@@ -1,13 +1,17 @@
 # gregoreo supports Linux only (ADR 0052), so the gates run in this image.
 # Only the `dev` stage exists so far; a runtime stage joins it later.
 
-# Base. Options: a floating `python:3` (a new minor can arrive unannounced and
-# break the build), a digest pin (exact, but unreadable and stale until
-# someone bumps it), a tag pin. Decided: the tag `python:3.14-slim`, matching
-# `requires-python = ">=3.14"`. Cost: patch releases of 3.14 and of Debian
-# arrive on a rebuild, so two builds a month apart can differ. `slim` over
-# `alpine`: musl would make the tests run on a libc that production does not.
-FROM python:3.14-slim AS dev
+# Base. Options: a floating `python:3` (a new minor can arrive unannounced),
+# the floating `python:3.14-slim` (a patch release arrives on any rebuild), a
+# digest pin (exact, but unreadable), a patch tag. Decided: the patch tag
+# `python:3.14.11-slim`, so every gate run sees the same CPython. The floating
+# tag already did harm: between 3.14.5 and 3.14.11 `http.server` changed how it
+# answers a non-GET HTTP/0.9 request line, and three tests that passed on 3.14.5
+# failed on the container's 3.14.11. Cost: a base bump is manual, and each bump
+# goes in its own commit with a gate run, so a CPython change is never mixed
+# with another change. `slim` over `alpine`: musl would make the tests run on a
+# libc that production does not.
+FROM python:3.14.11-slim AS dev
 
 # uv. Options: `pip install uv` (a second resolver step and a wheel download on
 # every build), the install script (curl in the image, unpinned), or copying
