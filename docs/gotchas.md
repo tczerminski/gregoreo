@@ -842,6 +842,26 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** `row_strip`, `columns` and `shared_axis` in
   `gregoreo/application/row_strips.py`.
 
+### A page's column count follows the screen, and a column needs `min-width: 0`
+
+- **You might expect:** a breakpoint to decide how many columns a page has
+  (two from some width), and a grid column never to grow wider than its
+  share of the screen.
+- **What happens:** each group of sections (`.columns`) and the alert page's
+  `.cards` is `repeat(auto-fit, minmax(min(100%, N), 1fr))`: as many
+  columns as fit at N px each (600 for a group, 240 for a card), one on a
+  phone, and no media query involved. `min(100%, N)` keeps the one track
+  of a screen narrower than N at the box's width; a plain `minmax(600px, …)`
+  scrolls a phone sideways. A grid item's `min-width` is `auto` (its
+  content's width) by default, so one long line in a `<pre>` widens its
+  column past the screen: `.column` sets `min-width: 0`. The side gutter
+  grows from 24 px to 48 px (`clamp`) only from 720 px; a phone's stays
+  16 px, the width its chart and diagrams are drawn for.
+- **Where:** `.columns`, `.column` and `.cards` in
+  `gregoreo/infrastructure/static/shard.css`; the groups in
+  `shard_page` (`fragments.py`), `check_page` (`pages.py`) and `diagrams`
+  (`marbles.py`); `tests/test_page_layout.py`.
+
 ### An open alert's line can stop mid-chart
 
 - **You might expect:** an open alert's series line to reach the chart's

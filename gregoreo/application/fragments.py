@@ -367,9 +367,12 @@ def shard_page(model: Json, reader: Json, position: str, assets: Assets = BARE) 
             f" {problem_count(answer)} {reader_status(reader)}",
         )
         + f'<main class="board">{problems_section(model)}{log_banner(reader)}'
-        f"{checks_section(model['checks'])}"
-        f"{open_alerts(model['alerts'], model['newest'])}"
-        f"{timeline_section(model['timeline'])}</main>"
+        # Side by side where the screen holds both (shard.css, `.columns`):
+        # the checks and the open alerts, then the timeline. The banners stay
+        # above, the whole width: impact first.
+        f'<div class="columns"><div class="column">{checks_section(model["checks"])}'
+        f"{open_alerts(model['alerts'], model['newest'])}</div>"
+        f'<div class="column">{timeline_section(model["timeline"])}</div></div></main>'
         # Two swappers: the board's deltas run as a view transition (a row
         # that moves is seen moving, shard.css); the reader's state, every few
         # seconds while catching up, swaps without one: nothing on the board

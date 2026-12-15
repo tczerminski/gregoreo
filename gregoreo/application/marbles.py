@@ -269,7 +269,9 @@ def diagrams(evidence: Json, points: list, known: Mapping[int, tuple[int, int]])
     if closed is not None and closed["clock"] == "data":
         edges.append(("resolve", closed["at"], True, ThresholdPhase.FIRING, "OK"))
     spec = spec_parts(definition)  # type: ignore[arg-type]
-    out = []
+    # An empty state per edge not drawn, then a column per diagram drawn: side
+    # by side where the screen holds both (shard.css, `.columns`).
+    out, drawn = [], []
     for name, at, side, phase, after in edges:
         columns = fold(check, points, _start(check, points, at, side), phase)
         # The first sample's own decision (the module docstring).
@@ -295,16 +297,20 @@ def diagrams(evidence: Json, points: list, known: Mapping[int, tuple[int, int]])
                 " after its wait</p>"
             )
             continue
+        figures = []
         for phone, most in ((False, MAX_COLUMNS), (True, PHONE_COLUMNS)):
             ident = f"marbles-{name}" + ("-phone" if phone else "")
             shown, cut = window(columns, edge, most)
-            out.append(
+            figures.append(
                 f'<figure class="marble {"narrow" if phone else "wide"}"><figcaption>'
                 f'<span>{said}</span><button type="button" data-replay=""'
                 f' aria-controls="{ident}">{icon("play")}replay</button></figcaption>'
                 f"{_svg(ident, name, check, columns, shown, cut, edge, after, spec, phone)}"
                 "</figure>"
             )
+        drawn.append(f'<div class="column">{"".join(figures)}</div>')
+    if drawn:
+        out.append(f'<div class="columns">{"".join(drawn)}</div>')
     return "".join(out)
 
 

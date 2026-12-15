@@ -4,8 +4,10 @@
    page's CSP allows this file only.
 
    Laid out for a phone first (375 px, nothing fixed wider), and wider from
-   720 px: the rows' columns, the alert page's cards side by side, the wide
-   chart instead of the phone's. */
+   720 px: the rows' columns, the wide chart instead of the phone's. The page
+   is as wide as the screen, less a gutter that grows with it; its groups of
+   sections (`.columns`) and the alert page's cards flow into as many columns
+   as fit, with no breakpoint deciding how many. */
 
 :root {
   --bg: #0b1020;
@@ -56,8 +58,9 @@ h2 {
 .note { color: var(--info); }
 
 ul, ol { list-style: none; margin: 0; padding: 0; }
-/* One width for every page's content: the board, a check, an alert. */
-main { max-width: 1200px; }
+/* The page is the screen's width: a cap of 1200 px left 700 px of a
+   1920 px screen empty on the right. Only past 2400 px (the @media at the
+   end) is it capped, and centred: lines that long no longer read as one. */
 pre { background: var(--panel); padding: 6px 8px; margin: 4px 0; overflow-x: auto; }
 svg { display: block; margin: 4px 0; }
 [data-hidden] { visibility: hidden; }
@@ -120,6 +123,23 @@ svg.i {
 .reader .problem { color: var(--orange); margin-right: 8px; }
 
 time { white-space: nowrap; color: var(--muted); }
+/* "LSN 510" is one token: a narrow card wrapped it onto two lines. */
+a.act, .card a { white-space: nowrap; }
+
+/* A group of sections that may sit side by side: as many columns as fit.
+   auto-fit, so the width decides the count (a phone one, 1440 px two), not
+   a breakpoint; a column is never narrower than 600 px, what a row of the
+   widest rows' grid needs (.rows.alerts, 40em of fixed tracks and gaps).
+   min(100%, ...), so on a screen narrower than that the one track is the
+   box's width and never overflows a phone. */
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 600px), 1fr));
+  gap: 0 32px;
+}
+/* A grid item is as wide as its content by default (min-width: auto): a long
+   line in a <pre> would widen its column past the screen. */
+.column { min-width: 0; }
 /* How long an alert fired: a line of its own under its time, never wrapped
    (the cell is two lines at most, not four). */
 [data-span="firing"] { display: block; white-space: nowrap; }
@@ -177,7 +197,14 @@ svg.strip.lane { display: block; width: 100%; height: 16px; }
 .facts .run .facts { padding-left: 12px; }
 
 /* The alert page. */
-.cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 8px 0; }
+/* The cards side by side as they fit (four at 1440 px, one on a phone):
+   auto-fit and min(100%, ...), as `.columns`. */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 8px;
+  margin: 8px 0;
+}
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 8px 12px; }
 .card h2 { margin: 0 0 4px; }
 .card .v { overflow-wrap: anywhere; }
@@ -233,7 +260,8 @@ button {
 
 /* A wide screen's own layout. */
 @media (min-width: 720px) {
-  body { padding: 14px 24px; }
+  /* 24 px at 720 px, then 2.5 % of the screen: 48 px at 1920 px and wider. */
+  body { padding: 14px clamp(24px, 2.5vw, 48px); }
   .rows.checks .row { grid-template-columns: minmax(0, 14em) 10em minmax(0, 1fr) 10em; }
   .rows.alerts .row { grid-template-columns: minmax(0, 1fr) 8em minmax(0, 14em) 10em 8em; }
   .rows.series .row { grid-template-columns: minmax(0, 14em) 8em 8em 8em minmax(0, 1fr); }
@@ -242,7 +270,11 @@ button {
   .rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: auto; }
   .banner { grid-template-columns: minmax(0, 1fr) auto auto auto; }
   .banner .err { grid-column: 1 / 4; }
-  .cards { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .wide { display: block; }
   .narrow { display: none; }
+}
+
+/* A very wide screen: past 2400 px the page stops growing, centred. */
+@media (min-width: 2400px) {
+  main { max-width: 2400px; margin-inline: auto; }
 }

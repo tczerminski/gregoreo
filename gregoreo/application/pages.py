@@ -520,10 +520,13 @@ def check_page(
         + f'<main class="check"><h1><span class="name" title="{esc(runs)}">'
         f"{esc(check['name'])}</span>{badge(state, count if state == 'firing' else None)}"
         f"{summary(check)}</h1>"
-        f"{_series_rows(check, now)}{_episodes(check, owed, newest)}"
-        f"{_definitions(check['definitions'])}"
+        # Two columns where the screen holds both (shard.css, `.columns`):
+        # what the check is doing, then what it is and what it did.
+        f'<div class="columns"><div class="column">{_series_rows(check, now)}'
+        f"{_episodes(check, owed, newest)}</div>"
+        f'<div class="column">{_definitions(check["definitions"])}'
         f'<section id="audit"><h2>facts · {len(check["facts"])}</h2><ol class="facts">'
         + "".join(fact_row(row, f"f-{row['lsn']}") for row in reversed(check["facts"]))
-        + "</ol></section></main>"
+        + "</ol></section></div></div></main>"
     )
     return document(f"{check['name']} · gregoreo", body, assets)
