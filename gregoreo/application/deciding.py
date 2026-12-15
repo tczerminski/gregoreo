@@ -45,9 +45,10 @@ class Deciding:
     trusted is code for nothing. Its decisions from the samples before stay:
     they came from a state still trusted, and a replay reproduces them. The
     store quarantines it at the raising sample, once that sample is durable
-    (`raised`); a sample the log then refuses quarantines nothing, since
-    nothing of it happened. Options were undoing the check's whole batch
-    (its earlier decisions are encoded with their samples already) or this.
+    (`raised`); a sample the log then refuses quarantines nothing, and lifts
+    the silence (`undo`), since nothing of it happened. Options were undoing
+    the check's whole batch (its earlier decisions are encoded with their
+    samples already) or this.
     """
 
     def __init__(
@@ -100,12 +101,22 @@ class Deciding:
     def undo(self) -> None:
         """Take back the last unit, which the log refused: each batch that decided
         it, its definition, and a raise in it (nothing durable, nothing to
-        quarantine). A check that raised there stays silent (see the class)."""
+        quarantine), with the silence that raise began."""
         assert self._last is not None, "undo follows a decide"
         defined, sample, batches = self._last
         for batch in batches:
             batch.undo()
-        self._raised.pop(sample, None)  # type: ignore[arg-type]
+        # A raise at a sample that never happened silences nothing: apply
+        # never meets that sample, so it decides the batch's later samples
+        # as if the raise never was, and their records must hold the
+        # check's decisions too, or the write and every replay mismatch.
+        # What the raising batch left open (a definition written before
+        # decide raised) is not taken back: its entry is the refused
+        # series', which a later define overwrites, and nothing reads it
+        # before. Options were reverting it too (code no test can tell
+        # from this) or this; the cost is a stale entry until then.
+        for check, _ in self._raised.pop(sample, []):  # type: ignore[arg-type]
+            self._silent.discard(id(check))
         if defined is not None:
             del self._defined[defined]
         self._last = None

@@ -448,7 +448,8 @@ back with a unit the log refuses (`undo`). A known series goes to the
 checks of its route, one defined in the batch to those that observe it.
 Decisions come out in the *canonical order*. A check whose `decide` raises
 is silent for the rest of the batch and quarantined at that sample once it
-is durable (`raised`); a refused sample quarantines nothing.
+is durable (`raised`); a refused sample quarantines nothing and silences
+nothing.
 → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`application/deciding.py`](../gregoreo/application/deciding.py)
 

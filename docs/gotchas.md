@@ -227,9 +227,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   records nothing from that sample on in its batch, and once the sample is
   durable it is quarantined there, its fact naming the sample, as if
   `apply` had raised. Its decisions recorded for earlier samples of the
-  batch stay. If the log refuses that sample, nothing is quarantined:
-  nothing of it happened. The check stays silent for the rest of that
-  batch all the same.
+  batch stay. If the log refuses that sample, nothing is quarantined and
+  the check decides the batch's later samples again: nothing of it
+  happened.
 - **Why:** the earlier decisions came from a state still trusted, and a
   replay reproduces them, then stops the check at the same sample.
 - **Where:** `Deciding` in `gregoreo/application/deciding.py`,
