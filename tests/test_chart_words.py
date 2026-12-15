@@ -1,9 +1,13 @@
 """Every decision point on an alert's chart carries its word. The chart
 labelled the opening ("FIRING" beside its dot) but not the resolving
 decision: its green dot stood unexplained. Each decision's dot carries one
-word, in one style (`text.label`): FIRING for a decision to FIRING, and
-RESOLVED for the decision back to OK (the edge's name in docs/glossary.md:
-`○` it resolved).
+word, in one style (`text.label`).
+
+A dot is a fact, an event, so its word is its edge's name, in the past
+tense: FIRED for a decision to FIRING, RESOLVED for one back to OK,
+PENDING ENTERED and RESOLVING ENTERED for a debounce's wait. FIRING beside
+a dot read as the state the check is in; the state words (FIRING, OK,
+PENDING, RESOLVING) stay with what lasts, the strip's segments.
 
 A word sits at its dot: its x is the dot's, within NEAR px, at every width
 the chart is shown at. Placed by a share of the plot plus a px offset (as
@@ -34,8 +38,14 @@ from tests.board_tools import (
 from tests.hypothesis_profiles import examples
 from tests.test_status_board import SCALES, board  # noqa: F401  (the module's fixture)
 
-WORDS = {"firing": "FIRING", "ok": "RESOLVED"}
-"""A decision's word on the chart, by the state it moves to."""
+WORDS = {
+    "firing": "FIRED",
+    "ok": "RESOLVED",
+    "pending": "PENDING ENTERED",
+    "resolving": "RESOLVING ENTERED",
+}
+"""A decision's word on the chart, by the state it moves to: its edge's
+name, in the past tense."""
 NEAR = 8.0
 """How far a word's x may stand from its dot's centre, CSS px."""
 ADVANCE = 0.65
@@ -110,7 +120,7 @@ def assert_each_dot_carries_its_word(svg: Node, words: list[str], said) -> None:
 
 
 def test_every_decision_on_an_alert_pages_chart_carries_its_word(board):  # noqa: F811
-    """On every alert page, wide and phone: one word per decision dot, FIRING
+    """On every alert page, wide and phone: one word per decision dot, FIRED
     for the opening, RESOLVED for a closing by a sample, in the evidence's
     order, at its dot at every width and never clipped."""
     for i, alert in enumerate(board.alerts):
@@ -133,6 +143,70 @@ def test_every_decision_on_an_alert_pages_chart_carries_its_word(board):  # noqa
         if a["evidence"]["closed"] and a["evidence"]["closed"]["cause"] == "sample"
     ]
     assert resolved, "the board has an episode a sample resolved"
+
+
+def test_each_decisions_word_is_its_edges_name_in_the_past_tense():
+    """One decision of each kind, far apart on a 1000-unit window, wide and
+    phone: a dot to FIRING reads FIRED, back to OK RESOLVED, into a
+    debounce's wait PENDING ENTERED and RESOLVING ENTERED. Never the state
+    word FIRING, which a dot carried. On the phone a word that would
+    overprint another may be left out; any word drawn is its dot's."""
+    window = {
+        "start": 0,
+        "end": 1000,
+        "points": [[t, 0.5 + 0.5 * ((t // 10) % 2)] for t in range(0, 1000, 10)],
+        "note": None,
+    }
+    markers = [
+        (100, 0.95, "pending", "LSN 1 · decision OK -> PENDING"),
+        (300, 0.95, "firing", "LSN 2 · decision PENDING -> FIRING"),
+        (550, 0.5, "resolving", "LSN 3 · decision FIRING -> RESOLVING"),
+        (750, 0.5, "ok", "LSN 4 · decision RESOLVING -> OK"),
+    ]
+    words = ["PENDING ENTERED", "FIRED", "RESOLVING ENTERED", "RESOLVED"]
+    for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
+        svg = tree(chart_svg(window, width, height, markers=markers)).tagged("svg")[0]
+        said = [t.text() for m in _markers(svg) for t in m.tagged("text")]
+        assert set(said) <= set(words), (width, said)
+        assert_drawn_words_sit_at_their_dots(svg, width)
+        if width == CHART_WIDTH:  # room for all four; the phone may leave one out
+            assert_each_dot_carries_its_word(svg, words, width)
+
+
+STATE_WORDS = {
+    "ok": "OK",
+    "firing": "FIRING",
+    "pending": "PENDING",
+    "resolving": "RESOLVING",
+    "frozen": "FROZEN",
+}
+"""A strip segment's word, by its state: the state's name, which lasts."""
+
+
+def test_a_strips_segments_keep_the_state_words(board):  # noqa: F811
+    """The strip under each alert page's chart says states, not events: a
+    segment's word is its state's name (FIRING, OK, PENDING, RESOLVING), or
+    its glyph where the word does not fit; never a dot's past-tense word."""
+    from tests.board_tools import strips
+
+    seen = set()
+    for i, alert in enumerate(board.alerts):
+        for strip in strips(tree(alert["html"]).by_id("strip")):
+            states = {
+                g.attrs["data-seg"]: [c[2:] for c in g.classes() if c.startswith("s-")][0]
+                for g in strip.tagged("g")
+                if "seg" in g.classes()
+            }
+            for text in strip.tagged("text"):
+                key = text.attrs.get("data-seg")
+                if key is None or key not in states:
+                    continue
+                word = text.text()
+                assert "FIRED" not in word and "ENTERED" not in word, (i, word)
+                if word.isalpha():  # else its glyph (○, ●, ◐, ◔, ◕)
+                    assert word == STATE_WORDS[states[key]], (i, states[key], word)
+                    seen.add(word)
+    assert {"FIRING", "OK"} <= seen, seen
 
 
 def _edge_chart(width: int, height: int, markers) -> Node:
@@ -293,13 +367,13 @@ def test_no_decision_word_overprints_the_threshold_label_or_another_word():
 
 
 def test_a_word_where_the_least_scale_decides_its_side_is_never_clipped():
-    """A FIRING dot at t = 935 of [0, 1000) on the wide chart: started right
+    """A FIRED dot at t = 935 of [0, 1000) on the wide chart: started right
     of its dot, the word fits at 800 px but runs past the edge at the least
     width (672 px, a 720 px screen). Which side it takes is decided at
     that least scale, so it holds at every width."""
     opened = [(935, 0.95, "firing", "LSN 1 · decision OK -> FIRING")]
     svg = _edge_chart(CHART_WIDTH, CHART_HEIGHT, opened)
-    assert_each_dot_carries_its_word(svg, ["FIRING"], ("t = 935", CHART_WIDTH))
+    assert_each_dot_carries_its_word(svg, ["FIRED"], ("t = 935", CHART_WIDTH))
 
 
 JUST_UNDER = 0.9 - 1e-6
@@ -366,7 +440,7 @@ def test_a_just_resolved_episodes_resolved_word_is_drawn_and_the_threshold_label
             last = _markers(svg)[-1]
             assert [t.text() for t in last.tagged("text")] == ["RESOLVED"], said
             first = _markers(svg)[0]
-            assert [t.text() for t in first.tagged("text")] == ["FIRING"], said
+            assert [t.text() for t in first.tagged("text")] == ["FIRED"], said
             _threshold_said(svg)
     # The probe's own case, a closing that left the threshold's label no room.
     svg = _just_resolved(CHART_WIDTH, CHART_HEIGHT, episodes["resolved"])
@@ -416,13 +490,13 @@ def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_dra
     is decided at the least and the most width the picture is shown at,
     and the pair is apart at every width between.
 
-    - FIRING right of its dot, then RESOLVED 13 data units (9.8 layout
-      units) later, its right side taken by FIRING: ending at its dot, it
-      clears FIRING's start by 12 - 9.8 s px, apart at the least width
+    - FIRED right of its dot, then RESOLVED 13 data units (9.8 layout
+      units) later, its right side taken by FIRED: ending at its dot, it
+      clears FIRED's start by 12 - 9.8 s px, apart at the least width
       (s = 0.84), crossing from s = 1.22 (a 1440 px screen is 1.71);
-    - FIRING ending at its dot near the right edge, then RESOLVED 39 data
+    - FIRED ending at its dot near the right edge, then RESOLVED 39 data
       units (29.4 layout units) earlier, ending at its dot: apart from
-      s = 1.47, crossing at the least width and at the picture's own.
+      s = 1.23, crossing at the least width and at the picture's own.
 
     Checked at the least width, the picture's own and the screens'."""
     episodes = {
@@ -445,7 +519,7 @@ def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_dra
         svg = tree(chart_svg(window, CHART_WIDTH, CHART_HEIGHT, markers=markers)).tagged("svg")[0]
         assert_drawn_words_sit_at_their_dots(svg, name)
         for scale in (LEAST, 1.0, *WIDTHS[CHART_WIDTH]):
-            boxes = [b for b in text_boxes(svg, scale) if b[0] in ("FIRING", "RESOLVED")]
+            boxes = [b for b in text_boxes(svg, scale) if b[0] in ("FIRED", "RESOLVED")]
             for i, (a, al, ar, at, ab) in enumerate(boxes):
                 for b, bl, br, bt, bb in boxes[i + 1 :]:
                     apart = ar <= bl + EPS or br <= al + EPS or ab <= bt + EPS or bb <= at + EPS

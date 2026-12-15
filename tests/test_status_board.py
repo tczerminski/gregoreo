@@ -930,7 +930,7 @@ def test_the_charts_y_ticks_are_round_numbers(board):
 
 
 def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board):
-    """The opening's word is drawn; the threshold's value is said by its
+    """The opening's word (FIRED) is drawn; the threshold's value is said by its
     label, or, where the label would overprint a text placed before it (a
     decision's word: a decision is the fact), by its line's title."""
     for alert in board.alerts:
@@ -941,7 +941,7 @@ def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board):
             assert lines and all(threshold in title for title in lines), lines
             labels = [g for g in svg.tagged("g") if "threshold-label" in g.classes()]
             assert all(f"> {threshold}" in g.text() for g in labels), text
-            assert "FIRING" in text, text
+            assert "FIRED" in text, text
 
 
 def test_no_version_lane_unless_the_version_changed(board):
