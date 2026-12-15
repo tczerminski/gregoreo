@@ -377,8 +377,8 @@ class WriteAheadLog:
             # leave a gap. Options were syncing before a roll only (every
             # later path relying on a file's end would have to remember) or
             # here, once per writable file per start. Not free: on ext4
-            # and XFS a sync asks the drive to flush its cache even when nothing of this
-            # file is dirty.
+            # and XFS a sync asks the drive to flush its cache even when
+            # nothing of this file is dirty.
             #
             # Not when `strict`: a closed segment can't hold unsynced bytes.
             # Every append was synced, and the restart that last found it

@@ -1,6 +1,6 @@
 # 39. The disk medium: a directory of WAL files, one composition root, `python -m gregoreo ingest`
 
-- Status: Accepted; the macOS sync removed, Linux only (0052)
+- Status: Accepted; the macOS sync and CI removed, Linux only (0052)
 - Date: 2026-12-12
 - Refines: [0023](0023-core-first-over-a-storage-medium.md) (the disk
   medium it promised, and the crash model it is tested against),

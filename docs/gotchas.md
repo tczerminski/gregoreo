@@ -1295,7 +1295,8 @@ test here, and to the Rust port, which is tested against this version.
 
 - **What happened:** a kill meant to land before `ingest` bound slept up to
   20 ms after start, on the reasoning that a start takes longer. A loaded
-  macOS CI runner (before ADR 0052) overslept it past the bind, and the test failed.
+  macOS CI runner (before ADR 0052) overslept it past the bind, and the test
+  failed.
 - **Rule:** a test must not depend on the scheduler being fast. Make the
   condition hold by construction (here: kill at once, with no sleep) instead
   of guessing a margin. Narrowing a margin only makes the flake rarer.
