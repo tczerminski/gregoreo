@@ -14,8 +14,8 @@ first build) and runs tests/lazyfs/driver.py in it, with the repo mounted
 read-only. Everything that touches LazyFS happens in the container; here
 only the driver's exit code and output are judged. Options were the driver
 in the container (this) or the test here talking to a LazyFS in a
-container (the store would run on the host, on macOS, over a mount it
-can't see: a FUSE mount lives in the Linux VM).
+container (the store would run on the host, which before ADR 0052 could be
+macOS, over a mount it can't see: a FUSE mount lives in the Linux VM).
 
 The container needs /dev/fuse and CAP_SYS_ADMIN, to mount; on Docker also
 an unconfined AppArmor profile, whose default denies mount(2) even with the
