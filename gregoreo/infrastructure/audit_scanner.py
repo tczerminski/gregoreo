@@ -1,0 +1,144 @@
+"""The audit's scanner: reads AUDIT records in file order into entries and
+refuses an order the store never writes (docs/adr/0031, docs/adr/0049).
+
+Its own module since audit_log.py, due to be split, grew past its ceiling;
+audit_log.py imports it back, so `AuditScanner` is still importable from
+there.
+"""
+
+from gregoreo.domain import DropReason
+from gregoreo.domain.audit import (
+    AuditEntry,
+    CheckRemovedEntry,
+    ConfigEntry,
+    OperatorDropEntry,
+    PhaseEntry,
+    TransitionEntry,
+    TtlDropEntry,
+)
+from gregoreo.domain.checks.base import Cause
+from gregoreo.domain.checks.phases import edge_of
+from gregoreo.infrastructure.decision_codec import _CROSSING
+from gregoreo.infrastructure.event_log import RecordType
+from gregoreo.infrastructure.wal import WalCorrupted
+
+
+def _rank(entry: AuditEntry) -> tuple:
+    """Where an entry goes among those of its SOURCE_LSN: the fact first, then the
+    decisions in the store's delivery order: a removed check's closing, then
+    per identity its series' phase entries (by series), then its alert's
+    transitions (by group). Phase before transition because a series' edge
+    is what moves its group's alert (FIRED fires it, RESOLVED resolves it),
+    as the WAL records them (decision_codec.CanonicalOrder)."""
+    match entry:
+        case CheckRemovedEntry():
+            return (1, 0, f"{entry.check}@{entry.version}", ())
+        case PhaseEntry():
+            return (1, 1, f"{entry.check}@{entry.version}", 0, entry.series.pairs)
+        case TransitionEntry():
+            return (1, 1, f"{entry.check}@{entry.version}", 1, entry.group.pairs)
+    return (0,)
+
+
+def _caused(decision: AuditEntry, fact: AuditEntry | None) -> bool:
+    """Whether the fact at a decision's LSN (None: none, a sample's) is what decided it."""
+    match decision:
+        case CheckRemovedEntry() | TransitionEntry(cause=Cause.CONFIG):
+            return isinstance(fact, ConfigEntry)
+        case TransitionEntry(cause=Cause.SAMPLE) | PhaseEntry(cause=Cause.SAMPLE):
+            return fact is None
+    assert isinstance(decision, TransitionEntry | PhaseEntry) and decision.drop is not None
+    if isinstance(fact, OperatorDropEntry):
+        return decision.drop.reason is DropReason.OPERATOR and decision.drop.note == fact.note
+    return isinstance(fact, TtlDropEntry) and decision.drop.reason is DropReason.TTL
+
+
+def _phased(entry: AuditEntry, previous: AuditEntry | None) -> bool:
+    """Whether a sample's alert transition comes right after its series' phase
+    entry, of its identity, crossing FIRING the same way (anything else: True).
+
+    The store audits a sample's decisions as the WAL records them (docs/adr/0049),
+    where the decoder holds an alert change to the phase change before it, so a
+    transition without one is damage. A drop's or a config's transition is
+    derived and needs none."""
+    if not (isinstance(entry, TransitionEntry) and entry.sample is not None):
+        return True
+    return (
+        isinstance(previous, PhaseEntry)
+        and (previous.lsn, previous.check, previous.version, previous.series)
+        == (entry.lsn, entry.check, entry.version, entry.sample.labels)
+        and _CROSSING.get(edge_of(previous.from_phase, previous.to_phase, previous.cause))
+        == (entry.from_state, entry.to_state)
+    )
+
+
+class AuditScanner:
+    """Reads AUDIT records in file order into entries, refusing what we never write.
+
+    Order (docs/adr/0031): SOURCE_LSN never goes down. At one LSN there is
+    at most one fact, first, then only the decisions it caused, each
+    after the one before in delivery order: several decisions of one
+    sample, a drop's closings, a config's closings and announcements. So a
+    repeated entry, a fact twice, or a decision without its cause is damage.
+
+    Public because the follower reads with it too (audit_follower.py): one
+    definition of what a valid audit is, for the recovery that cuts and the
+    reader that never does.
+    """
+
+    def __init__(self) -> None:
+        self.last = -1  # the SOURCE_LSN of the last whole write's last entry
+        # The first record of a write whose last record hasn't come, if any.
+        self.unfinished_at: int | None = None
+        self._parts: list[bytes] = []
+        self._lsn, self._rank = -1, (0,)
+        self._fact: AuditEntry | None = None
+        self._previous: AuditEntry | None = None
+
+    def feed(self, record_lsn: int, rtype: int, payload: bytes) -> list[AuditEntry]:
+        """The entries of the write this record completes, if it does."""
+        # Imported here, not at the top: audit_log imports this module (its
+        # recovery and reads scan with it), so a top-level import either way
+        # is a cycle. Options were moving the audit's codec out of audit_log
+        # too (a far larger move, and every importer of the codec changes)
+        # or this.
+        from gregoreo.infrastructure.audit_log import CHUNK, decode_audit_record, decode_write
+
+        if rtype != RecordType.AUDIT:
+            raise WalCorrupted(f"record of type {rtype} in the audit log")
+        more, chunk = decode_audit_record(payload)
+        if not self._parts:
+            self.unfinished_at = record_lsn
+        self._parts.append(chunk)
+        if more:
+            if len(chunk) != CHUNK:
+                raise WalCorrupted(f"audit record {record_lsn} cut where the encoder never cuts")
+            return []
+        # A record's chunk is never empty, so the stream holds an entry at least.
+        entries = decode_write(b"".join(self._parts))
+        self._parts, self.unfinished_at = [], None
+        for entry in entries:
+            self._order(entry)
+        self.last = entries[-1].lsn
+        return entries
+
+    def forget_unfinished(self) -> None:
+        """Drop the parts of a write whose last record hasn't come. For a reader
+        that will read that write again from its first record, once more of it is
+        there; recovery never calls it (it cuts such a write)."""
+        self._parts, self.unfinished_at = [], None
+
+    def _order(self, entry: AuditEntry) -> None:
+        rank = _rank(entry)
+        if entry.lsn < self._lsn or (entry.lsn == self._lsn and rank <= self._rank):
+            raise WalCorrupted(f"audit entries out of order at LSN {entry.lsn}")
+        if entry.lsn != self._lsn:
+            self._fact = None if rank[0] else entry
+        self._lsn, self._rank = entry.lsn, rank
+        if rank[0] and not _caused(entry, self._fact):
+            raise WalCorrupted(
+                f"an audit decision at LSN {entry.lsn} without the record that caused it"
+            )
+        if not _phased(entry, self._previous):
+            raise WalCorrupted(f"an alert transition at LSN {entry.lsn} without its phase entry")
+        self._previous = entry

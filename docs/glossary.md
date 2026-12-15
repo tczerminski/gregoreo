@@ -119,6 +119,16 @@ today; planned: hash-linked *audit chunks* built by the *audit process*
 from decisions recorded in the WAL.
 → [ADR 0031](adr/0031-audit-log.md)
 
+**Audit scanner (`AuditScanner`).** The one definition of a valid
+`audit.log`: reads its records in file order into whole writes' entries
+and refuses an order the store never writes. SOURCE_LSN never goes down;
+at one LSN, at most one fact, first, then only the decisions it caused,
+in delivery order; a sample's alert transition right after its series'
+phase entry. Used by recovery (which cuts an unfinished write) and by the
+*audit follower* (which never cuts).
+→ `infrastructure/audit_scanner.py`, [ADR 0031](adr/0031-audit-log.md),
+[ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md)
+
 **Audit process (`audit`, planned).** A process of its own that builds the
 audit log from closed WAL segments: it copies every event but the samples
 into *audit chunks*, and resolves each decision's reference to its deciding
