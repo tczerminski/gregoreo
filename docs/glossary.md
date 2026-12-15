@@ -1070,13 +1070,14 @@ one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
 every record that isn't samples, FRAME says how to interleave them with
 samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Stretched plot (`svg.stretched`, `svg.share`).** The inner SVG of a chart or
-a time strip: the layout's viewBox drawn across the whole picture,
-`preserveAspectRatio="none"`, its strokes non-scaling. It holds what lies
-on the data's axes (rects, lines, the series); every word, icon and dot,
-and whatever is hatched, is in the outer SVG, at the page's size, its x a
-share (%) of the width (an icon's plus an offset in px, so its centre stays
-on its fact). A wider screen draws the picture wider, never taller. → `application/svg.py`,
+**Stretched plot (`svg_parts.stretched`, `svg_parts.share`).** The inner SVG
+of a chart or a time strip: the layout's viewBox drawn across the whole
+picture, `preserveAspectRatio="none"`, its strokes non-scaling. It holds
+what lies on the data's axes (rects, lines, the series); every word, icon
+and dot, and whatever is hatched, is in the outer SVG, at the page's size,
+its x a share (%) of the width (an icon's plus an offset in px, so its
+centre stays on its fact). A wider screen draws the picture wider, never
+taller. → `application/svg_parts.py`,
 [gotcha](gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
 
 **Tenant.** One log, one config, one TTL: a data directory and the config

@@ -888,8 +888,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Testing lesson:** a font-size attribute says nothing about the drawn
   size; a test must check that no ancestor up to the picture has a
   viewBox (`tests/test_page_layout.py`).
-- **Where:** `share`, `stretched` and `chart_svg` in
-  `gregoreo/application/svg.py`, `episode_strip` in
+- **Where:** `share` and `stretched` in `gregoreo/application/svg_parts.py`,
+  `chart_svg` in `gregoreo/application/svg.py`, `episode_strip` in
   `gregoreo/application/strips.py`, and the `vector-effect` rule in
   `gregoreo/infrastructure/static/shard.css`.
 

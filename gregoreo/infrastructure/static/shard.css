@@ -1,5 +1,5 @@
 /* The shard explorer, a status board: dark, dense, monospace; colour carries
-   state, and every state also carries an icon and a word (application/svg.py
+   state, and every state also carries an icon and a word (application/svg_parts.py
    has the palette and its contrast ratios). No inline styles anywhere: the
    page's CSP allows this file only.
 
@@ -100,7 +100,7 @@ svg.i {
    (a bare path filled by default would be a black shape on the ground). */
 .mark use { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
-/* State: a badge's icon and word on its colour (dark on light: AA, svg.py). */
+/* State: a badge's icon and word on its colour (dark on light: AA, svg_parts.py). */
 .badge {
   display: inline-flex;
   align-items: center;
@@ -218,7 +218,7 @@ svg.strip.lane { display: block; width: 100%; height: 16px; }
    phone's drawn for 343 px, its text 11 px; the wide one from 720 px. */
 .wide { display: none; }
 svg.chart:not([data-active]) .readout { display: none; }
-/* A chart's or a strip's plot is stretched across its box (application/svg.py,
+/* A chart's or a strip's plot is stretched across its box (application/svg_parts.py,
    "A picture at the page's size"); its lines keep the width they say
    instead of widening with the stretch. */
 svg.chart svg *, svg.strip svg * { vector-effect: non-scaling-stroke; }

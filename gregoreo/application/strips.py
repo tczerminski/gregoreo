@@ -182,7 +182,7 @@ def episode_strip(
 
     lane = (LANE + GAP + 12) if versions else 0
     height = 2 * LANE + 3 * GAP + lane
-    # As the chart (svg.py, "A picture at the page's size"): the bands and
+    # As the chart (svg_parts.py, "A picture at the page's size"): the bands and
     # the segments on a stretched plot, every word and icon at the page's
     # size over it.
     plot = [f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>']
@@ -195,7 +195,7 @@ def episode_strip(
         f' aria-labelledby="{ident}-title" font-size="{FONT}">',
         f'<title id="{ident}-title">The episode by data time: versions, states, events</title>',
         # The hatches, for what is hatched: drawn at the page's size, never on
-        # the plot (svg.py, "A hatch keeps its angle").
+        # the plot (svg_parts.py, "A hatch keeps its angle").
         defs(),
     ]
     y = GAP
@@ -314,7 +314,7 @@ def version_spans(evidence: dict, facts: list[tuple[int, dict]], end: int) -> li
 def _version_band(band: Span, x, y: float, evidence: dict, of: int) -> tuple[str, str]:
     """A version's band, for the stretched plot, and its word (and its chip),
     at the page's size (`episode_strip`). A band whose definition was not
-    recorded is hatched, so it is drawn whole at the page's size (svg.py,
+    recorded is hatched, so it is drawn whole at the page's size (svg_parts.py,
     "A hatch keeps its angle")."""
     identity = band.kind
     known = evidence["definitions"].get(identity, {}).get("definition") is not None
