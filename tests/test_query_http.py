@@ -533,6 +533,67 @@ def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(serve
     assert set(json.loads(body)) == {"error"}
 
 
+def raw_answer(url: str, line: bytes) -> bytes:
+    """Everything a real server answers to `line`, read to the connection's end."""
+    parsed = urllib.parse.urlsplit(url)
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+        connection.sendall(line)
+        answer = b""
+        while chunk := connection.recv(65536):
+            answer += chunk
+    return answer
+
+
+def http_0_9(line: bytes) -> bool:
+    """Whether a request line is a real HTTP/0.9 request: two words, split on
+    any whitespace and on SP alone alike (`GET /`, or a refused `BAD /`). It
+    gets the bare body HTTP/0.9 has. Any other line gets a status line."""
+    text = line.split(b"\r\n")[0].decode("latin-1")
+    return len(text.split()) == 2 and len(text.split(" ")) == 2
+
+
+def assert_status_line_and_json(answer: bytes) -> None:
+    assert re.match(rb"HTTP/1\.[01] [1-5]\d\d ", answer), answer[:80]
+    head, _, body = answer.partition(b"\r\n\r\n")
+    assert b"Content-Type: application/json; charset=utf-8" in head, head
+    assert set(json.loads(body)) == {"error"}, body
+
+
+STATUS_LINE_CASES = {
+    "nbsp-in-the-target": b"X \xa0 HTTP/1.1\r\n\r\n",
+    "nbsp-before-a-version-from-2": b"GET /\xa0HTTP/2.0\r\n\r\n",
+    "nbsp-before-a-junk-version": b"GET /\xa0HTTP/x\r\n\r\n",
+    "tab-before-a-version-from-2": b"GET /\tHTTP/2.0\r\n\r\n",
+    "an-http-0-9-refusal-split-by-a-tab": b"BAD\t/\r\n\r\n",
+    "an-http-0-9-refusal-with-a-trailing-space": b"BAD / \r\n\r\n",
+    "sp-before-a-version-from-2": b"GET / HTTP/2.0\r\n\r\n",
+}
+"""The socket probes of the request line's separators (the regression the
+no-break space fix opened, and its neighbours): each line has more or other
+than the two SP-separated words of HTTP/0.9, so its refusal goes out with a
+status line. `split(" ")` alone counted `GET /\tHTTP/2.0` and
+`GET /\xa0HTTP/2.0` as two words, and the client that sent a version got a
+bare body; `split()` alone counted `0 \xa0 HTTP/1.1` as two."""
+
+
+@pytest.mark.parametrize("line", STATUS_LINE_CASES.values(), ids=STATUS_LINE_CASES.keys())
+def test_a_request_line_that_is_not_http_0_9_gets_a_status_line(served, line):
+    url, _, _, _ = served
+    assert not http_0_9(line)
+    assert_status_line_and_json(raw_answer(url, line))
+
+
+def test_a_two_word_http_0_9_refusal_keeps_its_bare_body(served):
+    """`BAD /`, the one probe that is HTTP/0.9: two words either way, so the
+    refusal is the bare JSON body HTTP/0.9 reads."""
+    url, _, _, _ = served
+    line = b"BAD /\r\n\r\n"
+    assert http_0_9(line)
+    answer = raw_answer(url, line)
+    assert not answer.startswith(b"HTTP/"), answer[:80]
+    assert set(json.loads(answer)) == {"error"}
+
+
 def test_a_refused_head_request_gets_headers_only(served):
     url, _, _, _ = served
     parsed = urllib.parse.urlsplit(url)

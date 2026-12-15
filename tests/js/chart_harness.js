@@ -41,9 +41,23 @@
 //                                 when given) as {"attrs", "text", "hidden"}:
 //                                 `hidden` when it or an ancestor has data-hidden
 //   ["pending"]                   answers the number of pending timers
-//   ["sse", type, data, id?]      a stream message: htmx:sseMessage (bubbles) on
-//                                 the first [sse-swap] element, else the body,
-//                                 detail {type, data, lastEventId}
+//   ["sse", type, data, id?]      a stream message `type`, as htmx's SSE extension
+//                                 (static/sse.js, `registerSSE`) passes it on
+//                                 to each element that listens to it, detail
+//                                 {type, data, lastEventId}:
+//                                 - an [sse-swap] naming `type` (its comma
+//                                   list): htmx:sseBeforeMessage (bubbles,
+//                                   cancelable); unless cancelled, htmx swaps
+//                                   `data` into it (recorded, see "swaps"),
+//                                   then htmx:sseMessage (bubbles);
+//                                 - an [hx-trigger] naming `sse:<type>`: the
+//                                   event `sse:<type>`, then htmx:sseMessage
+//                                   (both bubble); nothing is swapped.
+//                                 With no such element, nothing happens.
+//   ["swaps"]                     answers each swap a stream message handed to
+//                                 htmx so far, in order, as {"type", "attrs"}
+//                                 (the swapping element's): out-of-band parts
+//                                 included, htmx swaps whatever its hx-swap
 //   ["oob", node]                 an out-of-band swap as htmx 2 does it: the
 //                                 element whose id is `node`'s gets
 //                                 htmx:oobBeforeSwap (bubbles; detail
@@ -629,6 +643,7 @@ function run(source, scenario) {
   }
 
   const answers = [];
+  const swaps = [];
   for (const step of scenario.steps) {
     const [kind, ...args] = step;
     if (kind === "pointer") {
@@ -683,13 +698,27 @@ function run(source, scenario) {
         dispatch(fresh, makeEvent("htmx:oobAfterSwap", true, { detail }), window);
       }
     } else if (kind === "sse") {
-      // A stream message as htmx's SSE extension passes it on: htmx:sseMessage
-      // on the element that swaps that event (`sse-swap`), else the body,
-      // bubbling, its detail the MessageEvent's type, data and lastEventId.
+      // A stream message as htmx's SSE extension passes it on (static/sse.js,
+      // `registerSSE`): to each `sse-swap` naming it, which htmx swaps it into
+      // unless htmx:sseBeforeMessage is cancelled, and to each `hx-trigger`
+      // naming `sse:<type>`, which only fires events. Its detail is the
+      // MessageEvent's type, data and lastEventId.
       const [type, data, lastEventId] = args;
-      const swapper = doc.querySelectorAll("[sse-swap]")[0] || doc.body;
       const detail = { type, data, lastEventId: lastEventId || "" };
-      dispatch(swapper, makeEvent("htmx:sseMessage", true, { detail }), window);
+      const names = (value) => value.split(",").map((part) => part.trim().split(/\s+/)[0]);
+      for (const el of doc.querySelectorAll("[sse-swap]")) {
+        if (!names(el.getAttribute("sse-swap")).includes(type)) continue;
+        if (!dispatch(el, makeEvent("htmx:sseBeforeMessage", true, { detail }), window)) continue;
+        swaps.push({ type, attrs: Object.fromEntries(el._attrs) });
+        dispatch(el, makeEvent("htmx:sseMessage", true, { detail }), window);
+      }
+      for (const el of doc.querySelectorAll("[hx-trigger]")) {
+        if (!names(el.getAttribute("hx-trigger")).includes("sse:" + type)) continue;
+        dispatch(el, makeEvent("sse:" + type, true, { detail }), window);
+        dispatch(el, makeEvent("htmx:sseMessage", true, { detail }), window);
+      }
+    } else if (kind === "swaps") {
+      answers.push(swaps.slice());
     } else if (kind === "pending") {
       answers.push(timers.size);
     } else {

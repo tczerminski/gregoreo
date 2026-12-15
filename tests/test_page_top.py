@@ -5,16 +5,17 @@ gaps of 0, 8 and 8 px and type of 13 to 16 px: nothing said where to look
 first, and the check's name stood twice, in the breadcrumb and in the h1.
 
 - **The header bar**, on every page: the logo about 28 px high and the
-  wordmark at 16 px on the left, "as of LSN n" on the right as meta, a
-  bar with padding above and below and a rule under it.
-- **The alert page's h1 names the episode**, not the check: its opening
-  time and its state chip. The check is named once above the chart, in
-  the breadcrumb. The check page keeps the check's name as its h1.
-- **Size**: the h1 is 20 to 24 px, the largest text above the chart; the
-  logo and the h1 are larger than the cards' text.
-- **Rhythm**: about 8 px from the breadcrumb to the h1, at least 24 px
-  from the h1 to the cards. The gap inside the way back and the heading
-  is smaller than the gap to the content.
+  wordmark at 16 px, "as of LSN n" right after them as muted meta
+  (`[logo] gregoreo · as of LSN 767`), a bar with padding above and below
+  and a rule under it.
+- **The path is the heading** (V23): the breadcrumb and the h1 are one
+  line, `status › <check> › <group> › <opened> <state>`, whose last crumb
+  is the h1. The alert page's h1 names the episode, not the check: its
+  opening time and its state chip. The check is named once above the
+  chart, as a crumb. The check page's h1 is the check's name.
+- **Size**: the path at heading size, 20 to 24 px; nothing else above the
+  chart as large as the h1; the logo and the h1 larger than the cards' text.
+- **Rhythm**: at least 24 px from the path to the cards.
 
 There is no browser here: the geometry is computed from the markup and
 the parsed stylesheet, at each screen width the explorer is checked at
@@ -50,10 +51,8 @@ RULE = (1.0, 2.0)
 """The width of the rule under the header bar, CSS px: a hairline."""
 H1 = (20.0, 24.0)
 """The h1's font size, CSS px, least and most."""
-TO_H1 = (6.0, 10.0)
-"""The gap from the breadcrumb to the h1, CSS px: about 8."""
 TO_CONTENT = 24.0
-"""The least gap from the h1 to the cards, CSS px."""
+"""The least gap from the path to the cards, CSS px."""
 MARK_RATIO = 98 / 88
 """The logo's own width over its height (static/mark-dark.svg's viewBox):
 drawn larger, it keeps its shape."""
@@ -333,22 +332,28 @@ def _pushed_right(node: Node, screen: int) -> bool:
     )
 
 
-def test_the_header_says_as_of_which_lsn_on_its_right_as_meta(board):  # noqa: F811
-    """The LSN the page is as of stood right after the wordmark, as if it
-    were part of the name. On every page, at every width, the header is a
-    flex row and its LSN is pushed to the right (it, or a child between the
-    home link and it, has a left margin of `auto`), drawn muted as meta.
-    The check and alert pages say "as of LSN n"."""
+AS_OF = re.compile(r"(?:· )?as of LSN \d+")
+"""The meta's words on a check or an alert page: "as of LSN n", after a
+separator the markup or the stylesheet draws."""
+
+
+def test_the_header_says_as_of_which_lsn_right_after_the_wordmark(board):  # noqa: F811
+    """V23: `[logo] gregoreo · as of LSN 767`. On the check and alert pages
+    the element right after the home link says "as of LSN n"; on every
+    page, at every width, the header is a flex row and nothing from the
+    home link to the LSN is pushed right (no left margin of `auto`): the
+    LSN sits beside the name, drawn muted as meta."""
     for kind, html in _pages(board).items():
         header = _header(tree(html))
         meta = _meta(header)
         kids = _elements(header)
-        between = kids[1 : kids.index(meta) + 1]
+        between = kids[: kids.index(meta) + 1]
         if not kind.startswith("board"):
-            assert re.fullmatch(r"as of LSN \d+", meta.text()), (kind, meta.text())
+            assert kids.index(meta) == 1, (kind, [k.attrs for k in kids])
+            assert AS_OF.fullmatch(meta.text()), (kind, meta.text())
         for screen in SCREENS:
             assert _display(header, screen) == "flex", (kind, screen, _display(header, screen))
-            assert any(_pushed_right(n, screen) for n in between), (
+            assert not any(_pushed_right(n, screen) for n in between), (
                 kind,
                 screen,
                 [n.attrs for n in between],
@@ -429,13 +434,15 @@ def test_a_check_pages_h1_still_names_the_check(board):  # noqa: F811
 
 
 def _layers(page: Node) -> tuple[Node, Node, Node, Node]:
-    """The alert page's top, in order: the header, the breadcrumb, the h1 and
-    the cards, the last three consecutive children of `main`."""
+    """The alert page's top, in order: the header, the path (the breadcrumb,
+    whose last crumb holds the h1) and the cards, `main`'s first two
+    children."""
     header, main = _header(page), main_of(page)
     nav = one(page.having("aria-label", "breadcrumb"), "breadcrumbs")
     h1 = one(main.tagged("h1"), "h1")
+    assert h1.inside(lambda n: n is nav), "the h1 is not on the path"
     cards = one([n for n in main.walk() if "cards" in n.classes()], ".cards")
-    assert _elements(main)[:3] == [nav, h1, cards], [n.tag for n in _elements(main)[:3]]
+    assert _elements(main)[:2] == [nav, cards], [n.tag for n in _elements(main)[:2]]
     body = _elements(header.parent)
     assert body.index(main) == body.index(header) + 1, [n.tag for n in body]
     order = list(page.walk())
@@ -443,22 +450,30 @@ def _layers(page: Node) -> tuple[Node, Node, Node, Node]:
     return header, nav, h1, cards
 
 
-def test_an_alert_pages_h1_is_the_largest_text_above_the_chart(board):  # noqa: F811
+def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board):  # noqa: F811
     """At 16 px the h1 was the size of the wordmark and barely above the
-    cards' 13. At every width: the h1 is H1 px, larger than any other text
-    above the chart (the header's, the breadcrumb's, the cards'), and the
-    logo and the h1 are both larger than the cards' text."""
+    cards' 13. At every width the path is one heading: the h1 and every
+    crumb's text H1 px, no crumb larger than the h1; any other text above
+    the chart (the header's, the cards') smaller than the h1; the logo
+    and the h1 larger than the cards' text."""
     for i, alert in enumerate(board.alerts):
         page = tree(alert["html"])
-        _, _, h1, cards = _layers(page)
+        _, nav, h1, cards = _layers(page)
         logo = _logo(_header(page))
-        texts = [n for n in _above_chart(page) if _own_text(n) and h1 not in (n, *n.ancestors())]
-        card_texts = [n for n in texts if cards in n.ancestors()]
-        assert card_texts, i
+        texts = [n for n in _above_chart(page) if _own_text(n)]
+        on_path = [n for n in texts if nav in (n, *n.ancestors())]
+        others = [n for n in texts if nav not in (n, *n.ancestors())]
+        card_texts = [n for n in others if cards in n.ancestors()]
+        assert card_texts and on_path, i
         for screen in SCREENS:
             size = font_px(h1, screen)
             assert H1[0] <= size <= H1[1], (i, screen, size)
-            for node in texts:
+            for node in on_path:
+                if h1 in (node, *node.ancestors()):
+                    continue
+                crumb = font_px(node, screen)
+                assert H1[0] <= crumb <= size, (i, screen, _own_text(node), crumb)
+            for node in others:
                 assert font_px(node, screen) < size, (
                     i,
                     screen,
@@ -471,12 +486,9 @@ def test_an_alert_pages_h1_is_the_largest_text_above_the_chart(board):  # noqa: 
 
 
 def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(board):  # noqa: F811
-    """The breadcrumb, the h1 and the cards were 8 px apart, both gaps: the
-    way back, the heading and the content read as one block. At every
-    width the layers come in order (header, breadcrumb, h1, cards) in the
-    flow (none taken out of it, none moved), with no negative gap; about 8
-    px from the breadcrumb to the h1, and at least TO_CONTENT px from the
-    h1 to the cards, more than the gap inside the heading group."""
+    """At every width the layers come in order (header, path, cards) in the
+    flow (none taken out of it, none moved), with no negative gap, and at
+    least TO_CONTENT px from the path to the cards."""
     for i, alert in enumerate(board.alerts):
         page = tree(alert["html"])
         header, nav, h1, cards = _layers(page)
@@ -490,9 +502,8 @@ def test_an_alert_pages_top_is_in_order_without_overlap_and_with_its_rhythm(boar
                 )
                 assert _cascaded(node, "transform", screen) in (None, "none"), (i, screen, node.tag)
             assert gap(header, main, screen) >= 0, (i, screen, gap(header, main, screen))
-            to_h1, to_cards = gap(nav, h1, screen), gap(h1, cards, screen)
-            assert TO_H1[0] <= to_h1 <= TO_H1[1], (i, screen, to_h1)
-            assert to_cards >= TO_CONTENT and to_cards > to_h1, (i, screen, to_h1, to_cards)
+            to_cards = gap(nav, cards, screen)
+            assert to_cards >= TO_CONTENT, (i, screen, to_cards)
 
 
 def test_an_alert_pages_status_card_says_current_status_only_while_open(board):  # noqa: F811
@@ -538,3 +549,25 @@ def test_a_definitions_source_is_in_its_tooltip_not_a_line_under_it(board):  # n
             shown = [_own_text(n) for n in version.walk() if pre not in (n, *n.ancestors())]
             assert not any(_check_mentions(text, source) for text in shown), (i, shown)
     assert seen
+
+
+def _colour(node: Node, screen: int) -> str | None:
+    """`node`'s colour as the cascade gives it, inherited from its nearest
+    ancestor a rule colours; None when none does."""
+    for at in (node, *node.ancestors()):
+        value = _cascaded(at, "color", screen)
+        if value is not None and value != "inherit":
+            return value
+    return None
+
+
+def test_an_alert_pages_h1_says_its_time_in_the_texts_colour(board):  # noqa: F811
+    """The h1's time was muted (`time { color: var(--muted) }`): the largest
+    text above the chart was the least emphasised, and only its state chip
+    read strongly. Its `<time>` is drawn in the text's colour, at every
+    width."""
+    for i, alert in enumerate(board.alerts):
+        h1 = one(main_of(tree(alert["html"])).tagged("h1"), "h1")
+        [time] = h1.tagged("time")
+        for screen in SCREENS:
+            assert _colour(time, screen) == "var(--text)", (i, screen, _colour(time, screen))

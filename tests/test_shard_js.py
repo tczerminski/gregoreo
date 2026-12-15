@@ -38,11 +38,12 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.application.fragments import delta_fragments
+from gregoreo.application.fragments import PAGE_ROWS, delta_fragments
 from gregoreo.application.timeline_html import timeline_page
-from gregoreo.domain import DeliveryFailing
+from gregoreo.domain import DeliveryFailing, Labels
 from gregoreo.domain.audit import DeliveryFailingEntry
-from tests.audit_entries import DOWN, WEB, config, firing
+from gregoreo.domain.episodes import group_key
+from tests.audit_entries import DOWN, WEB, config, firing, removed
 from tests.board_tools import Node, as_json, tree
 from tests.page_tools import arrive_older
 from tests.test_fragments import folded, page_of
@@ -465,21 +466,46 @@ def test_the_boards_rows_each_get_their_own_name(board):  # noqa: F811
 
 
 # The newer facts indicator, on an open episode's page (tests/test_newer_facts.py
-# pins the markup and the deltas' `data-fact-check`): run under the page
-# harness, on the page as the server rendered it, with the stream's messages
-# as htmx's SSE extension passes them on (`htmx:sseMessage`).
+# pins the markup and the deltas' `data-fact-check` and `data-fact-group`):
+# run under the page harness, on the page as the server rendered it, with the
+# stream's messages as htmx's SSE extension passes them on to the elements
+# that listen to them (`htmx:sseMessage`, and a swap for an `sse-swap`).
 
 
-def _open_page(board) -> str:  # noqa: F811
+def _open_alert(board) -> dict:  # noqa: F811
     [alert] = [a for a in board.alerts if a["check"] == "hot" and a["evidence"]["closed"] is None][
         :1
     ]
-    return alert["html"]
+    return alert
 
 
-def _delta_of(check: str) -> str:
-    """A delta carrying one decision of `check`, as the stream sends it."""
-    view, rows = folded(config(1, f"{check}@v1"), firing(2, check=check))
+def _open_page(board) -> str:  # noqa: F811
+    return _open_alert(board)["html"]
+
+
+def _group(board) -> Labels:  # noqa: F811
+    """The open hot episode's group, as labels a decision carries."""
+    e = _open_alert(board)["evidence"]
+    labels = Labels.of(e["group"])
+    assert group_key(labels) == e["group_key"], (e["group"], e["group_key"])
+    return labels
+
+
+OTHER = Labels.of({"host": "zz-another-host"})
+"""A group of hot that is not the open page's."""
+
+
+def _delta_of(check: str, group: Labels = WEB) -> str:
+    """A delta carrying one decision of `check` for `group`, as the stream sends it."""
+    view, rows = folded(config(1, f"{check}@v1"), firing(2, check=check, group=group))
+    return delta_fragments(view, rows)
+
+
+def _removal_of(check: str) -> str:
+    """A delta carrying `check`'s removal: a fact of every episode of it."""
+    view, rows = folded(
+        config(1, f"{check}@v1"), firing(2, check=check), config(3), removed(3, check=check)
+    )
     return delta_fragments(view, rows)
 
 
@@ -503,42 +529,102 @@ def _with_check(body: list[dict], check: str) -> list[dict]:
     return [walk(node) for node in body]
 
 
-def test_a_delta_with_a_fact_of_the_pages_check_shows_the_newer_facts_link(board):  # noqa: F811
+def test_a_delta_with_a_fact_of_the_pages_episode_shows_the_newer_facts_link(board):  # noqa: F811
     """Hidden on load; another check's delta, a check whose name only starts
-    with this one's, and a reader message naming it leave it hidden; a delta
-    with a fact of this check shows it, and it stays shown."""
+    with this one's, a reader message naming it, and a fact of another
+    episode of this check leave it hidden; a delta with a fact of this
+    episode shows it, and it stays shown."""
     body = body_of(_open_page(board))
+    own = _group(board)
     query = ["query", "#newer-facts"]
     steps = [
         query,
-        ["sse", "delta", _delta_of("cpu"), "10-0"],
+        ["sse", "delta", _delta_of("cpu", own), "10-0"],
         query,
-        ["sse", "delta", _delta_of("hotter"), "11-0"],
+        ["sse", "delta", _delta_of("hotter", own), "11-0"],
         query,
         ["sse", "reader", '<span id="reader" data-fact-check="hot">hot</span>', "11-0"],
         query,
-        ["sse", "delta", _delta_of("hot"), "12-0"],
+        ["sse", "delta", _delta_of("hot", OTHER), "11-1"],
         query,
-        ["sse", "delta", _delta_of("cpu"), "13-0"],
+        ["sse", "delta", _delta_of("hot", own), "12-0"],
+        query,
+        ["sse", "delta", _delta_of("cpu", own), "13-0"],
         query,
     ]
     [answers] = run_page({"body": body, "steps": steps})
-    assert [_indicator(a) for a in answers] == [False, False, False, False, True, True]
+    assert [_indicator(a) for a in answers] == [False, False, False, False, False, True, True]
+
+
+def test_a_fact_of_the_whole_check_shows_it_on_every_episodes_page(board):  # noqa: F811
+    """A removal closes every episode of the check (as a quarantine freezes
+    them all): it names no group, and the page of each shows the link."""
+    body = body_of(_open_page(board))
+    steps = [["sse", "delta", _removal_of("hot"), "12-0"], ["query", "#newer-facts"]]
+    [answers] = run_page({"body": body, "steps": steps})
+    assert [_indicator(a) for a in answers] == [True]
 
 
 def test_a_hostile_check_name_is_matched_whole(board):  # noqa: F811
     """The page's check and the delta's name compared as the names they are:
     the attribute decoded, never a substring."""
     name = "a\"b<c>&d'e"
+    own = _group(board)
     body = _with_check(body_of(_open_page(board)), name)
     steps = [
-        ["sse", "delta", _delta_of("a"), "10-0"],
+        ["sse", "delta", _delta_of("a", own), "10-0"],
         ["query", "#newer-facts"],
-        ["sse", "delta", _delta_of(name), "11-0"],
+        ["sse", "delta", _delta_of(name, own), "11-0"],
         ["query", "#newer-facts"],
     ]
     [answers] = run_page({"body": body, "steps": steps})
     assert [_indicator(a) for a in answers] == [False, True]
+
+
+def _deltas() -> dict[str, str]:
+    """A delta of each kind the status page's stream sends: the board's
+    sections (a delivery failing), new timeline rows prepended, rows pushed
+    out of the shard timeline deleted by id (with the older pages' list and
+    the button), the whole list sent again (a run cut), and a reset."""
+    _, board_sections, _ = a_delta()
+    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
+    shown = delta_fragments(view, rows)
+    assert 'hx-swap-oob="true"' in shown and board_sections, shown
+    configs = [config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 3)]
+    prepend = delta_fragments(*folded(*configs[:-1]))
+    trim = delta_fragments(*folded(*configs))
+    assert "afterbegin:#timeline-rows" in prepend, prepend
+    assert 'hx-swap-oob="delete"' in trim, trim
+    return {"board": shown, "prepend": prepend, "trim": trim}
+
+
+def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board):  # noqa: F811
+    """A delta is the status page's: its trim deletes the shard timeline's
+    pushed-out rows by id (`<li hx-swap-oob="delete" id="f-<lsn>">`), and
+    the alert page's episode timeline uses those ids. Handed to htmx's
+    swap, `hx-swap="none"` stops the main swap but not the out-of-band
+    ones: a real browser deleted a fact row of an open alert's page. So the
+    page hands no message of the stream to htmx's swap, whatever the kind
+    (the board's sections, a prepend, a trim, a reset, a reader's), and
+    everything but the indicator reads as it did."""
+    body = body_of(_open_page(board))
+    own = _group(board)
+    steps = [["query", "main *"]]
+    for kind, fragments in _deltas().items():
+        steps.append(["sse", "delta", fragments + _delta_of("hot", own), f"20-{len(steps)}"])
+        assert kind
+    steps += [
+        ["sse", "reset", '<section id="checks" hx-swap-oob="true"></section>', "21-0"],
+        ["sse", "reader", '<span id="reader">caught up</span>', "21-1"],
+        ["swaps"],
+        ["query", "main *"],
+        ["query", "#newer-facts"],
+    ]
+    [answers] = run_page({"body": body, "steps": steps})
+    before, swaps, after, indicator = answers
+    assert swaps == [], swaps
+    assert _indicator(indicator)
+    assert [(e["attrs"], e["text"]) for e in after] == [(e["attrs"], e["text"]) for e in before]
 
 
 def test_showing_the_indicator_changes_nothing_else_on_the_page(board):  # noqa: F811
@@ -547,7 +633,7 @@ def test_showing_the_indicator_changes_nothing_else_on_the_page(board):  # noqa:
     body = body_of(_open_page(board))
     steps = [
         ["query", "main *"],
-        ["sse", "delta", _delta_of("hot"), "12-0"],
+        ["sse", "delta", _delta_of("hot", _group(board)), "12-0"],
         ["query", "main *"],
         ["query", "#newer-facts"],
     ]
@@ -559,8 +645,11 @@ def test_showing_the_indicator_changes_nothing_else_on_the_page(board):  # noqa:
 
 def test_the_status_page_takes_a_named_delta_without_an_indicator():
     """The status page has no #newer-facts: a delta naming a check changes
-    nothing the script looks for there, and raises nothing."""
+    nothing the script looks for there, and raises nothing. Its swappers
+    still hand the delta to htmx: the board is patched by it."""
     before, _, _ = a_delta()
-    steps = [["sse", "delta", _delta_of("cpu"), "10-0"], ["query", "#newer-facts"]]
+    steps = [["sse", "delta", _delta_of("cpu"), "10-0"], ["query", "#newer-facts"], ["swaps"]]
     [answers] = run_page({"body": body_of(before), "steps": steps})
-    assert answers == [[]]
+    indicator, swaps = answers
+    assert indicator == []
+    assert [s["attrs"].get("id") for s in swaps] == ["stream"], swaps

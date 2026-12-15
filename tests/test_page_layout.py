@@ -505,9 +505,6 @@ BODY_FONT = 13
 """The page's body text, CSS px: a crumb's link is this size or larger."""
 TARGET = 24
 """WCAG 2.2's least target size, CSS px, each side."""
-LINK_COLOURS = {"var(--link)", "var(--text)"}
-"""The tokens a crumb's link may be drawn in: the page's links' colour or its
-text's, both AA on the page (application/svg.py), never the muted one."""
 
 
 def _crumbs(page: Node, what: str) -> list[Node]:
@@ -540,58 +537,104 @@ def _font_px(value: str) -> float | None:
     return float(found[1]) * scale[found[2]]
 
 
-def test_a_check_page_says_status_then_the_check_the_check_current(board):  # noqa: F811
-    """ "← shard" was small and muted in the header line: hard to find. A
-    check's page opens with "Status › <check>": Status a link to the
-    board, the check the current page."""
-    from gregoreo.application.page_parts import check_href
+FIRST_CRUMB = "status"
+"""The first crumb's visible text, exactly: lowercase, the path in one case."""
 
+
+def _heading_crumb(page: Node, items: list[Node], what) -> Node:
+    """The last crumb: the current page (`aria-current="page"` on it), no
+    link, holding the page's one h1; every other crumb is not current."""
+    *above, last = items
+    assert last.attrs.get("aria-current") == "page", (what, last.attrs)
+    assert last.tagged("a") == [], (what, last.text())
+    [h1] = page.tagged("h1")
+    assert h1.inside(lambda n: n is last), (what, "the h1 is not in the last crumb")
+    for li in above:
+        assert all(n.attrs.get("aria-current") != "page" for n in li.walk()), (what, li.text())
+    return h1
+
+
+def test_the_status_page_is_headed_status_alone(board):  # noqa: F811
+    """The path is the page's heading: on the status page, one crumb,
+    "status", the h1 and the current page. Lowercase, as everything else on
+    the path is (check names, "(one group)", the wordmark): one case."""
+    page = tree(board.status_html)
+    items = _crumbs(page, "the status page")
+    assert [li.text() for li in items] == [FIRST_CRUMB], [li.text() for li in items]
+    h1 = _heading_crumb(page, items, "status page")
+    assert h1.text() == FIRST_CRUMB, h1.text()
+
+
+def test_a_check_page_is_headed_status_then_the_check(board):  # noqa: F811
+    """ "status › <check>": status a link to the board, the check the current
+    page, its h1 (its name first, its state's badge beside it)."""
     for name, (_, html) in board.checks.items():
-        trail = _trail(_crumbs(tree(html), name))
-        assert [(text, href) for text, href, _ in trail][:1] == [("Status", "/")], trail
-        assert len(trail) == 2 and trail[1][0] == name, trail
-        assert [current for *_, current in trail] == [False, True], trail
-        assert trail[1][1] in (None, check_href(name)), trail
+        page = tree(html)
+        items = _crumbs(page, name)
+        trail = _trail(items)
+        assert [(text, href) for text, href, _ in trail][:1] == [(FIRST_CRUMB, "/")], trail
+        assert len(trail) == 2 and trail[1][1] is None, trail
+        assert trail[1][0].split()[0] == name, trail
+        _heading_crumb(page, items, name)
 
 
-def test_an_alert_page_says_status_the_check_then_the_alerts_opening(board):  # noqa: F811
-    """An alert's page opens with "Status › <check> › <opened>": the first
-    two links (the board, the check's page), the last the current page, its
-    time the alert's opening (a `<time>` of the opening's moment)."""
+def test_an_alert_page_is_headed_status_the_check_the_group_then_the_episode(board):  # noqa: F811
+    """V23: the breadcrumb and the h1 were two lines, and the opening's time
+    stood in both. One line, the full path, is the heading: "status ›
+    <check> › <group> › <opened> <state>". status and the check are links
+    (the board, the check's page); the group names the episode's series;
+    the last crumb is the current page and the page's one h1, with the
+    opening's time (a `<time>` of its moment) and the state's badges."""
     from gregoreo.application.page_parts import check_href
     from gregoreo.application.status_json import iso_time
 
     for alert in board.alerts:
         e = alert["evidence"]
-        trail = _trail(items := _crumbs(tree(alert["html"]), alert["check"]))
+        page = tree(alert["html"])
+        items = _crumbs(page, alert["check"])
+        trail = _trail(items)
+        assert len(items) == 4, trail
         assert [(t, h) for t, h, _ in trail[:2]] == [
-            ("Status", "/"),
+            (FIRST_CRUMB, "/"),
             (e["check"], check_href(e["check"])),
         ], trail
-        assert [current for *_, current in trail] == [False, False, True], trail
-        [time] = items[2].tagged("time")
+        group = items[2].text()
+        for value in e["group"].values():
+            assert value in group, (group, e["group"])
+        if not e["group"]:
+            assert group == "(one group)", group
+        h1 = _heading_crumb(page, items, alert["check"])
+        [time] = h1.tagged("time")
         assert time.attrs["datetime"] == iso_time(e["opened"]["at"]), (time.attrs, e["opened"])
+        assert h1.having("data-badge"), h1.text()
 
 
-def test_the_breadcrumb_heads_the_page_and_the_board_has_none(board):  # noqa: F811
-    """Above the page's own heading, at the top; the board keeps its header
-    as it is, with no breadcrumb."""
-    pages = [html for _, html in board.checks.values()] + [a["html"] for a in board.alerts]
-    for html in pages:
+def test_the_path_heads_every_page_above_its_content(board):  # noqa: F811
+    """The path, the page's heading, is `main`'s first child on every page,
+    the status page included; there is no second heading line."""
+    for html in board.pages():
         page = tree(html)
-        order = list(page.walk())
         nav = one(page.having("aria-label", "breadcrumb"), "breadcrumbs")
-        h1 = one(main_of(page).tagged("h1"), "h1")
-        assert order.index(nav) < order.index(h1)
-    assert tree(board.status_html).having("aria-label", "breadcrumb") == []
+        main = main_of(page)
+        first = [c for c in main.children if isinstance(c, Node)][0]
+        assert first is nav, (first.tag, first.attrs)
+        assert len(page.tagged("h1")) == 1
 
 
-def test_a_crumbs_link_reads_as_a_link_and_is_a_24_px_target(board):  # noqa: F811
-    """Each crumb's link is drawn in the links' colour or the text's (never
-    muted), at the body's size or larger (no rule picking it or its crumb
-    makes its text smaller), and is a target of at least 24 × 24 px: a box
+QUIET = {"var(--muted)"}
+"""The tone of the crumbs above the current page: the page's muted text, AA
+on the background (5.45:1, application/svg.py), quieter than the heading."""
+
+
+def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board):  # noqa: F811
+    """Each crumb above the current page is drawn in the quieter tone, its
+    link still underlined (a link is never told by colour alone), at the
+    body's size or larger, and a target of at least 24 × 24 px: a box
     (`inline-flex`, `inline-block`, `flex`, `block`, `inline-grid`) with a
-    `min-height` and a `min-width` of 24 px or more."""
+    `min-height` and a `min-width` of 24 px or more. The colour is the one
+    the cascade gives it, at every width."""
+    from tests.test_page_top import SCREENS, _cascaded
+
     pages = [html for _, html in board.checks.values()] + [a["html"] for a in board.alerts]
     links = 0
     for html in pages:
@@ -599,8 +642,9 @@ def test_a_crumbs_link_reads_as_a_link_and_is_a_24_px_target(board):  # noqa: F8
         nav = one(page.having("aria-label", "breadcrumb"), "breadcrumbs")
         for link in nav.tagged("a"):
             links += 1
-            colours = _declared(link, "color")
-            assert colours and colours <= LINK_COLOURS, (link.attrs, colours)
+            for screen in SCREENS:
+                colour = _cascaded(link, "color", screen)
+                assert colour in QUIET, (link.attrs, screen, colour)
             for at in (link, *link.ancestors()):
                 if at is nav.parent:
                     break
@@ -614,6 +658,37 @@ def test_a_crumbs_link_reads_as_a_link_and_is_a_24_px_target(board):  # noqa: F8
                 sizes = [_font_px(v) for v in _declared(link, prop)]
                 assert sizes and min(s or 0 for s in sizes) >= TARGET, (link.attrs, prop, sizes)
     assert links
+
+
+PHONE_LINE = 24
+"""The characters of the heading's 22 px monospace a phone's 343 px holds,
+rounded down with room for a separator."""
+
+
+def test_the_path_wraps_between_crumbs_never_inside_one(board):  # noqa: F811
+    """At 375 px the path may take two lines, but a crumb is never broken:
+    the list wraps (`display: flex`, `flex-wrap: wrap`), each crumb stays
+    whole (`white-space: nowrap`, its own or inherited), and no crumb of the
+    board's pages is wider than a phone's content, but for a group whose
+    labels alone are longer than a phone's line (a hostile 200-character
+    host): no layout keeps that on one line, and how it is cut is free."""
+    from tests.test_layout_fit import CONTENT, _nowrap, _whole_width
+    from tests.test_page_top import SCREENS, _cascaded
+
+    for html in board.pages():
+        page = tree(html)
+        items = _crumbs(page, "a page")
+        ol = items[0].parent
+        for screen in SCREENS:
+            assert _cascaded(ol, "display", screen) == "flex", screen
+            assert _cascaded(ol, "flex-wrap", screen) == "wrap", screen
+            for li in items:
+                assert _nowrap(li, screen), (screen, li.text())
+        for li in items:
+            if len(li.text()) > PHONE_LINE:
+                continue
+            width = _whole_width(li, SCREENS[0])
+            assert width <= CONTENT[SCREENS[0]], (li.text(), width)
 
 
 # The strip's marks and hatches on a stretched plot.
@@ -955,3 +1030,21 @@ def test_the_episode_timeline_is_a_glossary_term():
 
     glossary = (ROOT / "docs" / "glossary.md").read_text()
     assert re.search(r"^\*\*Episode timeline\b", glossary, flags=re.M), "no glossary entry"
+
+
+def test_a_stretched_plot_is_no_image_of_its_own(board):  # noqa: F811
+    """The stretched inner `<svg>` of a chart and of a strip was exposed as an
+    unnamed image wrapping the strip's segments (`group > img: > img "OK
+    before LSN …"`): a picture with no name, whose named parts an image's
+    presentational children may hide. Every stretched plot of every alert
+    page, wide and phone, says it is only a container (`role="none"`), so
+    the segments' and marks' own images are the strip's children."""
+    plots = 0
+    for alert in board.alerts:
+        page = tree(alert["html"])
+        for kind in ("chart", "strip"):
+            for svg in page.by_id(kind).walk():
+                if svg.tag == "svg" and _stretched(svg):
+                    plots += 1
+                    assert svg.attrs.get("role") == "none", (alert["check"], kind, svg.attrs)
+    assert plots >= 4 * len(board.alerts), plots

@@ -208,9 +208,12 @@ def main_of(page: Node) -> Node:
 # The status page: is anything wrong, and does anyone know?
 
 
-def test_the_first_section_after_the_header_is_the_problem_banners(board):
+def test_the_first_section_after_the_path_is_the_problem_banners(board):
+    """Under the page's path (its heading, "status"), impact first: the
+    problem banners."""
     page = tree(board.status_html)
-    first = next(c for c in main_of(page).children if isinstance(c, Node))
+    path, first = [c for c in main_of(page).children if isinstance(c, Node)][:2]
+    assert path.attrs.get("aria-label") == "breadcrumb", path.attrs
     assert first.attrs.get("id") == "problems", first.attrs
     banners = first.having("data-problem")
     assert [b.attrs["data-problem"] for b in banners] == [
@@ -835,22 +838,22 @@ def test_an_alert_headers_badge_is_its_state_never_ok_once_closed(board):
             assert states == [want], states
 
 
-def test_the_card_says_why_since_status_and_who_knows_each_with_its_clock(board):
-    """Four cards: why, since, status and who knows. The check's card is gone:
-    the check is in the breadcrumb and the title, its definition beside the
-    episode timeline."""
+def test_the_card_says_why_status_and_who_knows_each_with_its_clock(board):
+    """Three cards: why, status and who knows. The check's card is gone (the
+    check is in the breadcrumb, its definition beside the episode
+    timeline), and so is the since card: its one line was the opening's
+    time, which the h1 already says. The opening's LSN stays one click
+    away, as why's evidence line (the deciding sample's decision)."""
     for alert in board.alerts:
         page = tree(alert["html"])
         e = alert["evidence"]
         cards = {n.attrs["data-card"]: n for n in page.having("data-card")}
-        assert set(cards) == {"why", "since", "status", "who-knows"}, set(cards)
+        assert set(cards) == {"why", "status", "who-knows"}, set(cards)
         why = cards["why"].text()
         opened = e["opened"]
         assert f"LSN {opened['lsn']}" in why, why
         if opened["inputs"]:
             assert f"{opened['inputs'][0]['value']} > " in why, why
-        since = cards["since"].tagged("time")
-        assert since and since[0].attrs.get("data-clock") == opened["clock"]
         knows = cards["who-knows"]
         if blocked(e):
             assert "not sent" in knows.text() and "✗" in knows.text(), knows.text()
@@ -2245,11 +2248,17 @@ def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
 # The check page: the threshold, each series' age and flapping, a run's length.
 
 
-def test_a_check_headers_say_its_threshold_metric_and_grouping(board):
+def test_a_check_page_says_its_threshold_metric_and_grouping_under_its_path(board):
+    """The check's summary sits right under the path, the page's heading
+    (V23: the h1 is the path's last crumb, the check's name; the summary is
+    in it or in `main`'s next element)."""
     for name, (_, html) in board.checks.items():
-        h1 = one(tree(html).tagged("h1"), "h1")
+        page = tree(html)
+        path, after = [c for c in main_of(page).children if isinstance(c, Node)][:2]
+        assert path.attrs.get("aria-label") == "breadcrumb", path.attrs
         threshold = "0.5" if name == "warm" else "0.9"
-        assert f"> {threshold} on temp, per host" in h1.text(), h1.text()
+        said = f"> {threshold} on temp, per host"
+        assert said in path.text() or said in after.text(), (path.text(), after.text())
 
 
 FLAP_WINDOW = 600_000
@@ -2787,10 +2796,12 @@ def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board
     """The check's card went; in its place a status card says the episode's
     state now (its badges, as the title chip), while FIRING how long so far,
     and once closed when it closed and how long it lasted (`lasted 5s
-    data`). The since card keeps only the opening: one `<time>`, the
-    opening's, no span and no "until". Said once: the page holds one firing
-    span, in the status card, and of the cards that state the episode (all
-    but who knows) only the status card holds the closing's time."""
+    data`). Said once: the opening's time appears once above the chart, in
+    the h1, the path's last crumb (there is no since card;
+    who knows' time of the first unsent decision is a fact of its own);
+    the page holds one firing span, in the status card; and of the cards
+    that state the episode (all but who knows) only the status card holds
+    the closing's time."""
     from gregoreo.application.status_json import iso_time
 
     seen = {"open": 0, "closed": 0}
@@ -2809,10 +2820,20 @@ def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board
         for node in firing:
             assert node.inside(lambda n: n.attrs.get("data-card") == "status"), what
 
-        since = cards["since"]
-        [opened] = since.tagged("time")
-        assert opened.attrs["datetime"] == iso_time(e["opened"]["at"]), (what, opened.attrs)
-        assert since.having("data-span") == [] and "until" not in since.text(), what
+        assert "since" not in cards, what
+        opening = iso_time(e["opened"]["at"])
+        order = list(page.walk())
+        above = order[: order.index(page.by_id("chart"))]
+        # Who knows says when its first unsent decision waits from, a fact of
+        # its own that may be the opening: it is not the episode's opening said again.
+        said = [
+            n
+            for n in above
+            if n.tag == "time"
+            and n.attrs.get("datetime") == opening
+            and not n.inside(lambda c: c.attrs.get("data-card") == "who-knows")
+        ]
+        assert len(said) == 1 and h1 in said[0].ancestors(), (what, len(said))
 
         closed = e["closed"]
         if closed is None:
@@ -2839,7 +2860,7 @@ EVIDENCE_LINE = "evidence"
 
 def evidence_lsns(e: dict) -> dict[str, int | None]:
     """The fact each card states, by its LSN (None: it states none). Why: the
-    deciding sample's decision, the opening. Since: the opening. Status: the
+    deciding sample's decision, the opening. Status: the
     closing, once closed (while open, the state now is no fact yet). Who
     knows: the failing delivery it waits behind, else the newest delivery,
     else none ("nobody" is no fact)."""
@@ -2847,7 +2868,6 @@ def evidence_lsns(e: dict) -> dict[str, int | None]:
     told = max((d["lsn"] for d in e["deliveries"]), default=None)
     return {
         "why": e["opened"]["lsn"],
-        "since": e["opened"]["lsn"],
         "status": None if closed is None else closed["lsn"],
         "who-knows": blocked["fact"] if blocked is not None else told,
     }
@@ -2861,7 +2881,7 @@ def test_every_card_that_states_a_fact_ends_with_its_lsn_on_a_line_of_its_own(bo
     and nothing else, reading `LSN n`; no other link in the card says LSN.
     A card that states no fact has no LSN link. Where the fact is in the
     episode timeline, the link lands on it."""
-    seen = {name: 0 for name in ("why", "since", "status", "who-knows")}
+    seen = {name: 0 for name in ("why", "status", "who-knows")}
     for alert in board.alerts:
         e = alert["evidence"]
         here = alert_href(alert["check"], e["group_key"], e["opened"]["lsn"])

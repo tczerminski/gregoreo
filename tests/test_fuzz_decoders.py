@@ -2352,3 +2352,59 @@ def test_any_method_and_target_through_a_socket_is_answered_json(query_url, meth
         return
     assert headers["Content-Type"] == "application/json; charset=utf-8"
     assert ("error" in json.loads(body)) == (status != 200)
+
+
+# The request line's separators: a biased generator of `METHOD target
+# VERSION` lines whose gaps are SP or the other whitespace `str.split()`
+# splits on (HTAB, NBSP and NEL as latin-1 bytes, 0x1c-0x1f, VT, FF), with
+# trailing separators, differential against the rule (tests/test_query_http.py,
+# `http_0_9`): a line that is two words, split on any whitespace and on SP
+# alone, is HTTP/0.9 and gets the bare body; any other line gets a status
+# line. No line here is a valid GET, so every answer is a refusal, JSON
+# `{"error"}`.
+
+_SEPARATOR = st.sampled_from(
+    [" ", " ", " ", "\t", "\xa0", "\x85", "\x1c", "\x1d", "\x1e", "\x1f", "\x0b", "\x0c"]
+)
+"""SP, three times as likely as each other: a line of SPs alone is HTTP/1.x."""
+_GAP = st.lists(_SEPARATOR, min_size=1, max_size=2).map("".join)
+_METHOD = st.sampled_from(["POST", "BAD", "X", "0", "FOO"])
+_LINE_TARGET = st.sampled_from(["/", "/api/shard", "\xa0", "/a"])
+_VERSION = st.sampled_from([None, "HTTP/1.1", "HTTP/1.0", "HTTP/2.0", "HTTP/x", "HTTP/1.x"])
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    _METHOD,
+    _GAP,
+    _LINE_TARGET,
+    _GAP,
+    _VERSION,
+    st.one_of(st.just(""), _GAP),
+)
+@example("GET", " ", "/", "\t", "HTTP/2.0", "")
+@example("GET", " ", "/", "\xa0", "HTTP/2.0", "")
+@example("GET", " ", "/", "\xa0", "HTTP/x", "")
+@example("X", " ", "\xa0", " ", "HTTP/1.1", "")
+@example("BAD", "\t", "/", "", None, "")
+@example("BAD", " ", "/", "", None, " ")
+@example("BAD", " ", "/", "", None, "")
+def test_a_request_line_gets_a_status_line_unless_it_is_http_0_9(
+    query_url, method, gap, target, gap2, version, trailing
+):
+    from tests.test_query_http import assert_status_line_and_json, http_0_9, raw_answer
+
+    # GET only in the examples, each refused by its version: a two-word GET is
+    # answered, not refused, and its bare page is HTTP/0.9's success.
+    line = f"{method}{gap}{target}{'' if version is None else gap2 + version}{trailing}"
+    request = (line + "\r\nConnection: close\r\n\r\n").encode("latin-1")
+    bare = http_0_9(request)
+    event("http/0.9, bare body" if bare else "status line")
+    for separator in sorted({c for c in line if c.isspace()}):
+        event(f"separator {separator!r}")
+    answer = raw_answer(query_url, request)
+    if bare:
+        assert not answer.startswith(b"HTTP/"), (line, answer[:80])
+        assert set(json.loads(answer)) == {"error"}, (line, answer)
+    else:
+        assert_status_line_and_json(answer)
