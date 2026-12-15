@@ -21,9 +21,11 @@ before it, so a short history reaches RESOLVING only if firing needs no wait:
 - one with any forms Hypothesis draws (Samples(1..4), Duration(1..50)),
   and a `max_gap` of 5..40 or none.
 
-After every rule each check's phase and window equal its model's, and
+After every rule each check's phase and window equal its model's,
 `ThresholdCheck.edge(before, after)` names the edge the model took (None for
-a sample that changes no phase and restarts no window).
+a sample that changes no phase and restarts no window), and `decided()` hands
+over exactly the model's decisions: the edge's event with its window, and the
+alert's change when the series crossed FIRING, or nothing.
 """
 
 import math
@@ -36,13 +38,17 @@ from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
 from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.domain.checks import (
     MAX_SAMPLES,
+    AlertChanged,
+    CheckState,
     Debounce,
     Duration,
     Samples,
+    SeriesPhaseChanged,
     ThresholdCheck,
     ThresholdPhase,
     ThresholdState,
 )
+from gregoreo.domain.checks.phases import Window
 from tests.hypothesis_profiles import examples
 
 P = ThresholdPhase
@@ -103,8 +109,15 @@ class Lane:
             max_gap=self.max_gap,
         )
 
-    def expect(self, now: int, above: bool) -> str | None:
-        """Moves the model by one real sample at `now`; returns the edge's name or None."""
+    def expect(self, now: int, above: bool) -> tuple[str, tuple[int, int]] | None:
+        """Moves the model by one real sample at `now`; returns the edge's name
+        and the window its event carries, or None for no edge.
+
+        The window, by edge: an opened or restarted one is (now, 1); a
+        cancelled one is the window before this sample; a fired or resolved
+        one is the window that held, this sample included, or (now, 1) when
+        there was no wait.
+        """
         m = self.model
         gap = (
             self.max_gap is not None
@@ -122,30 +135,32 @@ class Lane:
             if above is not stays:
                 # The other side: the wait is abandoned.
                 cancelled = "PENDING_CANCELLED" if m.phase is P.PENDING else "RESOLVING_CANCELLED"
+                abandoned = (m.since, m.count)
                 m.phase = P.OK if m.phase is P.PENDING else P.FIRING
                 m.since, m.count = None, 0
-                return cancelled
+                return cancelled, abandoned
             if gap:
                 m.since, m.count = now, 1
             else:
                 m.count = min(m.count + 1, MAX_SAMPLES)
             if _held(debounce, m.since, m.count, now):
+                held = (m.since, m.count)
                 m.phase, m.since, m.count = then, None, 0
-                return done
-            return "WINDOW_RESTARTED" if gap else None
+                return done, held
+            return ("WINDOW_RESTARTED", (now, 1)) if gap else None
         # OK or FIRING: only a sample on the other side starts a wait.
         if m.phase is P.OK and above:
             if _held(self.debounce, now, 1, now):
                 m.phase = P.FIRING
-                return "FIRED"
+                return "FIRED", (now, 1)
             m.phase, m.since, m.count = P.PENDING, now, 1
-            return "PENDING_ENTERED"
+            return "PENDING_ENTERED", (now, 1)
         if m.phase is P.FIRING and not above:
             if _held(self.resolve_debounce, now, 1, now):
                 m.phase = P.OK
-                return "RESOLVED"
+                return "RESOLVED", (now, 1)
             m.phase, m.since, m.count = P.RESOLVING, now, 1
-            return "RESOLVING_ENTERED"
+            return "RESOLVING_ENTERED", (now, 1)
         return None
 
 
@@ -176,16 +191,39 @@ class PhaseMachine(RuleBasedStateMachine):
             lane.check.apply(entry)
             after = lane.check.state(SERIES)
             lane.check.drain()
+            decided = lane.check.decided()
 
             m = lane.model
             was = m.phase
-            expected = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
+            taken = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
+            expected = None if taken is None else taken[0]
             assert after == ThresholdState(m.phase, m.since, m.count, m.last_seen)
             edge = ThresholdCheck.edge(before, after)
             assert (None if edge is None else edge.name) == expected
+            assert decided == self._decisions(lane, was, taken)
             # By row, not by edge name: FIRED, RESOLVED and WINDOW_RESTARTED each
             # name two rows, and a row never reached would hide behind its twin.
             event(f"row: {was.name} -> {m.phase.name} {expected or 'no fact'}")
+
+    @staticmethod
+    def _decisions(lane: Lane, was: ThresholdPhase, taken) -> list:
+        """What the check must hand over for this sample, built by hand: the
+        edge's event with its window, then the alert's change when the one
+        series crossed FIRING (RESOLVING still counts as FIRING)."""
+        if taken is None:
+            return []
+        check, now = lane.check, lane.model.phase
+        out: list = [
+            SeriesPhaseChanged(check.name, check.version, SERIES, was, now, Window(*taken[1]))
+        ]
+        firing = {P.FIRING, P.RESOLVING}
+        if (was in firing) != (now in firing):
+            states = (CheckState.FIRING, CheckState.OK)
+            from_state, to_state = states if was in firing else states[::-1]
+            out.append(
+                AlertChanged(check.name, check.version, Labels.of({}), SERIES, from_state, to_state)
+            )
+        return out
 
     @rule(step=st.integers(1, STEP))
     def above(self, step) -> None:

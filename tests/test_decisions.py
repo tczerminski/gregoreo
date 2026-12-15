@@ -358,4 +358,7 @@ def test_a_recorded_decision_names_its_causing_sample():
     assert Recorded(500, change).cause is None
     assert Recorded(540, change, 500).cause == 500
     assert Recorded(540, change, cause=500) == Recorded(540, change, 500)
+    # The cause is part of the fact's identity: another sample, or none, is another fact.
+    assert Recorded(540, change, 500) != Recorded(540, change, 400)
+    assert Recorded(540, change, 500) != Recorded(540, change)
     assert decisions.Decision is not None
