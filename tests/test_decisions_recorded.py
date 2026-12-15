@@ -575,6 +575,81 @@ def test_a_raise_on_a_refused_sample_leaves_the_rest_of_its_batch_decided(refuse
     assert not [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
 
 
+def test_a_refused_unit_keeps_an_earlier_raise_s_silence():
+    # fragile raised deciding b1, which is durable: fragile is quarantined
+    # at b1 and silent from there. The refused unit after it lifts only the
+    # silence of a raise on itself, so fragile records nothing of a1.
+    fragile, sound = RaisesWhenDeciding("fragile", CPU, 50.0), _per_host("sound")
+    m = MemoryMedium()
+    with _open(m, [fragile, sound]) as s:
+        s.append_batch([(host("b"), 1, 66.0), (_UNENCODABLE, 1, 10.0), (host("a"), 1, 99.0)])
+        assert [q.projection for q in s.quarantined] == [fragile]
+    assert {d.check for d in _decisions(m)} == {"sound"}
+
+
+def test_every_check_raising_on_a_refused_sample_decides_on():
+    m = MemoryMedium()
+    checks = [BuggyOn66("one", CPU, 50.0), BuggyOn66("two", CPU, 50.0)]
+    with _open(m, checks) as s:
+        s.append_batch([(_UNENCODABLE, 1, 66.0), (host("a"), 1, 99.0)])
+        assert s.quarantined == ()
+    assert {d.check for d in _decisions(m)} == {"one", "two"}
+
+
+def test_a_refused_series_id_reused_by_an_unobserved_series_records_nothing():
+    # The refused cpu sample's definition may leave buggy's batch tracking its
+    # series ID; the next series defined, mem, which buggy does not observe,
+    # gets that ID. A series defined in the batch goes only to the checks
+    # that observe it, so nothing of buggy is recorded for mem.
+    m = MemoryMedium()
+    with _open(m, [BuggyOn66("buggy", CPU, 50.0)]) as s:
+        s.append_batch([(_UNENCODABLE, 1, 66.0), ({"__name__": "mem"}, 1, 99.0)])
+    [mem] = [e.event for e in _log(m) if isinstance(e.event, SeriesDefined)]
+    assert mem.labels == Labels.of({"__name__": "mem"})
+    assert _decisions(m) == []
+
+
+def test_decisions_after_an_apply_quarantine_in_their_batch_are_inert():
+    # nanny's apply raises on a NaN; its tentative decide does not. So in one
+    # batch it decides b's resolve tentatively, the record is written, and
+    # then a's NaN quarantines it before b is applied. b's decisions are in
+    # the WAL (durable before the raise) but inert: not audited, not given
+    # to projections, not compared. nanny's alert of b stays frozen FIRING:
+    # nothing says it resolved, live or after a restart.
+    from tests.explain_store import A, B, NanBuggy
+
+    def run(m, seen):
+        return _open(m, [NanBuggy(), seen], snap._down())
+
+    live = Seen()
+    m = MemoryMedium()
+    with run(m, live) as s:
+        s.append_batch([(A, 1, 0.1), (B, 1, 0.95)])  # b fires
+        a2, b2 = s.append_batch([(A, 2, float("nan")), (B, 2, 0.1)]).lsns
+        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == [
+            (NanBuggy().identity, a2)
+        ]
+        audit = list(s.audit())
+        pending = s.pending
+    inert = [e for e in _log(m) if _is_decision(e) and e.cause == b2]
+    assert [(type(e.event), e.event.check) for e in inert] == [
+        (SeriesPhaseChanged, "nanny"),
+        (AlertChanged, "nanny"),
+    ]  # kept: durable before the quarantine
+    assert not [e for e in audit if isinstance(e, PhaseEntry | TransitionEntry) and e.lsn > a2]
+    assert not [e for e in live.decisions if e.cause is not None and e.cause > a2]
+    assert not [n for n in pending if n.check == "nanny" and n.to_state is ALERT_OK]
+    stream = _audit_stream(m)
+    again = Seen()
+    with run(m.crash(), again) as s:
+        assert [(q.projection.identity, q.lsn) for q in s.quarantined] == [
+            (NanBuggy().identity, a2)
+        ]
+        assert s.pending == pending
+    assert _audit_stream(m) == stream
+    assert again.decisions == live.decisions
+
+
 class _Forgets(CheckBatch):
     def decide(self, series_id, sample):
         super().decide(series_id, sample)
