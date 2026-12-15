@@ -96,8 +96,19 @@ def _definitions(definitions: Json) -> str:
 
 
 def _as_of(assets: Assets, lsn: int) -> str:
-    return header(
-        assets, f'<a class="up" href="/">← shard</a> <span class="sub">as of LSN {esc(lsn)}</span>'
+    return header(assets, f'<span class="sub">as of LSN {esc(lsn)}</span>')
+
+
+def _breadcrumb(*crumbs: str) -> str:
+    """The way back, above the page's heading: "Status", then each page above
+    this one, each a link (HTML), then this page, `aria-current`. Why: the
+    header's "← shard" was small, muted and one level only; a trail says
+    where the page sits and leads to each level above it."""
+    *above, here = crumbs
+    items = "".join(f"<li>{crumb}</li>" for crumb in above)
+    return (
+        f'<nav aria-label="breadcrumb"><ol class="crumbs"><li><a href="/">Status</a></li>'
+        f'{items}<li aria-current="page">{here}</li></ol></nav>'
     )
 
 
@@ -329,7 +340,13 @@ def episode_page(
     )
     start, end = fitted(evidence, chart, newest)
     body = (
-        _as_of(assets, evidence["lsn"]) + f'<main class="alert">{heading}<div class="cards">'
+        _as_of(assets, evidence["lsn"])
+        + '<main class="alert">'
+        + _breadcrumb(
+            f'<a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>',
+            time_html(evidence["opened"]["at"], evidence["opened"]["clock"]),
+        )
+        + f'{heading}<div class="cards">'
         f"{_why(evidence, href)}{_since(evidence, newest)}"
         f"{_who_knows(evidence, href)}{_check_card(evidence)}</div>"
         f"{_charts(evidence, chart, start, end)}"
@@ -517,7 +534,9 @@ def check_page(
     now = max(newest or 0, now)
     body = (
         _as_of(assets, check["lsn"])
-        + f'<main class="check"><h1><span class="name" title="{esc(runs)}">'
+        + '<main class="check">'
+        + _breadcrumb(esc(check["name"]))
+        + f'<h1><span class="name" title="{esc(runs)}">'
         f"{esc(check['name'])}</span>{badge(state, count if state == 'firing' else None)}"
         f"{summary(check)}</h1>"
         # Two columns where the screen holds both (shard.css, `.columns`):

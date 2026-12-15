@@ -98,6 +98,11 @@ read decodes only its own bytes. Its times strictly increase, which every
 reader of a block checks (`read_block`). Not a record.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Breadcrumb (`pages._breadcrumb`, `.crumbs`).** The way back at the top of
+a check's and an alert's page, above its heading: "Status › check" and
+"Status › check › opening time", each level above a link, the page itself
+`aria-current`. "Status" leads to `/`. → `application/pages.py`
+
 **Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
 most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
 (`SEVERITY`: FROZEN, FIRING, OK, dead), neighbours of one state joined: a
@@ -1030,6 +1035,14 @@ time with its clock. → `application/fragments.py`, `application/pages.py`,
 one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
 every record that isn't samples, FRAME says how to interleave them with
 samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Stretched plot (`svg.stretched`, `svg.share`).** The inner SVG of a chart or
+a time strip: the layout's viewBox drawn across the whole picture,
+`preserveAspectRatio="none"`, its strokes non-scaling. It holds what lies
+on the data's axes (rects, lines, the series); every word, icon and dot is
+in the outer SVG, at the page's size, its x a share (%) of the width. A
+wider screen draws the picture wider, never taller. → `application/svg.py`,
+[gotcha](gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
 
 **Tenant.** One log, one config, one TTL: a data directory and the config
 repo that goes with it. One `ingest` per tenant. Two retention policies mean

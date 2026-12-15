@@ -60,6 +60,8 @@ from gregoreo.application.svg import (
     plot_x,
     px,
     segment,
+    share,
+    stretched,
 )
 
 LANE = 18
@@ -174,18 +176,25 @@ def episode_strip(
         # chart's span of it.
         return plot_x(min(max(t, start), end), start, end, width)
 
+    def at(value: float) -> str:
+        return share(value, width)
+
     lane = (LANE + GAP + 12) if versions else 0
     height = 2 * LANE + 3 * GAP + lane
+    # As the chart (svg.py, "A picture at the page's size"): the bands and
+    # the segments on a stretched plot, every word and icon at the page's
+    # size over it.
+    plot = [defs(), f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>']
     parts = [
-        f'<svg class="strip" viewBox="0 0 {width} {height}" width="100%" role="img"'
+        f'<svg class="strip" width="100%" height="{height}" role="img"'
         f' aria-labelledby="{ident}-title" font-size="{FONT}">',
         f'<title id="{ident}-title">The episode by data time: versions, states, events</title>',
-        defs(),
-        f'<rect width="{width}" height="{height}" fill="{BACKGROUND}"/>',
     ]
     y = GAP
     for band in version_spans(evidence, facts, end) if versions else ():
-        parts.append(_version_band(band, x, y, evidence))
+        drawn, said = _version_band(band, x, y, evidence, width)
+        plot.append(drawn)
+        parts.append(said)
     for t, row in facts if versions else ():
         change = row.get("change")
         if row["kind"] == "config_applied" and change is not None:
@@ -193,14 +202,23 @@ def episode_strip(
             title = _fact_title(row, "config change " + label)
             parts.append(
                 f'<g class="mark change wall"><title>{esc(title)}</title>'
-                f'<text x="{px(x(t))}" y="{px(y + LANE + 10)}" fill="{TEXT}">▲ {esc(label)}</text>'
+                f'<text x="{at(x(t))}" y="{px(y + LANE + 10)}" fill="{TEXT}">▲ {esc(label)}</text>'
                 "</g>"
             )
     y += lane
-    for span in state_spans(evidence, facts, start, end):
-        parts.append(
-            segment(span.kind, x(span.start), y, x(span.end) - x(span.start), LANE, span.title)
+    for i, span in enumerate(state_spans(evidence, facts, start, end)):
+        drawn, said = segment(
+            span.kind,
+            x(span.start),
+            y,
+            x(span.end) - x(span.start),
+            LANE,
+            span.title,
+            key=f"{ident}-{i}",
+            of=width,
         )
+        plot.append(drawn)
+        parts.append(said)
     y += LANE + GAP
     # An event is its kind's icon, the facts list's (page_parts.py), centred on
     # its time, as wide as the strip's text. Icons that would overprint (a
@@ -220,18 +238,19 @@ def episode_strip(
     for i in reversed(range(len(xs))):
         xs[i] = limit = min(xs[i], limit)
         limit -= FONT
-    for at, (_, symbol, colour, title, wall) in zip(xs, marks, strict=True):
+    for left, (_, symbol, colour, title, wall) in zip(xs, marks, strict=True):
         # A wall-clock fact: a dashed tick under its icon says "placed, not timed".
-        centre = px(at + FONT / 2)
+        centre = share(left + FONT / 2, width)
         tick = (
             f'<line x1="{centre}" y1="{px(y + 15)}" x2="{centre}" y2="{px(y + LANE)}"'
             f' stroke="{MUTED}" stroke-dasharray="2 2"/>'
         )
         parts.append(
             f'<g class="mark{" wall" if wall else ""}"><title>{esc(title)}</title>'
-            f'{tick if wall else ""}<use href="{ICONS}#{esc(symbol)}" x="{px(at)}"'
+            f'{tick if wall else ""}<use href="{ICONS}#{esc(symbol)}" x="{at(left)}"'
             f' y="{px(y + 2)}" width="{FONT}" height="{FONT}" color="{colour}"/></g>'
         )
+    parts.insert(2, stretched(width, height, "".join(plot)))
     parts.append("</svg>")
     return "".join(parts)
 
@@ -266,7 +285,9 @@ def version_spans(evidence: dict, facts: list[tuple[int, dict]], end: int) -> li
     return spans
 
 
-def _version_band(band: Span, x, y: float, evidence: dict) -> str:
+def _version_band(band: Span, x, y: float, evidence: dict, of: int) -> tuple[str, str]:
+    """A version's band, for the stretched plot, and its word (and its chip),
+    at the page's size (`episode_strip`)."""
     identity = band.kind
     known = evidence["definitions"].get(identity, {}).get("definition") is not None
     index = (
@@ -287,15 +308,18 @@ def _version_band(band: Span, x, y: float, evidence: dict) -> str:
     if not known:
         ink = TEXT
         chip = (
-            f'<rect x="{px(x0 + 1)}" y="{px(y + 2)}" width="{px(len(text) * 7 + 4)}"'
+            f'<rect x="{share(x0 + 1, of)}" y="{px(y + 2)}" width="{px(len(text) * 7 + 4)}"'
             f' height="{LANE - 4}" fill="{BACKGROUND}"/>'
         )
-    return (
+    drawn = (
         f'<g class="band"><title>{esc(title)}</title>'
-        f'<rect x="{px(x0)}" y="{px(y)}" width="{px(width)}" height="{LANE}" fill="{fill}"/>'
-        f'{chip}<text x="{px(x0 + 3)}" y="{px(y + LANE / 2 + 4)}" fill="{ink}">{esc(text)}</text>'
-        "</g>"
+        f'<rect x="{px(x0)}" y="{px(y)}" width="{px(width)}" height="{LANE}" fill="{fill}"/></g>'
     )
+    said = (
+        f'{chip}<text x="{share(x0 + 3, of)}" y="{px(y + LANE / 2 + 4)}" fill="{ink}">'
+        f"{esc(text)}</text>"
+    )
+    return drawn, said
 
 
 def state_spans(evidence: dict, facts: list[tuple[int, dict]], start: int, end: int) -> list[Span]:

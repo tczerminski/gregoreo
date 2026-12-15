@@ -214,11 +214,21 @@ svg.strip.lane { display: block; width: 100%; height: 16px; }
    phone's drawn for 343 px, its text 11 px; the wide one from 720 px. */
 .wide { display: none; }
 svg.chart:not([data-active]) .readout { display: none; }
+/* A chart's or a strip's plot is stretched across its box (application/svg.py,
+   "A picture at the page's size"); its lines keep the width they say
+   instead of widening with the stretch. */
+svg.chart svg *, svg.strip svg * { vector-effect: non-scaling-stroke; }
 figure.marble { margin: 8px 0; }
 figure.marble figcaption { display: flex; gap: 12px; align-items: center; color: var(--muted); }
 /* At its own width (its FONT at the page's 13 px), never wider than its box. */
 .marble.wide svg.marbles { max-width: 100%; height: auto; }
 #definitions summary { cursor: pointer; }
+/* The way back, "Status › check › alert": links in the links' colour at the
+   body's size, each a target of at least 24 px (WCAG 2.2, target size); the
+   separator is drawn here, so it is no crumb's text. */
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+.crumbs li + li::before { content: "›"; color: var(--muted); margin-right: 8px; }
+.crumbs a { display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; }
 /* A pointer target: at least 24 px high (WCAG 2.2, target size). */
 summary { min-height: 24px; }
 
@@ -274,7 +284,8 @@ button {
   .narrow { display: none; }
 }
 
-/* A very wide screen: past 2400 px the page stops growing, centred. */
+/* A very wide screen: past 2400 px the page stops growing, centred, the
+   header with it, so both start at one left edge. */
 @media (min-width: 2400px) {
-  main { max-width: 2400px; margin-inline: auto; }
+  main, header { max-width: 2400px; margin-inline: auto; }
 }

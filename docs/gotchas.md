@@ -862,6 +862,36 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `shard_page` (`fragments.py`), `check_page` (`pages.py`) and `diagrams`
   (`marbles.py`); `tests/test_page_layout.py`.
 
+### An SVG with a viewBox scales its text with the screen
+
+- **You might expect:** a chart drawn with an 11-unit font to show 11 px
+  text, and `width="100%"` to make it wider on a wider screen.
+- **What happens:** an SVG with a viewBox and a box width scales everything
+  in it, text, dots and strokes, by box width over viewBox width, and keeps
+  its aspect, so its height grows too. The alert chart, laid out 800 wide
+  and 220 tall, was about 650 px tall at 2560 px, with 32 px text.
+  `preserveAspectRatio="none"` alone fixes the height but stretches the
+  text sideways and turns dots into ellipses.
+- **What the page does:** the chart and the episode's strip are two SVGs.
+  The outer one has no viewBox, a 100 % width and a height in px: it is
+  drawn in the page's pixels, and every `text`, `use` and `circle` is in
+  it, its x a percentage of the width and its y in px. Inside it, a
+  stretched SVG (the viewBox, `preserveAspectRatio="none"`, 100 % × 100 %)
+  holds the rects, lines and series. Its strokes are
+  `vector-effect: non-scaling-stroke`; otherwise a 1.5 px line would be
+  4.5 px wide when stretched three times. A label's or an icon's offset
+  from its point is in layout units, so it stretches a little with the
+  plot: an event icon is placed by its left edge, so its centre and its
+  dashed wall tick (at the layout's centre) part by 5.5 × (stretch − 1)
+  px: about 11 px when an 800-unit strip is drawn 2400 px wide.
+- **Testing lesson:** a font-size attribute says nothing about the drawn
+  size; a test must check that no ancestor up to the picture has a
+  viewBox (`tests/test_page_layout.py`).
+- **Where:** `share`, `stretched` and `chart_svg` in
+  `gregoreo/application/svg.py`, `episode_strip` in
+  `gregoreo/application/strips.py`, and the `vector-effect` rule in
+  `gregoreo/infrastructure/static/shard.css`.
+
 ### An open alert's line can stop mid-chart
 
 - **You might expect:** an open alert's series line to reach the chart's

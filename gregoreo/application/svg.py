@@ -23,6 +23,30 @@ yellow, PENDING hatched red (on its way to FIRING), RESOLVING hatched green
 (on its way to OK). Each text colour on the dark background, and the dark
 background as text on each fill, meets WCAG AA (4.5:1 for normal text):
 `contrast` computes it, and a test holds every pair used to it.
+
+A picture at the page's size (the chart, the episode's strip). A picture
+drawn in a viewBox and set to its box's width scales everything in it by
+the box's width over the viewBox's: at 2560 px a chart laid out 800 wide
+was 650 px tall and its 11-unit text 32 px. So a picture is two SVGs. The
+outer one has no viewBox: it is its box's width and a fixed height in px,
+so its units are the page's pixels, and every word, icon and dot is drawn
+in it, at the page's size, its x a share of the width (`share`) and its
+y in px (the outer height is the layout's height, so a layout unit of y
+is a px). Inside it, a stretched SVG (`stretched`: the layout's viewBox,
+`preserveAspectRatio="none"`, 100 % × 100 %) draws what lies on the data's
+axes: rects, lines, the series. A wider screen draws the picture wider,
+never taller, and its text never grows. Stretched, a line's stroke would
+widen with the x scale (1.5 px at 800 units, 4.5 at 2400); shard.css
+gives every stroke in a stretched SVG `vector-effect: non-scaling-stroke`,
+so it stays the width it says. Options were an HTML overlay for the text
+(positioned by `style`, which the CSP forbids), a script re-laying the
+picture out at its real width (the server's markup itself wrong without
+it), or several layouts picked by the screen's width (their text still
+scaling between the breakpoints). The cost: a word's and an icon's offset
+from their point (a label 6 units right of its dot, an icon's width) is
+in layout units, so it stretches with the plot: an event icon's centre
+and its wall tick part by 5.5 × (stretch − 1) px, about 11 px at 2400 px
+(docs/gotchas.md).
 """
 
 import html
@@ -145,12 +169,23 @@ def label_fits(label: str, width: float) -> bool:
 
 
 def segment(
-    state: str, x: float, y: float, width: float, height: float, title: str, label: str = ""
-) -> str:
-    """One state segment: its rect, its `<title>`, and its word, or its glyph when
-    the word doesn't fit. A hatched state's text sits on a dark chip (text
-    on stripes has no contrast to speak of); a solid state's is dark on
-    its colour."""
+    state: str,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    title: str,
+    label: str = "",
+    *,
+    key: str,
+    of: int,
+) -> tuple[str, str]:
+    """One state segment, on a picture `of` units wide: its rect and its
+    `<title>` (`<g class="seg …" data-seg="key">`, for the stretched plot),
+    and its word, or its glyph when the word doesn't fit (`<text
+    data-seg="key">`, at the page's size: module docstring). A hatched
+    state's text sits on a dark chip (text on stripes has no contrast to
+    speak of); a solid state's is dark on its colour."""
     word = label or STATE_LABELS.get(state, state)
     glyph = STATE_GLYPHS.get(state, "?")
     # A segment too narrow for its glyph carries none: glyphs of neighbouring
@@ -164,29 +199,47 @@ def segment(
     elif state in HATCHED:
         chip_width = len(text) * GLYPH_WIDTH + 4
         chip = (
-            f'<rect x="{px(x + 1)}" y="{px(y + 2)}" width="{px(chip_width)}"'
+            f'<rect x="{share(x + 1, of)}" y="{px(y + 2)}" width="{px(chip_width)}"'
             f' height="{px(height - 4)}" fill="{BACKGROUND}"/>'
         )
         ink = colour
     else:
         ink, chip = BACKGROUND, ""
-    return (
-        f'<g class="seg s-{esc(state)}"><title>{esc(title)}</title>'
+    drawn = (
+        f'<g class="seg s-{esc(state)}" data-seg="{esc(key)}"><title>{esc(title)}</title>'
         f'<rect x="{px(x)}" y="{px(y)}" width="{px(max(width, 1.0))}" height="{px(height)}"'
-        f' fill="{state_fill(state)}"/>{chip}'
-        + (
-            f'<text x="{px(x + 3)}" y="{px(middle)}" fill="{ink}">{esc(text)}</text>'
-            if text
-            else ""
-        )
-        + "</g>"
+        f' fill="{state_fill(state)}"/></g>'
     )
+    said = chip + (
+        f'<text data-seg="{esc(key)}" x="{share(x + 3, of)}" y="{px(middle)}" fill="{ink}">'
+        f"{esc(text)}</text>"
+        if text
+        else ""
+    )
+    return drawn, said
 
 
 def px(value: float) -> str:
     """A coordinate, to a tenth of a pixel: shorter text, the same picture."""
     rounded = round(value, 1)
     return str(int(rounded)) if rounded == int(rounded) else str(rounded)
+
+
+def share(value: float, width: float) -> str:
+    """A coordinate on a picture `width` units wide as a share of its width, in
+    %, to a thousandth of a percent (2.4 hundredths of a px at 2400 px): where
+    a word or a dot drawn at the page's size lands on a stretched plot."""
+    return f"{round(value * 100 / width, 3):g}%"
+
+
+def stretched(width: int, height: int, body: str) -> str:
+    """`body`, in units of a `width` × `height` layout, stretched across its
+    picture's whole box, whatever its aspect (module docstring, "A picture
+    at the page's size")."""
+    return (
+        f'<svg viewBox="0 0 {width} {height}" preserveAspectRatio="none"'
+        f' width="100%" height="100%">{body}</svg>'
+    )
 
 
 # Decimation.
@@ -316,38 +369,47 @@ def chart_svg(
     def y(v: float) -> float:
         return bottom - (v - low) * (bottom - top) / (high - low)
 
-    parts = [
-        f'<svg class="chart" viewBox="0 0 {width} {height}" width="100%" data-start="{start}"'
-        f' data-end="{end}" data-layout-width="{width}" tabindex="0" role="img"'
-        f' aria-labelledby="{esc(ident)}-title" font-size="11">',
-        f'<title id="{esc(ident)}-title">{esc(_chart_title(window, skipped))}</title>',
-        f'<rect width="{width}" height="{height}" fill="{PANEL}"/>',
-    ]
+    def at(value: float) -> str:
+        return share(value, width)
+
+    # Two pictures in one (module docstring, "A picture at the page's size"):
+    # `plot`, stretched across the box, holds what is drawn on the data's
+    # axes; `marks`, in the page's pixels, holds every word and dot.
+    plot = [f'<rect width="{width}" height="{height}" fill="{PANEL}"/>']
+    marks = []
     if shade is not None:
         x0, x1 = x(max(shade[0], start)), x(min(shade[1], end))
-        parts.append(
+        plot.append(
             f'<rect class="firing-span" x="{px(x0)}" y="0" width="{px(max(x1 - x0, 1))}"'
             f' height="{height}" fill="{RED}" fill-opacity="0.1"/>'
         )
     for tick in round_ticks(low, high):
-        at = y(float(tick))
-        parts.append(
-            f'<line class="grid" x1="{px(left)}" y1="{px(at)}" x2="{px(right)}" y2="{px(at)}"'
+        y_at = y(float(tick))
+        plot.append(
+            f'<line class="grid" x1="{px(left)}" y1="{px(y_at)}" x2="{px(right)}" y2="{px(y_at)}"'
             f' stroke="{GRID}"/>'
-            f'<text class="tick" data-tick-y="{tick}" x="{px(left - 3)}" y="{px(at + 4)}"'
+        )
+        marks.append(
+            f'<text class="tick" data-tick-y="{tick}" x="{at(left - 3)}" y="{px(y_at + 4)}"'
             f' fill="{MUTED}" text-anchor="end">{tick}</text>'
         )
     last = runs[-1][-1][0] if runs else None
     if open_end and last is not None and last < end - 1:
-        parts.append(_no_samples(ident, last, x(last), right, top, bottom))
+        band, label = _no_samples(ident, last, x(last), right, top, bottom, width)
+        plot.append(band)
+        marks.append(label)
     for t0, t1, value, title in thresholds:
         x1 = x(min(t1, end))
-        parts.append(
+        plot.append(
             f'<g class="threshold"><title>{esc(title)}</title>'
             f'<line x1="{px(x(max(t0, start)))}" y1="{px(y(value))}"'
             f' x2="{px(x1)}" y2="{px(y(value))}"'
-            f' stroke="{RED}" stroke-dasharray="4 3"/>'
-            f'<text x="{px(x1 - 2)}" y="{px(y(value) - 4)}" fill="{RED}" text-anchor="end">'
+            f' stroke="{RED}" stroke-dasharray="4 3"/></g>'
+        )
+        # Its label apart, with the same title: a word is never on the plot.
+        marks.append(
+            f'<g class="threshold-label"><title>{esc(title)}</title>'
+            f'<text x="{at(x1 - 2)}" y="{px(y(value) - 4)}" fill="{RED}" text-anchor="end">'
             f"&gt; {value:g}</text></g>"
         )
     for run in runs:
@@ -355,7 +417,7 @@ def chart_svg(
         line = " ".join(f"{px(x(t))},{px(y(v))}" for t, v in kept)
         times = " ".join(str(t) for t, _ in kept)
         said = " ".join(repr(v) for _, v in kept)
-        parts.append(
+        plot.append(
             f'<polyline class="series" fill="none" stroke="{LINE}" stroke-width="1.5"'
             f' points="{line}" data-t="{times}" data-v="{said}"/>'
         )
@@ -364,42 +426,52 @@ def chart_svg(
         t, value, state, title = marker
         colour = STATE_COLOURS.get(state, TEXT)
         label = (
-            f'<text class="label" x="{px(x(t) + 6)}" y="{px(y(value) - 6)}" fill="{TEXT}">'
+            f'<text class="label" x="{at(x(t) + 6)}" y="{px(y(value) - 6)}" fill="{TEXT}">'
             "FIRING</text>"
             if marker is opening
             else ""
         )
-        parts.append(
+        marks.append(
             f'<g class="marker"><title>{esc(title)}</title>'
-            f'<circle cx="{px(x(t))}" cy="{px(y(value))}" r="3.5" fill="{colour}"'
+            f'<circle cx="{at(x(t))}" cy="{px(y(value))}" r="3.5" fill="{colour}"'
             f' stroke="{BACKGROUND}"/>{label}</g>'
         )
     # The time axis: where it starts and ends, in data time (the axis' clock),
     # short on screen; whole, in ISO, in its title.
-    parts.append(
+    marks.append(
         f'<g class="axis"><title>data time, the samples\' own clock: {esc(iso_time(start))}'
         f" to {esc(iso_time(end))}</title>"
-        f'<text x="{px(left)}" y="{height - 3}" fill="{MUTED}">{esc(_clock(start))}</text>'
-        f'<text x="{px((left + right) / 2)}" y="{height - 3}" fill="{MUTED}"'
+        f'<text x="{at(left)}" y="{height - 3}" fill="{MUTED}">{esc(_clock(start))}</text>'
+        f'<text x="{at((left + right) / 2)}" y="{height - 3}" fill="{MUTED}"'
         ' text-anchor="middle">data</text>'
-        f'<text x="{px(right)}" y="{height - 3}" fill="{MUTED}" text-anchor="end">'
+        f'<text x="{at(right)}" y="{height - 3}" fill="{MUTED}" text-anchor="end">'
         f"{esc(_clock(end))}</text></g>"
     )
     if window.get("note"):
-        parts.append(
-            f'<text class="note" x="{px(left + 4)}" y="{px(height / 2)}" fill="{INFO}">'
+        marks.append(
+            f'<text class="note" x="{at(left + 4)}" y="{px(height / 2)}" fill="{INFO}">'
             f"{esc(window['note'])}</text>"
         )
     # The readout's marks, empty and out of sight until a pointer or the
-    # keyboard picks a point (static/chart.js fills them).
-    parts.append(
+    # keyboard picks a point (static/chart.js fills them). The crosshair is
+    # on the plot, in its units, where chart.js moves it to a vertex's x.
+    plot.append(
         f'<g class="readout"><line data-crosshair="" x1="{px(left)}" y1="{px(top)}"'
-        f' x2="{px(left)}" y2="{px(bottom)}" stroke="{TEXT}" stroke-dasharray="2 2"/>'
-        f'<text data-readout="" x="{px(right)}" y="{px(top + 10)}" fill="{TEXT}"'
-        ' text-anchor="end"></text></g>'
+        f' x2="{px(left)}" y2="{px(bottom)}" stroke="{TEXT}" stroke-dasharray="2 2"/></g>'
     )
-    parts.append("</svg>")
-    return "".join(parts)
+    marks.append(
+        f'<g class="readout"><text data-readout="" x="{at(right)}" y="{px(top + 10)}"'
+        f' fill="{TEXT}" text-anchor="end"></text></g>'
+    )
+    return (
+        f'<svg class="chart" width="100%" height="{height}" data-start="{start}"'
+        f' data-end="{end}" data-layout-width="{width}" tabindex="0" role="img"'
+        f' aria-labelledby="{esc(ident)}-title" font-size="11">'
+        f'<title id="{esc(ident)}-title">{esc(_chart_title(window, skipped))}</title>'
+        + stretched(width, height, "".join(plot))
+        + "".join(marks)
+        + "</svg>"
+    )
 
 
 GUTTER = 40.0
@@ -422,7 +494,9 @@ def plot_x(t: int, start: int, end: int, width: int) -> float:
     return left + (t - start) * (right - left) / max(end - start, 1)
 
 
-def _no_samples(ident: str, last: int, at: float, right: float, top: float, bottom: float) -> str:
+def _no_samples(
+    ident: str, last: int, at: float, right: float, top: float, bottom: float, width: int
+) -> tuple[str, str]:
     """Where an open episode's series has no more samples: a muted label at its
     last one, and a hatched band from there to the plot's right edge.
 
@@ -432,16 +506,22 @@ def _no_samples(ident: str, last: int, at: float, right: float, top: float, bott
     drawing bug; a flat line carried to the edge would invent samples.
     Options were cutting the window at the series' own last sample (the
     alert is still open after it: the window would hide how long) or this.
+
+    The band and the label apart: the band is drawn on the stretched plot,
+    the label at the page's size (`chart_svg`).
     """
     hatch = f"{esc(ident)}-gap"
-    return (
+    band = (
         f"<defs>{_hatch(hatch, MUTED)}</defs>"
         f'<rect data-no-samples="" x="{px(at)}" y="{px(top)}" width="{px(right - at)}"'
         f' height="{px(bottom - top)}" fill="url(#{hatch})" fill-opacity="0.25">'
         f"<title>no samples after {esc(iso_time(last))} (data clock)</title></rect>"
-        f'<text data-last-sample="" x="{px(at - 4)}" y="{px(bottom - 6)}" fill="{MUTED}"'
+    )
+    label = (
+        f'<text data-last-sample="" x="{share(at - 4, width)}" y="{px(bottom - 6)}" fill="{MUTED}"'
         f' text-anchor="end">last sample {esc(_clock(last))} data</text>'
     )
+    return band, label
 
 
 def round_ticks(low: float, high: float, wanted: int = 4) -> list[str]:
