@@ -475,11 +475,14 @@ class _Calls(Receipts):
 
     def __init__(self, ok) -> None:
         self.ok, self.calls = set(ok), 0
+        self.told: list[str] = []
+        """The check of each notification told, in order: ingest's side."""
 
     def notify(self, notification):
         self.calls += 1
         if self.calls not in self.ok:
             raise NotifierUnavailable("pager down")
+        self.told.append(notification.check)
         return super().notify(notification)
 
 
@@ -543,6 +546,47 @@ def test_two_decisions_at_one_lsn_owe_only_the_one_not_told(tmp_path):
         pending = store.status_view().pending
     assert pending == 1
     assert _banner_owed(data, tenant(hot(), warm())) == pending
+
+
+def test_a_version_back_and_forth_in_one_outage_owes_what_ingest_owes(tmp_path):
+    """hot v1, then v2, then v1 again, the pager down throughout. Each change
+    closes the identity it removes. v2's closing supersedes v2's earlier
+    decisions only: the v1 closing written before it stays owed, so a rule
+    that drops every owed notice of the check's name under-counts."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], _Calls(()), _wall()) as store:
+        store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [hot(0.8)], _Calls(()), _wall()) as store:
+        store.append(A, 2_000, 0.5)
+    with open_disk_store(data, [hot()], _Calls(()), _wall()) as store:
+        store.append(A, 3_000, 0.95)
+        pending = store.status_view().pending
+    assert pending >= 2
+    assert _banner_owed(data, tenant(hot(), hot(0.8))) == pending
+
+
+def test_of_two_checks_firing_on_one_sample_only_the_untold_ones_row_reads_not_sent(tmp_path):
+    """hot and warm fire on one sample; the round tells the first and fails
+    on the second. Which check was told is the notifier's record (ingest's
+    side), not the view's: on that check's page its episode carries no ✗,
+    on the other's it does. A check page that marks the owed episodes of
+    every check would mark both."""
+    data = tmp_path / "data"
+    notifier = _Calls({1})
+    with open_disk_store(data, [hot(), warm()], notifier, _wall()) as store:
+        store.append(A, 1_000, 0.95)
+        assert store.status_view().pending == 1
+    [told] = notifier.told
+    with open_live_shard(data, tenant(hot(), warm())) as live:
+        for _ in range(100):
+            live.tick()
+        pages = {name: tree(_get(live, check_href(name))) for name in ("hot", "warm")}
+    for name, page in pages.items():
+        [row] = page.having("data-episode")
+        if name == told:
+            assert row.attrs.get("data-notified") != "no" and "✗" not in row.text(), name
+        else:
+            assert row.attrs.get("data-notified") == "no" and "✗" in row.text(), name
 
 
 def test_of_two_episodes_opened_at_one_lsn_only_the_untold_one_reads_not_sent(tmp_path):
