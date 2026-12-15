@@ -239,10 +239,10 @@ figure.marble figcaption { display: flex; gap: 12px; align-items: center; color:
    it, and still underlined: a link is never told by colour alone), each a
    target of at least 24 px (WCAG 2.2, target size); the separator is drawn
    here, so it is no crumb's text. The path wraps between crumbs, never
-   inside one; a crumb may shrink to its line (`min-width: 0`), and a group
-   too long for a line (a hostile 200-character label) is cut short, whole
-   in its title, with room left for the separator before it (2ch: "›" and
-   its 8 px margin). */
+   inside one; a crumb is never wider than its line, and a group too long
+   for a line (a hostile 200-character label) is cut short, whole in its
+   title, with room left for the separator before it (2ch: "›" and its 8 px
+   margin). */
 nav[aria-label="breadcrumb"] { margin: 8px 0 24px; }
 .crumbs {
   display: flex;
@@ -251,7 +251,7 @@ nav[aria-label="breadcrumb"] { margin: 8px 0 24px; }
   gap: 0 8px;
   font-size: clamp(16px, 0.75rem + 1.2vw, 22px);
 }
-.crumbs li { white-space: nowrap; max-width: 100%; min-width: 0; }
+.crumbs li { white-space: nowrap; max-width: 100%; }
 .crumbs li + li::before { content: "›"; color: var(--muted); margin-right: 8px; }
 .crumbs a { color: var(--muted); display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; }
 .crumbs .group { display: inline-block; max-width: calc(100% - 2ch); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }

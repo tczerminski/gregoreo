@@ -932,6 +932,20 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   centred on the line's end, slid along to stand over the plot: ending
   there, on a phone's chart it ran over the y ticks.
 
+### A chart's axis tick can stand for several times
+
+- **You might expect:** one tick on an alert chart's time axis per
+  decision dot, each labelled with its dot's time.
+- **What happens:** dots whose labels would overprint each other (a flap,
+  a second apart; on a phone, a minute apart) share one tick. It says the
+  earliest of its times; its title lists them all, whole (ISO), and its
+  `data-times` holds them in ms. Merged with the start's or the end's
+  tick, it says the start's or the end's time. The date is on the first
+  tick and on a tick where the day changes, not on the others.
+- **Why:** a dropped label would leave its time on no tick, and a second
+  row of labels has no room on a phone's chart.
+- **Where:** `axis_ticks` in `gregoreo/application/chart_text.py`.
+
 ### "Newer facts" can show for a fact of the whole check, or one the page holds
 
 - **You might expect:** an open episode's page to show "newer facts ·

@@ -718,11 +718,16 @@ tells the truth about the model.
   (the check is in the path and the title), and so did a since card,
   whose one line, the opening's time, the h1 says; the opening's LSN is
   why's evidence line. Then a chart fitted to the episode, each
-  decision's dot carrying its word (FIRING, RESOLVED, or PENDING and
-  RESOLVING for a debounce's wait) beside it, at the
+  decision's dot carrying its word beside it, at the
   dot's place plus a px offset so it stays there at every width, and
-  ending at the dot near the right edge so it is never clipped; no text
-  of the chart over another (see "The page's layout"); its time
+  ending at the dot near the right edge so it is never clipped. A dot is
+  a fact, so its word is its edge's name in the past tense: FIRED,
+  RESOLVED, or PENDING ENTERED and RESOLVING ENTERED for a debounce's
+  wait; FIRING beside the opening's dot read as the check's state. The
+  state words (FIRING, OK) stay with what lasts: the strip's segments and
+  the chart's red band. Its time axis has a tick at each dot, besides its
+  start and end (see "The page's layout"); no text of the chart over
+  another; its time
   strip (each event the sprite's icon for its kind, the facts
   list's and the banners': one mark for one thing; an icon that would
   overprint its neighbour is nudged an icon's width, right, or left from
@@ -828,7 +833,7 @@ The rules every page keeps:
   a sliver (docs/gotchas.md). Its y ticks are round numbers (1, 2, 2.5 or 5
   times a power of ten, computed in decimals: 0.3, not
   0.30000000000000004), the threshold line says `> 0.9`, the opening
-  decision says FIRING, and a hover or the keyboard shows the value and
+  decision says FIRED, and a hover or the keyboard shows the value and
   time of the nearest plotted point (focus alone shows one, the arrows
   move it, Escape hides it; a chart with no point takes every key and
   shows nothing): the server writes each vertex's time
@@ -949,8 +954,7 @@ the page's size.
   An open alert's duration has a track of its own width (`max-content`):
   a fixed 10em held "firing 5s" and not "firing 20h 47m data so far".
   The path, the page's heading, is fluid too: `clamp(16px, 0.75rem +
-  1.2vw, 22px)`, a crumb may shrink to its line (`min-width: 0`), the
-  h1's time and badges wrap, and a cut group leaves room for the
+  1.2vw, 22px)`, a crumb is never wider than its line, the h1's time and badges wrap, and a cut group leaves room for the
   separator, so no crumb is wider than a 320 px phone's line; at a fixed
   22 px the h1's time and badge ran 20 px past a phone's screen.
   Options were fixed breakpoints per layout (a width between them either
@@ -977,8 +981,24 @@ the page's size.
   the least and the most width a picture is shown at (672 and 2400 px for
   the wide one), and holds between, since every edge moves in a straight
   line with the width.
+- **A tick on the time axis at each event.** Besides the chart's start
+  and end, the axis has a tick under each decision's dot, its label the
+  time on the chart's clock (HH:MM:SS, the end's followed by "data", the
+  clock the axis runs on), its title every time it stands for, whole
+  (ISO). The date is said on the first tick, and again on a tick where
+  the day changes: on every tick it would make each label three times as
+  wide. Ticks whose labels would overprint each other (a flap's dots a
+  second apart) merge into one, which says its earliest time and lists
+  all of them in its title (`g.x-tick`, `data-times`). Options were the
+  start and end only (a dot's time read off a hover), dropping a
+  colliding label (its time on no tick), or labels staggered on two lines
+  (a phone's chart has no height for a third collision). The cost: a
+  merged tick shows one time on screen, the rest in its tooltip; on a
+  phone, a start and an end on two days with no dot between may merge
+  into the start's tick. Later point facts (acked, escalated) get ticks
+  by the same rule.
 - **No text of a chart over another.** Its texts are placed in order (the
-  axis' times, a note, the y ticks, the last sample's label, the
+  axis' ticks, a note, the y ticks, the last sample's label, the
   decisions' words, then the threshold's labels), each kept only where it
   stands inside the picture and clear of those placed before it, at both
   widths. The last sample's label is centred on its sample at the plot's

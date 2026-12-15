@@ -4,7 +4,10 @@ at. Split from svg.py by responsibility, as it neared the modules' size
 limit: the chart draws, this places its words.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+
+from gregoreo.application.status_json import iso_time
+from gregoreo.application.svg_parts import MUTED, esc, share
 
 LEAST_SCALE = 672 / 800
 """The least a picture is stretched, its width shown over its own: a wide one's
@@ -68,3 +71,77 @@ def stands_clear(box: Box, placed: Sequence[Box], width: int) -> bool:
         if not (left_of or right_of):
             return False
     return True
+
+
+def axis_ticks(
+    events: Sequence[int],
+    start: int,
+    end: int,
+    x: Callable[[int], float],
+    y: float,
+    width: int,
+) -> tuple[str, list[Box]]:
+    """The time axis of a chart `width` wide over [start, end), its labels'
+    baseline at `y`, `x` placing a data time on it: a tick at its start, at
+    each event (a decision's dot) and at its end, as `g.x-tick` groups,
+    and their labels' boxes, for the chart's other texts to keep clear of.
+
+    A tick stands for its times (`data-times`, ms, ascending) and says them
+    whole in its title (ISO). Its label is one time's clock, the axis'
+    first the start's and its last the end's, ending in "data", the clock
+    the axis runs on; any other its earliest time's. A label holds its
+    date where the day is not the one before it's, so the first always
+    does: the date said once a day, not on every tick, whose labels it
+    would make three times as wide.
+
+    Why ticks that collide merge: a decision's tick sits under its dot, and
+    a flap puts dots a second apart, whose labels would overprint each other
+    at any width. Options were dropping the later label (the time it stands
+    for said nowhere on the axis), staggering labels on two lines (a phone's
+    chart has no height to spare, and a third collision needs a third
+    line), or merging (this): a merged tick says its earliest time and
+    lists every time in its title, so no time is lost, only shown in a
+    tooltip. Adjacent labels are enough to compare: each label holds its
+    own anchor and the anchors are in time order, so two labels that cross
+    also cross the label between them. Merging may change which label
+    holds a date, so the labels are worked out again after each merge.
+    The cost: on a phone, a start and an end on two days with no event
+    between are one tick, the start's, the end said only in its title.
+    """
+    groups = [[t] for t in sorted({start, end, *events})]
+    while True:
+        labels = _labels(groups, start, end, x)
+        boxes = [text_box(at, 0, anchor, label, y) for at, anchor, label in labels]
+        crossing = [
+            i for i in range(1, len(boxes)) if not stands_clear(boxes[i], [boxes[i - 1]], width)
+        ]
+        if not crossing:
+            break
+        i = crossing[0]
+        groups[i - 1 : i + 1] = [groups[i - 1] + groups[i]]
+    drawn = "".join(
+        f'<g class="x-tick" data-times="{" ".join(str(t) for t in times)}">'
+        f"<title>data time, the samples' own clock: {', '.join(iso_time(t) for t in times)}</title>"
+        f'<text x="{share(at, width)}" y="{y}" fill="{MUTED}" text-anchor="{anchor}">'
+        f"{esc(label)}</text></g>"
+        for times, (at, anchor, label) in zip(groups, labels, strict=True)
+    )
+    return drawn, boxes
+
+
+def _labels(
+    groups: list[list[int]], start: int, end: int, x: Callable[[int], float]
+) -> list[tuple[float, str, str]]:
+    """Each tick's label: where it stands, its anchor and its words. The
+    start's is anchored at its start and the end's at its end, so both stay
+    inside the picture; any other is centred on its time."""
+    labels, day = [], None
+    for i, times in enumerate(groups):
+        last = i == len(groups) - 1
+        shown = start if i == 0 else end if last else times[0]
+        iso = iso_time(shown)
+        said = iso[11:19] if iso[:10] == day else f"{iso[:10]} {iso[11:19]}"
+        day = iso[:10]
+        anchor = "start" if i == 0 else "end" if last else "middle"
+        labels.append((x(shown), anchor, said + " data" if last else said))
+    return labels

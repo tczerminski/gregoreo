@@ -78,6 +78,14 @@ Its progress comes back to `ingest` as a fact, and retention waits for it.
 Today `ingest` writes `audit.log` itself, and decisions are not in the WAL.
 → [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)
 
+**Axis tick (`chart_text.axis_ticks`, `g.x-tick`).** A label on an
+alert chart's time axis: at the chart's start, at its end, and under each
+decision's dot. It says one time on the chart's clock (HH:MM:SS; the
+end's ends in "data"), with its date on the first tick and on a tick
+where the day changes; its title lists every time it stands for (ISO,
+`data-times` in ms). Ticks whose labels would overprint each other merge
+into one, which says the earliest. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-layout)
+
 **Backlog (compaction).** The closed segments, older than the newest closed
 one, that are still `.seg`: waiting to be compacted, oldest first. Normal
 for a moment after a roll; growing means a build keeps failing (see
@@ -306,6 +314,12 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 [ADR 0005](adr/0005-data-time-in-checks.md),
 [`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
 [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py)
+
+**Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
+dot on an alert's chart: its edge's name in the past tense, FIRED,
+RESOLVED, PENDING ENTERED or RESOLVING ENTERED, since a dot is an event.
+A state word (FIRING, OK; `STATE_LABELS`) names what lasts, a strip's
+segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **`Delivered`.** The domain fact a delivery round writes: each notification
 sent, to whom, how, where and when, and the LSN up to which everything

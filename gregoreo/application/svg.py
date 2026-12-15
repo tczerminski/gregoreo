@@ -17,6 +17,7 @@ from gregoreo.application.chart_text import (
     LEAST_SCALE,
     WORD_ADVANCE,
     Box,
+    axis_ticks,
     stands_clear,
     text_box,
 )
@@ -231,7 +232,7 @@ def chart_svg(
     plot = [f'<rect width="{width}" height="{height}" fill="{PANEL}"/>']
     marks = []
     # No text over another (`stands_clear`): each text is placed in order, the
-    # axis' times, the note, the y ticks, the last sample's label, the
+    # axis' ticks, the note, the y ticks, the last sample's label, the
     # decisions' words, then the threshold's labels, each kept only where it
     # stands clear of those placed before it, at every width the chart is
     # shown at. What must be read to read the chart (its axes) comes first,
@@ -241,11 +242,8 @@ def chart_svg(
     # resolve at the right edge, the commonest resolve. Whatever is left out
     # still says itself in its mark's title.
     axis_y = height - 3
-    placed = [
-        text_box(left, 0, "start", _clock(start), axis_y),
-        text_box((left + right) / 2, 0, "middle", "data", axis_y),
-        text_box(right, 0, "end", _clock(end), axis_y),
-    ]
+    events = [t for t, _, _, _ in markers]
+    axis, placed = axis_ticks(events, start, end, x, axis_y, width)
     if window.get("note"):
         placed.append(text_box(left + 4, 0, "start", window["note"], height / 2))
     if shade is not None:
@@ -326,17 +324,9 @@ def chart_svg(
                 f'<text x="{at(x1 - 2)}" y="{px(y(value) - 4)}" fill="{RED}" text-anchor="end">'
                 f"{esc(said)}</text></g>"
             )
-    # The time axis: where it starts and ends, in data time (the axis' clock),
-    # short on screen; whole, in ISO, in its title.
-    marks.append(
-        f'<g class="axis"><title>data time, the samples\' own clock: {esc(iso_time(start))}'
-        f" to {esc(iso_time(end))}</title>"
-        f'<text x="{at(left)}" y="{axis_y}" fill="{MUTED}">{esc(_clock(start))}</text>'
-        f'<text x="{at((left + right) / 2)}" y="{axis_y}" fill="{MUTED}"'
-        ' text-anchor="middle">data</text>'
-        f'<text x="{at(right)}" y="{axis_y}" fill="{MUTED}" text-anchor="end">'
-        f"{esc(_clock(end))}</text></g>"
-    )
+    # The time axis (chart_text.py, `axis_ticks`): a tick at its start, at
+    # each decision's dot and at its end, the clock on screen, ISO in its title.
+    marks.append(axis)
     if window.get("note"):
         marks.append(
             f'<text class="note" x="{at(left + 4)}" y="{px(height / 2)}" fill="{INFO}">'
@@ -364,12 +354,18 @@ def chart_svg(
     )
 
 
-DECISION_WORDS = {**STATE_LABELS, "ok": "RESOLVED"}
-"""A decision dot's word, by the state it moves to: its state's label
-(FIRING for the opening, PENDING or RESOLVING for a debounce's wait),
-except a move back to OK, which reads RESOLVED, the edge's name
-(docs/glossary.md): "OK" beside an alert's last dot would read as the
-check's state, not as the alert ending."""
+DECISION_WORDS = {
+    "firing": "FIRED",
+    "ok": "RESOLVED",
+    "pending": "PENDING ENTERED",
+    "resolving": "RESOLVING ENTERED",
+}
+"""A decision dot's word, by the state it moves to: its edge's name, in the
+past tense. A dot is a fact, an event that happened at one time, so it
+says what happened; FIRING beside the opening's dot read as the state the
+check is in. The state words (FIRING, OK, PENDING, RESOLVING;
+`STATE_LABELS`) stay with what lasts: the strip's segments and the chart's
+red band."""
 
 
 GUTTER = 40.0
