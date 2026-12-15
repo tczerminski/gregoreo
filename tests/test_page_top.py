@@ -13,7 +13,8 @@ first, and the check's name stood twice, in the breadcrumb and in the h1.
   is the h1. The alert page's h1 names the episode, not the check: its
   opening time and its state chip. The check is named once above the
   chart, as a crumb. The check page's h1 is the check's name.
-- **Size**: the path at heading size, 20 to 24 px; nothing else above the
+- **Size**: the path at heading size, 20 to 24 px from 1440 px and
+  smaller on a phone (at least 16 px); nothing else above the
   chart as large as the h1; the logo and the h1 larger than the cards' text.
 - **Rhythm**: at least 24 px from the path to the cards.
 
@@ -50,7 +51,11 @@ BAR_PADDING = 12.0
 RULE = (1.0, 2.0)
 """The width of the rule under the header bar, CSS px: a hairline."""
 H1 = (20.0, 24.0)
-"""The h1's font size, CSS px, least and most."""
+"""The h1's font size from 1440 px, CSS px, least and most."""
+PHONE_H1 = 16.0
+"""The least size of the h1 on a phone, CSS px: the path is smaller there
+(a 22 px path took three lines and 99 px of a 375 px screen), and no
+smaller than the wordmark."""
 TO_CONTENT = 24.0
 """The least gap from the path to the cards, CSS px."""
 MARK_RATIO = 98 / 88
@@ -139,7 +144,8 @@ def _longhands(name: str, value: str) -> dict[str, str]:
     if name in border:
         return {f"border-{side}": value.strip() for side in border[name]}
     if name == "gap":
-        return {"row-gap": _tokens(value)[0]}
+        row, *column = _tokens(value)
+        return {"row-gap": row, "column-gap": (column or [row])[0]}
     return {name: value.strip()}
 
 
@@ -161,21 +167,50 @@ def _cascaded(node: Node, prop: str, screen: int) -> str | None:
     return None if best is None else best[1]
 
 
-def _length(value: str, em: float, screen: int) -> float:
-    """A length in CSS px: px, `em` (of `em` px), `rem`, `%` (of `em`, for a
-    font size), `vw`, and `clamp()`, `min()`, `max()` of those."""
+CH = 0.6
+"""A `ch` of the page's monospace font, em: its "0"'s advance (Menlo's and
+SF Mono's)."""
+
+
+def _commas(value: str) -> list[str]:
+    """`value` split at its top-level commas (none inside brackets)."""
+    out, depth, current = [], 0, ""
+    for char in value:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0 and char == ",":
+            out.append(current)
+            current = ""
+        else:
+            current += char
+    return [*out, current]
+
+
+def _length(value: str, em: float, screen: int, box: float | None = None) -> float:
+    """A length in CSS px: px, `em` (of `em` px), `rem`, `ch`, `%` (of `box`
+    px, else of `em`, for a font size), `vw`, a sum or difference of those
+    (`a + b`, `a - b`), and `calc()`, `clamp()`, `min()`, `max()` of them."""
     value = value.strip()
-    call = re.fullmatch(r"(clamp|min|max)\((.*)\)", value)
+    call = re.fullmatch(r"(calc|clamp|min|max)\((.*)\)", value)
     if call is not None:
-        args = [_length(a, em, screen) for a in _tokens(call[2])]
+        args = [_length(a, em, screen, box) for a in _commas(call[2])]
+        if call[1] == "calc":
+            return args[0]
         if call[1] == "clamp":
             return max(args[0], min(args[1], args[2]))
         return min(args) if call[1] == "min" else max(args)
+    terms = _tokens(value)
+    if len(terms) > 1:
+        total = _length(terms[0], em, screen, box)
+        for sign, term in zip(terms[1::2], terms[2::2], strict=True):
+            assert sign in ("+", "-"), f"a length this test does not read: {value}"
+            total += (1 if sign == "+" else -1) * _length(term, em, screen, box)
+        return total
     if value in ("0", "auto"):
         return 0.0
-    found = re.fullmatch(r"(-?\d*\.?\d+)(px|em|rem|%|vw)", value)
+    found = re.fullmatch(r"(-?\d*\.?\d+)(px|em|rem|ch|%|vw)", value)
     assert found is not None, f"a length this test does not read: {value}"
-    scale = {"px": 1, "em": em, "rem": ROOT_FONT, "%": em / 100, "vw": screen / 100}
+    percent = (em if box is None else box) / 100
+    scale = {"px": 1, "em": em, "rem": ROOT_FONT, "ch": CH * em, "%": percent, "vw": screen / 100}
     return float(found[1]) * scale[found[2]]
 
 
@@ -453,7 +488,8 @@ def _layers(page: Node) -> tuple[Node, Node, Node, Node]:
 def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board):  # noqa: F811
     """At 16 px the h1 was the size of the wordmark and barely above the
     cards' 13. At every width the path is one heading: the h1 and every
-    crumb's text H1 px, no crumb larger than the h1; any other text above
+    crumb's text H1 px (from PHONE_H1 on a phone), no crumb larger than
+    the h1; any other text above
     the chart (the header's, the cards') smaller than the h1; the logo
     and the h1 larger than the cards' text."""
     for i, alert in enumerate(board.alerts):
@@ -467,12 +503,13 @@ def test_an_alert_pages_path_is_the_largest_text_above_the_chart(board):  # noqa
         assert card_texts and on_path, i
         for screen in SCREENS:
             size = font_px(h1, screen)
-            assert H1[0] <= size <= H1[1], (i, screen, size)
+            least = H1[0] if screen >= 1440 else PHONE_H1
+            assert least <= size <= H1[1], (i, screen, size)
             for node in on_path:
                 if h1 in (node, *node.ancestors()):
                     continue
                 crumb = font_px(node, screen)
-                assert H1[0] <= crumb <= size, (i, screen, _own_text(node), crumb)
+                assert least <= crumb <= size, (i, screen, _own_text(node), crumb)
             for node in others:
                 assert font_px(node, screen) < size, (
                     i,

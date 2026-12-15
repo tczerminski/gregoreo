@@ -2357,11 +2357,12 @@ def test_any_method_and_target_through_a_socket_is_answered_json(query_url, meth
 # The request line's separators: a biased generator of `METHOD target
 # VERSION` lines whose gaps are SP or the other whitespace `str.split()`
 # splits on (HTAB, NBSP and NEL as latin-1 bytes, 0x1c-0x1f, VT, FF), with
-# trailing separators, differential against the rule (tests/test_query_http.py,
-# `http_0_9`): a line that is two words, split on any whitespace and on SP
-# alone, is HTTP/0.9 and gets the bare body; any other line gets a status
-# line. No line here is a valid GET, so every answer is a refusal, JSON
-# `{"error"}`.
+# trailing separators. No line here is a real HTTP/0.9 GET (tests/
+# test_query_http.py, `http_0_9`): every one is refused, and every refusal,
+# a two-word one of HTTP/0.9's shape (`BAD /`) included, goes out with a
+# status line and JSON `{"error"}`, whatever the standard library's patch
+# version leaves in `request_version` (3.14.5 left HTTP/0.9 for `BAD /`,
+# a bare body; 3.14.11 clears it).
 
 _SEPARATOR = st.sampled_from(
     [" ", " ", " ", "\t", "\xa0", "\x85", "\x1c", "\x1d", "\x1e", "\x1f", "\x0b", "\x0c"]
@@ -2389,7 +2390,7 @@ _VERSION = st.sampled_from([None, "HTTP/1.1", "HTTP/1.0", "HTTP/2.0", "HTTP/x", 
 @example("BAD", "\t", "/", "", None, "")
 @example("BAD", " ", "/", "", None, " ")
 @example("BAD", " ", "/", "", None, "")
-def test_a_request_line_gets_a_status_line_unless_it_is_http_0_9(
+def test_every_refused_request_line_gets_a_status_line(
     query_url, method, gap, target, gap2, version, trailing
 ):
     from tests.test_query_http import assert_status_line_and_json, http_0_9, raw_answer
@@ -2398,13 +2399,9 @@ def test_a_request_line_gets_a_status_line_unless_it_is_http_0_9(
     # answered, not refused, and its bare page is HTTP/0.9's success.
     line = f"{method}{gap}{target}{'' if version is None else gap2 + version}{trailing}"
     request = (line + "\r\nConnection: close\r\n\r\n").encode("latin-1")
-    bare = http_0_9(request)
-    event("http/0.9, bare body" if bare else "status line")
+    assert not http_0_9(request), line
+    two = len(line.split()) == 2 and len(line.split(" ")) == 2
+    event("two words both ways, HTTP/0.9's shape" if two else "other words")
     for separator in sorted({c for c in line if c.isspace()}):
         event(f"separator {separator!r}")
-    answer = raw_answer(query_url, request)
-    if bare:
-        assert not answer.startswith(b"HTTP/"), (line, answer[:80])
-        assert set(json.loads(answer)) == {"error"}, (line, answer)
-    else:
-        assert_status_line_and_json(answer)
+    assert_status_line_and_json(raw_answer(query_url, request))

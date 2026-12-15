@@ -499,17 +499,15 @@ def test_any_request_is_answered_json_with_a_documented_status(served, request_b
     assert (live.position, live.kept, tree(data)) == before
 
 
-def test_a_refused_http_0_9_request_gets_a_bare_json_body(served):
-    """HTTP/0.9 has no status line and no headers: a refused one (only GET is
-    0.9) gets the JSON body alone, then the connection closes."""
+def test_a_refused_two_word_request_gets_a_status_line(served):
+    """`POST /api/shard`: two words, so a request line of HTTP/0.9's shape,
+    but HTTP/0.9 has GET alone, so it is refused, and the refusal goes out
+    with a status line and headers, then JSON `{"error"}`. It had the bare
+    body (HTTP/0.9's) on CPython 3.14.5 and a status line on 3.14.11,
+    whose `parse_request` clears `request_version` before refusing: the
+    answer followed the standard library's patch version."""
     url, _, _, _ = served
-    parsed = urllib.parse.urlsplit(url)
-    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
-        connection.sendall(b"POST /api/shard\r\n")
-        answer = b""
-        while chunk := connection.recv(65536):
-            answer += chunk
-    assert set(json.loads(answer)) == {"error"}
+    assert_status_line_and_json(raw_answer(url, b"POST /api/shard\r\n"))
 
 
 def test_a_request_line_split_by_a_no_break_space_still_gets_a_status_line(served):
@@ -545,11 +543,15 @@ def raw_answer(url: str, line: bytes) -> bytes:
 
 
 def http_0_9(line: bytes) -> bool:
-    """Whether a request line is a real HTTP/0.9 request: two words, split on
-    any whitespace and on SP alone alike (`GET /`, or a refused `BAD /`). It
-    gets the bare body HTTP/0.9 has. Any other line gets a status line."""
+    """Whether a request line is a real HTTP/0.9 request: `GET` and a target,
+    two words split on any whitespace and on SP alone alike (`GET /`). Only
+    it gets the bare body HTTP/0.9 has; every refused request line, a
+    two-word one with another method (`BAD /`) included, gets a status
+    line, whatever the standard library's version leaves in
+    `request_version`."""
     text = line.split(b"\r\n")[0].decode("latin-1")
-    return len(text.split()) == 2 and len(text.split(" ")) == 2
+    words = text.split(" ")
+    return len(text.split()) == 2 and len(words) == 2 and words[0] == "GET"
 
 
 def assert_status_line_and_json(answer: bytes) -> None:
@@ -569,9 +571,8 @@ STATUS_LINE_CASES = {
     "sp-before-a-version-from-2": b"GET / HTTP/2.0\r\n\r\n",
 }
 """The socket probes of the request line's separators (the regression the
-no-break space fix opened, and its neighbours): each line has more or other
-than the two SP-separated words of HTTP/0.9, so its refusal goes out with a
-status line. `split(" ")` alone counted `GET /\tHTTP/2.0` and
+no-break space fix opened, and its neighbours): none is a real HTTP/0.9
+GET, so its refusal goes out with a status line. `split(" ")` alone counted `GET /\tHTTP/2.0` and
 `GET /\xa0HTTP/2.0` as two words, and the client that sent a version got a
 bare body; `split()` alone counted `0 \xa0 HTTP/1.1` as two."""
 
@@ -583,15 +584,43 @@ def test_a_request_line_that_is_not_http_0_9_gets_a_status_line(served, line):
     assert_status_line_and_json(raw_answer(url, line))
 
 
-def test_a_two_word_http_0_9_refusal_keeps_its_bare_body(served):
-    """`BAD /`, the one probe that is HTTP/0.9: two words either way, so the
-    refusal is the bare JSON body HTTP/0.9 reads."""
+BAD_SLASH = (
+    b"HTTP/1.0 400 Bad HTTP/0.9 request type ('BAD')\r\n"
+    b"Server: *\r\n"
+    b"Date: *\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\n"
+    b"Content-Length: 45\r\n"
+    b"Connection: close\r\n"
+    b"\r\n"
+    b'{"error":"Bad HTTP/0.9 request type (\'BAD\')"}'
+)
+"""What gregoreo sends for `BAD /`, byte for byte, but for the values of
+`Server` (it names the Python version) and `Date`."""
+
+
+def test_a_two_word_refusal_is_the_same_bytes_whatever_the_python(served):
+    """`BAD /`: a refusal of HTTP/0.9's shape. CPython 3.14.5 left
+    `request_version` at HTTP/0.9 when it refused it, and 3.14.11 clears it
+    first, so the same server sent a bare body on one and a status line on
+    the other. gregoreo's answer must not depend on the standard library's
+    patch version: it is these bytes on both."""
     url, _, _, _ = served
     line = b"BAD /\r\n\r\n"
+    assert not http_0_9(line)
+    answer = raw_answer(url, line)
+    masked = re.sub(rb"(?m)^(Server|Date): [^\r]*\r$", rb"\1: *\r", answer)
+    assert masked == BAD_SLASH, answer
+
+
+def test_a_real_http_0_9_get_keeps_its_bare_body(served):
+    """`GET /api/shard`, two words: HTTP/0.9, answered with its body alone, no
+    status line and no headers, as HTTP/0.9 reads it."""
+    url, _, _, _ = served
+    line = b"GET /api/shard\r\n"
     assert http_0_9(line)
     answer = raw_answer(url, line)
     assert not answer.startswith(b"HTTP/"), answer[:80]
-    assert set(json.loads(answer)) == {"error"}
+    assert "lsn" in json.loads(answer), answer[:80]
 
 
 def test_a_refused_head_request_gets_headers_only(served):

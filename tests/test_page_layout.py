@@ -18,6 +18,8 @@ the cards' `.cards`, and the rules that pick them.
 import json
 import re
 
+import pytest
+
 from tests.board_tools import Node, css_blocks, font_sizes, one, tree
 from tests.test_status_board import (
     CSS,
@@ -557,7 +559,7 @@ def _heading_crumb(page: Node, items: list[Node], what) -> Node:
 def test_the_status_page_is_headed_status_alone(board):  # noqa: F811
     """The path is the page's heading: on the status page, one crumb,
     "status", the h1 and the current page. Lowercase, as everything else on
-    the path is (check names, "(one group)", the wordmark): one case."""
+    the path is (check names, a group's labels, the wordmark): one case."""
     page = tree(board.status_html)
     items = _crumbs(page, "the status page")
     assert [li.text() for li in items] == [FIRST_CRUMB], [li.text() for li in items]
@@ -578,35 +580,89 @@ def test_a_check_page_is_headed_status_then_the_check(board):  # noqa: F811
         _heading_crumb(page, items, name)
 
 
-def test_an_alert_page_is_headed_status_the_check_the_group_then_the_episode(board):  # noqa: F811
-    """V23: the breadcrumb and the h1 were two lines, and the opening's time
-    stood in both. One line, the full path, is the heading: "status ›
-    <check> › <group> › <opened> <state>". status and the check are links
-    (the board, the check's page); the group names the episode's series;
-    the last crumb is the current page and the page's one h1, with the
+def _alert_path(alert) -> tuple[list[Node], list[tuple[str, str | None, bool]]]:
+    """An alert page's crumbs: status and the check as links (the board, the
+    check's page), and last the current page, the page's one h1, with the
     opening's time (a `<time>` of its moment) and the state's badges."""
     from gregoreo.application.page_parts import check_href
     from gregoreo.application.status_json import iso_time
 
-    for alert in board.alerts:
-        e = alert["evidence"]
-        page = tree(alert["html"])
-        items = _crumbs(page, alert["check"])
-        trail = _trail(items)
+    e = alert["evidence"]
+    page = tree(alert["html"])
+    items = _crumbs(page, alert["check"])
+    trail = _trail(items)
+    assert [(t, h) for t, h, _ in trail[:2]] == [
+        (FIRST_CRUMB, "/"),
+        (e["check"], check_href(e["check"])),
+    ], trail
+    h1 = _heading_crumb(page, items, alert["check"])
+    [time] = h1.tagged("time")
+    assert time.attrs["datetime"] == iso_time(e["opened"]["at"]), (time.attrs, e["opened"])
+    assert h1.having("data-badge"), h1.text()
+    return items, trail
+
+
+def test_a_grouped_checks_alert_page_is_headed_status_the_check_the_group_then_the_episode(
+    board,  # noqa: F811
+):
+    """V23: the breadcrumb and the h1 were two lines, and the opening's time
+    stood in both. One line, the full path, is the heading: "status ›
+    <check> › <group> › <opened> <state>". The group names the episode's
+    series, by the labels the check groups by (`host=a`)."""
+    grouped = [a for a in board.alerts if a["evidence"]["group"]]
+    assert grouped, "the board has an episode of a check that groups its series"
+    for alert in grouped:
+        items, trail = _alert_path(alert)
         assert len(items) == 4, trail
-        assert [(t, h) for t, h, _ in trail[:2]] == [
-            (FIRST_CRUMB, "/"),
-            (e["check"], check_href(e["check"])),
-        ], trail
-        group = items[2].text()
-        for value in e["group"].values():
-            assert value in group, (group, e["group"])
-        if not e["group"]:
-            assert group == "(one group)", group
-        h1 = _heading_crumb(page, items, alert["check"])
-        [time] = h1.tagged("time")
-        assert time.attrs["datetime"] == iso_time(e["opened"]["at"]), (time.attrs, e["opened"])
-        assert h1.having("data-badge"), h1.text()
+        group = items[2]
+        assert group.tagged("a") == [], group.text()
+        for name, value in alert["evidence"]["group"].items():
+            assert name in group.text() and value in group.text(), (group.text(), name, value)
+
+
+@pytest.fixture(scope="module")
+def one_group(tmp_path_factory) -> list[dict]:
+    """The alert pages of `solo`, a check that groups nothing (no
+    `independent_by`), as `query` serves them: an episode it resolved and
+    one still open. The board's checks all group by host."""
+    from gregoreo import open_live_shard
+    from gregoreo.domain.checks import ThresholdCheck
+    from tests.explain_store import TEMP, WALL, Receipts, tenant
+    from tests.stores import open_disk_store
+    from tests.test_status_board import Board
+
+    def solo() -> ThresholdCheck:
+        return ThresholdCheck("solo", TEMP, 0.9)
+
+    data = tmp_path_factory.mktemp("one-group") / "data"
+    clock = iter(range(WALL, WALL + 1_000_000, 1_000))
+    written: dict[str, list[tuple[int, float]]] = {}
+    with open_disk_store(data, [solo()], Receipts(), lambda: next(clock)) as store:
+        for i, value in enumerate((0.3, 0.95, 0.2, 0.96)):
+            labels = {**TEMP, "host": "a"}
+            store.append(labels, WALL + i * 15_000, value)
+            written.setdefault("a", []).append((WALL + i * 15_000, value))
+    with open_live_shard(data, tenant(solo())) as live:
+        for _ in range(10_000):
+            live.tick()
+            if live.shard()["reader"]["caught_up"]:
+                break
+        assert live.shard()["reader"]["caught_up"]
+        alerts = Board(data, written, live).alerts
+    assert len(alerts) == 2, [a["evidence"]["opened"] for a in alerts]
+    return alerts
+
+
+def test_a_one_group_checks_alert_page_is_headed_status_the_check_then_the_episode(one_group):
+    """V24: a check that groups nothing has one group, and its crumb,
+    "(one group)", took a whole phone line to say nothing. Its alert page's
+    path is "status › <check> › <opened> <state>": no crumb between the
+    check and the episode."""
+    for alert in one_group:
+        assert alert["evidence"]["group"] == {}, alert["evidence"]["group"]
+        items, trail = _alert_path(alert)
+        assert len(items) == 3, trail
+        assert not any("group" in n.classes() for li in items for n in li.walk()), trail
 
 
 def test_the_path_heads_every_page_above_its_content(board):  # noqa: F811
@@ -633,7 +689,7 @@ def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board):  #
     (`inline-flex`, `inline-block`, `flex`, `block`, `inline-grid`) with a
     `min-height` and a `min-width` of 24 px or more. The colour is the one
     the cascade gives it, at every width."""
-    from tests.test_page_top import SCREENS, _cascaded
+    from tests.test_page_top import SCREENS, _cascaded, font_px
 
     pages = [html for _, html in board.checks.values()] + [a["html"] for a in board.alerts]
     links = 0
@@ -645,12 +701,7 @@ def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board):  #
             for screen in SCREENS:
                 colour = _cascaded(link, "color", screen)
                 assert colour in QUIET, (link.attrs, screen, colour)
-            for at in (link, *link.ancestors()):
-                if at is nav.parent:
-                    break
-                for size in _declared(at, "font-size"):
-                    px = _font_px(size)
-                    assert px is not None and px >= BODY_FONT, (at.tag, size)
+                assert font_px(link, screen) >= BODY_FONT, (link.attrs, screen)
             displays = _declared(link, "display")
             boxes = {"inline-flex", "inline-block", "flex", "block", "inline-grid", "grid"}
             assert displays and displays <= boxes, (link.attrs, displays)
@@ -660,35 +711,173 @@ def test_a_crumbs_link_is_quieter_than_the_heading_and_a_24_px_target(board):  #
     assert links
 
 
-PHONE_LINE = 24
-"""The characters of the heading's 22 px monospace a phone's 343 px holds,
-rounded down with room for a separator."""
+ROOM = {320: 288.0, 375: 343.0, 1440: 1368.0, 1920: 1824.0, 2560: 2400.0}
+"""What each screen leaves for the path: its width less the side gutters (16
+px on a phone, `clamp(24px, 2.5vw, 48px)` from 720 px), capped at 2400 px.
+320 px is the narrowest phone a page is laid out for."""
+
+
+def _previous(node: Node) -> Node | None:
+    siblings = [c for c in node.parent.children if isinstance(c, Node)]
+    at = siblings.index(node)
+    return siblings[at - 1] if at else None
+
+
+def _picks(selector: str, node: Node) -> bool:
+    """`selector` (descendant combinators and at most one `+`) picks `node`."""
+    if "+" not in selector:
+        return _selector_matches(selector, node)
+    before, last = (part.strip() for part in selector.rsplit("+", 1))
+    previous = _previous(node)
+    return _selector_matches(last, node) and previous is not None and _picks(before, previous)
+
+
+def _before(node: Node, screen: int) -> float:
+    """The width of `node`'s `::before` (the path's separator, drawn by the
+    stylesheet), CSS px: its content at `node`'s font, its padding and its
+    margins; 0 for none. Each property is the last rule's that sets it (a
+    later `*::before` that sets only an animation leaves them be)."""
+    from tests.test_layout_fit import ADVANCE
+    from tests.test_page_top import _length, _longhands, font_px
+
+    sides = ("margin-left", "margin-right", "padding-left", "padding-right")
+    said: dict[str, str] = {}
+    for floor, selector, body in _rules():
+        if floor > screen or not selector.endswith("::before"):
+            continue
+        if not _picks(selector.removesuffix("::before"), node):
+            continue
+        content = re.search(r'content\s*:\s*"([^"]*)"', body)
+        if content:
+            said["content"] = content[1]
+        for name, value in re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body):
+            said |= {k: v for k, v in _longhands(name, value).items() if k in sides}
+    if "content" not in said:
+        return 0.0
+    font = font_px(node, screen)
+    width = len(said["content"]) * ADVANCE * font
+    return width + sum(_length(said[side], font, screen) for side in sides if side in said)
+
+
+def least_width(node: Node, screen: int, room: float) -> float:
+    """The least width `node` takes on a line, CSS px (its min-content
+    width), in a box `room` px wide, as a browser lays it out: its text at a
+    monospace advance and its icons; its `::before`, padding and side
+    borders' none; a flex box's items side by side with its column gap,
+    or, wrapped (`flex-wrap: wrap`), its widest item; a `white-space:
+    nowrap` element whole, else its widest word; and, where it cuts what
+    overflows (`overflow: hidden` or `clip`), no wider than its
+    `max-width` (a `%` of `room`). A `max-width` that cuts nothing caps
+    the box, not what it holds: what overflows it still widens the page."""
+    from tests.test_layout_fit import _hidden, _icon_width, _nowrap, _width
+    from tests.test_page_top import _cascaded, _length, _side, font_px
+
+    if _hidden(node):
+        return 0.0
+    if node.tag == "svg":
+        return _icon_width(node, screen) if "i" in node.classes() else 0.0
+    whole = _nowrap(node, screen)
+
+    def text(words: str) -> float:
+        parts = [words.strip()] if whole else words.split()
+        return max((_width(node, part, screen) for part in parts), default=0.0)
+
+    items = [
+        text(c) if isinstance(c, str) else least_width(c, screen, room)
+        for c in node.children
+        if not isinstance(c, str) or c.strip()
+    ]
+    display = _cascaded(node, "display", screen) or "inline"
+    font = font_px(node, screen)
+    if display in ("flex", "inline-flex"):
+        if _cascaded(node, "flex-wrap", screen) == "wrap":
+            inner = max(items, default=0.0)
+        else:
+            gap = _length(_cascaded(node, "column-gap", screen) or "0", font, screen)
+            inner = sum(items) + gap * max(len(items) - 1, 0)
+    else:
+        inner = max(items, default=0.0) if not whole else sum(items)
+    edges = _before(node, screen) + _side(node, "padding-left", screen)
+    edges += _side(node, "padding-right", screen)
+    width = inner + edges
+    cap = _cascaded(node, "max-width", screen)
+    cuts = _cascaded(node, "overflow", screen) in ("hidden", "clip")
+    if cap not in (None, "none") and cuts:
+        width = min(width, _length(cap, font, screen, room))
+    return width
 
 
 def test_the_path_wraps_between_crumbs_never_inside_one(board):  # noqa: F811
-    """At 375 px the path may take two lines, but a crumb is never broken:
-    the list wraps (`display: flex`, `flex-wrap: wrap`), each crumb stays
-    whole (`white-space: nowrap`, its own or inherited), and no crumb of the
-    board's pages is wider than a phone's content, but for a group whose
-    labels alone are longer than a phone's line (a hostile 200-character
-    host): no layout keeps that on one line, and how it is cut is free."""
-    from tests.test_layout_fit import CONTENT, _nowrap, _whole_width
-    from tests.test_page_top import SCREENS, _cascaded
+    """The path may take more than one line on a phone, but a crumb is never
+    broken: the list wraps (`display: flex`, `flex-wrap: wrap`) and each
+    crumb stays whole (`white-space: nowrap`, its own or inherited)."""
+    from tests.test_layout_fit import _nowrap
+    from tests.test_page_top import _cascaded
 
     for html in board.pages():
         page = tree(html)
         items = _crumbs(page, "a page")
         ol = items[0].parent
-        for screen in SCREENS:
+        for screen in ROOM:
             assert _cascaded(ol, "display", screen) == "flex", screen
             assert _cascaded(ol, "flex-wrap", screen) == "wrap", screen
             for li in items:
                 assert _nowrap(li, screen), (screen, li.text())
-        for li in items:
-            if len(li.text()) > PHONE_LINE:
-                continue
-            width = _whole_width(li, SCREENS[0])
-            assert width <= CONTENT[SCREENS[0]], (li.text(), width)
+
+
+def test_every_crumb_fits_the_screen_separator_gaps_and_badges_included(board):  # noqa: F811
+    """C-1: every alert page scrolled sideways on a phone (395 px of a 375 px
+    screen, and of a 320 px one). The check counted a crumb's text and
+    icons only: not the separator the stylesheet draws before it ("›" and
+    its margin), the h1's gap between its time and its badge, nor the
+    badge's padding; and it skipped a group too long for a line instead of
+    checking its box. "02:12:48 data" and a "resolved" badge at 22 px were
+    379 px in a 343 px line; a hostile 200-character group, cut at the
+    line's width, still overflowed it by its separator.
+
+    So each crumb's least width, all of its box counted
+    (`least_width`), fits what the screen leaves for the path, at 320 and
+    375 px and at every wider screen, on every page of the board (the
+    hostile labels' included): the path then never widens the page."""
+    for html in board.pages():
+        page = tree(html)
+        for li in _crumbs(page, "a page"):
+            for screen, room in ROOM.items():
+                width = least_width(li, screen, room)
+                assert width <= room + 0.5, (screen, li.text()[:60], round(width, 1), room)
+
+
+PHONE_PATH = (16.0, 22.0)
+"""The path's size on a phone, CSS px: at least the wordmark's, and below
+the 22 px it has from 1440 px."""
+WIDE_PATH = 22.0
+"""The path's size from 1440 px, CSS px."""
+
+
+def test_the_paths_size_is_fluid_smaller_on_a_phone_and_22_px_from_1440(board):  # noqa: F811
+    """At 22 px on a 375 px phone the path took three lines and 99 px, the
+    cards starting 196 px down a 667 px screen, much of it muted crumbs.
+    Its size is fluid (`clamp()`, no step at a breakpoint): at least 16 px
+    and under 22 on a phone (320 and 375 px), never smaller on a wider
+    screen, and 22 px from 1440 px."""
+    from tests.test_page_top import _cascaded, font_px
+
+    for html in board.pages():
+        page = tree(html)
+        items = _crumbs(page, "a page")
+        ol = items[0].parent
+        [h1] = page.tagged("h1")
+        sizes = {screen: font_px(h1, screen) for screen in ROOM}
+        for screen in ROOM:
+            said = _cascaded(ol, "font-size", screen) or ""
+            assert said.startswith("clamp("), (screen, said)
+            for li in items:
+                assert font_px(li, screen) == sizes[screen], (screen, li.text())
+        for screen in (320, 375):
+            assert PHONE_PATH[0] <= sizes[screen] < PHONE_PATH[1], (screen, sizes)
+        assert list(sizes.values()) == sorted(sizes.values()), sizes
+        for screen in (1440, 1920, 2560):
+            assert sizes[screen] == WIDE_PATH, (screen, sizes)
 
 
 # The strip's marks and hatches on a stretched plot.

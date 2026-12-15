@@ -930,11 +930,17 @@ def test_the_charts_y_ticks_are_round_numbers(board):
 
 
 def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board):
+    """The opening's word is drawn; the threshold's value is said by its
+    label, or, where the label would overprint a text placed before it (a
+    decision's word: a decision is the fact), by its line's title."""
     for alert in board.alerts:
         threshold = "0.5" if alert["check"] == "warm" else "0.9"
         for svg in charts(tree(alert["html"])):
             text = " ".join(t.text() for t in svg.tagged("text"))
-            assert f"> {threshold}" in text, text
+            lines = [own_title(g) for g in svg.tagged("g") if "threshold" in g.classes()]
+            assert lines and all(threshold in title for title in lines), lines
+            labels = [g for g in svg.tagged("g") if "threshold-label" in g.classes()]
+            assert all(f"> {threshold}" in g.text() for g in labels), text
             assert "FIRING" in text, text
 
 

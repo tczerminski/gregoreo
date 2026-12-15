@@ -302,6 +302,156 @@ def test_a_word_where_the_least_scale_decides_its_side_is_never_clipped():
     assert_each_dot_carries_its_word(svg, ["FIRING"], ("t = 935", CHART_WIDTH))
 
 
+JUST_UNDER = 0.9 - 1e-6
+"""A resolve's value just under the threshold, the most common closing: the
+value crossed back, and its dot sits on the threshold's line."""
+
+
+def _just_resolved(width: int, height: int, markers) -> Node:
+    """`markers`' chart, its series ending at the last of them, on the window's
+    last sample, under a threshold of THRESHOLD over the whole window."""
+    points = [[t, 0.95] for t, *_ in PROBE_POINTS[:-1]] + [[markers[-1][0], markers[-1][1]]]
+    window = {"start": T, "end": T + 12001, "points": points, "note": None}
+    html = chart_svg(
+        window,
+        width,
+        height,
+        thresholds=[(T, T + 12001, THRESHOLD, f"threshold {THRESHOLD:g}")],
+        markers=markers,
+        shade=(markers[0][0], markers[-1][0]),
+    )
+    return tree(html).tagged("svg")[0]
+
+
+def _threshold_said(svg: Node) -> None:
+    """The threshold's value is said: by its label, or, the label left out,
+    by its line's title."""
+    lines = [g for g in svg.tagged("g") if "threshold" in g.classes()]
+    labels = [g for g in svg.tagged("g") if "threshold-label" in g.classes()]
+    said = f"{THRESHOLD:g}"
+    titles = [
+        "".join(c for c in g.tagged("title")[0].children if isinstance(c, str)) for g in lines
+    ]
+    assert titles and all(said in title for title in titles), titles
+    for label in labels:
+        assert said in label.tagged("text")[0].text(), label.text()
+
+
+def test_a_just_resolved_episodes_resolved_word_is_drawn_and_the_threshold_label_gives_way():
+    """I-3b: a resolve on the window's last sample, at threshold - epsilon.
+    Both of RESOLVED's sides were blocked, the right by the picture's edge,
+    the left by `> 0.9` (placed before the decisions' words), so the word
+    was left out at every width, in the most common closing there is.
+    A decision is the fact; the threshold is still drawn as its line. So the
+    decisions' words are placed before the threshold's labels: RESOLVED is
+    drawn at its dot at every width, no text overprints another, and a
+    threshold label that would collide is the one left out, its value still
+    in its line's title. The same holds for a flap's last RESOLVED."""
+    opened = (T + 2000, 0.95, "firing", "LSN 1 · decision OK -> FIRING")
+    episodes = {
+        "resolved": [opened, (T + 12000, JUST_UNDER, "ok", "LSN 2 · decision FIRING -> OK")],
+        "a flap, then resolved": [
+            opened,
+            (T + 6000, 0.93, "resolving", "LSN 2 · decision FIRING -> RESOLVING"),
+            (T + 7000, 0.95, "firing", "LSN 3 · decision RESOLVING -> FIRING"),
+            (T + 12000, JUST_UNDER, "ok", "LSN 4 · decision FIRING -> OK"),
+        ],
+    }
+    for name, markers in episodes.items():
+        for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
+            svg = _just_resolved(width, height, markers)
+            said = (name, width)
+            assert_drawn_words_sit_at_their_dots(svg, said)
+            assert_no_text_overprints_another(svg, said)
+            last = _markers(svg)[-1]
+            assert [t.text() for t in last.tagged("text")] == ["RESOLVED"], said
+            first = _markers(svg)[0]
+            assert [t.text() for t in first.tagged("text")] == ["FIRING"], said
+            _threshold_said(svg)
+    # The probe's own case, a closing that left the threshold's label no room.
+    svg = _just_resolved(CHART_WIDTH, CHART_HEIGHT, episodes["resolved"])
+    labels = [g for g in svg.tagged("g") if "threshold-label" in g.classes()]
+    assert labels == [], "the threshold's label is the one left out"
+
+
+def test_a_threshold_label_that_would_overprint_the_last_samples_label_is_left_out():
+    """The threshold's label is placed after the last sample's label of an
+    open episode whose series went quiet, and is left out where it would
+    overprint it: a threshold below every sample (so its line runs along
+    the plot's foot, where the last sample's label stands) whose version
+    ended at that last sample (so its label ends there too). The threshold
+    still says its value in its line's title.
+
+    On the phone's picture (180 px high): on the wide one (220 px) the
+    lowest a threshold's label stands, on a threshold at the foot of the
+    value axis, still clears the last sample's label by 0.4 px."""
+    last = 600
+    points = [[t, 0.95 + 0.04 * ((t // 10) % 2)] for t in range(0, last + 1, 10)]
+    window = {"start": 0, "end": 1000, "points": points, "note": None}
+    html = chart_svg(
+        window,
+        PHONE_WIDTH,
+        PHONE_HEIGHT,
+        thresholds=[(0, last, THRESHOLD, f"threshold {THRESHOLD:g}")],
+        markers=[(100, 0.95, "firing", "LSN 1 · decision OK -> FIRING")],
+        shade=(100, 1000),
+        open_end=True,
+    )
+    svg = tree(html).tagged("svg")[0]
+    assert svg.having("data-last-sample"), "the series went quiet before the window's end"
+    assert_no_text_overprints_another(svg, "the last sample's label")
+    _threshold_said(svg)
+    labels = [g for g in svg.tagged("g") if "threshold-label" in g.classes()]
+    assert labels == [], "the label is left out, not moved"
+
+
+LEAST = 672 / 800
+"""The wide picture at its narrowest: 800 units on a 720 px screen less its
+24 px gutters."""
+
+
+def test_two_words_clear_at_one_width_and_crossing_at_another_are_never_both_drawn():
+    """A word's box is a share of the picture plus a px offset, so a pair of
+    words may stand apart at one width and cross at another: placing a word
+    is decided at the least and the most width the picture is shown at,
+    and the pair is apart at every width between.
+
+    - FIRING right of its dot, then RESOLVED 13 data units (9.8 layout
+      units) later, its right side taken by FIRING: ending at its dot, it
+      clears FIRING's start by 12 - 9.8 s px, apart at the least width
+      (s = 0.84), crossing from s = 1.22 (a 1440 px screen is 1.71);
+    - FIRING ending at its dot near the right edge, then RESOLVED 39 data
+      units (29.4 layout units) earlier, ending at its dot: apart from
+      s = 1.47, crossing at the least width and at the picture's own.
+
+    Checked at the least width, the picture's own and the screens'."""
+    episodes = {
+        "crossing as the picture widens": [
+            (500, 0.95, "firing", "LSN 1 · decision OK -> FIRING"),
+            (513, 0.95, "ok", "LSN 2 · decision FIRING -> OK"),
+        ],
+        "crossing as the picture narrows": [
+            (940, 0.95, "ok", "LSN 2 · decision FIRING -> OK"),
+            (979, 0.95, "firing", "LSN 1 · decision OK -> FIRING"),
+        ],
+    }
+    window = {
+        "start": 0,
+        "end": 1000,
+        "points": [[t, 0.5 + 0.5 * ((t // 10) % 2)] for t in range(0, 1000, 10)],
+        "note": None,
+    }
+    for name, markers in episodes.items():
+        svg = tree(chart_svg(window, CHART_WIDTH, CHART_HEIGHT, markers=markers)).tagged("svg")[0]
+        assert_drawn_words_sit_at_their_dots(svg, name)
+        for scale in (LEAST, 1.0, *WIDTHS[CHART_WIDTH]):
+            boxes = [b for b in text_boxes(svg, scale) if b[0] in ("FIRING", "RESOLVED")]
+            for i, (a, al, ar, at, ab) in enumerate(boxes):
+                for b, bl, br, bt, bb in boxes[i + 1 :]:
+                    apart = ar <= bl + EPS or br <= al + EPS or ab <= bt + EPS or bb <= at + EPS
+                    assert apart, (name, scale, f"{a!r} over {b!r}")
+
+
 BAND_NEAR = 1.0
 """How far the no-samples band's left edge may stand from the last sample's
 point, CSS px."""
