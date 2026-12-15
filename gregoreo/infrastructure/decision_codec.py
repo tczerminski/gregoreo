@@ -76,8 +76,9 @@ _MAX_BACK = 0xFFFF
 # The phase changes an alert change may follow, and the alert move each
 # carries: the group's first series in fires it, the last one out resolves
 # it. RESOLVING -> FIRING moves into FIRING but crosses nothing (the alert
-# never closed), so it carries none.
-_CROSSING = {
+# never closed), so it carries none. Public: the audit's scanner holds a
+# sample's alert transition to its phase entry by the same table.
+CROSSING = {
     PhaseEdge.FIRED: (CheckState.OK, CheckState.FIRING),
     PhaseEdge.RESOLVED: (CheckState.FIRING, CheckState.OK),
 }
@@ -227,7 +228,7 @@ class CanonicalOrder:
         elif not (
             isinstance(last, SeriesPhaseChanged)
             and (last.check, last.version) == identity
-            and _CROSSING.get(last.edge) == (event.from_state, event.to_state)
+            and CROSSING.get(last.edge) == (event.from_state, event.to_state)
         ):
             self._fail("an alert change not after its phase change crossing FIRING")
 

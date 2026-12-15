@@ -16,11 +16,11 @@ The store keeps the wiring; what a decision is in the audit (`fact`,
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from gregoreo.domain import Labels, Projection, Recorded, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.domain.audit import Audited, DecidingSample
 from gregoreo.domain.checks import AlertTransition, Cause, Check, CheckRemoved, Notification
+from gregoreo.domain.checks.batch import CheckBatch
 from gregoreo.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.domain.events import DomainEvent, SeriesDropped
 
@@ -56,12 +56,12 @@ class Deciding:
     ) -> None:
         self._checks = {id(c): c for c in checks}
         self._routes = routes
-        self._batches: dict[int, Any] = {}  # by id(check), made at its first sample
+        self._batches: dict[int, CheckBatch] = {}  # by id(check), made at its first sample
         self._defined: dict[SeriesId, list[Check]] = {}  # series defined in this batch
         self._silent: set[int] = set()
         self._raised: dict[SampleAppended, list[tuple[Check, Exception]]] = {}
         # The last unit's definition, sample and the batches that decided it: undo's.
-        self._last: tuple[SeriesId | None, SampleAppended | None, list[Any]] | None = None
+        self._last: tuple[SeriesId | None, SampleAppended | None, list[CheckBatch]] | None = None
 
     def decide(self, events: list[DomainEvent], labels: Labels) -> list[Decision]:
         """The decisions of one unit (`[HaLeaderChanged?, SeriesDefined?,
@@ -125,7 +125,7 @@ class Deciding:
         """The checks whose `decide` raised at this sample, now durable, and why."""
         return self._raised.pop(sample, [])
 
-    def _batch(self, check: Check) -> Any:
+    def _batch(self, check: Check) -> CheckBatch:
         if (batch := self._batches.get(id(check))) is None:
             batch = self._batches[id(check)] = check.batch()
         return batch

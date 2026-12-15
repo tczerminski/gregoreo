@@ -14,7 +14,7 @@ from gregoreo.application.deciding import (
     compared,
     refuse,
 )
-from gregoreo.application.delivery import Notifier, Silent, _identity, _order
+from gregoreo.application.delivery import Notifier, Silent, delivery_order, identity_of
 from gregoreo.config import Retention
 from gregoreo.domain import (
     CheckQuarantined,
@@ -846,9 +846,9 @@ class TimeSeriesStore:
                 n
                 for n in decided
                 if n.lsn > delivered
-                and (isinstance(n, CheckRemoved) or n.lsn >= closed.get(_identity(n), -1))
+                and (isinstance(n, CheckRemoved) or n.lsn >= closed.get(identity_of(n), -1))
             ),
-            key=_order,
+            key=delivery_order,
         )
         # A start delivers, but never rolls (docs/adr/0029, "live equals
         # restart"). Live, a roll's retention and a compaction's commit
@@ -939,8 +939,9 @@ class TimeSeriesStore:
                         facts.append(Audited(lsn, event, sample=sample))
                     # A check whose decide raised at the sample: out before it
                     # applies it, now that it is durable, as if apply had raised.
-                    for check, error in deciding.raised(event) if i == at else ():  # type: ignore[arg-type]
-                        self._quarantine(check, Recorded(lsn, event), error)
+                    if i == at:
+                        for check, error in deciding.raised(event):  # type: ignore[arg-type]
+                            self._quarantine(check, Recorded(lsn, event), error)
                     self._dispatch(Recorded(lsn, event, event_lsns[at] if i > at else None))
             refuse(*self._ledger.close())
             # The batch's facts (a check raised) to the projections, after
@@ -1478,7 +1479,7 @@ class TimeSeriesStore:
         """Queue what the touched checks decided since the last drain, in delivery
         order; returns those of applied identities, which the audit keeps
         but a sample's (audit_order: the audit has those as recorded)."""
-        decided = sorted(self._drain_checks(), key=_order)
+        decided = sorted(self._drain_checks(), key=delivery_order)
         # As replay does (_settle): a decision of an identity that isn't
         # applied (a check added with subscribe) is known to receivers only
         # once delivered. Recording it here too would make a restart from a
@@ -1490,7 +1491,7 @@ class TimeSeriesStore:
         # not be caught up after a crash, and two restarts of one log would
         # leave different audits. Options were keeping them (an audit that
         # depends on whether the process crashed) or this.
-        kept = [d for d in decided if _identity(d) in self._applied]
+        kept = [d for d in decided if identity_of(d) in self._applied]
         for decision in kept:
             self._open.record(decision)
         # Appending keeps pending in order: these LSNs are past every
@@ -1823,10 +1824,9 @@ class TimeSeriesStore:
                         self._touch(projection)
                         if id(projection) in self._check_ids:
                             made = projection.decided()  # type: ignore[attr-defined]
-                            if compared(
-                                projection.identity, entry.lsn, self._applied, self._left_out
-                            ):  # type: ignore[attr-defined]
-                                decided[projection.identity] = made  # type: ignore[attr-defined]
+                            identity = projection.identity  # type: ignore[attr-defined]
+                            if compared(identity, entry.lsn, self._applied, self._left_out):
+                                decided[identity] = made
                     except Exception as error:
                         self._quarantine(projection, entry, error)
                 refuse(*self._ledger.applied(entry, decided))
@@ -1959,7 +1959,7 @@ class TimeSeriesStore:
         config, or present while a config without it was in force): its
         decisions are about a past nobody was to be told of, as with subscribe.
         """
-        kept = [t for t in self._drain_checks() if _identity(t) in self._applied]
+        kept = [t for t in self._drain_checks() if identity_of(t) in self._applied]
         for decision in kept:
             self._open.record(decision)
         return kept
@@ -2204,7 +2204,7 @@ class TimeSeriesStore:
             n
             for n in snapshot.pending
             if isinstance(n, CheckRemoved)
-            or (_identity(n) in self._applied and n.lsn < stopped.get(_identity(n), n.lsn + 1))
+            or (identity_of(n) in self._applied and n.lsn < stopped.get(identity_of(n), n.lsn + 1))
         ]
 
     def _snapshot(self, lsn: int) -> Snapshot:

@@ -44,7 +44,7 @@ class Refusing(Notifier):
         raise NotifierUnavailable("no notifier is configured")
 
 
-def _order(n: Notification) -> tuple[int, int, str, tuple[tuple[str, str], ...]]:
+def delivery_order(n: Notification) -> tuple[int, int, str, tuple[tuple[str, str], ...]]:
     """Delivery order: LSN; at one LSN closings first; then identity, then group.
 
     A total order on what a notification is, not on how it was drained:
@@ -58,8 +58,9 @@ def _order(n: Notification) -> tuple[int, int, str, tuple[tuple[str, str], ...]]
     """
     if isinstance(n, CheckRemoved):
         return (n.lsn, 0, f"{n.check}@{n.version}", ())
-    return (n.lsn, 1, _identity(n), n.group.pairs)
+    return (n.lsn, 1, identity_of(n), n.group.pairs)
 
 
-def _identity(decision: AlertTransition) -> str:
+def identity_of(decision: AlertTransition) -> str:
+    """The decision's check identity, `check@version` (docs/adr/0026)."""
     return f"{decision.check}@{decision.version}"

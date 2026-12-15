@@ -18,7 +18,7 @@ from gregoreo.domain.audit import (
 )
 from gregoreo.domain.checks.base import Cause
 from gregoreo.domain.checks.phases import edge_of
-from gregoreo.infrastructure.decision_codec import _CROSSING
+from gregoreo.infrastructure.decision_codec import CROSSING
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.wal import WalCorrupted
 
@@ -67,7 +67,7 @@ def _phased(entry: AuditEntry, previous: AuditEntry | None) -> bool:
         isinstance(previous, PhaseEntry)
         and (previous.lsn, previous.check, previous.version, previous.series)
         == (entry.lsn, entry.check, entry.version, entry.sample.labels)
-        and _CROSSING.get(edge_of(previous.from_phase, previous.to_phase, previous.cause))
+        and CROSSING.get(edge_of(previous.from_phase, previous.to_phase, previous.cause))
         == (entry.from_state, entry.to_state)
     )
 
