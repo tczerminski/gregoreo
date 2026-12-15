@@ -18,7 +18,8 @@ before it, so a short history reaches RESOLVING only if firing needs no wait:
   is one sample away, so its rows and its window restart come up often;
 - one that waits to fire and resolves at once, with a `max_gap`: the same
   for PENDING;
-- one with any forms Hypothesis draws, a `max_gap` or none.
+- one with any forms Hypothesis draws (Samples(1..4), Duration(1..50)),
+  and a `max_gap` of 5..40 or none.
 
 After every rule each check's phase and window equal its model's, and
 `ThresholdCheck.edge(before, after)` names the edge the model took (None for
@@ -54,6 +55,13 @@ NO_WAIT = st.sampled_from([None, Samples(1)])
 # Short enough for a history of 40 steps of at most STEP to see them held.
 WAITS = st.sampled_from([Samples(2), Samples(3), Duration(10), Duration(20)])
 GAPS = st.sampled_from([10, 20, 40])
+# The free-form check's debounce: any count or duration in a range a history
+# can reach, so the steered lanes above are not the only forms ever tried.
+ANY_FORM = st.one_of(
+    st.none(),
+    st.integers(1, 4).map(Samples),
+    st.integers(1, 50).map(Duration),
+)
 STEP = 10  # the longest plain step: never past a max_gap
 SILENCE = 40  # every gap rule steps past this, so past every max_gap
 
@@ -146,9 +154,7 @@ class PhaseMachine(RuleBasedStateMachine):
         no_wait=st.tuples(NO_WAIT, NO_WAIT, st.one_of(st.none(), GAPS)),
         waits_to_resolve=st.tuples(NO_WAIT, WAITS, GAPS),
         waits_to_fire=st.tuples(WAITS, NO_WAIT, GAPS),
-        drawn=st.tuples(
-            st.one_of(NO_WAIT, WAITS), st.one_of(NO_WAIT, WAITS), st.one_of(st.none(), GAPS)
-        ),
+        drawn=st.tuples(ANY_FORM, ANY_FORM, st.one_of(st.none(), st.integers(5, 40))),
     )
     def start(self, no_wait, waits_to_resolve, waits_to_fire, drawn) -> None:
         self.lanes = [Lane(*f) for f in (no_wait, waits_to_resolve, waits_to_fire, drawn)]

@@ -190,3 +190,73 @@ def test_the_example_in_the_module_docstring_is_a_right_diagram() -> None:
 def test_the_marble_type_is_comparable_and_hashable_by_value() -> None:
     assert isinstance(parse(BASIC), Marble)
     assert parse(BASIC) == parse(BASIC)
+
+
+# --- The fact: row ------------------------------------------------------------
+
+FACTS = """\
+check:   threshold 0.9, debounce 2
+value:   0.1  0.95  0.95  0.1
+phase:   OK   PEND  FIRE  OK
+fact:    .    +P    FIRE  OK
+"""
+
+
+def test_fact_row_of_a_right_diagram_passes() -> None:
+    verify(FACTS)
+
+
+def test_fact_row_names_every_edge_a_sample_takes() -> None:
+    m = parse(
+        "check: threshold 1, debounce 2, resolve_debounce 2\n"
+        "value: 2 0 2 2 0 2 0 0\n"
+        "fact: . . . . . . . .\n"
+    )
+    assert run(m).rows["fact"] == ("+P", "-P", "+P", "FIRE", "+R", "-R", "+R", "OK")
+
+
+def test_fact_row_shows_a_window_restart_and_nothing_for_a_count_or_a_nan() -> None:
+    m = parse(
+        "check: threshold 1, debounce 3, max_gap 20s\n"
+        "t: 0 10 60 70 75 80\n"
+        "value: 2 2 2 NaN 2 2\n"
+        "fact: . . . . . .\n"
+    )
+    assert run(m).rows["fact"] == ("+P", ".", "~", ".", ".", "FIRE")
+
+
+def test_fact_row_without_a_wait_fires_and_resolves_at_once() -> None:
+    m = parse("check: threshold 1\nvalue: 0 2 2 0\nfact: . . . .\n")
+    assert run(m).rows["fact"] == (".", "FIRE", ".", "OK")
+
+
+def test_fact_row_with_a_wrong_token_fails_naming_the_column() -> None:
+    wrong = FACTS.replace("fact:    .    +P    FIRE  OK", "fact:    .    +P    +P    OK")
+    with pytest.raises(MarbleError) as caught:
+        verify(wrong, origin="docs/checks.md", first_line=40)
+    message = str(caught.value)
+    assert "docs/checks.md:43" in message  # the fact row: the 4th row, the first is line 40
+    assert "fact, column 3" in message
+    assert "expected +P" in message and "got FIRE" in message
+
+
+def test_fact_row_with_an_unknown_token_is_refused_naming_file_and_line() -> None:
+    with pytest.raises(MarbleError) as caught:
+        parse("check: threshold 1\nvalue: 1 2\nfact: . FIRED\n", origin="docs/x.md", first_line=10)
+    assert str(caught.value).startswith("docs/x.md:12: ")
+    assert "'FIRED' is not a fact" in str(caught.value)
+
+
+def test_fact_row_is_computed_only_when_the_diagram_has_it() -> None:
+    assert "fact" not in run(parse(BASIC)).rows
+
+
+def test_fact_row_is_drawn_between_phase_and_notify() -> None:
+    m = parse("notify: . ●\nfact: . FIRE\nphase: OK FIRE\nvalue: 0.1 0.95\ncheck: threshold 0.9\n")
+    assert render(m) == (
+        "check:   threshold 0.9\n"
+        "value:   0.1  0.95\n"
+        "phase:   OK   FIRE\n"
+        "fact:    .    FIRE\n"
+        "notify:  .    ●\n"
+    )
