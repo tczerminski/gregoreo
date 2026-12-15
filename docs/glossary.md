@@ -193,6 +193,18 @@ transitions. It judges each sample in the write path, as soon as the
 sample is durable. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [`checks/base.py`](../gregoreo/domain/checks/base.py)
 
+**Check batch (`CheckBatch`, `SeriesCheck.batch()`).** What a check will
+decide for a batch's samples, known before they are durable, with the
+check left as it was. It keeps an overlay of only what the batch touched
+(the states of its series, their groups' firing counts, the series it
+defined); reads fall through to the check, and discarding the batch
+discards the overlay. `decide` returns the *tentative decisions* of one
+sample, `define` adds a series defined earlier in the batch, and `undo`
+takes back the last unit (one `decide`, with its `define`), once. It
+decides through the check's one pure step (`SeriesCheck._decide`), the
+same step `apply` uses. The registry's `RecordBatch` is its precedent.
+→ [`checks/batch.py`](../gregoreo/domain/checks/batch.py)
+
 **Check contract.** What every check is: a pure in-memory function
 `(state, event) -> (new state, decisions)`, with no I/O, no clock, no
 randomness and no threads. Its time comes only from facts; its whole
@@ -1388,6 +1400,12 @@ tenant chosen at ingestion by an HTTP path or a header such as
 only: data time moves with a *watermark*, wall time with a *wall-clock
 tick*; a sample moves neither. Its rise (time advance) is how an operator
 learns that time passed with no data. → [docs/check-language.md](check-language.md), Section 5.3
+
+**Tentative decision.** A *decision* a *check batch* returns for a sample
+not yet durable, so it can be written in the same record as its sample.
+After the record is durable, `apply` decides the same one again and
+changes the check; a refused sample's tentative decisions are taken back
+with `undo`, and a discarded batch leaves nothing behind. → [`checks/batch.py`](../gregoreo/domain/checks/batch.py)
 
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`

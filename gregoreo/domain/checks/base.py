@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from gregoreo.domain.checks.batch import CheckBatch
 from gregoreo.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
 from gregoreo.domain.checks.kinds import (
     CAUSE_CODE,
@@ -370,35 +371,13 @@ class SeriesCheck[S: SeriesState](ABC):
                 # Still checked, although the store routes only tracked series
                 # here: a check must give the same answer when fed the whole
                 # log by anyone (a test, a tool), routing is only an optimization.
-                if math.isnan(sample.value):
-                    # NaN says nothing about any threshold: the same as no
-                    # sample. Prometheus uses NaN as a staleness marker, and
-                    # treating it as "below" would resolve alerts on no data.
-                    return
-                before = self._states[series_id]
-                after = self.evaluate(before, sample)
-                self._states[series_id] = after
-                # The phase change first, then the alert change it caused:
-                # one canonical order, so a replay decides the same list.
-                if change := self.phase_change(series_id, before, after, sample):
-                    self._decided.append(change)
-                was, now = before.state is CheckState.FIRING, after.state is CheckState.FIRING
-                if was is now:
-                    return  # OK <-> PENDING, or still firing: the alert can't change
                 group = self._groups[series_id]
-                count = self._firing[group]
-                self._firing[group] = count + (1 if now else -1)
-                # Only the first series in and the last one out move the alert.
-                if count == (0 if now else 1):
-                    alert = AlertChanged(
-                        self.name,
-                        self.version,
-                        group,
-                        series_id,
-                        CheckState.FIRING if was else CheckState.OK,
-                        CheckState.FIRING if now else CheckState.OK,
-                    )
-                    self._decided.append(alert)
+                after, firing, decisions = self._decide(
+                    series_id, group, self._states[series_id], self._firing[group], sample
+                )
+                self._states[series_id], self._firing[group] = after, firing
+                self._decided.extend(decisions)
+                if decisions and isinstance(alert := decisions[-1], AlertChanged):
                     # What the notifier gets is built from the decision, so
                     # the two can't disagree on the check, group or states.
                     self._outbox.append(
@@ -471,6 +450,50 @@ class SeriesCheck[S: SeriesState](ABC):
                     del self._firing[group]
             # Anything else (series this check doesn't track, event types it
             # doesn't know) is none of its business.
+
+    def _decide(
+        self, series_id: SeriesId, group: Labels, before: S, firing: int, sample: Sample
+    ) -> tuple[S, int, list[Decision]]:
+        """One sample's step: (state, group's firing count, sample) -> (state,
+        firing count, decisions). Pure: it reads only its arguments and the
+        definition, and changes nothing.
+
+        The one place a sample is decided. `apply` stores what it returns;
+        a CheckBatch keeps it in its overlay. Options were a second copy of
+        this logic in the batch (two places that could drift) or this step
+        both call (chosen), so a tentative decision is the applied one.
+        """
+        if math.isnan(sample.value):
+            # NaN says nothing about any threshold: the same as no sample.
+            # Prometheus uses NaN as a staleness marker, and treating it as
+            # "below" would resolve alerts on no data.
+            return before, firing, []
+        after = self.evaluate(before, sample)
+        # The phase change first, then the alert change it caused: one
+        # canonical order, so a replay decides the same list.
+        change = self.phase_change(series_id, before, after, sample)
+        decisions: list[Decision] = [change] if change else []
+        was, now = before.state is CheckState.FIRING, after.state is CheckState.FIRING
+        if was is now:
+            return after, firing, decisions  # OK <-> PENDING, or still firing
+        # Only the first series in and the last one out move the alert.
+        if firing == (0 if now else 1):
+            decisions.append(
+                AlertChanged(
+                    self.name,
+                    self.version,
+                    group,
+                    series_id,
+                    CheckState.FIRING if was else CheckState.OK,
+                    CheckState.FIRING if now else CheckState.OK,
+                )
+            )
+        return after, firing + (1 if now else -1), decisions
+
+    def batch(self) -> CheckBatch[S]:
+        """Decides a batch's samples before they are durable, without
+        changing this check (see CheckBatch)."""
+        return CheckBatch(self)
 
     def drain(self) -> list[AlertTransition]:
         decided, self._outbox = self._outbox, []
