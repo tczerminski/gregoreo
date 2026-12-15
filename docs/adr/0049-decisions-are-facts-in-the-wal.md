@@ -65,9 +65,18 @@ Option 4.
     it and writes nothing. The error is `DecisionMismatch`, its message
     `recorded <decision or "nothing"> / recomputed <decision or
     "nothing">`: the first difference at that sample in canonical order,
-    even when it is found only as the next sample opens ("recomputed but
-    not recorded"). One quarantine per check: its later differences write
-    nothing. The other checks go on deciding. `gregoreo verify` reports
+    even when it is found only at the next entry ("recomputed but not
+    recorded"). One quarantine per check: its later differences write
+    nothing.
+  - **Where a sample's comparison ends.** At the first entry after the
+    sample that is not one of its decisions (the next sample, a drop, a
+    config, the end of the batch or of the log), before that entry
+    applies. A drop would take the sample's labels, which the
+    quarantine's cause names, and a later sample would move the check past
+    the state a quarantine at this sample keeps. Options were ending it
+    when the next sample opens, after its checks applied it (both of those
+    go wrong), or carrying the labels in the mismatch (fixes the first
+    only). Cost: one check of every entry. The other checks go on deciding. `gregoreo verify` reports
     every quarantine its read-only replay finds, one line each, and still
     exits 0: the log is not damaged. Options were stopping the store (one
     check's bug stops every alert of the shard, at every start; this

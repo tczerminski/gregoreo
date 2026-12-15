@@ -1785,6 +1785,9 @@ class TimeSeriesStore:
         # Facts written before this entry go first: projections see the log
         # in LSN order, live as on replay (see _record).
         self._flush(entry.lsn)
+        # The last sample's comparison ends before this entry applies, if it is
+        # not one of that sample's decisions (DecisionLedger.ended says why).
+        mismatched(self._ledger.ended(entry), self._checks, self._quarantine)
         # A drop's series' labels, which its phase closings are audited with:
         # the registry forgets them as it applies the drop, just below.
         dropped = entry.event.series_ids if isinstance(entry.event, SeriesDropped) else ()

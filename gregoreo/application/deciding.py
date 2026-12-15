@@ -196,6 +196,18 @@ class DecisionLedger:
         assert self._sample is not None  # an identity is expected only once opened
         return Mismatch(identity, self._sample, entry.event, recomputed)
 
+    def ended(self, entry: Recorded[DomainEvent]) -> list[Mismatch]:
+        """What the open sample left unmatched, once `entry` is not one of its
+        decisions (those alone have a cause); nothing while it is."""
+        # The comparison ends at the first entry after the sample's decisions,
+        # before that entry applies: a drop would take the sample's labels,
+        # which a quarantine's cause names, and a later sample would move the
+        # check past the state a quarantine at this sample must keep. Options
+        # were ending it when the next sample opens, after its checks applied
+        # it (both of those go wrong) or carrying the labels in the mismatch
+        # (fixes the first only). Cost: a check of every entry.
+        return [] if entry.cause is not None else self.close()
+
     def close(self) -> list[Mismatch]:
         """What the open sample decided and its record does not hold, by identity."""
         assert self._sample is not None or not self._expected
