@@ -1127,6 +1127,23 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `gregoreo/application/series_cache.py`, `LogInDoubt` and `series_window`
   in `gregoreo/application/chart.py`.
 
+### `str.split()` splits on NBSP, so a request line's words are counted on SP
+
+- **You might expect:** `str.split()` with no argument to split on the
+  space and the tab, as in C or the shell.
+- **What happens:** it splits on every Unicode whitespace, NBSP (U+00A0)
+  among them. The standard library reads a request line as latin-1, so the
+  byte 0xA0 becomes NBSP: `0 \xa0 HTTP/1.1` counted with `split()` is two
+  words, which reads as an HTTP/0.9 request, whose refusal is a bare body
+  with no status line. `query`'s refusals count the words with
+  `split(" ")`: three, so the client that sent a version gets a status
+  line.
+- **Why:** a request line's only separator is SP (RFC 9112, section 3).
+  The cost: an HTTP/0.9 refusal with an extra space counts three words
+  and gets a status line.
+- **Where:** `send_error` in `gregoreo/infrastructure/query_http.py`; found
+  by the socket fuzz test in `tests/test_fuzz_decoders.py`.
+
 ## Testing gregoreo
 
 Surprises met while testing gregoreo itself. They matter to anyone writing a

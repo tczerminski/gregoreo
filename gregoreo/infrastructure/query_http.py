@@ -484,7 +484,13 @@ def handler(coalesce: float, keepalive: float, timeout: float) -> type[BaseHTTPR
             # A version it refused leaves request_version at HTTP/0.9, which
             # sends no status line; the client sent a version, so it gets one.
             # A real HTTP/0.9 request (two words) keeps its bare body.
-            if len(self.requestline.split()) != 2:
+            # Words are counted on SP alone, the request line's one separator
+            # (RFC 9112, section 3). `str.split()` would also split on NBSP
+            # (U+00A0), which is the byte 0xA0 as the line is read (latin-1):
+            # `0 \xa0 HTTP/1.1` would count as two words and lose its status
+            # line. Cost accepted: an HTTP/0.9 refusal with an extra space
+            # counts three words and gets a status line it can't read.
+            if len(self.requestline.split(" ")) != 2:
                 self.request_version = "HTTP/1.0"
             body = _json({"error": message or HTTPStatus(code).phrase}).body
             self.send_response(code, message)
