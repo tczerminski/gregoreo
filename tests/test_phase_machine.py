@@ -3,25 +3,39 @@
 The model below is the diagram of docs/checks.md written out again by hand:
 a phase and its window (`since`, `count`), and the rule for each sample. It
 is not the check's `evaluate`, and it imports nothing from the transition
-table: it names each edge itself. One series of one check, under debounce
-forms Hypothesis draws, takes samples above and below the threshold, NaNs
-(no sample at all), and samples after a silence longer than `max_gap`.
+table: it names each edge itself. One series takes samples above and below
+the threshold, NaNs (no sample at all), and samples after a silence longer
+than any `max_gap`.
 
-After every rule the check's phase and window equal the model's, and
+Four checks watch that series, each with its own model, so that every row
+of the table is reached in every run instead of in some. A row exists only
+for one kind of form, and a waiting phase is reached only through the one
+before it, so a short history reaches RESOLVING only if firing needs no wait:
+
+- one that never waits (None or Samples(1) each way): the only kind with
+  OK -> FIRING and FIRING -> OK;
+- one that fires at once and waits to resolve, with a `max_gap`: RESOLVING
+  is one sample away, so its rows and its window restart come up often;
+- one that waits to fire and resolves at once, with a `max_gap`: the same
+  for PENDING;
+- one with any forms Hypothesis draws, a `max_gap` or none.
+
+After every rule each check's phase and window equal its model's, and
 `ThresholdCheck.edge(before, after)` names the edge the model took (None for
 a sample that changes no phase and restarts no window).
 """
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, initialize, precondition, rule
+from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
 
 from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.domain.checks import (
     MAX_SAMPLES,
+    Debounce,
     Duration,
     Samples,
     ThresholdCheck,
@@ -36,11 +50,12 @@ SERIES = SeriesId(1)
 THRESHOLD = 0.5
 ABOVE, BELOW = 1.0, 0.0
 
-debounces = st.one_of(
-    st.none(),
-    st.integers(1, 4).map(Samples),
-    st.integers(1, 50).map(Duration),
-)
+NO_WAIT = st.sampled_from([None, Samples(1)])
+# Short enough for a history of 40 steps of at most STEP to see them held.
+WAITS = st.sampled_from([Samples(2), Samples(3), Duration(10), Duration(20)])
+GAPS = st.sampled_from([10, 20, 40])
+STEP = 10  # the longest plain step: never past a max_gap
+SILENCE = 40  # every gap rule steps past this, so past every max_gap
 
 
 @dataclass
@@ -53,7 +68,7 @@ class Model:
     last_seen: int | None = None
 
 
-def _held(debounce, since: int, count: int, now: int) -> bool:
+def _held(debounce: Debounce | None, since: int, count: int, now: int) -> bool:
     if debounce is None:
         return True
     if isinstance(debounce, Samples):
@@ -61,34 +76,26 @@ def _held(debounce, since: int, count: int, now: int) -> bool:
     return now - since >= debounce.ms
 
 
-class PhaseMachine(RuleBasedStateMachine):
-    @initialize(
-        debounce=debounces,
-        resolve_debounce=debounces,
-        max_gap=st.one_of(st.none(), st.integers(5, 40)),
-    )
-    def start(self, debounce, resolve_debounce, max_gap) -> None:
-        self.debounce, self.resolve_debounce, self.max_gap = debounce, resolve_debounce, max_gap
+@dataclass
+class Lane:
+    """One check over the series, and the model it must agree with."""
+
+    debounce: Debounce | None
+    resolve_debounce: Debounce | None
+    max_gap: int | None
+    model: Model = field(default_factory=Model)
+
+    def __post_init__(self) -> None:
         self.check = ThresholdCheck(
             "cpu_high",
             CPU,
             threshold=THRESHOLD,
-            debounce=debounce,
-            resolve_debounce=resolve_debounce,
-            max_gap=max_gap,
+            debounce=self.debounce,
+            resolve_debounce=self.resolve_debounce,
+            max_gap=self.max_gap,
         )
-        self.lsn = 0
-        self.now = 0
-        self.model = Model()
-        self.check.apply(self._entry(SeriesDefined(SERIES, Labels.of({**CPU, "host": "a"}))))
 
-    def _entry(self, event_) -> Recorded:
-        self.lsn += 100
-        return Recorded(self.lsn, event_)
-
-    # --- The model: the diagram, by hand ------------------------------------
-
-    def _expect(self, now: int, above: bool):
+    def expect(self, now: int, above: bool) -> str | None:
         """Moves the model by one real sample at `now`; returns the edge's name or None."""
         m = self.model
         gap = (
@@ -110,7 +117,6 @@ class PhaseMachine(RuleBasedStateMachine):
                 m.phase = P.OK if m.phase is P.PENDING else P.FIRING
                 m.since, m.count = None, 0
                 return cancelled
-            restarted = gap
             if gap:
                 m.since, m.count = now, 1
             else:
@@ -118,7 +124,7 @@ class PhaseMachine(RuleBasedStateMachine):
             if _held(debounce, m.since, m.count, now):
                 m.phase, m.since, m.count = then, None, 0
                 return done
-            return "WINDOW_RESTARTED" if restarted else None
+            return "WINDOW_RESTARTED" if gap else None
         # OK or FIRING: only a sample on the other side starts a wait.
         if m.phase is P.OK and above:
             if _held(self.debounce, now, 1, now):
@@ -134,46 +140,66 @@ class PhaseMachine(RuleBasedStateMachine):
             return "RESOLVING_ENTERED"
         return None
 
-    # --- Driving the check ----------------------------------------------------
+
+class PhaseMachine(RuleBasedStateMachine):
+    @initialize(
+        no_wait=st.tuples(NO_WAIT, NO_WAIT, st.one_of(st.none(), GAPS)),
+        waits_to_resolve=st.tuples(NO_WAIT, WAITS, GAPS),
+        waits_to_fire=st.tuples(WAITS, NO_WAIT, GAPS),
+        drawn=st.tuples(
+            st.one_of(NO_WAIT, WAITS), st.one_of(NO_WAIT, WAITS), st.one_of(st.none(), GAPS)
+        ),
+    )
+    def start(self, no_wait, waits_to_resolve, waits_to_fire, drawn) -> None:
+        self.lanes = [Lane(*f) for f in (no_wait, waits_to_resolve, waits_to_fire, drawn)]
+        self.lsn = 0
+        self.now = 0
+        defined = self._entry(SeriesDefined(SERIES, Labels.of({**CPU, "host": "a"})))
+        for lane in self.lanes:
+            lane.check.apply(defined)
+
+    def _entry(self, event_) -> Recorded:
+        self.lsn += 100
+        return Recorded(self.lsn, event_)
 
     def _sample(self, step: int, value: float) -> None:
         self.now += step
-        before = self.check.state(SERIES)
-        self.check.apply(self._entry(SampleAppended(SERIES, Sample(self.now, value))))
-        after = self.check.state(SERIES)
-        self.check.drain()
+        entry = self._entry(SampleAppended(SERIES, Sample(self.now, value)))
+        for lane in self.lanes:
+            before = lane.check.state(SERIES)
+            lane.check.apply(entry)
+            after = lane.check.state(SERIES)
+            lane.check.drain()
 
-        expected = None if math.isnan(value) else self._expect(self.now, value > THRESHOLD)
-        m = self.model
-        assert after == ThresholdState(m.phase, m.since, m.count, m.last_seen)
-        edge = ThresholdCheck.edge(before, after)
-        assert (None if edge is None else edge.name) == expected
-        event(f"edge: {expected}")
+            m = lane.model
+            was = m.phase
+            expected = None if math.isnan(value) else lane.expect(self.now, value > THRESHOLD)
+            assert after == ThresholdState(m.phase, m.since, m.count, m.last_seen)
+            edge = ThresholdCheck.edge(before, after)
+            assert (None if edge is None else edge.name) == expected
+            # By row, not by edge name: FIRED, RESOLVED and WINDOW_RESTARTED each
+            # name two rows, and a row never reached would hide behind its twin.
+            event(f"row: {was.name} -> {m.phase.name} {expected or 'no fact'}")
 
-    def _step(self, data) -> int:
-        return data.draw(st.integers(1, self.max_gap or 60), label="step")
+    @rule(step=st.integers(1, STEP))
+    def above(self, step) -> None:
+        self._sample(step, ABOVE)
 
-    @rule(data=st.data())
-    def above(self, data) -> None:
-        self._sample(self._step(data), ABOVE)
+    @rule(step=st.integers(1, STEP))
+    def below(self, step) -> None:
+        self._sample(step, BELOW)
 
-    @rule(data=st.data())
-    def below(self, data) -> None:
-        self._sample(self._step(data), BELOW)
+    @rule(step=st.integers(1, STEP))
+    def nan(self, step) -> None:
+        self._sample(step, math.nan)
 
-    @rule(data=st.data())
-    def nan(self, data) -> None:
-        self._sample(self._step(data), math.nan)
-
-    @precondition(lambda self: self.max_gap is not None)
     @rule(extra=st.integers(1, 30))
     def gap_then_above(self, extra) -> None:
-        self._sample(self.max_gap + extra, ABOVE)
+        self._sample(SILENCE + extra, ABOVE)
 
-    @precondition(lambda self: self.max_gap is not None)
     @rule(extra=st.integers(1, 30))
     def gap_then_below(self, extra) -> None:
-        self._sample(self.max_gap + extra, BELOW)
+        self._sample(SILENCE + extra, BELOW)
 
 
 PhaseMachine.TestCase.settings = settings(

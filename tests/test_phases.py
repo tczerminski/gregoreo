@@ -9,7 +9,11 @@ import itertools
 
 import pytest
 
+from gregoreo import open_memory_store
+from gregoreo.domain import CheckQuarantined, Sample
 from gregoreo.domain.checks import Cause, ThresholdCheck, ThresholdPhase, ThresholdState
+from gregoreo.infrastructure.medium import MemoryMedium
+from tests.stores import memory_events
 
 P = ThresholdPhase
 
@@ -126,6 +130,38 @@ def test_edge_of_a_state_pair():
         edge(ok, resolving)
     with pytest.raises(_phases().IllegalTransition):
         edge(firing, pending)
+
+
+class SkipsToResolving(ThresholdCheck):
+    """A check whose step has a bug: a sample above moves OK straight to
+    RESOLVING, a move the table lacks."""
+
+    def __init__(self) -> None:
+        super().__init__("skips", {"__name__": "cpu"}, threshold=0.5)
+
+    def _step(self, current, sample):
+        if current.phase is P.OK and sample.value > self.threshold:
+            return ThresholdState(P.RESOLVING, sample.timestamp, 1, sample.timestamp)
+        return super()._step(current, sample)
+
+
+def test_evaluate_refuses_a_move_its_step_makes_that_the_table_lacks():
+    check = SkipsToResolving()
+    # A legal move still goes through: the table is asked, not a blanket refusal.
+    assert check.evaluate(ThresholdState(), Sample(1, 0.1)) == ThresholdState(last_seen=1)
+    with pytest.raises(_phases().IllegalTransition):
+        check.evaluate(ThresholdState(), Sample(2, 1.0))
+
+
+def test_a_check_making_a_move_the_table_lacks_is_quarantined_as_a_fact():
+    medium, check = MemoryMedium(), SkipsToResolving()
+    store = open_memory_store(medium, [check], None, lambda: 1_234)
+    store.append({"__name__": "cpu"}, timestamp=1, value=0.1)
+    failed = store.append({"__name__": "cpu"}, timestamp=2, value=1.0)
+    [fact] = [r.event for r in memory_events(medium) if isinstance(r.event, CheckQuarantined)]
+    assert (fact.identity, fact.failed_lsn) == (check.identity, failed)
+    assert fact.error.type == "IllegalTransition"
+    assert "OK" in fact.error.message and "RESOLVING" in fact.error.message
 
 
 def test_a_window_holds_at_least_one_sample():
