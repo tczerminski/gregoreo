@@ -253,3 +253,13 @@ Decided with it:
   never hold" is not a rule two programs apply alike. A definition that
   is as wrong but not on a list carries no warning; every canonical tree
   of the standard is also a case that must carry none.
+- **The stages of validation are global.** Each stage runs over the
+  whole input, a config with all its definitions included, and only when
+  no earlier stage reported an error. The option rejected, stages per
+  definition, makes a config's answer depend on a part that could not be
+  read: a reference to a check whose bytes were refused would be
+  reported as a reference to nothing. Cost: an author sees the errors of
+  one stage at a time.
+- **Bytes and sources are UTF-8 with no byte order mark.** A JSON
+  library that guesses the encoding (Python's reads UTF-16) would accept
+  what another refuses.

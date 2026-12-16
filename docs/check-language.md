@@ -795,9 +795,13 @@ conformance corpus (Section 18.1):
 outside it. The canonical validator works in this order:
 
 1. It reads the bytes. Bytes nested too deep are refused before they are
-   parsed (GRG0505, Section 12.1). Bytes that are not JSON are refused
-   (GRG0100); so are a key twice in one object, a lone surrogate in a
-   string, and a number token that is too long, or whose value is not
+   parsed (GRG0505, Section 12.1). The bytes MUST be UTF-8 with no byte
+   order mark: bytes that are not valid UTF-8, or that start with
+   `EF BB BF`, are refused (GRG0100), and so is a text in UTF-16 or
+   UTF-32, which is not valid UTF-8 JSON. An implementation MUST NOT let
+   a JSON library guess the encoding or skip a mark. Bytes that are not
+   JSON are refused (GRG0100); so are a key twice in one object, a lone
+   surrogate in a string, and a number token that is too long, or whose value is not
    finite (`NaN`, `Infinity`, or a token that overflows, such as
    `1e999`), or that has a digit other than `0` and the value zero
    (`1e-999`).
@@ -809,8 +813,11 @@ outside it. The canonical validator works in this order:
    (GRG0107): the bytes were a second spelling of a definition.
 
 **A config** is a list of definitions, submitted and validated together:
-the bytes of each, in the list's order. The rules about several checks
-(names, references, the graph) are validated over the whole list.
+the bytes of each, in the list's order. The config is **one input**: the
+stages of Section 13.4 run over all of it, so a definition whose bytes
+cannot be read is the config's whole answer, and no rule about several
+checks (names, references, the graph) is applied to a config of which
+one part is unknown.
 
 A refusal writes nothing and changes nothing.
 
@@ -821,8 +828,9 @@ templates, and is outside this document (Section 21): it writes a
 duration as an integer, the operator versions, each `check_version`.
 What the front end hands on is the **source form** of a definition: any
 JSON text (RFC 8259) whose value is a definition, with nothing left
-out. The part of the compiler this document specifies, and the corpus
-tests, starts there; "the compiler" below is that part.
+out, in UTF-8 with no byte order mark, as canonical bytes are (Section
+7.5; anything else is GRG0100). The part of the compiler this document
+specifies, and the corpus tests, starts there; "the compiler" below is that part.
 
 The compiler **normalizes the spelling** of a source, and nothing else.
 Exactly these four things differ between a source and the canonical
@@ -3331,7 +3339,7 @@ definitions (a config), the pointer starts with the definition's index:
 
 | Code | Severity | Meaning |
 |---|---|---|
-| GRG0100 | error | not JSON; a key twice in one object; a lone surrogate in a string; a number token that is too long, whose value is not finite, or that has a digit other than `0` and the value zero |
+| GRG0100 | error | not UTF-8, or with a byte order mark; not JSON; a key twice in one object; a lone surrogate in a string; a number token that is too long, whose value is not finite, or that has a digit other than `0` and the value zero |
 | GRG0101 | error | an unknown key |
 | GRG0102 | error | a required key is missing |
 | GRG0103 | error | a value of the wrong JSON type, a float token where an integer is required included |
@@ -3401,15 +3409,27 @@ every pointer starts with the definition's index in the list.
 | GRG0702 | the window |
 | GRG0703 | the whole definition |
 
-**The set.** Validation runs in stages. A failure at one stage hides the
-later stages for what failed, so one mistake gives one diagnostic, and
-the set does not depend on how an implementation walks the tree.
+**The set.** Validation runs in stages, and the stages are **global**:
+each runs over the whole input, which is one definition or, for a
+config, all its definitions together (Section 7.5).
 
-1. **Bytes.** In this order: GRG0504 (size), GRG0505 (nesting, Section
-   12.1), GRG0100. The first that applies is the only diagnostic of the
-   input.
-2. **Structure.** GRG0501 and GRG0502, counted while reading. If either
-   is reported, nothing else is.
+- Within a stage, every definition is checked, and every diagnostic of
+  that stage is reported.
+- A stage runs only when no stage before it reported an error, for any
+  definition of the input.
+
+So the diagnostics of one input all come from one stage (warnings and
+information aside, which need an input with no error). One mistake
+gives one diagnostic, the set does not depend on how an implementation
+walks a tree or a list, and a rule is never applied to a config of which
+a part could not be read: a reference to a check whose bytes were
+refused is not called a reference to nothing.
+
+1. **Bytes,** for the bytes of each definition. In this order: GRG0504
+   (size), GRG0505 (nesting, Section 12.1), GRG0100 (the encoding, then
+   everything else GRG0100 names). The first that applies is the only
+   diagnostic of that definition.
+2. **Structure.** GRG0501 and GRG0502, counted while reading.
 3. **Shape, object by object,** from the top, in two parts.
    - **What the object is.** A definition is told by `type` and then
      `semantics`; a node by `op` and then `version`. They are checked
@@ -3427,30 +3447,32 @@ the set does not depend on how an implementation walks the tree.
      together. An object that is not a definition or a node (a window,
      a debounce, a matcher) has only this part.
 
-   An object with any diagnostic of this stage is **failed**: no other
-   rule is applied to it, and nothing inside it is validated.
-4. **Values.** For each object that is not failed: GRG0202 to GRG0207 for
-   its own members, all that apply. A value error does not hide the
-   object's inputs, which are validated in turn.
-5. **Kinds.** GRG0301, GRG0302 and GRG0303 for each node with no error
-   in it or beneath it; and GRG0301 for the `independent_by` of a
-   definition (which is not a node) when there is no error in the
-   definition's own members or anywhere in its tree.
+   An object with any diagnostic of this stage is **failed**: nothing
+   inside it is validated. The objects beside it are.
+4. **Values.** GRG0202 to GRG0207 for the members of every object, all
+   that apply.
+5. **Kinds.** GRG0301, GRG0302 and GRG0303 for every node, and GRG0301
+   for the `independent_by` of every definition (which is not a node).
 6. **The graph,** over the whole config: GRG0404; GRG0401 for a
    reference to a name the config lacks; GRG0402 once for each cycle;
-   GRG0403 for a reference that is neither GRG0401 nor on a cycle, and
-   whose target has no error. A reference on a cycle never has a version
-   that matches (Section 11.2), so a cycle is reported as GRG0402 alone.
-   A reference to a name that two or more definitions have (GRG0404) has
-   no one target: it gets no diagnostic of its own, and it is not an
-   edge of the graph when cycles are looked for.
-7. **Cost.** GRG0503, for a definition with no error so far.
-8. **Canonical bytes.** GRG0107, for bytes whose value has no error. The
-   canonical validator only: the compiler has no such stage, and applies
-   GRG0504 here, to the bytes it produces (Section 7.6).
-9. **Warnings and information** (GRG06xx, GRG07xx), for a definition
-   with no error. Each warning has a closed list of what triggers it
+   GRG0403 for a reference that is neither GRG0401 nor on a cycle. A
+   reference on a cycle never has a version that matches (Section 11.2),
+   so a cycle is reported as GRG0402 alone. A reference to a name that
+   two or more definitions have (GRG0404) has no one target: it gets no
+   diagnostic of its own, and it is not an edge of the graph when cycles
+   are looked for.
+7. **Cost.** GRG0503.
+8. **Canonical bytes.** GRG0107, for each definition whose bytes are not
+   its canonical bytes. The canonical validator only: the compiler has
+   no such stage, and applies GRG0504 here, to the bytes it produces
+   (Section 7.6).
+9. **Warnings and information** (GRG06xx, GRG07xx), when no stage
+   reported an error. Each warning has a closed list of what triggers it
    (Section 13.6).
+
+Every name the graph stage needs is there when it runs: a definition
+whose `name` is missing or not a string failed stage 3, and one whose
+name is empty or too long failed stage 4.
 
 ### 13.5. Refusals
 
@@ -4203,6 +4225,42 @@ the key `[]`, so only the clocks differ:
 }
 ```
 
+The stages are global (Section 13.4). In the config below, the second
+definition is given as its bytes, the 33 levels of
+`refuse-bytes-nested-too-deep`, and fails stage 1. The first reads
+`cpu_hot`, which is therefore never parsed and has no name; but no later
+stage runs, so the reference is not reported as GRG0401. The config has
+exactly one diagnostic:
+
+<!-- case: refuse-config-with-unreadable-definition; requires: canonical-form, select, decision -->
+```refuse
+{
+  "definitions": [
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "cpu_hot_long",
+      "input": {
+        "op": "decision",
+        "version": 1,
+        "check": "cpu_hot",
+        "check_version": "d988008189fba5c4"
+      },
+      "direction": "above",
+      "threshold": 0.5,
+      "debounce": {
+        "ms": 30000
+      },
+      "resolve_debounce": null,
+      "max_gap": null
+    },
+    "{\"debounce\":null,\"direction\":\"above\",\"input\":{\"matcher\":{\"__name__\":\"cpu_usage\",\"job\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]},\"op\":\"select\",\"version\":1},\"max_gap\":null,\"name\":\"cpu_hot\",\"resolve_debounce\":null,\"semantics\":1,\"threshold\":0.9,\"type\":\"threshold\"}"
+  ],
+  "code": "GRG0505",
+  "pointer": "/1"
+}
+```
+
 Two checks with one name; the second is the one reported:
 
 <!-- case: refuse-duplicate-check-name; requires: canonical-form, select -->
@@ -4839,10 +4897,10 @@ The corpus at this draft:
 | planned marble diagrams | 21 |
 | step tables | 9 |
 | canonical trees | 19 |
-| refusals | 28 |
+| refusals | 29 |
 | warnings | 3 |
 | compiler sources | 5 |
-| all | 96 |
+| all | 97 |
 
 ### 18.3. Marble diagrams
 
@@ -4945,6 +5003,16 @@ and `series` = the column's `series:` token (`-` when the row is
 absent). Nothing else is defaulted: the cases of this document always
 write `t:`.
 
+**A known gap of today's runner.** The repository's marble runner
+refuses any `t:` row that goes back anywhere along the row. That is
+stricter than the table above, which orders `t` per series, per
+watermarks and per ticks, and lets a late sample, or a second series
+behind the first, go back. Every `marble` block of this document has one
+rising time axis, so all of them run today. A block such as
+`decision-late-sample` cannot become executable until the runner takes
+the rule of this section; that change belongs with the extractor
+(Section 18.6).
+
 **Running a planned block.** The config is the definitions `of` names.
 The events are fed in column order through the tenant's whole evaluation
 (Section 6). After each column the expected rows are compared.
@@ -5016,7 +5084,9 @@ wrong:
 
 For a valid definition these are its canonical bytes. `definitions` is a
 config (Section 7.5): the submission bytes of each definition, in the
-list's order, submitted together. `bytes` is submitted as it is.
+list's order, submitted together. An element of `definitions` that is a
+JSON string is the exact bytes of that definition, as `bytes` is.
+`bytes` is submitted as it is.
 
 A **tree** case:
 
@@ -5035,7 +5105,7 @@ A **refusal** case:
 | Member | Meaning |
 |---|---|
 | `definition` | one definition, as a JSON value; or |
-| `definitions` | a config of several, as a list; or |
+| `definitions` | a config of several, as a list, each a JSON value or a JSON string of its exact bytes; or |
 | `bytes` | the exact bytes submitted, as a JSON string |
 | `code` | the diagnostic code that MUST be reported |
 | `pointer` | where, as a JSON Pointer |
@@ -5102,7 +5172,9 @@ page cannot hold:
 
 - **Limits**: for each limit of Section 12.1, an input at the limit is
   accepted and one just over it is refused with the code listed.
-- **Bytes**: inputs that are not JSON, hold a key twice, hold a lone
+- **Bytes**: inputs that are not UTF-8 (a text in UTF-16 or UTF-32, a
+  broken sequence), start with a byte order mark, are not JSON, hold a
+  key twice, hold a lone
   surrogate (escaped as `\ud800` or as raw bytes), or hold a number token
   that is too long, not finite (`NaN`, `Infinity`, `1e999`) or zero with
   a digit that is not (`1e-999`), are refused (GRG0100); bytes nested 32
@@ -5723,6 +5795,12 @@ much of the language changes if the answer is different.
 - **What it changes.** Section 5.3, and the cadence in every case with a
   `WM` column. If late samples are admitted, Section 5.5 must say what a
   window does with a point older than its newest.
+- **What already depends on it.** This document assumes a sample may
+  carry a time below the watermark: the sentence of Section 5.4 that
+  says so, and the case `decision-late-sample` (Section 9.12), whose
+  third column is such a sample. If the watermark's decision refuses
+  late samples at the gate, that sentence and that case go; the stamp of
+  `decision` stays, since two series of one group can still be skewed.
 
 ### A.10. Decisions not caused by a sample
 
@@ -5817,6 +5895,9 @@ much of the language changes if the answer is different.
   costs a cell of state per alert outside any tree.
 - A reference to a name defined twice gets no diagnostic beyond the
   GRG0404 (Section 13.4).
+- The order of the three checks on bytes: size, nesting, then encoding
+  and JSON, so bytes in UTF-16 nested too deep by the byte count are
+  GRG0505 (Section 13.4).
 - The closed lists of what triggers each warning (Section 13.6).
 - Several steps of one check at one event are written in a marble as
   tokens joined by `>` (Section 18.3).
