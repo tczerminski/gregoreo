@@ -384,7 +384,7 @@ def status_page(model: Json, reader: Json, position: str, assets: Assets = BARE)
         '<div id="reader-stream" sse-swap="reader" hx-swap="none transition:false" hidden></div>'
     )
     live = f' hx-ext="sse" sse-connect="{esc(stream_url(position))}"'
-    return document("gregoreo · status", body, assets, live=live)
+    return document("gregoreo · status", body, assets, live=live, newest=model["newest"])
 
 
 # The stream's events: what changed, as fragments swapped by id.

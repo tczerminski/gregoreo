@@ -67,24 +67,25 @@ function when(svg, t) {
 
 function wrapped(texts, measure, room) {
   // The label's lines, at most `room` px wide. A text that does not fit
-  // breaks at its " · " first, then between words; an LSN and its number,
-  // and a time and its zone, are one word (a no-break space), as
-  // "LSN" / "485" or "03:12:51" / "UTC+01:00" read as two things. Only a
-  // word longer than a line (a long selector: a hostile label is 200
-  // characters) is cut, by its characters' advance (the font is monospace).
+  // breaks at its " · " first, then between words. Only a word longer than
+  // a line (a long selector: a hostile label is 200 characters) is cut,
+  // between characters, never inside one (an emoji is two UTF-16 units);
+  // a piece is at least one character, so a room under one character (a
+  // hidden chart's, 0 or less) still ends: it cut an empty word forever.
   const lines = [];
   for (const text of texts) {
-    const kept = text.replace(/LSN (\d)/g, "LSN\u00a0$1").replace(/(\d\d:\d\d:\d\d) UTC/g, "$1\u00a0UTC");
     let line = "";
-    for (const part of kept.split(" · ")) {
+    for (const part of text.split(" · ")) {
       const words = measure(part) <= room ? [part] : part.split(" ");
       words.forEach((word, i) => {
-        while (measure(word) > room) {
-          const fits = Math.max(Math.floor((room * word.length) / measure(word)), 1);
+        while (word && measure(word) > room) {
+          const chars = Array.from(word);
+          let fits = 1;
+          while (fits < chars.length && measure(chars.slice(0, fits + 1).join("")) <= room) fits += 1;
           if (line) lines.push(line);
-          lines.push(word.slice(0, fits));
+          lines.push(chars.slice(0, fits).join(""));
           line = "";
-          word = word.slice(fits);
+          word = chars.slice(fits).join("");
         }
         const longer = line ? line + (i === 0 ? " · " : " ") + word : word;
         if (line && measure(longer) > room) {
@@ -219,7 +220,7 @@ function readout(svg) {
   if (points.length === 0) return;
   const width = parseFloat(svg.getAttribute("data-layout-width"));
   let at = -1; // the point shown, by index; -1: none yet
-  svg.addEventListener("pointermove", (event) => {
+  function pick(event) {
     // The point nearest the pointer on the screen: x in px (the plot is
     // stretched to its box's width), y in px (the chart's height is its
     // own). By x alone, a pointer on a point picked the earliest of the up
@@ -233,16 +234,27 @@ function readout(svg) {
     points.forEach((p, i) => {
       if (far(p) < far(points[best])) best = i;
     });
+    // The same point, shown: nothing to write again.
+    if (best === at && svg.hasAttribute("data-active")) return;
     at = best;
     show(svg, points[best], points);
-  });
+  }
+  // A finger is a pointer too: a tap sends pointerdown and no move, and a
+  // touch pointer leaves the chart as the finger lifts. So a press picks
+  // the point under it, and only a mouse leaving hides it; a tap elsewhere
+  // blurs the chart, which hides it. A drag along the chart reads the line
+  // (shard.css: `touch-action: pan-y`, the page still scrolls up and down).
+  svg.addEventListener("pointermove", pick);
+  svg.addEventListener("pointerdown", pick);
   // Focus alone shows a point (the last one kept, else the newest): a reader
   // who can't point sees at once that the chart answers its arrow keys.
   svg.addEventListener("focus", () => {
     if (at < 0) at = points.length - 1;
     show(svg, points[at], points);
   });
-  svg.addEventListener("pointerleave", () => hide(svg));
+  svg.addEventListener("pointerleave", (event) => {
+    if (event.pointerType !== "touch") hide(svg);
+  });
   svg.addEventListener("blur", () => hide(svg));
   svg.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {

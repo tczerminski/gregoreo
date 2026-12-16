@@ -305,11 +305,19 @@ def fact_row(row: Json, ident: str | None = None) -> str:
 
 
 def document(
-    title_text: str, body: str, assets: Assets, *, live: str = "", scripts: tuple[str, ...] = ()
+    title_text: str,
+    body: str,
+    assets: Assets,
+    *,
+    live: str = "",
+    scripts: tuple[str, ...] = (),
+    newest: int | None = None,
 ) -> str:
     """A whole page: its head (icons, stylesheet, `scripts`, htmx's for a live
     one, and the zones' on every page: each says a time) and `body`, `live`
-    the body's stream attributes."""
+    the body's stream attributes. `newest`, the newest sample time the log
+    holds, is the body's `data-newest`: the day static/zone.js reads the
+    page's data moments against (a moment off it says its day)."""
     if live:
         scripts = (assets.htmx, assets.sse, assets.js, *scripts)
     scripts = (*scripts, assets.zone)
@@ -329,7 +337,7 @@ def document(
         f'<link rel="icon" href="{esc(assets.icon)}" type="image/svg+xml">'
         f'<link rel="icon" href="{esc(assets.icon_ico)}" sizes="32x32">'
         f'<link rel="stylesheet" href="{esc(assets.css)}">{tags}</head>'
-        f"<body{live}>{body}</body></html>"
+        f"<body{live}{'' if newest is None else f' data-newest="{newest}"'}>{body}</body></html>"
     )
 
 

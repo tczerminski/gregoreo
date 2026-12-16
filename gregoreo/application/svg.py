@@ -10,7 +10,7 @@ know them.
 """
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from gregoreo.application.chart_text import (
@@ -104,10 +104,20 @@ def decimate(
     columns: int,
     start: int | None = None,
     end: int | None = None,
+    keep: Collection[int] = (),
 ) -> list[tuple[int, float]]:
     """At most 4 points per pixel column (M4): in each column of [start, end)
     (the points' own span by default), the first, the lowest, the highest and
-    the last, in time order.
+    the last, in time order; and besides them every point whose time is in
+    `keep` (the decisions' samples).
+
+    Why `keep`: a decision's marker is drawn from its fact, not from the
+    line, and the readout reads the line's vertices. Thinned away (a
+    sample between a higher and a lower one in its column: at a 15 s
+    scrape, an episode of about 8 hours on a phone), pointing at the FIRED
+    dot showed the neighbouring sample, 6 px off, with no decision. A
+    decision is one point per fact, so the line stays at most
+    4 × columns plus the decisions.
 
     Why M4 and not one point per column or an average: the peak is usually
     why the alert fired, and an average or every n-th point would draw a
@@ -133,19 +143,21 @@ def decimate(
     for point in points:
         column = min(max((point[0] - lo) * columns // span, 0), columns - 1)
         if column != current:
-            kept += _m4(bucket)
+            kept += _m4(bucket, keep)
             bucket, current = [], column
         bucket.append(point)
-    kept += _m4(bucket)
+    kept += _m4(bucket, keep)
     return kept
 
 
-def _m4(bucket: list[tuple[int, float]]) -> list[tuple[int, float]]:
+def _m4(bucket: list[tuple[int, float]], keep: Collection[int]) -> list[tuple[int, float]]:
     if len(bucket) <= 4:
         return bucket
     low = min(range(len(bucket)), key=lambda i: bucket[i][1])
     high = max(range(len(bucket)), key=lambda i: bucket[i][1])
-    return [bucket[i] for i in sorted({0, low, high, len(bucket) - 1})]
+    kept = {0, low, high, len(bucket) - 1}
+    kept |= {i for i, (t, _) in enumerate(bucket) if t in keep}
+    return [bucket[i] for i in sorted(kept)]
 
 
 # The chart.
@@ -289,7 +301,7 @@ def chart_svg(
     # chart with no series named, as in a bare window, says `{}`).
     named = esc(_labels_text(window.get("series") or {}))
     for run in runs:
-        kept = decimate(run, max(int(right - left), 1), start, end)
+        kept = decimate(run, max(int(right - left), 1), start, end, set(events))
         line = " ".join(f"{px(x(t))},{px(y(v))}" for t, v in kept)
         times = " ".join(str(t) for t, _ in kept)
         said = " ".join(repr(v) for _, v in kept)
@@ -454,19 +466,28 @@ def _no_samples(
     180 px at the last sample no other way.
     """
     gap = f"{esc(ident)}-gap"
+    # Said in UTC here, and again in the reader's zone by static/zone.js
+    # (`data-said`, as an axis tick): a time of day with no zone is read in
+    # whatever zone the reader assumes, and this one said UTC on a page in
+    # local time. The room is its widest form, a zone's label of 9
+    # characters (`UTC+14:00`). Options were dropping the time from the
+    # label (it is the one place the chart says where its series stopped)
+    # or this.
     said = f"last sample {_clock(last)} data"
-    half = len(said) * WORD_ADVANCE / 2
+    room = f"last sample {_clock(last)} UTC+00:00 data"
+    half = len(room) * WORD_ADVANCE / 2
     least, most = (GUTTER - at) * LEAST_SCALE + half, (right - at) * LEAST_SCALE - half
     dx = round(max(least, min(0.0, most)), 1)
     y = bottom - 6
-    placed.append(text_box(at, dx, "middle", said, y))
+    placed.append(text_box(at, dx, "middle", room, y))
     return (
         f"<defs>{hatch(gap, MUTED)}</defs>"
         f'<rect data-no-samples="" x="{share(at, width)}" y="{px(top)}"'
         f' width="{share(right - at, width)}" height="{px(bottom - top)}" fill="url(#{gap})"'
         f' fill-opacity="0.25">'
         f"<title>no samples after {esc(iso_time(last))} (data clock)</title></rect>"
-        f'<text data-last-sample="" x="{share(at, width)}" dx="{px(dx)}" y="{px(y)}"'
+        f'<text data-last-sample="" data-said="{last}" x="{share(at, width)}" dx="{px(dx)}"'
+        f' y="{px(y)}"'
         f' fill="{MUTED}" text-anchor="middle">{esc(said)}</text>'
     )
 

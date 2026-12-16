@@ -59,7 +59,8 @@ here writes; a refusal is answered before any answer is built):
   414 for a target past 64 KiB, 431 for too many or too long headers, 400
   for a request line or version it can't read, 505 for a version from 2.0
   up. So every answer is JSON with one of 200, 400, 404, 405, 414, 431 and
-  505 (the pages, the static files and the stream aside, when they are 200).
+  505 (the pages, the static files and the stream aside, when they are 200;
+  a page route's 404 is a page, with the way back).
 
 Path segments are percent-decoded one by one, after the split: a check
 named "a/b" is `/api/checks/a%2Fb`. Query values decode `+` as a space, as
@@ -119,7 +120,7 @@ from gregoreo.application.live_shard import (
     parse_event_id,
 )
 from gregoreo.application.marbles import decisions_of
-from gregoreo.application.pages import check_page, episode_page
+from gregoreo.application.pages import check_page, episode_page, missing_page
 from gregoreo.infrastructure.static_files import FILES, url
 
 logger = logging.getLogger(__name__)
@@ -269,8 +270,13 @@ def _found(answer: object | None, what: str) -> Reply:
     return _error(404, f"the audit holds no {what} (yet)") if answer is None else _json(answer)
 
 
-def _html(text: str) -> Reply:
-    return Reply(200, text.encode(), _HTML, _PAGE_HEADERS)
+def _html(text: str, status: int = 200) -> Reply:
+    return Reply(status, text.encode(), _HTML, _PAGE_HEADERS)
+
+
+def _missing(what: str) -> Reply:
+    """A page route's 404: a page with the way back (pages.py, `missing_page`)."""
+    return _html(missing_page(what, ASSETS), 404)
 
 
 def _page(live: LiveShard) -> Reply:
@@ -295,7 +301,7 @@ def _static(name: str, version: str | None) -> Reply:
 def _check_page(live: LiveShard, name: str) -> Reply:
     found = live.check(name)
     if found is None:
-        return _found(None, f"check named {name!r}")
+        return _missing(f"check named {name!r}")
     owed = live.owed_episodes(name)
     return _html(check_page(found, ASSETS, newest=live.newest(), owed=owed))
 
@@ -309,7 +315,7 @@ def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
     _, _, position = live.snapshot(lambda view: None)
     episode = live.alert_chart(name, key, lsn)
     if episode is None:
-        return _found(None, f"episode {name}/{key}/{lsn}")
+        return _missing(f"episode {name}/{key}/{lsn}")
     # The series' other decisions, for the marble diagram's neighbours (a
     # flapping series' last OK sample is the closing of the episode before):
     # from the check's answer, read after the episode's, so it holds them.

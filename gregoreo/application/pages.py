@@ -324,7 +324,12 @@ def episode_page(
     )
     attrs = f' hx-ext="sse" sse-connect="{esc(stream_url(stream))}"' if live else ""
     return document(
-        f"{evidence['check']} · gregoreo", body, assets, live=attrs, scripts=(assets.chart,)
+        f"{evidence['check']} · gregoreo",
+        body,
+        assets,
+        live=attrs,
+        scripts=(assets.chart,),
+        newest=newest,
     )
 
 
@@ -519,4 +524,21 @@ def check_page(
         + "".join(fact_row(row, f"f-{row['lsn']}") for row in reversed(check["facts"]))
         + "</ol></section></div></div></main>"
     )
-    return document(f"{check['name']} · gregoreo", body, assets)
+    return document(f"{check['name']} · gregoreo", body, assets, newest=newest)
+
+
+# A page's wrong address.
+
+
+def missing_page(what: str, assets: Assets = BARE) -> str:
+    """A page route's answer where the audit holds no `what` (yet): a page
+    that says so, its path leading back to the status page.
+
+    Why a page and not the API's JSON: a stale link from a chat lands here,
+    in a browser, and `{"error": ...}` is a dead end there. The API routes
+    stay JSON; the status is 404 either way."""
+    body = header(assets, "") + (
+        f"<main>{path(current='not found')}"
+        f'<p class="none">the audit holds no {esc(what)} (yet)</p></main>'
+    )
+    return document("not found · gregoreo", body, assets)

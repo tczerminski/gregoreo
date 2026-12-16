@@ -46,6 +46,13 @@ Two constraints come from the pages as ADR 0045 built them:
   summer), and the other zone in its tooltip, whole. A local zone is named
   by its offset, not its name: Europe/Warsaw would hide which offset a
   time was said in. What the stream adds is said again on `htmx:load`.
+- **A moment off the page's day says its day.** The page's day is that of
+  the log's newest sample (the body's `data-newest`), in the chosen zone;
+  a moment on another day, on either clock, is said
+  `YYYY-MM-DD HH:MM:SS <zone> <clock>` and may wrap between its words.
+  `10:42:45 UTC data` beside an alert that has fired for 400 days read as
+  today. One day for both clocks: a live log's data time is the wall's.
+  A page that does not say its newest sample dates nothing.
 - **The zone toggle.** A `local | UTC` group of two buttons at the end of
   every page's header bar, `aria-pressed` on the chosen one. The server
   renders it `hidden` (no script, nothing to switch); the script shows
@@ -54,7 +61,10 @@ Two constraints come from the pages as ADR 0045 built them:
 - **The chart follows the toggle.** Each axis tick carries `data-said`,
   the time its label says, and the script writes each label again by the
   server's rule in the chosen zone, the date where that zone's day
-  changes. The chart's point label (`static/chart.js`) asks the script for
+  changes. The chart's "last sample" label carries its moment too
+  (`data-said`) and is said again, its room the widest zone label's: it
+  said UTC, unlabelled, on a page in local time. The chart's point label
+  (`static/chart.js`) asks the script for
   the time and the day, so either may load first; alone, it says UTC. A
   switch is announced (`gregoreo:zone`), and a label shown is said again. A page whose h1
   says 11:40 local while its axis says 10:40 for the same FIRED would

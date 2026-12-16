@@ -1090,11 +1090,12 @@ reader waited a second for, only exactly on the dot.
   the line. Only where every place covers a text are those texts hidden
   while the label shows, as a tooltip hides what lies under it; they
   return when it goes. The label wraps once, to the plot's width: at its
-  ` · ` first, then between words, an LSN and its number and a time and
-  its zone kept together (a no-break space); only a word longer than a
-  line (a long selector) is cut. A second wrap, to the wider side of the
-  dot, was tried and dropped: no chart needed it to keep the label off
-  its dot. The dot is drawn
+  ` · ` first, then between words; only a word longer than a line (a long
+  selector) is cut, between characters, never inside one. No no-break
+  space is written: a no-break space between an LSN and its number,
+  tried, was dropped with the rest of that rule. A second wrap, to the wider side
+  of the dot, was tried and dropped: no chart needed it to keep the label
+  off its dot. The dot is drawn
   under the decisions' dots, so pointing at FIRED or RESOLVED keeps its
   dot in its state's colour, not the line's. A halo per glyph,
   the first design, read as one smear with a tick or `RESOLVED` beneath,
@@ -1103,6 +1104,17 @@ reader waited a second for, only exactly on the dot.
 - **One arrow.** Every transition on a page is said with `→`, the label's,
   fact rows, strips and config changes alike (`OK → FIRING`, `@v1→@v2`,
   `HA leader a → b`); the CLI's text is its own.
+- **A finger is a pointer.** A tap sends `pointerdown` and no move, and a
+  touch pointer leaves as the finger lifts: a press picks the point under
+  it, only a mouse leaving hides the label, and a tap elsewhere blurs the
+  chart, which hides it. A drag across the chart reads the line
+  (`touch-action: pan-y`); up and down it still scrolls the page. Without
+  this, a tap showed the newest point (the focus handler's) and every
+  later tap nothing.
+- **Every decision is a point of the line.** The line keeps four points
+  per pixel column (`decimate`), and besides them every decision's
+  sample: its marker is drawn from the fact, and pointing at a thinned
+  decision showed its neighbour, 6 px off, with no decision.
 - **No moment as epoch milliseconds.** The marker's title said "data
   clock, 1734000480000 ms"; every title, the strips' and the fact rows'
   included, now says ISO UTC and its clock.

@@ -10,8 +10,12 @@
 // another version's value, storage refused) is local.
 //
 // What it says:
-// - a moment (`time[datetime$="Z"]`): `HH:MM:SS <zone> <clock>`, its tooltip
-//   the other zone, whole, then the server's words after its time;
+// - a moment (`time[datetime$="Z"]`): `HH:MM:SS <zone> <clock>`, its day
+//   first where that is not the page's day (its newest sample's), its
+//   tooltip the other zone, whole, then the server's words after
+//   its time;
+// - the chart's last-sample label (`[data-last-sample]`, its moment in
+//   `data-said`): `last sample HH:MM:SS <zone> data`;
 // - the chart's axis ticks (`g.x-tick`): each label again by the server's
 //   rule over the times they say (`data-said`), the date where the chosen
 //   zone's day changes, the last ending in "data"; each tooltip every time
@@ -77,10 +81,26 @@
     return said(ms, chosen).day;
   }
 
-  function sayMoment(time) {
+  // The page's day, in the chosen zone: that of the log's newest sample
+  // (the body's `data-newest`, the server's "as of"), or none on a page that
+  // does not say it. `10:42:45 UTC data` beside an alert that has fired for
+  // 400 days read as today; a moment off the page's day says its day. One
+  // day for both clocks: a live log's data time is the wall's, and a wall
+  // moment off it (a config applied before a backfill) is as far from
+  // today as a sample would be.
+  function today() {
+    const newest = document.body.getAttribute("data-newest");
+    return newest === null ? null : said(Number(newest), chosen).day;
+  }
+
+  function sayMoment(time, day) {
     const ms = Date.parse(time.getAttribute("datetime"));
+    const clock = time.getAttribute("data-clock");
+    const at = said(ms, chosen);
+    const dated = day !== null && at.day !== day;
+    time.classList.toggle("dated", dated);
     const text = Array.from(time.childNodes).filter((n) => n.nodeType === 3).pop();
-    text.textContent = moment(ms) + " " + time.getAttribute("data-clock");
+    text.textContent = (dated ? at.day + " " : "") + at.time + " " + at.label + " " + clock;
     // The server's words after the time ("data clock: …") are kept: a
     // tooltip already said once has the same shape.
     const title = time.getAttribute("title");
@@ -109,8 +129,12 @@
       const found = Array.from(root.querySelectorAll(selector));
       return root.matches && root.matches(selector) ? [root, ...found] : found;
     };
-    all(MOMENTS).forEach(sayMoment);
+    const day = today();
+    for (const time of all(MOMENTS)) sayMoment(time, day);
     all("svg.chart").forEach(sayAxis);
+    for (const last of all("[data-last-sample]")) {
+      last.textContent = "last sample " + moment(Number(last.getAttribute("data-said"))) + " data";
+    }
     for (const zone of all("[data-zone-at]")) {
       zone.textContent = said(Number(zone.getAttribute("data-zone-at")), chosen).label;
     }

@@ -131,6 +131,10 @@ svg.i {
 .reader .problem { color: var(--orange); margin-right: 8px; }
 
 time { white-space: nowrap; color: var(--muted); }
+/* A moment that says its day (static/zone.js, `dated`: its day is not the
+   page's) may wrap between its words: "2024-12-13 00:51:15 UTC+14:00 data"
+   is 34 characters, wider than a phone's card holds on one line. */
+time.dated { white-space: normal; }
 /* "LSN 510" is one token: a narrow card wrapped it onto two lines. */
 a.act, .card a { white-space: nowrap; }
 
@@ -230,6 +234,9 @@ svg.strip.lane { display: block; width: 100%; height: 16px; }
    phone's drawn for 343 px, its text 11 px; the wide one from 720 px. */
 .wide { display: none; }
 svg.chart:not([data-active]) .readout { display: none; }
+/* A finger dragged across the chart reads its line (static/chart.js); up
+   and down it still scrolls the page. */
+svg.chart { touch-action: pan-y; }
 /* A chart's or a strip's plot is stretched across its box (application/svg_parts.py,
    "A picture at the page's size"); its lines keep the width they say
    instead of widening with the stretch. */
@@ -360,13 +367,22 @@ button {
   .rows.alerts .since time, .rows.alerts .since [data-span="firing"] { white-space: normal; }
   .rows.series { grid-template-columns: minmax(0, 14em) max-content max-content max-content minmax(0, 1fr); }
   /* A run's own episodes sit in its <details>, outside the list's grid:
-     there each row sizes its own columns, from the list's one track list. */
-  .rows.episodes, .rows.episodes .run .row { grid-template-columns: max-content minmax(0, 1fr) max-content max-content; }
+     there each row sizes its own columns, from the list's one track list.
+     An episode's time and how long it lasted share one column, the time
+     above: side by side, a dated time ("2024-12-13 00:52:30 UTC+14:00
+     data") and "firing 400d 0h data so far not sent ✗" left the name
+     35 px of a 668 px column, a few characters a line. Each is as wide as
+     its text (start), so neither column is wider than its widest cell. */
+  .rows.episodes, .rows.episodes .run .row { grid-template-columns: max-content minmax(0, 1fr) max-content; }
+  .rows.episodes .row .when, .rows.episodes .row .lasted { justify-self: start; }
+  .rows.episodes .row .lasted { grid-column: 3; }
   .rows.alerts .row, .rows.series .row, .rows.episodes .row, .rows.episodes .run { grid-column: 1 / -1; }
   .rows.alerts .row, .rows.series .row, .rows.episodes .row { grid-template-columns: subgrid; }
   .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
   .rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: auto; }
-  .banner { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+  /* What failed keeps its words whole; a dated since ("since 2025-12-06
+     19:47:35 UTC+14:00 wall") gives way and wraps, as auto tracks may. */
+  .banner { grid-template-columns: minmax(min-content, 1fr) auto auto auto; }
   .banner .err { grid-column: 1 / 4; }
   .banner .since { grid-column: auto; }
   .wide { display: block; }

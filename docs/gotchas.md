@@ -1779,3 +1779,28 @@ test here, and to the Rust port, which is tested against this version.
   turns one load spike into every test's error; bound it generously and
   leave no browser behind.
 - **Where:** `laid_out_by_harness` in `tests/test_page_boxes.py`.
+
+### A label on a hidden chart froze the tab
+
+- **What happens:** a page draws its chart twice, for a wide screen and a
+  phone, and shows one. A label said again on the hidden one (a zone
+  switch says a shown label again) is measured in a box of width 0, so
+  its room can be under 0; `wrapped()` then cut an empty word into empty
+  pieces forever, and the tab froze.
+- **The fix:** a word is cut only while it has characters, each piece at
+  least one character (never half of a UTF-16 pair: an emoji cut between
+  its two units drew as two replacement glyphs).
+- **Where:** `wrapped` in `gregoreo/infrastructure/static/chart.js`;
+  fuzzed by `tests/test_wrapped_fuzz.py` with rooms of 0, under 0 and NaN.
+
+### Thinning the line dropped the decision's own sample
+
+- **What happens:** the chart keeps four points per pixel column (first,
+  lowest, highest, last). A decision's sample between a higher and a lower
+  one in its column was dropped, though its marker, drawn from the fact,
+  stayed: pointing at FIRED showed the sample beside it, with no decision.
+  At a 15 s scrape that is an episode of about 8 hours on a phone; the
+  board's episodes hold under 20 samples, so no page under test thinned.
+- **The fix:** `decimate` keeps every decision's sample besides the four.
+- **Where:** `decimate` in `gregoreo/application/svg.py`;
+  `tests/test_chart_fidelity.py`.

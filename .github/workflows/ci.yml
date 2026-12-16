@@ -59,14 +59,17 @@ jobs:
         run: uv run --locked pytest -m process --no-cov -v
 
   js:
-    # The page scripts under node (`-m js`: tests/test_shard_js.py and
-    # tests/test_chart_js.py). Deselected from the test job by pytest's
-    # addopts, and skipped where node is absent; here a skip is a failure,
-    # or a runner image without node would leave the job green over
-    # untested scripts. GitHub's ubuntu-latest image carries node, so no
-    # setup action is pinned for it; `node --version` fails the job first
-    # if that ever changes. Outside the coverage gate (--no-cov): the code
-    # under test is JavaScript.
+    # The page scripts (`-m js`): under node (tests/test_shard_js.py,
+    # tests/test_chart_js.py, tests/test_zone_js.py, tests/test_wrapped_fuzz.py)
+    # and laid out by headless Chrome over the DevTools protocol
+    # (tests/test_page_boxes.py, which needs node and Chrome both).
+    # Deselected from the test job by pytest's addopts, and skipped where
+    # node or Chrome is absent; here a skip is a failure, so a runner image
+    # without either is read as the cause, not left green over untested
+    # scripts. GitHub's ubuntu-latest image carries node and Chrome, so no
+    # setup action is pinned for them; `node --version` fails the job first
+    # if node ever goes. Outside the coverage gate (--no-cov): the code under
+    # test is JavaScript.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

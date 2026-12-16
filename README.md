@@ -48,9 +48,9 @@ cite, not a guess. The `query` process answers it from its own
 read-optimized structures in memory, built from the log and checked
 against a fresh read of it: an answer is a lookup, not a scan of the
 history. Building them is the cost, paid once at start, and it grows with
-the history. The shard explorer shows the chain end to end on one page and
-one time axis: the samples, the check's decision with its position in the
-log, the series' phase, the group and the delivery. Each tool in a typical
+the history. The shard explorer shows the chain end to end on one page: the
+samples, the check's decision with its position in the log, the group and
+the delivery. Each tool in a typical
 stack shows only its own part, and none shows what never left it, such as
 a decision that was never delivered. The same history is built to be read
 by agents: an agent with no evidence makes one up, so a support bot or an
