@@ -18,7 +18,9 @@
 //     ]
 //   }
 // `kept` is what localStorage `gregoreo.zone` holds as the page loads (null:
-// nothing, so the page shows the browser's zone, `timezone`).
+// nothing, so the page shows the browser's zone, `timezone`). A zone may
+// carry `css`: a stylesheet added after the page's own as it loads (a
+// font the page may meet elsewhere, say).
 //
 // Each page is loaded once per zone, at the first width; the browser is then
 // resized to each width in turn and the page measured there (the stylesheet's
@@ -31,7 +33,10 @@
 //     "width": 320,
 //     "overflows": [{"what", "client", "scroll"}],
 //     "overlaps": [{"a", "b", "at"}],
-//     "crumbs": {"texts": [[top, bottom], ...], "room": true} or null
+//     "crumbs": {"texts": [[top, bottom], ...], "room": true} or null,
+//     "columns": [{"list", "cells": {"<class>": [[left, width, content], ...]}}],
+//     "clipped": [{"what", "client", "scroll", "needs", "line"}],
+//     "advance": <the advance of "0" in the path, em>
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -41,6 +46,14 @@
 //   `at` is the first two that do, [left, top, right, bottom] each.
 // - `crumbs`: the top and bottom of each text fragment in the path, and
 //   whether its crumbs, as wide as laid out, fit side by side in it.
+// - `columns`: for each list of rows (`.rows`), each of its rows' own cells
+//   by class: where it starts, how wide it is, and how wide what it holds is
+//   (its widest line).
+// - `clipped`: every element that cuts its text with an ellipsis, with the
+//   width its whole text needs on its line (`needs`: the text, plus what
+//   precedes it in the line's item, a crumb's separator) and the line's
+//   width (`line`: the content box of the nearest flex or grid container,
+//   whose items are the line's parts; else its parent's).
 
 "use strict";
 
@@ -151,7 +164,57 @@ function measure(slack) {
     const wide = items.reduce((sum, li) => sum + li.getBoundingClientRect().width, 0);
     crumbs = { texts, room: wide + gap * (items.length - 1) <= path.clientWidth + slack };
   }
-  return { overflows, overlaps, crumbs };
+  const columns = [];
+  for (const list of document.querySelectorAll(".rows")) {
+    if (!shown(list)) continue;
+    const cells = {};
+    for (const row of list.children) {
+      if (!row.classList.contains("row") || !shown(row)) continue;
+      for (const cell of row.children) {
+        const key = cell.getAttribute("class");
+        if (!key || !shown(cell)) continue;
+        const r = cell.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const content = range.getBoundingClientRect().width;
+        (cells[key] = cells[key] || []).push([r.left, r.width, content]);
+      }
+    }
+    columns.push({ list: describe(list), cells });
+  }
+
+  const clipped = [];
+  for (const el of all) {
+    const style = getComputedStyle(el);
+    if (style.textOverflow !== "ellipsis" || el.scrollWidth <= el.clientWidth + slack) continue;
+    let item = el;
+    let line = null;
+    for (let at = el.parentElement; at && at !== document.body; item = at, at = at.parentElement) {
+      if (/^(inline-)?(flex|grid)$/.test(getComputedStyle(at).display)) {
+        line = at;
+        break;
+      }
+    }
+    if (!line) {
+      item = el;
+      line = el.parentElement;
+    }
+    const lineStyle = getComputedStyle(line);
+    const width = line.clientWidth - parseFloat(lineStyle.paddingLeft) - parseFloat(lineStyle.paddingRight);
+    const needs = el.scrollWidth + (el.getBoundingClientRect().left - item.getBoundingClientRect().left);
+    clipped.push({ what: describe(el), client: el.clientWidth, scroll: el.scrollWidth, needs, line: width });
+  }
+
+  let advance = null;
+  if (path) {
+    const probe = document.createElement("span");
+    probe.textContent = "0".repeat(20);
+    probe.style.whiteSpace = "pre";
+    path.append(probe);
+    advance = probe.getBoundingClientRect().width / 20 / parseFloat(getComputedStyle(probe).fontSize);
+    probe.remove();
+  }
+  return { overflows, overlaps, crumbs, columns, clipped, advance };
 }
 
 function cdp(url) {
@@ -240,10 +303,17 @@ async function main() {
     const script = `(${measure.toString()})(${SLACK})`;
     for (const zone of input.zones) {
       await send("Emulation.setTimezoneOverride", { timezoneId: zone.timezone });
-      const kept =
+      let kept =
         zone.kept === null
-          ? "localStorage.removeItem('gregoreo.zone')"
-          : `localStorage.setItem('gregoreo.zone', ${JSON.stringify(zone.kept)})`;
+          ? "localStorage.removeItem('gregoreo.zone');"
+          : `localStorage.setItem('gregoreo.zone', ${JSON.stringify(zone.kept)});`;
+      if (zone.css) {
+        kept += `document.addEventListener("DOMContentLoaded", () => {
+          const style = document.createElement("style");
+          style.textContent = ${JSON.stringify(zone.css)};
+          document.head.append(style);
+        });`;
+      }
       const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: kept });
       for (const at of input.paths) {
         await send("Emulation.setDeviceMetricsOverride", {
@@ -263,7 +333,7 @@ async function main() {
             mobile: false,
           });
           const { result, exceptionDetails } = await send("Runtime.evaluate", {
-            expression: `new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(${script}))))`,
+            expression: `document.fonts.ready.then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(${script})))))`,
             awaitPromise: true,
             returnByValue: true,
           });

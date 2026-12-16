@@ -20,6 +20,17 @@ problem box. A browser lays out every element, so nothing here models CSS:
   visible bug; a box that clips (`overflow` not visible) paints only itself.
 - **The path is one line from 1440 px.** Every text of the path shares one
   horizontal band: none starts below where another ends.
+- **Columns line up, sized to their text.** From 1440 px each cell of a
+  list's rows starts at one x across the rows (a series' strip is also one
+  width: the strips share a time axis), and in the series and the episodes
+  a column of varying text is as wide as its widest cell. The board is
+  varied for it (`vary`): ages, states and durations differ in width.
+- **A label is cut only when its line cannot hold it.** An ellipsis on a
+  crumb's group hides the label's value; it may only stand where the
+  whole label is wider than the path's line.
+- **In a narrow monospace font.** A third view sets the page in a font as
+  narrow as Consolas (the stack's Windows font), so a width that stands
+  for a glyph is checked in a font where Menlo's numbers do not hold.
 - **In both zones.** UTC, kept in localStorage `gregoreo.zone` as the
   toggle keeps it, and the browser's own zone, `Pacific/Kiritimati`, whose
   label `UTC+14:00` is the widest zone.js writes (every local label is
@@ -49,7 +60,9 @@ import pytest
 
 from gregoreo import open_live_shard
 from gregoreo.infrastructure.query_http import Reply, respond
-from tests.board_store import board_config, board_store
+from tests.board_store import D, E, Pager, board_config, board_store, minute, patient, slow
+from tests.explain_store import WALL, NanBuggy, hot, warm
+from tests.stores import open_disk_store
 from tests.test_status_board import Board
 
 MAC_CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
@@ -71,6 +84,22 @@ pytestmark = [
 HARNESS = Path(__file__).resolve().parent / "js" / "layout_harness.js"
 WIDTHS = (320, 375, 1440, 1920, 2560)
 ONE_LINE_FROM = 1440
+NARROW = 0.5498
+"""Consolas' advance, em: the stack's Windows font (`ui-monospace, Menlo,
+Consolas, monospace`), narrower than Menlo's 0.602."""
+NARROW_CSS = f"""
+@font-face {{
+  font-family: "narrow mono";
+  src: local("Menlo"), local("Menlo-Regular"), local("DejaVu Sans Mono"),
+    local("Liberation Mono"), local("Courier New");
+  size-adjust: {NARROW / 0.602:.2%};
+}}
+body {{ font-family: "narrow mono", monospace; }}
+"""
+"""The page in a monospace font as narrow as Consolas: a local monospace
+font scaled (`size-adjust` scales every glyph's advance alike), so every
+glyph, `0` and `›` alike, is NARROW em wide. A length that stands for a
+glyph must follow the font (`1ch`), not Menlo's numbers (`0.6em`)."""
 ZONES = (
     {
         "name": "UTC",
@@ -81,6 +110,12 @@ ZONES = (
         "name": "UTC+14:00",
         "timezone": "Pacific/Kiritimati",
         "kept": None,
+    },
+    {
+        "name": "UTC, narrow monospace",
+        "timezone": "Pacific/Kiritimati",
+        "kept": "utc",
+        "css": NARROW_CSS,
     },
 )
 
@@ -108,12 +143,38 @@ def serve(live) -> HTTPServer:
     return HTTPServer(("127.0.0.1", 0), Handler)
 
 
+LATER = 400 * 86_400_000
+"""How long after the board's story the varied rows' samples come, ms."""
+
+
+def vary(data: Path, written: dict) -> None:
+    """The board, with rows whose texts differ in width: 400 days after its
+    story host e reports once more (still OK), so every series that changed
+    long ago is `400d 0h data` old and every open episode `firing 400d 0h
+    data so far`, while host d fires 45 s before that (`45s data`, `firing
+    45s data so far`). On the board alone every series row said the same
+    words, so columns sized per row lined up by chance; with these a
+    column sized to its own row's text moves, and a fixed em width runs
+    over. The store is opened again as `ingest` reopens it, the pager
+    still down."""
+    last = max(at for samples in written.values() for at, _ in samples)
+    pager = Pager()
+    pager.up = False
+    clock = iter(range(WALL + 20_000_000, WALL + 30_000_000, 1_000))
+    checks = [hot(), warm(), NanBuggy(), slow(), patient(), minute()]
+    with open_disk_store(data, checks, pager, lambda: next(clock)) as store:
+        for labels, at, value in ((D, last + LATER - 45_000, 0.99), (E, last + LATER, 0.2)):
+            store.append(labels, at, value)
+            written[labels["host"]].append((at, value))
+
+
 @pytest.fixture(scope="module")
 def laid_out(tmp_path_factory) -> list[dict]:
     """Every page's measures at every width in both zones."""
     data = tmp_path_factory.mktemp("boxes") / "data"
     status: list = []
     written = board_store(data, status)
+    vary(data, written)
     with open_live_shard(data, board_config()) as live:
         for _ in range(10_000):
             live.tick()
@@ -201,3 +262,88 @@ def test_the_path_is_one_line_where_there_is_room(laid_out):
         measured += 1
     assert not found, "\n".join(map(str, found))
     assert measured >= len(laid_out) // 2, measured
+
+
+COLUMNS_FROM = 1440
+"""From here a list's rows lay their cells out in columns (a phone stacks
+them under the name)."""
+
+
+def test_each_column_of_a_list_starts_at_one_x(laid_out):
+    """The series and the episodes share their list's columns: each cell of
+    a row starts where the same cell of every other row starts, and a
+    series' strip is as wide as every other's (they share one time axis).
+    A column sized per row, to its own text, moves with that text."""
+    found, lists = [], 0
+    for m in laid_out:
+        if m["width"] < COLUMNS_FROM:
+            continue
+        for column in m["columns"]:
+            for key, cells in column["cells"].items():
+                if len(cells) < 2:
+                    continue
+                lefts = sorted({round(left) for left, _, _ in cells})
+                widths = sorted({round(width) for _, width, _ in cells})
+                if lefts[-1] - lefts[0] > 1:
+                    found.append((m["path"], m["zone"], m["width"], key, "starts at", lefts))
+                if key == "history" and widths[-1] - widths[0] > 1:
+                    found.append((m["path"], m["zone"], m["width"], key, "is wide", widths))
+                lists += 1
+    assert not found, "\n".join(map(str, found))
+    assert lists, "no list of rows measured"
+
+
+def test_no_label_is_cut_where_its_line_holds_it(laid_out):
+    """A label cut with an ellipsis (a crumb's group) is cut only when its
+    whole text is wider than its line: shorter, a phone shows `host…` for
+    `host=e` and its value is gone (the title holds it, and a phone has no
+    hover)."""
+    found = [
+        (m["path"], m["zone"], m["width"], c["what"], round(c["needs"], 1), round(c["line"], 1))
+        for m in laid_out
+        for c in m["clipped"]
+        if c["needs"] <= c["line"] + 1
+    ]
+    assert not found, "\n".join(map(str, found))
+
+
+def test_the_narrow_view_is_as_narrow_as_consolas(laid_out):
+    """The narrow view measures what it claims: the path's `0` is Consolas'
+    width there (else the font was not found, and that view proves nothing),
+    and Menlo's elsewhere."""
+    for m in laid_out:
+        if m["advance"] is None:
+            continue
+        expected = NARROW if m["zone"] == ZONES[2]["name"] else 0.602
+        assert abs(m["advance"] - expected) < 0.004, (m["path"], m["zone"], m["advance"])
+
+
+SIZED_TO_CONTENT = {
+    "series": ("state", "age", "flap"),
+    "episodes": ("state", "when", "lasted"),
+}
+"""The columns of the series and the episodes that hold texts of varying
+width: each is as wide as its widest cell (`max-content`)."""
+
+
+def test_a_column_of_varying_text_is_as_wide_as_its_widest_cell(laid_out):
+    """No guessed width: a fixed em width wide enough for today's texts
+    leaves the column wider than any of them (and the next zone label or
+    duration may outgrow it), so the column is exactly its widest cell."""
+    found, seen = [], 0
+    for m in laid_out:
+        if m["width"] < COLUMNS_FROM:
+            continue
+        for column in m["columns"]:
+            kind = next((k for k in SIZED_TO_CONTENT if f".{k}" in column["list"].split()[0]), None)
+            for key in SIZED_TO_CONTENT.get(kind, ()):
+                cells = column["cells"].get(key, [])
+                if not cells:
+                    continue
+                width = max(w for _, w, _ in cells)
+                widest = max(c for _, _, c in cells)
+                if width > widest + 1:
+                    found.append((m["path"], m["zone"], m["width"], kind, key, width, widest))
+                seen += 1
+    assert not found, "\n".join(map(str, found))
+    assert seen, "no series or episodes column measured"

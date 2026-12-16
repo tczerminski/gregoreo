@@ -179,8 +179,12 @@ CONTENT_TRACKS = ("auto", "max-content", "min-content")
 
 
 def track_widths(row: Node, cells: list[Node], available: float, screen: int) -> list[float]:
-    """The widths of the tracks `row`'s template gives it in `available` px."""
+    """The widths of the tracks `row`'s template gives it in `available` px:
+    its own, or its list's where it is a subgrid (its content tracks are
+    then sized by `cells` alone, as wide as the list's for a list of one)."""
     template = _cascaded(row, "grid-template-columns", screen)
+    if template == "subgrid":  # the row takes its list's columns
+        template = _cascaded(row.parent, "grid-template-columns", screen)
     assert template is not None, row.attrs
     tracks = []
     for token in _tokens(template):
@@ -372,3 +376,18 @@ def test_a_long_line_scrolls_inside_its_column_and_never_widens_it(board):  # no
                     )
                     assert scrolls in ("auto", "scroll"), (screen, scrolls)
     assert seen and pres, (seen, pres)
+
+
+def test_a_subgrid_row_takes_its_lists_columns(monkeypatch):
+    """A row whose template is `subgrid` is laid out in its list's tracks."""
+    from tests.test_page_width import _fed
+
+    _fed(
+        monkeypatch,
+        (".rows", "display: grid; grid-template-columns: 10px minmax(0, 1fr) 30px"),
+        (".rows .row", "grid-template-columns: subgrid; column-gap: 0"),
+    )
+    page = tree('<ol class="rows"><li class="row"><b>a</b><b>b</b><b>c</b></li></ol>')
+    [row] = [n for n in page.walk() if "row" in n.classes()]
+    cells = [c for c in row.children if isinstance(c, Node)]
+    assert track_widths(row, cells, 100.0, 1440) == [10.0, 60.0, 30.0]
