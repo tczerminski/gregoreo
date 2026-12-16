@@ -45,7 +45,9 @@
 //     "touch": {"taps", "drag"} (paths asked, at the touch width, first zone),
 //     "clocks": [{"text", "tick", "moment"}],
 //     "moments": [{"ms", "text"}],
-//     "pagers": [{"section", "rect", "within", "client", "scroll", "parts"}]
+//     "pagers": [{"section", "rect", "within", "client", "scroll", "parts"}],
+//     "lastSamples": [{"text", "ms", "rect", "plot"}],
+//     "alertRows": [{"name", "height", "line"}]
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -72,6 +74,10 @@
 // - `pagers`: every list's pager shown (`nav.pager`): the section it pages,
 //   its box and its section's, its client and scroll widths, and each of its
 //   parts (its children) with its text and box.
+// - `lastSamples`: each shown chart's last-sample label: its words, the
+//   moment it says (`data-said`, ms), its box and the plot's [left, right].
+// - `alertRows`: each open alert's row (`ul.rows.alerts > li`): its name,
+//   its content height and the height of one line of its text, px.
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -305,7 +311,40 @@ function measure(slack) {
     scroll: nav.scrollWidth,
     parts: [...nav.children].filter(visible).map((part) => ({ text: part.textContent.trim(), rect: box(part) })),
   }));
-  return { overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers };
+  // Each chart's last-sample label (where a series stopped before the
+  // chart's end): its box, its words, the moment it stands for, and the
+  // plot's left and right edges (where its gridlines run).
+  const lastSamples = [...document.querySelectorAll("svg.chart")]
+    .filter((svg) => svg.checkVisibility())
+    .flatMap((svg) => {
+      const label = svg.querySelector("text[data-last-sample]");
+      if (!label || !visible(label)) return [];
+      const grid = [...svg.querySelectorAll("line.grid")].map(box);
+      return [{
+        text: label.textContent.replace(/\s+/g, " ").trim(),
+        ms: Number(label.getAttribute("data-said")),
+        rect: box(label),
+        plot: [Math.min(...grid.map((r) => r[0])), Math.max(...grid.map((r) => r[2]))],
+      }];
+    });
+  // The status page's open alerts: each row's content height and line
+  // height (px), and its name.
+  const alertRows = [...document.querySelectorAll("ul.rows.alerts > li")].filter(visible).map((li) => {
+    const style = getComputedStyle(li);
+    const probe = document.createElement("span");
+    probe.textContent = "x";
+    probe.style.whiteSpace = "pre";
+    li.append(probe);
+    const line = probe.getBoundingClientRect().height;
+    probe.remove();
+    const r = li.getBoundingClientRect();
+    const height =
+      r.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) -
+      parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth);
+    const name = li.querySelector(".name");
+    return { name: (name || li).textContent.replace(/\s+/g, " ").trim(), height, line };
+  });
+  return { overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples, alertRows };
 }
 
 // The chart's point readout, probed as a reader uses it: for each time asked
@@ -577,7 +616,25 @@ async function touch(send, evaluate) {
     const during = await settled();
     await finger("touchEnd", null);
     const drag = { t: to.t, at: [to.x, to.y], during, after: await settled() };
-    return { taps, drag };
+    // A scroll that starts on the chart: the label put away first, then a
+    // finger down on a point and up the screen, a frame after each move.
+    // The browser takes it as the page's scroll (a pointercancel), and the
+    // label must not stay behind: a phone has no Escape, and the chart
+    // never had focus for a tap elsewhere to take away.
+    await evaluate(
+      `(() => { for (const svg of document.querySelectorAll("svg.chart")) svg.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); })()`,
+    );
+    const top = await evaluate(`(${touchTargets.toString()})()`);
+    const start = top[Math.round((top.length - 1) / 2)];
+    const before = await evaluate("window.scrollY");
+    await finger("touchStart", start);
+    for (let step = 1; step <= 10; step++) {
+      await finger("touchMove", { x: start.x, y: start.y - 20 * step });
+      await settled();
+    }
+    await finger("touchEnd", null);
+    const scrolled = { by: (await evaluate("window.scrollY")) - before, ...(await settled()) };
+    return { taps, drag, scrolled };
   } finally {
     await send("Emulation.setTouchEmulationEnabled", { enabled: false });
     await evaluate(

@@ -273,7 +273,20 @@ def run(tmp_path_factory) -> dict:
         for p in board.by_path:
             if p.count("/") > 2:
                 alerts.setdefault(p.split("/")[2], p)
-        paths = ["/", *checks, *alerts.values()]
+        # Two pages more, for the last-sample label at both ends of a plot:
+        # slow on the long label, open since the story and sampled 30 s
+        # before the log's newest sample (its label at the plot's right
+        # edge), and hot on b, quiet since the story's day (its label near
+        # the left edge, on another day than the page's).
+        extra = [
+            alert_href(a["check"], a["evidence"]["group_key"], a["evidence"]["opened"]["lsn"])
+            for a in board.alerts
+            if a["evidence"]["closed"] is None
+            and (a["check"], a["evidence"]["group"]["host"])
+            in (("slow", LONG["host"]), ("hot", "b"))
+        ]
+        assert len(extra) == 2, extra
+        paths = ["/", *checks, *alerts.values(), *extra]
         evidence = {}
         for alert in board.alerts:
             found = alert["evidence"]
@@ -1183,8 +1196,9 @@ def test_a_moment_off_the_day_of_the_pages_facts_says_its_day(run):
 
 
 def test_every_check_pages_lists_have_a_pager_that_fits(laid_out):
-    """The series and the episodes each have their pager, always (`page 1
-    of 1` with one page): inside its section and the screen, its content
+    """The series, the episodes and the facts each have their pager, always
+    (`page 1 of 1` with one page), and the definitions none: inside its
+    section and the screen, its content
     no wider than it, its parts side by side or wrapped, never over each
     other."""
     found, seen = [], 0
@@ -1193,7 +1207,7 @@ def test_every_check_pages_lists_have_a_pager_that_fits(laid_out):
             continue
         where = (m["path"], m["zone"], m["width"])
         sections = sorted(p["section"] for p in m["pagers"])
-        if sections != ["episodes", "series"]:
+        if sections != ["audit", "episodes", "series"]:
             found.append((*where, "pagers in", sections))
             continue
         for p in m["pagers"]:
@@ -1211,3 +1225,81 @@ def test_every_check_pages_lists_have_a_pager_that_fits(laid_out):
             seen += 1
     assert not found, "\n".join(map(str, found[:40]))
     assert seen
+
+
+def test_a_scroll_that_starts_on_the_chart_leaves_no_label(run):
+    """A finger that lands on the chart and moves up the screen scrolls the
+    page (the browser cancels the pointer): no label is left on screen,
+    where nothing a finger does would take it away."""
+    found, seen = [], 0
+    for m in run["measured"]:
+        if "touch" not in m:
+            continue
+        scrolled = m["touch"]["scrolled"]
+        where = (m["path"], m["width"])
+        if scrolled["by"] <= 0:
+            found.append((*where, "the page did not scroll", scrolled))
+        elif scrolled["dot"] is not None or scrolled["label"] is not None:
+            found.append((*where, "still shown after the scroll", scrolled))
+        seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
+
+
+def test_the_last_sample_label_stays_inside_the_plot_in_any_zone(run):
+    """Said again in the reader's zone (`UTC+14:00` is the widest label) and
+    with its day where it has one, at the plot's right edge (a series that
+    stops just before the chart's end) and its left: inside the plot."""
+    found, seen, paths = [], 0, set()
+    for m in run["measured"]:
+        for label in m["lastSamples"]:
+            left, right = label["plot"]
+            if label["rect"][0] < left - 0.5 or label["rect"][2] > right + 0.5:
+                where = (m["path"], m["zone"], m["width"], label["text"])
+                found.append((*where, label["rect"][::2], "outside", label["plot"]))
+            seen += 1
+            paths.add(m["path"])
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen and any("/slow/" in p for p in paths), sorted(paths)
+
+
+def test_the_last_sample_label_says_its_day_off_the_pages_day(run):
+    """The m1 rule, no exemption: a last sample on another day than the
+    page's "as of" fact (the board's newest sample) says its day."""
+    newest = max(at for samples in run["written"].values() for at, _ in samples)
+    found, seen = [], 0
+    for m in run["measured"]:
+        zone = zone_of(m["zone"])
+        page_day = datetime.fromtimestamp(newest / 1000, zone).date()
+        for label in m["lastSamples"]:
+            day = datetime.fromtimestamp(label["ms"] / 1000, zone).date()
+            if day == page_day:
+                continue
+            if f"{day:%Y-%m-%d}" not in label["text"]:
+                found.append((m["path"], m["zone"], label["text"], "lacks its day", f"{day}"))
+            seen += 1
+    assert not found, "\n".join(map(str, sorted(set(found))[:40]))
+    assert seen, "no last sample off the page's day"
+
+
+SHORT_NAME = 40
+"""Characters: an open alert's name that a wide screen holds on one line."""
+
+
+def test_an_open_alert_with_a_short_name_is_two_lines_at_most_on_a_wide_screen(run):
+    """From 1440 px the status page has room: an open alert's row, its since
+    included, takes at most two lines (it took five, its dated since
+    wrapped to three, beside an empty half of the page)."""
+    found, seen = [], 0
+    for m in run["measured"]:
+        if m["path"] != "/" or m["width"] < 1440:
+            continue
+        for row in m["alertRows"]:
+            if len(row["name"]) > SHORT_NAME:
+                continue
+            lines = row["height"] / row["line"]
+            if lines > 2.25:
+                found.append((m["zone"], m["width"], row["name"], f"{lines:.1f} lines"))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen, "no open alert with a short name"
