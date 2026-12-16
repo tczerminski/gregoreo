@@ -1,7 +1,7 @@
 """The audit log: `audit.log`, every domain fact but raw data, kept past retention
 (docs/adr/0031).
 
-Layout: AUDIT_HEADER(log id), then AUDIT records. Each store write that
+Layout: AUDIT_HEADER(FORMAT_VERSION u8 | log id), then AUDIT records. Each store write that
 made something auditable (a batch, a delivery round, a drop, a retention
 pass, recovery's catch-up) is one *write*: its entries, each
 SOURCE_LSN u64 | KIND u8 | LENGTH u32 | body, one after the other, as one
@@ -124,6 +124,16 @@ from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE, WalCorrupted
 
 AUDIT = "audit.log"
 LOG_ID_SIZE = 16  # as tenant_log.LOG_ID_SIZE; not imported: tenant_log imports this
+# The audit's own format number, first in its header, as a `.col` begins
+# with its own (docs/adr/0031, "Amendment: a format number"). Why the audit
+# has one, not only the snapshot: `query` reads audit.log alone, and a start
+# scans the audit before it reaches a snapshot, so an older audit would
+# otherwise be refused as damage (an entry the newer rules forbid) rather
+# than by its format. 1: the first numbered format, the one where an alert
+# transition caused by a sample follows that sample's phase entries (kind
+# 13). Bumped with any change a reader of the previous one would misread;
+# no reader of an older number is kept (docs/adr/0042).
+AUDIT_FORMAT_VERSION = 1
 
 
 class AuditKind(IntEnum):
@@ -147,6 +157,7 @@ class AuditKind(IntEnum):
 
 
 _FLAG = struct.Struct("<B")  # 0: the write ends in this record; 1: it goes on
+_FORMAT = struct.Struct("<B")  # the header's FORMAT_VERSION
 _ENTRY = struct.Struct("<QBI")  # SOURCE_LSN|KIND|LENGTH, then LENGTH bytes of body
 # The stream bytes one record holds: every record of a write but its last
 # has exactly this many, so the cut is canonical and a decoder refuses any other.
@@ -567,16 +578,23 @@ def decode_audit_record(payload: bytes) -> tuple[bool, bytes]:
 def encode_audit_header(log_id: bytes) -> bytes:
     if len(log_id) != LOG_ID_SIZE:
         raise ValueError("log id of the wrong size")
-    return log_id
+    return _FORMAT.pack(AUDIT_FORMAT_VERSION) + log_id
 
 
 def decode_audit_header(rtype: int, payload: bytes) -> bytes:
-    """The log id an AUDIT_HEADER holds; WalCorrupted for anything else."""
+    """The log id an AUDIT_HEADER holds; WalCorrupted for anything else, an
+    audit format version other than AUDIT_FORMAT_VERSION included."""
     if rtype != RecordType.AUDIT_HEADER:
         raise WalCorrupted("audit log does not begin with a header")
-    if len(payload) != LOG_ID_SIZE:
+    if len(payload) == LOG_ID_SIZE:
+        # The log id alone: the header of an audit from before the number.
+        raise WalCorrupted("audit header without an audit format version: an older format")
+    if len(payload) != _FORMAT.size + LOG_ID_SIZE:
         raise WalCorrupted("bad audit header")
-    return payload
+    (version,) = _FORMAT.unpack_from(payload)
+    if version != AUDIT_FORMAT_VERSION:
+        raise WalCorrupted(f"unknown audit format version {version}")
+    return payload[_FORMAT.size :]
 
 
 class AuditLog:

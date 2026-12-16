@@ -170,13 +170,17 @@ class CanonicalOrder:
     never writes what it would refuse to read.
 
     The canonical order inside a unit: the sample, then its decisions by
-    check identity `(check, version)` strictly ascending (as Python orders
-    `str`: by code point, the same as UTF-8 byte order); for one identity
-    the phase change, then its alert change if the alert moved. Why fixed: a
-    check decides its own order, the store visits checks in its own, and
-    without one order the same decisions could be written as different
-    bytes, and a replay that compares recorded with recomputed decisions
-    would have to sort first. The order starts again at each sample.
+    check identity as one string, `check@version`, strictly ascending (as
+    Python orders `str`: by code point, the same as UTF-8 byte order); for
+    one identity the phase change, then its alert change if the alert
+    moved. Why fixed: a check decides its own order, the store visits checks
+    in its own, and without one order the same decisions could be written
+    as different bytes, and a replay that compares recorded with recomputed
+    decisions would have to sort first. The order starts again at each
+    sample. Why the string, not the tuple `(check, version)`: the audit
+    orders by the string, and the two differ for names one of which extends
+    the other (`"a" < "a-b"`, but `"a-b@…" < "a@…"`, since `-` sorts before
+    `@`). One order is one rule and one comparator in every reader.
 
     Each refusal and the record no unit holds that it stops:
     - a decision not directly after its sample or another decision of it
@@ -221,13 +225,13 @@ class CanonicalOrder:
                 return None
 
     def _check_order(self, event: Decision) -> None:
-        identity, last = (event.check, event.version), self._last
+        identity, last = f"{event.check}@{event.version}", self._last
         if isinstance(event, SeriesPhaseChanged):
-            if last is not None and identity <= (last.check, last.version):
+            if last is not None and identity <= f"{last.check}@{last.version}":
                 self._fail("decision identities not ascending")
         elif not (
             isinstance(last, SeriesPhaseChanged)
-            and (last.check, last.version) == identity
+            and f"{last.check}@{last.version}" == identity
             and CROSSING.get(last.edge) == (event.from_state, event.to_state)
         ):
             self._fail("an alert change not after its phase change crossing FIRING")

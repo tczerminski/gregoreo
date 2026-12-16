@@ -13,6 +13,7 @@ from gregoreo.application.deciding import (
     closings,
     compared,
     inert,
+    is_observer,
     mismatched,
     wants,
 )
@@ -659,9 +660,13 @@ class TimeSeriesStore:
                 cause = DecidingSample(labels, sample.sample.value)
                 facts[pending] = replace(facts[pending], sample=cause)
                 pending = None
-            # What the audit holds already (or there is none): not kept. An
-            # entry past audited_to whose cause is not, AuditLog.append skips.
-            if audited_to is None or entry.lsn <= audited_to:
+            # What the audit holds already (or there is none): not kept. By
+            # the cause: a decision is audited at its sample's LSN, so one
+            # past audited_to whose sample is at it is held already.
+            if (
+                audited_to is None
+                or (entry.lsn if entry.cause is None else entry.cause) <= audited_to
+            ):
                 self._made = []
         # The starts no entry reached: a segment holding no event yet (the
         # newest, right after a roll) is still one live rolled into.
@@ -1744,14 +1749,18 @@ class TimeSeriesStore:
             match entry.event:
                 case SampleAppended(series_id, _) if series_id not in wanted:
                     continue
-                case Delivered() | HaLeaderChanged() | HaConfigApplied() if _is_observer(
-                    projection
-                ):
+                case Delivered() | HaLeaderChanged() | HaConfigApplied() if is_observer(projection):
                     continue  # as live: these go to plain projections only
-                case CheckQuarantined() | DeliveryFailing() | DeliveryRestored() if _is_observer(
-                    projection
-                ) or isinstance(projection, Check):
+                case (
+                    CheckQuarantined()
+                    | DeliveryFailing()
+                    | DeliveryRestored()
+                    | SeriesPhaseChanged()
+                    | AlertChanged()
+                ) if is_observer(projection) or isinstance(projection, Check):
                     continue  # as live: to plain projections only, never to a check
+                case SeriesPhaseChanged() | AlertChanged() if inert(entry, self._quarantined):  # type: ignore[arg-type]
+                    continue  # as live: an inert decision goes to no projection
             try:
                 projection.apply(entry)
                 match entry.event:
@@ -1868,7 +1877,7 @@ class TimeSeriesStore:
                 # series and went to that series' observers too). Sending it
                 # to all would undo routing: every check touched, so drained,
                 # after every round (docs/adr/0011).
-                self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
+                self._apply_to(entry, [p for p in self._projections if not is_observer(p)])
             case SeriesDropped(series_ids):
                 # The registry forgot them (it ran first), so no sample of
                 # them can come; their routes go too, or churn would grow
@@ -1891,7 +1900,7 @@ class TimeSeriesStore:
                 # one series per pair), and touching every check at every
                 # leader change would drain them all for nothing.
                 self._ha.apply(entry.event)
-                self._apply_to(entry, [p for p in self._projections if not _is_observer(p)])
+                self._apply_to(entry, [p for p in self._projections if not is_observer(p)])
             case CheckQuarantined() | DeliveryFailing() | DeliveryRestored():
                 # Live, every fact is written by _record, which applied it to
                 # Problems already, at its append: once is all. On replay, a
@@ -1944,9 +1953,7 @@ class TimeSeriesStore:
         # One list for both cases in _dispatch, so they can't drift apart.
         # Checks are excluded by id as well, not only as Observers: every
         # check is one today, but "never to a check" should not rest on that.
-        return [
-            p for p in self._projections if not _is_observer(p) and id(p) not in self._check_ids
-        ]
+        return [p for p in self._projections if not is_observer(p) and id(p) not in self._check_ids]
 
     def _apply_to(self, entry: Recorded[DomainEvent], projections: list[Projection]) -> None:
         for projection in projections:
@@ -2442,7 +2449,3 @@ def _cause(
         case SampleAppended(series_id, sample):
             return QuarantineCause(labels_of(series_id), sample.timestamp, sample.value, entry.lsn)
     return None
-
-
-def _is_observer(projection: Projection) -> bool:
-    return getattr(projection, "observes", None) is not None

@@ -21,6 +21,18 @@ from gregoreo.domain.checks.phases import (
 )
 from gregoreo.domain.series import Sample, SeriesId
 
+# Why a number for what `evaluate` decides, kept in the definition: a
+# check's version is a hash of its parameters, so a release that changes
+# what `evaluate` decides for the same parameters would leave every version
+# as it was. Each check would then meet its own recorded decisions on
+# replay, differ, and be quarantined for a DecisionMismatch: with one check
+# type, the whole fleet at once, with no way back but removing and re-adding
+# each check. Bumping this number instead changes every threshold check's
+# identity: each warms up and is announced as a new check (docs/adr/0056).
+# Bump it with any change to what `evaluate` or the phase machine decides;
+# a change that decides the same (a refactor, a comment) keeps it.
+EVALUATION_SEMANTICS = 1
+
 _PUBLIC = {
     ThresholdPhase.OK: CheckState.OK,
     ThresholdPhase.PENDING: CheckState.PENDING,
@@ -154,6 +166,9 @@ class ThresholdCheck(SeriesCheck[ThresholdState]):
     def definition(self) -> dict[str, object]:
         return {
             "type": "threshold",
+            # Read here, not when the check is built: the definition is what
+            # the running release decides.
+            "semantics": EVALUATION_SEMANTICS,
             "name": self.name,
             "matcher": dict(self._matcher),
             # float(): 1 and 1.0 are the same threshold but different JSON.

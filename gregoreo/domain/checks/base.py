@@ -354,10 +354,12 @@ class SeriesCheck[S: SeriesState](ABC):
         """The lifecycle edge a sample (`after` its state) or a drop (`after`
         and `sample` None) made a series take, or None.
 
-        Not abstract: a check type without a phase machine records only its
-        alert changes. Options were an abstract method every check type must
-        write (a two-state type would invent phases it doesn't have) or this
-        default, which ThresholdCheck, the one check type, overrides.
+        Not abstract: ThresholdCheck, the one check type, overrides it.
+        Options were an abstract method every check type must write (a
+        two-state type would invent phases it doesn't have) or this default.
+        Cost: a type that keeps it can't record an alert change either. The
+        log holds one only right after a phase change crossing FIRING, so
+        the encoder refuses its sample (docs/adr/0049).
         """
         return None
 

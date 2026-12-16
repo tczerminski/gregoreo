@@ -37,9 +37,10 @@ class Deciding:
     routes its samples too) keeps the tentative route the applied one.
 
     Per sample the decisions come in the canonical order the log refuses
-    any other in (decision_codec.CanonicalOrder): by `(check, version)`,
-    each check's own in the order it decided them. Sorted here, not in the
-    store's projection order: the config's order must not change the bytes.
+    any other in (decision_codec.CanonicalOrder): by identity, the string
+    `check@version`, each check's own in the order it decided them. Sorted
+    here, not in the store's projection order: the config's order must not
+    change the bytes.
 
     A check whose `decide` raises is silent for the rest of the batch: its
     overlay may be half written, and undoing a unit of a check no longer
@@ -95,7 +96,7 @@ class Deciding:
                             self._raised.setdefault(event, []).append((check, error))
                             continue
                         undo.append(batch)
-                        by_identity.append(((check.name, check.version), decisions))
+                        by_identity.append((check.identity, decisions))
         self._last = (defined, appended, undo)
         return [d for _, decisions in sorted(by_identity, key=lambda p: p[0]) for d in decisions]
 
@@ -143,6 +144,11 @@ def wants(projection: Projection, labels: Labels) -> bool:
     # runs for each projection on each new series (9,000 at once in a spike).
     observes = getattr(projection, "observes", None)
     return observes is None or observes(labels)
+
+
+def is_observer(projection: Projection) -> bool:
+    """Whether the projection declares the series it wants (an Observer)."""
+    return getattr(projection, "observes", None) is not None
 
 
 @dataclass(frozen=True)
@@ -373,9 +379,8 @@ def audit_order(facts: Sequence[Audited], decisions: Sequence[Notification]) -> 
 
 
 def _audit_key(audited: Audited) -> tuple:
-    # By identity as a string, `check@version`, as the scanner ranks: not the
-    # WAL's `(check, version)` order, which differs for names one of which
-    # extends the other ("a" and "a-b"), so the audit would be refused.
+    # By identity as a string, `check@version`, as the scanner ranks and as
+    # the WAL orders a sample's decisions (decision_codec.CanonicalOrder).
     match event := audited.event:
         case CheckRemoved():
             return (audited.lsn, 1, 0, f"{event.check}@{event.version}")

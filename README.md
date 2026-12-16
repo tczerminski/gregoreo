@@ -227,18 +227,18 @@ uv run python -m gregoreo explain cpu_high --data data --config config --group e
 
 ```
 alert cpu_high{}, opened at LSN 275, open
-identity    cpu_high@b49bfe4c4e84064d
+identity    cpu_high@8b615c7d2c33f3ed
 group key   e3b0c44298fc1c14
 audit       read to LSN 300
 opened      LSN 275, data time 2026-12-14T13:36:22.000Z, by sample cpu{host="a"} = 0.95
-            under cpu_high@b49bfe4c4e84064d: {"type": "threshold", "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
+            under cpu_high@8b615c7d2c33f3ed: {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 closed      not yet
 blocked     decisions at LSN 275 wait behind the failing delivery (derived from the fact at LSN 300)
 definitions
-  cpu_high@b49bfe4c4e84064d  {"type": "threshold", "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
+  cpu_high@8b615c7d2c33f3ed  {"type": "threshold", "semantics": 1, "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
 facts
-  LSN 275  transition (cause)  data time 2026-12-14T13:36:22.000Z  identity="cpu_high@b49bfe4c4e84064d" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1797255382000}] drop=null
-  LSN 300  delivery_failing (cause)  wall time 2026-12-14T13:36:22.162Z  notification={"identity": "cpu_high@b49bfe4c4e84064d", "group": {}, "lsn": 275} error="NotifierUnavailable: no notifier is configured"
+  LSN 275  transition (cause)  data time 2026-12-14T13:36:22.000Z  identity="cpu_high@8b615c7d2c33f3ed" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1797255382000}] drop=null
+  LSN 300  delivery_failing (cause)  wall time 2026-12-14T13:36:22.162Z  notification={"identity": "cpu_high@8b615c7d2c33f3ed", "group": {}, "lsn": 275} error="NotifierUnavailable: no notifier is configured"
 deliveries  none
 pending     recorded from the next release
 ```

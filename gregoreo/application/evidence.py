@@ -25,8 +25,8 @@ answer and its first fact:
     {
       "lsn": 644,
       "check": "hot",
-      "version": "7f64dff54d058d02",
-      "identity": "hot@7f64dff54d058d02",
+      "version": "fd981b52d3db3b2d",
+      "identity": "hot@fd981b52d3db3b2d",
       ...
       "facts": [
         {
@@ -36,10 +36,10 @@ answer and its first fact:
           "clock": "data",
           "role": "cause",
           "position": {
-            "offset": 100,
+            "offset": 101,
             "index": 1
           },
-          "identity": "hot@7f64dff54d058d02",
+          "identity": "hot@fd981b52d3db3b2d",
           "from": "ok",
           "to": "firing",
           ...
