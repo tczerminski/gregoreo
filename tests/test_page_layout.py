@@ -269,15 +269,24 @@ def _outside_groups(node: Node) -> bool:
     return "columns" not in node.classes() and not node.inside(lambda n: "columns" in n.classes())
 
 
-def test_the_board_puts_checks_and_open_alerts_beside_the_timeline(board):  # noqa: F811
-    """One group of two columns: the checks and the open alerts, then the
-    shard timeline. The problem banners stay above it, the whole width:
-    impact first."""
+def test_the_board_puts_problems_then_open_alerts_then_checks_beside_the_timeline(
+    board,  # noqa: F811
+):
+    """Impact first: the problem banners, then the open alerts, each the
+    whole width (an open alert's row has room for its name and since on
+    one line), then one group of two columns: the checks, then the shard
+    timeline."""
     main = main_of(tree(board.status_html))
     columns = one(_groups(main), ".columns groups")
-    assert [_sections(c) for c in columns] == [["checks", "open-alerts"], ["timeline"]]
-    for ident in ("problems", "reader-problem"):
+    assert [_sections(c) for c in columns] == [["checks"], ["timeline"]]
+    for ident in ("problems", "reader-problem", "open-alerts"):
         assert _outside_groups(main.by_id(ident)), ident
+    order = [
+        n.attrs.get("id")
+        for n in main.walk()
+        if n.attrs.get("id") in ("problems", "open-alerts", "checks", "timeline")
+    ]
+    assert order == ["problems", "open-alerts", "checks", "timeline"], order
 
 
 def test_a_check_page_puts_definitions_and_facts_beside_series_and_episodes(board):  # noqa: F811

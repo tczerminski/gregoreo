@@ -259,18 +259,6 @@ def _placed(cells: list[Node], tracks: int, screen: int) -> list[tuple[Node, int
     return out
 
 
-def _column_width(section: Node, screen: int) -> float:
-    """The width of the `.column` that holds `section`, in its `.columns` group."""
-    column = next(n for n in section.ancestors() if "column" in n.classes())
-    group = column.parent
-    template = _cascaded(group, "grid-template-columns", screen)
-    least = _px(_intrinsic_min(template), CONTENT[screen])
-    gap = _gap(group, screen)
-    fit = max(1, int((CONTENT[screen] + gap) // (least + gap)))
-    count = min(fit, len([c for c in group.children if isinstance(c, Node)]))
-    return (CONTENT[screen] - gap * (count - 1)) / count
-
-
 def _open_alerts_at(tmp_path) -> dict[str, str]:
     """The status page with hot open on host a, rendered as each duration of
     firing is reached: a sample over the threshold at each, the newest the
@@ -292,14 +280,17 @@ def _open_alerts_at(tmp_path) -> dict[str, str]:
 def test_an_open_alerts_row_fits_its_cells_however_long_it_has_fired(tmp_path):
     """Time-lapse: the board as the alert reaches 1 s, 1 h, 3 d and 400 d of
     firing. At each screen, each cell of its row holds every piece that may
-    not wrap inside its track, and the row's tracks fit its column."""
+    not wrap inside its track, and the row's tracks fit `main`'s width: the
+    open alerts span the page, under the problems and above the checks and
+    the timeline, in no column."""
     for name, html in _open_alerts_at(tmp_path).items():
         section = tree(html).by_id("open-alerts")
+        assert not any("column" in n.classes() for n in section.ancestors()), name
         [row] = [n for n in section.walk() if "row" in n.classes()]
         assert "so far" in row.text(), (name, row.text())
         cells = [c for c in row.children if isinstance(c, Node)]
         for screen in SCREENS:
-            available = _column_width(section, screen)
+            available = CONTENT[screen]
             widths = track_widths(row, cells, available, screen)
             gap = _gap(row, screen)
             assert sum(widths) + gap * (len(widths) - 1) <= available + EPS, (name, screen, widths)
