@@ -966,17 +966,20 @@ the page's size.
   is capped only past 2400 px, centred, where lines that long no longer read as one; a cap of 1200 px
   left 700 px of a 1920 px screen empty. A column is `min-width: 0`, so a
   long line in a `<pre>` scrolls inside it instead of widening the page.
-  An open alert's duration has a track of its own width (`max-content`):
+  An open alert's duration has a track as wide as its text (`max-content`):
   a fixed 10em held "firing 5s" and not "firing 20h 47m data so far".
-  The series and the episodes go further: each list is one grid and its
+  The open alerts, the series and the episodes are each one grid whose
   rows take its columns (`subgrid`), so a state, a time with its zone or
   a duration gets a column as wide as its widest cell and still lines up
   across the rows, the series' strips at one x on their shared axis;
-  fixed em tracks ran over with "UTC+01:00" and long durations.
+  fixed em tracks either ran over with "UTC+01:00" and long durations
+  or, wide enough for those, wasted room in every list.
   The path, the page's heading, is fluid too: `clamp(16px, 0.75rem +
   1.2vw, 22px)`, a crumb is never wider than its line, the h1's time and
   badges wrap, and a cut group and an h1 after a separator leave room
-  for it (a lone h1 is not capped: it has no separator to leave room for), so no crumb is wider than a 320 px phone's line; at a fixed
+  for it: exactly `1ch` and its margin, as "›" is one advance of the
+  monospace font. A lone h1 is not capped, having no separator to leave
+  room for. So no crumb is wider than a 320 px phone's line; at a fixed
   22 px the h1's time and badge ran 20 px past a phone's screen.
   Options were fixed breakpoints per layout (a width between them either
   cramped or half empty) or this. The cost: how many columns a screen

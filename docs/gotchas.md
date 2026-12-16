@@ -1702,15 +1702,18 @@ test here, and to the Rust port, which is tested against this version.
 
 - **What happens:** each row of a list is its own grid, so a `max-content`
   track is as wide as that row's cell, and the next column starts at a
-  different x in every row. The series and the episodes lists are
-  therefore grids themselves, and their rows take the list's columns
+  different x in every row. The open alerts, the series and the episodes
+  lists are therefore grids themselves, and their rows take the list's columns
   (`grid-template-columns: subgrid`): a column is as wide as its widest
   cell across the rows, and the series' strips start at one x.
 - **The catch:** a run's episodes sit inside its `<details>`, not in the
   list's grid, so a subgrid there would have no grid to take columns
   from; those rows size their own columns.
-- **Why not a wider em:** a time with its zone ("02:12:48 UTC+01:00
-  data") and a duration ("firing 6m 30s data so far not sent ✗") have no
-  widest form worth guessing; each fixed width tried ran over one of them.
+- **Why not a wider em:** the texts in one column vary from "45s data"
+  to "400d 0h data", and a time's zone suffix from "UTC" to "UTC+14:00".
+  The fixed 8em and 10em tracks ran over ("10m 30s data", "firing 6m 30s
+  data so far not sent ✗"); 9em, 16em and 18em held every text the test
+  board writes but left a column wider than its widest cell, room taken
+  from the name and the strip. `max-content` needs no guess either way.
 - **Where:** `gregoreo/infrastructure/static/shard.css` (the wide screen's
   rows), checked by `tests/test_page_boxes.py` in a browser.

@@ -248,8 +248,7 @@ figure.marble figcaption { display: flex; gap: 12px; align-items: center; color:
    here, so it is no crumb's text. The path wraps between crumbs, never
    inside one; a crumb is never wider than its line, and a group too long
    for a line (a hostile 200-character label) is cut short, whole in its
-   title, with room left for the separator before it (2ch: "›" and its 8 px
-   margin). */
+   title, with room left for the separator before it (see the h1's cap). */
 nav[aria-label="breadcrumb"] { margin: 8px 0 24px; }
 .crumbs {
   display: flex;
@@ -261,17 +260,25 @@ nav[aria-label="breadcrumb"] { margin: 8px 0 24px; }
 .crumbs li { white-space: nowrap; max-width: 100%; }
 .crumbs li + li::before { content: "›"; color: var(--muted); margin-right: 8px; }
 .crumbs a { color: var(--muted); display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; }
-.crumbs .group { display: inline-block; max-width: calc(100% - 2ch); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.crumbs .group { display: inline-block; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 /* The h1, the last crumb, is a shrink-to-fit box (inline-flex): where its
    content does not fit, a browser makes it as wide as its crumb, though it
-   starts after the separator, so it ran 17.6 px past a 320 px phone. Capped
-   at its crumb less the separator, its time and badges wrap inside it. Only
-   after a separator: a lone h1 ("status") has none to leave room for, and a
-   cap there cut its own text. The room left is the separator's: its 8 px
-   margin and its "›" (0.44em in Chrome's system-ui, so 0.6em covers it).
-   A cap of 2ch on every h1 wrapped a check's badge under its name on a
-   1440 px screen; this one, measured there, leaves the h1 on one line. */
-.crumbs li + li h1 { max-width: calc(100% - 0.6em - 8px); }
+   starts after the separator, so it ran 17.6 px past a 320 px phone. The
+   group, cut with an ellipsis, has the same box. Each is capped at its
+   crumb less the separator, so the h1's time and badges wrap inside it and
+   a long group is cut; only after a separator, as a lone h1 ("status") has
+   none to leave room for, and a cap there cut its own text.
+   The cap leaves exactly the separator: its 8 px margin and its "›". The
+   page's font is monospace (ui-monospace, Menlo, Consolas, monospace), so
+   "›" is one advance, which is what 1ch measures (the advance of "0"), in
+   whichever font of the stack is used. The crumb's own width is the
+   separator plus its content (a percentage max-width is ignored when a
+   box sizes to its content), so where the line has room the cap equals the
+   content: no slack either way. A cap of any other size breaks one side:
+   2ch cut "host=e" to "host…" and wrapped a check's badge under its name
+   on a 1440 px screen; 0.6em matched macOS' monospace "›" (0.602em) but
+   wrapped the path in Consolas (0.55em); no cap ran past a 320 px phone. */
+.crumbs li + li h1, .crumbs li + li .group { max-width: calc(100% - 1ch - 8px); }
 /* A pointer target: at least 24 px high (WCAG 2.2, target size). */
 summary { min-height: 24px; }
 
@@ -328,25 +335,25 @@ button {
   /* 24 px at 720 px, then 2.5 % of the screen: 48 px at 1920 px and wider. */
   body { padding: 14px clamp(24px, 2.5vw, 48px); }
   .rows.checks .row { grid-template-columns: minmax(0, 14em) 10em minmax(0, 1fr) 10em; }
-  /* An alert's since cell, as wide as its one-line duration: "firing 400d 0h
-     data so far" outgrew a fixed 10em and ran over "sent ✓". */
-  .rows.alerts .row { grid-template-columns: minmax(0, 1fr) 8em minmax(0, 14em) max-content 8em; }
-  /* The series and the episodes: each list is one grid and its rows take
+  /* The open alerts, the series and the episodes: each list is one grid
+     and its rows take
      its columns (subgrid), so a column holding variable text (a state
      badge, a time with its zone, a duration) is as wide as its widest cell
      (max-content) and still lines up across the rows. Fixed em widths ran
      over: "10m 30s data" past 8em, "02:12:48 UTC+01:00 data" past 130 px,
      "firing 6m 30s data so far not sent ✗" past 10em. Aligned columns
      matter most for the series: their strips share one time axis, so
-     every strip must start at one x. */
-  .rows.series, .rows.episodes { display: grid; column-gap: 12px; }
+     every strip must start at one x. An alert's since cell holds "firing
+     400d 0h data so far", which outgrew a fixed 10em and ran over "sent
+     ✓"; sized per row, it started the cells after it at another x. */
+  .rows.alerts, .rows.series, .rows.episodes { display: grid; column-gap: 12px; }
+  .rows.alerts { grid-template-columns: minmax(0, 1fr) 8em minmax(0, 14em) max-content 8em; }
   .rows.series { grid-template-columns: minmax(0, 14em) max-content max-content max-content minmax(0, 1fr); }
-  .rows.episodes { grid-template-columns: max-content minmax(0, 1fr) max-content max-content; }
-  .rows.series .row, .rows.episodes .row, .rows.episodes .run { grid-column: 1 / -1; }
-  .rows.series .row, .rows.episodes .row { grid-template-columns: subgrid; }
   /* A run's own episodes sit in its <details>, outside the list's grid:
-     there each row sizes its own columns. */
-  .rows.episodes .run .row { grid-template-columns: max-content minmax(0, 1fr) max-content max-content; }
+     there each row sizes its own columns, from the list's one track list. */
+  .rows.episodes, .rows.episodes .run .row { grid-template-columns: max-content minmax(0, 1fr) max-content max-content; }
+  .rows.alerts .row, .rows.series .row, .rows.episodes .row, .rows.episodes .run { grid-column: 1 / -1; }
+  .rows.alerts .row, .rows.series .row, .rows.episodes .row { grid-template-columns: subgrid; }
   .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
   .rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: auto; }
   .banner { grid-template-columns: minmax(0, 1fr) auto auto auto; }
