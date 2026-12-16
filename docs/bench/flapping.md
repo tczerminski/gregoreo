@@ -67,9 +67,14 @@ A phase entry is TYPE 1, BACK 2, SERIES_ID 8, FROM 1, TO 1, SINCE 8 and
 COUNT 4, then CHECK (2 + n) and VERSION (2 + 16). That is 45 + n bytes: 53
 for an 8-byte name, which is what the periodic and jittered runs measure.
 
-The 0.045 above 53 is the extra rolls. A store that writes its decisions
-fills its segments sooner, and each new segment begins with a header and
-a snapshot, which holds the check's section. In the random shape, each
+The 0.045 above 53 is what the store with the check writes once, not per
+edge. In the periodic run it is 679 B over 15000 edges:
+- its `ConfigApplied` record, which defines the check;
+- an extra roll: a store that writes its decisions fills its segments
+  sooner, and each new segment begins with a header and a snapshot;
+- the check's section in each snapshot.
+
+In the random shape, each
 `AlertChanged` adds its own entry, and its bytes are counted against the
 edges.
 
@@ -109,6 +114,9 @@ The other 18 bytes per edge are the record each audit write is framed in:
 a 17-byte header and a 1-byte continuation flag. Here every scrape is its
 own write and holds one edge. A write holding many edges pays the 18 bytes
 once.
+
+The last 0.005 B per edge is the audit entry of the check's
+`ConfigApplied`, 72 B, spread over the 15000 edges.
 
 In the random shape, the audit per edge also carries the `AlertChanged`
 transitions, which are audited too.

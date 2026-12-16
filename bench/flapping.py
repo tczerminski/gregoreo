@@ -1,7 +1,6 @@
 """What a flapping series costs in bytes: the log, the compacted segment, the audit.
 
-`python -m bench.flapping --series N --samples S [--data DIR] [--shape SHAPE]
-[--segment-size BYTES]`
+`python -m bench.flapping --series N --samples S [--data DIR] [--shape SHAPE]`
 
 Two stores on disk are fed the same samples, one write per scrape (every
 series' sample at one time, 15 s apart): one with a check that decides at
@@ -61,6 +60,7 @@ SHAPES = ("periodic", "jittered", "random")
 STEP_MS = 15_000
 JITTER_MS = 2_000
 SEED = 7  # fixed: the same run prints the same bytes on any machine
+SEGMENT_SIZE = 512 << 10  # the default segment size: every published figure uses it
 
 
 def _check() -> ThresholdCheck:
@@ -90,14 +90,15 @@ def _scrapes(series: int, samples: int, shape: str):
         yield batch
 
 
-def _run(directory: Path, checks: list, series: int, samples: int, shape: str, size: int) -> dict:
+def _run(directory: Path, checks: list, series: int, samples: int, shape: str) -> dict:
     """Feed one store, then measure its files: segments, closed segments
     compacted, the audit, and the WAL's samples and edges per segment."""
     os.makedirs(directory)
     with DiskMedium(directory, base_of) as medium:
         # A fixed clock: the facts' wall times are the only clock reads, and
-        # their size doesn't depend on the value, but the bytes then repeat.
-        with TimeSeriesStore(TenantLog(medium, size), checks, clock=lambda: 0) as store:
+        # their size doesn't depend on the value, but the sizes then repeat.
+        # The bytes don't: each store gets a random log id.
+        with TimeSeriesStore(TenantLog(medium, SEGMENT_SIZE), checks, clock=lambda: 0) as store:
             for batch in _scrapes(series, samples, shape):
                 store.append_batch(batch)
         names = medium.names()
@@ -140,9 +141,9 @@ def _per(total: float, edges: int) -> dict:
     return {"per_edge": round(total / edges, 3), "per_flap": round(2 * total / edges, 3)}
 
 
-def measure(directory: Path, series: int, samples: int, shape: str, size: int) -> dict:
-    flapping = _run(directory / "with-check", [_check()], series, samples, shape, size)
-    quiet = _run(directory / "without-check", [], series, samples, shape, size)
+def measure(directory: Path, series: int, samples: int, shape: str) -> dict:
+    flapping = _run(directory / "with-check", [_check()], series, samples, shape)
+    quiet = _run(directory / "without-check", [], series, samples, shape)
     edges = flapping["edges"]
     col = None
     if flapping["closed_samples"] and quiet["closed_samples"]:
@@ -164,7 +165,7 @@ def measure(directory: Path, series: int, samples: int, shape: str, size: int) -
         "shape": shape,
         "series": series,
         "samples_per_series": samples,
-        "segment_size": size,
+        "segment_size": SEGMENT_SIZE,
         "edges": edges,
         "alert_changes": flapping["alert_changes"],
         "seg_bytes": {
@@ -189,13 +190,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--data", type=Path, help="where the two stores go (kept); a temporary directory if not"
     )
     parser.add_argument("--shape", choices=SHAPES, default="periodic")
-    parser.add_argument("--segment-size", type=int, default=512 << 10)
     args = parser.parse_args(argv)
     if args.data is not None:
-        report = measure(args.data, args.series, args.samples, args.shape, args.segment_size)
+        # A kept run never mixes with another: a directory that holds
+        # anything is refused before anything is written. An empty one, or
+        # one not there yet, is taken.
+        if args.data.is_dir() and any(args.data.iterdir()):
+            parser.error(f"--data {args.data} is not empty")
+        report = measure(args.data, args.series, args.samples, args.shape)
     else:
         with tempfile.TemporaryDirectory() as d:
-            report = measure(Path(d), args.series, args.samples, args.shape, args.segment_size)
+            report = measure(Path(d), args.series, args.samples, args.shape)
     json.dump(report, sys.stdout, indent=2)
     sys.stdout.write("\n")
 
