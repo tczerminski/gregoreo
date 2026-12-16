@@ -1746,3 +1746,18 @@ test here, and to the Rust port, which is tested against this version.
   and a test aiming at a vertex's x only passes.
 - **Where:** `readout` in `gregoreo/infrastructure/static/chart.js`;
   `tests/test_chart_js.py` aims at a vertex's x and y.
+
+### The point's label crossed a decision's word on a wide screen too
+
+- **What happens:** a decision's sample is where a reader points most,
+  and its word (`RESOLVED`, `FIRED`) is drawn right beside its dot, so a
+  label placed by a fixed rule (right and above) lay on that word even
+  at 1440 px, and on a phone over the y ticks and `> 0.9` as well. A halo
+  per glyph did not help: two texts crossing read as one smear.
+- **The fix:** the label lies on a backing in the panel's colour, inside
+  the plot, at the place beside the dot that covers the fewest other
+  texts and points of the line; only where every place covers a text are
+  those hidden while the label shows.
+- **Where:** `place` and `show` in `gregoreo/infrastructure/static/chart.js`;
+  `tests/test_page_boxes.py` checks that no other shown text crosses the
+  backing.

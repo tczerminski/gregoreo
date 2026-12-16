@@ -790,7 +790,8 @@ later (never back along the axis), and its title names that sample.
 **Point readout (`static/chart.js`, `[data-readout-dot]`,
 `[data-readout-label]`).** What the alert page's chart shows at the point
 pointed at or picked by the arrow keys: a dot on it in its series' colour
-and a label beside it, inside the chart and off the dot, saying its series
+and a label beside it on a backing (`[data-readout-backing]`), inside the
+plot and off the dot, saying its series
 (`data-series`), value and moment in the zone chosen, and at a decision's
 sample its transition, cause and LSN (the marker's `data-decision`).
 → [ADR 0045](adr/0045-query-process-and-explain.md), "The chart's point readout"

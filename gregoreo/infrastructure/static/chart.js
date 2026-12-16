@@ -14,7 +14,7 @@
 // alternative without a script) is a tooltip a reader waits a second for, one
 // point at a time, and none on a phone. Options were no readout (a reader
 // counts gridlines), a client chart library (a second renderer of the series,
-// and a dependency to vendor) or this: under two hundred lines over the
+// and a dependency to vendor) or this: some two hundred and fifty lines over the
 // server's SVG.
 "use strict";
 
@@ -22,8 +22,10 @@
 
 const LINE = 13; // the label's line height, px: its 11 px text and a gap
 const ASCENT = 10; // from a line's top to its baseline, px
-const MARGIN = 4; // the label's least distance from the chart's edges, px
-const GAP = 8; // from the dot's centre to the label: its 4 px radius and 4 more
+const PAD = 3; // the backing's margin around the label's text, px
+const GAP = 8; // from the dot's centre to the backing: its 4 px radius and 4 more
+const DOT = 5; // the dot's reach from its centre, px: its radius and stroke
+const NS = "http://www.w3.org/2000/svg";
 
 function vertices(svg) {
   // Every plotted point of the chart: its x and y in the SVG's own units,
@@ -64,90 +66,149 @@ function when(svg, t) {
 }
 
 function wrapped(texts, measure, room) {
-  // The label's lines, each cut to the room it has: a selector with a long
-  // label (a hostile one is 200 characters) breaks into lines, never runs
-  // past the chart. The page's font is monospace, so a line's length over
-  // its characters is every character's advance.
+  // The label's lines, at most `room` px wide, broken between words (a " · "
+  // or a space), never inside one; only a word longer than a line (a long
+  // selector: a hostile label is 200 characters) is cut, by its characters'
+  // advance (the page's font is monospace).
   const lines = [];
   for (const text of texts) {
-    const advance = measure(text) / text.length;
-    const fits = Math.max(Math.floor(room / advance), 1);
-    for (let i = 0; i < text.length; i += fits) lines.push(text.slice(i, i + fits));
+    let line = "";
+    for (let word of text.split(" ")) {
+      while (measure(word) > room) {
+        const fits = Math.max(Math.floor((room * word.length) / measure(word)), 1);
+        if (line) lines.push(line);
+        lines.push(word.slice(0, fits));
+        line = "";
+        word = word.slice(fits);
+      }
+      const longer = line ? line + " " + word : word;
+      if (line && measure(longer) > room) {
+        lines.push(line);
+        line = word;
+      } else {
+        line = longer;
+      }
+    }
+    if (line) lines.push(line);
   }
   return lines;
 }
 
-function place(at, size, box) {
-  // Where the label's box starts, px from the chart's left and top: beside
-  // the dot (right, else left near the right edge), above it, else below
-  // near the top. Where it is beside the dot it may lie at any height; a
-  // label wider than either side is centred on the dot and kept above or
-  // below it. Never on the dot, always inside the chart.
-  const clamp = (v, low, high) => Math.min(Math.max(v, low), high);
-  let left = at.x + GAP;
-  let beside = true;
-  if (left + size.w > box.w - MARGIN) left = at.x - GAP - size.w;
-  if (left < MARGIN) {
-    left = clamp(at.x - size.w / 2, MARGIN, box.w - MARGIN - size.w);
-    beside = false;
-  }
-  let top = at.y - GAP - size.h;
-  if (top < MARGIN) top = at.y + GAP;
-  if (top + size.h > box.h - MARGIN) {
-    // No room above nor below: beside the dot, any height clear of the
-    // edges; else the side with more room.
-    top = beside
-      ? clamp(at.y - size.h / 2, MARGIN, box.h - MARGIN - size.h)
-      : at.y > box.h / 2
-        ? MARGIN
-        : box.h - MARGIN - size.h;
-  }
-  return { left, top };
+function meets(p, q) {
+  return p.left < q.right && q.left < p.right && p.top < q.bottom && q.top < p.bottom;
 }
 
-function show(svg, point) {
+function place(at, size, plot, texts, points) {
+  // The backing's box, px from the chart's left and top: inside the plot,
+  // and of the four places beside the dot (right or left, above or below),
+  // the one that covers, in this order of weight, the dot (never, where
+  // any place can help it), the fewest other texts (a tick, `> 0.9`,
+  // RESOLVED: the label crossed RESOLVED even on a wide screen) and the
+  // fewest points of the line (the side away from it). Its score says
+  // which texts it covers: where every place covers one, they are hidden
+  // while the label shows (show), as a tooltip hides what lies under it.
+  const clamp = (v, low, high) => Math.max(Math.min(v, high), low);
+  const dot = { left: at.x - DOT, right: at.x + DOT, top: at.y - DOT, bottom: at.y + DOT };
+  let best = null;
+  for (const [across, down] of [[1, -1], [1, 1], [-1, -1], [-1, 1]]) {
+    const left = clamp(across > 0 ? at.x + GAP : at.x - GAP - size.w, plot.left, plot.right - size.w);
+    const top = clamp(down < 0 ? at.y - GAP - size.h : at.y + GAP, plot.top, plot.bottom - size.h);
+    const box = { left, top, right: left + size.w, bottom: top + size.h };
+    const covered = texts.filter((t) => meets(box, t.box));
+    const crossed = points.filter((p) => meets(box, { left: p.x, right: p.x, top: p.y, bottom: p.y }));
+    const score = (meets(box, dot) ? 1e9 : 0) + covered.length * 1e6 + crossed.length;
+    if (best === null || score < best.score) best = { box, covered, score };
+  }
+  return best;
+}
+
+function show(svg, point, points) {
   // The crosshair at the point's x, the dot on it in its series' colour, and
-  // the label: the series, the value and the moment, and a decision's words.
+  // the label on its backing: the series, the value and the moment, and a
+  // decision's words. Measured in px against the chart's box: the plot is
+  // stretched to its width, its height is its own.
+  restore(svg);
   const width = parseFloat(svg.getAttribute("data-layout-width"));
-  const share = (x) => String((x * 100) / width) + "%";
-  const line = svg.querySelector("[data-crosshair]");
-  line.setAttribute("x1", String(point.x));
-  line.setAttribute("x2", String(point.x));
-  const dot = svg.querySelector("[data-readout-dot]");
-  dot.setAttribute("cx", share(point.x));
-  dot.setAttribute("cy", String(point.y));
-  dot.setAttribute("fill", point.colour);
-  svg.setAttribute("data-active", "");
-  const label = svg.querySelector("[data-readout-label]");
   const rect = svg.getBoundingClientRect();
-  const box = { w: rect.width, h: rect.height };
-  const ns = "http://www.w3.org/2000/svg";
-  const probe = document.createElementNS(ns, "tspan");
+  const scale = rect.width / width;
+  const share = (px) => String((px * 100) / rect.width) + "%";
+  const cross = svg.querySelector("[data-crosshair]");
+  cross.setAttribute("x1", String(point.x));
+  cross.setAttribute("x2", String(point.x));
+  const at = { x: point.x * scale, y: point.y };
+  const dot = svg.querySelector("[data-readout-dot]");
+  dot.setAttribute("cx", share(at.x));
+  dot.setAttribute("cy", String(at.y));
+  dot.setAttribute("fill", point.colour);
+  // The plot: across, where its gridlines run; down, the crosshair's run.
+  const grid = svg.querySelector("line.grid");
+  const plot = {
+    left: grid ? parseFloat(grid.getAttribute("x1")) * scale : 0,
+    right: grid ? parseFloat(grid.getAttribute("x2")) * scale : rect.width,
+    top: parseFloat(cross.getAttribute("y1")),
+    bottom: parseFloat(cross.getAttribute("y2")),
+  };
+  const label = svg.querySelector("[data-readout-label]");
+  const probe = document.createElementNS(NS, "tspan");
   label.textContent = "";
   label.appendChild(probe);
   const measure = (text) => {
     probe.textContent = text;
     return probe.getComputedTextLength();
   };
-  const texts = [point.series, point.v + " · " + when(svg, point.t)];
-  if (point.decision) texts.push(point.decision);
-  const lines = wrapped(texts, measure, box.w - 2 * MARGIN);
-  const size = { w: Math.max(...lines.map(measure)), h: lines.length * LINE };
-  const at = { x: (point.x * box.w) / width, y: point.y };
-  const { left, top } = place(at, size, box);
+  // Every other text the chart shows, where it is, before the label is.
+  const texts = [];
+  for (const text of svg.querySelectorAll("text")) {
+    const r = text.getBoundingClientRect();
+    if (text === label || r.width === 0) continue;
+    const [x, y] = [rect.left, rect.top];
+    texts.push({ text, box: { left: r.left - x, right: r.right - x, top: r.top - y, bottom: r.bottom - y } });
+  }
+  const said = [point.series, point.v + " · " + when(svg, point.t)];
+  if (point.decision) said.push(point.decision);
+  // Wrapped to the plot's width first; where that leaves the label no place
+  // off its dot, to the wider side of it, so it can stand beside the dot.
+  const sides = Math.max(plot.right - at.x, at.x - plot.left) - GAP;
+  let best = null;
+  for (const room of [plot.right - plot.left, sides]) {
+    const lines = wrapped(said, measure, room - 2 * PAD);
+    const size = { w: Math.max(...lines.map(measure)) + 2 * PAD, h: lines.length * LINE + 2 * PAD };
+    const where = place(at, size, plot, texts, points.map((p) => ({ x: p.x * scale, y: p.y })));
+    if (best === null || where.score < best.score) best = { ...where, lines, size };
+  }
+  const { box, lines, size, covered } = best;
+  for (const t of covered) {
+    t.text.setAttribute("visibility", "hidden");
+    t.text.setAttribute("data-readout-hid", "");
+  }
+  const backing = svg.querySelector("[data-readout-backing]");
+  backing.setAttribute("x", share(box.left));
+  backing.setAttribute("y", String(box.top));
+  backing.setAttribute("width", String(size.w));
+  backing.setAttribute("height", String(size.h));
   label.textContent = "";
-  label.setAttribute("x", String((left * 100) / box.w) + "%");
-  label.setAttribute("y", String(top + ASCENT));
+  label.setAttribute("x", share(box.left + PAD));
+  label.setAttribute("y", String(box.top + PAD + ASCENT));
   lines.forEach((text, i) => {
-    const span = document.createElementNS(ns, "tspan");
-    span.setAttribute("x", String((left * 100) / box.w) + "%");
-    span.setAttribute("y", String(top + ASCENT + i * LINE));
+    const span = document.createElementNS(NS, "tspan");
+    span.setAttribute("x", share(box.left + PAD));
+    span.setAttribute("y", String(box.top + PAD + ASCENT + i * LINE));
     span.textContent = text;
     label.appendChild(span);
   });
+  svg.setAttribute("data-active", "");
+}
+
+function restore(svg) {
+  // The texts the label's backing hid, shown again.
+  for (const text of svg.querySelectorAll("[data-readout-hid]")) {
+    text.removeAttribute("visibility");
+    text.removeAttribute("data-readout-hid");
+  }
 }
 
 function hide(svg) {
+  restore(svg);
   svg.querySelector("[data-readout-label]").textContent = "";
   svg.removeAttribute("data-active");
 }
@@ -174,13 +235,13 @@ function readout(svg) {
       if (far(p) < far(points[best])) best = i;
     });
     at = best;
-    show(svg, points[best]);
+    show(svg, points[best], points);
   });
   // Focus alone shows a point (the last one kept, else the newest): a reader
   // who can't point sees at once that the chart answers its arrow keys.
   svg.addEventListener("focus", () => {
     if (at < 0) at = points.length - 1;
-    show(svg, points[at]);
+    show(svg, points[at], points);
   });
   svg.addEventListener("pointerleave", () => hide(svg));
   svg.addEventListener("blur", () => hide(svg));
@@ -199,12 +260,12 @@ function readout(svg) {
     if (move === undefined) return;
     event.preventDefault();
     at = move();
-    show(svg, points[at]);
+    show(svg, points[at], points);
   });
   // The reader switched the zone (static/zone.js): the label shown says its
   // moment again, in the zone now chosen.
   document.addEventListener("gregoreo:zone", () => {
-    if (svg.hasAttribute("data-active")) show(svg, points[at]);
+    if (svg.hasAttribute("data-active")) show(svg, points[at], points);
   });
 }
 

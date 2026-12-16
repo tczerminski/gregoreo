@@ -1079,13 +1079,25 @@ reader waited a second for, only exactly on the dot.
   SVG attributes (the CSP allows no inline style). The moment comes from
   `static/zone.js`, which announces a switch (`gregoreo:zone`), so a
   label shown is said again without a reload.
-- **Placed, not drawn over.** The label goes right of the dot and above
-  it, flips left near the right edge and below near the top, wraps a long
-  selector to the chart's width (a monospace advance per character), and
-  is centred above or below the dot only when neither side holds it. It
-  stays inside the chart and never covers its dot. The dot and the label
-  are at the page's size (a share of the width), as every word and dot
-  of the chart; the label is haloed in the panel's colour.
+- **Placed, not drawn over.** The label lies on a backing in the panel's
+  colour at an opacity of 0.85 (`[data-readout-backing]`): what lies under
+  it stays a faint hint, never read into the label. It is inside the plot (the gridlines'
+  extent across, the crosshair's run down). Of the four places beside the
+  dot (right or left, above or below), the script takes the one that
+  covers, in this order of weight, the dot (never, where any place can
+  help it), the fewest other texts (a tick, `> 0.9`, a decision's word)
+  and the fewest points of the line, so it lies on the side away from
+  the line. Only where every place covers a text are those texts hidden
+  while the label shows, as a tooltip hides what lies under it; they
+  return when it goes. The label wraps between words (at ` · ` or a
+  space), to the plot's width, else to the wider side of the dot; only a
+  word longer than a line (a long selector) is cut. A halo per glyph,
+  the first design, read as one smear with a tick or `RESOLVED` beneath,
+  on a phone and on a wide screen alike. The dot and the label are at the
+  page's size (a share of the width), as every word and dot of the chart.
+- **One arrow.** Every transition on a page is said with `→`, the label's,
+  fact rows, strips and config changes alike (`OK → FIRING`, `@v1→@v2`,
+  `HA leader a → b`); the CLI's text is its own.
 - **No moment as epoch milliseconds.** The marker's title said "data
   clock, 1734000480000 ms"; every title, the strips' and the fact rows'
   included, now says ISO UTC and its clock.

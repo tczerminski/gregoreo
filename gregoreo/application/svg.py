@@ -352,17 +352,22 @@ def chart_svg(
     # keyboard picks a point (static/chart.js places and fills them). The
     # crosshair is on the plot, in its units, where chart.js moves it to a
     # vertex's x; the dot and the label are at the page's size (a share of
-    # the width, as every dot and word here), the label haloed in the
-    # panel's colour so it reads over the lines it lies on.
+    # the width, as every dot and word here), the label on a backing in the
+    # panel's colour, so what it lies over is hidden, not smeared (a halo
+    # per glyph read as one smear with a tick or a word beneath).
     plot.append(
         f'<g class="readout"><line data-crosshair="" x1="{px(left)}" y1="{px(top)}"'
         f' x2="{px(left)}" y2="{px(bottom)}" stroke="{TEXT}" stroke-dasharray="2 2"/></g>'
     )
+    # The backing is the panel's colour at an opacity of 0.85: what lies
+    # under the label stays a hint of where it is, too faint to read into
+    # the label's text (with none, the two texts read as one).
     marks.append(
         f'<g class="readout"><circle data-readout-dot="" cx="{at(left)}" cy="{px(top)}" r="4"'
-        f' fill="{LINE}" stroke="{BACKGROUND}"/><text data-readout-label="" x="{at(left)}"'
-        f' y="{px(top)}" fill="{TEXT}" stroke="{PANEL}" stroke-width="3"'
-        f' paint-order="stroke"></text></g>'
+        f' fill="{LINE}" stroke="{BACKGROUND}"/><rect data-readout-backing="" x="{at(left)}"'
+        f' y="{px(top)}" width="0" height="0" fill="{PANEL}" fill-opacity="0.85"'
+        f' stroke="{GRID}"/>'
+        f'<text data-readout-label="" x="{at(left)}" y="{px(top)}" fill="{TEXT}"></text></g>'
     )
     return (
         f'<svg class="chart" width="100%" height="{height}" data-start="{start}"'

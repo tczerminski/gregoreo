@@ -6,7 +6,7 @@ spans.
 
 - version: one band per identity (name@version) the episode was held
   under, in neutral hues (svg.NEUTRAL_HUES), never a state colour; a
-  marker at each config change, labelled old->new; a definition not
+  marker at each config change, labelled old→new; a definition not
   recorded is hatched and says so;
 - state: what the decisions made it (OK, FIRING, and PENDING and
   RESOLVING once facts of them exist), FROZEN where a quarantine left it,
@@ -206,7 +206,7 @@ def episode_strip(
     for t, row in facts if versions else ():
         change = row.get("change")
         if row["kind"] == "config_applied" and change is not None:
-            label = f"{_short(change['from'])}->{_short(change['to'])}"
+            label = f"{_short(change['from'])}→{_short(change['to'])}"
             title = _fact_title(row, "config change " + label)
             parts.append(
                 f'<g class="mark change wall"><title>{esc(title)}</title>'
@@ -370,7 +370,7 @@ def state_spans(evidence: dict, facts: list[tuple[int, dict]], start: int, end: 
     )
     for t, row in facts:
         if row["kind"] == "transition":
-            title = _fact_title(row, f"{row['from']} -> {row['to']} ({row['cause']})")
+            title = _fact_title(row, f"{row['from']} → {row['to']} ({row['cause']})")
             marks.append((t, row["to"], title))
         elif (
             row["kind"] == "check_removed"
@@ -440,7 +440,7 @@ def _marks(evidence: dict, facts: list[tuple[int, dict]], decisions: dict[int, i
         kind = row["kind"]
         if kind == "transition":
             inputs = "; ".join(_input_text(sample) for sample in row["inputs"]) or "no inputs"
-            what = f"decision {row['from']} -> {row['to']} ({row['cause']}): {inputs}"
+            what = f"decision {row['from']} → {row['to']} ({row['cause']}): {inputs}"
             colour = STATE_COLOURS.get(row["to"], TEXT)
             out.append((t, STATE_ICONS[row["to"]], colour, _fact_title(row, what), row))
         elif kind == "check_removed":
@@ -455,7 +455,7 @@ def _marks(evidence: dict, facts: list[tuple[int, dict]], decisions: dict[int, i
         elif kind == "delivery_restored":
             out.append((t, KIND_ICONS[kind], TEXT, _fact_title(row, "delivery restored"), row))
         elif kind == "ha_leader_changed":
-            what = f"HA leader {row['previous']} -> {row['leader']} (context)"
+            what = f"HA leader {row['previous']} → {row['leader']} (context)"
             out.append((t, KIND_ICONS[kind], MUTED, _fact_title(row, what), row))
     for delivery in evidence["deliveries"]:
         t = decisions.get(delivery["decision_lsn"], evidence["opened"]["at"])

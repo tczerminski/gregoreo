@@ -77,7 +77,7 @@ def _inputs(samples: list[dict]) -> list[str]:
 def _transition(row: dict) -> list[str]:
     # The identity a part of its own: a version cut short on screen may read
     # as a word ("a2aa…"), and beside the decision's words, as a sentence.
-    parts = [row["identity"], f"{row['from'].upper()} -> {row['to'].upper()} ({row['cause']})"]
+    parts = [row["identity"], f"{row['from'].upper()} → {row['to'].upper()} ({row['cause']})"]
     if row["inputs"]:
         parts = _then(parts, ":", _inputs(row["inputs"]))
     if row["drop"] is not None:
@@ -94,9 +94,9 @@ def _config(row: dict) -> list[str]:
     parts = ["config applied:", "runs", *(runs or ["nothing"])]
     change = row.get("change")
     if change is not None:
-        parts = _then(parts, ";", [f"change {change['from']} -> {change['to'] or 'none'}"])
+        parts = _then(parts, ";", [f"change {change['from']} → {change['to'] or 'none'}"])
         for diff in change["difference"] or ():
-            said = f"{diff['key']}: {diff['before']} -> {diff['after']}"
+            said = f"{diff['key']}: {diff['before']} → {diff['after']}"
             if diff["absent"] is not None:
                 said += f" (absent {diff['absent']})"
             parts = _then(parts, ";", [said])
@@ -179,7 +179,7 @@ _WORDS: dict[str, Callable[[dict], str | list[str]]] = {
     "delivered": _delivered,
     "ha_leader_changed": lambda row: [
         f"HA {row['cluster']}:",
-        f"leader {row['previous']} -> {row['leader']}",
+        f"leader {row['previous']} → {row['leader']}",
     ],
     "ha_config_applied": _ha_config,
     "check_quarantined": _quarantined,
