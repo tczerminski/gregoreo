@@ -167,7 +167,11 @@ def test_the_page_is_local_only_and_starts_its_stream_where_it_was_rendered(tmp_
         assert local or unescaped.startswith("#"), url
     assert "http://" not in page and "https://" not in page
     assert "<script>" not in page  # no inline script: only src= ones
-    assert re.findall(r"<script [^>]*>", page) == [
+    # The stream's three in order, and the zones' (tests/test_time_zones.py).
+    zone = f'<script src="{getattr(ASSETS, "zone", None)}" defer>'
+    scripts = re.findall(r"<script [^>]*>", page)
+    assert scripts.count(zone) == 1, scripts
+    assert [tag for tag in scripts if tag != zone] == [
         f'<script src="{ASSETS.htmx}" defer>',
         f'<script src="{ASSETS.sse}" defer>',
         f'<script src="{ASSETS.js}" defer>',
@@ -207,11 +211,14 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path):
             assert dict(reply.headers)["Content-Security-Policy"]
             for url in references(reply.body.decode()):
                 assert url.startswith("/") and not url.startswith("//"), url
-        # A check page runs no script; an alert page only its chart's
-        # (the hover readout and the marble replay, static/chart.js).
-        assert "<script" not in check.body.decode()
+        # A check page runs only the zones' script (static/zone.js); an alert
+        # page its chart's too (the hover readout and the marble replay,
+        # static/chart.js).
+        zone = f'<script src="{getattr(ASSETS, "zone", None)}" defer>'
+        assert re.findall(r"<script\b[^>]*>", check.body.decode()) == [zone]
         scripts = re.findall(r"<script\b[^>]*>", alert.body.decode())
-        assert scripts == [f'<script src="{getattr(ASSETS, "chart", None)}" defer>']
+        chart = f'<script src="{getattr(ASSETS, "chart", None)}" defer>'
+        assert sorted(scripts) == sorted([chart, zone]), scripts
         assert re.search(r'class="strip\b', check.body.decode())
         assert re.search(r'class="chart\b', alert.body.decode())
         for target, status in (

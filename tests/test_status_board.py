@@ -1283,9 +1283,11 @@ def test_the_server_writes_every_plotted_points_time_and_value(board):
 
 
 def test_the_alert_page_runs_only_the_chart_script_and_the_check_page_none(board):
-    """A closed episode's page runs the chart's script alone. An open one's also
-    runs the stream's (htmx, its SSE extension, shard.js), for its newer facts
-    indicator (tests/test_newer_facts.py); every one from this server."""
+    """A closed episode's page runs the chart's script and the zones' (every
+    page does, tests/test_time_zones.py). An open one's also runs the
+    stream's (htmx, its SSE extension, shard.js), for its newer facts
+    indicator (tests/test_newer_facts.py); every one from this server. A
+    check's page runs the zones' alone."""
     script = re.compile(r"<script\b[^>]*>")
     chart = getattr(ASSETS, "chart", None)
     assert chart is not None, "Assets has no `chart` (static/chart.js)"
@@ -1294,10 +1296,12 @@ def test_the_alert_page_runs_only_the_chart_script_and_the_check_page_none(board
         found = script.findall(alert["html"])
         assert f'<script src="{chart}" defer>' in found
         srcs = {re.search(r'src="([^"]*)"', tag)[1] for tag in found}
-        want = {chart} | (stream if alert["evidence"]["closed"] is None else set())
+        zone = getattr(ASSETS, "zone", None)
+        want = {chart, zone} | (stream if alert["evidence"]["closed"] is None else set())
         assert srcs == want and len(found) == len(want), (alert["check"], found)
     for _, html in board.checks.values():
-        assert "<script" not in html
+        found = script.findall(html)
+        assert found == [f'<script src="{getattr(ASSETS, "zone", None)}" defer>'], found
 
 
 # The marble diagram: the check's phase machine around each edge.
@@ -1478,7 +1482,8 @@ def test_every_time_carries_its_clock(board):
             assert clock in ("data", "wall"), clock
             value, word = time_parts(time)
             assert word == clock, time.text()
-            assert CLOCK_TIME.fullmatch(value) or AGE.match(value), value
+            # A moment says its zone (UTC, as served: tests/test_time_zones.py).
+            assert re.fullmatch(r"\d\d:\d\d:\d\d UTC", value) or AGE.match(value), value
             title = attr(time, "title")
             assert ISO.search(title) and clock in title, title
         for run_ in runs(page):
@@ -1562,10 +1567,10 @@ PERMISSIVE = ("MIT", "ISC", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "Apache-2.0"
 
 
 def test_every_static_file_is_ours_copied_or_vendored_and_pinned_in_the_adr():
-    """A file under static/ is the project's own (the stylesheet and the two
+    """A file under static/ is the project's own (the stylesheet and the three
     scripts), a copy of the logo, or vendored: each vendored one is in ADR
     0045's table with its sha256 and licence, and the sha256 is the file's."""
-    own = {"shard.css", "shard.js", "chart.js"}
+    own = {"shard.css", "shard.js", "chart.js", "zone.js"}
     names = {p.name for p in DIRECTORY.iterdir() if p.is_file()}
     vendored = {v.name for v in VENDORED}
     copied = {c.name for c in COPIED}
@@ -1595,7 +1600,7 @@ def test_the_csp_still_allows_only_this_servers_scripts(tmp_path):
     with open_live_shard(data, None) as live:
         csp = dict(respond(live, "GET", "/").headers)["Content-Security-Policy"]
     assert "script-src 'self';" in csp and "unsafe-" not in csp
-    for name in ("chart.js",):
+    for name in ("chart.js", "zone.js"):
         assert (DIRECTORY / name).is_file(), f"no static/{name}"
         code = "\n".join(
             line

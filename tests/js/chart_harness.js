@@ -6,12 +6,14 @@
 //
 // Input (stdin), JSON:
 //   {
-//     "script": "<path to the script>",
+//     "script": "<path to the script>" or ["<path>", ...] (run in order, one
+//               window, as a page's deferred scripts run),
 //     "scenarios": [
 //       {
 //         "body": [<node>, ...],
 //         "rect": {"width": 1600, "height": 440},
 //         "reduced": false,
+//         "storage": {"key": "value"},
 //         "steps": [<step>, ...]
 //       }
 //     ]
@@ -20,8 +22,14 @@
 // as the server rendered them (tests/board_tools.py, `as_json`). Output
 // (stdout), JSON: per scenario, the answers of its steps that answer, in order.
 //
-// Each scenario runs chart.js afresh (vm.runInNewContext) against a document
-// of its own, built from `body`; then DOMContentLoaded and load fire.
+// Each scenario runs the script(s) afresh (vm.runInNewContext) against a
+// document of its own, built from `body`; then DOMContentLoaded and load fire.
+//
+// `storage` is window.localStorage's content as the page loads (getItem,
+// setItem, removeItem; values kept as strings); absent, it starts empty;
+// null, reading window.localStorage throws, as a browser's does where
+// storage is refused (a SecurityError). Times run in the zone of node's own
+// TZ (the test sets it), through Date and Intl.
 //
 // A target is [selector, index]: the index-th element the selector matches in
 // the document, or [selector, index, inner] for the first match of `inner`
@@ -41,6 +49,13 @@
 //                                 when given) as {"attrs", "text", "hidden"}:
 //                                 `hidden` when it or an ancestor has data-hidden
 //   ["pending"]                   answers the number of pending timers
+//   ["storage"]                   answers localStorage's content (an object of
+//                                 strings), or null where it is refused
+//   ["prepend", target, node]     htmx inserting new content: `node` becomes
+//                                 the target's first child (an `afterbegin`
+//                                 swap, the timeline's new rows), then
+//                                 htmx:load fires on it (bubbles; detail
+//                                 {elt}), as htmx's settle does
 //   ["sse", type, data, id?]      a stream message `type`, as htmx's SSE extension
 //                                 (static/sse.js, `registerSSE`) passes it on
 //                                 to each element that listens to it, detail
@@ -64,7 +79,8 @@
 //                                 {shouldSwap, target, fragment}), is replaced
 //                                 by `node` when shouldSwap stays true, and the
 //                                 new element gets htmx:oobAfterSwap (bubbles,
-//                                 the same detail)
+//                                 the same detail), then htmx:load (bubbles;
+//                                 detail {elt}), as htmx's settle does
 //
 // A query's answer also holds each element's inline style as the script set it
 // (`style`, by property name: {"view-transition-name": "…"}), whether through
@@ -367,6 +383,13 @@ class Element {
   set hidden(value) {
     this.toggleAttribute("hidden", !!value);
   }
+  // `value` reflects the attribute too (a button's, here).
+  get value() {
+    return this.getAttribute("value") || "";
+  }
+  set value(v) {
+    this.setAttribute("value", v);
+  }
   get isConnected() {
     let n = this;
     while (n.parentNode) n = n.parentNode;
@@ -620,14 +643,32 @@ function run(source, scenario) {
       this._listeners.remove(type, fn);
     },
     getComputedStyle: () => ({}),
+    Intl,
   };
+  const stored = scenario.storage === null ? null : new Map(Object.entries(scenario.storage || {}));
+  const storage = {
+    getItem: (key) => (stored.has(String(key)) ? stored.get(String(key)) : null),
+    setItem: (key, value) => {
+      stored.set(String(key), String(value));
+    },
+    removeItem: (key) => {
+      stored.delete(String(key));
+    },
+  };
+  Object.defineProperty(window, "localStorage", {
+    get() {
+      if (stored === null) throw new Error("SecurityError: storage is refused");
+      return storage;
+    },
+  });
   window.window = window;
   window.self = window;
   window.globalThis = window;
   doc.defaultView = window;
 
   doc.readyState = "interactive";
-  vm.runInNewContext(source, window);
+  vm.createContext(window);
+  for (const one of source) vm.runInContext(one, window);
   dispatch(doc, makeEvent("DOMContentLoaded", true), window);
   doc.readyState = "complete";
   window._listeners.call(window, makeEvent("load", false));
@@ -696,7 +737,17 @@ function run(source, scenario) {
         old.parentNode.insertBefore(fresh, old);
         old.remove();
         dispatch(fresh, makeEvent("htmx:oobAfterSwap", true, { detail }), window);
+        dispatch(fresh, makeEvent("htmx:load", true, { detail: { elt: fresh } }), window);
       }
+    } else if (kind === "prepend") {
+      const parent = target(args[0]);
+      const holder = new Element(doc, "div", false);
+      build(doc, args[1], holder, false);
+      const fresh = holder.childNodes[0];
+      parent.insertBefore(fresh, parent.firstChild);
+      dispatch(fresh, makeEvent("htmx:load", true, { detail: { elt: fresh } }), window);
+    } else if (kind === "storage") {
+      answers.push(stored === null ? null : Object.fromEntries(stored));
     } else if (kind === "sse") {
       // A stream message as htmx's SSE extension passes it on (static/sse.js,
       // `registerSSE`): to each `sse-swap` naming it, which htmx swaps it into
@@ -729,5 +780,5 @@ function run(source, scenario) {
 }
 
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
-const source = fs.readFileSync(input.script, "utf8");
+const source = [].concat(input.script).map((path) => fs.readFileSync(path, "utf8"));
 process.stdout.write(JSON.stringify(input.scenarios.map((s) => run(source, s))));
