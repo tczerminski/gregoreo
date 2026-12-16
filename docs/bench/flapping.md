@@ -14,9 +14,18 @@ with `bench/flapping.py`. They transfer to any machine (ADR
 Two stores on disk are fed the same samples, one write per scrape (15 s
 apart), with 512 KiB segments. One store has a check that decides at
 every sample, the other has no check. The check is `threshold` over 50,
-debounce 3 samples, named `flapping` (n = 8 bytes). The series is
-`{"__name__": "cpu", "host": "web-0", "dc": "eu-1"}`. What the first
-store costs more is what its decisions cost.
+debounce 3 samples, named `flapping` (n = 8 bytes). The series' labels
+are:
+
+```json
+{
+  "__name__": "cpu",
+  "host": "web-0",
+  "dc": "eu-1"
+}
+```
+
+What the first store costs more is what its decisions cost.
 
 - **Edges** are the `SeriesPhaseChanged` entries in the WAL, read back and
   counted with no fold. A **flap** is two edges: a window entered, then
@@ -105,9 +114,9 @@ An audit phase entry has three parts:
 That is 65 + n + L.
 
 L is the labels' encoding: COUNT u32, then each name and each value as a
-u16 length and its UTF-8 bytes. For `{"__name__": "cpu", "host": "web-0",
-"dc": "eu-1"}`, L = 4 + (2 + 8 + 2 + 3) + (2 + 4 + 2 + 5) + (2 + 2 + 2 + 4)
-= 42. So an edge is 65 + 8 + 42 = 115 bytes.
+u16 length and its UTF-8 bytes. For the series' labels above, L = 4 +
+(2 + 8 + 2 + 3) + (2 + 4 + 2 + 5) + (2 + 2 + 2 + 4) = 42. So an edge is
+65 + 8 + 42 = 115 bytes.
 
 The other 18 bytes per edge are the record each audit write is framed in:
 a 17-byte header and a 1-byte continuation flag. Here every scrape is its
