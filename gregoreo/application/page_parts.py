@@ -95,6 +95,44 @@ def _dotted(route: str, **params: object) -> str:
     return f"/{route}?{urllib.parse.urlencode(params)}"
 
 
+PAGE_ROWS = 50
+"""Rows per page of a long list: the timeline's (the first render's, each
+older page's, and the most the live list keeps: `delta_fragments` trims
+past it) and each of the check page's two lists (`pager`)."""
+
+
+def page_count(rows: int) -> int:
+    """A list's pages: never none, so an empty list is `page 1 of 1`."""
+    return max(1, -(-rows // PAGE_ROWS))
+
+
+def pager(name: str, rows: int, number: int, href: str) -> str:
+    """A list's pager: a link to the previous page, `page P of Q`, the rows
+    this page shows (`1–50 of 51`, or `0 rows`) and a link to the next one.
+    `href` is the page's own URL with `{name}=` last, the number appended.
+
+    Why always shown, `page 1 of 1` included: a pager that comes and goes
+    with the list's length tells a reader nothing about where the list ends;
+    one that is always there says it holds every row. A link with nowhere to
+    go stays in its place, `aria-disabled` and with no `href`, so the pager's
+    parts never move and a keyboard skips it. Links and no script: a page is
+    a URL, so a link to it (from a chat) shows the same rows."""
+    last = page_count(rows)
+    first = (number - 1) * PAGE_ROWS + 1
+    shows = f"{first}–{min(number * PAGE_ROWS, rows)} of {rows}" if rows else "0 rows"
+
+    def link(rel: str, to: int, words: str) -> str:
+        if 1 <= to <= last:
+            return f'<a rel="{rel}" href="{esc(href)}{to}">{words}</a>'
+        return f'<a rel="{rel}" aria-disabled="true">{words}</a>'
+
+    return (
+        f'<nav class="pager" aria-label="{esc(name)} pages">'
+        f"{link('prev', number - 1, '← previous')}<span>page {number} of {last}</span>"
+        f'<span class="sub">{shows}</span>{link("next", number + 1, "next →")}</nav>'
+    )
+
+
 def group_text(labels: Json) -> str:
     return ", ".join(f"{k}={v}" for k, v in labels.items()) or "(one group)"
 

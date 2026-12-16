@@ -687,12 +687,34 @@ tells the truth about the model.
   temp, per host`), a row per series it fired for (its
   state, for how long, `×N / 10 min` when it flaps, and its history
   strip, agreeing by construction: the badge is the strip's last
-  segment), its episodes (open
-  ones first, each with how long it fired, and "not sent ✗" on one whose
+  segment; those with an open episode first, then by their last change,
+  newest first, ties by group key: by first opening, a series firing now
+  sat below every quiet one that fired before it), its episodes (open
+  ones first, then closed ones by their closing's LSN, newest first,
+  across every series (a closing by a sample is in data time and one by
+  a removal in wall time, which do not compare; the log's order does),
+  each with how long it fired, and "not sent ✗" on one whose
   decision is owed, resolved ones included; a closed one is "resolved", never a green OK, since OK is a
   check's state and a closed alert is no check; three or more resolved of
-  one series in a row are one line, with how long each lasted), its definitions
+  one series next to each other are one line, with how long each lasted: a
+  series' run gives way where another's closing falls between), its definitions
   collapsed, its own facts newest first.
+- **The check page's lists are paged.** The series and the episodes are
+  each served `PAGE_ROWS` (50) rows a page, the timeline's page size, the
+  page in the URL (`series_page`, `episodes_page`, from 1), so a link
+  shows the same rows; each pager's links keep the other list's page.
+  Open rows sort first, so the pages walk them first. The headings count
+  the whole list (`series · 1240`). A pager is always shown, `page 1 of
+  1` included (an empty list too: pages are `max(1, ceil(rows / 50))`),
+  with the rows it shows (`1–50 of 51`, or `0 rows`); a link with nowhere
+  to go stays in its place, `aria-disabled` and with no `href`. Options
+  were every row (a check with thousands of series drew a strip each, the
+  page's cost growing with the history), a script that loads more (no
+  link reproduces it, and the page runs without script) and server pages:
+  chosen, a page drawing at most `PAGE_ROWS` rows and strips whatever the
+  list. A page past the last answers the 404 page and a malformed page
+  number a 400 page, each with the way back; the route's other refusals
+  stay JSON, since no link a page writes makes them.
 - **An alert's page: why did it happen, and who knows?** Its path is its
   heading, the largest text above the chart, 22 px from about 1440 px and
   down to 16 px on a 320 px phone (`clamp()`, so the path takes two short

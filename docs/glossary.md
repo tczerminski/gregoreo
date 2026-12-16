@@ -558,8 +558,8 @@ the medium exactly as found. The log takes writes only after it.
 or more rows alternating `delivery_failing` and `delivery_restored`,
 collapsed into one line (`delivery failing ↔ restored ×N`, N the failures,
 from when to when) that opens to every one of its facts. On a check's
-page, three or more resolved episodes of one series are collapsed the
-same way (`pages.EPISODE_RUN`), saying how long each lasted (`each 15s`). A delta that would group the live timeline
+page, three or more resolved episodes of one series next to each other
+in the newest-first list are collapsed the same way (`pages.EPISODE_RUN`), saying how long each lasted (`each 15s`). A delta that would group the live timeline
 otherwise than a fresh render re-sends the whole list.
 → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
@@ -844,6 +844,14 @@ evidence it contributes to an explanation. → [ADR 0044](adr/0044-the-check-lan
 of what a definition may name: each operator with its version and its
 status, `planned` or `implemented`. An operator enters the language only
 through it. → [docs/check-language.md](check-language.md), Section 17
+
+**Pager (`page_parts.pager`, `nav.pager`).** Under each of a check
+page's two lists, its series and its episodes: a link to the previous
+page, `page P of Q`, the rows shown (`1–50 of 51`, or `0 rows`) and a
+link to the next one. Always shown, `page 1 of 1` included; a link with
+nowhere to go is `aria-disabled` with no `href`. A page holds
+`PAGE_ROWS` rows; the page is in the URL (`series_page`,
+`episodes_page`, from 1). → [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Path (`page_parts.path`, `.crumbs`).** The heading of every page:
 `status › <check> › <group> › <opening> <state>` on an alert's page (no

@@ -131,6 +131,11 @@ svg.i {
 .reader .problem { color: var(--orange); margin-right: 8px; }
 
 time { white-space: nowrap; color: var(--muted); }
+/* A list's pager (page_parts.py, `pager`): its parts side by side, wrapped
+   on a narrow screen, never over each other; a link with nowhere to go
+   keeps its place, muted. */
+nav.pager { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-top: 8px; }
+nav.pager a[aria-disabled] { color: var(--muted); }
 /* A moment that says its day (static/zone.js, `dated`: its day is not the
    page's) may wrap between its words: "2024-12-13 00:51:15 UTC+14:00 data"
    is 34 characters, wider than a phone's card holds on one line. */

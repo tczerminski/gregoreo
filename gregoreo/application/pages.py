@@ -23,6 +23,7 @@ episode's page only says when a newer fact of its check has landed (its
 newer facts indicator, `episode_page`).
 """
 
+import itertools
 from collections.abc import Collection, Mapping, Sequence
 
 from gregoreo.application.alert_cards import (
@@ -42,6 +43,7 @@ from gregoreo.application.fragments import stream_url
 from gregoreo.application.marbles import diagrams
 from gregoreo.application.page_parts import (
     BARE,
+    PAGE_ROWS,
     Assets,
     age_html,
     alert_href,
@@ -54,6 +56,8 @@ from gregoreo.application.page_parts import (
     group_text,
     header,
     icon,
+    page_count,
+    pager,
     path,
     screen_text,
     time_html,
@@ -373,14 +377,31 @@ def _last_change(episodes: list[Json]) -> int:
     return max(ends)
 
 
-def _series_rows(check: Json, newest: int) -> str:
-    """A row per series the check fired for: its state (its strip's last
-    segment) and for how long (its age: from its last edge to `newest`, in
-    data time), whether it flaps, and its history strip, on the axis every
-    row shares (from the check's first fact to the answer's LSN)."""
+def _series(check: Json) -> list[tuple[Json, list[Json]]]:
+    """The series the check fired for, with their episodes: those with an
+    open episode first, then by their last change, newest first, ties by
+    group key. By first opening (the order `groups` gives), a series firing
+    now sat below every quiet one that fired before it."""
+    return sorted(
+        groups(check),
+        key=lambda found: (
+            all(e["closed"] is not None for e in found[1]),
+            -_last_change(found[1]),
+            found[1][0]["group_key"],
+        ),
+    )
+
+
+def _series_rows(check: Json, newest: int, number: int, href: str) -> str:
+    """A row per series the check fired for, page `number` of them: its
+    state (its strip's last segment) and for how long (its age: from its
+    last edge to `newest`, in data time), whether it flaps, and its history
+    strip, on the axis every row shares (from the check's first fact to the
+    answer's LSN). Only the page's rows are drawn: a strip each."""
     rows = []
     axis = (reach(check)[0], check["lsn"] + 1)
-    for group, episodes in groups(check):
+    every = _series(check)
+    for group, episodes in every[(number - 1) * PAGE_ROWS : number * PAGE_ROWS]:
         spans, _, _ = history_spans(check, episodes)
         state = spans[-1].kind
         key = episodes[0]["group_key"]
@@ -398,7 +419,10 @@ def _series_rows(check: Json, newest: int) -> str:
         if rows
         else '<p class="none" data-empty="">no series fired</p>'
     )
-    return f'<section id="series"><h2>series · {len(rows)}</h2>{body}</section>'
+    return (
+        f'<section id="series"><h2>series · {len(every)}</h2>{body}'
+        f"{pager('series', len(every), number, href)}</section>"
+    )
 
 
 def _episode(check: Json, e: Json, frozen: bool, owed: bool, newest: int | None) -> str:
@@ -437,23 +461,42 @@ def _each(closed: list[Json]) -> str:
     return f'<div class="lasted">each {esc(said)}</div>' if said else ""
 
 
-def _episodes(check: Json, owed: Collection[tuple[str, int]], newest: int | None) -> str:
-    """Open episodes first, then each series' closed ones, newest first; a run
-    of EPISODE_RUN or more of one series is one line that opens to them all."""
+def _episodes(
+    check: Json, owed: Collection[tuple[str, int]], newest: int | None, number: int, href: str
+) -> str:
+    """Page `number` of the episodes: open ones first, then closed ones by
+    their closing, newest first, across every series; a run of EPISODE_RUN
+    or more closed ones of one series, next to each other on the page, is
+    one line that opens to them all.
+
+    Closed by their closing's LSN, not its time: a closing by a sample is
+    on the data clock and one by a config's removal on the wall clock, two
+    times that do not compare; the log's order is the order they were
+    decided in. Why one order across series and not each series' run: the
+    list then reads as time, newest first, and a page boundary falls at one
+    place; a series' run gives way where another's closing falls between."""
     frozen = check["section"] == "quarantined"
 
     def row(e: Json) -> str:
         return _episode(check, e, frozen, (e["group_key"], e["opened"]["lsn"]) in owed, newest)
 
-    items = [row(e) for e in check["episodes"] if e["closed"] is None]
-    for group, episodes in groups(check):
-        closed = [e for e in reversed(episodes) if e["closed"] is not None]
+    every = [e for e in check["episodes"] if e["closed"] is None] + sorted(
+        (e for e in check["episodes"] if e["closed"] is not None),
+        key=lambda e: e["closed"]["lsn"],
+        reverse=True,
+    )
+    items = []
+    shown = every[(number - 1) * PAGE_ROWS : number * PAGE_ROWS]
+    for (_, done), run in itertools.groupby(
+        shown, key=lambda e: (e["group_key"], e["closed"] is not None)
+    ):
+        closed = list(run)
         lines = [row(e) for e in closed]
-        if len(closed) >= EPISODE_RUN:
+        if done and len(closed) >= EPISODE_RUN:
             first, last = closed[-1]["opened"], closed[0]["opened"]
             lines = [
                 f'<li class="run"><details><summary>{badge("resolved")}'
-                f'<div class="name">{esc(screen_text(group_text(group)))}'
+                f'<div class="name">{esc(screen_text(group_text(closed[0]["group"])))}'
                 f" <b>×{len(closed)}</b></div>"
                 f'<div class="when">{time_html(first["at"], first["clock"])} –'
                 f" {time_html(last['at'], last['clock'])}</div>{_each(closed)}</summary>"
@@ -465,7 +508,10 @@ def _episodes(check: Json, owed: Collection[tuple[str, int]], newest: int | None
         if items
         else '<p class="none" data-empty="">no episodes</p>'
     )
-    return f'<section id="episodes"><h2>episodes · {len(check["episodes"])}</h2>{body}</section>'
+    return (
+        f'<section id="episodes"><h2>episodes · {len(every)}</h2>{body}'
+        f"{pager('episodes', len(every), number, href)}</section>"
+    )
 
 
 def summary(check: Json) -> str:
@@ -492,14 +538,27 @@ def check_page(
     *,
     newest: int | None = None,
     owed: Collection[tuple[str, int]] = frozenset(),
-) -> str:
+    series_page: int = 1,
+    episodes_page: int = 1,
+) -> str | None:
     """A check: its state, its series, its episodes, its definitions and its own
     facts, newest first (each with its id, `f-LSN`, which the status page's
     quarantine banner links to). `newest`: the newest sample time the log
     holds, where the series' ages and open episodes' FIRING end (left out:
     the check's own last data-time edge, and no FIRING for an open one).
     `owed`: (group key, opening LSN) of its episodes with a decision owed (the
-    view's `owed_episodes`), each marked not sent."""
+    view's `owed_episodes`), each marked not sent. `series_page` and
+    `episodes_page`: the page of each list shown, from 1 (PAGE_ROWS rows a
+    page); None where either is past its list's last page."""
+    if series_page > page_count(len(groups(check))) or episodes_page > page_count(
+        len(check["episodes"])
+    ):
+        return None
+    # Each pager's links keep the other list's page: a link is the whole page.
+    base = check_href(check["name"])
+    base += "&" if "?" in base else "?"
+    series_href = f"{base}episodes_page={episodes_page}&series_page="
+    episodes_href = f"{base}series_page={series_page}&episodes_page="
     state, count = check_state(check)
     runs = check["live_identity"] or "no config runs it"
     episodes = check["episodes"]
@@ -517,8 +576,9 @@ def check_page(
         + summary(check)
         # Two columns where the screen holds both (shard.css, `.columns`):
         # what the check is doing, then what it is and what it did.
-        + f'<div class="columns"><div class="column">{_series_rows(check, now)}'
-        f"{_episodes(check, owed, newest)}</div>"
+        + f'<div class="columns"><div class="column">'
+        f"{_series_rows(check, now, series_page, series_href)}"
+        f"{_episodes(check, owed, newest, episodes_page, episodes_href)}</div>"
         f'<div class="column">{_definitions(check["definitions"])}'
         f'<section id="audit"><h2>facts · {len(check["facts"])}</h2><ol class="facts">'
         + "".join(fact_row(row, f"f-{row['lsn']}") for row in reversed(check["facts"]))
@@ -530,15 +590,15 @@ def check_page(
 # A page's wrong address.
 
 
-def missing_page(what: str, assets: Assets = BARE) -> str:
-    """A page route's answer where the audit holds no `what` (yet): a page
-    that says so, its path leading back to the status page.
+def wrong_address_page(heading: str, said: str, assets: Assets = BARE) -> str:
+    """A page route's answer to an address it has no page for: `heading`
+    ("not found", "bad address") and `said`, what is wrong, its path
+    leading back to the status page.
 
     Why a page and not the API's JSON: a stale link from a chat lands here,
     in a browser, and `{"error": ...}` is a dead end there. The API routes
-    stay JSON; the status is 404 either way."""
+    stay JSON; the status is the same either way."""
     body = header(assets, "") + (
-        f"<main>{path(current='not found')}"
-        f'<p class="none">the audit holds no {esc(what)} (yet)</p></main>'
+        f'<main>{path(current=esc(heading))}<p class="none">{esc(said)}</p></main>'
     )
-    return document("not found · gregoreo", body, assets)
+    return document(f"{heading} · gregoreo", body, assets)

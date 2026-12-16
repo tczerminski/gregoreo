@@ -50,6 +50,7 @@ from gregoreo.application.evidence import timeline
 from gregoreo.application.facts import Json, fact
 from gregoreo.application.page_parts import (
     BARE,
+    PAGE_ROWS,
     Assets,
     alert_href,
     badge,
@@ -100,10 +101,6 @@ __all__ = [
     "timeline_page",
     "unknown",
 ]
-
-PAGE_ROWS = 50
-"""Timeline rows per page: the first render's, each older page's, and the most
-the live list keeps (`delta_fragments` trims past it)."""
 
 STRIP_WIDTH = 240
 """A check row's history strip, in its own units: stretched to its cell's width."""

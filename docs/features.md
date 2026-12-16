@@ -579,8 +579,13 @@ there is no authentication.
 - **The page**, server-rendered HTML, live over Server-Sent Events. The
   status page: open alerts and problems, checks by section, the shard's
   own timeline (HA, drops, retention, compaction). A page per check: its
-  series, each with its history strip by LSN, its episodes, its
-  definitions and its facts. A page per alert, as of the LSN it was
+  series, each with its history strip by LSN, firing ones first; its
+  episodes, open ones first, then closed ones newest first; each list
+  50 rows a page, its pager always shown (`page 1 of 2`, `1–50 of 51`,
+  the page in the URL: `?series_page=2&episodes_page=1`); its
+  definitions and its facts. A page's wrong address (no such check, a
+  page past the last, a malformed page number) is a page with the way
+  back, not JSON. A page per alert, as of the LSN it was
   rendered at: its cards (why it opened, its status, who knows, each
   ending with the LSN of the fact it states), a chart in data time with
   each decision's word at its dot (FIRED, RESOLVED) and each decision's

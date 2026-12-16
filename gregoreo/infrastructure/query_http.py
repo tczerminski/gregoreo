@@ -60,7 +60,8 @@ here writes; a refusal is answered before any answer is built):
   for a request line or version it can't read, 505 for a version from 2.0
   up. So every answer is JSON with one of 200, 400, 404, 405, 414, 431 and
   505 (the pages, the static files and the stream aside, when they are 200;
-  a page route's 404 is a page, with the way back).
+  a page route's 404, and the check page's 400 for a malformed page
+  number, are pages, with the way back).
 
 Path segments are percent-decoded one by one, after the split: a check
 named "a/b" is `/api/checks/a%2Fb`. Query values decode `+` as a space, as
@@ -120,7 +121,7 @@ from gregoreo.application.live_shard import (
     parse_event_id,
 )
 from gregoreo.application.marbles import decisions_of
-from gregoreo.application.pages import check_page, episode_page, missing_page
+from gregoreo.application.pages import check_page, episode_page, wrong_address_page
 from gregoreo.infrastructure.static_files import FILES, url
 
 logger = logging.getLogger(__name__)
@@ -275,8 +276,8 @@ def _html(text: str, status: int = 200) -> Reply:
 
 
 def _missing(what: str) -> Reply:
-    """A page route's 404: a page with the way back (pages.py, `missing_page`)."""
-    return _html(missing_page(what, ASSETS), 404)
+    """A page route's 404: a page with the way back (pages.py)."""
+    return _html(wrong_address_page("not found", f"the audit holds no {what} (yet)", ASSETS), 404)
 
 
 def _page(live: LiveShard) -> Reply:
@@ -298,12 +299,25 @@ def _static(name: str, version: str | None) -> Reply:
     )
 
 
-def _check_page(live: LiveShard, name: str) -> Reply:
+def _check_page(live: LiveShard, name: str, params: dict[str, str]) -> Reply:
+    # A malformed page number is a page's bad address, said as a page (the
+    # other refusals of the route stay the API's JSON 400: no link a page
+    # writes makes them).
+    numbers = [params.get(p, "1") for p in ("series_page", "episodes_page")]
+    if not all(_DECIMAL.fullmatch(n) and n != "0" for n in numbers):
+        said = "a page is a number from 1, with no sign and no leading zero"
+        return _html(wrong_address_page("bad address", said, ASSETS), 400)
     found = live.check(name)
     if found is None:
         return _missing(f"check named {name!r}")
-    owed = live.owed_episodes(name)
-    return _html(check_page(found, ASSETS, newest=live.newest(), owed=owed))
+    series, episodes = map(int, numbers)
+    owed, newest = live.owed_episodes(name), live.newest()
+    page = check_page(
+        found, ASSETS, newest=newest, owed=owed, series_page=series, episodes_page=episodes
+    )
+    if page is None:
+        return _missing(f"such page of check {name!r}'s series or episodes")
+    return _html(page)
 
 
 def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
@@ -356,11 +370,11 @@ def _route(
             _only(params)
             return _page(live)
         case ["checks", name]:
-            _only(params)
-            return _check_page(live, name)
+            _only(params, "series_page", "episodes_page")
+            return _check_page(live, name, params)
         case ["checks"]:
-            _only(params, "name")
-            return _check_page(live, _required(params, "name"))
+            _only(params, "name", "series_page", "episodes_page")
+            return _check_page(live, _required(params, "name"), params)
         case ["alerts", name, key, opened]:
             _only(params)
             return _episode_page(live, name, key, opened)
