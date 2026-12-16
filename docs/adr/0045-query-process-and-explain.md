@@ -777,7 +777,7 @@ The rules every page keeps:
   `10:42:05 UTC wall` as served, in a `<time>` whose title holds the ISO
   time; two clocks are labelled, never merged (docs/gotchas.md). A script
   says each time again in the reader's zone, chosen by a `local | UTC`
-  toggle (ADR 0049).
+  toggle (ADR 0055).
 - **No sentence on screen**, outside tooltips and empty states: labels,
   numbers and states, the explanations in titles. A test reads every
   visible run of text for one.

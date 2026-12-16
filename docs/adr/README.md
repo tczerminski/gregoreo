@@ -53,4 +53,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0046 | [Measure what transfers: published numbers are ones the Rust version keeps](0046-measure-what-transfers.md) | Accepted; partly supersedes 0016 |
 | 0047 | [Tests by a separate author: the tests come first, and the implementer may not touch them](0047-tests-by-a-separate-author.md) | Accepted |
 | 0048 | [Domain-driven design: one language, a pure domain, facts as events](0048-domain-driven-design.md) | Accepted |
-| 0049 | [Times in the reader's zone: the server says UTC, the page says it again](0049-times-in-the-readers-zone.md) | Accepted; refines 0045 |
+| 0055 | [Times in the reader's zone: the server says UTC, the page says it again](0055-times-in-the-readers-zone.md) | Accepted; refines 0045 |

@@ -1237,4 +1237,4 @@ each time again in the zone chosen, local by default, a local time labelled
 by its offset at that moment (`UTC+01:00`), the other zone in its tooltip.
 The choice is kept in localStorage (`gregoreo.zone`; only `utc` means UTC).
 The chart's axis ticks (`data-said`), its zone line (`data-zone-at`) and
-its readout follow it. → [ADR 0049](adr/0049-times-in-the-readers-zone.md)
+its readout follow it. → [ADR 0055](adr/0055-times-in-the-readers-zone.md)

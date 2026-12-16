@@ -801,7 +801,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** `time_html` and `ZONE_TOGGLE` in
   `gregoreo/application/page_parts.py`, `_labels` in
   `gregoreo/application/chart_text.py`, and
-  `gregoreo/infrastructure/static/zone.js`; ADR 0049.
+  `gregoreo/infrastructure/static/zone.js`; ADR 0055.
 
 ### An alert page's chart is fitted to the episode; the API's window is wider
 
