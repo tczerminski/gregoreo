@@ -598,7 +598,9 @@ end while the check that reads it lives (Appendix A.11).
   switches it on at the same record.
 - A check's state is part of a snapshot. A check that starts with no
   state starts from each operator's initial state and warms up over the
-  retained log; decisions made during warm-up are not delivered.
+  retained log; decisions made during warm-up send no notifications.
+  They are still read by the checks that read them and warm up over the
+  same log, as first evaluations are (Section 6.4).
 - On replay, an implementation recomputes every decision and compares it
   with the recorded one. A difference **quarantines** the check at that
   event, by a fact. There is no automatic re-arm: a quarantined check
@@ -606,8 +608,11 @@ end while the check that reads it lives (Appendix A.11).
 
 A state that reaches back before the warm-up began is not the same after
 a warm-up as after an unbroken run: the mean of `ewma_band`, the `seen`
-of `absent`, the `firing` of `decision`, the `sent` of `delivery`, and
-the phase of a key whose data stopped. That is permitted: the comparison
+of `absent`, the `firing` of `decision` and whether its key exists yet,
+the `s` of `all_firing` and `any_firing` (a named check last evaluated
+before the warm-up began has never been evaluated, as far as the reader
+knows), the `sent` of `delivery`, and the phase of a key whose data
+stopped. That is permitted: the comparison
 of Section 11.4 covers only a history that is continuous with the run
 that recorded it.
 
@@ -2825,7 +2830,13 @@ check's name) and `check_version` (16 lowercase hexadecimal digits), as
 the two parameters of `decision` (Sections 9.11, 9.12).
 
 References are ordered by their canonical bytes (Section 7.4), compared
-byte by byte: in effect by name, then by version. The list MUST be in
+byte by byte, and by nothing else. That is **not** the order of the
+names: in the bytes a name is followed by its closing quote (`"`, byte
+0x22), and a character outside ASCII is written as an escape that
+starts with `\` (0x5C). So `a b` and `a!` come before `a` (a space and
+`!` are below the quote), and `é` comes before `z`. An implementation
+that orders by name writes lists that `ingest` refuses
+(`refuse-all-firing-order-is-by-bytes`, Section 13.5). The list MUST be in
 ascending order, and no two references may be equal. "All of a and b"
 and "all of b and a" are one meaning, so they have one spelling and one
 identity. As everywhere in the canonical form, the order is a rule of
@@ -2837,7 +2848,10 @@ the list sorted (Section 21).
 `decision` does: its key schema is that check's `independent_by` (the
 empty list when it has none), and its clock that of the check's stream.
 Every named check MUST have the same key schema as the first of the
-list (GRG0302) and all the same clock (GRG0303). Output: that key
+list (GRG0302) and all the same clock (GRG0303). The first reference is
+the point of comparison by choice, to make the report exact: when the
+first is the odd one out, every other reference is reported, and that
+is deliberate. Output: that key
 schema and that clock; the value is `0.0` or `1.0`.
 
 **Keys join one to one**, as in `ratio` (Section 9.5): a key of the
@@ -3720,15 +3734,15 @@ every pointer starts with the definition's index in the list.
 | GRG0208 | the list, when it is not in ascending order or has too few or too many references; the element, for the second of two equal references |
 | GRG0302 | the side: the `numerator` or `denominator` node; in `checks`, each reference whose check has a key schema other than that of the first reference's check |
 | GRG0303 | the operator node whose inputs differ |
-| GRG0401 | the referring node's `check` |
+| GRG0401 | the `check` of the reference: the referring node's, or that of the element of `checks` |
 | GRG0402 | the `check` of one reference: among the checks on the cycle, the one whose name comes first (code points), and in it the first reference into the cycle, in the order `input`, `numerator`, `denominator`, and the references of one `checks` list in the list's order |
-| GRG0403 | the referring node's `check_version` |
+| GRG0403 | the `check_version` of the reference: the referring node's, or that of the element of `checks` |
 | GRG0404 | the `name` of every definition after the first with that name, in list order |
 | GRG0501 | each node at depth one more than the limit |
 | GRG0601 | the `increase` or `rate` node |
 | GRG0602 | `/debounce` or `/resolve_debounce` |
 | GRG0603 | `/threshold` |
-| GRG0604 | the reference's `check` |
+| GRG0604 | the `check` of the element of `checks` |
 | GRG0701 | the matcher |
 | GRG0702 | the window |
 | GRG0703 | the whole definition |
@@ -4579,6 +4593,45 @@ spelling of that check, and no second identity:
         {
           "check": "cpu_hot",
           "check_version": "d988008189fba5c4"
+        }
+      ]
+    },
+    "direction": "above",
+    "threshold": 0.5,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0208",
+  "pointer": "/input/checks"
+}
+```
+
+The order is that of the canonical bytes, not of the names. The two
+references below are in order by name (`a`, then `a b`). Their bytes
+are `{"check":"a","check_version":...` and `{"check":"a b","check_...`:
+they agree up to `{"check":"a`, and then the first has the closing quote
+(0x22) where the second has a space (0x20). The second is the lesser,
+so the list is not in ascending order:
+
+<!-- case: refuse-all-firing-order-is-by-bytes; requires: canonical-form, all_firing -->
+```refuse
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "both",
+    "input": {
+      "op": "all_firing",
+      "version": 1,
+      "checks": [
+        {
+          "check": "a",
+          "check_version": "0000000000000000"
+        },
+        {
+          "check": "a b",
+          "check_version": "0000000000000000"
         }
       ]
     },
@@ -5648,10 +5701,10 @@ The corpus at this draft:
 | planned marble diagrams | 23 |
 | step tables | 11 |
 | canonical trees | 21 |
-| refusals | 36 |
+| refusals | 37 |
 | warnings | 3 |
 | compiler sources | 5 |
-| all | 110 |
+| all | 111 |
 
 ### 18.3. Marble diagrams
 
@@ -6721,8 +6774,8 @@ much of the language changes if the answer is different.
   checks that read it, and the explanation of a decision, need the fact.
   What a check's alert does beyond that is its **severity**, which every
   check declares:
-  - it is REQUIRED, with no default: a config that leaves it out, or
-    misspells it, is refused;
+  - it is REQUIRED, with no default: a config file (Section 21) that
+    leaves it out, or misspells it, is refused;
   - it is one of a closed, ordered list: `critical` > `warning` >
     `info` > `silent`;
   - `silent` is a check that writes `AlertChanged` and never notifies:
