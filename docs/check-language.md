@@ -601,6 +601,15 @@ end while the check that reads it lives (Appendix A.11).
   retained log; decisions made during warm-up send no notifications.
   They are still read by the checks that read them and warm up over the
   same log, as first evaluations are (Section 6.4).
+- A check that warms up **alone**, while a check it names goes on from
+  its own state and is not evaluated again over the retained log, reads
+  the `AlertChanged` facts of that check that the retained log holds, in
+  log order, each as the arrival it was: the log is the truth. So a
+  group whose alert changed within the retained log has its state at
+  once, FIRING or OK. No first evaluation is made up for the reader: a
+  group with no such fact gets its state at the named check's next
+  evaluation of it that the reader sees, by the rule of Section 9.11,
+  and that state is then the alert's, FIRING included.
 - On replay, an implementation recomputes every decision and compares it
   with the recorded one. A difference **quarantines** the check at that
   event, by a fact. There is no automatic re-arm: a quarantined check
