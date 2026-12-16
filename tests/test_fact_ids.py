@@ -19,10 +19,12 @@ import pytest
 from gregoreo import open_live_shard
 from gregoreo.application import fragments
 from gregoreo.application.fragments import delta_fragments
+from gregoreo.domain import CheckQuarantined, SampleAppended
+from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.infrastructure.query_http import respond
 from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
-from tests.explain_store import WALL, A, Receipts, hot
+from tests.explain_store import TEMP, WALL, A, Receipts, hot
 from tests.page_tools import apply_swaps, shown
 from tests.stores import open_disk_store
 from tests.test_deltas import rows_after
@@ -128,17 +130,66 @@ def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch):
 
 def test_every_banner_link_reaches_its_fact(board):  # noqa: F811
     """A problem banner links to the fact it began with: on the status page
-    (`#f-…`) or on its check's page (`/checks/<name>#f-…`); the id is there,
-    the fact's first in its record."""
+    (`#f-…`) or on its check's page (`/checks/<name>#f-…`); the id is there.
+    Not always its record's first fact: see the test below."""
     banners = tree(board.status_html).by_id("problems")
     links = [a.attrs["href"] for a in banners.all(lambda n: n.tag == "a" and "act" in n.classes())]
     assert links, "no banner links on the board"
     for href in links:
         path, _, fragment = href.partition("#")
         target = board.by_path[path] if path else board.status_html
-        assert FACT_ID.fullmatch(fragment) and fragment.endswith("-0"), href
+        assert FACT_ID.fullmatch(fragment), href
         ids = {n.attrs["id"] for n in tree(target).walk() if "id" in n.attrs}
         assert fragment in ids, href
+
+
+class HalfBuggy(ThresholdCheck):
+    """nanny with a bug: it raises on the value 0.5."""
+
+    def __init__(self) -> None:
+        super().__init__("nanny", TEMP, 0.9, independent_by=["host"])
+
+    def apply(self, entry) -> None:
+        event = entry.event
+        if isinstance(event, SampleAppended) and event.sample.value == 0.5:
+            raise ZeroDivisionError("bug in nanny")
+        super().apply(entry)
+
+
+def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_path):
+    """hot and nanny on one series: 0.95 to 0.98 fire hot, then 0.5 resolves
+    hot and crashes nanny. The batch's audit entry holds two facts: hot's
+    transition (at the sample's LSN) first, nanny's quarantine (at its own
+    record's LSN, read here from the WAL) second, at index 1. The
+    quarantine banner links to the quarantine, `/checks/nanny#f-<lsn>-1`,
+    and the nanny page holds that row; a link to index 0 named an id the
+    page does not hold."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot(), HalfBuggy()], Receipts(), lambda: WALL) as store:
+        for i, value in enumerate((0.95, 0.96, 0.97, 0.98)):
+            store.append(A, 1_000 * (i + 1), value)
+        store.append(A, 5_000, 0.5)
+        quarantined = next(
+            r.lsn for r in store._log.replay(0) if isinstance(r.event, CheckQuarantined)
+        )
+    with open_live_shard(data, None) as live:
+        while live.tick():
+            pass
+        status = respond(live, "GET", "/").body.decode()
+        reply = respond(live, "GET", "/checks/nanny")
+        assert reply.status == 200
+        nanny_page = reply.body.decode()
+    [banner] = [
+        b
+        for b in tree(status).by_id("problems").all(lambda n: n.attrs.get("data-problem"))
+        if b.attrs["data-problem"] == "check_quarantined"
+    ]
+    [href] = [a.attrs["href"] for a in banner.all(lambda n: n.tag == "a" and "act" in n.classes())]
+    assert href == f"/checks/nanny#f-{quarantined}-1", href
+    rows = {n.attrs["id"]: n for n in tree(nanny_page).walk() if "id" in n.attrs}
+    fragment = href.partition("#")[2]
+    assert fragment in rows, (href, sorted(i for i in rows if i.startswith("f-")))
+    assert "quarantine" in rows[fragment].text(), rows[fragment].text()
 
 
 # Every reference within a page reaches its element.

@@ -2269,6 +2269,29 @@ def _a_page_answer(status: int, target: str, body: bytes) -> None:
         assert re.search(rb'<a\s[^>]*href="/', body), (target, body[:200])
 
 
+# A static file's type by its suffix: the standard media types, written
+# here, not read from the server's table.
+_STATIC_TYPES = {
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+}
+
+
+def _a_static_answer(status: int, target: str, content_type: str) -> bool:
+    """Whether the answer is one of the page's static files: a 200 for a
+    `/static/` path, of its suffix's type. Neither JSON nor HTML: a
+    favicon is an icon."""
+    path = urllib.parse.urlsplit(target).path
+    suffix = "." + path.rpartition(".")[2]
+    if not (path.startswith("/static/") and suffix in _STATIC_TYPES):
+        return False
+    assert status == 200, (target, status)
+    assert content_type.split(";")[0] == _STATIC_TYPES[suffix], (target, content_type)
+    return True
+
+
 def _answered_within_the_four(live, method: str, target: str, last_event_id) -> None:
     answer = respond(live, method, target, last_event_id)
     if isinstance(answer, Stream):
@@ -2278,6 +2301,8 @@ def _answered_within_the_four(live, method: str, target: str, last_event_id) -> 
     if answer.content_type.startswith("application/json"):
         body = json.loads(answer.body)
         assert ("error" in body) == (answer.status != 200)
+    elif _a_static_answer(answer.status, target, answer.content_type):
+        return
     else:
         assert answer.content_type.startswith("text/html"), answer.content_type
         _a_page_answer(answer.status, target, answer.body)
@@ -2288,6 +2313,7 @@ def _answered_within_the_four(live, method: str, target: str, last_event_id) -> 
 @example("/api/timeline?limit=99999999999999999999999999", None)
 @example("/events", "1-0\n")
 @example("/checks/", None)  # an empty check name: a page route's 404, HTML
+@example("/static/favicon.ico", None)  # an icon: neither JSON nor HTML
 def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_event_id):
     _answered_within_the_four(query_live, "GET", target, last_event_id)
 
@@ -2300,6 +2326,7 @@ def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_even
     ),
 )
 @example("/checks/", "GET", None)
+@example("/static/favicon.ico", "GET", None)
 def test_any_route_shaped_target_is_answered_200_400_404_or_405(
     query_live, target, method, last_event_id
 ):
@@ -2345,6 +2372,7 @@ def query_url(tmp_path_factory):
 @settings(max_examples=60, deadline=None)
 @given(_TOKEN, _RAW_TARGET)
 @example("GET", "/checks/")
+@example("GET", "/static/favicon.ico")
 def test_any_method_and_target_through_a_socket_is_answered_json(query_url, method, target):
     parsed = urllib.parse.urlsplit(query_url)
     request = f"{method} {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
@@ -2363,6 +2391,8 @@ def test_any_method_and_target_through_a_socket_is_answered_json(query_url, meth
         while chunk := connection.recv(65536):
             body += chunk
     assert status in _ANSWERED
+    if _a_static_answer(status, target, headers["Content-Type"]):
+        return
     if headers["Content-Type"].startswith("text/html"):
         _a_page_answer(status, target, body)
         return

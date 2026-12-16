@@ -15,8 +15,16 @@ versions and are not paged.
 - **What the page says.** The headers count the whole list (`series · N`,
   `episodes · N`); a rows line says which rows show (`1–50 of 51`, or
   `0 rows` beside the empty list's words); a pager (`nav.pager`) is always
-  there, `page P of Q`, its links `rel="prev"` and `rel="next"`, a link
-  with nowhere to go `aria-disabled="true"` and with no `href`.
+  there, `page P of Q`, between its two ends: a link `rel="prev"` first and
+  `rel="next"` last, each to its list's own section (`#series`,
+  `#episodes`, `#audit`), so the reader lands on the list they paged and
+  not at the top of the page. An end with nowhere to go is a
+  `<span aria-disabled="true">` in the link's place: an `<a>` without
+  `href` is no link (Lighthouse's crawlable anchors), and the span keeps
+  the pager's parts where they are.
+- **Bad pages.** A page number past the end is a 404, whatever its length:
+  a number of 20 digits is a page past the end too, not a malformed one,
+  and gets the same answer.
 - **Cost.** A page draws at most `PAGE_ROWS` rows, and so at most that many
   history strips, whatever the number of series.
 
@@ -99,10 +107,12 @@ def many(data: Path, opened: int, closed: int) -> Board:
 
 
 def get(board: Board, target: str):
+    """The answer to `target` as a browser asks it: without its fragment,
+    which never leaves the browser."""
     with open_live_shard(board.data, None) as live:
         while live.tick():
             pass
-        return respond(live, "GET", target)
+        return respond(live, "GET", target.partition("#")[0])
 
 
 def page(board: Board, **query: int) -> tuple:
@@ -135,8 +145,23 @@ def pager(doc, name: str):
 
 
 def link(nav, rel: str):
-    [found] = nav.all(lambda n: n.tag == "a" and n.attrs.get("rel") == rel)
-    return found
+    """A pager's end: its first element (previous) or its last (next)."""
+    ends = [child for child in nav.children if not isinstance(child, str)]
+    return ends[0] if rel == "prev" else ends[-1]
+
+
+def enabled(end, rel: str, name: str) -> None:
+    """A link to the list's page next door, landing on the list's section."""
+    assert end.tag == "a" and end.attrs.get("rel") == rel, (name, rel, end.tag, end.attrs)
+    assert "aria-disabled" not in end.attrs, (name, rel, end.attrs)
+    assert end.attrs.get("href", "").endswith(f"#{name}"), (name, rel, end.attrs)
+
+
+def disabled(end, rel: str, name: str) -> None:
+    """Nowhere to go: a span in the link's place, not an `<a>` with no href."""
+    assert end.tag == "span", (name, rel, end.tag, end.attrs)
+    assert end.attrs.get("aria-disabled") == "true", (name, rel, end.attrs)
+    assert "href" not in end.attrs, (name, rel, end.attrs)
 
 
 def pages_of(rows: int) -> int:
@@ -199,6 +224,24 @@ def test_episodes_open_first_then_closed_by_their_closing_newest_first(ordered):
     assert lsns[len(opened) :] == closed, lsns
 
 
+def test_closed_episodes_follow_their_closings_lsn_not_its_time(tmp_path):
+    """s000 fires, then the operator drops it: its episode closes at the
+    drop, on the wall clock (WALL, far after any sample time here). Then
+    s001 fires and resolves by its samples, at data times under WALL, at
+    LSNs after the drop's. Newest first by the closing's LSN: s001's
+    episode, then s000's. By the closing's time they would swap: clocks do
+    not compare, the log's order does."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(temp("quiet"), 0, 0.1)
+        dropped = store.append(temp("s000"), 1_000, 0.95)
+        store.drop_series({"host": "s000"}, "the host was retired")
+        resolved = store.append(temp("s001"), 2_000, 0.95)
+        store.append(temp("s001"), 3_000, 0.1)
+    doc, _ = page(Board(data))
+    assert episode_lsns(doc) == [resolved, dropped]
+
+
 def test_series_with_the_same_last_change_follow_their_group_key(tmp_path):
     """Ties are broken by the group key, so a page's rows never trade places
     between two renders."""
@@ -253,13 +296,7 @@ def test_the_pager_is_always_there_and_its_ends_are_disabled(sized):
             nav = pager(doc, name)
             assert f"page {number} of {last}" in " ".join(nav.text().split()), nav.text()
             for rel, end in (("prev", 1), ("next", last)):
-                a = link(nav, rel)
-                if number == end:
-                    assert a.attrs.get("aria-disabled") == "true", (name, rel, a.attrs)
-                    assert "href" not in a.attrs, (name, rel, a.attrs)
-                else:
-                    assert "aria-disabled" not in a.attrs, (name, rel, a.attrs)
-                    assert a.attrs.get("href"), (name, rel, a.attrs)
+                (disabled if number == end else enabled)(link(nav, rel), rel, name)
 
 
 def test_an_empty_list_says_no_rows_beside_its_empty_words(tmp_path):
@@ -293,9 +330,25 @@ def test_a_page_past_the_end_is_an_html_404_with_a_way_back(sized):
         assert reply.status == 404, (parameter, past, reply.status)
         assert reply.content_type == "text/html; charset=utf-8", reply.content_type
         assert re.search(r'<a\s[^>]*href="/', reply.body.decode())
+        said = tree(reply.body.decode()).text()
+        assert "the lists of check 'hot'" in said, said
+        assert "'hot''s" not in said, said
 
 
-@pytest.mark.parametrize("value", ["0", "-1", "01", "x", "", "1.5", "9" * 30])
+@pytest.mark.parametrize("digits", ["9" * 19, "9" * 20, "1" + "0" * 19, "9" * 30])
+def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered, digits):
+    """A page number is a page or one past the end, however many digits it
+    has: one rule, the same answer as the first page past the end. Not a
+    400 saying "a page is a number from 1", which the number given is."""
+    for _, parameter in LISTS + (("audit", FACTS_PAGE),):
+        past = get(ordered, f"/checks/hot?{parameter}=2")
+        assert past.status == 404, (parameter, past.status)
+        reply = get(ordered, f"/checks/hot?{parameter}={digits}")
+        assert (reply.status, reply.content_type) == (past.status, past.content_type), parameter
+        assert reply.body == past.body, (parameter, digits)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "01", "x", "", "1.5"])
 def test_a_malformed_page_is_an_html_400_with_a_way_back(ordered, value):
     for _, parameter in LISTS:
         reply = get(ordered, f"/checks/hot?{parameter}={urllib.parse.quote(value)}")
@@ -332,6 +385,9 @@ def test_a_pagers_links_reproduce_their_page_and_keep_the_other_lists(crowded):
     link's page shows the series' second page and the episodes' second
     page still; its previous link leads back to the first."""
     doc, _ = page(crowded, **{EPISODES_PAGE: 2})
+    # Each link lands on its own list, not at the top of the page.
+    enabled(link(pager(doc, "series"), "next"), "next", "series")
+    enabled(link(pager(doc, "episodes"), "prev"), "prev", "episodes")
     href = link(pager(doc, "series"), "next").attrs["href"]
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query)
     assert query.get(SERIES_PAGE) == ["2"], href
@@ -425,11 +481,7 @@ def test_the_facts_are_paged_newest_first_each_once(versioned):
         nav = pager(doc, "audit")
         assert f"page {number} of {last}" in " ".join(nav.text().split()), nav.text()
         for rel, end in (("prev", 1), ("next", last)):
-            a = link(nav, rel)
-            if number == end:
-                assert a.attrs.get("aria-disabled") == "true" and "href" not in a.attrs, a.attrs
-            else:
-                assert "aria-disabled" not in a.attrs and a.attrs.get("href"), a.attrs
+            (disabled if number == end else enabled)(link(nav, rel), rel, "audit")
         seen += rows
     # Every fact once: its row counted, not its LSN, which it may share.
     assert len(seen) == total == len(set(seen)), (len(seen), total)
@@ -439,6 +491,7 @@ def test_the_facts_are_paged_newest_first_each_once(versioned):
 
 def test_a_facts_link_reproduces_its_page_and_keeps_the_other_lists(versioned):
     doc, _ = page(versioned, **{SERIES_PAGE: 1, EPISODES_PAGE: 1})
+    enabled(link(pager(doc, "audit"), "next"), "next", "audit")
     href = link(pager(doc, "audit"), "next").attrs["href"]
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query)
     assert query.get(FACTS_PAGE) == ["2"], href
@@ -472,8 +525,7 @@ def test_a_short_facts_list_still_has_its_pager_on_one_page(sized):
     nav = pager(doc, "audit")
     assert "page 1 of 1" in " ".join(nav.text().split())
     for rel in ("prev", "next"):
-        a = link(nav, rel)
-        assert a.attrs.get("aria-disabled") == "true" and "href" not in a.attrs, (rel, a.attrs)
+        disabled(link(nav, rel), rel, "audit")
 
 
 def test_the_definitions_have_no_pager(versioned):

@@ -479,6 +479,61 @@ def test_a_threshold_label_that_would_overprint_the_last_samples_label_is_left_o
     assert labels == [], "the label is left out, not moved"
 
 
+DAY_LINE = 1.2
+"""Where static/zone.js puts a last sample's day, em above its label's
+baseline (its first line's `dy`): a line the server never writes, and
+so one no box read from the markup holds."""
+
+
+def test_no_threshold_label_stands_on_the_last_samples_day_line():
+    """A last sample off the page's day says its day on a line above its
+    label, written by the browser after the chart is placed. The server
+    places every text without that line in its markup, so it keeps the
+    line's room: a threshold's label 1.2em above the label's foot is left
+    out as one on the label itself is. Swept: thresholds from the plot's
+    foot up past that line (a sample at 0 holds the axis down), ending at
+    the last sample, on both pictures at every width they are shown at."""
+    last = 600
+    points = [[0, 0.0]] + [[t, 0.95 + 0.04 * ((t // 10) % 2)] for t in range(10, last + 1, 10)]
+    window = {"start": 0, "end": 1000, "points": points, "note": None}
+    checked = 0
+    for width, height in ((CHART_WIDTH, CHART_HEIGHT), (PHONE_WIDTH, PHONE_HEIGHT)):
+        for step in range(1, 41):
+            threshold = step / 100
+            html = chart_svg(
+                window,
+                width,
+                height,
+                thresholds=[(0, last, threshold, f"threshold {threshold:g}")],
+                markers=[(100, 0.95, "firing", "LSN 1 · decision OK -> FIRING")],
+                shade=(100, 1000),
+                open_end=True,
+            )
+            svg = tree(html).tagged("svg")[0]
+            for scale in WIDTHS[width]:
+                boxes = text_boxes(svg, scale)
+                [(words, left, right, top, bottom)] = [
+                    b for b in boxes if b[0].startswith("last sample")
+                ]
+                # The day's line: "last sample YYYY-MM-DD", centred where
+                # the label is, one line height times DAY_LINE above it.
+                half = (right - left) / 2 * len("last sample 2024-12-12") / len(words)
+                centre, up = (left + right) / 2, DAY_LINE * (bottom - top)
+                day = (centre - half, centre + half, top - up, bottom - up)
+                for said, bl, br, bt, bb in boxes:
+                    if not said.startswith(">"):
+                        continue
+                    checked += 1
+                    apart = (
+                        day[1] <= bl + EPS
+                        or br <= day[0] + EPS
+                        or day[3] <= bt + EPS
+                        or bb <= day[2] + EPS
+                    )
+                    assert apart, (width, scale, threshold, said, (bl, br, bt, bb), day)
+    assert checked, "no threshold label drawn in the sweep"
+
+
 LEAST = 672 / 800
 """The wide picture at its narrowest: 800 units on a 720 px screen less its
 24 px gutters."""

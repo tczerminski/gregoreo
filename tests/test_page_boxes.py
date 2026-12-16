@@ -170,13 +170,19 @@ longest a float's says, so its readout's value and moment (with the day:
 nanny's chart spans the 400 days) take more than a phone's line."""
 
 
+LONG_FIRING = 0.9876543210987654
+"""Host d's late value, firing hot and warm: its value's text is wider
+than 14em."""
+
+
 def vary(data: Path, written: dict) -> None:
     """The board, with rows whose texts differ in width: 400 days after its
     story host e reports once more (still OK), so every series that changed
     long ago is `400d 0h data` old and every open episode `firing 400d 0h
     data so far`, while host d fires 45 s before that (`45s data`, `firing
-    45s data so far`) and the long label reports `0.30000000000000004` 30 s
-    before it. On the board alone every series row said the same
+    45s data so far`), at a value of 17 digits (`0.9876543210987654 > 0.9`,
+    24 characters, over 14em in Menlo), and the long label reports
+    `0.30000000000000004` 30 s before it. On the board alone every series row said the same
     words, so columns sized per row lined up by chance; with these a
     column sized to its own row's text moves, and a fixed em width runs
     over. The store is opened again as `ingest` reopens it, the pager
@@ -188,7 +194,7 @@ def vary(data: Path, written: dict) -> None:
     checks = [hot(), warm(), NanBuggy(), slow(), patient(), minute()]
     with open_disk_store(data, checks, pager, lambda: next(clock)) as store:
         late = (
-            (D, last + LATER - 45_000, 0.99),
+            (D, last + LATER - 45_000, LONG_FIRING),
             (LONG, last + LATER - 30_000, LONG_VALUE),
             (E, last + LATER, 0.2),
         )
@@ -1321,3 +1327,63 @@ def test_a_shape_painted_with_a_hatch_finds_it_on_its_page(laid_out):
             seen += 1
     assert not found, "\n".join(map(str, sorted(set(found))[:40]))
     assert seen, "no shape painted with a reference"
+
+
+def test_a_dated_last_sample_reads_on_two_lines_its_day_above(run):
+    """A last sample off the page's day says its day on a line of its own,
+    above its time: two lines that do not overlap (one line at one height,
+    46 characters, ran past a phone's plot; two at one height overprint)."""
+    found, seen = [], 0
+    for m in run["measured"]:
+        for label in m["lastSamples"]:
+            if len(label["lines"]) < 2:
+                continue
+            (_, day_top, _, day_bottom), (_, top, _, _) = label["lines"][:2]
+            if day_bottom > top + 0.5 or day_top >= top:
+                found.append((m["path"], m["zone"], m["width"], label["text"], label["lines"]))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen, "no dated last sample"
+
+
+def test_an_open_alerts_since_keeps_each_part_on_one_line_on_a_wide_screen(run):
+    """From 1440 px the open alerts span the page: a short-named alert's
+    since cell says its moment and how long it has fired, each on one line
+    (two lines), a dated moment included (`2024-12-12 10:47:30 UTC+14:00
+    data`, wider than 14em): the column takes its one-line width."""
+    found, seen = [], 0
+    for m in run["measured"]:
+        if m["path"] != "/" or m["width"] < 1440:
+            continue
+        for row in m["alertRows"]:
+            if len(row["name"]) > SHORT_NAME or row["since"] is None:
+                continue
+            lines = row["since"] / row["line"]
+            if lines > 2.25:
+                found.append((m["zone"], m["width"], row["name"], row["sinceText"], f"{lines:.1f}"))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen, "no open alert with a short name"
+
+
+def test_an_open_alerts_value_is_one_line_on_a_wide_screen(run):
+    """From 1440 px the open alerts span the page: a short-named alert's
+    value takes its one-line width, a long one included (host d's
+    `0.9876543210987654 > 0.9`, wider than 14em, which a cap of 14em broke
+    onto two lines beside a since of two)."""
+    found, seen, widest = [], 0, 0
+    for m in run["measured"]:
+        if m["path"] != "/" or m["width"] < 1440:
+            continue
+        for row in m["alertRows"]:
+            if len(row["name"]) > SHORT_NAME or row["value"] is None:
+                continue
+            lines = row["value"] / row["line"]
+            if lines > 1.25:
+                found.append((m["zone"], m["width"], row["name"], row["valueText"], f"{lines:.1f}"))
+            seen += 1
+            widest = max(widest, len(row["valueText"]))
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen, "no open alert with a short name"
+    # 14em is 23 characters of Menlo's 0.602em: a longer value tests it.
+    assert widest >= 24, "no value wider than 14em on the board"

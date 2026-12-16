@@ -46,9 +46,11 @@
 //     "clocks": [{"text", "tick", "moment"}],
 //     "moments": [{"ms", "text"}],
 //     "pagers": [{"section", "rect", "within", "client", "scroll", "parts"}],
-//     "lastSamples": [{"text", "ms", "rect", "plot"}],
-//     "alertRows": [{"name", "height", "line"}],
-//     "referenced": [{"fill", "target"}]
+//     "lastSamples": [{"text", "ms", "rect", "plot", "lines"}],
+//     "alertRows": [{"name", "height", "line", "since", "sinceText", "value", "valueText"}],
+//     "referenced": [{"fill", "target"}],
+//     "main": [left, top, right, bottom],
+//     "sections": [{"id", "rect"}]
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -76,12 +78,16 @@
 //   its box and its section's, its client and scroll widths, and each of its
 //   parts (its children) with its text and box.
 // - `lastSamples`: each shown chart's last-sample label: its words, the
-//   moment it says (`data-said`, ms), its box and the plot's [left, right].
+//   moment it says (`data-said`, ms), its box and the plot's [left, right],
+//   and the box of each of its lines (`tspan`; none on one line).
 // - `alertRows`: each open alert's row (`ul.rows.alerts > li`): its name,
-//   its content height and the height of one line of its text, px.
+//   its content height and the height of one line of its text, px, and its
+//   since and value cells' heights (px, null with none) and words.
 // - `referenced`: each shown SVG shape whose computed fill is a reference
 //   (`url(#id)`): the fill, and the tag of the element with that id on the
 //   page, or null.
+// - `main`: the page's `main` box; `sections`: each shown section with an
+//   id inside it, and its box.
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -329,6 +335,7 @@ function measure(slack) {
         ms: Number(label.getAttribute("data-said")),
         rect: box(label),
         plot: [Math.min(...grid.map((r) => r[0])), Math.max(...grid.map((r) => r[2]))],
+        lines: [...label.querySelectorAll("tspan")].map(box),
       }];
     });
   // The status page's open alerts: each row's content height and line
@@ -346,7 +353,17 @@ function measure(slack) {
       r.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) -
       parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth);
     const name = li.querySelector(".name");
-    return { name: (name || li).textContent.replace(/\s+/g, " ").trim(), height, line };
+    const since = li.querySelector(".since");
+    const value = li.querySelector(".value");
+    return {
+      name: (name || li).textContent.replace(/\s+/g, " ").trim(),
+      height,
+      line,
+      since: since ? since.getBoundingClientRect().height : null,
+      sinceText: since ? since.textContent.replace(/\s+/g, " ").trim() : null,
+      value: value ? value.getBoundingClientRect().height : null,
+      valueText: value ? value.textContent.replace(/\s+/g, " ").trim() : null,
+    };
   });
   // Every shown SVG shape painted with a reference (a hatch, a gradient):
   // its computed fill and the tag of the element the reference names on
@@ -360,7 +377,14 @@ function measure(slack) {
       const target = document.getElementById(named[1]);
       return [{ fill, target: target ? target.tagName.toLowerCase() : null }];
     });
-  return { overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples, alertRows, referenced };
+  const main = document.querySelector("main");
+  const sections = main
+    ? [...main.querySelectorAll("section[id]")].filter(visible).map((el) => ({ id: el.id, rect: box(el) }))
+    : [];
+  return {
+    overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples,
+    alertRows, referenced, main: main ? box(main) : null, sections,
+  };
 }
 
 // The chart's point readout, probed as a reader uses it: for each time asked
