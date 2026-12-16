@@ -1,5 +1,7 @@
-"""The check page's two lists, its series and its episodes: what is open
-comes first, and each list is served a page of `PAGE_ROWS` rows at a time.
+"""The check page's lists that grow with history, its series, its episodes
+and its own facts: what is open comes first, and each list is served a page
+of `PAGE_ROWS` rows at a time. Its definitions grow only with its config's
+versions and are not paged.
 
 - **Order.** Series: those with an open alert first, then the rest by their
   last change, newest first (ties by group key). Episodes: open ones first,
@@ -366,3 +368,110 @@ def test_a_page_draws_at_most_page_rows_rows_and_strips(
     assert len(series_hosts(doc)) <= PAGE_ROWS
     assert len(episode_lsns(doc)) <= PAGE_ROWS
     assert len(drawn) <= PAGE_ROWS, f"{len(drawn)} strips drawn for {len(board.episodes)} series"
+
+
+# The check's own facts: paged like the other lists (`facts_page`), newest
+# first. Its definitions are not: they grow only with the check's own
+# config versions, a handful.
+
+FACTS_PAGE = "facts_page"
+CHANGES = PAGE_ROWS + 10
+"""Config changes of the facts board: each is at least one fact of the
+check's (its config applied), so its facts fill more than a page."""
+
+
+@pytest.fixture(scope="module")
+def versioned(tmp_path_factory) -> Board:
+    """hot opened CHANGES times, each with its own threshold, a quiet sample
+    in between: CHANGES definitions and more than PAGE_ROWS facts."""
+    data = tmp_path_factory.mktemp("versioned") / "data"
+    for i in range(CHANGES):
+        check = hot(0.9 + i / 10_000)
+        with open_disk_store(data, [check], Receipts(), lambda i=i: WALL + i) as store:
+            store.append(temp("quiet"), i, 0.1)
+    return Board(data)
+
+
+def fact_lsns(doc) -> list[int]:
+    found = section(doc, "audit").all(
+        lambda n: n.tag == "li" and n.attrs.get("id", "").startswith("f-")
+    )
+    return [int(n.attrs["id"][2:]) for n in found]
+
+
+def total_of(doc, name: str) -> int:
+    return int(section(doc, name).tagged("h2")[0].text().split("·")[-1])
+
+
+def test_the_facts_are_paged_newest_first_each_once(versioned):
+    doc, _ = page(versioned)
+    total = total_of(doc, "audit")
+    assert total >= CHANGES, total
+    last = pages_of(total)
+    seen = []
+    for number in range(1, last + 1):
+        doc, _ = page(versioned, **{FACTS_PAGE: number})
+        lsns = fact_lsns(doc)
+        assert len(lsns) == min(PAGE_ROWS, total - (number - 1) * PAGE_ROWS), (number, len(lsns))
+        assert total_of(doc, "audit") == total
+        said = " ".join(section(doc, "audit").text().split())
+        assert rows_line(total, number) in said, said
+        nav = pager(doc, "audit")
+        assert f"page {number} of {last}" in " ".join(nav.text().split()), nav.text()
+        for rel, end in (("prev", 1), ("next", last)):
+            a = link(nav, rel)
+            if number == end:
+                assert a.attrs.get("aria-disabled") == "true" and "href" not in a.attrs, a.attrs
+            else:
+                assert "aria-disabled" not in a.attrs and a.attrs.get("href"), a.attrs
+        seen += lsns
+    assert len(seen) == total == len(set(seen)), (len(seen), total)
+    assert seen == sorted(seen, reverse=True), seen[:10]
+
+
+def test_a_facts_link_reproduces_its_page_and_keeps_the_other_lists(versioned):
+    doc, _ = page(versioned, **{SERIES_PAGE: 1, EPISODES_PAGE: 1})
+    href = link(pager(doc, "audit"), "next").attrs["href"]
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(href).query)
+    assert query.get(FACTS_PAGE) == ["2"], href
+    assert query.get(SERIES_PAGE) == ["1"] and query.get(EPISODES_PAGE) == ["1"], href
+    then = tree(get(versioned, href).body.decode())
+    assert fact_lsns(then) == fact_lsns(page(versioned, **{FACTS_PAGE: 2})[0])
+    # And the other lists' links keep the facts' page.
+    for name in ("series", "episodes"):
+        for rel in ("prev", "next"):
+            a = link(pager(then, name), rel)
+            if "href" in a.attrs:
+                kept = urllib.parse.parse_qs(urllib.parse.urlsplit(a.attrs["href"]).query)
+                assert kept.get(FACTS_PAGE) == ["2"], (name, rel, a.attrs["href"])
+
+
+def test_a_facts_page_past_the_end_is_404_and_a_malformed_one_400_as_html(versioned):
+    doc, _ = page(versioned)
+    past = pages_of(total_of(doc, "audit")) + 1
+    for value, status in ((str(past), 404), ("0", 400), ("x", 400), ("01", 400), ("", 400)):
+        reply = get(versioned, f"/checks/hot?{FACTS_PAGE}={value}")
+        assert reply.status == status, (value, reply.status)
+        assert reply.content_type == "text/html; charset=utf-8", (value, reply.content_type)
+        assert re.search(r'<a\s[^>]*href="/', reply.body.decode()), value
+
+
+def test_a_short_facts_list_still_has_its_pager_on_one_page(sized):
+    doc, _ = page(sized)
+    total = total_of(doc, "audit")
+    assert total == len(fact_lsns(doc)) <= PAGE_ROWS
+    assert rows_line(total, 1) in " ".join(section(doc, "audit").text().split())
+    nav = pager(doc, "audit")
+    assert "page 1 of 1" in " ".join(nav.text().split())
+    for rel in ("prev", "next"):
+        a = link(nav, rel)
+        assert a.attrs.get("aria-disabled") == "true" and "href" not in a.attrs, (rel, a.attrs)
+
+
+def test_the_definitions_have_no_pager(versioned):
+    """However many versions the check has had: they grow only with its
+    config, and every one is listed."""
+    doc, _ = page(versioned)
+    definitions = section(doc, "definitions")
+    assert not definitions.all(lambda n: n.tag == "nav"), "a pager on the definitions"
+    assert total_of(doc, "definitions") >= CHANGES
