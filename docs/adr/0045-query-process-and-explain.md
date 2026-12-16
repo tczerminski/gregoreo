@@ -840,8 +840,9 @@ The rules every page keeps:
   a sliver (docs/gotchas.md). Its y ticks are round numbers (1, 2, 2.5 or 5
   times a power of ten, computed in decimals: 0.3, not
   0.30000000000000004), the step the smallest whose texts fit the
-  gutter's four characters, written whole or with an SI prefix (`1.5G`,
-  `250m`), and the y range grows to the outer ticks. A narrow range near
+  gutter's four characters in one form per axis, every tick written whole
+  or every one with one SI prefix (`1.5G 1.6G`, `899m 900m`), and the y
+  range grows to the outer ticks. A narrow range near
   a long value (`0.8985`) ran past a phone's picture. A wider gutter was
   rejected (it is the strip's too, so a chart and its strip start their
   time at one x), and so were fewer digits (a number off its gridline).

@@ -938,22 +938,24 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** `episode_strip` and `LEAST_SCALE` in
   `gregoreo/application/strips.py`.
 
-### A narrow range gets coarse y ticks, some with an SI prefix
+### A narrow range gets coarse y ticks, one axis in one form
 
 - **You might expect:** a chart's y ticks to be as fine as its range, so
   a FIRED at 0.8984375 under a threshold of 0.9 reads against ticks such
   as 0.8985 and 0.899.
 - **What happens:** the ticks are the finest round step whose numbers fit
-  the gutter in four characters: around that FIRED, a step of 0.001, read
-  `899m` and `0.9`, and the y range grows to them. Each number is written
-  whole where it fits and with an SI prefix where it does not, so one
-  axis may mix the two (`899m` beside `0.9`): `1.5G` for 1500000000,
-  `120µ` for 0.00012, `123k` for 123000. A value beyond about 1e18 or
-  under 1e-12 gets no tick.
+  the gutter in four characters, in one form for the whole axis: every
+  number written whole, or every one with one SI prefix (`0` stands in
+  any). Around that FIRED, a step of 0.001 reads `899m` and `900m`, and
+  the y range grows to them; the threshold's tick reads `900m` while its
+  label says `> 0.9`. Whole is tried first (`0 0.5 1`), then a prefix:
+  `1.5G 1.6G`, `9k 10k 11k`, `120µ 125µ 130µ`. A value beyond about 1e18
+  or under 1e-12 gets no tick.
 - **Why:** the gutter is 40 units at every width, the strip's too, so a
   chart and its strip start their time at one x; `0.8985` ran past a
   phone's picture. A tick never rounds its value (it is its gridline's),
-  so the step coarsens instead. The exact value is in the dot's title
+  so the step coarsens instead. Two forms on one axis (`899m` beside
+  `0.9`, `9000` beside `10k`) read as two units. The exact value is in the dot's title
   and the readout.
 - **Where:** `round_ticks` in `gregoreo/application/svg.py`.
 

@@ -447,10 +447,10 @@ def round_ticks(low: float, high: float, wanted: int = 4) -> list[tuple[Decimal,
     """The y axis' ticks on [low, high], each its value and its text: every
     multiple of a round step (1, 2, 2.5 or 5 times a power of ten), the
     step the smallest of those that cuts the range into at most `wanted`
-    parts and whose texts all fit the gutter (`TICK_CHARACTERS`). A text is
-    its value written whole, else with an SI prefix (`_tick_text`). Where
-    fewer than two multiples of that step fall in the range, the ticks are
-    the two that enclose it, and the chart's y range grows to them. Values
+    parts and whose texts all fit the gutter (`TICK_CHARACTERS`) in one form
+    (`_forms`): every tick written whole, or every one with one SI prefix.
+    Where fewer than two multiples of that step fall in the range, the
+    ticks are the two that enclose it, and the chart's y range grows to them. Values
     no prefix can shorten enough (beyond about 1e-12 to 1e18 in size) get
     no ticks.
 
@@ -468,7 +468,7 @@ def round_ticks(low: float, high: float, wanted: int = 4) -> list[tuple[Decimal,
     a gutter sized per chart breaks that, and still holds no `1500000000`
     on a phone. Fewer digits would put a number off its gridline (`0.8985`
     said `0.899`). The cost: a very narrow range gets coarse ticks (`899m`
-    and `0.9` around that FIRED, a step of 0.001), the exact value still
+    and `900m` around that FIRED, a step of 0.001), the exact value still
     in its dot's title and the readout.
     """
     raw = Decimal(repr((high - low) / wanted))
@@ -484,9 +484,9 @@ def round_ticks(low: float, high: float, wanted: int = 4) -> list[tuple[Decimal,
                 first = (lo / step).to_integral_value(rounding=ROUND_FLOOR)
                 last = max((hi / step).to_integral_value(rounding=ROUND_CEILING), first + 1)
             values = [k * step for k in range(int(first), int(last) + 1)]
-            texts = [_tick_text(v) for v in values]
-            if all(len(t) <= TICK_CHARACTERS for t in texts):
-                return list(zip(values, texts, strict=True))
+            for texts in _forms(values):
+                if all(len(t) <= TICK_CHARACTERS for t in texts):
+                    return list(zip(values, texts, strict=True))
     return []
 
 
@@ -505,15 +505,18 @@ def _plain(value: Decimal) -> str:
     return "0" if value == 0 else format(value.normalize(), "f")
 
 
-def _tick_text(value: Decimal) -> str:
-    """A tick's text: its value whole, else shortened by the SI prefix that
-    leaves 1 to 999 before it (`1.5G`, `120µ`), exactly; whole where no
-    prefix applies (the caller finds it too long)."""
-    whole = _plain(value)
-    power = 3 * (value.adjusted() // 3) if value else 0
-    if len(whole) <= TICK_CHARACTERS or power not in _PREFIXES:
-        return whole
-    return _plain(value.scaleb(-power)) + _PREFIXES[power]
+def _forms(values: list[Decimal]):
+    """The ticks' texts in each form one axis may use, in the order they are
+    tried: all whole, then all with one SI prefix (`0` stands as it is in
+    any form: `-1k 0 1k`). Every text is exact.
+
+    Why one form per axis: `899m` beside `0.9`, or `9000` beside `10k`,
+    reads as two units on one axis. Whole first, so `0 0.5 1` is never
+    `0 500m 1`. The cost: on a very narrow range the threshold's tick may
+    read `900m`, its own label still `> 0.9`."""
+    yield [_plain(v) for v in values]
+    for power, prefix in _PREFIXES.items():
+        yield [_plain(v.scaleb(-power)) + prefix if v else "0" for v in values]
 
 
 def _clock(at: int) -> str:
