@@ -102,6 +102,17 @@ child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Canonical validator (planned).** The part of `ingest` that takes bytes
+claiming to be the canonical form of a check definition and accepts or
+refuses them, changing nothing in them: bytes that are a second spelling
+of a valid definition are refused. One of the two conformance targets
+for definitions; the other is the compiler, which starts from the
+*source form*. Their agreement: every output of the compiler is accepted
+by the validator, and the compiler refuses, with the same code, what the
+validator would refuse for its value.
+→ [docs/check-language.md](check-language.md), Sections 7.5 and 7.6;
+[ADR 0057](adr/0057-the-check-language-standard.md)
+
 **Catalog (series catalog).** The files `series.<lsn>.catalog` that hold
 every series definition (and drop) the log still needs, so a series
 outlives the segment it was defined in. Written in generations; a new one
@@ -246,9 +257,12 @@ the logs). `ingest` refuses an invalid config through the same library.
 
 **Conformance case (planned).** One block of the check language standard
 that is a test: a marble diagram, a step table, a canonical tree with its
-identity, a refusal with its diagnostic code, or a warning. Each has a stable id in
-a comment line above it; an extractor reads them from the document, and
-an implementation reports pass or fail per id. A case is required once
+identity, a refusal with its diagnostic code, a warning, or a source for
+the compiler with the canonical bytes or the diagnostic it must give.
+Each has a stable id in a comment line above it; an extractor reads them
+from the document, and an implementation reports pass or fail per id.
+Definitions have two targets: the *canonical validator* and the
+compiler. A case is required once
 every operator it names is implemented. → [docs/check-language.md](check-language.md), Section 18;
 [ADR 0057](adr/0057-the-check-language-standard.md)
 
@@ -845,6 +859,14 @@ its state, from its type's codec. A check with a section is restored from
 it; one without warms up from the hot tail.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
 [`snapshot.py`](../gregoreo/domain/snapshot.py)
+
+**Source form (of a check definition, planned).** What the config
+compiler's front end hands on: a JSON text whose value is a definition,
+with nothing left out, in any spelling. The compiler changes spelling
+only (whitespace, the order of members, the token of a float, string
+escapes) to make the canonical bytes; it never repairs a value.
+→ [docs/check-language.md](check-language.md), Section 7.6;
+[ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Spawn pool (`spawn_pool`).** The compactor's default executor: one worker
 process, started by spawn (a fresh Python interpreter, not a fork of

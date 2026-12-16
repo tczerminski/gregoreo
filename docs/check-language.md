@@ -175,6 +175,8 @@ sense only.
 | quarantine | `CheckQuarantined` | A check taken out of evaluation by a fact. |
 | replay | `TenantLog.replay` | Reading the log again and deciding again. |
 | config compiler | planned | The library and process that turn config and templates into definitions (Section 13). |
+| source form | planned | What the compiler's front end hands on: a JSON text whose value is a definition, in any spelling (Section 7.6). |
+| canonical validator | planned | The part of `ingest` that accepts or refuses bytes claiming to be canonical (Section 7.5). |
 | diagnostic | planned | One finding of validation (Section 13). |
 | operator registry | planned | The table of operators, their versions and status (Section 17). |
 | conformance case | planned | One testable block of this document, with an id (Section 18). |
@@ -330,7 +332,7 @@ Each event has one time and one clock, taken from its content:
 | `ConfigApplied`, `SeriesDropped` | its `at` | `wall` |
 
 The time of a fact with an `at` is wall time. It is never the time of
-anything on the `data` clock (Section 5.6).
+anything on the `data` clock (Sections 5.4 and 5.6).
 
 ### 5.3. Tenant time
 
@@ -358,15 +360,43 @@ This document requires only that it is a fact in the tenant's log.
 
 ### 5.4. Time within a stream
 
-Within one key, an operator's output times never decrease. An operator
-that combines several inputs under one key (an aggregation, a join) stamps
-an update with
+Within one key, the times of a stream never decrease. Every update an
+operator emits for a key carries
 
-    time = max(time of the key's previous update, time of the causing event)
+    time = max(time of the key's previous update, time of the cause)
 
-so a contribution with an older timestamp never moves a key's time back.
-The real timestamps of the contributions are not hidden: the evidence
-lists each one (Section 9.3).
+where the time of the cause is:
+
+| The cause | Its time |
+|---|---|
+| an update of an input, or a fact a leaf reads (a sample, a decision, a delivery fact) | that update's or that fact's time |
+| a time advance | the `T` that tenant time rose to |
+| a fact that is not on the stream (a series dropped, a config applied, the check removed) | the tenant time on the stream's clock; where that is still undefined, the term is left out, and the time is that of the key's previous update |
+
+The third row is the principle of Section 5.1: the wall clock decided
+that the fact was written, and nothing more. The `at` of a
+`SeriesDropped` or a `ConfigApplied` is wall time and MUST NOT become the
+time of an update on the `data` clock: every later update of that key
+would be stuck at a wall-clock reading, and a debounce would be measured
+across two clocks.
+
+Where the rule changes something:
+
+- **An aggregation or a join** combines several inputs under one key, so
+  a contribution with an older timestamp never moves the key's time back.
+  The real timestamps of the contributions are not hidden: the evidence
+  lists each one (Section 9.3).
+- **`decision` and `delivery`** read facts about an alert. An alert is a
+  group of keys, and the times of different keys are not ordered against
+  each other; a sample may also carry a time below the watermark. So an
+  `AlertChanged` can be older than the one before it, and a `Delivered`
+  older than the last tick (Sections 9.12, 9.13).
+- **A dropped series** changes an aggregate at a wall-clock fact
+  (Section 9.3).
+
+An operator with one input and the keys of that input (`increase`,
+`absent` and the like) is handed times that already never decrease. For
+it the maximum changes nothing, and it keeps no time for the rule.
 
 ### 5.5. Durations and windows
 
@@ -407,19 +437,23 @@ A decision is made by the phase machine of a check (Section 10), whose
 stream runs on one clock. The decision's time is on that clock:
 
 - **Caused by an update of its stream** (a sample, a time advance, a
-  decision or a delivery it reads): the time of that update.
-- **Caused by a fact that is not on its stream** (a series dropped, a
-  config applied, the check removed): the greater of the time of the
+  decision or a delivery it reads, a contribution that left with a
+  dropped series): the time of that update, which Section 5.4 stamped.
+- **Caused by a fact that is not on its stream and that updates
+  nothing** (the end of a key, a config applied, the check removed): the
+  time Section 5.4 gives such a fact, the greater of the time of the
   key's previous update and the tenant time on the stream's clock, where
   that is defined. A decision about no single key (the closing of a
   removed check) takes the greatest such time over the check's keys.
 
-The second rule is the principle of Section 5.1 applied to decisions: the
-wall clock decided that the fact was written, and nothing more. The
-`at` of a `SeriesDropped` or a `ConfigApplied` is wall time and MUST NOT
-become the time of a decision on the `data` clock: a check that reads
-that decision would otherwise see a key's time jump to a wall-clock
-reading, and measure a debounce across two clocks.
+So no decision on the `data` clock ever carries a wall-clock `at`.
+
+**The time of an `AlertChanged`** is the time of the key's decision that
+caused it. The times of one alert's changes are therefore those of
+different keys, and MAY go back from one change to the next; the
+operators that read them stamp their updates by Section 5.4, so the
+streams made from them never do. The case `decision-late-sample`
+(Section 9.12) shows it.
 
 ## 6. Evaluation model
 
@@ -547,6 +581,11 @@ An operator forgets a key's state when the key ends, and passes the end
 on. At the phase machine, the end of a key that is not OK is the DROPPED
 edge (Section 10.5).
 
+The end of an input key that does not end the output key is an update,
+not an end: an aggregation that loses one of several contributions
+emits its new aggregate (Section 9.3), and a join that loses one side
+emits `none` (Section 9.5). Its time is that of Section 5.4.
+
 A key of `decision` or `delivery` does not end while the check that reads
 it lives (Appendix A.11).
 
@@ -648,7 +687,7 @@ debounce   = "null" / samples-form / ms-form
 
 | Type | Canonical JSON | Range |
 |---|---|---|
-| float | a float token, in the form of Section 7.4 | finite, not negative zero |
+| float | a float token, in the form of Section 7.4 | finite |
 | count | an integer token | stated per parameter |
 | duration | an integer token, of milliseconds | 1 to 9223372036854775807 |
 | label name | a string | 1 to 255 UTF-8 bytes |
@@ -668,8 +707,22 @@ no `.`, `e` or `E`; every other number token is a **float token**.
   4.0` is refused (GRG0103).
 - A float parameter given an integer token has a value (`13` is 13.0),
   so it is not the wrong type; but its bytes are not canonical, and
-  `ingest` refuses them (GRG0107, Section 7.5). No implementation
-  accepts `13` where the canonical form is `13.0`.
+  `ingest` refuses them (GRG0107, Section 7.5). The compiler, whose
+  input is not canonical bytes, writes `13.0` (Section 7.6).
+
+**Negative zero is a spelling too.** A number token is a **negative
+zero** when it starts with `-` and every digit before its exponent is
+`0`: `-0`, `-0.0`, `-0e5`, `-0.00E-3`. Negative zero is not a value of a
+definition. Wherever a number may stand (a float, a count, a duration,
+`semantics`, `version`), a negative-zero token is refused with GRG0201,
+and with no other diagnostic for that member. The token decides, not
+what a parser makes of it: one parser reads `-0` as the integer 0,
+another as the float -0.0, and both report GRG0201.
+
+**A token with a digit that is not `0` has a value that is not zero.**
+A token such as `1e-999`, whose nearest float is zero, is refused like
+one that overflows (GRG0100). So a zero value is always spelled with
+zeros, and a negative zero is always seen in the spelling.
 
 ### 7.4. Canonical bytes
 
@@ -697,8 +750,8 @@ rules. They are what is hashed (Section 11.1) and what `ingest` accepts.
      the point (`90.0`, `0.9`, `0.0001`, `1000000000000000.0`).
    - Otherwise: `d1[.d2...dk]e[+-]XX`, the exponent `e - 1` with a sign and
      at least two digits (`1e-05`, `1e+16`, `1.5e+16`, `5e-324`).
-   - Negative zero is not a value of a definition: it is refused
-     (GRG0201) before anything is serialized.
+   - Negative zero is not a value of a definition: its token is refused
+     (GRG0201, Section 7.3) before anything is serialized.
 6. **`null`** is `null`. Booleans do not occur.
 7. **Lists** are written in the order they have. Serialization never
    sorts a list. That a list of label names, or the values of an `in`
@@ -729,15 +782,25 @@ null,"name":"cpu_high","resolve_debounce":null,"semantics":1,"threshold":
 
 ### 7.5. Validation in two places
 
-The config compiler produces canonical bytes from config files and
-templates (Sections 13 and 21). `ingest` accepts only canonical bytes and
-trusts nothing validated outside it:
+A definition is validated by two programs, and each is a target of the
+conformance corpus (Section 18.1):
 
-1. `ingest` parses the bytes as JSON. Bytes that are not JSON are
-   refused (GRG0100); so are a key twice in one object, a lone surrogate
-   in a string, and a number token that is too long or whose value is
-   not finite (`NaN`, `Infinity`, or a token that overflows, such as
-   `1e999`).
+- the **canonical validator**, in `ingest`. Its input is bytes that
+  claim to be canonical. It accepts them or refuses them, and changes
+  nothing in them;
+- the **compiler**. Its input is the source form (Section 7.6). It
+  produces canonical bytes, or the diagnostics that refuse the source.
+
+`ingest` accepts only canonical bytes and trusts nothing validated
+outside it. The canonical validator works in this order:
+
+1. It reads the bytes. Bytes nested too deep are refused before they are
+   parsed (GRG0505, Section 12.1). Bytes that are not JSON are refused
+   (GRG0100); so are a key twice in one object, a lone surrogate in a
+   string, and a number token that is too long, or whose value is not
+   finite (`NaN`, `Infinity`, or a token that overflows, such as
+   `1e999`), or that has a digit other than `0` and the value zero
+   (`1e-999`).
 2. It validates the value by every rule of this document, with the same
    limits as the compiler (Section 13.4 says in what order, and what one
    failure hides).
@@ -749,10 +812,106 @@ trusts nothing validated outside it:
 the bytes of each, in the list's order. The rules about several checks
 (names, references, the graph) are validated over the whole list.
 
-A refusal writes nothing and changes nothing. The compiler and `ingest`
-MUST refuse the same definitions with the same diagnostic codes at the
-same pointers; a differential test over a shared corpus holds them
-together (Section 18.6).
+A refusal writes nothing and changes nothing.
+
+### 7.6. The source form and the compiler
+
+A compiler has two parts. Its **front end** reads config files and
+templates, and is outside this document (Section 21): it writes a
+duration as an integer, the operator versions, each `check_version`.
+What the front end hands on is the **source form** of a definition: any
+JSON text (RFC 8259) whose value is a definition, with nothing left
+out. The part of the compiler this document specifies, and the corpus
+tests, starts there; "the compiler" below is that part.
+
+The compiler **normalizes the spelling** of a source, and nothing else.
+Exactly these four things differ between a source and the canonical
+bytes made from it:
+
+1. whitespace between tokens, which is dropped;
+2. the order of an object's members, which becomes that of rule 1 of
+   Section 7.4;
+3. the token of a float parameter, which is rewritten by rule 5: `13`,
+   `13.00` and `1.3e1` all become `13.0`;
+4. the escapes of a string, which become those of rule 3.
+
+The compiler never repairs a value. It does not sort a list, drop a
+repeated element, add a missing key, change a type, or turn a negative
+zero into a zero. For each of those it reports the diagnostic the
+canonical validator reports. A count written as a float token (`4.0`)
+is the wrong type in a source as in canonical bytes (GRG0103).
+
+**Agreement.** For every source `S`:
+
+1. The diagnostics of the compiler for `S` are those of the canonical
+   validator for the bytes of `S` (the same codes, severities and
+   pointers), with two differences: the compiler never reports GRG0107,
+   since spelling is what it is there to change; and it applies the size
+   limit (GRG0504) to the canonical bytes it would produce, not to `S`.
+2. When the compiler accepts `S`, the bytes it produces MUST be accepted
+   by the canonical validator, with the same warnings.
+
+So the compiler's output is always accepted by `ingest`, and a source
+the compiler accepts never becomes a refusal of the validator by being
+normalized: what the validator would refuse for its value, the compiler
+refuses first, with the same code at the same pointer. A differential
+test over a shared corpus holds the two together (Section 18.6).
+
+The cases below are sources (Section 18.5). The first three MUST
+compile to the canonical bytes of the tree their comment names; given to
+the canonical validator as they are, each is refused (GRG0107).
+
+A space after one colon:
+
+<!-- case: compile-space-after-colon; requires: canonical-form, select; of: tree-cpu-hot -->
+```compile
+{
+  "source": "{\"debounce\":null,\"direction\":\"above\",\"input\":{\"matcher\":{\"__name__\":\"cpu_usage\"},\"op\":\"select\",\"version\":1},\"max_gap\":null,\"name\":\"cpu_hot\",\"resolve_debounce\":null,\"semantics\":1,\"threshold\": 0.9,\"type\":\"threshold\"}"
+}
+```
+
+A float parameter written as an integer token: `13` becomes `13.0`:
+
+<!-- case: compile-integer-token-for-float; requires: canonical-form, select, sum; of: tree-queue-deep -->
+```compile
+{
+  "source": "{\"debounce\":null,\"direction\":\"above\",\"input\":{\"by\":[\"service\"],\"input\":{\"matcher\":{\"__name__\":\"queue_depth\"},\"op\":\"select\",\"version\":1},\"op\":\"sum\",\"stale_after\":60000,\"version\":1},\"max_gap\":null,\"name\":\"queue_deep\",\"resolve_debounce\":null,\"semantics\":1,\"threshold\":13,\"type\":\"threshold\"}"
+}
+```
+
+All four at once: whitespace with line breaks and tabs, members out of
+order, `9.0e-1` for `0.9`, and an escape (`\u0063`) for a letter that
+needs none:
+
+<!-- case: compile-any-spelling; requires: canonical-form, select; of: tree-cpu-hot -->
+```compile
+{
+  "source": "{ \"type\" : \"threshold\", \"semantics\": 1, \"name\": \"\\u0063pu_hot\",\n\t\"input\": {\"version\": 1, \"op\": \"select\", \"matcher\": {\"__name__\": \"cpu_usage\"}},\n\t\"direction\": \"above\", \"threshold\": 9.0e-1,\n\t\"debounce\": null, \"resolve_debounce\": null, \"max_gap\": null }\n"
+}
+```
+
+A negative zero is not turned into a zero. The compiler refuses it, with
+the diagnostic of the canonical validator:
+
+<!-- case: compile-negative-zero-is-not-repaired; requires: canonical-form, select -->
+```compile
+{
+  "source": "{\"debounce\":null,\"direction\":\"above\",\"input\":{\"matcher\":{\"__name__\":\"cpu_usage\"},\"op\":\"select\",\"version\":1},\"max_gap\":null,\"name\":\"cpu_hot\",\"resolve_debounce\":null,\"semantics\":1,\"threshold\":-0,\"type\":\"threshold\"}",
+  "code": "GRG0201",
+  "pointer": "/threshold"
+}
+```
+
+A list is not sorted for its author:
+
+<!-- case: compile-unsorted-list-is-not-sorted; requires: canonical-form, select, sum -->
+```compile
+{
+  "source": "{\"debounce\":null,\"direction\":\"above\",\"input\":{\"by\":[\"service\",\"cluster\"],\"input\":{\"matcher\":{\"__name__\":\"queue_depth\"},\"op\":\"select\",\"version\":1},\"op\":\"sum\",\"stale_after\":60000,\"version\":1},\"max_gap\":null,\"name\":\"queue_deep\",\"resolve_debounce\":null,\"semantics\":1,\"threshold\":13.0,\"type\":\"threshold\"}",
+  "code": "GRG0205",
+  "pointer": "/input/by"
+}
+```
 
 ## 8. Matchers
 
@@ -1002,11 +1161,28 @@ for the names of `by`.
 
 **On time advance** to `T`: every live contribution `(v, t)` with
 `T - t > stale_after` stops being live. For each output key that lost a
-contribution, emit its aggregate once, at time `T`. A contribution exactly
+contribution, emit its aggregate once. A contribution exactly
 `stale_after` old stays.
 
 Staleness is processed only on time advance, never on arrival, so the
 moment a series leaves an aggregate is a fact of the log.
+
+**On the end of an input key** `s` (its series is dropped), in output
+key `K`: `s`'s contribution is removed, live or not.
+
+- If it was the last contribution `K` held, live or not, `K` ends
+  (Section 6.6): nothing is emitted, and the end is passed on.
+- Otherwise, if it was live: emit `K`'s aggregate, `none` when no live
+  contribution is left. The contribution is listed in `left` with the
+  reason `"dropped"`.
+- Otherwise nothing: the aggregate does not change.
+
+A dropped series leaves at once; it does not wait to go stale.
+
+**The time of every update** is that of Section 5.4: the greater of
+`K`'s previous time and the time of the cause. For a sample that is the
+sample's timestamp, for a time advance `T`, and for a drop the tenant's
+data time, never the drop's wall-clock `at`.
 
 **The aggregate** of `K` over its live contributions `v1 ... vn`:
 
@@ -1139,6 +1315,39 @@ The same events, as the state of the `sum` node:
 At column 5, `b` is exactly 60 s old and stays: staleness needs more than
 `stale_after`. At column 6 the phase is unchanged by `none`; it was
 already OK.
+
+**A dropped series.** `a` is dropped while both contributions are live.
+The drop is written at wall time 5000 s; the tenant's data time is 30 s,
+from the watermark, and the key's previous update was at 20 s. `a`
+leaves at once, the sum is `b`'s 7.5, and the update's time is
+`max(20, 30) = 30` s. The alert resolves at 30 s, and the 5000 appears
+nowhere on the data clock.
+
+<!-- case: sum-dropped-contribution; requires: canonical-form, select, sum; of: tree-queue-deep -->
+```marble-planned
+def a:   __name__=queue_depth service=api instance=1
+def b:   __name__=queue_depth service=api instance=2
+t:       0   5   15  20    30    5000
+series:  a   b   a   b     WM    drop(a)
+value:   5   7   6   7.5   .     .
+out:     5   12  13  13.5  .     7.5
+phase:   OK  OK  OK  FIRE  FIRE  OK
+notify:  .   .   .   ●     .     ○
+at:      .   .   .   20    .     30
+```
+
+<!-- case: sum-dropped-contribution-steps; trace: sum-dropped-contribution; node: /input -->
+| # | event | state before | state after | emits |
+|---|---|---|---|---|
+| 1 | `a` = 5 at 0 | - | c[a]=5@0, n=1, sum=5, t=0 | 5 |
+| 2 | `b` = 7 at 5 | c[a]=5@0, n=1, sum=5, t=0 | c[a]=5@0, c[b]=7@5, n=2, sum=12, t=5 | 12 |
+| 3 | `a` = 6 at 15: subtract 5, add 6 | c[a]=5@0, c[b]=7@5, n=2, sum=12, t=5 | c[a]=6@15, c[b]=7@5, n=2, sum=13, t=15 | 13 |
+| 4 | `b` = 7.5 at 20: subtract 7, add 7.5 | c[a]=6@15, c[b]=7@5, n=2, sum=13, t=15 | c[a]=6@15, c[b]=7.5@20, n=2, sum=13.5, t=20 | 13.5 |
+| 5 | watermark 30: `a` is 15 s old, `b` 10 s | c[a]=6@15, c[b]=7.5@20, n=2, sum=13.5, t=20 | c[a]=6@15, c[b]=7.5@20, n=2, sum=13.5, t=20 | . |
+| 6 | `a` dropped: subtract 6; time `max(20, 30)` | c[a]=6@15, c[b]=7.5@20, n=2, sum=13.5, t=20 | c[b]=7.5@20, n=1, sum=7.5, t=30 | 7.5 |
+
+Had `b` been dropped too, the key would have ended, and the phase
+machine would have closed it by the DROPPED edge (Section 10.5).
 
 ### 9.4. `increase` and `rate`
 
@@ -1403,6 +1612,12 @@ an operator the definition names.
 
 A missing side gives no value: not `0`, and not an alert. A step that
 updates both sides is evaluated once, after both (Section 6.3).
+
+**On the end of `K` on one side** while the other side has not ended:
+that side has no current value from then on; emit `none`. When `K` has
+ended on both sides it ends here (Section 6.6), and nothing is emitted.
+
+The time of every update is that of Section 5.4.
 
 **On time advance.** Nothing of its own. The sides' aggregations process
 staleness; when one loses its last contribution it emits `none`, and that
@@ -2038,8 +2253,8 @@ a duration window.
 Added members: `points`, `direction`, `level`, `window`, `truncated`.
 
 **Errors.** GRG0207: `direction` is neither value. GRG0201: `level` is
-negative zero. GRG0203: a window of no samples. GRG0603 (warning): with a count window of `n`, a condition
-`above` a threshold of `n` or more can never hold.
+negative zero. GRG0203: a window of no samples. GRG0603 (warning): a
+condition that no count of the window can meet (Section 13.6).
 
 **Example.** Three of the last five above 0.9. The dip at column 5 does
 not end the alert; a consecutive count would have reset.
@@ -2160,7 +2375,7 @@ State bound: 1 cell per key.
 
 **Errors.** GRG0202: `after` out of range. GRG0602 (warning): a count
 debounce on a stream that time advance drives counts watermarks, not
-scrapes; use a duration.
+scrapes; use a duration (Section 13.6).
 
 **Example.** A heartbeat that stops after 15 s and returns at 65 s:
 
@@ -2215,8 +2430,8 @@ these rules:
 
 - The node names a check of the same tenant by `check` (its name) and
   `check_version` (the 16 hexadecimal digits of its identity). Both are
-  REQUIRED. A config file names only the check; the compiler writes the
-  version (Section 11.2).
+  REQUIRED. A config file names only the check; the compiler's front
+  end writes the version (Section 11.2).
 - The named check MUST exist in the same config with exactly that version
   (GRG0401, GRG0403), and the check graph MUST stay acyclic (GRG0402).
 - The output's key schema is the named check's `independent_by` (the
@@ -2246,21 +2461,27 @@ hexadecimal digits.
 **Input and output.** No input. Output: key schema as Section 9.11; the
 clock of the named check's stream.
 
+Every update below is stamped by Section 5.4: with `p` the time of the
+key's previous update, an update caused at time `x` carries
+`max(p, x)`. An alert's changes are not ordered in time (Section 5.6),
+so the maximum is what keeps this stream's time from going back.
+
 **On arrival** of an `AlertChanged` of the named identity for group `g`,
-at the decision's time `t` (Section 5.2): to FIRING, emit `(g, t, 1.0)`;
-to OK, emit `(g, t, 0.0)`.
+at the decision's time `t` (Section 5.6): to FIRING, emit
+`(g, max(p, t), 1.0)`; to OK, emit `(g, max(p, t), 0.0)`.
 
 **On time advance** to `T` on its clock: for each key whose alert is
-FIRING, emit `(g, T, 1.0)`. This is what lets a duration debounce over a
-decision run out while the alert stays as it is.
+FIRING, emit `(g, max(p, T), 1.0)`. This is what lets a duration
+debounce over a decision run out while the alert stays as it is.
 
 **State**
 
 | Field | Meaning | Cells |
 |---|---|---|
 | `firing` | 1 while the key's alert is FIRING, else 0 | 1 |
+| `t` | the time of the key's last update | 1 |
 
-State bound: 1 cell per key.
+State bound: 2 cells per key.
 
 **Evidence.** `inputs`: the `AlertChanged` fact, as a row with its LSN,
 `check`, `version`, `group` and state; on time advance, the fact that
@@ -2348,16 +2569,48 @@ cpu_hot_long.notify:  .     .     .     .     ●
 <!-- case: decision-topological-steps; trace: decision-topological; node: cpu_hot_long#/input -->
 | # | event | state before | state after | emits |
 |---|---|---|---|---|
-| 1 | sample 0.95 at 0: `cpu_hot` decides OK to FIRING first; that decision arrives here | - | firing=1 | 1 |
-| 2 | sample 0.95 at 15: `cpu_hot` decides nothing | firing=1 | firing=1 | . |
-| 3 | watermark 15: time advance | firing=1 | firing=1 | 1 |
-| 4 | sample 0.95 at 30: `cpu_hot` decides nothing | firing=1 | firing=1 | . |
-| 5 | watermark 30: time advance; 30 s since the window opened | firing=1 | firing=1 | 1 |
+| 1 | sample 0.95 at 0: `cpu_hot` decides OK to FIRING first; that decision arrives here | - | firing=1, t=0 | 1 |
+| 2 | sample 0.95 at 15: `cpu_hot` decides nothing | firing=1, t=0 | firing=1, t=0 | . |
+| 3 | watermark 15: time advance | firing=1, t=0 | firing=1, t=15 | 1 |
+| 4 | sample 0.95 at 30: `cpu_hot` decides nothing | firing=1, t=15 | firing=1, t=15 | . |
+| 5 | watermark 30: time advance; 30 s since the window opened | firing=1, t=15 | firing=1, t=30 | 1 |
+
+**A late sample.** A sample may carry a time below the watermark
+(Section 5.3). Here `cpu_hot` resolves at 35 s, after the watermark of
+40 s has already given `cpu_hot_long` an update at 40 s. The `decision`
+node stamps the resolve `max(40, 35) = 40`, so `cpu_hot_long` cancels
+its window at 40 s, not at 35 s. `cpu_hot.at` and `cpu_hot_long.at` are
+the times of the two checks' decisions.
+
+<!-- case: decision-late-sample; requires: canonical-form, select, decision; of: tree-cpu-hot, tree-cpu-hot-long -->
+```marble-planned
+def a:                __name__=cpu_usage host=a
+t:                    30    40    35   45    75
+series:               a     WM    a    a     WM
+value:                0.95  .     0.2  0.95  .
+cpu_hot.phase:        FIRE  FIRE  OK   FIRE  FIRE
+cpu_hot.notify:       ●     .     ○    ●     .
+cpu_hot.at:           30    .     35   45    .
+cpu_hot_long.out:     1     1     0    1     1
+cpu_hot_long.count:   1     2     .    1     .
+cpu_hot_long.phase:   PEND  PEND  OK   PEND  FIRE
+cpu_hot_long.notify:  .     .     .    .     ●
+cpu_hot_long.at:      30    .     40   45    75
+```
+
+<!-- case: decision-late-sample-steps; trace: decision-late-sample; node: cpu_hot_long#/input -->
+| # | event | state before | state after | emits |
+|---|---|---|---|---|
+| 1 | sample 0.95 at 30: `cpu_hot` fires at 30 | - | firing=1, t=30 | 1 |
+| 2 | watermark 40: time advance | firing=1, t=30 | firing=1, t=40 | 1 |
+| 3 | sample 0.2 at 35: `cpu_hot` resolves at 35; stamped `max(40, 35)` | firing=1, t=40 | firing=0, t=40 | 0 |
+| 4 | sample 0.95 at 45: `cpu_hot` fires at 45 | firing=0, t=40 | firing=1, t=45 | 1 |
+| 5 | watermark 75: time advance; 30 s since the window opened at 45 | firing=1, t=45 | firing=1, t=75 | 1 |
 
 **Two steps at one event.** `queue_deep` (Section 9.3) resolves at the
 watermark of `t=80`, when one of its two contributions goes stale and the
-sum falls to 7.5. `queue_deep_long` reads it and fires on the third
-update in a row:
+sum falls to 7.5. `queue_deep_long` reads it and fires when `queue_deep`
+has been firing for 60 s:
 
 <!-- case: tree-queue-deep-long; requires: canonical-form, select, sum, decision -->
 ```tree
@@ -2375,12 +2628,12 @@ update in a row:
     "direction": "above",
     "threshold": 0.5,
     "debounce": {
-      "samples": 3
+      "ms": 60000
     },
     "resolve_debounce": null,
     "max_gap": null
   },
-  "identity": "queue_deep_long@f15e8340ead1b316"
+  "identity": "queue_deep_long@098dea1a5aafa441"
 }
 ```
 
@@ -2402,12 +2655,13 @@ queue_deep_long.notify:  .   .   .   .     .     ●>○
 
 - Column 5: at the watermark of 30 neither contribution is stale (15 s
   and 10 s old), so `queue_deep` emits nothing. `queue_deep_long` has a
-  time-advance step: its alert is FIRING, so it emits 1, the second in a
-  row.
+  time-advance step: its alert is FIRING, so it emits 1 at 30 s, 10 s
+  after the window opened at 20 s.
 - Column 6: `queue_deep` is evaluated first. `a` is 65 s old and leaves,
   the sum is 7.5, and the alert resolves. `queue_deep_long` then has two
   steps (Section 6.3). In its time-advance step the `decision` node's
-  `firing` is still 1, so it emits 1: the third in a row, FIRED. In its
+  `firing` is still 1, so it emits 1 at 80 s: exactly 60 s after the
+  window opened, which holds the debounce, FIRED. In its
   arrival step the resolve arrives: it emits 0, and with no
   `resolve_debounce` the key is RESOLVED. Both decisions are made, in
   that order, at one event; `1>0` and `●>○` write the two steps of the
@@ -2434,17 +2688,25 @@ gone unacknowledged, in wall time: the input of escalation.
 **Input and output.** No input. Output: key schema as Section 9.11; clock
 `wall`; the value is a duration in milliseconds, as a float.
 
+Every update below is stamped by Section 5.4: with `p` the time of the
+key's previous update, an update caused at time `x` carries
+`max(p, x)`. A `Delivered` fact may be written after a tick that states
+a later time, so its `at` can be less than `p`.
+
 **On arrival**, for the alert `g` of the named identity:
 
 - a `Delivered` fact holding a delivery of a FIRING notification, at wall
   time `at`: if the key's `sent` is unset, it becomes `at`; emit
-  `(g, at, 0.0)`. If it is set, nothing: a repeated delivery (delivery is
-  at least once) does not restart the wait.
+  `(g, max(p, at), 0.0)`. If it is set, nothing: a repeated delivery
+  (delivery is at least once) does not restart the wait.
 - a delivery of an OK notification, or an acknowledgement, at `at`:
-  `sent` becomes unset; emit `(g, at, 0.0)`.
+  `sent` becomes unset; emit `(g, max(p, at), 0.0)`.
 
 **On time advance** to `T` on the wall clock: for each key whose `sent`
-is set, emit `(g, T, float(max(0, T - sent)))`.
+is set, emit `(g, max(p, T), float(max(0, T - sent)))`.
+
+`sent` is the fact's own `at`, not the stamped time: the wait is
+measured from when the notification was delivered.
 
 So the value is `0` while nothing is waiting for a person, and grows with
 the ticks while something is. Its precision is one tick interval.
@@ -2458,8 +2720,9 @@ the wait.
 | Field | Meaning | Cells |
 |---|---|---|
 | `sent` | the wall time of the first unacknowledged FIRING delivery, or unset | 2 |
+| `t` | the time of the key's last update | 1 |
 
-State bound: 2 cells per key.
+State bound: 3 cells per key.
 
 **Evidence.** `inputs`: the `Delivered` fact that set `sent`, as a row
 with its LSN, recipient, channel and `at`, and on time advance the tick,
@@ -2757,12 +3020,14 @@ Every decision names the kind of event that caused it:
 | `tick` | time advance on the wall clock |
 | `decision` | a decision of another check |
 | `delivery` | a delivery fact or an acknowledgement |
-| `series_dropped` | the end of a key |
+| `series_dropped` | a series dropped: the end of a key, or an update of an aggregate or a join that lost it |
 | `config` | a config applied: an announcement or a closing |
 | `removed` | the check left the config |
 
 `sample`, `watermark`, `tick`, `decision` and `delivery` take the edges
-of Section 10.4; `series_dropped` takes DROPPED. The first, the last
+of Section 10.4. `series_dropped` takes DROPPED when the key ended, and
+the edges of Section 10.4 when the drop left the key an update (Section
+6.6). The first, the last
 three, and their recording exist today; the rest are planned (Appendix
 A.10). The time of a decision is that of Section 5.6: for the last three
 causes it is never the wall-clock `at` of the fact.
@@ -2866,10 +3131,29 @@ and by `ingest` alike.
 | nodes of a tree | at most 32 | proposed | GRG0502 |
 | state bound of a check | at most 16384 cells per key | proposed | GRG0503 |
 | canonical bytes of a definition | at most 16384 | proposed | GRG0504 |
+| nesting of objects and arrays in the bytes of a definition | at most 32 levels | proposed | GRG0505 |
 | a number token | at most 32 characters | proposed | GRG0100 |
 
 "Proposed" numbers are Appendix A.13. The depth and size limits are
 checked before a tree is walked recursively (Section 15.1).
+
+**The nesting of the bytes** is counted on the bytes, before any parser
+sees them, so the count is the same whether or not they are JSON. Read
+the bytes from left to right with a depth that starts at 0:
+
+- outside a string, `{` and `[` add 1 to the depth, `}` and `]` take 1
+  from it (not below 0), and `"` starts a string;
+- inside a string, `\` and the byte after it are skipped, and `"` ends
+  the string.
+
+Bytes whose depth reaches 33 anywhere are refused (GRG0505). A valid
+definition never nests deeper than 12 levels (a tree of depth 8 under
+the definition, a matcher, an `in` object and its list), so the limit
+refuses nothing a tree could mean. It is below the recursion limit of
+common JSON parsers (128 in one widely used Rust parser, about 1000 in
+Python's), so no parser decides what is too deep: without it, a matcher
+value nested 200 levels deep would be a wrong type in one
+implementation (GRG0103) and not JSON in another (GRG0100).
 
 One limit is not this document's: the identities of a config are written
 to the log in one record of 64 KiB, which holds about 2000 of them. A
@@ -2898,8 +3182,8 @@ time):
 | `ratio` | 5 |
 | `ewma_band` | 3 |
 | `absent` | 1 |
-| `decision` | 1 |
-| `delivery` | 2 |
+| `decision` | 2 |
+| `delivery` | 3 |
 
 `N` is `samples` of a count window, or `max_samples` of a duration
 window.
@@ -2998,8 +3282,8 @@ at most one step per contribution that leaves and one per key that emits.
 
 A definition is a small program, and validating it is a compiler's job.
 The config compiler is a pure library (no I/O) with a process of its own
-around it; `ingest` uses the same rules on the canonical form (Section
-7.5).
+around it; the canonical validator in `ingest` uses the same rules on
+the canonical form (Sections 7.5 and 7.6).
 
 - Validation MUST report **every** diagnostic of the set Section 13.4
   defines, not the first. That set is exact: two implementations report
@@ -3047,7 +3331,7 @@ definitions (a config), the pointer starts with the definition's index:
 
 | Code | Severity | Meaning |
 |---|---|---|
-| GRG0100 | error | not JSON; a key twice in one object; a lone surrogate in a string; a number token that is too long or whose value is not finite |
+| GRG0100 | error | not JSON; a key twice in one object; a lone surrogate in a string; a number token that is too long, whose value is not finite, or that has a digit other than `0` and the value zero |
 | GRG0101 | error | an unknown key |
 | GRG0102 | error | a required key is missing |
 | GRG0103 | error | a value of the wrong JSON type, a float token where an integer is required included |
@@ -3055,7 +3339,7 @@ definitions (a config), the pointer starts with the definition's index:
 | GRG0105 | error | an unknown operator |
 | GRG0106 | error | a `semantics` or operator `version` this implementation does not have |
 | GRG0107 | error | bytes that are not canonical (Section 7.5) |
-| GRG0201 | error | a float parameter that is negative zero |
+| GRG0201 | error | a number written as a negative zero (Section 7.3) |
 | GRG0202 | error | a duration out of range |
 | GRG0203 | error | a count out of range |
 | GRG0204 | error | a check name that is empty or too long |
@@ -3073,6 +3357,7 @@ definitions (a config), the pointer starts with the definition's index:
 | GRG0502 | error | a tree with too many nodes |
 | GRG0503 | error | a state bound over the budget |
 | GRG0504 | error | a definition too large |
+| GRG0505 | error | bytes nested too deep |
 | GRG0601 | warning | `increase` or `rate` over an aggregation |
 | GRG0602 | warning | a count debounce on a stream driven by time advance |
 | GRG0603 | warning | a condition that can never hold |
@@ -3092,7 +3377,7 @@ every pointer starts with the definition's index in the list.
 
 | Code | The pointer names |
 |---|---|
-| GRG0100, GRG0107, GRG0502, GRG0503, GRG0504 | the whole definition: `""` (in a config, `/<index>`) |
+| GRG0100, GRG0107, GRG0502, GRG0503, GRG0504, GRG0505 | the whole definition: `""` (in a config, `/<index>`) |
 | GRG0101 | the unknown member |
 | GRG0102 | the object's pointer and the missing key. It names where the member belongs, so it does not resolve in the input |
 | GRG0103, GRG0201, GRG0202, GRG0203, GRG0204, GRG0207 | the value |
@@ -3120,29 +3405,52 @@ every pointer starts with the definition's index in the list.
 later stages for what failed, so one mistake gives one diagnostic, and
 the set does not depend on how an implementation walks the tree.
 
-1. **Bytes.** GRG0504 (size), then GRG0100. Either one is the only
-   diagnostic of the input.
+1. **Bytes.** In this order: GRG0504 (size), GRG0505 (nesting, Section
+   12.1), GRG0100. The first that applies is the only diagnostic of the
+   input.
 2. **Structure.** GRG0501 and GRG0502, counted while reading. If either
    is reported, nothing else is.
-3. **Shape, object by object,** from the top: GRG0101, GRG0102 and
-   GRG0103 for the object's own members, then GRG0104, GRG0105 or
-   GRG0106. All that apply to one object are reported together. An
-   object with any of them is **failed**: no other rule is applied to it,
-   and nothing inside it is validated.
-4. **Values.** For each object that is not failed: GRG0201 to GRG0207 for
+3. **Shape, object by object,** from the top, in two parts.
+   - **What the object is.** A definition is told by `type` and then
+     `semantics`; a node by `op` and then `version`. They are checked
+     first, in that order: the key missing (GRG0102), a value of the
+     wrong JSON type (GRG0103) or a negative-zero token (GRG0201), a
+     `type`, an operator or a number this implementation does not have
+     (GRG0104, GRG0105, GRG0106). The first of these that applies is
+     the **only** diagnostic of the object: until it is known what an
+     object is, it is not known which members it may have, so none of
+     its other members is checked.
+   - **Its members.** Otherwise: GRG0101, GRG0102 and GRG0103 for the
+     object's own members, and GRG0201 for each member that may be a
+     number and is a negative-zero token (in place of GRG0103, whatever
+     the kind of number). All that apply to one object are reported
+     together. An object that is not a definition or a node (a window,
+     a debounce, a matcher) has only this part.
+
+   An object with any diagnostic of this stage is **failed**: no other
+   rule is applied to it, and nothing inside it is validated.
+4. **Values.** For each object that is not failed: GRG0202 to GRG0207 for
    its own members, all that apply. A value error does not hide the
    object's inputs, which are validated in turn.
-5. **Kinds.** For each node with no error in it or beneath it: GRG0301,
-   GRG0302, GRG0303.
+5. **Kinds.** GRG0301, GRG0302 and GRG0303 for each node with no error
+   in it or beneath it; and GRG0301 for the `independent_by` of a
+   definition (which is not a node) when there is no error in the
+   definition's own members or anywhere in its tree.
 6. **The graph,** over the whole config: GRG0404; GRG0401 for a
    reference to a name the config lacks; GRG0402 once for each cycle;
    GRG0403 for a reference that is neither GRG0401 nor on a cycle, and
    whose target has no error. A reference on a cycle never has a version
    that matches (Section 11.2), so a cycle is reported as GRG0402 alone.
+   A reference to a name that two or more definitions have (GRG0404) has
+   no one target: it gets no diagnostic of its own, and it is not an
+   edge of the graph when cycles are looked for.
 7. **Cost.** GRG0503, for a definition with no error so far.
-8. **Canonical bytes.** GRG0107, for bytes whose value has no error.
+8. **Canonical bytes.** GRG0107, for bytes whose value has no error. The
+   canonical validator only: the compiler has no such stage, and applies
+   GRG0504 here, to the bytes it produces (Section 7.6).
 9. **Warnings and information** (GRG06xx, GRG07xx), for a definition
-   with no error.
+   with no error. Each warning has a closed list of what triggers it
+   (Section 13.6).
 
 ### 13.5. Refusals
 
@@ -3595,6 +3903,48 @@ canonical (the canonical form is `13.0`):
 }
 ```
 
+Negative zero is a spelling (Section 7.3). The integer token `-0` is
+one, whether a parser reads it as the integer 0 or as the float -0.0:
+
+<!-- case: refuse-negative-zero-integer-token; requires: canonical-form, select -->
+```refuse
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "cpu_high",
+    "input": {
+      "op": "select",
+      "version": 1,
+      "matcher": {
+        "__name__": "cpu_usage"
+      }
+    },
+    "direction": "above",
+    "threshold": -0,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0201",
+  "pointer": "/threshold"
+}
+```
+
+Bytes nested 33 levels deep: three objects, and 30 lists as the value of
+a matcher's label. They are refused by the count of Section 12.1, before
+a parser reads them; one level less, and the same input would be a value
+of the wrong type (GRG0103 at `/input/matcher/job`).
+
+<!-- case: refuse-bytes-nested-too-deep; requires: canonical-form, select -->
+```refuse
+{
+  "bytes": "{\"debounce\":null,\"direction\":\"above\",\"input\":{\"matcher\":{\"__name__\":\"cpu_usage\",\"job\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]},\"op\":\"select\",\"version\":1},\"max_gap\":null,\"name\":\"cpu_hot\",\"resolve_debounce\":null,\"semantics\":1,\"threshold\":0.9,\"type\":\"threshold\"}",
+  "code": "GRG0505",
+  "pointer": ""
+}
+```
+
 A second aggregation cannot group by a label the first one dropped:
 
 <!-- case: refuse-by-a-label-the-key-lacks; requires: canonical-form, select, sum, max -->
@@ -3905,8 +4255,49 @@ too large for a page. Section 18.7 says how they are covered.
 
 ### 13.6. Warnings
 
+A warning is part of the set two implementations MUST agree on (Section
+14.4), so each has a **closed list** of what triggers it. A definition
+that a reader can see is just as wrong, but that is not on the list,
+carries no warning; a new trigger is a change of this document.
+
+**GRG0601**, once for each node whose `op` is `increase` or `rate` and
+whose `input` is a node whose `op` is `sum`, `count`, `min`, `max` or
+`avg`. Only the direct input counts: an aggregation further down, under
+another operator, does not trigger it.
+
+**GRG0602**, for `debounce` and separately for `resolve_debounce`, when
+it has the count form (`{"samples": n}`, any `n`) and the root of the
+tree is **driven by time advance**. A node is driven by time advance
+when:
+
+| The node's `op` | It is driven by time advance |
+|---|---|
+| `absent`, `decision`, `delivery` | always |
+| `select` | never |
+| `ratio` | when its `numerator` or its `denominator` is |
+| any other | when its `input` is |
+
+An aggregation over samples is not on the list, though it emits on a
+time advance that makes a contribution stale.
+
+**GRG0603**, when the root of the tree and the condition are one of:
+
+| The root's `op` | `direction` `"above"` and | `direction` `"below"` and |
+|---|---|---|
+| `count_over`, with a window of `N` (`samples`, or `max_samples`) | `threshold >= N` | `threshold <= 0` |
+| `absent`, `decision` | `threshold >= 1` | `threshold <= 0` |
+| `count` | | `threshold <= 1` |
+| `delivery` | | `threshold <= 0` |
+
+Each row follows from the values the operator can emit: `0` to `N`,
+`0` or `1`, `1` and up, `0` and up.
+
 Each case below is a definition that is accepted, with the warning it
-MUST carry.
+MUST carry. Every `tree` case of this document is a case of the
+opposite: it MUST be accepted with no warning (Section 18.5). Three of
+them stand just outside a list: `tree-requests-burst-total` and
+`tree-cpu-high-5-of-5` below, and `tree-queue-deep-long` (Section 9.12),
+a duration debounce over `decision`.
 
 `increase` over a sum: a reset of one series is invisible in the sum.
 
@@ -3947,6 +4338,48 @@ MUST carry.
   },
   "code": "GRG0601",
   "pointer": "/input"
+}
+```
+
+The other way round carries no warning: the growth of each series, then
+their sum.
+
+<!-- case: tree-requests-burst-total; requires: canonical-form, select, increase, sum -->
+```tree
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "requests_burst_total",
+    "input": {
+      "op": "sum",
+      "version": 1,
+      "input": {
+        "op": "increase",
+        "version": 1,
+        "input": {
+          "op": "select",
+          "version": 1,
+          "matcher": {
+            "__name__": "http_requests_total"
+          }
+        },
+        "window": {
+          "samples": 4
+        }
+      },
+      "by": [
+        "service"
+      ],
+      "stale_after": 60000
+    },
+    "direction": "above",
+    "threshold": 20.0,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "identity": "requests_burst_total@e6654610d8ff9371"
 }
 ```
 
@@ -4017,6 +4450,41 @@ More than 5 of the last 5 can never be:
   },
   "code": "GRG0603",
   "pointer": "/threshold"
+}
+```
+
+More than 4 of the last 5 is all 5, which can be: no warning.
+
+<!-- case: tree-cpu-high-5-of-5; requires: canonical-form, select, count_over -->
+```tree
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "cpu_high_5_of_5",
+    "input": {
+      "op": "count_over",
+      "version": 1,
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "cpu_usage"
+        }
+      },
+      "direction": "above",
+      "level": 0.9,
+      "window": {
+        "samples": 5
+      }
+    },
+    "direction": "above",
+    "threshold": 4.0,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "identity": "cpu_high_5_of_5@b83ff8a42fd425fe"
 }
 ```
 
@@ -4138,10 +4606,12 @@ must not stop: `ingest`.
 - **Work** per event is bounded with the state (Section 12.2). No
   operator loops over anything but its own window or its own key's
   contributions.
-- **Parsing** is bounded before recursion: the size of the bytes, the
+- **Parsing** is bounded before recursion: the size of the bytes and
+  their nesting are checked on the bytes, before a parser runs; the
   length of a number token, the depth and the number of nodes (Section
-  12.1) are checked while reading, so a definition nested ten thousand
-  levels deep is refused by a counter, not by a stack overflow.
+  12.1) while reading. So bytes nested eight thousand levels deep are
+  refused by a counter (GRG0505), not by a stack overflow, and not by
+  whichever limit a JSON library happens to have.
 - **Time advance** touches only the keys it changes. How often a
   watermark or a tick is written is decided at the gate, by `ingest`.
 - **Evidence** is bounded by `omitted` (Section 9.1): an aggregate over
@@ -4282,9 +4752,20 @@ language. The **conformance corpus** is extracted from this file,
 `docs/check-language.md`, by a program (the extractor); it is not a
 second copy kept beside it.
 
+The corpus tests three things. The evaluation of a config over events
+is tested by the marble diagrams and the step tables. For definitions
+there are **two conformance targets**, the two programs of Sections 7.5
+and 7.6:
+
+| Target | Its input | What a case compares | Its cases |
+|---|---|---|---|
+| the canonical validator (`ingest`) | bytes that claim to be canonical | accepted or refused; the diagnostics; the identity | `tree`, `refuse`, `warn` |
+| the compiler | a source | the canonical bytes it produces, or the diagnostics | `compile`; and `tree`, `refuse` and `warn`, with their submission bytes as the source |
+
 A conforming implementation:
 
-1. passes every **required** case of the corpus (Section 18.2);
+1. passes every **required** case of the corpus (Section 18.2) for each
+   target it implements;
 2. meets the requirements that no case can state (Section 18.7);
 3. agrees with the Python reference in a differential test on everything
    Section 14.4 lists.
@@ -4318,7 +4799,8 @@ pointer      = *( "/" 1*( ALPHA / DIGIT / "_" ) )
   and **planned** otherwise. A step table takes the `requires` of the
   case it traces.
 - `of` names the `tree` cases whose definitions are the config under
-  test, in order.
+  test, in order. On a `compile` case it names the one `tree` case whose
+  canonical bytes the compiler MUST produce.
 - `trace` and `node` belong to step tables (Section 18.4).
 
 The id is in a comment, not on the fence, for two reasons: the
@@ -4335,6 +4817,7 @@ The kind of a case is what follows the comment:
 | a fenced block with the language `tree` | a canonical tree | 18.5 |
 | a fenced block with the language `refuse` | a refusal | 18.5 |
 | a fenced block with the language `warn` | a warning | 18.5 |
+| a fenced block with the language `compile` | a source for the compiler | 18.5 |
 
 A fenced block opens with a line of three backticks and the language,
 and closes with a line of three backticks, each indented at most three
@@ -4353,12 +4836,13 @@ The corpus at this draft:
 | Kind | Cases |
 |---|---|
 | executable marble diagrams | 11 |
-| planned marble diagrams | 19 |
-| step tables | 7 |
-| canonical trees | 17 |
-| refusals | 26 |
+| planned marble diagrams | 21 |
+| step tables | 9 |
+| canonical trees | 19 |
+| refusals | 28 |
 | warnings | 3 |
-| all | 83 |
+| compiler sources | 5 |
+| all | 96 |
 
 ### 18.3. Marble diagrams
 
@@ -4401,7 +4885,7 @@ starts at the same offset: the layout the repository's `render` draws.
 |---|---|---|
 | `check:` | text | executable blocks only: the check, in the words of a check file: `threshold <number>` then, optionally, `debounce`, `resolve_debounce` (an integer is a count, `30s` a duration) and `max_gap`, separated by commas |
 | `def <name>:` | pairs | planned blocks only: the labels of the series called `<name>`, or of an alert's group |
-| `t:` | a whole number | the event's time **in seconds**, on the event's own clock; never decreasing along the row |
+| `t:` | a whole number | the event's time **in seconds**, on the event's own clock. The samples of one series are in increasing order of `t`; watermarks are, and ticks are. A sample MAY state a `t` below an earlier watermark's: a late sample |
 | `series:` | see below | which event the column is |
 | `value:` | a decimal number, `NaN`, `Infinity`, `-Infinity`, or `.` | the sample's value; `.` for an event that is not a sample |
 
@@ -4504,16 +4988,21 @@ state before and after the event and its emitted token are as written.
 The state compared is the abstract state a snapshot holds, not a layout
 in memory.
 
-### 18.5. Trees and refusals
+### 18.5. Trees, refusals and sources
 
-A `tree`, a `refuse` and a `warn` block each hold one JSON object,
-pretty-printed.
+A `tree`, a `refuse`, a `warn` and a `compile` block each hold one JSON
+object, pretty-printed.
 
 ```abnf
-tree-block   = object   ; members "definition", "identity"
-refuse-block = object   ; members ( "definition" / "definitions" / "bytes" ), "code", "pointer"
-warn-block   = object   ; members "definition", "code", "pointer"
+tree-block    = object   ; members "definition", "identity"
+refuse-block  = object   ; members ( "definition" / "definitions" / "bytes" ), "code", "pointer"
+warn-block    = object   ; members "definition", "code", "pointer"
+compile-block = object   ; members "source", and both "code" and "pointer" or neither
 ```
+
+`object` is the JSON object of RFC 8259. The comment of a `compile`
+block carries `of`, with exactly one case id, when the block has no
+`code`, and no `of` when it has one.
 
 **Submission bytes.** A `definition` in a block is a JSON value on a
 page; what is submitted is bytes. They are made from the value by rules
@@ -4537,8 +5026,8 @@ A **tree** case:
 | `identity` | the expected `name@version` |
 
 It passes when the definition is accepted with no diagnostic of severity
-`error`, and the identity computed from its canonical bytes (Sections
-7.4, 11.1) is the one written. A tree that refers to another check
+`error` or `warning`, and the identity computed from its canonical bytes
+(Sections 7.4, 11.1) is the one written. A tree that refers to another check
 (`check_version`) is validated together with the trees it refers to.
 
 A **refusal** case:
@@ -4560,8 +5049,27 @@ passes when the definition is accepted, with no diagnostic of severity
 `error`, and its diagnostics of severity `warning` are exactly the one
 written.
 
-Both the compiler and `ingest` are run on every tree, refusal and
-warning case, and MUST agree.
+A **compile** case is a source for the compiler (Section 7.6):
+
+| Member | Meaning |
+|---|---|
+| `source` | the exact text given to the compiler, as a JSON string |
+| `code`, `pointer` | when present: the one diagnostic that MUST be reported |
+
+Without `code`, it passes when the source is accepted with no
+diagnostic of severity `error`, and the bytes produced are, byte for
+byte, the canonical bytes of the tree case `of` names. With `code`, it
+passes when the source is refused, the diagnostics of severity `error`
+are exactly the one written, and no bytes are produced.
+
+**Which target runs which case.** The canonical validator is run on
+every tree, refusal and warning case, with the submission bytes. The
+compiler is run on every compile case, and on every tree, refusal and
+warning case with the submission bytes as its source. There its result
+MUST be the one the case states, with one exception that Section 7.6
+makes: a refusal whose code is GRG0107 is a source the compiler MUST
+accept, and from it produce bytes the canonical validator accepts. The
+canonical validator is not run on a `source`.
 
 ### 18.6. The extractor
 
@@ -4573,9 +5081,10 @@ number.
 
 It MUST fail, naming the line, on: an id used twice; a case comment not
 directly followed by a block of a known kind; an `of` or `trace` that
-names no case of the right kind; a `requires` that names no registry
-entry; a marble fence that disagrees with the case's status; a block
-that does not parse by the grammars above.
+names no case of the right kind; a `compile` case with both an `of` and
+a `code`, or with neither; a `requires` that names no registry entry; a
+marble fence that disagrees with the case's status; a block that does
+not parse by the grammars above.
 
 It also MUST fail when it finds no case at all, so that a renamed file
 or a changed fence cannot make the corpus quietly empty.
@@ -4595,8 +5104,10 @@ page cannot hold:
   accepted and one just over it is refused with the code listed.
 - **Bytes**: inputs that are not JSON, hold a key twice, hold a lone
   surrogate (escaped as `\ud800` or as raw bytes), or hold a number token
-  that is too long or not finite (`NaN`, `Infinity`, `1e999`), are
-  refused (GRG0100);
+  that is too long, not finite (`NaN`, `Infinity`, `1e999`) or zero with
+  a digit that is not (`1e-999`), are refused (GRG0100); bytes nested 32
+  levels deep are read and 33 are refused (GRG0505), JSON or not, and
+  with an opening bracket inside a string not counted;
   every decoder of a definition is fuzzed, with hostile inputs mixed
   into the random ones.
 - **Batches**: the same events split into batches at every position
@@ -4605,9 +5116,15 @@ page cannot hold:
   decide the same (Section 11.4).
 - **Refusals change nothing**: after a refused definition, the log and
   every state are byte for byte as before.
-- **Agreement**: the compiler and `ingest` accept and refuse the same
-  inputs with the same codes (Section 7.5); the Python reference and the
-  Rust port agree on Section 14.4.
+- **Agreement**: over a shared corpus of sources, generated and
+  hostile, the compiler and the canonical validator agree as Section 7.6
+  requires: every output of the compiler is accepted by the validator,
+  and their diagnostics for one input differ only by GRG0107 and by
+  where GRG0504 is measured. The Python reference and the Rust port
+  agree on Section 14.4.
+- **The front end**: what a config file or a template leaves out or
+  spells in its own way (Section 21) is tested by the compiler's own
+  tests. No case of this corpus starts before the source form.
 
 ### 18.8. Rules for writing a case
 
@@ -5045,8 +5562,9 @@ fit; the binding rule for them is in Section 17.
 
 The canonical form is exact and verbose. People write something
 shorter, and the config compiler turns it into the canonical form. This
-section sketches that layer; nothing in it is part of the standard, and
-nothing it produces is trusted by `ingest` (Section 7.5).
+section sketches that layer, the compiler's front end: it ends at the
+source form, where Section 7.6 begins. Nothing in it is part of the
+standard, and nothing it produces is trusted by `ingest` (Section 7.5).
 
 - **Config files** use readable spellings that have one meaning each: a
   duration as `"5m"`, a debounce as `3` or `"30s"`, a reference by check
@@ -5213,7 +5731,8 @@ much of the language changes if the answer is different.
   event.
 - **The proposal.** Four more causes (`watermark`, `tick`, `decision`,
   `delivery`), each recorded in the same unit as its causing event.
-- **The time of a decision** is not open (Section 5.6): a decision caused
+- **The time of a decision** is not open (Sections 5.4 and 5.6), nor is
+  the time of any update a wall-clock fact causes: a decision caused
   by a wall-clock fact (a drop, a config) carries time on its check's
   clock, never the fact's `at`. Today a drop's closing is stamped with
   the wall-clock `at`; that changes with the language. One detail of the
@@ -5246,7 +5765,9 @@ much of the language changes if the answer is different.
 
 ### A.13. The numbers
 
-- **Open.** Every limit marked "proposed" in Section 12.1, and a limit
+- **Open.** Every limit marked "proposed" in Section 12.1 (the nesting
+  of the bytes, 32 levels, is one: any number from 12 to 64 keeps valid
+  definitions in and stays under the parsers' own limits), and a limit
   on a tenant's series, without which a state bound per key says nothing
   about total memory.
 - **What it changes.** Section 12.1 only; no semantics.
@@ -5282,7 +5803,21 @@ much of the language changes if the answer is different.
 
 ### A.17. Smaller choices made by this draft
 
-- Negative zero is refused as a parameter (GRG0201, Section 7.4).
+- Negative zero is refused as a parameter (GRG0201, Section 7.4), and
+  is told by the token's spelling, with one code wherever a number may
+  stand (Section 7.3).
+- A number token that has a digit other than `0` and whose nearest
+  float is zero (`1e-999`) is refused as not finite ones are (GRG0100).
+  Without it `-1e-999` would be a negative zero that its spelling does
+  not show.
+- The time of an `AlertChanged` is that of the key's decision that
+  caused it, so it may go back between two changes of one alert; the
+  `decision` node's stamp keeps its stream in order (Sections 5.6,
+  9.12). The other choice, a time kept per alert that never goes back,
+  costs a cell of state per alert outside any tree.
+- A reference to a name defined twice gets no diagnostic beyond the
+  GRG0404 (Section 13.4).
+- The closed lists of what triggers each warning (Section 13.6).
 - Several steps of one check at one event are written in a marble as
   tokens joined by `>` (Section 18.3).
 - A float parameter written as an integer token is refused by its bytes
@@ -5298,6 +5833,28 @@ much of the language changes if the answer is different.
 - `absent` knows only keys that have reported.
 - The numbering of the diagnostic codes.
 - `count_over` reports from the first point, before its window is full.
+
+### A.18. What the compiler's cases start from
+
+- **Decided** (2026-12-16). There are two conformance targets for
+  definitions, the canonical validator and the compiler, and the
+  compiler has cases of its own kind (`compile`).
+- **Open.** What a source is. This draft: the source form, a JSON text
+  with nothing left out, so the compiler under test changes spelling
+  only (Section 7.6), and its front end (config files, templates) is
+  tested outside this corpus.
+- **Options.** (a) The source form, as written. (b) The config file
+  language itself is specified here, and compile cases start from a
+  config file; Section 21 becomes normative. (c) A middle form: the
+  source form, where durations may be strings and versions may be left
+  out.
+- **Recommendation.** (a) now. (b) when the config file language is
+  designed, as cases added beside these.
+- **Also this draft's.** The size limit (GRG0504) is measured on the
+  compiler's output, not on the source, so a source with much whitespace
+  is not refused for it. A limit on the size of a source is then the
+  compiler's own.
+- **What it changes.** Sections 7.6, 18.1 and 18.5.
 
 ## Appendix B: Rationale
 

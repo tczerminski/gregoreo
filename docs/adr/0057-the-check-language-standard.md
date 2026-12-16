@@ -1,7 +1,7 @@
 # 57. The check language has a normative standard, and the standard is the test input
 
 - Status: Accepted; the standard itself is a draft; amended 2026-12-16:
-  five of the standard's open issues decided
+  five of the standard's open issues decided; two conformance targets
 - Date: 2026-12-16
 - Builds on: [0044](0044-the-check-language-and-the-config-compiler.md)
   (the check language and the config compiler, as direction),
@@ -190,3 +190,66 @@ cannot differ:
 - **Number tokens are typed by spelling.** A count written `4.0` is
   refused; a float written `13` is refused by its bytes, which are not
   canonical.
+
+## Amendment (2026-12-16): two conformance targets, and what a wall-clock fact may touch
+
+Decided: definitions have **two conformance targets**, because two
+programs read them and they are not given the same thing.
+
+- **The canonical validator**, in `ingest`: its input is bytes that
+  claim to be canonical. It accepts or refuses, and changes nothing. Its
+  cases are trees, refusals and warnings.
+- **The compiler**: its input is a source, and its output is canonical
+  bytes or diagnostics. Its cases are a kind of their own (`compile`): a
+  source with the tree whose bytes it must become, or with the one
+  diagnostic that must refuse it.
+- **Their agreement.** Every output of the compiler is accepted by the
+  validator. A source the compiler accepts never becomes a refusal of
+  the validator by being normalized: the compiler changes spelling only
+  (whitespace, member order, the token of a float, string escapes), and
+  what the validator would refuse for its value (a negative zero, an
+  unsorted list, a count written as a float) the compiler refuses first,
+  with the same code at the same pointer. The one code they do not share
+  is the one for bytes that are not canonical.
+
+The option rejected was one rule, "both are run on every case and must
+agree". It cannot be met: a source with a space after a colon, or `13`
+for `13.0`, is what a compiler exists to accept and what `ingest` must
+refuse. Cost: the corpus has one more kind of case, and what a source is
+had to be written down. This standard takes the narrowest answer, a JSON
+text with nothing left out; a config file language is still to be
+designed, and its cases will be added beside these.
+
+Decided with it:
+
+- **A stream's time never goes back, in any operator.** Every update
+  carries the greater of the key's previous time and the time of its
+  cause. That now covers the operators that read another check's alert
+  or its deliveries: an alert is a group of keys whose times are not
+  ordered against each other, so one change of an alert can be older
+  than the one before. Cost: one more cell of state per key in those two
+  operators.
+- **No update on the data clock carries wall time.** The rule that held
+  for decisions holds for every update: a series dropped while it
+  contributes to an aggregate leaves at once, the aggregate is emitted,
+  and its time is the tenant's data time, never the drop's wall-clock
+  time. The option rejected, emitting nothing until the contribution
+  goes stale, leaves a deleted series in a sum for one staleness period.
+- **What an object is, is checked before its members.** An unknown check
+  type, operator or version is the only diagnostic of its object, since
+  until it is known nobody can say which members are unknown.
+- **Negative zero is a spelling.** `-0`, `-0.0` and `-0e5` are refused
+  with one code wherever a number may stand, whatever a parser makes of
+  the token (one reads `-0` as the integer 0, another as a float). To
+  keep that complete, a token with a digit other than zero whose value
+  is zero (`1e-999`) is refused as not finite ones are.
+- **The nesting of the bytes has its own limit, 32 levels,** counted on
+  the bytes before any parser runs, with its own code. Without it the
+  limit is the JSON library's (128 in a common Rust parser, about 1000
+  in Python's), and the two implementations refuse the same input with
+  different codes. A valid definition nests at most 12 levels.
+- **Warnings have closed lists of triggers,** since the set of
+  diagnostics for an input must be exact, and "a condition that can
+  never hold" is not a rule two programs apply alike. A definition that
+  is as wrong but not on a list carries no warning; every canonical tree
+  of the standard is also a case that must carry none.
