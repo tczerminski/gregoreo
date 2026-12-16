@@ -59,6 +59,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 from datetime import UTC, datetime
@@ -221,6 +222,33 @@ def decisions(evidence: dict) -> dict[int, dict]:
     }
 
 
+HARNESS_TIMEOUT = 600
+"""Seconds the harness may take: about 12 alone, and over 120 (the old
+limit) beside a parallel test run, when the timeout errored every test of
+the module at once. Generous, as it only bounds a hang."""
+
+
+def laid_out_by_harness(given: str) -> subprocess.CompletedProcess:
+    """The harness run on `given`, in a process group of its own: on a
+    timeout the group is stopped whole, so no headless Chrome outlives it
+    (killing node alone left its Chrome running)."""
+    harness = subprocess.Popen(
+        ["node", str(HARNESS)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = harness.communicate(given, timeout=HARNESS_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(harness.pid, signal.SIGKILL)
+        harness.communicate()
+        raise
+    return subprocess.CompletedProcess(harness.args, harness.returncode, out, err)
+
+
 @pytest.fixture(scope="module")
 def run(tmp_path_factory) -> dict:
     """Every page's measures at every width in every view (`measured`), the
@@ -256,9 +284,8 @@ def run(tmp_path_factory) -> dict:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            done = subprocess.run(
-                ["node", str(HARNESS)],
-                input=json.dumps(
+            done = laid_out_by_harness(
+                json.dumps(
                     {
                         "chrome": chrome(),
                         "base": f"http://127.0.0.1:{server.server_address[1]}",
@@ -267,11 +294,7 @@ def run(tmp_path_factory) -> dict:
                         "zones": list(ZONES),
                         "readout": readout,
                     }
-                ),
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
+                )
             )
         finally:
             server.shutdown()
@@ -548,8 +571,11 @@ def said(label: dict | None, word: str) -> bool:
     left = r"(?<![\w.])" if re.match(r"[\w.]", word) else ""
     right = r"(?![\w])" if re.search(r"\w$", word) else ""
     pattern = re.compile(left + re.escape(word) + right)
-    lines = label["lines"]
-    texts = [label["text"], "\n".join(lines), "".join(lines), " ".join(lines)]
+    # A no-break space keeps a unit (`LSN 485`, a time and its zone) on
+    # one line: it reads as a space.
+    lines = [line.replace("\u00a0", " ") for line in label["lines"]]
+    text = label["text"].replace("\u00a0", " ")
+    texts = [text, "\n".join(lines), "".join(lines), " ".join(lines)]
     return any(pattern.search(text) for text in texts)
 
 
@@ -848,3 +874,148 @@ def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run):
     assert not found, "\n".join(map(str, found[:40]))
     picked = sum(len(chart["picked"]) for _, chart in readouts(run))
     assert decided and plain and picked, (decided, plain, picked)
+
+
+def _key(text: dict) -> tuple:
+    """A text by its words and where it is drawn (the page is not laid out
+    again while a point is shown)."""
+    return (text["text"], *(round(c) for c in text["rect"]))
+
+
+def test_a_text_the_label_hid_shows_again_at_the_next_point(run):
+    """The label's backing hides what lies under it (`RESOLVED`, `> 0.9`)
+    while it shows; at the next point, its label elsewhere, those texts
+    show again. Every text shown at rest is shown at each point but those
+    under the current backing; and some text hidden at one point is seen
+    again at a later one (a show that never restored them hid RESOLVED for
+    good after one look at its neighbour)."""
+    found, again = [], 0
+    for m, chart in readouts(run):
+        rest = {_key(t): t for t in chart["restTexts"]}
+        hidden_before: set = set()
+        for h in chart["hovers"]:
+            if h["backing"] is None:
+                continue
+            now = {_key(t) for t in h["others"]}
+            hidden = {k for k in rest if k not in now}
+            for k in hidden:
+                # Under the backing, or touching it (within 1 px): the label
+                # may hide a text its box only grazes.
+                r, b = rest[k]["rect"], h["backing"]["rect"]
+                if min(r[2], b[2]) - max(r[0], b[0]) < -1 or min(r[3], b[3]) - max(r[1], b[1]) < -1:
+                    where = (m["path"], m["zone"], m["width"], h["t"])
+                    found.append((*where, "hidden, not under the backing", k))
+            again += len(hidden_before - hidden)
+            hidden_before |= hidden
+    assert not found, "\n".join(map(str, found[:40]))
+    assert again, "no text hidden at one point and shown at a later one"
+
+
+def test_the_backing_hides_what_lies_under_it_yet_shows_it_is_a_layer(run):
+    """Opaque enough that a text under it does not read through (at 0 the
+    backing hid nothing a reader sees), and not wholly (a hint of the chart
+    under the label): 0.8 <= fill-opacity < 1."""
+    found, seen = [], 0
+    for m, chart in readouts(run):
+        for h in chart["hovers"]:
+            if h["backing"] is None:
+                continue
+            seen += 1
+            if not 0.8 <= h["backing"]["opacity"] < 1:
+                found.append((m["path"], m["zone"], m["width"], h["t"], h["backing"]["opacity"]))
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
+
+
+def _places(box: list[float], dot: tuple[float, float], plot: list[float]) -> list[list[float]]:
+    """The four places beside the dot for a backing of `box`'s size: `box`
+    mirrored across the dot's x, its y, or both, each kept inside the plot."""
+    w, h = box[2] - box[0], box[3] - box[1]
+    out = []
+    for flip_x in (False, True):
+        for flip_y in (False, True):
+            left = 2 * dot[0] - box[2] if flip_x else box[0]
+            top = 2 * dot[1] - box[3] if flip_y else box[1]
+            left = min(max(left, plot[0]), plot[2] - w)
+            top = min(max(top, plot[1]), plot[3] - h)
+            out.append([left, top, left + w, top + h])
+    return out
+
+
+def _cost(texts: list, points: list):
+    """A place's cost: the texts it covers, then the line's points it does."""
+
+    def cost(box: list[float]) -> tuple[int, int]:
+        covered = sum(_crosses(box, t) for t in texts)
+        crossed = sum(box[0] < x < box[2] and box[1] < y < box[3] for x, y in points)
+        return covered, crossed
+
+    return cost
+
+
+def test_the_label_takes_a_side_clear_of_texts_and_of_the_line_where_one_is(run):
+    """Of the places beside its dot, the label takes one that covers no
+    text where there is one (hiding a word is the last resort, not a free
+    choice), and of those, one that covers no more points of the line than
+    another (the side away from the line). A place is the backing as drawn,
+    mirrored across the dot, kept in the plot, off the dot."""
+    found, chosen_free = [], 0
+    for m, chart in readouts(run):
+        cost = _cost([t["rect"] for t in chart["restTexts"]], chart["points"])
+
+        for h in chart["hovers"]:
+            if h["backing"] is None or h["dot"] is None:
+                continue
+            box, dot = h["backing"]["rect"], h["dot"]["rect"]
+            free = [p for p in _places(box, tuple(h["at"]), h["plot"]) if not _crosses(p, dot)]
+            if not free:
+                continue
+            covered, crossed = cost(box)
+            least = min(cost(p) for p in free)
+            where = (m["path"], m["zone"], m["width"], h["t"])
+            if covered > least[0]:
+                found.append((*where, "covers", covered, "texts; a place covers", least[0]))
+            elif covered == least[0] and crossed > min(
+                c for t, c in map(cost, free) if t == covered
+            ):
+                found.append((*where, "crosses", crossed, "points; a place crosses fewer", least))
+            chosen_free += covered == 0
+    assert not found, "\n".join(map(str, found[:40]))
+    assert chosen_free
+
+
+UNITS = (
+    re.compile(r"LSN\s\d+"),
+    re.compile(r"\d{2}:\d{2}:\d{2}\sUTC(?:[+-]\d{2}:\d{2})?"),
+)
+"""What reads as one word though it has a space: an LSN with its number, a
+time with its zone."""
+
+
+def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(run):
+    """On a phone `… · LSN` / `485` and `03:12:51` / `UTC+01:00 data` read as
+    two things: an LSN with its number and a time with its zone are never
+    split, and where the value and its moment take two lines, they break
+    at the ` · ` between them (the value ends its line)."""
+    found, units, wrapped = [], 0, 0
+    for m, chart in readouts(run):
+        for h in chart["hovers"]:
+            if h["label"] is None:
+                continue
+            lines = [" ".join(x.split()) for x in h["label"]["lines"] if x.strip()]
+            joined = " ".join(lines)
+            where = (m["path"], m["zone"], m["width"], h["t"])
+            for unit in UNITS:
+                for said in unit.findall(joined):
+                    units += 1
+                    if not any(said in line for line in lines):
+                        found.append((*where, "splits", said, lines))
+            value = expected_words(run, m, chart, h["t"], zone_of(m["zone"]))[1]
+            at = next((i for i, x in enumerate(lines) if value in x.split()), None)
+            ends = next((i for i, x in enumerate(lines) if x.endswith("data")), None)
+            if at is not None and ends is not None and at != ends:
+                wrapped += 1
+                if lines[at].rstrip(" ·").split()[-1] != value:
+                    found.append((*where, "breaks the value's line after", lines[at]))
+    assert not found, "\n".join(map(str, found[:40]))
+    assert units and wrapped, (units, wrapped)

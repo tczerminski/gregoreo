@@ -1761,3 +1761,18 @@ test here, and to the Rust port, which is tested against this version.
 - **Where:** `place` and `show` in `gregoreo/infrastructure/static/chart.js`;
   `tests/test_page_boxes.py` checks that no other shown text crosses the
   backing.
+
+### The browser layout test runs one harness for its whole module
+
+- **What happens:** `tests/test_page_boxes.py` lays out every page at
+  every width in every view in one node harness, about 12 s alone. Beside
+  a parallel test run it took over 120 s, the old limit, and the timeout
+  errored all of the module's tests at once; killing node alone also left
+  its headless Chrome running.
+- **The fix:** the harness may take 600 s, a bound on a hang rather than
+  a budget, and runs in a process group of its own, stopped whole on a
+  timeout.
+- **Testing lesson:** a fixture that serves many tests from one slow run
+  turns one load spike into every test's error; bound it generously and
+  leave no browser behind.
+- **Where:** `laid_out_by_harness` in `tests/test_page_boxes.py`.

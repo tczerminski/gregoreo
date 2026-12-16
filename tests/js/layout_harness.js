@@ -307,7 +307,13 @@ function probeReadout(ts, last) {
         plot: shown(label) ? plot() : null,
         panel,
         others,
-        backing: shown(backing) ? { rect: rect(backing), fill: getComputedStyle(backing).fill } : null,
+        backing: shown(backing)
+          ? {
+              rect: rect(backing),
+              fill: getComputedStyle(backing).fill,
+              opacity: parseFloat(getComputedStyle(backing).fillOpacity),
+            }
+          : null,
         dot: shown(dot) ? { rect: rect(dot), fill: getComputedStyle(dot).fill } : null,
         label: shown(label)
           ? {
@@ -332,6 +338,11 @@ function probeReadout(ts, last) {
       const what = top.matches("[data-readout-dot]") ? "dot" : top.closest("g.marker") ? "marker" : "other";
       return { what, fill: getComputedStyle(top).fill };
     };
+    // Every text the chart shows before any point is: what the label may
+    // hide while it shows, and must show again after.
+    const restTexts = [...svg.querySelectorAll("text")]
+      .filter((text) => !text.matches("[data-readout-label]") && shown(text))
+      .map((text) => ({ text: text.textContent.trim(), rect: rect(text) }));
     const atRest = {};
     for (const t of ts) {
       const v = vertices.find((w) => w.t === t);
@@ -393,6 +404,8 @@ function probeReadout(ts, last) {
       hovers,
       keyboard,
       picked,
+      restTexts,
+      points: vertices.map((v) => [v.x, v.y]),
       leave: left_,
       switched,
     });
