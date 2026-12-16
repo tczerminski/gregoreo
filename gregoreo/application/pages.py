@@ -51,6 +51,7 @@ from gregoreo.application.page_parts import (
     check_href,
     document,
     duration_text,
+    fact_id,
     fact_row,
     firing_html,
     group_text,
@@ -71,7 +72,7 @@ from gregoreo.application.strips import (
     placed,
     version_spans,
 )
-from gregoreo.application.svg import chart_svg, esc
+from gregoreo.application.svg import chart_svg, defs, esc
 from gregoreo.domain.labels import Labels
 
 CHART_WIDTH = 800
@@ -216,17 +217,20 @@ def _strips(evidence: Json, start: int, end: int) -> str:
     wide one under the wide chart, the phone's (its text 11 px on a phone)
     under the phone's."""
     versions = _changed_inside(evidence, start, end)
-    wide = episode_strip(evidence, start, end, CHART_WIDTH, versions=versions, ident="strip-wide")
-    narrow = episode_strip(
-        evidence, start, end, PHONE_WIDTH, versions=versions, ident="strip-narrow"
+    # The hatches once, in an SVG of their own that both layouts use: each
+    # strip writing its own gave the page every hatch's id twice, and one
+    # layout's is `display: none`, where a browser may not resolve a pattern.
+    wide, narrow = (
+        episode_strip(evidence, start, end, w, versions=versions, ident=ident, hatches=False)
+        for w, ident in ((CHART_WIDTH, "strip-wide"), (PHONE_WIDTH, "strip-narrow"))
     )
     # No legend: each segment and each event icon names itself, in its own
     # title (its tooltip and its accessible name). A legend under the strip
     # said again what those titles say, and pushed the page down by two
     # rows; the cost: an icon's meaning is read by pointing at it.
     return (
-        f'<section id="strip"><div class="wide">{wide}</div>'
-        f'<div class="narrow">{narrow}</div></section>'
+        f'<section id="strip"><svg class="hatches" width="0" height="0" aria-hidden="true">'
+        f'{defs()}</svg><div class="wide">{wide}</div><div class="narrow">{narrow}</div></section>'
     )
 
 
@@ -300,7 +304,7 @@ def episode_page(
     # The stream's one listener hands its deltas to no swap. An `sse-swap`
     # element's message goes to htmx's swap, and `hx-swap="none"` stops only
     # the main swap, not the message's out-of-band ones: a delta is the
-    # status page's, its trim deletes `<li id="f-<lsn>">` rows, and this
+    # status page's, its trim deletes `<li id="f-<lsn>-<index>">` rows, and this
     # page's episode timeline uses those ids, so an open page lost a fact
     # row. An `hx-trigger="sse:delta"` element with no request attribute
     # gets the message as events only (`htmx:sseMessage`, which the script
@@ -594,7 +598,7 @@ def check_page(
         f"{_episodes(check, owed, newest, shown['episodes_page'], href('episodes_page'))}</div>"
         f'<div class="column">{_definitions(check["definitions"])}'
         f'<section id="audit"><h2>facts · {rows["facts_page"]}</h2><ol class="facts">'
-        + "".join(fact_row(row, f"f-{row['lsn']}") for row in facts)
+        + "".join(fact_row(row, fact_id(row["lsn"], row["position"]["index"])) for row in facts)
         + f"</ol>{pager('facts', rows['facts_page'], shown['facts_page'], href('facts_page'))}"
         "</section></div></div></main>"
     )

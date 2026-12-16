@@ -57,6 +57,7 @@ from gregoreo.application.page_parts import (
     check_href,
     check_name,
     document,
+    fact_id,
     fact_row,
     firing_html,
     group_text,
@@ -243,7 +244,7 @@ def problems_section(model: Json) -> str:
                 f'<div class="impact"><b>{owed}</b> notification{"" if owed == 1 else "s"}'
                 " owed</div>"
                 f'<div class="since">since {since}</div>{error}'
-                f'<a class="act" href="#f-{esc(answer["since"]["lsn"])}">'
+                f'<a class="act" href="#{fact_id(answer["since"]["lsn"])}">'
                 f"LSN {esc(answer['since']['lsn'])}</a></div>"
             )
             continue
@@ -263,7 +264,7 @@ def problems_section(model: Json) -> str:
             f'<div class="since">since {since}</div>{error}{on}'
             # The fact itself, on its check's page (its facts have ids there):
             # the quarantine, its error and its failing sample.
-            f'<a class="act" href="{esc(check_href(name))}#f-{esc(answer["since"]["lsn"])}">'
+            f'<a class="act" href="{esc(check_href(name))}#{fact_id(answer["since"]["lsn"])}">'
             f"LSN {esc(answer['since']['lsn'])}</a></div>"
         )
     body = "".join(banners) or '<p class="none" data-empty="">no open problems</p>'
@@ -448,7 +449,12 @@ def _timeline_delta(view: ShardView, new: list[str]) -> list[str]:
     parts = [f'<ol hx-swap-oob="afterbegin:#timeline-rows">{"".join(new)}</ol>']
     gone = entries[PAGE_ROWS:]
     if gone:
-        parts += [f'<li hx-swap-oob="delete" id="f-{entry.lsn}"></li>' for entry in gone]
+        # Each by the id it was drawn with (`fact_id`): its LSN and its place.
+        places = view.timeline_positions(None, PAGE_ROWS + len(new))[PAGE_ROWS:]
+        parts += [
+            f'<li hx-swap-oob="delete" id="{fact_id(entry.lsn, index)}"></li>'
+            for entry, (_, index) in zip(gone, places, strict=True)
+        ]
         parts.append('<ol hx-swap-oob="true" id="timeline-older" class="facts"></ol>')
         parts.append(_oob(more_button(entries[PAGE_ROWS - 1].lsn)))
     return parts
@@ -511,7 +517,7 @@ def delta_fragments(
     if any(isinstance(entry, _BOARD) for _, entry in rows):
         parts += _board(view, definition, newest)
     new = [
-        fact_row(fact(entry, Position(*position)), f"f-{entry.lsn}")
+        fact_row(fact(entry, Position(*position)), fact_id(entry.lsn, position[1]))
         for position, entry in reversed(rows)
         if _on_timeline(view, entry, position)
     ]

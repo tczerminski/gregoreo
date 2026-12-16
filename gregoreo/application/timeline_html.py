@@ -9,7 +9,7 @@ delta keeps the live list as a fresh render groups it
 from collections.abc import Sequence
 
 from gregoreo.application.facts import Json
-from gregoreo.application.page_parts import fact_row, icon, time_html
+from gregoreo.application.page_parts import fact_id, fact_row, icon, time_html
 from gregoreo.application.svg import esc
 
 # The newest page of rows in #timeline-rows, the older pages a
@@ -45,8 +45,9 @@ def blocks(kinds: Sequence[str]) -> list[tuple[int, int]]:
 
 
 def _row_id(row: Json) -> str:
-    # The timeline holds at most one fact per LSN (ShardView._page): a row's id.
-    return f"f-{row['lsn']}"
+    # The timeline holds at most one fact per LSN (ShardView._page); its id is
+    # still the full one (`fact_id`), so the trim deletes what was drawn.
+    return fact_id(row["lsn"], row["position"]["index"])
 
 
 def _run(rows: Sequence[Json]) -> str:

@@ -160,6 +160,7 @@ def episode_strip(
     *,
     versions: bool = True,
     ident: str = "strip",
+    hatches: bool = True,
 ) -> str:
     """The episode's three lanes on [start, end) of data time, on the plot of a
     chart `width` wide (its gutter left blank); without the version lane
@@ -196,7 +197,7 @@ def episode_strip(
         f'<title id="{ident}-title">The episode by data time: versions, states, events</title>',
         # The hatches, for what is hatched: drawn at the page's size, never on
         # the plot (svg_parts.py, "A hatch keeps its angle").
-        defs(),
+        defs() if hatches else "",
     ]
     y = GAP
     for band in version_spans(evidence, facts, end) if versions else ():

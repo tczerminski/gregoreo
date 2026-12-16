@@ -15,6 +15,7 @@ from gregoreo.application.facts import Json
 from gregoreo.application.page_parts import (
     age_html,
     badge,
+    fact_id,
     fact_row,
     firing_html,
     icon,
@@ -66,9 +67,16 @@ def identity_title(identity: str, entry: Json) -> str:
 
 def _anchor(row: Json) -> str:
     """A fact's row id on the alert page: a decision's `d-<lsn>` (the marble
-    diagrams link there), any other fact's `f-<lsn>` (as on the check page),
-    so every card's evidence line lands on its row."""
-    return f"{'d' if row['kind'] == 'transition' else 'f'}-{row['lsn']}"
+    diagrams link there), any other fact's `f-<lsn>-<index>` (`fact_id`, as
+    on every page), so every card's evidence line lands on its row.
+
+    A decision keeps `d-<lsn>`: unique on its episode's page (a record
+    decides a series of a check once), and a diagram links a neighbour
+    episode's decision knowing only its LSN (`marbles.decisions_of`: the
+    check's answer has no record index for an episode's ends)."""
+    if row["kind"] == "transition":
+        return f"d-{row['lsn']}"
+    return fact_id(row["lsn"], row["position"]["index"])
 
 
 def _evidence(evidence: Json, page: str, lsn: int) -> str:
@@ -91,7 +99,7 @@ def _evidence(evidence: Json, page: str, lsn: int) -> str:
     elif any(d["lsn"] == lsn for d in evidence["deliveries"]):
         href = f"{page}#strip"
     else:
-        href = f"/#f-{lsn}"
+        href = f"/#{fact_id(lsn)}"
     return f'<div class="evidence"><a href="{esc(href)}">LSN {esc(lsn)}</a></div>'
 
 

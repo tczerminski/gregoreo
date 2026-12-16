@@ -722,6 +722,13 @@ tells the truth about the model.
   list. A page past the last answers the 404 page and a malformed page
   number a 400 page, each with the way back; the route's other refusals
   stay JSON, since no link a page writes makes them.
+- **A fact's id is its record's LSN and its place in it.** Every fact row
+  is `f-<lsn>-<index>` (the audit's `position.index`), a decision's row on
+  an alert page `d-<lsn>`. One record may hold several facts (a config
+  change: the new version applied, the old one removed), and by LSN alone
+  a page held two equal ids, a link reaching the first only. A link to the
+  fact at an LSN (a problem banner's, an alert card's) targets index 0;
+  the live timeline's trim deletes each row by its full id.
 - **An alert's page: why did it happen, and who knows?** Its path is its
   heading, the largest text above the chart, 22 px from about 1440 px and
   down to 16 px on a 320 px phone (`clamp()`, so the path takes two short

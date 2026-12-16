@@ -470,7 +470,8 @@ group's labels. → `domain/episodes.py`, `domain/shard_view.py`, [ADR 0045](adr
 
 **Episode timeline (`alert_cards.episode_timeline`).** An alert page's list of
 its episode's facts in audit order (`#episode-timeline`), each row with
-its id (a decision's `d-<lsn>`, any other fact's `f-<lsn>`), beside the
+its id (a decision's `d-<lsn>`, any other fact's `f-<lsn>-<index>`, the
+Fact id), beside the
 definitions of the versions the episode ran under. What the shard
 timeline is to the status page, this is to one episode. Headed "timeline"
 on the alert page, where "episode" says nothing the page does not. →
@@ -540,6 +541,15 @@ happened and stays true, which replay must find, such as `ConfigApplied`,
 transition: those are derived, not written. Every fact but raw data is
 also audited. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [ADR 0038](adr/0038-problems-are-facts.md)
+
+**Fact id (`page_parts.fact_id`).** A fact row's id on every page:
+`f-<lsn>-<index>`, its record's LSN and its place in that record (the
+audit's `position.index`). One record may hold several facts (a config
+change: the new version's `config_applied` and the old one's
+`check_removed`). A link to the fact at an LSN (a problem banner's, an
+alert card's) targets index 0; the live timeline's trim deletes by the
+full id. On an alert page a decision's row is `d-<lsn>`. →
+[ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Fail-stop.** What `ingest` does when the log fails at runtime (a failed
 write or sync): it stops accepting, answers what waits with 503, and exits
@@ -1220,7 +1230,7 @@ the timeline. Server-rendered HTML; its
 sections carry stable ids, and a `delta` event re-sends only the sections
 its entries can change (`delta_fragments`), swapped by htmx out of band,
 new timeline rows prepended. The live timeline holds the newest
-`PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>`), the rows it pushes
+`PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>-<index>`), the rows it pushes
 out. Rendered at a position its stream starts from (`/events?after=`); its
 own script (`static/shard.js`) moves that URL to each event's id. The
 header counts the open problems. → `application/fragments.py`

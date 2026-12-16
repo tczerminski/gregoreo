@@ -1042,9 +1042,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `sse-swap="delta" hx-swap="none"` to swap nothing into the page.
 - **What happens:** `hx-swap="none"` stops only the main swap. htmx still
   runs every `hx-swap-oob` element in the message. A delta is the status
-  page's: its trim carries `<li hx-swap-oob="delete" id="f-<lsn>">` for
+  page's: its trim carries `<li hx-swap-oob="delete" id="f-<lsn>-<index>">` for
   the rows the shard timeline pushed out, and an alert page's episode
-  timeline uses the same `f-<lsn>` ids, so an open alert's page lost a
+  timeline uses the same `f-<lsn>-<index>` ids, so an open alert's page lost a
   fact row (a delivery failing, the who knows card's evidence) once 50
   newer facts arrived. The page only listens: an element with
   `hx-trigger="sse:delta"` and no request attribute (`hx-get` and the
@@ -1804,3 +1804,18 @@ test here, and to the Rust port, which is tested against this version.
 - **The fix:** `decimate` keeps every decision's sample besides the four.
 - **Where:** `decimate` in `gregoreo/application/svg.py`;
   `tests/test_chart_fidelity.py`.
+
+### Two facts at one LSN gave a page two equal ids
+
+- **What happens:** a fact row's id was `f-<lsn>`. A config change writes
+  two facts in one record, the new version's `config_applied` and the old
+  one's `check_removed`, so a check page held two `id="f-<lsn>"`: invalid
+  HTML, and a link to that id reached the first only. The alert page's
+  strip, drawn twice (wide and phone), also wrote every hatch's pattern
+  id twice.
+- **The fix:** a fact row's id is `f-<lsn>-<index>`, its place in its
+  record (`page_parts.fact_id`); a link to the fact at an LSN targets
+  index 0, and the live timeline's trim deletes by the full id. The
+  alert page writes its hatches once, in an SVG of their own.
+- **Where:** `gregoreo/application/page_parts.py`, `pages.py` (`_strips`);
+  `tests/test_fact_ids.py` checks every id on every page is unique.

@@ -133,6 +133,18 @@ def pager(name: str, rows: int, number: int, href: str) -> str:
     )
 
 
+def fact_id(lsn: int, index: int = 0) -> str:
+    """A fact row's id: `f-<lsn>-<index>`, its record's LSN and its place in
+    that record (the audit's `position.index`). A link to "the fact at an
+    LSN" (a banner's, a card's) takes index 0, its record's first fact.
+
+    Why the index: one record may hold several facts (a config change
+    writes the new version's `config_applied` and the old one's
+    `check_removed` at one LSN), and by LSN alone a page held two equal
+    ids: invalid HTML, a link reaching the first only."""
+    return f"f-{lsn}-{index}"
+
+
 def group_text(labels: Json) -> str:
     return ", ".join(f"{k}={v}" for k, v in labels.items()) or "(one group)"
 
