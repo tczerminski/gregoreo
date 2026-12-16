@@ -818,3 +818,33 @@ def test_the_label_wraps_between_words_never_inside_one(run):
             wrapped += value_line is not None and data_line is not None and value_line != data_line
     assert not found, "\n".join(map(str, found[:40]))
     assert wrapped, "no value and moment took two lines: this tests no wrap"
+
+
+def test_pointing_at_a_decision_keeps_its_dot_in_its_states_colour(run):
+    """Pointing at FIRED or RESOLVED turned its red or green dot the line's
+    blue: the readout's dot was painted over the decision's marker. On a
+    decision's point, hovered or picked by keyboard, what is painted on top
+    at the point is its marker, in the colour it has at rest; on any other
+    point it is the readout's dot, in the series' colour. At every width,
+    in every view."""
+    found, decided, plain = [], 0, 0
+    for m, chart in readouts(run):
+        decisions_at = set(decisions(run["evidence"][m["path"]]))
+        for how, shown in (("hovered", chart["hovers"]), ("picked", chart["picked"])):
+            for h in shown:
+                where = (m["path"], m["zone"], m["width"], h["t"], how)
+                top = h["painted"]
+                if h["t"] in decisions_at:
+                    decided += 1
+                    rest = h["rest"]
+                    if rest is None or rest["what"] != "marker":
+                        found.append((*where, "at rest, not a marker on top", rest))
+                    elif top is None or top["what"] != "marker" or top["fill"] != rest["fill"]:
+                        found.append((*where, "on top", top, "not its marker as at rest", rest))
+                else:
+                    plain += 1
+                    if top is None or top["what"] != "dot" or top["fill"] != h["stroke"]:
+                        found.append((*where, "on top", top, "not the dot in", h["stroke"]))
+    assert not found, "\n".join(map(str, found[:40]))
+    picked = sum(len(chart["picked"]) for _, chart in readouts(run))
+    assert decided and plain and picked, (decided, plain, picked)

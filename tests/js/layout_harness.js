@@ -263,7 +263,9 @@ function measure(slack) {
 // point shown. What is read: the readout's dot (`[data-readout-dot]`) and
 // label (`[data-readout-label]`), where they are drawn, and the label's text;
 // its backing (`[data-readout-backing]`) and the panel's colour; the plot's
-// rectangle; and every other text the chart shows, where it is drawn.
+// rectangle; every other text the chart shows, where it is drawn; and what
+// is painted on top at each point asked, at rest, hovered and picked by
+// keyboard.
 function probeReadout(ts, last) {
   const rect = (el) => {
     const r = el.getBoundingClientRect();
@@ -316,6 +318,25 @@ function probeReadout(ts, last) {
           : null,
       };
     };
+    // What is painted at a vertex: the topmost circle that covers it (an
+    // SVG paints in document order, so the last of them), which one it is
+    // (the readout's dot, a decision's marker) and its fill.
+    const painted = (v) => {
+      const covering = [...svg.querySelectorAll("circle")].filter((c) => {
+        if (!shown(c)) return false;
+        const [l, t, r, b] = rect(c);
+        return Math.hypot((l + r) / 2 - v.x, (t + b) / 2 - v.y) <= (r - l) / 2;
+      });
+      const top = covering[covering.length - 1];
+      if (!top) return null;
+      const what = top.matches("[data-readout-dot]") ? "dot" : top.closest("g.marker") ? "marker" : "other";
+      return { what, fill: getComputedStyle(top).fill };
+    };
+    const atRest = {};
+    for (const t of ts) {
+      const v = vertices.find((w) => w.t === t);
+      if (v) atRest[t] = painted(v);
+    }
     const move = (v) =>
       svg.dispatchEvent(
         new PointerEvent("pointermove", { clientX: v.x, clientY: v.y, bubbles: true, pointerType: "mouse" }),
@@ -325,7 +346,7 @@ function probeReadout(ts, last) {
       const v = vertices.find((w) => w.t === t);
       if (!v) continue;
       move(v);
-      hovers.push({ t, at: [v.x, v.y], stroke: v.stroke, ...look() });
+      hovers.push({ t, at: [v.x, v.y], stroke: v.stroke, rest: atRest[t], painted: painted(v), ...look() });
     }
     const key = (name) => svg.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
     svg.focus();
@@ -337,6 +358,20 @@ function probeReadout(ts, last) {
       end: { t: vertices[vertices.length - 1].t, ...end },
       left: { t: vertices[Math.max(vertices.length - 2, 0)].t, ...left },
     };
+    // Each decision's point asked (a marker on top at rest), picked by
+    // keyboard alone: from Home, ArrowRight on to its place, one walk in
+    // time order (each key lays the label out again: a walk per point was
+    // 30 s more).
+    const picked = [];
+    key("Home");
+    let at = 0;
+    for (const t of [...ts].sort((a, b) => a - b)) {
+      const i = vertices.findIndex((w) => w.t === t);
+      if (i < 0 || !atRest[t] || atRest[t].what !== "marker") continue;
+      for (; at < i; at++) key("ArrowRight");
+      const v = vertices[i];
+      picked.push({ t, stroke: v.stroke, rest: atRest[t], painted: painted(v) });
+    }
     svg.blur();
     move(vertices[0]);
     svg.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
@@ -357,6 +392,7 @@ function probeReadout(ts, last) {
       vertices: vertices.length,
       hovers,
       keyboard,
+      picked,
       leave: left_,
       switched,
     });
