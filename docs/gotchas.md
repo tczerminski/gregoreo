@@ -1697,3 +1697,20 @@ test here, and to the Rust port, which is tested against this version.
   hold neither.
 - **Where:** `bench/corpus_compare.py` (`read_back`), ADR
   [0041](adr/0041-codec-corpus.md) ("Measurements").
+
+### A row's own grid cannot size a column to its widest cell
+
+- **What happens:** each row of a list is its own grid, so a `max-content`
+  track is as wide as that row's cell, and the next column starts at a
+  different x in every row. The series and the episodes lists are
+  therefore grids themselves, and their rows take the list's columns
+  (`grid-template-columns: subgrid`): a column is as wide as its widest
+  cell across the rows, and the series' strips start at one x.
+- **The catch:** a run's episodes sit inside its `<details>`, not in the
+  list's grid, so a subgrid there would have no grid to take columns
+  from; those rows size their own columns.
+- **Why not a wider em:** a time with its zone ("02:12:48 UTC+01:00
+  data") and a duration ("firing 6m 30s data so far not sent ✗") have no
+  widest form worth guessing; each fixed width tried ran over one of them.
+- **Where:** `gregoreo/infrastructure/static/shard.css` (the wide screen's
+  rows), checked by `tests/test_page_boxes.py` in a browser.

@@ -169,6 +169,9 @@ a.act, .card a { white-space: nowrap; }
 .banner .what { font-weight: bold; color: var(--orange); }
 .banner .impact b { font-size: 16px; }
 .banner .err { color: var(--muted); grid-column: 1 / -1; overflow-wrap: anywhere; }
+/* On a phone the since line has its own row: beside the impact it had 79 px
+   for "since 03:12:48 UTC+01:00 wall" (198 px). */
+.banner .since { grid-column: 1 / -1; }
 .banner.frozen { background: #2a2618; border-color: #5a4c28; border-left-color: var(--yellow); }
 .banner.frozen .what { color: var(--yellow); }
 /* Muted text on the frozen banner's yellow-brown ground is 4.35:1, under AA. */
@@ -188,6 +191,10 @@ a.act, .card a { white-space: nowrap; }
 .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
 .rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: 1 / -1; }
 .rows .row .history svg { margin: 0; }
+/* An episode starts with its state: on a phone the badge takes its own
+   width and the name the rest, so a long name wraps instead of squeezing
+   the badge to 0 px. */
+.rows.episodes .row { grid-template-columns: auto minmax(0, 1fr); }
 /* A row's strip fills its cell, one band tall: stretched (its own
    preserveAspectRatio), it carries no glyph to distort (row_strips.py). */
 svg.strip.lane { display: block; width: 100%; height: 16px; }
@@ -258,9 +265,13 @@ nav[aria-label="breadcrumb"] { margin: 8px 0 24px; }
 /* The h1, the last crumb, is a shrink-to-fit box (inline-flex): where its
    content does not fit, a browser makes it as wide as its crumb, though it
    starts after the separator, so it ran 17.6 px past a 320 px phone. Capped
-   like the group, it leaves the separator's 2ch, and its time and badges
-   wrap inside it. */
-.crumbs h1 { max-width: calc(100% - 2ch); }
+   at its crumb less the separator, its time and badges wrap inside it. Only
+   after a separator: a lone h1 ("status") has none to leave room for, and a
+   cap there cut its own text. The room left is the separator's: its 8 px
+   margin and its "›" (0.44em in Chrome's system-ui, so 0.6em covers it).
+   A cap of 2ch on every h1 wrapped a check's badge under its name on a
+   1440 px screen; this one, measured there, leaves the h1 on one line. */
+.crumbs li + li h1 { max-width: calc(100% - 0.6em - 8px); }
 /* A pointer target: at least 24 px high (WCAG 2.2, target size). */
 summary { min-height: 24px; }
 
@@ -320,12 +331,27 @@ button {
   /* An alert's since cell, as wide as its one-line duration: "firing 400d 0h
      data so far" outgrew a fixed 10em and ran over "sent ✓". */
   .rows.alerts .row { grid-template-columns: minmax(0, 1fr) 8em minmax(0, 14em) max-content 8em; }
-  .rows.series .row { grid-template-columns: minmax(0, 14em) 8em 8em 8em minmax(0, 1fr); }
-  .rows.episodes .row { grid-template-columns: 8em minmax(0, 1fr) 10em 10em; }
+  /* The series and the episodes: each list is one grid and its rows take
+     its columns (subgrid), so a column holding variable text (a state
+     badge, a time with its zone, a duration) is as wide as its widest cell
+     (max-content) and still lines up across the rows. Fixed em widths ran
+     over: "10m 30s data" past 8em, "02:12:48 UTC+01:00 data" past 130 px,
+     "firing 6m 30s data so far not sent ✗" past 10em. Aligned columns
+     matter most for the series: their strips share one time axis, so
+     every strip must start at one x. */
+  .rows.series, .rows.episodes { display: grid; column-gap: 12px; }
+  .rows.series { grid-template-columns: minmax(0, 14em) max-content max-content max-content minmax(0, 1fr); }
+  .rows.episodes { grid-template-columns: max-content minmax(0, 1fr) max-content max-content; }
+  .rows.series .row, .rows.episodes .row, .rows.episodes .run { grid-column: 1 / -1; }
+  .rows.series .row, .rows.episodes .row { grid-template-columns: subgrid; }
+  /* A run's own episodes sit in its <details>, outside the list's grid:
+     there each row sizes its own columns. */
+  .rows.episodes .run .row { grid-template-columns: max-content minmax(0, 1fr) max-content max-content; }
   .rows .row .history, .rows .row .value, .rows .row .since, .rows .row .when,
   .rows .row .lasted, .rows .row .told, .rows .row .age, .rows .row .flap { grid-column: auto; }
   .banner { grid-template-columns: minmax(0, 1fr) auto auto auto; }
   .banner .err { grid-column: 1 / 4; }
+  .banner .since { grid-column: auto; }
   .wide { display: block; }
   .narrow { display: none; }
 }
