@@ -44,7 +44,8 @@
 //     "readout": [<per chart shown, what probeReadout found>] (paths asked),
 //     "touch": {"taps", "drag"} (paths asked, at the touch width, first zone),
 //     "clocks": [{"text", "tick", "moment"}],
-//     "moments": [{"ms", "text"}]
+//     "moments": [{"ms", "text"}],
+//     "pagers": [{"section", "rect", "within", "client", "scroll", "parts"}]
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -68,6 +69,9 @@
 //   whether a moment (`time[datetime]`, which the zone script says again).
 // - `moments`: every moment shown (`time[datetime$="Z"]`): the instant (ms)
 //   and its words.
+// - `pagers`: every list's pager shown (`nav.pager`): the section it pages,
+//   its box and its section's, its client and scroll widths, and each of its
+//   parts (its children) with its text and box.
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -287,7 +291,21 @@ function measure(slack) {
   const moments = [...document.querySelectorAll('time[datetime$="Z"]')]
     .filter(visible)
     .map((el) => ({ ms: Date.parse(el.getAttribute("datetime")), text: el.textContent.replace(/\s+/g, " ").trim() }));
-  return { overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments };
+  // Every pager shown (`nav.pager`): its box, its section's, whether its
+  // content is wider than it, and its parts' boxes.
+  const box = (el) => {
+    const r = el.getBoundingClientRect();
+    return [r.left, r.top, r.right, r.bottom];
+  };
+  const pagers = [...document.querySelectorAll("nav.pager")].filter(visible).map((nav) => ({
+    section: nav.closest("section") ? nav.closest("section").id : null,
+    rect: box(nav),
+    within: nav.closest("section") ? box(nav.closest("section")) : null,
+    client: nav.clientWidth,
+    scroll: nav.scrollWidth,
+    parts: [...nav.children].filter(visible).map((part) => ({ text: part.textContent.trim(), rect: box(part) })),
+  }));
+  return { overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers };
 }
 
 // The chart's point readout, probed as a reader uses it: for each time asked

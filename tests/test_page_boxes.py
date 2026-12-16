@@ -1177,3 +1177,37 @@ def test_a_moment_off_the_day_of_the_pages_facts_says_its_day(run):
             seen += 1
     assert not found, "\n".join(map(str, sorted(set(found))[:40]))
     assert seen, "no moment off the day of the board's newest fact"
+
+
+# The check page's pagers.
+
+
+def test_every_check_pages_lists_have_a_pager_that_fits(laid_out):
+    """The series and the episodes each have their pager, always (`page 1
+    of 1` with one page): inside its section and the screen, its content
+    no wider than it, its parts side by side or wrapped, never over each
+    other."""
+    found, seen = [], 0
+    for m in laid_out:
+        if not m["path"].startswith("/checks/"):
+            continue
+        where = (m["path"], m["zone"], m["width"])
+        sections = sorted(p["section"] for p in m["pagers"])
+        if sections != ["episodes", "series"]:
+            found.append((*where, "pagers in", sections))
+            continue
+        for p in m["pagers"]:
+            left, _, right, _ = p["rect"]
+            if p["within"] is None or left < p["within"][0] - 0.5 or right > p["within"][2] + 0.5:
+                found.append((*where, p["section"], "outside its section", p["rect"], p["within"]))
+            if left < -0.5 or right > m["width"] + 0.5:
+                found.append((*where, p["section"], "outside the screen", p["rect"]))
+            if p["scroll"] > p["client"] + 1:
+                found.append((*where, p["section"], "content wider", p["scroll"], p["client"]))
+            for i, a in enumerate(p["parts"]):
+                for b in p["parts"][i + 1 :]:
+                    if _crosses(a["rect"], b["rect"]):
+                        found.append((*where, p["section"], a["text"], "over", b["text"]))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
