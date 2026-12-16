@@ -61,10 +61,15 @@ settings.register_profile(
 
 # Random, not derandomized: the deep run is where new inputs are explored,
 # and the example database keeps any failure it finds for the fast gate's
-# next runs to replay. No deadline: at 300 examples a machine meets slow
-# steps (a refold, a cold decode) that are not failures.
+# next runs to replay. Said, not left to the default: on a CI runner
+# Hypothesis loads its own derandomized CI profile before this module runs,
+# and a profile that does not say `derandomize` inherits it, so the nightly
+# deep run repeated the same 300 inputs every night. No deadline: at 300
+# examples a machine meets slow steps (a refold, a cold decode) that are not
+# failures.
 settings.register_profile(
     DEEP,
+    derandomize=False,
     max_examples=DEEP_EXAMPLES,
     deadline=None,
     print_blob=True,

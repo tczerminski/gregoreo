@@ -645,7 +645,7 @@ def _alert_path(alert) -> tuple[list[Node], list[tuple[str, str | None, bool]]]:
 def test_a_grouped_checks_alert_page_is_headed_status_the_check_the_group_then_the_episode(
     board,  # noqa: F811
 ):
-    """V23: the breadcrumb and the h1 were two lines, and the opening's time
+    """The breadcrumb and the h1 were two lines, and the opening's time
     stood in both. One line, the full path, is the heading: "status ›
     <check> › <group> › <opened> <state>". The group names the episode's
     series, by the labels the check groups by (`host=a`)."""
@@ -694,7 +694,7 @@ def one_group(tmp_path_factory) -> list[dict]:
 
 
 def test_a_one_group_checks_alert_page_is_headed_status_the_check_then_the_episode(one_group):
-    """V24: a check that groups nothing has one group, and its crumb,
+    """A check that groups nothing has one group, and its crumb,
     "(one group)", took a whole phone line to say nothing. Its alert page's
     path is "status › <check> › <opened> <state>": no crumb between the
     check and the episode."""
@@ -866,7 +866,7 @@ def test_the_path_wraps_between_crumbs_never_inside_one(board):  # noqa: F811
 
 
 def test_every_crumb_fits_the_screen_separator_gaps_and_badges_included(board):  # noqa: F811
-    """C-1: every alert page scrolled sideways on a phone (395 px of a 375 px
+    """Every alert page scrolled sideways on a phone (395 px of a 375 px
     screen, and of a 320 px one). The check counted a crumb's text and
     icons only: not the separator the stylesheet draws before it ("›" and
     its margin), the h1's gap between its time and its badge, nor the

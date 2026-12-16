@@ -25,6 +25,7 @@ Two jobs of the script, each held to what the server wrote:
 
 import json
 import math
+import re
 import shutil
 import subprocess
 import time
@@ -471,3 +472,37 @@ def test_a_second_click_mid_replay_leaves_one_timer(page):
         )
     )
     assert answers[-1] == 1, answers
+
+
+def test_a_window_ending_at_midnight_is_one_day_and_says_no_day(page):
+    """The window is `[start, end)`: one that ends exactly at midnight holds
+    no moment of the next day, so the label says no day. Its last moment
+    is `end - 1`; read as `end`, a whole day's window looked like two."""
+    body = body_of(page)
+    svg = charts(page)[0]
+    last = points_of(svg)[-1][2]
+    day = 86_400_000
+    end = (last // day + 1) * day  # the midnight after the last point, UTC
+    start = end - day  # the midnight before it: one whole day
+
+    def window(node: dict) -> None:
+        if node.get("tag") == "svg" and "chart" in node.get("attrs", {}).get("class", "").split():
+            node["attrs"]["data-start"], node["attrs"]["data-end"] = str(start), str(end)
+        for child in node.get("children", ()):
+            if isinstance(child, dict):
+                window(child)
+
+    for node in body:
+        window(node)
+    target = ["svg.chart", 0]
+    [[answer]] = run(
+        scenario(
+            page,
+            [["focus", target], ["query", LABEL, target]],
+            width=view_box(svg)[2],
+            body=body,
+        )
+    )
+    shown = " ".join(readouts(answer))
+    assert clock_text(last) in shown, shown
+    assert not re.search(r"\d{4}-\d\d-\d\d", shown), shown

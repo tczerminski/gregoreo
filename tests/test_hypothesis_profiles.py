@@ -2,6 +2,7 @@
 the machines that set their own example count deepen with it
 (tests/hypothesis_profiles.py)."""
 
+import json
 import os
 import subprocess
 import sys
@@ -95,3 +96,48 @@ def test_the_explorer_machines_deepen_with_the_profile():
     for name in ("test_series_cache_machine.py", "test_shard_view_machine.py"):
         source = (ROOT / "tests" / name).read_text(encoding="utf-8")
         assert "max_examples=examples(" in source, name
+
+
+_UNDER_CI = """
+import json
+from hypothesis import settings
+import tests.hypothesis_profiles as profiles
+deep, ci = settings.get_profile("deep"), settings.get_profile("ci")
+try:
+    profiles.profile_for({"GREGOREO_HYPOTHESIS": "deeep"})
+    refused = False
+except ValueError:
+    refused = True
+print(json.dumps({
+    "deep_derandomize": deep.derandomize,
+    "deep_examples": deep.max_examples,
+    "ci_derandomize": ci.derandomize,
+    "refused": refused,
+}))
+"""
+
+
+def test_under_a_ci_environment_the_deep_profile_stays_random():
+    """Hypothesis loads a CI profile of its own when it sees a CI variable,
+    derandomized, before this module registers `deep`; a profile that does
+    not say `derandomize` inherits it, and the nightly deep run then repeats
+    the same 300 inputs every night. In a fresh interpreter with `CI=true`
+    (as a runner has it): `deep` is random with at least 300 examples, `ci`
+    is derandomized, an unknown name is refused."""
+    environ = {k: v for k, v in os.environ.items() if k != ENV}
+    environ |= {"CI": "true", "GITHUB_ACTIONS": "true"}
+    done = subprocess.run(
+        [sys.executable, "-c", _UNDER_CI],
+        cwd=Path(__file__).resolve().parent.parent,
+        env=environ,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    said = json.loads(done.stdout)
+    assert said["deep_derandomize"] is False, said
+    assert said["deep_examples"] >= DEEP_EXAMPLES, said
+    assert said["ci_derandomize"] is True, said
+    assert said["refused"] is True, said

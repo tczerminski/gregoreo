@@ -2289,7 +2289,7 @@ def test_an_unreadable_log_is_a_banner_that_the_reader_event_carries():
 
 def test_a_check_page_says_its_threshold_metric_and_grouping_under_its_path(board):
     """The check's summary sits right under the path, the page's heading
-    (V23: the h1 is the path's last crumb, the check's name; the summary is
+    (the h1 is the path's last crumb, the check's name; the summary is
     in it or in `main`'s next element)."""
     for name, (_, html) in board.checks.items():
         page = tree(html)

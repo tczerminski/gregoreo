@@ -10,6 +10,7 @@
 //     "paths": ["/", "/checks/cpu", ...],
 //     "widths": [320, 375, 1440, 1920, 2560],
 //     "readout": {"/alerts/...": [<data time, ms>, ...]},
+//     "touch": 375,
 //     "zones": [
 //       {
 //         "name": "utc",
@@ -18,6 +19,8 @@
 //       }
 //     ]
 //   }
+// `touch` is the width at which, in the first zone, each readout path's
+// chart is also tried with a finger (see `touch`).
 // `kept` is what localStorage `gregoreo.zone` holds as the page loads (null:
 // nothing, so the page shows the browser's zone, `timezone`). A zone may
 // carry `css`: a stylesheet added after the page's own as it loads (a
@@ -38,7 +41,10 @@
 //     "columns": [{"list", "cells": {"<class>": [[left, width, content, ch, lines, em], ...]}}],
 //     "clipped": [{"what", "client", "scroll", "needs", "line"}],
 //     "advance": <the advance of "0" in the path, em>,
-//     "readout": [<per chart shown, what probeReadout found>] (paths asked)
+//     "readout": [<per chart shown, what probeReadout found>] (paths asked),
+//     "touch": {"taps", "drag"} (paths asked, at the touch width, first zone),
+//     "clocks": [{"text", "tick", "moment"}],
+//     "moments": [{"ms", "text"}]
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -57,6 +63,13 @@
 //   precedes it in the line's item, a crumb's separator) and the line's
 //   width (`line`: the content box of the nearest flex or grid container,
 //   whose items are the line's parts; else its parent's).
+// - `clocks`: every text shown with a time of day in it (`HH:MM:SS`), SVG
+//   included: its words, whether it is an axis tick (`g.x-tick`) and
+//   whether a moment (`time[datetime]`, which the zone script says again).
+// - `moments`: every moment shown (`time[datetime$="Z"]`): the instant (ms)
+//   and its words.
+// Every script the page runs is bounded (30 s): a page that never returns
+// fails the run at once.
 
 "use strict";
 
@@ -253,7 +266,28 @@ function measure(slack) {
     advance = probe.getBoundingClientRect().width / 20 / parseFloat(getComputedStyle(probe).fontSize);
     probe.remove();
   }
-  return { overflows, overlaps, crumbs, columns, clipped, advance };
+  // Every time of day the page shows (`HH:MM:SS` in a text it paints, SVG
+  // included): the text it is in, and whether it is an axis tick or a
+  // moment the zone script says (`time[datetime]`). And every moment
+  // shown, as the instant it stands for (ms) and the words it says.
+  const visible = (el) =>
+    el.checkVisibility({ visibilityProperty: true }) && el.getClientRects().length > 0 && !el.closest("title");
+  const clocks = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (!el || !/\d\d:\d\d:\d\d/.test(node.textContent) || !visible(el)) continue;
+    const whole = el.closest("time, text, g.x-tick") || el;
+    clocks.push({
+      text: whole.textContent.replace(/\s+/g, " ").trim(),
+      tick: el.closest("g.x-tick") !== null,
+      moment: el.closest("time[datetime]") !== null,
+    });
+  }
+  const moments = [...document.querySelectorAll('time[datetime$="Z"]')]
+    .filter(visible)
+    .map((el) => ({ ms: Date.parse(el.getAttribute("datetime")), text: el.textContent.replace(/\s+/g, " ").trim() }));
+  return { overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments };
 }
 
 // The chart's point readout, probed as a reader uses it: for each time asked
@@ -275,6 +309,12 @@ function probeReadout(ts, last) {
     el !== null && el.checkVisibility({ visibilityProperty: true }) &&
     el.getClientRects().length > 0 && !(el.tagName.toLowerCase() === "text" && !el.textContent.trim());
   const charts = [...document.querySelectorAll("svg.chart")].filter((svg) => svg.checkVisibility());
+  // A listener's throw never reaches dispatchEvent: the page reports it as
+  // an error event, and the label stays as it was (an ArrowRight past the
+  // last point threw, and the label still said the last point).
+  const errors = [];
+  const onError = (event) => errors.push(String(event.message));
+  window.addEventListener("error", onError);
   const out = [];
   for (const svg of charts) {
     const vertices = [];
@@ -359,15 +399,30 @@ function probeReadout(ts, last) {
       move(v);
       hovers.push({ t, at: [v.x, v.y], stroke: v.stroke, rest: atRest[t], painted: painted(v), ...look() });
     }
-    const key = (name) => svg.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+    // A key the chart takes is prevented (Home, End and the arrows would
+    // scroll the page too): `prevented`, per key, whether every press was.
+    const prevented = {};
+    const key = (name) => {
+      const taken = !svg.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+      prevented[name] = (prevented[name] ?? true) && taken;
+    };
     svg.focus();
     key("End");
     const end = look();
+    key("ArrowRight"); // past the last point: it stays there
+    const past = look();
     key("ArrowLeft");
     const left = look();
+    svg.blur();
+    svg.focus(); // focus again: the point last picked, not the newest
+    const refocused = look();
+    const newest = vertices[vertices.length - 1].t;
+    const before = vertices[Math.max(vertices.length - 2, 0)].t;
     const keyboard = {
-      end: { t: vertices[vertices.length - 1].t, ...end },
-      left: { t: vertices[Math.max(vertices.length - 2, 0)].t, ...left },
+      end: { t: newest, ...end },
+      past: { t: newest, ...past },
+      left: { t: before, ...left },
+      refocused: { t: before, ...refocused },
     };
     // Each decision's point asked (a marker on top at rest), picked by
     // keyboard alone: from Home, ArrowRight on to its place, one walk in
@@ -387,6 +442,29 @@ function probeReadout(ts, last) {
     move(vertices[0]);
     svg.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
     const left_ = look();
+    // Every way the label goes away gives back what its backing hid: from a
+    // point whose label hides a text, the pointer leaving, a blur, Escape.
+    const hidden = () => svg.querySelectorAll("[data-readout-hid]").length;
+    const hiding = ts
+      .map((t) => vertices.find((w) => w.t === t))
+      .find((v) => v && (move(v), hidden() > 0));
+    let cleared = null;
+    if (hiding) {
+      cleared = { t: hiding.t };
+      move(hiding);
+      svg.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
+      cleared.leave = hidden();
+      svg.focus();
+      move(hiding);
+      svg.blur();
+      cleared.blur = hidden();
+      svg.focus();
+      move(hiding);
+      key("Escape");
+      cleared.escape = hidden();
+      svg.blur();
+    }
+    svg.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
     let switched = null;
     if (last) {
       move(vertices[0]);
@@ -407,10 +485,87 @@ function probeReadout(ts, last) {
       restTexts,
       points: vertices.map((v) => [v.x, v.y]),
       leave: left_,
+      cleared,
+      prevented,
       switched,
     });
   }
+  window.removeEventListener("error", onError);
+  for (const chart of out) chart.errors = errors;
   return out;
+}
+
+// The chart shown, brought to the middle of the screen for a finger: its
+// vertices where the screen has them (CSS px), in time order.
+function touchTargets() {
+  const svg = [...document.querySelectorAll("svg.chart")].find((one) => one.checkVisibility());
+  svg.scrollIntoView({ block: "center" });
+  const vertices = [];
+  for (const line of svg.querySelectorAll("polyline.series")) {
+    const ctm = line.getScreenCTM();
+    const times = line.getAttribute("data-t").split(" ").map(Number);
+    line.getAttribute("points").split(" ").forEach((pair, i) => {
+      const [x, y] = pair.split(",").map(Number);
+      const at = new DOMPoint(x, y).matrixTransform(ctm);
+      vertices.push({ t: times[i], x: at.x, y: at.y });
+    });
+  }
+  return vertices.sort((a, b) => a.t - b.t);
+}
+
+// What the chart shown says after a touch: the readout dot's centre and the
+// label's text, or null where none shows.
+function touchRead() {
+  const svg = [...document.querySelectorAll("svg.chart")].find((one) => one.checkVisibility());
+  const dot = svg.querySelector("[data-readout-dot]");
+  const label = svg.querySelector("[data-readout-label]");
+  const shown = (el) => el !== null && el.checkVisibility({ visibilityProperty: true }) && el.getClientRects().length > 0;
+  let centre = null;
+  if (shown(dot)) {
+    const r = dot.getBoundingClientRect();
+    centre = [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
+  }
+  return { dot: centre, label: shown(label) && label.textContent.trim() ? label.textContent : null };
+}
+
+// A finger on the chart, as Chrome takes it (touch events, then the pointer
+// events it makes of them, `touch-action` and a pan's pointercancel
+// included): a tap on one point, a later tap on another, then a drag from
+// a third to a fourth. Then the label is put away (Escape), so the widths
+// measured after start as at rest.
+async function touch(send, evaluate) {
+  const vertices = await evaluate(`(${touchTargets.toString()})()`);
+  const pick = (share) => vertices[Math.min(Math.round(share * (vertices.length - 1)), vertices.length - 1)];
+  const finger = (type, at) =>
+    send("Input.dispatchTouchEvent", { type, touchPoints: at ? [{ x: at.x, y: at.y }] : [] });
+  const settled = () =>
+    evaluate(
+      `new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done((${touchRead.toString()})()))))`,
+    );
+  await send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  const taps = [];
+  try {
+    for (const v of [pick(0.25), pick(0.75)]) {
+      await finger("touchStart", v);
+      await finger("touchEnd", null);
+      taps.push({ t: v.t, at: [v.x, v.y], ...(await settled()) });
+    }
+    const [from, to] = [pick(0.4), pick(0.6)];
+    await finger("touchStart", from);
+    for (let step = 1; step <= 4; step++) {
+      const at = { x: from.x + ((to.x - from.x) * step) / 4, y: from.y + ((to.y - from.y) * step) / 4 };
+      await finger("touchMove", at);
+    }
+    const during = await settled();
+    await finger("touchEnd", null);
+    const drag = { t: to.t, at: [to.x, to.y], during, after: await settled() };
+    return { taps, drag };
+  } finally {
+    await send("Emulation.setTouchEmulationEnabled", { enabled: false });
+    await evaluate(
+      `(() => { for (const svg of document.querySelectorAll("svg.chart")) { svg.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); svg.dispatchEvent(new PointerEvent("pointerleave")); svg.blur(); } window.scrollTo(0, 0); })()`,
+    );
+  }
 }
 
 function cdp(url) {
@@ -421,9 +576,9 @@ function cdp(url) {
   socket.onmessage = (message) => {
     const data = JSON.parse(message.data);
     if (data.id !== undefined) {
-      const [resolve, reject] = waiting.get(data.id);
+      const [resolve, reject, method] = waiting.get(data.id);
       waiting.delete(data.id);
-      if (data.error) reject(new Error(JSON.stringify(data.error)));
+      if (data.error) reject(new Error(`${method}: ${JSON.stringify(data.error)}`));
       else resolve(data.result);
     } else {
       for (const listen of listeners) listen(data);
@@ -438,7 +593,7 @@ function cdp(url) {
     send(method, params = {}, sessionId) {
       const id = ++next;
       socket.send(JSON.stringify({ id, method, params, sessionId }));
-      return new Promise((resolve, reject) => waiting.set(id, [resolve, reject]));
+      return new Promise((resolve, reject) => waiting.set(id, [resolve, reject, method]));
     },
     once(method, sessionId) {
       return new Promise((resolve) => {
@@ -497,6 +652,32 @@ async function main() {
     const send = (method, params) => browser.send(method, params, sessionId);
     await send("Page.enable");
     const script = `(${measure.toString()})(${SLACK})`;
+    // Every script the page runs is bounded: a page that never returns (a
+    // loop in its own script: the label laid out on a hidden chart had
+    // a room under 0, and its wrap never ended) fails the run at once,
+    // not at the caller's timeout. Runtime.evaluate's own `timeout` answers
+    // "Internal error" with `awaitPromise`; Runtime.terminateExecution is
+    // served off the page's main thread, so it stops a loop.
+    const BOUND = 30000;
+    const evaluate = async (expression) => {
+      let timer;
+      const late = new Promise((_, fail) => {
+        timer = setTimeout(() => {
+          send("Runtime.terminateExecution").catch(() => {});
+          fail(new Error(`the page ran past ${BOUND} ms: ${expression.slice(0, 120)}`));
+        }, BOUND);
+      });
+      try {
+        const { result, exceptionDetails } = await Promise.race([
+          send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true }),
+          late,
+        ]);
+        if (exceptionDetails) throw new Error(JSON.stringify(exceptionDetails));
+        return result.value;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     for (const zone of input.zones) {
       await send("Emulation.setTimezoneOverride", { timezoneId: zone.timezone });
       let kept =
@@ -528,25 +709,18 @@ async function main() {
             deviceScaleFactor: 1,
             mobile: false,
           });
-          const { result, exceptionDetails } = await send("Runtime.evaluate", {
-            // A throw inside the frame's callback would leave the promise
-            // pending, and the harness waiting until its caller's timeout
-            // (with Chrome orphaned): it rejects, and fails here at once.
-            expression: `document.fonts.ready.then(() => new Promise((done, fail) => requestAnimationFrame(() => requestAnimationFrame(() => { try { done(${script}); } catch (error) { fail(error); } }))))`,
-            awaitPromise: true,
-            returnByValue: true,
-          });
-          if (exceptionDetails) throw new Error(JSON.stringify(exceptionDetails));
-          const measured = { path: at, zone: zone.name, width, ...result.value };
+          // A throw inside the frame's callback would leave the promise
+          // pending, and the harness waiting until its caller's timeout
+          // (with Chrome orphaned): it rejects, and fails here at once.
+          const result = await evaluate(
+            `document.fonts.ready.then(() => new Promise((done, fail) => requestAnimationFrame(() => requestAnimationFrame(() => { try { done(${script}); } catch (error) { fail(error); } }))))`,
+          );
+          const measured = { path: at, zone: zone.name, width, ...result };
           const ts = (input.readout || {})[at];
           if (ts) {
             const last = width === input.widths[input.widths.length - 1];
-            const probed = await send("Runtime.evaluate", {
-              expression: `(${probeReadout.toString()})(${JSON.stringify(ts)}, ${last})`,
-              returnByValue: true,
-            });
-            if (probed.exceptionDetails) throw new Error(JSON.stringify(probed.exceptionDetails));
-            measured.readout = probed.result.value;
+            measured.readout = await evaluate(`(${probeReadout.toString()})(${JSON.stringify(ts)}, ${last})`);
+            if (width === input.touch && zone === input.zones[0]) measured.touch = await touch(send, evaluate);
           }
           out.push(measured);
         }

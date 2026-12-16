@@ -96,6 +96,10 @@ pytestmark = [
 
 HARNESS = Path(__file__).resolve().parent / "js" / "layout_harness.js"
 WIDTHS = (320, 375, 720, 1440, 1920, 2560)
+TOUCH_WIDTH = 375
+"""The width a finger is tried at (a phone's), in the first view only: a
+tap and a drag cost a few frames each, and the readout's other probes
+already cover every width and view."""
 ONE_LINE_FROM = 1440
 NARROW = 0.5498
 """Consolas' advance, em: the stack's Windows font (`ui-monospace, Menlo,
@@ -293,6 +297,7 @@ def run(tmp_path_factory) -> dict:
                         "widths": list(WIDTHS),
                         "zones": list(ZONES),
                         "readout": readout,
+                        "touch": TOUCH_WIDTH,
                     }
                 )
             )
@@ -571,11 +576,8 @@ def said(label: dict | None, word: str) -> bool:
     left = r"(?<![\w.])" if re.match(r"[\w.]", word) else ""
     right = r"(?![\w])" if re.search(r"\w$", word) else ""
     pattern = re.compile(left + re.escape(word) + right)
-    # A no-break space keeps a unit (`LSN 485`, a time and its zone) on
-    # one line: it reads as a space.
-    lines = [line.replace("\u00a0", " ") for line in label["lines"]]
-    text = label["text"].replace("\u00a0", " ")
-    texts = [text, "\n".join(lines), "".join(lines), " ".join(lines)]
+    lines = label["lines"]
+    texts = [label["text"], "\n".join(lines), "".join(lines), " ".join(lines)]
     return any(pattern.search(text) for text in texts)
 
 
@@ -1019,3 +1021,159 @@ def test_a_wrapped_label_breaks_at_its_separators_and_keeps_its_units_whole(run)
                     found.append((*where, "breaks the value's line after", lines[at]))
     assert not found, "\n".join(map(str, found[:40]))
     assert units and wrapped, (units, wrapped)
+
+
+# The readout's other ways in and out: a finger, the keyboard's edges, focus
+# again, and every way the label goes away.
+
+
+def test_a_tap_shows_the_tapped_point_and_a_later_tap_still_shows_one(run):
+    """On a phone the finger is the pointer. A tap shows the point under it
+    (not the newest), and a later tap on another point shows that one: a
+    touch pointer leaves the chart as the finger lifts, and the label it
+    hid then was gone for every tap after the first."""
+    found, seen = [], 0
+    for m in run["measured"]:
+        if "touch" not in m:
+            continue
+        for tap in m["touch"]["taps"]:
+            where = (m["path"], m["width"], tap["t"])
+            if tap["dot"] is None or tap["label"] is None:
+                found.append((*where, "nothing shown after the tap", tap))
+            elif math.dist(tap["dot"], tap["at"]) > 1.5:
+                found.append((*where, "dot at", tap["dot"], "tapped at", tap["at"]))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen, "no chart tried with a finger"
+
+
+def test_a_drag_along_the_line_shows_the_point_under_the_finger(run):
+    """A finger dragged along the line reads it as a mouse does: while it
+    moves and once it lifts, the point under it shows, not a page pan
+    that drops the readout."""
+    found, seen = [], 0
+    for m in run["measured"]:
+        if "touch" not in m:
+            continue
+        drag = m["touch"]["drag"]
+        for when in ("during", "after"):
+            got = drag[when]
+            where = (m["path"], m["width"], drag["t"], when)
+            if got["dot"] is None or got["label"] is None:
+                found.append((*where, "nothing shown", got))
+            elif math.dist(got["dot"], drag["at"]) > 1.5:
+                found.append((*where, "dot at", got["dot"], "finger at", drag["at"]))
+        seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen, "no chart dragged"
+
+
+def test_the_keyboard_stops_at_the_last_point_and_takes_its_keys(run):
+    """ArrowRight at the last point keeps it, and no key the chart takes
+    throws: a throw in a listener leaves the label as it was, so only the
+    page's errors show it. Home, End and the arrows are prevented, so they
+    move the point and not the page."""
+    found = []
+    for m, chart in readouts(run):
+        where = (m["path"], m["zone"], m["width"])
+        if chart["errors"]:
+            found.append((*where, "the page threw", chart["errors"][:3]))
+        for key in ("Home", "End", "ArrowLeft", "ArrowRight"):
+            if chart["prevented"].get(key) is not True:
+                found.append((*where, key, "not prevented: it scrolls the page too"))
+    assert not found, "\n".join(map(str, found[:40]))
+
+
+def test_focus_again_shows_the_point_last_picked(run):
+    """Picked by keyboard (End, ArrowLeft), then blur and focus: the same
+    point shows, not the newest (the keyboard test reads `refocused`)."""
+    found = []
+    for m, chart in readouts(run):
+        shown = chart["keyboard"]["refocused"]
+        want = moment(shown["t"], zone_of(m["zone"]), chart["start"], chart["end"])
+        if not said(shown["label"], want):
+            text = shown["label"]["text"] if shown["label"] else ""
+            found.append((m["path"], m["zone"], m["width"], text, "lacks", want))
+    assert not found, "\n".join(map(str, found[:40]))
+
+
+def test_every_way_out_shows_again_what_the_label_hid(run):
+    """From a point whose label hides a text: after the pointer leaves,
+    after a blur and after Escape, no text is still hidden by the label."""
+    found, seen = [], 0
+    for m, chart in readouts(run):
+        cleared = chart["cleared"]
+        if cleared is None:
+            continue
+        for way in ("leave", "blur", "escape"):
+            if cleared[way]:
+                where = (m["path"], m["zone"], m["width"], cleared["t"])
+                found.append((*where, way, cleared[way], "texts still hidden"))
+        seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen, "no point on the board whose label hides a text"
+
+
+# Every time of day says its zone; every moment off the page's day says its day.
+
+CLOCK = re.compile(r"\d\d:\d\d:\d\d")
+
+
+def zone_label(ms: int, zone) -> str:
+    """A zone's label at a moment, as the page writes it."""
+    if zone is UTC:
+        return "UTC"
+    minutes = int(datetime.fromtimestamp(ms / 1000, zone).utcoffset().total_seconds() // 60)
+    sign = "+" if minutes >= 0 else "-"
+    return f"UTC{sign}{abs(minutes) // 60:02}:{abs(minutes) % 60:02}"
+
+
+def test_every_time_of_day_shown_carries_the_zone_chosen(run):
+    """A time of day with no zone is read in whatever zone the reader
+    assumes. Every `HH:MM:SS` a page shows, in the SVG too, is followed by
+    the chosen zone's label; only the time axis' ticks are not, as the axis
+    says its zone once beneath them. The chart's "last sample" label said
+    a UTC time, unlabelled, in a local view."""
+    newest = max(at for samples in run["written"].values() for at, _ in samples)
+    found, seen = [], 0
+    for m in run["measured"]:
+        zone = zone_of(m["zone"])
+        # Every moment the board shows lies where the zone's offset is the
+        # one it has at the board's newest sample (Kiritimati's was -10:40
+        # until 1979, +14:00 since 1995).
+        label = zone_label(newest, zone)
+        for clock in m["clocks"]:
+            if clock["tick"]:
+                continue
+            for hit in CLOCK.finditer(clock["text"]):
+                if not clock["text"][hit.end() :].startswith(" " + label):
+                    found.append((m["path"], m["zone"], m["width"], clock["text"], "not", label))
+            seen += 1
+    assert not found, "\n".join(map(str, sorted(set(found))[:40]))
+    assert seen
+
+
+def test_a_moment_off_the_day_of_the_pages_facts_says_its_day(run):
+    """`10:49:00 UTC data` beside a page whose newest fact is 400 days
+    later reads as the same day. A moment whose day, in the chosen zone,
+    is not the day of the page's "as of" fact says its day
+    (`YYYY-MM-DD`). The "as of" fact's data time is the newest sample the
+    board wrote; its wall time, no earlier than any wall moment the board
+    shows (a data moment is held to the first, a wall one to the second)."""
+    newest_data = max(at for samples in run["written"].values() for at, _ in samples)
+    newest_wall = max(
+        mo["ms"] for m in run["measured"] for mo in m["moments"] if mo["text"].endswith("wall")
+    )
+    found, seen = [], 0
+    for m in run["measured"]:
+        zone = zone_of(m["zone"])
+        for mo in m["moments"]:
+            reference = newest_wall if mo["text"].endswith("wall") else newest_data
+            day = datetime.fromtimestamp(mo["ms"] / 1000, zone).date()
+            if day == datetime.fromtimestamp(reference / 1000, zone).date():
+                continue
+            if f"{day:%Y-%m-%d}" not in mo["text"]:
+                found.append((m["path"], m["zone"], mo["text"], "lacks its day", f"{day}"))
+            seen += 1
+    assert not found, "\n".join(map(str, sorted(set(found))[:40]))
+    assert seen, "no moment off the day of the board's newest fact"

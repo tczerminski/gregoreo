@@ -8,7 +8,7 @@ first, and the check's name stood twice, in the breadcrumb and in the h1.
   wordmark at 16 px, "as of LSN n" right after them as muted meta
   (`[logo] gregoreo · as of LSN 767`), a bar with padding above and below
   and a rule under it.
-- **The path is the heading** (V23): the breadcrumb and the h1 are one
+- **The path is the heading**: the breadcrumb and the h1 are one
   line, `status › <check> › <group> › <opened> <state>`, whose last crumb
   is the h1. The alert page's h1 names the episode, not the check: its
   opening time and its state chip. The check is named once above the
@@ -373,7 +373,7 @@ separator the markup or the stylesheet draws."""
 
 
 def test_the_header_says_as_of_which_lsn_right_after_the_wordmark(board):  # noqa: F811
-    """V23: `[logo] gregoreo · as of LSN 767`. On the check and alert pages
+    """`[logo] gregoreo · as of LSN 767`. On the check and alert pages
     the element right after the home link says "as of LSN n"; on every
     page, at every width, the header is a flex row and nothing from the
     home link to the LSN is pushed right (no left margin of `auto`): the

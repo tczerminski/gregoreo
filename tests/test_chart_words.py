@@ -241,7 +241,7 @@ def test_a_word_near_the_right_edge_is_anchored_at_its_end_and_never_clipped():
         assert _inherited(_word(late), "text-anchor", "start") == "end", (width, _word(late).attrs)
 
 
-# No word over another (I-3's rule): every text a chart draws, its decision
+# No word over another: every text a chart draws, its decision
 # words, the threshold's label, the y ticks, the axis' times and the last
 # sample's label, stands clear of every other and inside the picture, at the
 # widths the explorer is checked at. A word that would collide may be left

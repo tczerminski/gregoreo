@@ -635,3 +635,39 @@ def test_a_refused_head_request_gets_headers_only(served):
     assert head.startswith(b"HTTP/1.0 431 ")
     assert b"Content-Type: application/json; charset=utf-8" in head
     assert body == b""
+
+
+# A page's wrong address: a page, not JSON.
+
+PAGE_NOT_FOUND = [
+    "/checks/cold",
+    "/checks?name=cold",
+    "/alerts/cold/{key}/{opened}",
+    "/alerts/hot/{key}/1",
+    "/alerts?check=hot&group_key={key}&opening_lsn=1",
+]
+"""A page route whose check or episode the audit does not hold: a stale link
+from a chat lands here, in a browser."""
+
+
+@pytest.mark.parametrize("target", PAGE_NOT_FOUND)
+def test_a_pages_wrong_address_is_an_html_page_with_a_way_back(served, target):
+    """A browser shown `{"error": ...}` is at a dead end: a page route
+    answers 404 with an HTML page that says what is missing and links back
+    to the status page, and changes nothing. Its API twin stays JSON
+    (above)."""
+    url, live, data, opened = served
+    target = target.format(key=KEY_A, opened=opened)
+    before = (live.position, live.kept, tree(data))
+    answer = respond(live, "GET", target)
+    assert isinstance(answer, Reply)
+    assert answer.status == 404, (target, answer.status)
+    assert answer.content_type.startswith("text/html"), (target, answer.content_type)
+    page = answer.body.decode()
+    assert page.lstrip().lower().startswith("<!doctype html"), page[:80]
+    assert re.search(r'<a\s[^>]*href="/"', page), page
+    with pytest.raises(ValueError):
+        json.loads(page)
+    got, headers, body = get(url, target)
+    assert (got, body) == (404, answer.body)
+    assert (live.position, live.kept, tree(data)) == before
