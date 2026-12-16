@@ -78,18 +78,8 @@ from gregoreo.domain.checks.base import (
 )
 from gregoreo.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.infrastructure.audit_codec import (
-    AUDIT_FORMAT_VERSION,
-    CHUNK,
-    AuditKind,
     decode_audit_header,
-    decode_audit_record,
-    decode_body,
-    decode_write,
     encode_audit_header,
-    encode_audit_record,
-    encode_body,
-    encode_write,
-    kind_of,
     write_records,
 )
 from gregoreo.infrastructure.audit_scanner import AuditScanner
@@ -217,27 +207,7 @@ AUDITED: dict[type, Callable[[Audited], AuditEntry]] = {
     DeliveryRestored: _delivery_restored,
 }
 
-# The codec's names stay importable from here, where every importer found
-# them before the codec moved to audit_codec.py (a move with no behaviour).
-__all__ = [
-    "AUDIT",
-    "AUDITED",
-    "AUDIT_FORMAT_VERSION",
-    "CHUNK",
-    "DATA_EVENTS",
-    "AuditKind",
-    "AuditLog",
-    "decode_audit_header",
-    "decode_audit_record",
-    "decode_body",
-    "decode_write",
-    "encode_audit_header",
-    "encode_audit_record",
-    "encode_body",
-    "encode_write",
-    "kind_of",
-    "write_records",
-]
+__all__ = ["AUDIT", "AUDITED", "DATA_EVENTS", "AuditLog"]
 
 
 def encode_entry(audited: Audited) -> AuditEntry:
