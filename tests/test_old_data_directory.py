@@ -115,20 +115,24 @@ def test_the_audit_header_carries_its_format_version():
 def test_an_audit_of_an_unknown_format_version_is_refused():
     from gregoreo.infrastructure.audit_log import AUDIT_FORMAT_VERSION
 
-    newer = AUDIT_FORMAT_VERSION + 1
-    with pytest.raises(WalCorrupted, match=f"unknown audit format version {newer}"):
-        decode_audit_header(RecordType.AUDIT_HEADER, struct.pack("<B", newer) + snap.LOG_A)
+    # Below, just above and at the top of the byte: only the one version
+    # this code writes is read, an older number as much as a newer one.
+    unknown = (0, AUDIT_FORMAT_VERSION + 1, 255)
+    for version in unknown:
+        with pytest.raises(WalCorrupted, match=f"unknown audit format version {version}$"):
+            decode_audit_header(RecordType.AUDIT_HEADER, struct.pack("<B", version) + snap.LOG_A)
     # An audit from before the number: its header is the log id alone.
     with pytest.raises(WalCorrupted, match="audit format version"):
         decode_audit_header(RecordType.AUDIT_HEADER, snap.LOG_A)
-    # At a start, as found.
-    m = MemoryMedium()
-    with snap._open(m, [_hot()]) as s:
-        s.append({**CPU, "host": "a"}, 1, 99.0)
-    m = m.crash()
-    m._files[AUDIT].entries[0] = (
-        0,
-        RecordType.AUDIT_HEADER,
-        struct.pack("<B", newer) + snap.LOG_A,
-    )
-    snap._refuses(m, f"unknown audit format version {newer}", checks=[_hot()])
+    # At a start, as found: refused, the medium byte for byte as it was.
+    for version in unknown:
+        m = MemoryMedium()
+        with snap._open(m, [_hot()]) as s:
+            s.append({**CPU, "host": "a"}, 1, 99.0)
+        m = m.crash()
+        m._files[AUDIT].entries[0] = (
+            0,
+            RecordType.AUDIT_HEADER,
+            struct.pack("<B", version) + snap.LOG_A,
+        )
+        snap._refuses(m, f"unknown audit format version {version}", checks=[_hot()])
