@@ -915,6 +915,8 @@ def is_round_step(step: Decimal) -> bool:
 
 
 def test_the_charts_y_ticks_are_round_numbers(board):
+    from tests.test_chart_y_ticks import tick_value
+
     for alert in board.alerts:
         for svg in charts(tree(alert["html"])):
             ticks = svg.having("data-tick-y")
@@ -926,7 +928,8 @@ def test_the_charts_y_ticks_are_round_numbers(board):
             assert is_round_step(step), step
             for value, tick in zip(values, ticks, strict=True):
                 assert value % step == 0, (value, step)
-                assert Decimal(tick.text()) == value, tick.text()
+                # Whole or SI-prefixed (tests/test_chart_y_ticks.py).
+                assert tick_value(tick.text()) == value, tick.text()
 
 
 def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board):
