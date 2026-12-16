@@ -97,7 +97,7 @@ def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path):
 def test_the_audit_header_carries_its_format_version():
     # AUDIT_HEADER: FORMAT_VERSION u8 | LOG_ID, as a `.col` begins with its
     # own: what a reader of the audit alone refuses an unknown format by.
-    from gregoreo.infrastructure.audit_log import AUDIT_FORMAT_VERSION
+    from gregoreo.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
     assert isinstance(AUDIT_FORMAT_VERSION, int) and AUDIT_FORMAT_VERSION >= 1
     assert encode_audit_header(snap.LOG_A) == struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A
@@ -113,7 +113,7 @@ def test_the_audit_header_carries_its_format_version():
 
 
 def test_an_audit_of_an_unknown_format_version_is_refused():
-    from gregoreo.infrastructure.audit_log import AUDIT_FORMAT_VERSION
+    from gregoreo.infrastructure.audit_codec import AUDIT_FORMAT_VERSION
 
     # Below, just above and at the top of the byte: only the one version
     # this code writes is read, an older number as much as a newer one.

@@ -85,17 +85,19 @@ from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.explain_cli import parse_group
 from gregoreo.infrastructure import snapshot_codec
-from gregoreo.infrastructure.audit_log import (
+from gregoreo.infrastructure.audit_codec import (
     AuditKind,
-    decode_audit_header,
     decode_audit_record,
     decode_body,
     decode_write,
-    encode_audit_header,
     encode_audit_record,
     encode_body,
     encode_write,
     kind_of,
+)
+from gregoreo.infrastructure.audit_log import (
+    decode_audit_header,
+    encode_audit_header,
     write_records,
 )
 from gregoreo.infrastructure.column_codec import (

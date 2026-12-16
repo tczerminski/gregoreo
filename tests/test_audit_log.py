@@ -62,20 +62,22 @@ from gregoreo.domain.checks import (
 from gregoreo.domain.checks.base import STATE_CODE
 from gregoreo.domain.checks.phases import Window
 from gregoreo.domain.ha import HaConfig
+from gregoreo.infrastructure.audit_codec import (
+    CHUNK,
+    AuditKind,
+    decode_body,
+    decode_write,
+    encode_audit_record,
+    encode_body,
+    encode_write,
+)
 from gregoreo.infrastructure.audit_log import (
     AUDIT,
     AUDITED,
-    CHUNK,
     DATA_EVENTS,
-    AuditKind,
     AuditScanner,
-    decode_body,
-    decode_write,
     encode_audit_header,
-    encode_audit_record,
-    encode_body,
     encode_entry,
-    encode_write,
     write_records,
 )
 from gregoreo.infrastructure.event_log import RecordType, encode_ha_leader_changed
@@ -1386,6 +1388,21 @@ def test_no_name_lives_in_the_code_only_for_the_tests():
     from gregoreo.infrastructure import audit_log
 
     assert not hasattr(audit_log, "_Scanner")
+    # The codec lives in audit_codec; audit_log keeps none of it for callers.
+    codec = {
+        "AUDIT_FORMAT_VERSION",
+        "CHUNK",
+        "AuditKind",
+        "decode_audit_record",
+        "decode_body",
+        "decode_write",
+        "encode_audit_record",
+        "encode_body",
+        "encode_write",
+        "kind_of",
+    }
+    assert {name for name in codec if hasattr(audit_log, name)} == set()
+    assert codec.isdisjoint(audit_log.__all__)
     assert not hasattr(fragments, "PAGE_RENDERERS")
     assert "PAGE_RENDERERS" not in fragments.__all__
     assert not hasattr(series_cache, "Cataloged") and not hasattr(series_cache, "Rolled")

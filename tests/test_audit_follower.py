@@ -11,14 +11,9 @@ import pytest
 
 from gregoreo.domain import DeliveryRestored
 from gregoreo.domain.audit import Audited
+from gregoreo.infrastructure.audit_codec import CHUNK
 from gregoreo.infrastructure.audit_follower import AuditFollower
-from gregoreo.infrastructure.audit_log import (
-    AUDIT,
-    CHUNK,
-    AuditLog,
-    encode_entry,
-    write_records,
-)
+from gregoreo.infrastructure.audit_log import AUDIT, AuditLog, encode_entry, write_records
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.wal import HEADER_SIZE
