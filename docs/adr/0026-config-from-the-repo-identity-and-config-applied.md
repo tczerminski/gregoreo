@@ -1,6 +1,7 @@
 # 26. Config comes from the repo; a check's identity is its name and content hash; ConfigApplied is in the log
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-16: the definition that is hashed is
+  the canonical expression tree ([0057](0057-the-check-language-standard.md), planned)
 - Date: 2026-12-10
 - Refines: [0006](0006-at-least-once-delivery.md) (what is owed after a
   config change), [0017](0017-delivered-is-a-domain-event.md) (Delivered is
@@ -154,3 +155,35 @@ taken from.
   before a crash with none is still left open (the window is described in
   ADR 0028). Since ADR 0028, `Transition` is `AlertTransition` and
   OpenAlerts is kept per alert (identity, group), not per series.
+
+## Amendment (2026-12-16): the definition that is hashed is the canonical expression tree
+
+Decided with ADR [0057](0057-the-check-language-standard.md). The identity
+is still `name@version`, the version the first 16 hexadecimal digits of
+the SHA-256 of the check's canonical definition. What changes is what
+that definition holds. "Type, name, matcher, every parameter" becomes the
+canonical JSON expression tree of the check language standard
+(`docs/check-language.md`, its sections on the canonical form and on
+identity):
+
+- `input`, a tree of operators, in place of the top-level `matcher`; a
+  plain threshold check's tree is one `select` node holding the matcher;
+- `direction`, always written;
+- the evaluation-semantics number, and in each node the version of its
+  operator, so a release that changes what is decided changes the
+  identity;
+- in a node that reads another check, that check's version, so a changed
+  check changes the identity of every check that reads it.
+
+The canonical bytes are defined to the byte by the standard, so that the
+Python reference and the Rust port hash one check to one identity.
+
+Options were keeping the `matcher` form for plain checks beside the tree
+(two canonical forms for one meaning) or one form (chosen). Cost: every
+existing check's identity changes once when the tree form is built, as
+happened when the debounce changed form (ADR
+[0043](0043-one-check-type.md)); each check is then announced as a new
+identity and the old one closed, as this ADR describes.
+
+Planned: until the tree form is implemented, a definition is as described
+above this amendment.

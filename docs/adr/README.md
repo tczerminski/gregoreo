@@ -9,7 +9,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0002 | [WAL record format: LSN is the byte offset, CRC covers LSN and type](0002-wal-record-format.md) | Accepted |
 | 0003 | [Sync every record; a torn tail is cut off, anything else is corruption](0003-sync-every-record-and-torn-tail-recovery.md) | Accepted |
 | 0004 | [Series are defined once in the log; samples carry a numeric ID](0004-series-definitions-and-ids.md) | Accepted |
-| 0005 | [Checks measure time from sample timestamps; NaN is no data](0005-data-time-in-checks.md) | Accepted; amended 2026-12-13: debounce is a count or a duration, 0043; absence decidable through a watermark, 0044 (planned) |
+| 0005 | [Checks measure time from sample timestamps; NaN is no data](0005-data-time-in-checks.md) | Accepted; amended 2026-12-13: debounce is a count or a duration, 0043; absence decidable through a watermark, and wall-clock ticks for escalation, 0044 (planned) |
 | 0006 | [Check decisions are delivered at least once](0006-at-least-once-delivery.md) | Accepted; a stuck delivery made visible by 0038 |
 | 0007 | [A projection whose apply raises is quarantined](0007-quarantine.md) | Accepted; refined by 0038 (a quarantine is a fact in the log) |
 | 0008 | [Delivery position in a cursor file next to the log](0008-delivery-cursor-file.md) | Superseded by 0009 |
@@ -30,7 +30,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0023 | [Core first, over a storage medium port](0023-core-first-over-a-storage-medium.md) | Accepted; crash model refined by 0024; the disk medium refined by 0039 |
 | 0024 | [Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders](0024-tested-like-sqlite.md) | Accepted; two test levels below the model and one log for the container tests, 0039 |
 | 0025 | [The log is split into segments; series live on in a catalog](0025-segments-and-series-catalog.md) | Accepted; segment frame and rolling refined by 0027, drops in the catalog by 0030, a second form of a closed segment by 0040 |
-| 0026 | [Config comes from the repo; identity is name and content hash; ConfigApplied is in the log](0026-config-from-the-repo-identity-and-config-applied.md) | Accepted; closing of runtime-subscribed checks and alert level by 0028 |
+| 0026 | [Config comes from the repo; identity is name and content hash; ConfigApplied is in the log](0026-config-from-the-repo-identity-and-config-applied.md) | Accepted; closing of runtime-subscribed checks and alert level by 0028; amended 2026-12-16: the definition hashed is the canonical expression tree, 0057 (planned) |
 | 0027 | [Every segment begins with a header and a snapshot; recovery starts from the newest](0027-snapshot-at-the-start-of-each-segment.md) | Accepted; pending order and an announcement's missing value refined by 0028; repairs deferred to `finish_recovery` by 0038; head and chain kept through compaction, 0040; amended 2026-12-12: a start reads the hot tail, the oldest replayed `PREV_HASH` anchored by the manifest (0042) |
 | 0028 | [A check is one alert; `independent_by` splits it](0028-a-check-is-one-alert.md) | Accepted; closing by a dropped series refined by 0030; amended 2026-12-13: one check type, its debounce a count or a duration, 0043 |
 | 0029 | [Retention: a TTL per tenant, segments deleted at the roll](0029-retention-ttl-per-tenant.md) | Accepted; refined: the disk limit leaves out the audit log, 0031; checks warm up from the hot tail, 0040; amended 2026-12-12: the live store answers what a restart would; amended 2026-12-12: every deletion a fact, resends at the hot tail's boundary, a start never rolls (0042) |
@@ -52,3 +52,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0046 | [Measure what transfers: published numbers are ones the Rust version keeps](0046-measure-what-transfers.md) | Accepted; partly supersedes 0016 |
 | 0047 | [Tests by a separate author: the tests come first, and the implementer may not touch them](0047-tests-by-a-separate-author.md) | Accepted |
 | 0048 | [Domain-driven design: one language, a pure domain, facts as events](0048-domain-driven-design.md) | Accepted |
+| 0057 | [The check language has a normative standard, and the standard is the test input](0057-the-check-language-standard.md) | Accepted; the standard itself is a draft; amended 2026-12-16: five open issues decided; two conformance targets; `all_firing` and `any_firing` |
