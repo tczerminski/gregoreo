@@ -197,9 +197,18 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
     gap = _gap(row, screen)
     columns = _placed(cells, len(tracks), screen)
     base, limit, flex = [], [], []
+
+    def widest(i: int) -> float:
+        return max((_widest_line(c, screen) for c, at in columns if at == i), default=0.0)
+
+    def side(value: str, i: int) -> float:
+        """One side of a `minmax()`: a length, or a content keyword sized
+        as its own track would be (to its widest line)."""
+        return widest(i) if value in CONTENT_TRACKS else _length(value, em, screen)
+
     for i, track in enumerate(tracks):
         if track in CONTENT_TRACKS or track.startswith("fit-content("):
-            width = max((_widest_line(c, screen) for c, at in columns if at == i), default=0.0)
+            width = widest(i)
             base.append(width)
             limit.append(width)
             flex.append(0.0)
@@ -209,12 +218,12 @@ def track_widths(row: Node, cells: list[Node], available: float, screen: int) ->
             flex.append(float(track[:-2]))
         elif track.startswith("minmax("):
             low, high = _tokens(track[track.index("(") + 1 : track.rindex(")")])
-            base.append(_length(low, em, screen))
+            base.append(side(low, i))
             if high.endswith("fr"):
                 limit.append(base[-1])
                 flex.append(float(high[:-2]))
             else:
-                limit.append(_length(high, em, screen))
+                limit.append(max(base[-1], side(high, i)))
                 flex.append(0.0)
         else:
             base.append(_length(track, em, screen))

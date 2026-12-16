@@ -1,7 +1,8 @@
 """The explorer's pages, laid out by a real browser, keep every text in its
 box, keep sibling boxes apart and keep the path on one line where there is
 room: the status page, every check page and an alert page of each check,
-at 320, 375, 1440, 1920 and 2560 px, in UTC and in the widest local zone.
+at 320, 375, 720 (where columns begin), 1440, 1920 and 2560 px, in UTC
+and in the widest local zone.
 
 The model of tests/test_page_width.py measured the path's crumbs only, so
 the fix it asked for broke what it never looked at: the h1's cap
@@ -25,6 +26,11 @@ problem box. A browser lays out every element, so nothing here models CSS:
   width: the strips share a time axis), and in the series and the episodes
   a column of varying text is as wide as its widest cell. The board is
   varied for it (`vary`): ages, states and durations differ in width.
+- **A wrapped text keeps words on its lines.** A cell whose text takes
+  more than one line is at least 8ch wide, and from 720 px an open
+  alert's name keeps at least 10em: wrapping neither overflows nor overlaps, so a name
+  column squeezed to 9 px by its neighbours' tracks (one character a line)
+  passed every check above.
 - **A label is cut only when its line cannot hold it.** An ellipsis on a
   crumb's group hides the label's value; it may only stand where the
   whole label is wider than the path's line.
@@ -82,7 +88,7 @@ pytestmark = [
 ]
 
 HARNESS = Path(__file__).resolve().parent / "js" / "layout_harness.js"
-WIDTHS = (320, 375, 1440, 1920, 2560)
+WIDTHS = (320, 375, 720, 1440, 1920, 2560)
 ONE_LINE_FROM = 1440
 NARROW = 0.5498
 """Consolas' advance, em: the stack's Windows font (`ui-monospace, Menlo,
@@ -261,7 +267,8 @@ def test_the_path_is_one_line_where_there_is_room(laid_out):
             found.append((m["path"], m["zone"], m["width"], lowest_top, highest_bottom))
         measured += 1
     assert not found, "\n".join(map(str, found))
-    assert measured >= len(laid_out) // 2, measured
+    wide = [m for m in laid_out if m["width"] >= ONE_LINE_FROM]
+    assert measured >= len(wide) // 2, (measured, len(wide))
 
 
 COLUMNS_FROM = 1440
@@ -282,8 +289,8 @@ def test_each_column_of_a_list_starts_at_one_x(laid_out):
             for key, cells in column["cells"].items():
                 if len(cells) < 2:
                     continue
-                lefts = sorted({round(left) for left, _, _ in cells})
-                widths = sorted({round(width) for _, width, _ in cells})
+                lefts = sorted({round(left) for left, *_ in cells})
+                widths = sorted({round(width) for _, width, *_ in cells})
                 if lefts[-1] - lefts[0] > 1:
                     found.append((m["path"], m["zone"], m["width"], key, "starts at", lefts))
                 if key == "history" and widths[-1] - widths[0] > 1:
@@ -340,10 +347,72 @@ def test_a_column_of_varying_text_is_as_wide_as_its_widest_cell(laid_out):
                 cells = column["cells"].get(key, [])
                 if not cells:
                     continue
-                width = max(w for _, w, _ in cells)
-                widest = max(c for _, _, c in cells)
+                width = max(w for _, w, *_ in cells)
+                widest = max(c for _, _, c, *_ in cells)
                 if width > widest + 1:
                     found.append((m["path"], m["zone"], m["width"], kind, key, width, widest))
                 seen += 1
     assert not found, "\n".join(map(str, found))
     assert seen, "no series or episodes column measured"
+
+
+# A cell's text wraps only on a line that holds a word.
+
+SHORTEST_LINE = 8
+"""The fewest characters (`ch`) a cell that wraps its text gives each line:
+a column squeezed narrower than this breaks a name into a few characters a
+line, which neither overflows nor overlaps anything, and is unreadable."""
+
+
+def test_no_cell_wraps_its_text_on_lines_of_a_few_characters(laid_out):
+    """In every list, at every width and in every view, a cell whose text
+    takes more than one line is at least 8ch wide. A short text in a narrow
+    column (a badge, a count) stays on one line and is fine; a column taken
+    to a few px by its neighbours' tracks breaks every name a character a
+    line: on `/` at 1440 px the open alerts' names were 9 px wide, and the
+    row of the board's longest label 4115 px tall."""
+    found, seen = [], 0
+    for m in laid_out:
+        for column in m["columns"]:
+            for key, cells in column["cells"].items():
+                for _, width, _, ch, lines, _ in cells:
+                    if lines < 2:
+                        continue
+                    seen += 1
+                    if width < SHORTEST_LINE * ch - 0.5:
+                        where = (m["path"], m["zone"], m["width"], column["list"], key)
+                        found.append((*where, round(width, 1), lines, "lines", round(ch, 2)))
+    assert not found, "\n".join(map(str, found))
+    assert seen, "no cell wraps its text: the board's long label no longer tests this"
+
+
+NAME_FROM = 720
+"""From here (the wide layout's breakpoint) an open alert's name has a
+column of its own beside its state, value, since and notice."""
+NAME_FLOOR = 10
+"""The narrowest an open alert's name column may be there, in the list's em."""
+
+
+def test_an_open_alerts_name_is_at_least_ten_em_wide_where_columns_are(laid_out):
+    """Where the status page lays its open alerts out in columns, the name's
+    column keeps at least 10em, whatever the other columns' texts take: the
+    room comes from them (the since text may wrap), never from the name,
+    which is what the row is about. Every other track of the list is sized
+    in em or to its text, so the name's `1fr` was what was left: 9 px at
+    1440 px, in a 668 px card. (The episodes' name, beside its own columns,
+    keeps the general rule above: at 720 and 1440 px in UTC+14:00 it is
+    121 to 125 px, about 15 characters a line.)"""
+    found, seen = [], 0
+    for m in laid_out:
+        if m["width"] < NAME_FROM:
+            continue
+        for column in m["columns"]:
+            if not column["list"].startswith("ul.rows.alerts "):
+                continue
+            for _, width, _, _, _, em in column["cells"].get("name", []):
+                seen += 1
+                if width < NAME_FLOOR * em - 0.5:
+                    where = (m["path"], m["zone"], m["width"])
+                    found.append((*where, round(width, 1), "px, not", NAME_FLOOR * em))
+    assert not found, "\n".join(map(str, found))
+    assert seen, "no open alert's name measured"

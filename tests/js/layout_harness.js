@@ -34,7 +34,7 @@
 //     "overflows": [{"what", "client", "scroll"}],
 //     "overlaps": [{"a", "b", "at"}],
 //     "crumbs": {"texts": [[top, bottom], ...], "room": true} or null,
-//     "columns": [{"list", "cells": {"<class>": [[left, width, content], ...]}}],
+//     "columns": [{"list", "cells": {"<class>": [[left, width, content, ch, lines, em], ...]}}],
 //     "clipped": [{"what", "client", "scroll", "needs", "line"}],
 //     "advance": <the advance of "0" in the path, em>
 //   }
@@ -47,8 +47,9 @@
 // - `crumbs`: the top and bottom of each text fragment in the path, and
 //   whether its crumbs, as wide as laid out, fit side by side in it.
 // - `columns`: for each list of rows (`.rows`), each of its rows' own cells
-//   by class: where it starts, how wide it is, and how wide what it holds is
-//   (its widest line).
+//   by class: where it starts, how wide it is, how wide what it holds is
+//   (its widest line), its font's `ch` (the "0"), the lines its text is laid
+//   out on (0 for a cell with no text) and the list's `em`, all in px.
 // - `clipped`: every element that cuts its text with an ellipsis, with the
 //   width its whole text needs on its line (`needs`: the text, plus what
 //   precedes it in the line's item, a crumb's separator) and the line's
@@ -66,6 +67,29 @@ const SLACK = 1;
 // One CSS px: subpixel rounding of a box or a glyph run is not an overlap.
 
 function measure(slack) {
+  // Inside `measure`: the page runs its source (`toString`), not node's scope.
+  // The lines a cell's text is laid out on: the bottoms of its text's line
+  // boxes, those closer than half the font size counted as one line (a badge
+  // padded on the same line sits a few px off its neighbour's text).
+  function lines(cell, size) {
+    const bottoms = [];
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.data.trim() === "") continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const r of range.getClientRects()) if (r.width > 0) bottoms.push(r.bottom);
+    }
+    bottoms.sort((a, b) => a - b);
+    let count = 0;
+    let last = -Infinity;
+    for (const b of bottoms) {
+      if (b - last > size / 2) count += 1;
+      last = Math.max(last, b);
+    }
+    return count;
+  }
+
   const describe = (el) => {
     const cls = el.getAttribute && el.getAttribute("class");
     const text = (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 60);
@@ -164,6 +188,9 @@ function measure(slack) {
     const wide = items.reduce((sum, li) => sum + li.getBoundingClientRect().width, 0);
     crumbs = { texts, room: wide + gap * (items.length - 1) <= path.clientWidth + slack };
   }
+  // A cell's `ch` is its font's "0", as CSS's own unit is: a canvas pen
+  // set to the cell's computed font measures it without a reflow.
+  const pen = document.createElement("canvas").getContext("2d");
   const columns = [];
   for (const list of document.querySelectorAll(".rows")) {
     if (!shown(list)) continue;
@@ -177,7 +204,17 @@ function measure(slack) {
         const range = document.createRange();
         range.selectNodeContents(cell);
         const content = range.getBoundingClientRect().width;
-        (cells[key] = cells[key] || []).push([r.left, r.width, content]);
+        const style = getComputedStyle(cell);
+        pen.font = style.font;
+        const text = cell.textContent.trim() !== "";
+        (cells[key] = cells[key] || []).push([
+          r.left,
+          r.width,
+          content,
+          pen.measureText("0").width,
+          text ? lines(cell, parseFloat(style.fontSize)) : 0,
+          parseFloat(getComputedStyle(list).fontSize),
+        ]);
       }
     }
     columns.push({ list: describe(list), cells });
@@ -333,7 +370,10 @@ async function main() {
             mobile: false,
           });
           const { result, exceptionDetails } = await send("Runtime.evaluate", {
-            expression: `document.fonts.ready.then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(${script})))))`,
+            // A throw inside the frame's callback would leave the promise
+            // pending, and the harness waiting until its caller's timeout
+            // (with Chrome orphaned): it rejects, and fails here at once.
+            expression: `document.fonts.ready.then(() => new Promise((done, fail) => requestAnimationFrame(() => requestAnimationFrame(() => { try { done(${script}); } catch (error) { fail(error); } }))))`,
             awaitPromise: true,
             returnByValue: true,
           });
