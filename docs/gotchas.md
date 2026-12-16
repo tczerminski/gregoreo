@@ -163,6 +163,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   still holds the memory of the old one.
 - **Why:** that memory would reach back across a period when the check didn't
   exist.
+- **Also:** added back with an identical definition, it gets the same identity
+  again: the name and the hash of the definition are the same. Only its
+  memory starts fresh.
 - **Where:** ADR [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
   ADR [0040](adr/0040-compacted-segments.md) ("The hot tail").
 

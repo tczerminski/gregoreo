@@ -1,9 +1,11 @@
 # Glossary
 
-gregoreo's own terms, in plain words, each with where it is decided or
-lives. Names in `code` are the names the code uses, so you can grep for
-them. The ADRs carry the reasoning; this page only says what a word means
-here, and what it doesn't.
+gregoreo's ubiquitous language: one name for each domain term, the same in
+code, docs, ADRs, HTTP answers, the page and commits, with no synonyms
+([ADR 0048](adr/0048-domain-driven-design.md)). Each term is said in plain
+words, with where it is decided or lives. Names in `code` are the names
+the code uses, so you can grep for them. The ADRs carry the reasoning;
+this page only says what a word means here, and what it doesn't.
 
 New terms are added in the same change that introduces them, as for
 [docs/gotchas.md](gotchas.md). A reviewer who meets a term of ours missing
@@ -1012,6 +1014,12 @@ samples, the hot tail's and each series' newest (eviction by position):
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
 
+**Shard.** One WAL and its one writer, `ingest`: the unit that orders
+facts. Every page of the shard explorer is one shard's. Today a shard is
+one *tenant*, one to one; the two words stay apart because a tenant is the
+unit of config and retention, and a shard the unit of the log. → [ADR
+0032](adr/0032-serve-and-query-are-separate-processes.md)
+
 **Shard timeline.** The status page's list of facts that belong to no one
 check or alert: HA leader changes, delivery failing and restored, drops,
 retention, compaction, and configs that change no check. A check's facts
@@ -1118,10 +1126,13 @@ taller. → `application/svg_parts.py`,
 [gotcha](gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
 
 **Tenant.** One log, one config, one TTL: a data directory and the config
-repo that goes with it. One `ingest` per tenant. Two retention policies mean
-two tenants. Later, not decided: several tenants behind one endpoint, one
-directory each, the tenant chosen at ingestion by an HTTP path or a header
-such as `X-Scope-OrgID`. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
+repo that goes with it. One `ingest` per tenant. Two retention policies
+mean two tenants. A tenant is also the namespace of check names: a check's
+name is unique within its tenant. Today it has exactly one *shard*. Later,
+not decided: several tenants behind one endpoint, one directory each, the
+tenant chosen at ingestion by an HTTP path or a header such as
+`X-Scope-OrgID`.
+→ [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
 **Tier, tiered retention (planned).** A tier is one resolution of

@@ -48,9 +48,14 @@ cite, not a guess. The `query` process answers it from its own
 read-optimized structures in memory, built from the log and checked
 against a fresh read of it: an answer is a lookup, not a scan of the
 history. Building them is the cost, paid once at start, and it grows with
-the history. The same history is built to be read by agents: an agent with
-no evidence makes one up, so a support bot or an on-call agent gets the
-same facts, through a planned MCP server, and operates the system later.
+the history. The shard explorer shows the chain end to end on one page and
+one time axis: the samples, the check's decision with its position in the
+log, the series' phase, the group and the delivery. Each tool in a typical
+stack shows only its own part, and none shows what never left it, such as
+a decision that was never delivered. The same history is built to be read
+by agents: an agent with no evidence makes one up, so a support bot or an
+on-call agent gets the same facts, through a planned MCP server, and
+operates the system later.
 
 **One log, open to extension.** Everything gregoreo knows is a fact in
 that log, so a new part of the monitoring chain is a plugin that reads it,
@@ -396,7 +401,7 @@ per sample, from committed node_exporter corpora):
   and how to run it.
 - [docs/adr](docs/adr/README.md): why gregoreo is shaped this way, one
   record per decision, with the options not taken.
-- [docs/glossary.md](docs/glossary.md): gregoreo's own terms.
+- [docs/glossary.md](docs/glossary.md): gregoreo's ubiquitous language.
 - [docs/gotchas.md](docs/gotchas.md): behaviour that is deliberate but
   likely to surprise you.
 - [docs/event-storming.md](docs/event-storming.md): the domain model, one
