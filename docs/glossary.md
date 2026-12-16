@@ -102,6 +102,14 @@ Where a chunk closes (with each segment roll, or by size or time) is open.
 Today `audit.log` is one file with a CRC per record and no hashes.
 → [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-the-audit-log-is-chunks-linked-by-hashes-planned)
 
+**Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
+audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 1 today: the
+format with phase entries (kind 13) and an alert transition after its
+sample's phase change. An unknown number, or a header of the log id
+alone, is refused by number, never as damage: by a start, `gregoreo
+verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
+[`audit_log.py`](../gregoreo/infrastructure/audit_log.py)
+
 **Audit follower (`AuditFollower`).** The reader of `audit.log` from a
 process that never writes it (`query`, `gregoreo explain`): read-only,
 by offset, returning the entries of whole audit writes only (a write cut
@@ -192,8 +200,8 @@ tests, in the test's own process (`compact_inline`). See *Build*.
 
 **Canonical order (of a unit's decisions, `CanonicalOrder`).** The one
 order a sample's decisions are written in: right after the sample, by
-check identity `(check, version)` strictly ascending (code-point order),
-and for one identity the phase change, then its alert change if the alert
+check identity as one string, `check@version`, strictly ascending
+(code-point order; the audit's order too), and for one identity the phase change, then its alert change if the alert
 moved. It starts again at each sample. The encoder (`encode_events`)
 refuses a list out of it with `ValueError`, the decoder (`decode_record`)
 refuses a record out of it as `WalCorrupted`: the same decisions are
@@ -491,6 +499,9 @@ recovery, one fact per check. Its message is `recorded <decision or
 "nothing"> / recomputed <decision or "nothing">`, the first difference at
 that sample in canonical order. The check's recorded decisions at that
 sample stay audited; later ones are *inert*. `gregoreo verify` reports it.
+Only decisions from the newest snapshot on are compared. There is no
+re-arm: the way back is removing the check, a restart, adding it, a
+restart.
 → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`application/deciding.py`](../gregoreo/application/deciding.py)
 
@@ -622,6 +633,15 @@ timeout: an alert nobody acknowledges within a level's timeout goes to
 the next level; acknowledge and resolve end it. An explicit finite state
 machine whose every transition is a fact, and whose timeouts are decided
 by *wall-clock ticks*, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
+
+**Evaluation semantics number (`EVALUATION_SEMANTICS`).** The number of
+what `ThresholdCheck.evaluate` and its phase machine decide, 1 today. It
+is the second key of every threshold check's definition (`"semantics"`,
+after `"type"`), so it is hashed into every version. Bumped by a change
+that decides differently for some input, it gives every check a new
+identity instead of a `DecisionMismatch`; kept by one that decides the
+same. Not a config key. → [ADR 0056](adr/0056-evaluation-semantics-number.md),
+[`threshold.py`](../gregoreo/domain/checks/threshold.py)
 
 **Evidence (the evidence contract).** An episode explained from its facts,
 as JSON: what opened and closed it (each decision with its `cause` and
@@ -795,7 +815,11 @@ the quarantine is a *decision mismatch*. It happens when `apply` raises
 at an earlier sample of the same batch, or at that sample itself, after
 the batch's decisions were written. It stays in the WAL and is nothing
 else: not compared by the *decision ledger*, not audited, given to no
-projection. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
+projection, a subscribed one's warm-up included. A mismatch is told from
+a raise by the error's class name, `"DecisionMismatch"`, which the
+quarantine fact stores too: the name is a wire constant, and a check
+whose own `apply` raised a class of that name would count as a
+mismatch. → [ADR 0049](adr/0049-decisions-are-facts-in-the-wal.md),
 [`application/deciding.py`](../gregoreo/application/deciding.py)
 
 **Ingest port (planned).** `ingest`'s one inbound port: typed

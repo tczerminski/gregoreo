@@ -261,8 +261,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   `DecisionMismatch` (`recorded … / recomputed …`), and the start writes
   its fact; the other checks go on. A release that changes what `evaluate`
   decides without changing the check's definition (and so its identity)
-  does exactly that, at the first sample it decides differently.
-  `gregoreo verify` reports it and exits 0.
+  does exactly that, at the first sample it decides differently, unless
+  it bumps `EVALUATION_SEMANTICS` (next entries). `gregoreo verify`
+  reports it and exits 0.
 - **Why:** a check that doesn't reproduce its own record can't be trusted;
   one such check is its own problem, not the shard's.
 - **Where:** `mismatched` in `gregoreo/application/deciding.py`, ADR
@@ -304,6 +305,42 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   quarantined is not compared at all.
 - **Where:** `compared` in `gregoreo/application/deciding.py`.
 
+### The replay comparison sees the active segment only, and a quarantine has no re-arm
+
+- **You might expect:** a start, or `gregoreo verify`'s full read, to hold
+  the whole retained log's decisions to what the checks decide again.
+- **What happens:** only the decisions from the newest snapshot on are
+  compared. A check with a snapshot section sits out until it; any other
+  check is not applied before it. A changed `evaluate` that differs only
+  on samples behind the newest snapshot is never seen, and after the next
+  roll nothing can see it. A check that was quarantined stays so when the
+  fixed release starts: there is no re-arm. The way back is to remove it
+  from the config and restart, then add it back and restart. Its alerts
+  are closed by `CheckRemoved`, it warms up over the hot tail as a new
+  check, and its firing alerts are announced again.
+- **Why:** a start trusts the snapshot and replays the hot tail (ADR
+  0042); the comparison runs where replay runs. The release test is the
+  suite's own: every fixture log replayed, none quarantined.
+- **Where:** `DecisionLedger` and `compared` in
+  `gregoreo/application/deciding.py`, ADR
+  [0049](adr/0049-decisions-are-facts-in-the-wal.md).
+
+### A release that bumps `EVALUATION_SEMANTICS` announces every firing alert again
+
+- **You might expect:** a release that changes no config to leave every
+  check's identity as it was.
+- **What happens:** `"semantics"` is part of every threshold check's
+  definition, so a bump gives every check a new identity. The start's
+  `ConfigApplied` removes the old ones (their alerts closed by
+  `CheckRemoved`) and adds the new: each warms up over the hot tail, and
+  its firing alerts are announced again. Nothing is quarantined.
+- **Why:** the other way, every check would meet its own recorded
+  decisions, decided by the old code, and be quarantined for a
+  `DecisionMismatch`: the whole fleet at once, with no re-arm.
+- **Where:** `EVALUATION_SEMANTICS` in
+  `gregoreo/domain/checks/threshold.py`, ADR
+  [0056](adr/0056-evaluation-semantics-number.md).
+
 ## Delivery
 
 ### A notification can arrive twice
@@ -327,6 +364,22 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   [0026](adr/0026-config-from-the-repo-identity-and-config-applied.md).
 
 ## Storage
+
+### An older data directory is refused by the audit's format number
+
+- **You might expect:** an older directory refused by its snapshot's
+  number, the format that changed.
+- **What happens:** a start, `gregoreo verify` and the audit's follower
+  each refuse it with `audit format version` in the message, and leave
+  every file as found, the torn tail and a lagging catalog included. A
+  start reads `audit.log`'s header before any snapshot; the follower reads
+  nothing else.
+- **Why:** an older audit holds entries the newer rules call damage (an
+  alert transition with no phase entry before it), so it is refused by
+  its number before it is scanned, never as corrupt.
+- **Where:** `decode_audit_header` in
+  `gregoreo/infrastructure/audit_log.py`, ADR
+  [0031](adr/0031-audit-log.md), "Amendment: a format number".
 
 ### A fact can be gone from the log while its state lives on
 
@@ -822,18 +875,17 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** `closings` in `gregoreo/application/deciding.py`, ADR
   [0049](adr/0049-decisions-are-facts-in-the-wal.md).
 
-### The WAL and the audit order one sample's decisions differently
+### A sample's decisions are ordered by the identity string, not by name
 
-- **You might expect:** a sample's decisions in the same order in both
-  logs.
-- **What happens:** the WAL orders them by `(check, version)`, the audit by
-  the identity string `check@version`. They differ for names one of which
-  extends the other: `"a" < "a-b"`, but `"a-b@…" < "a@…"`, since `-` sorts
-  before `@`.
-- **Why:** each log's order was fixed by its own reader (the WAL's
-  `CanonicalOrder`, the audit's scanner); reusing the WAL's for the audit
-  would write an audit its own scanner refuses.
-- **Where:** `audit_order` in `gregoreo/application/deciding.py`.
+- **You might expect:** check `a`'s decisions before check `a-b`'s, as
+  the names sort.
+- **What happens:** the WAL and the audit both order them by the identity
+  as one string, `check@version`, and `"a-b@…" < "a@…"`, since `-` sorts
+  before `@`. Sorting by the tuple `(check, version)` gives the other
+  order, which both logs refuse.
+- **Why:** one order in both logs, so every reader has one comparator.
+- **Where:** `CanonicalOrder` in `gregoreo/infrastructure/decision_codec.py`,
+  `audit_order` in `gregoreo/application/deciding.py`.
 
 ## Operations
 

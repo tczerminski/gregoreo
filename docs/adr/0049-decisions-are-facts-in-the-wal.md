@@ -70,10 +70,36 @@ Option 4.
     nothing. The other checks go on deciding. `gregoreo verify` reports
     every quarantine its read-only replay finds, one line each, and still
     exits 0: the log is not damaged. Options were stopping the store (one
-    check's bug stops every alert of the shard, at every start; this
-    branch's first form, an `AssertionError`) or logging it (silent, which
-    the record exists to prevent). Cost: a check whose release changed
-    what `evaluate` decides stays quarantined until it is replaced.
+    check's bug stops every alert of the shard, at every start), logging
+    it (silent, which the record exists to prevent), or a new fact that
+    records the mismatch and keeps the check running (a new WAL entry type
+    and audit kind, and a format number bump). Cost: a check whose release
+    changed what `evaluate` decides stays quarantined until it is replaced
+    (the way back is below, under "What the comparison sees"); the
+    evaluation-semantics number (ADR
+    [0056](0056-evaluation-semantics-number.md)) turns such a release into
+    a new identity for every check instead.
+  - **What the comparison sees: the active segment only.** A check with a
+    snapshot section sits out until the newest snapshot, and any other
+    check is not compared before it either, since nothing is applied until
+    the snapshot is restored. So a start compares the decisions recorded
+    from the newest snapshot on, and `verify`'s full read sees no further.
+    A changed `evaluate` that differs only on samples behind the newest
+    snapshot is never seen; after the next roll its state is in the
+    snapshot and nothing can see it again. The comparison is a detector
+    with a window of one segment, not a proof that history replays. The
+    release test is the suite's own: every fixture log replayed, none
+    quarantined. Options were comparing from the oldest retained segment
+    (a replay of the whole retained log at every start, which a local
+    start avoids, ADR 0042) or this. Cost: a mismatch behind the newest
+    snapshot goes unseen.
+  - **The way back from a quarantine.** There is no re-arm yet. Remove the
+    check from the config and restart; add it back and restart. The first
+    `ConfigApplied` closes its alerts (`CheckRemoved`), the second adds it
+    as new: it warms up over the hot tail and its firing alerts are
+    announced again. Its state before the hot tail is lost. A new
+    definition (a changed parameter, or a new evaluation-semantics number)
+    is a new identity and comes back the same way in one restart.
   - **Where a sample's comparison ends.** At the first entry after the
     sample that is not one of its decisions (the next sample, a drop, a
     config, the end of the batch or of the log), before that entry
@@ -108,9 +134,17 @@ Option 4.
 - **Only decisions of a sample are recorded.** A config's announcements and
   a drop's closings stay derived at their own record's LSN, as today. They
   are the next step of the same decision.
-- **The snapshot format number becomes 6.** A data directory of version 5 is
-  refused by number. No reader of 5 is kept while nothing is deployed
-  (ADR 0042).
+- **The snapshot format number becomes 6, and the audit gets one.** A data
+  directory of the format before is refused by a number, never as damage,
+  and left as found: a start, `verify` and the audit's follower alone. A
+  start scans `audit.log` before it reaches a snapshot, and an older audit
+  holds alert transitions with no phase entry before them, which this
+  format calls damage; `query` reads the audit alone. So the audit's header
+  now begins with its own format number (ADR
+  [0031](0031-audit-log.md), "Amendment: a format number"). Options were
+  that number, or reading the snapshot's number before the audit is
+  scanned (smaller, but `query` would still report damage). No reader of
+  an older format is kept while nothing is deployed (ADR 0042).
 
 ## Decided while implementing
 
@@ -140,20 +174,33 @@ Option 4.
   that observe it, and each of those defines it afresh; a check that
   doesn't observe it is never asked about that ID. The overlay dies with
   the batch.
-- **Two orders for one sample's decisions.** The WAL orders them by the
-  tuple `(check, version)`, the audit by the string `check@version`; the
-  two differ for names one of which extends the other (`"a" < "a-b"`, but
-  `"a-b@…" < "a@…"`, since `-` sorts before `@`). Each log's order was
-  fixed by its own reader (the WAL's canonical order, the audit's scanner).
-  Options were changing one reader (a format change for no gain) or
-  sorting each log by its own key. Decided: each by its own. Cost: the
-  audit is not the WAL's order copied, so a writer must sort.
+- **One order for one sample's decisions.** The WAL and the audit both
+  order them by the identity as one string, `check@version`. The tuple
+  `(check, version)` would differ from it for names one of which extends
+  the other (`"a" < "a-b"`, but `"a-b@…" < "a@…"`, since `-` sorts before
+  `@`). Options were each log by its own key (two comparators, in every
+  reader and in the Rust port) or one. Decided: one, while the format
+  changes anyway. Cost: none past this change; the encoder and the decoder
+  of the WAL refuse any other order.
+- **An alert change needs its phase change.** The WAL holds an
+  `AlertChanged` only right after a phase change of its identity that
+  crosses FIRING the same way. A check type that records no phase change
+  can therefore record no alert change: the encoder refuses the unit, and
+  so the sample, with a `ValueError`, and the check is not quarantined.
+  `threshold` never gets there (an illegal move raises while deciding,
+  which quarantines). Options were quarantining the check instead or
+  refusing the sample. Decided: refuse the sample. Cost: such a check
+  type's bug costs the sample it decided on, not only the check.
 - **Catch-up by cause.** A recorded decision is audited at its sample's
   LSN, not its own, so recovery compares a decision's cause with the
   audit's last SOURCE_LSN: a decision whose sample the audit already holds
   is skipped by the audit's append, which drops anything at or below its
   last SOURCE_LSN. Options were auditing a decision at its own LSN (an
   entry that no longer sits with the sample that explains it) or this.
+  Replay keeps what it derives for the audit by the same rule: only
+  entries whose cause is past the audit's last SOURCE_LSN, so a start on
+  a whole audit holds none of the hot tail's decisions, and one whose
+  audit lost its last write hands over exactly that write.
 - **A decision recorded once its check was quarantined is inert.** A
   sample's decisions are decided before the write, so they can't know that
   `apply` will raise at an earlier sample of the same batch, or at that
@@ -187,19 +234,48 @@ Option 4.
   instead, tested against this one. Syncs per batch stay 1, held by an
   op-count test.
 - There is no re-arm yet. A release that changes what `evaluate` decides
-  without changing the definition quarantines the affected checks at the
-  next start, and they stay quarantined.
-- Flapping costs bytes in both logs. The measured numbers are added here
-  when measured (bytes only; ADR 0046).
+  bumps the evaluation-semantics number (ADR
+  [0056](0056-evaluation-semantics-number.md)), so every check is a new
+  identity, warms up and is announced again. A release that forgets to
+  quarantines each check that meets a differing sample in its active
+  segment, and they stay quarantined until removed and added back.
+- Flapping costs bytes in both logs, measured in
+  `docs/bench/flapping.md` (bytes only; ADR 0046). Per edge, for a check
+  name of n bytes and a series whose labels encode to L bytes:
+  - `.seg`: 45 + n (53 B for n = 8);
+  - `.col`: 2.5 B (edges in step with the samples) to 5.5 B (edges at
+    random). The threshold set before measuring was 16 B; it is not met,
+    so recording every edge in the WAL stays;
+  - the audit: 65 + n + L (115 B for L = 42), plus 18 B of framing when
+    the edge is a write of its own. Against about 1.1 B for a compacted
+    sample, the audit grows faster than the compacted data once about
+    0.85% of samples are edges: about 85 series of 10 000 flapping on
+    every sample. That trigger is met by arithmetic for a noisy fleet, so
+    audit retention or summarising is a requirement of the chunked audit,
+    not an option.
 - The explorer reads PENDING and RESOLVING from facts: lanes, durations and
   near-misses. The marble fold becomes its differential oracle.
 
 ## The audit side
 
-Each recorded decision is audited too, since the audit holds every domain event except raw samples and definitions:
+Each recorded decision is audited too, since the audit holds every domain
+event except raw samples and definitions:
 
-- **A lifecycle edge (`SeriesPhaseChanged`)** becomes a `PhaseEntry`, audit kind 13. There is one layout for every edge. An edge that opens no window writes HAS_WINDOW 0 with SINCE 0 and COUNT 0, and any other value is refused. The series is written once, in its cause (the sample's labels, or the dropped series), and never repeated in the entry.
-- **An alert change (`AlertChanged`)** is audited as the same kind-0 `TransitionEntry` that an `AlertTransition` produces for the same decision, byte for byte. Readers of the audit see one kind of transition whichever path produced it.
-- **Order at one source LSN:** by identity ascending, as the string `check@version` (see "Two orders for one sample's decisions"). Within one identity, its phase entries come first, then its transitions. So the audit tells why a series moved before it tells what the alert did.
+- **A lifecycle edge (`SeriesPhaseChanged`)** becomes a `PhaseEntry`,
+  audit kind 13. There is one layout for every edge. An edge that opens no
+  window writes HAS_WINDOW 0 with SINCE 0 and COUNT 0, and any other value
+  is refused. The series is written once, in its cause (the sample's
+  labels, or the dropped series), and never repeated in the entry.
+- **An alert change (`AlertChanged`)** is audited as the same kind-0
+  `TransitionEntry` that an `AlertTransition` produces for the same
+  decision, byte for byte. Readers of the audit see one kind of transition
+  whichever path produced it.
+- **Order at one source LSN:** by identity ascending, as the string
+  `check@version`, the WAL's order too (see "One order for one sample's
+  decisions"). Within one identity, its phase entries come first, then its
+  transitions. So the audit tells why a series moved before it tells what
+  the alert did.
 
-Options for the alert change were a new kind (two kinds for one meaning in the audit), or this reuse. Decided: reuse, because the audit's language already names it.
+Options for the alert change were a new kind (two kinds for one meaning in
+the audit), or this reuse. Decided: reuse, because the audit's language
+already names it.
