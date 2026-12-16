@@ -277,14 +277,21 @@ Decided with it:
 - Decided: `all_firing` and `any_firing` join the operator registry, as
   planned. Each names two or more checks by name and version, in order
   and with no two equal, and gives 1 or 0 per key; a named check that
-  has recorded no change yet gives no value. A check over one of them
+  has never evaluated the key gives no value. A check over one of them
   still has one condition (`above 0.5`). The options rejected were a
   second condition inside a definition (`and`, `or` between thresholds),
   which ends "one check, one condition, one phase machine", and
   operators over streams, which need a boolean kind of stream. Nesting
-  goes through a named check. No exclusive or and no `not` for now: both
-  need to know whether a check that has decided nothing is OK. Cost:
-  `any_firing` says nothing until every named check has changed once.
+  goes through a named check. No exclusive or and no `not` for now.
+- Decided with it: a check is OK for a key from the first sample it
+  evaluated for that key, and has no state only for a key it has never
+  evaluated. The options rejected were no value until the check's alert
+  has changed once (then "any of a, b" says nothing while `a` fires and
+  `b` has never fired) and a new fact for a check's first OK. The state
+  needs no fact: it follows from the samples in the log, and a reader is
+  evaluated after the check it reads. The operator that reads one check
+  reads the same way. Cost: a reader has one kind of arrival that is not
+  a decision. This makes `not` well defined; it still stays out.
 - Decided with it: detection is separate from notification. Every check
   writes its alert changes. Every check also declares a severity, which
   is required and has no default: one of `critical`, `warning`, `info`

@@ -490,8 +490,9 @@ A check processes one event as an ordered list of **steps**:
 2. **One arrival step for each fact the check reads at this event**, in
    this order: the event itself, when a leaf of the tree reads it (a
    sample, a delivery fact, the end of a key); then each decision that a
-   check it depends on made at this event, in the order those decisions
-   were made (Section 6.4).
+   check it depends on made at this event, and each first evaluation of
+   a group by such a check (Section 9.11), in the order they happened
+   (Section 6.4).
 
 Most events give a check one step or none. A step is one pass over the
 tree, **leaves first**: a node is evaluated after all its inputs. In one
@@ -532,7 +533,8 @@ the **check graph**.
 - A decision that a check makes at an event is delivered to the checks
   that read it **at the same event**, before the next event of the log is
   evaluated: each is one arrival step of the reader (Section 6.3), in the
-  order the decisions were made. Its time is that of Section 5.6.
+  order the decisions were made. Its time is that of Section 5.6. The
+  first evaluation of a group (Section 9.11) is delivered the same way.
 
 The case `decision-topological` in Section 9.12 shows this order event by
 event.
@@ -2458,6 +2460,16 @@ delivered. They share these rules:
   (GRG0401, GRG0403), and the check graph MUST stay acyclic (GRG0402).
 - The output's key schema is the named check's `independent_by` (the
   empty list when it has none): a key is one of its alerts.
+- **A check is OK for a group from the first time it evaluates it.** A
+  check **evaluates** a group when its phase machine takes an update
+  with a value for a key of that group. Before a check has evaluated a
+  group, a reader has no state for it. From the first evaluation the
+  reader sees, the state is the alert's: OK, or FIRING. So "this check
+  is not firing" needs no fact of its own: it follows from the samples
+  in the log, and a replay derives it at the same event. A reader is
+  evaluated after the check it reads (Section 6.4), so it sees the
+  state as it is after the same event. `decision`, `all_firing` and
+  `any_firing` read this way; `delivery` reads delivery facts only.
 - These leaves take no matcher: a fact is selected by the alert it is
   about.
 
@@ -2488,9 +2500,20 @@ key's previous update, an update caused at time `x` carries
 `max(p, x)`. An alert's changes are not ordered in time (Section 5.6),
 so the maximum is what keeps this stream's time from going back.
 
-**On arrival** of an `AlertChanged` of the named identity for group `g`,
-at the decision's time `t` (Section 5.6): to FIRING, emit
-`(g, max(p, t), 1.0)`; to OK, emit `(g, max(p, t), 0.0)`.
+**On arrival**, for group `g` of the named identity:
+
+- its **first evaluation** of `g` that this node sees (Section 9.11), at
+  the time `t` of the update the named check evaluated: emit
+  `(g, t, 0.0)` when the alert is OK after that update, and
+  `(g, t, 1.0)` when it is FIRING. An `AlertChanged` made by that same
+  update is not a second arrival;
+- any other `AlertChanged` for `g`, at the decision's time `t` (Section
+  5.6): to FIRING, emit `(g, max(p, t), 1.0)`; to OK, emit
+  `(g, max(p, t), 0.0)`.
+
+So the stream has a `0` for an alert that has never fired, from the
+first sample its check saw, and a condition `below 0.5` over it can
+hold.
 
 **On time advance** to `T` on its clock: for each key whose alert is
 FIRING, emit `(g, max(p, T), 1.0)`. This is what lets a duration
@@ -2507,7 +2530,10 @@ State bound: 2 cells per key.
 
 **Evidence.** `inputs`: the `AlertChanged` fact, as a row with its LSN,
 `check`, `version`, `group` and state; on time advance, the fact that
-last changed the alert.
+last changed the alert. For a first evaluation that changed no alert,
+the row is the update the named check evaluated, as that check's own
+evidence gives it (for a check over `select`, the sample row), with
+`check`, `version`, `group` and the state OK.
 
 **Errors.** GRG0401, GRG0402, GRG0403.
 
@@ -2669,12 +2695,15 @@ value:                   5   7   6   7.5   .     .
 queue_deep.out:          5   12  13  13.5  .     7.5
 queue_deep.phase:        OK  OK  OK  FIRE  FIRE  OK
 queue_deep.notify:       .   .   .   ●     .     ○
-queue_deep_long.out:     .   .   .   1     1     1>0
+queue_deep_long.out:     0   .   .   1     1     1>0
 queue_deep_long.count:   .   .   .   1     2     .
 queue_deep_long.phase:   OK  OK  OK  PEND  PEND  OK
 queue_deep_long.notify:  .   .   .   .     .     ●>○
 ```
 
+- Column 1: `queue_deep` evaluates its one group for the first time and
+  stays OK, so `queue_deep_long` reads a 0. Columns 2 and 3 change no
+  alert and are no first evaluation: nothing arrives.
 - Column 5: at the watermark of 30 neither contribution is stale (15 s
   and 10 s old), so `queue_deep` emits nothing. `queue_deep_long` has a
   time-advance step: its alert is FIRING, so it emits 1 at 30 s, 10 s
@@ -2815,33 +2844,40 @@ schema and that clock; the value is `0.0` or `1.0`.
 output is one group, and each named check has at most one alert for it.
 There is no matching of one alert against many.
 
-**State of a named check for a key** is what its last `AlertChanged`
-for that group said: FIRING, OK, or **nothing yet** when the check has
-recorded no change for that group since this check started.
+**State of a named check for a key** (Section 9.11): **never
+evaluated**, until the first time this node sees the check evaluate
+that group; from then on OK or FIRING, the state of the check's alert
+for the group. It never returns to never evaluated while this check
+lives.
 
 **The value** for a key:
 
 | | `all_firing` | `any_firing` |
 |---|---|---|
-| some named check has nothing yet | `none` | `none` |
+| some named check has never evaluated the key | `none` | `none` |
 | otherwise | `1.0` when every one is FIRING, else `0.0` | `1.0` when at least one is FIRING, else `0.0` |
 
-A check with nothing yet for the key gives no value, not `0`: the rule
-of a missing side of a join (Section 9.5), and `none` never moves a
-phase (Section 4.6). The first row holds for `any_firing` too, even
-when another named check is FIRING: an alert that has never changed has
-no fact in the log that says it is OK, and this operator reads facts
-(Appendix A.19).
+A check that has never evaluated the key gives no value, not `0`: the
+rule of a missing side of a join (Section 9.5), and `none` never moves a
+phase (Section 4.6). A check that has evaluated it and never fired is
+OK. So `any_firing` fires with the first side that fires, once every
+named check has seen a sample for the key (Appendix A.19).
 
 Every update below is stamped by Section 5.4: with `p` the time of the
 key's previous update, an update caused at time `x` carries `max(p, x)`.
 
-**On arrival** of an `AlertChanged` of one of the named identities for
-group `g`, at the decision's time `t` (Section 5.6): that check's state
-for `g` becomes FIRING or OK; emit `(g, max(p, t), value)`, the value
-of the table above, `none` included. When two named checks change at
-one event, each change is its own arrival step, in the order the
-decisions were made (Section 6.3).
+**On arrival**, for group `g` and one of the named identities:
+
+- its **first evaluation** of `g` that this node sees, at the time `t`
+  of the update the named check evaluated: that check's state for `g`
+  becomes OK or FIRING, as its alert is after that update. An
+  `AlertChanged` made by that same update is not a second arrival;
+- any other `AlertChanged` for `g`, at the decision's time `t` (Section
+  5.6): that check's state for `g` becomes FIRING or OK.
+
+Either way, emit `(g, max(p, t), value)`, the value of the table above,
+`none` included. When two named checks arrive at one event, each is its
+own arrival step, in the order they happened (Section 6.3).
 
 **On time advance** to `T` on its clock: for each key whose value is
 `1.0`, emit `(g, max(p, T), 1.0)`, as `decision` does, so a duration
@@ -2851,7 +2887,7 @@ debounce over it can run out.
 
 | Field | Meaning | Cells |
 |---|---|---|
-| `s` | for each reference of `checks`, in the list's order: `1` FIRING, `0` OK, `none` nothing yet | 1 per reference |
+| `s` | for each reference of `checks`, in the list's order: `1` FIRING, `0` OK, `none` never evaluated | 1 per reference |
 | `t` | the time of the key's last update | 1 |
 
 State bound: `n + 1` cells per key, with `n` the number of references:
@@ -2860,11 +2896,20 @@ at most 9.
 A key does not end while the check that reads it lives, as for
 `decision` (Section 6.6).
 
-**Evidence.** `inputs`: one row per reference, in the list's order: the
-`AlertChanged` fact that last changed that check's alert for the group,
-as a row with its LSN, `check`, `version`, `group` and state; or, for a
-check with nothing yet, a claim with `"value": null`. Added member
-`missing`: `[]`, or the names of the checks with nothing yet.
+**Evidence.** `inputs`: one row per reference, in the list's order:
+
+- for a check whose alert has changed: the `AlertChanged` fact that last
+  changed it for the group, as a row with its LSN, `check`, `version`,
+  `group` and state;
+- for a check that is OK and has never changed: the update of its first
+  evaluation, the one that created the key's state, as that check's own
+  evidence gives it (for a check over `select`, the sample row), with
+  `check`, `version`, `group` and the state OK;
+- for a check that has never evaluated the key: a claim with
+  `"value": null`.
+
+Added member `missing`: `[]`, or the names of the checks that have never
+evaluated the key.
 
 **Errors.** GRG0208: `checks` has fewer than 2 or more than 8
 references, is not in ascending order, or holds two equal references.
@@ -2944,7 +2989,7 @@ spelling to hash, and the same list the other way round is refused
 ```
 
 **All.** `c` is a CPU, `q` the one instance of a queue. At column 1
-`cpu_hot` fires, and `queue_deep` has decided nothing yet: no value,
+`cpu_hot` fires, and `queue_deep` has seen no sample yet: no value,
 and no phase moves. At column 2 `queue_deep` fires too. At column 4 it
 resolves, and one side going OK resolves the whole.
 
@@ -2967,20 +3012,21 @@ hot_and_deep.notify:  .     ●     .     ○     ●
 <!-- case: all-firing-resolves-with-one-side-steps; trace: all-firing-resolves-with-one-side; node: hot_and_deep#/input -->
 | # | event | state before | state after | emits |
 |---|---|---|---|---|
-| 1 | `cpu_hot` fires at 0; `queue_deep` has nothing yet | - | s=[1 none], t=0 | none |
+| 1 | `cpu_hot` fires at 0; `queue_deep` has never been evaluated | - | s=[1 none], t=0 | none |
 | 2 | `queue_deep` fires at 5: both FIRING | s=[1 none], t=0 | s=[1 1], t=5 | 1 |
 | 3 | watermark 10: time advance, the value is 1 | s=[1 1], t=5 | s=[1 1], t=10 | 1 |
 | 4 | `queue_deep` resolves at 15 | s=[1 1], t=10 | s=[1 0], t=15 | 0 |
 | 5 | `queue_deep` fires at 30 | s=[1 0], t=15 | s=[1 1], t=30 | 1 |
 
 **Any.** The same two checks. At column 1 `cpu_hot` is FIRING, and
-still `any_firing` has no value, because `queue_deep` has nothing yet.
-At column 2 `queue_deep` sees a value under its threshold: it stays OK,
-which is no change, so it still records nothing. Only at column 3 does
-`hot_or_deep` have a value. At column 4 one side resolves and the other
-still fires; at column 5 neither does.
+`any_firing` has no value: `queue_deep` has seen no sample. At column 2
+`queue_deep` evaluates its first sample and stays OK. That is no
+`AlertChanged`, but it is its first evaluation: both sides now have a
+state, one of them FIRING, and `hot_or_deep` fires with the first side.
+At column 3 the second side fires too, at column 4 it resolves, and the
+value stays 1. At column 5 neither fires.
 
-<!-- case: any-firing-waits-for-every-side; requires: canonical-form, select, sum, any_firing; of: tree-cpu-hot, tree-queue-deep, tree-hot-or-deep -->
+<!-- case: any-firing-fires-with-first-side; requires: canonical-form, select, sum, any_firing; of: tree-cpu-hot, tree-queue-deep, tree-hot-or-deep -->
 ```marble-planned
 def c:               __name__=cpu_usage host=a
 def q:               __name__=queue_depth service=api instance=1
@@ -2991,10 +3037,19 @@ cpu_hot.phase:       FIRE  FIRE  FIRE  FIRE  OK
 cpu_hot.notify:      ●     .     .     .     ○
 queue_deep.phase:    OK    OK    FIRE  OK    OK
 queue_deep.notify:   .     .     ●     ○     .
-hot_or_deep.out:     none  .     1     1     0
-hot_or_deep.phase:   OK    OK    FIRE  FIRE  OK
-hot_or_deep.notify:  .     .     ●     .     ○
+hot_or_deep.out:     none  1     1     1     0
+hot_or_deep.phase:   OK    FIRE  FIRE  FIRE  OK
+hot_or_deep.notify:  .     ●     .     .     ○
 ```
+
+<!-- case: any-firing-fires-with-first-side-steps; trace: any-firing-fires-with-first-side; node: hot_or_deep#/input -->
+| # | event | state before | state after | emits |
+|---|---|---|---|---|
+| 1 | `cpu_hot` fires at 0; `queue_deep` has never been evaluated | - | s=[1 none], t=0 | none |
+| 2 | `queue_deep` evaluates 12 at 5, its first sample: OK | s=[1 none], t=0 | s=[1 0], t=5 | 1 |
+| 3 | `queue_deep` fires at 15 | s=[1 0], t=5 | s=[1 1], t=15 | 1 |
+| 4 | `queue_deep` resolves at 20 | s=[1 1], t=15 | s=[1 0], t=20 | 1 |
+| 5 | `cpu_hot` resolves at 30 | s=[1 0], t=20 | s=[0 0], t=30 | 0 |
 
 ## 10. The condition and the phase machine
 
@@ -5591,12 +5646,12 @@ The corpus at this draft:
 |---|---|
 | executable marble diagrams | 11 |
 | planned marble diagrams | 23 |
-| step tables | 10 |
+| step tables | 11 |
 | canonical trees | 21 |
 | refusals | 36 |
 | warnings | 3 |
 | compiler sources | 5 |
-| all | 109 |
+| all | 110 |
 
 ### 18.3. Marble diagrams
 
@@ -6656,7 +6711,7 @@ much of the language changes if the answer is different.
 - **Decided** (2026-12-16). Two operators, `all_firing` and
   `any_firing`, over check references only; two or more, in order, no
   two equal; `1` or `0` per key; keys joined one to one; a named check
-  with nothing yet for the key gives `none`; the condition is
+  that has never evaluated the key gives `none`; the condition is
   `above 0.5`.
 - **Nesting goes through named checks.** "a and (b or c)" is two checks:
   `b_or_c`, and `all_firing(a, b_or_c)`. The arguments are never nodes.
@@ -6683,25 +6738,33 @@ much of the language changes if the answer is different.
   for the double notification is reserved: a check over `all_firing` or
   `any_firing` that reads a check that is not `silent` (GRG0604, Section
   13.6).
-- **No exclusive or, and no `not`,** for now. Both need a value for "is
-  not firing", and an alert that has never changed has no fact that says
-  it is OK: whether a check is OK at its start, or unknown, is the
-  question to answer first. `not` over `none` would otherwise fire for
-  a check that has decided nothing.
-- **Open: the same question, already visible.** With "nothing yet" as
-  `none`, `any_firing(a, b)` says nothing while `a` fires and `b` has
-  never changed (the case `any-firing-waits-for-every-side`), and
-  `all_firing` waits the same way, harmlessly. Options: (a) as decided,
-  `none` until every named check has recorded a change; (b) a check is
-  OK from its start for these operators, so `any_firing` fires with the
-  first side; (c) every check records its first OK as a fact. (b) and
-  (c) also open the way to `not`.
+- **A check is OK from its first evaluation of a key** (decided
+  2026-12-16). The options were: (a) no value until every named check
+  has recorded a change of its alert, under which `any_firing(a, b)`
+  says nothing while `a` fires and `b` has never fired; (b) a check is
+  OK for a key from the first sample it evaluated for it, and has no
+  value only for a key it has never evaluated (chosen); (c) every check
+  records its first OK as a fact. (b) needs no new fact: the state
+  follows from the samples in the log, and a reader sees it after the
+  same event, by the topological order. Cost: a reader has an arrival
+  that is not a decision, the first evaluation of a group (Sections 6.3,
+  9.11). `decision` reads the same way, so one check read through
+  `decision` and several read through these operators agree.
+- **No exclusive or, and no `not`,** for now. The decision above makes
+  `not` well defined: "not firing" is OK, which has a meaning from the
+  first evaluation, and never evaluated stays `none`. It stays out all
+  the same, until a use needs it.
 - **This draft's numbers and choices.** At most 8 references (as `by`
   and `on`); one new code, GRG0208, for the rules of the list; a named
   check's key schema is compared with the first's (GRG0302); on time
   advance the node emits only while its value is `1`, as `decision`
-  does.
-- **What it changes.** Sections 9.14, 10.1, 13.3 and 13.6.
+  does. A named check's state, once it has one, never returns to never
+  evaluated, even when the keys of the group are dropped: the alert is
+  then OK. A check that starts knows nothing of what a named check
+  evaluated before; it has a state for it from that check's next
+  evaluation (Section 6.7).
+- **What it changes.** Sections 6.3, 9.11, 9.12, 9.14, 10.1, 13.3 and
+  13.6.
 
 ## Appendix B: Rationale
 
