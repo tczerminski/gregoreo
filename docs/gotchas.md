@@ -956,7 +956,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   phone's picture. A tick never rounds its value (it is its gridline's),
   so the step coarsens instead. Two forms on one axis (`899m` beside
   `0.9`, `9000` beside `10k`) read as two units. The exact value is in the dot's title
-  and the readout.
+  and the point's label.
 - **Where:** `round_ticks` in `gregoreo/application/svg.py`.
 
 ### An open alert's line can stop mid-chart
@@ -1734,3 +1734,15 @@ test here, and to the Rust port, which is tested against this version.
   are.
 - **Where:** `gregoreo/infrastructure/static/shard.css` (`.rows.alerts`),
   `tests/test_page_boxes.py`.
+
+### The point nearest the pointer is nearest on the screen, not by x
+
+- **What happens:** the chart's line is decimated to the plot's pixel
+  columns, and a column keeps up to four points (its first, last, lowest
+  and highest). Picked by x alone, a pointer on any of them showed the
+  column's earliest; `static/chart.js` picks the nearest by screen
+  distance, x scaled to the box's width and y in px.
+- **Why it is surprising:** with one point per column, x alone is right,
+  and a test aiming at a vertex's x only passes.
+- **Where:** `readout` in `gregoreo/infrastructure/static/chart.js`;
+  `tests/test_chart_js.py` aims at a vertex's x and y.

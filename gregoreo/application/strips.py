@@ -96,7 +96,7 @@ def when(at: int | None, clock: str | None) -> str:
     """A time as its title says it: ISO time and its clock, or that it has none."""
     if at is None:
         return "no time of its own (no clock)"
-    return f"{iso_time(at)} ({clock} clock, {at} ms)"
+    return f"{iso_time(at)} ({clock} clock)"
 
 
 def _fact_title(row: dict, what: str) -> str:
@@ -472,7 +472,7 @@ def _marks(evidence: dict, facts: list[tuple[int, dict]], decisions: dict[int, i
 
 def _input_text(sample: dict) -> str:
     labels = ",".join(f'{k}="{v}"' for k, v in sample["labels"].items())
-    return f"{{{labels}}} = {sample['value']} at {sample['timestamp']}"
+    return f"{{{labels}}} = {sample['value']} at {iso_time(sample['timestamp'])}"
 
 
 # A check's history, by LSN.

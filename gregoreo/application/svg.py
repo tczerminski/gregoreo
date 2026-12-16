@@ -10,7 +10,7 @@ know them.
 """
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from gregoreo.application.chart_text import (
@@ -178,6 +178,7 @@ def chart_svg(
     *,
     thresholds: Sequence[tuple[int, int, float, str]] = (),
     markers: Sequence[tuple[int, float, str, str]] = (),
+    decisions: Mapping[int, str] | None = None,
     shade: tuple[int, int] | None = None,
     ident: str = "chart",
     open_end: bool = False,
@@ -189,7 +190,9 @@ def chart_svg(
     version that has a recorded threshold, over the time it held, each
     labelled `> value`. `markers`: (timestamp, value, state, title)
     decisions, a dot each in its state's colour and its word
-    (`DECISION_WORDS`) beside it. `shade`: (from, to), the time the alert fired.
+    (`DECISION_WORDS`) beside it. `decisions`: by a marker's timestamp, what
+    the readout's label says of its decision (its transition, LSN and
+    cause). `shade`: (from, to), the time the alert fired.
     Every point is placed by data time on [start, end), the axis the strip
     under it shares (strips.py, `plot_x`). `ident` names the chart's title
     element and its hatch (a page with two layouts of one chart gives each
@@ -201,8 +204,10 @@ def chart_svg(
     (`data-start`, `data-end`, data time, ms) and its width
     (`data-layout-width`), and each series line the time and the value of
     every vertex it draws (`data-t`, `data-v`, in the order of its
-    `points`): the script shows what the server wrote, and computes
-    nothing. It is focusable (`tabindex`), so the keyboard reaches it.
+    `points`) and its series (`data-series`), and each decision's marker
+    its time and its words (`data-t`, `data-decision`): the script shows
+    what the server wrote, and computes nothing but where to put it. It is
+    focusable (`tabindex`), so the keyboard reaches it.
     """
     start, end = window["start"], window["end"]
     runs, skipped = finite_runs(window["points"])
@@ -280,6 +285,9 @@ def chart_svg(
             f' x2="{px(x1)}" y2="{px(y(value))}"'
             f' stroke="{RED}" stroke-dasharray="4 3"/></g>'
         )
+    # The series' selector on each of its lines, for the readout's label (a
+    # chart with no series named, as in a bare window, says `{}`).
+    named = esc(_labels_text(window.get("series") or {}))
     for run in runs:
         kept = decimate(run, max(int(right - left), 1), start, end)
         line = " ".join(f"{px(x(t))},{px(y(v))}" for t, v in kept)
@@ -287,8 +295,9 @@ def chart_svg(
         said = " ".join(repr(v) for _, v in kept)
         plot.append(
             f'<polyline class="series" fill="none" stroke="{LINE}" stroke-width="1.5"'
-            f' points="{line}" data-t="{times}" data-v="{said}"/>'
+            f' points="{line}" data-t="{times}" data-v="{said}" data-series="{named}"/>'
         )
+    said_of = decisions or {}
     for t, value, state, title in markers:
         colour = STATE_COLOURS.get(state, TEXT)
         word = DECISION_WORDS[state]
@@ -311,7 +320,8 @@ def chart_svg(
                 )
                 break
         marks.append(
-            f'<g class="marker"><title>{esc(title)}</title>'
+            f'<g class="marker" data-t="{t}" data-decision="{esc(said_of.get(t, ""))}">'
+            f"<title>{esc(title)}</title>"
             f'<circle cx="{at(x(t))}" cy="{px(y(value))}" r="3.5" fill="{colour}"'
             f' stroke="{BACKGROUND}"/>{label}</g>'
         )
@@ -339,15 +349,20 @@ def chart_svg(
             f"{esc(window['note'])}</text>"
         )
     # The readout's marks, empty and out of sight until a pointer or the
-    # keyboard picks a point (static/chart.js fills them). The crosshair is
-    # on the plot, in its units, where chart.js moves it to a vertex's x.
+    # keyboard picks a point (static/chart.js places and fills them). The
+    # crosshair is on the plot, in its units, where chart.js moves it to a
+    # vertex's x; the dot and the label are at the page's size (a share of
+    # the width, as every dot and word here), the label haloed in the
+    # panel's colour so it reads over the lines it lies on.
     plot.append(
         f'<g class="readout"><line data-crosshair="" x1="{px(left)}" y1="{px(top)}"'
         f' x2="{px(left)}" y2="{px(bottom)}" stroke="{TEXT}" stroke-dasharray="2 2"/></g>'
     )
     marks.append(
-        f'<g class="readout"><text data-readout="" x="{at(right)}" y="{px(top + 10)}"'
-        f' fill="{TEXT}" text-anchor="end"></text></g>'
+        f'<g class="readout"><circle data-readout-dot="" cx="{at(left)}" cy="{px(top)}" r="4"'
+        f' fill="{LINE}" stroke="{BACKGROUND}"/><text data-readout-label="" x="{at(left)}"'
+        f' y="{px(top)}" fill="{TEXT}" stroke="{PANEL}" stroke-width="3"'
+        f' paint-order="stroke"></text></g>'
     )
     return (
         f'<svg class="chart" width="100%" height="{height}" data-start="{start}"'
@@ -529,7 +544,8 @@ def _chart_title(window: dict, skipped: int) -> str:
     named = "no series" if series is None else _labels_text(series)
     count = len(window["points"])
     gaps = f", {skipped} not finite (gaps)" if skipped else ""
-    return f"{named}: {count} samples in data time [{window['start']}, {window['end']}){gaps}"
+    span = f"[{iso_time(window['start'])}, {iso_time(window['end'])})"
+    return f"{named}: {count} samples in data time {span}{gaps}"
 
 
 def _labels_text(labels: dict) -> str:

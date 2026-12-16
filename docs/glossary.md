@@ -787,6 +787,14 @@ placed at its failing sample's time, or at the place before it when that is
 later (never back along the axis), and its title names that sample.
 → `application/strips.py`
 
+**Point readout (`static/chart.js`, `[data-readout-dot]`,
+`[data-readout-label]`).** What the alert page's chart shows at the point
+pointed at or picked by the arrow keys: a dot on it in its series' colour
+and a label beside it, inside the chart and off the dot, saying its series
+(`data-series`), value and moment in the zone chosen, and at a decision's
+sample its transition, cause and LSN (the marker's `data-decision`).
+→ [ADR 0045](adr/0045-query-process-and-explain.md), "The chart's point readout"
+
 **Posted item (`Writer.post`).** Work queued to the writer thread from any
 thread, run in order between batches. How compaction's slices and commit
 reach the log without a lock. Never refused for a full queue; dropped once
@@ -1237,4 +1245,4 @@ each time again in the zone chosen, local by default, a local time labelled
 by its offset at that moment (`UTC+01:00`), the other zone in its tooltip.
 The choice is kept in localStorage (`gregoreo.zone`; only `utc` means UTC).
 The chart's axis ticks (`data-said`), its zone line (`data-zone-at`) and
-its readout follow it. → [ADR 0055](adr/0055-times-in-the-readers-zone.md)
+its point readout follow it. → [ADR 0055](adr/0055-times-in-the-readers-zone.md)

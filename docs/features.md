@@ -585,7 +585,9 @@ there is no authentication.
   ending with the LSN of the fact it states), a chart in data time with
   each decision's word at its dot (FIRED, RESOLVED) and each decision's
   time on a tick of its time axis (close times share one), dated where
-  the day changes, a time strip of versions, states and events, the check's machine around each edge as a marble diagram, and
+  the day changes, a dot and a label at the point pointed at (or picked
+  by the arrow keys) saying its series, value and moment, and at a
+  decision its transition, LSN and cause, a time strip of versions, states and events, the check's machine around each edge as a marble diagram, and
   its episode timeline beside the definitions of the versions it ran
   under. An open alert's page shows "newer facts · reload" once a fact of
   its episode lands. Every page is headed by its path (`status › check ›
@@ -594,6 +596,7 @@ there is no authentication.
   fit. Every time is said in the reader's zone, labelled (`11:40:00
   UTC+01:00 data`), or in UTC by a `local | UTC` toggle that is kept, the
   other zone in its tooltip; with no script the page says UTC, labelled.
+  No text or tooltip says a moment as the epoch's milliseconds.
   htmx and its SSE extension are vendored and pinned by sha256; the page
   runs no inline script and no eval.
 - **The API**, the same answers as JSON: `/api/shard`, `/api/checks/{name}`,

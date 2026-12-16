@@ -620,7 +620,7 @@ Options for the page:
   timeline page that a delta made stale, marks a row a delta changed
   for a moment, and on an open episode's page shows the newer facts
   indicator. The alert page's (`static/chart.js`) shows the chart's
-  readout and replays the marble diagram, from what the server wrote.
+  point readout and replays the marble diagram, from what the server wrote.
 
 Options for the stream were polling each section every 2 s (every client
 asks whether anything changed or not, up to 2 s late), WebSocket (two-way,
@@ -1058,6 +1058,42 @@ the page's size.
   shrinking the text (unreadable on a phone). The cost: a chart may show
   its threshold without its label, and words a second apart (a flap on a
   phone) may show fewer words than dots.
+
+### The chart's point readout: a dot and a label at the point
+
+Decided: a point pointed at, or picked by the arrow keys, gets a dot on
+it in its series' colour and a label beside it that says the series
+(`temp{host="e"}`), the value and the moment in the zone chosen, its day
+first where the chart's window spans more than one day there; at a
+decision's sample, also its transition, cause and LSN (`OK → FIRING
+(sample) · LSN 7246`). It replaced a text pinned at the plot's top-right
+corner, far from the point, and the decision marker's `<title>`, which a
+reader waited a second for, only exactly on the dot.
+
+- **The server says it, the script places it.** Each series line carries
+  its selector (`data-series`), each vertex its x and y (`points`), time
+  and value; each decision's marker its time and words (`data-t`,
+  `data-decision`). `static/chart.js` picks the point nearest the pointer
+  on the screen (by x alone it picked the earliest of the up to four
+  points one pixel column keeps), writes the label as text and sets only
+  SVG attributes (the CSP allows no inline style). The moment comes from
+  `static/zone.js`, which announces a switch (`gregoreo:zone`), so a
+  label shown is said again without a reload.
+- **Placed, not drawn over.** The label goes right of the dot and above
+  it, flips left near the right edge and below near the top, wraps a long
+  selector to the chart's width (a monospace advance per character), and
+  is centred above or below the dot only when neither side holds it. It
+  stays inside the chart and never covers its dot. The dot and the label
+  are at the page's size (a share of the width), as every word and dot
+  of the chart; the label is haloed in the panel's colour.
+- **No moment as epoch milliseconds.** The marker's title said "data
+  clock, 1734000480000 ms"; every title, the strips' and the fact rows'
+  included, now says ISO UTC and its clock.
+- Options were a native `<title>` per vertex (a delay, no phone), an HTML
+  tooltip over the chart (a second layout to keep in the plot, and
+  positioned by inline style the CSP refuses) or this. The cost: the
+  placement is the script's arithmetic over measured text, held by the
+  browser tests at every width rather than by the server's own layout.
 
 ### How it is measured: only what transfers
 

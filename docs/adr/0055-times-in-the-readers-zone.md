@@ -54,8 +54,9 @@ Two constraints come from the pages as ADR 0045 built them:
 - **The chart follows the toggle.** Each axis tick carries `data-said`,
   the time its label says, and the script writes each label again by the
   server's rule in the chosen zone, the date where that zone's day
-  changes. The hover readout (`static/chart.js`) asks the script for the
-  time, so either may load first; alone, it says UTC. A page whose h1
+  changes. The chart's point label (`static/chart.js`) asks the script for
+  the time and the day, so either may load first; alone, it says UTC. A
+  switch is announced (`gregoreo:zone`), and a label shown is said again. A page whose h1
   says 11:40 local while its axis says 10:40 for the same FIRED would
   tell two stories.
 - **The server reserves the room.** A label gains a date where the chosen

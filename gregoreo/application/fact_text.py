@@ -206,5 +206,8 @@ def title(row: dict) -> str:
     where = ""
     if "position" in row:
         where = f" · audit.log offset {row['position']['offset']} index {row['position']['index']}"
-    clock = "no time of its own" if row["at"] is None else f"{row['clock']} clock, {row['at']} ms"
+    # The moment as a moment (ISO UTC), never the epoch's milliseconds: a
+    # chart marker's title said "data clock, 1734000480000 ms".
+    at = row["at"]
+    clock = "no time of its own" if at is None else f"{iso_time(at)} {row['clock']} clock"
     return f"LSN {row['lsn']}{where} · {clock}"

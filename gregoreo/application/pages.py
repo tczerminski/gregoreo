@@ -140,7 +140,8 @@ def fitted(evidence: Json, chart: Json, newest: int | None = None) -> tuple[int,
 
 def _chart_marks(evidence: Json, end: int):
     """The chart's threshold lines (per version band, when its definition
-    records one) and its decision dots (inputs with a finite value)."""
+    records one), its decision dots (inputs with a finite value) and, by
+    each dot's time, what the readout's label says of its decision."""
     facts = placed(evidence)
     thresholds = []
     for band in version_spans(evidence, facts, end):
@@ -150,16 +151,27 @@ def _chart_marks(evidence: Json, end: int):
             thresholds.append(
                 (band.start, band.end, float(value), f"{band.kind}: threshold {value}")
             )
-    markers = [
-        (s["timestamp"], float(s["value"]), row["to"], f"{title(row)} · {words(row)}")
+    decided = [
+        (s, row)
         for _, row in facts
         if row["kind"] == "transition"
         for s in row["inputs"]
         if isinstance(s["value"], int | float)
     ]
+    markers = [
+        (s["timestamp"], float(s["value"]), row["to"], f"{title(row)} · {words(row)}")
+        for s, row in decided
+    ]
+    # The label's decision line: the transition, its fact and its cause, as
+    # the fact's own row says them (an arrow drawn, not typed).
+    decisions = {
+        s["timestamp"]: f"{row['from'].upper()} → {row['to'].upper()} ({row['cause']})"
+        f" · LSN {row['lsn']}"
+        for s, row in decided
+    }
     closed = evidence["closed"]
     until = end if closed is None or closed["clock"] != "data" else closed["at"]
-    return thresholds, markers, (evidence["opened"]["at"], until)
+    return thresholds, markers, decisions, (evidence["opened"]["at"], until)
 
 
 def _charts(evidence: Json, chart: Json, start: int, end: int) -> str:
@@ -167,8 +179,8 @@ def _charts(evidence: Json, chart: Json, start: int, end: int) -> str:
     shows one): one picture scaled to a phone has unreadable text."""
     window = {**chart, "start": start, "end": end}
     window["points"] = [p for p in chart["points"] if start <= p[0] < end]
-    thresholds, markers, shade = _chart_marks(evidence, end)
-    marks = {"thresholds": thresholds, "markers": markers, "shade": shade}
+    thresholds, markers, decisions, shade = _chart_marks(evidence, end)
+    marks = {"thresholds": thresholds, "markers": markers, "decisions": decisions, "shade": shade}
     marks["open_end"] = evidence["closed"] is None
     wide = chart_svg(window, CHART_WIDTH, CHART_HEIGHT, ident="chart-wide", **marks)
     narrow = chart_svg(window, PHONE_WIDTH, PHONE_HEIGHT, ident="chart-narrow", **marks)

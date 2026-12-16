@@ -18,8 +18,10 @@
 //   it stands for, in the other zone (the server reserved room for any
 //   zone's labels, application/chart_text.py);
 // - the axis' zone (`[data-zone-at]`), the zone's label at that moment;
-// - the readout, through `gregoreoZone.moment`, which static/chart.js asks
-//   whenever it writes one (so either script may load first).
+// - the chart's point label, through `gregoreoZone.moment` and `.day`, which
+//   static/chart.js asks whenever it writes one (so either script may load
+//   first); a switch is announced (`gregoreo:zone` on the document), so a
+//   label shown is said again at once.
 //
 // A local zone's label is its offset at that moment (`UTC+01:00`, and
 // `UTC+02:00` in summer), from Date's own offset for the moment: one zone
@@ -71,6 +73,10 @@
     return at.time + " " + at.label;
   }
 
+  function day(ms) {
+    return said(ms, chosen).day;
+  }
+
   function sayMoment(time) {
     const ms = Date.parse(time.getAttribute("datetime"));
     const text = Array.from(time.childNodes).filter((n) => n.nodeType === 3).pop();
@@ -116,7 +122,7 @@
     }
   }
 
-  window.gregoreoZone = { moment };
+  window.gregoreoZone = { moment, day };
 
   const group = document.querySelector('[role="group"].zone');
   group.removeAttribute("hidden");
@@ -132,6 +138,7 @@
     }
     press(group);
     say(document);
+    document.dispatchEvent(new CustomEvent("gregoreo:zone"));
   });
   document.addEventListener("htmx:load", (event) => say(event.detail.elt));
   say(document);
