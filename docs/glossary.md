@@ -33,6 +33,16 @@ replay makes the same ones again. One kind of *notification*.
 → [ADR 0028](adr/0028-a-check-is-one-alert.md),
 [`checks/base.py`](../gregoreo/domain/checks/base.py)
 
+**`all_firing` (planned).** An *operator* of the check language over two
+or more named checks: `1` while every one's alert is firing, else `0`,
+per key. Its arguments are check references (a name and a version),
+never streams, in order and with no two equal, so the check's identity
+does not depend on the order an author wrote them in. A named check that
+has recorded no change yet for the key gives *no value*. A check over it
+has one condition, `above 0.5`. See *`any_firing`*.
+→ [docs/check-language.md](check-language.md), Section 9.14;
+[ADR 0057](adr/0057-the-check-language-standard.md)
+
 **Anchoring (audit, planned).** Keeping the newest audit chunk's hash
 where the process that writes the audit cannot change it: in the WAL as a
 fact recorded through `ingest`, in cold storage under object lock, or
@@ -44,6 +54,15 @@ that nobody rewrote all of them; an anchor does. Which of these is open.
 than once (after a crash, or a failed round), never lost. Receivers
 deduplicate on `(check, version, group, lsn)`. Not exactly-once.
 → [ADR 0006](adr/0006-at-least-once-delivery.md)
+
+**`any_firing` (planned).** As *`all_firing`*, with `1` while at least
+one named check's alert is firing. It too gives *no value* until every
+named check has recorded a change for the key. Nesting ("a and (b or
+c)") goes through a named check; that check writes its own
+`AlertChanged`, and whether it notifies is declared outside its
+identity, never inferred from being read.
+→ [docs/check-language.md](check-language.md), Section 9.14 and
+Appendix A.19; [ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Audit chunk (planned).** A closed, immutable piece of the audit log whose
 header carries the hash of the chunk before it, as a segment carries

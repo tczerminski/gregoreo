@@ -516,7 +516,8 @@ fact that ended it.
 
 ### 6.4. Checks that read other checks
 
-A check that contains a `decision` or a `delivery` operator **depends on**
+A check that contains a `decision`, a `delivery`, an `all_firing` or an
+`any_firing` operator **depends on**
 the check that operator names. The dependencies of a tenant's checks form
 the **check graph**.
 
@@ -586,8 +587,8 @@ not an end: an aggregation that loses one of several contributions
 emits its new aggregate (Section 9.3), and a join that loses one side
 emits `none` (Section 9.5). Its time is that of Section 5.4.
 
-A key of `decision` or `delivery` does not end while the check that reads
-it lives (Appendix A.11).
+A key of `decision`, `delivery`, `all_firing` or `any_firing` does not
+end while the check that reads it lives (Appendix A.11).
 
 ### 6.7. Start, warm-up and replay
 
@@ -672,7 +673,8 @@ A node is a JSON object with:
 
 The nodes of a definition form a tree: every input is written in place,
 and no node is shared or referred to by name. A check refers to another
-check only through `decision` and `delivery`.
+check only through `decision`, `delivery`, `all_firing` and
+`any_firing`.
 
 ```abnf
 definition = object            ; the keys of Section 7.1
@@ -2443,9 +2445,10 @@ Column 3: the key is exactly 30 s silent, which is not longer than
 
 ### 9.11. Event inputs
 
-`select` reads samples. Two more leaves read facts, so a check can be
-about what other checks decided and about what was delivered. They share
-these rules:
+`select` reads samples. Two more leaves (and `all_firing` and
+`any_firing`, which name several checks, Section 9.14) read facts, so a
+check can be about what other checks decided and about what was
+delivered. They share these rules:
 
 - The node names a check of the same tenant by `check` (its name) and
   `check_version` (the 16 hexadecimal digits of its identity). Both are
@@ -2752,6 +2755,247 @@ stream on the `data` clock.
 
 **Example.** Section 19.4.
 
+### 9.14. `all_firing` and `any_firing`
+
+Several checks' alerts as one stream: `all_firing` is `1` while every
+named check's alert is FIRING, `any_firing` while at least one is. They
+are how a check says "and" and "or" (Section 10.1).
+
+Their arguments are checks, never streams: a node names two or more
+checks and has no input node. So the language needs no boolean kind of
+stream, and what is combined is always something that was decided and
+written to the log.
+
+**Syntax**
+
+```json
+{
+  "op": "all_firing",
+  "version": 1,
+  "checks": [
+    {
+      "check": "cpu_hot",
+      "check_version": "d988008189fba5c4"
+    },
+    {
+      "check": "queue_deep",
+      "check_version": "74b480986df0d016"
+    }
+  ]
+}
+```
+
+**Parameters**
+
+| Parameter | Type | Range |
+|---|---|---|
+| `checks` | a list of check references | 2 to 8 references, in ascending order, no two equal |
+
+A **check reference** is an object with exactly the members `check` (a
+check's name) and `check_version` (16 lowercase hexadecimal digits), as
+the two parameters of `decision` (Sections 9.11, 9.12).
+
+References are ordered by their canonical bytes (Section 7.4), compared
+byte by byte: in effect by name, then by version. The list MUST be in
+ascending order, and no two references may be equal. "All of a and b"
+and "all of b and a" are one meaning, so they have one spelling and one
+identity. As everywhere in the canonical form, the order is a rule of
+validation: an unsorted list is refused, not put in order (Section 7.4,
+rule 7). A front end that offers the spelling `all_firing(b, a)` writes
+the list sorted (Section 21).
+
+**Input and output.** No input node. Each named check gives a stream as
+`decision` does: its key schema is that check's `independent_by` (the
+empty list when it has none), and its clock that of the check's stream.
+Every named check MUST have the same key schema as the first of the
+list (GRG0302) and all the same clock (GRG0303). Output: that key
+schema and that clock; the value is `0.0` or `1.0`.
+
+**Keys join one to one**, as in `ratio` (Section 9.5): a key of the
+output is one group, and each named check has at most one alert for it.
+There is no matching of one alert against many.
+
+**State of a named check for a key** is what its last `AlertChanged`
+for that group said: FIRING, OK, or **nothing yet** when the check has
+recorded no change for that group since this check started.
+
+**The value** for a key:
+
+| | `all_firing` | `any_firing` |
+|---|---|---|
+| some named check has nothing yet | `none` | `none` |
+| otherwise | `1.0` when every one is FIRING, else `0.0` | `1.0` when at least one is FIRING, else `0.0` |
+
+A check with nothing yet for the key gives no value, not `0`: the rule
+of a missing side of a join (Section 9.5), and `none` never moves a
+phase (Section 4.6). The first row holds for `any_firing` too, even
+when another named check is FIRING: an alert that has never changed has
+no fact in the log that says it is OK, and this operator reads facts
+(Appendix A.19).
+
+Every update below is stamped by Section 5.4: with `p` the time of the
+key's previous update, an update caused at time `x` carries `max(p, x)`.
+
+**On arrival** of an `AlertChanged` of one of the named identities for
+group `g`, at the decision's time `t` (Section 5.6): that check's state
+for `g` becomes FIRING or OK; emit `(g, max(p, t), value)`, the value
+of the table above, `none` included. When two named checks change at
+one event, each change is its own arrival step, in the order the
+decisions were made (Section 6.3).
+
+**On time advance** to `T` on its clock: for each key whose value is
+`1.0`, emit `(g, max(p, T), 1.0)`, as `decision` does, so a duration
+debounce over it can run out.
+
+**State**
+
+| Field | Meaning | Cells |
+|---|---|---|
+| `s` | for each reference of `checks`, in the list's order: `1` FIRING, `0` OK, `none` nothing yet | 1 per reference |
+| `t` | the time of the key's last update | 1 |
+
+State bound: `n + 1` cells per key, with `n` the number of references:
+at most 9.
+
+A key does not end while the check that reads it lives, as for
+`decision` (Section 6.6).
+
+**Evidence.** `inputs`: one row per reference, in the list's order: the
+`AlertChanged` fact that last changed that check's alert for the group,
+as a row with its LSN, `check`, `version`, `group` and state; or, for a
+check with nothing yet, a claim with `"value": null`. Added member
+`missing`: `[]`, or the names of the checks with nothing yet.
+
+**Errors.** GRG0208: `checks` has fewer than 2 or more than 8
+references, is not in ascending order, or holds two equal references.
+GRG0401, GRG0402, GRG0403, for each reference, as for `decision`.
+GRG0302: a named check whose key schema is not that of the first.
+GRG0303: named checks on different clocks.
+
+**Example.** `cpu_hot` (Section 9.12) and `queue_deep` (Section 9.3)
+both report one alert, so both have the key `[]`, and both run on the
+`data` clock.
+
+<!-- case: tree-hot-and-deep; requires: canonical-form, select, sum, all_firing -->
+```tree
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "hot_and_deep",
+    "input": {
+      "op": "all_firing",
+      "version": 1,
+      "checks": [
+        {
+          "check": "cpu_hot",
+          "check_version": "d988008189fba5c4"
+        },
+        {
+          "check": "queue_deep",
+          "check_version": "74b480986df0d016"
+        }
+      ]
+    },
+    "direction": "above",
+    "threshold": 0.5,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "identity": "hot_and_deep@7b286e9011e6349b"
+}
+```
+
+The identity does not depend on the order in which an author names the
+two checks: `cpu_hot` sorts before `queue_deep`, there is no second
+spelling to hash, and the same list the other way round is refused
+(`refuse-all-firing-unsorted`, Section 13.5).
+
+<!-- case: tree-hot-or-deep; requires: canonical-form, select, sum, any_firing -->
+```tree
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "hot_or_deep",
+    "input": {
+      "op": "any_firing",
+      "version": 1,
+      "checks": [
+        {
+          "check": "cpu_hot",
+          "check_version": "d988008189fba5c4"
+        },
+        {
+          "check": "queue_deep",
+          "check_version": "74b480986df0d016"
+        }
+      ]
+    },
+    "direction": "above",
+    "threshold": 0.5,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "identity": "hot_or_deep@a34cfc52e67c7a54"
+}
+```
+
+**All.** `c` is a CPU, `q` the one instance of a queue. At column 1
+`cpu_hot` fires, and `queue_deep` has decided nothing yet: no value,
+and no phase moves. At column 2 `queue_deep` fires too. At column 4 it
+resolves, and one side going OK resolves the whole.
+
+<!-- case: all-firing-resolves-with-one-side; requires: canonical-form, select, sum, all_firing; of: tree-cpu-hot, tree-queue-deep, tree-hot-and-deep -->
+```marble-planned
+def c:                __name__=cpu_usage host=a
+def q:                __name__=queue_depth service=api instance=1
+t:                    0     5     10    15    30
+series:               c     q     WM    q     q
+value:                0.95  14    .     12    15
+cpu_hot.phase:        FIRE  FIRE  FIRE  FIRE  FIRE
+cpu_hot.notify:       ●     .     .     .     .
+queue_deep.phase:     OK    FIRE  FIRE  OK    FIRE
+queue_deep.notify:    .     ●     .     ○     ●
+hot_and_deep.out:     none  1     1     0     1
+hot_and_deep.phase:   OK    FIRE  FIRE  OK    FIRE
+hot_and_deep.notify:  .     ●     .     ○     ●
+```
+
+<!-- case: all-firing-resolves-with-one-side-steps; trace: all-firing-resolves-with-one-side; node: hot_and_deep#/input -->
+| # | event | state before | state after | emits |
+|---|---|---|---|---|
+| 1 | `cpu_hot` fires at 0; `queue_deep` has nothing yet | - | s=[1 none], t=0 | none |
+| 2 | `queue_deep` fires at 5: both FIRING | s=[1 none], t=0 | s=[1 1], t=5 | 1 |
+| 3 | watermark 10: time advance, the value is 1 | s=[1 1], t=5 | s=[1 1], t=10 | 1 |
+| 4 | `queue_deep` resolves at 15 | s=[1 1], t=10 | s=[1 0], t=15 | 0 |
+| 5 | `queue_deep` fires at 30 | s=[1 0], t=15 | s=[1 1], t=30 | 1 |
+
+**Any.** The same two checks. At column 1 `cpu_hot` is FIRING, and
+still `any_firing` has no value, because `queue_deep` has nothing yet.
+At column 2 `queue_deep` sees a value under its threshold: it stays OK,
+which is no change, so it still records nothing. Only at column 3 does
+`hot_or_deep` have a value. At column 4 one side resolves and the other
+still fires; at column 5 neither does.
+
+<!-- case: any-firing-waits-for-every-side; requires: canonical-form, select, sum, any_firing; of: tree-cpu-hot, tree-queue-deep, tree-hot-or-deep -->
+```marble-planned
+def c:               __name__=cpu_usage host=a
+def q:               __name__=queue_depth service=api instance=1
+t:                   0     5     15    20    30
+series:              c     q     q     q     c
+value:               0.95  12    14    12    0.2
+cpu_hot.phase:       FIRE  FIRE  FIRE  FIRE  OK
+cpu_hot.notify:      ●     .     .     .     ○
+queue_deep.phase:    OK    OK    FIRE  OK    OK
+queue_deep.notify:   .     .     ●     ○     .
+hot_or_deep.out:     none  .     1     1     0
+hot_or_deep.phase:   OK    OK    FIRE  FIRE  OK
+hot_or_deep.notify:  .     .     ●     .     ○
+```
+
 ## 10. The condition and the phase machine
 
 ### 10.1. One condition, one machine
@@ -2761,6 +3005,13 @@ with a threshold, and the result drives the `threshold` phase machine, one
 instance per key of the root stream. A check has exactly one condition.
 There is no `and`, `or` or second threshold in a definition: a second
 condition is a second check.
+
+`all_firing` and `any_firing` (Section 9.14) do not change that. A check
+over one of them still has one tree, one root stream and one condition:
+the root is `1` or `0`, and the condition is `above 0.5`, which a front
+end writes for the author. The "and" is an operator over what other
+checks decided, each with its own one condition; it is not a second
+condition in this one.
 
 ### 10.2. The condition
 
@@ -3071,7 +3322,8 @@ checked with any SHA-256 tool, without gregoreo.
 
 ### 11.2. References carry the version
 
-A node that names another check (`decision`, `delivery`) holds that
+A node that names another check (`decision`, `delivery`, and each
+reference of `all_firing` and `any_firing`) holds that
 check's version in `check_version`, and the version is part of the bytes
 that are hashed. So a change of a check changes the identity of every
 check that reads it, transitively: an identity covers everything that can
@@ -3143,6 +3395,7 @@ and by `ingest` alike.
 | a debounce count | 1 to 4294967295 | decided | GRG0203 |
 | a duration | 1 to 9223372036854775807 ms | decided | GRG0202 |
 | `by`, `on` | 0 to 8 names, each at most 255 UTF-8 bytes | proposed | GRG0205 |
+| `checks` of `all_firing`, `any_firing` | 2 to 8 references | proposed | GRG0208 |
 | members of a matcher | 1 to 30 | proposed | GRG0206 |
 | values of an `in` set | 2 to 64, each at most 255 UTF-8 bytes | proposed | GRG0206 |
 | samples of a window (`samples`, `max_samples`) | at most 4096 | proposed | GRG0203 |
@@ -3203,6 +3456,7 @@ time):
 | `absent` | 1 |
 | `decision` | 2 |
 | `delivery` | 3 |
+| `all_firing`, `any_firing` | `n + 1`, `n` the number of references |
 
 `N` is `samples` of a count window, or `max_samples` of a duration
 window.
@@ -3365,8 +3619,9 @@ definitions (a config), the pointer starts with the definition's index:
 | GRG0205 | error | a list of label names that is unsorted, repeats a name, is too long, or names a label never stored |
 | GRG0206 | error | a matcher that is empty or too large, or an `in` set that is unsorted, repeats a value, has fewer than 2 or too many values, or a label never stored |
 | GRG0207 | error | a parameter outside its domain |
+| GRG0208 | error | a list of check references that is too short or too long, is unsorted, or repeats a reference |
 | GRG0301 | error | a label name the input's key schema lacks |
-| GRG0302 | error | a side of a join whose key schema is not `on` |
+| GRG0302 | error | a side of a join whose key schema is not `on`; a check named by `all_firing` or `any_firing` whose key schema is not the first's |
 | GRG0303 | error | streams on different clocks in one operator |
 | GRG0401 | error | a reference to a check the config does not have |
 | GRG0402 | error | a cycle in the check graph |
@@ -3380,6 +3635,7 @@ definitions (a config), the pointer starts with the definition's index:
 | GRG0601 | warning | `increase` or `rate` over an aggregation |
 | GRG0602 | warning | a count debounce on a stream driven by time advance |
 | GRG0603 | warning | a condition that can never hold |
+| GRG0604 | warning | planned, reported by no stage yet: an `all_firing` or `any_firing` that reads a check which notifies on its own, so one cause notifies twice |
 | GRG0701 | warning | a matcher that matches no series (data-aware) |
 | GRG0702 | warning | a duration window that `max_samples` truncated in the data read (data-aware) |
 | GRG0703 | info | the estimated state of a check (data-aware) |
@@ -3406,16 +3662,18 @@ every pointer starts with the definition's index in the list.
 | GRG0205 | the list, for a rule about the list (not sorted, too many names, empty where one is required); the element, for a rule about one name (the second of two equal names, a name too long, a label never stored) |
 | GRG0206 | the matcher, when it is empty or has too many members; the member, for a label never stored or a value that is empty or too long; the `in` list, when it is not sorted or has too few or too many values; the element, for the second of two equal values or a value that is empty or too long |
 | GRG0301 | the element of `by`, `on` or `independent_by` that names the label |
-| GRG0302 | the side: the `numerator` or `denominator` node |
+| GRG0208 | the list, when it is not in ascending order or has too few or too many references; the element, for the second of two equal references |
+| GRG0302 | the side: the `numerator` or `denominator` node; in `checks`, each reference whose check has a key schema other than that of the first reference's check |
 | GRG0303 | the operator node whose inputs differ |
 | GRG0401 | the referring node's `check` |
-| GRG0402 | the `check` of one reference: among the checks on the cycle, the one whose name comes first (code points), and in it the first reference into the cycle, in the order `input`, `numerator`, `denominator` |
+| GRG0402 | the `check` of one reference: among the checks on the cycle, the one whose name comes first (code points), and in it the first reference into the cycle, in the order `input`, `numerator`, `denominator`, and the references of one `checks` list in the list's order |
 | GRG0403 | the referring node's `check_version` |
 | GRG0404 | the `name` of every definition after the first with that name, in list order |
 | GRG0501 | each node at depth one more than the limit |
 | GRG0601 | the `increase` or `rate` node |
 | GRG0602 | `/debounce` or `/resolve_debounce` |
 | GRG0603 | `/threshold` |
+| GRG0604 | the reference's `check` |
 | GRG0701 | the matcher |
 | GRG0702 | the window |
 | GRG0703 | the whole definition |
@@ -3459,11 +3717,11 @@ refused is not called a reference to nothing.
      number and is a negative-zero token (in place of GRG0103, whatever
      the kind of number). All that apply to one object are reported
      together. An object that is not a definition or a node (a window,
-     a debounce, a matcher) has only this part.
+     a debounce, a matcher, a check reference) has only this part.
 
    An object with any diagnostic of this stage is **failed**: nothing
    inside it is validated. The objects beside it are.
-4. **Values.** GRG0202 to GRG0207 for the members of every object, all
+4. **Values.** GRG0202 to GRG0208 for the members of every object, all
    that apply.
 5. **The graph,** over the whole config: GRG0404; GRG0401 for a
    reference to a name the config lacks; GRG0402 once for each cycle;
@@ -3476,10 +3734,10 @@ refused is not called a reference to nothing.
    stages before it settled; it needs no key schema and no clock.
 6. **Kinds.** GRG0301, GRG0302 and GRG0303, with key schemas and clocks
    computed leaves first, the checks in topological order (Section 6.4).
-   The graph stage comes first because a `decision` or a `delivery` node
-   takes its key schema and its clock from the check it names (Section
-   9.11): after that stage, every reference has exactly one target, and
-   no cycle.
+   The graph stage comes first because a `decision`, a `delivery`, an
+   `all_firing` or an `any_firing` node takes its key schema and its
+   clock from the checks it names (Sections 9.11, 9.14): after that
+   stage, every reference has exactly one target, and no cycle.
 
    A node with a diagnostic of this stage has no key schema and no
    clock, and what would need them is **not checked**:
@@ -3487,10 +3745,10 @@ refused is not called a reference to nothing.
      this stage;
    - the `independent_by` of a definition (which is not a node) is
      checked only when no node of its tree has one;
-   - a `decision` or a `delivery` node is checked, and has a key schema
-     and a clock, only when the definition it names has no diagnostic of
-     this stage; otherwise it counts as a node with one, though none is
-     reported at it.
+   - a `decision`, a `delivery`, an `all_firing` or an `any_firing`
+     node is checked, and has a key schema and a clock, only when no
+     definition it names has a diagnostic of this stage; otherwise it
+     counts as a node with one, though none is reported at it.
 
    So one mistake of kind gives one diagnostic, at the lowest node where
    the kinds do not fit, and nothing above it or reading it adds
@@ -4179,6 +4437,162 @@ whether its sides fit. The config has exactly one diagnostic:
 }
 ```
 
+`all_firing` and `any_firing` take at least two checks. One check alone
+is `decision`:
+
+<!-- case: refuse-all-firing-of-one-check; requires: canonical-form, all_firing -->
+```refuse
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "hot_alone",
+    "input": {
+      "op": "all_firing",
+      "version": 1,
+      "checks": [
+        {
+          "check": "cpu_hot",
+          "check_version": "d988008189fba5c4"
+        }
+      ]
+    },
+    "direction": "above",
+    "threshold": 0.5,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0208",
+  "pointer": "/input/checks"
+}
+```
+
+The same check twice; the second is the one reported:
+
+<!-- case: refuse-all-firing-duplicate; requires: canonical-form, all_firing -->
+```refuse
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "hot_and_hot",
+    "input": {
+      "op": "all_firing",
+      "version": 1,
+      "checks": [
+        {
+          "check": "cpu_hot",
+          "check_version": "d988008189fba5c4"
+        },
+        {
+          "check": "cpu_hot",
+          "check_version": "d988008189fba5c4"
+        }
+      ]
+    },
+    "direction": "above",
+    "threshold": 0.5,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0208",
+  "pointer": "/input/checks/1"
+}
+```
+
+`tree-hot-and-deep` (Section 9.14) with its two checks the other way
+round. The list is not sorted for its author, so there is no second
+spelling of that check, and no second identity:
+
+<!-- case: refuse-all-firing-unsorted; requires: canonical-form, all_firing -->
+```refuse
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "hot_and_deep",
+    "input": {
+      "op": "all_firing",
+      "version": 1,
+      "checks": [
+        {
+          "check": "queue_deep",
+          "check_version": "74b480986df0d016"
+        },
+        {
+          "check": "cpu_hot",
+          "check_version": "d988008189fba5c4"
+        }
+      ]
+    },
+    "direction": "above",
+    "threshold": 0.5,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0208",
+  "pointer": "/input/checks"
+}
+```
+
+One of two named checks is not in the config. The values stage is
+clean (two references, in order), and the graph stage reports the
+reference:
+
+<!-- case: refuse-any-firing-unknown-check; requires: canonical-form, select, any_firing -->
+```refuse
+{
+  "definitions": [
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "cpu_hot",
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "cpu_usage"
+        }
+      },
+      "direction": "above",
+      "threshold": 0.9,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    },
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "hot_or_full",
+      "input": {
+        "op": "any_firing",
+        "version": 1,
+        "checks": [
+          {
+            "check": "cpu_hot",
+            "check_version": "d988008189fba5c4"
+          },
+          {
+            "check": "disk_full",
+            "check_version": "0000000000000000"
+          }
+        ]
+      },
+      "direction": "above",
+      "threshold": 0.5,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    }
+  ],
+  "code": "GRG0401",
+  "pointer": "/1/input/checks/1/check"
+}
+```
+
 A check that reads itself:
 
 <!-- case: refuse-check-reads-itself; requires: canonical-form, decision -->
@@ -4598,7 +5012,7 @@ when:
 
 | The node's `op` | It is driven by time advance |
 |---|---|
-| `absent`, `decision`, `delivery` | always |
+| `absent`, `decision`, `delivery`, `all_firing`, `any_firing` | always |
 | `select` | never |
 | `ratio` | when its `numerator` or its `denominator` is |
 | any other | when its `input` is |
@@ -4611,12 +5025,25 @@ time advance that makes a contribution stale.
 | The root's `op` | `direction` `"above"` and | `direction` `"below"` and |
 |---|---|---|
 | `count_over`, with a window of `N` (`samples`, or `max_samples`) | `threshold >= N` | `threshold <= 0` |
-| `absent`, `decision` | `threshold >= 1` | `threshold <= 0` |
+| `absent`, `decision`, `all_firing`, `any_firing` | `threshold >= 1` | `threshold <= 0` |
 | `count` | | `threshold <= 1` |
 | `delivery` | | `threshold <= 0` |
 
 Each row follows from the values the operator can emit: `0` to `N`,
 `0` or `1`, `1` and up, `0` and up.
+
+**GRG0604** is planned and has no trigger yet: no implementation of
+this version reports it. It is for an `all_firing` or `any_firing` that
+names a check which notifies on its own, so that one cause sends two
+notifications. Its message will read "`<check>` notifies on its own; an
+alert of `<this check>` will notify a second time". Whether a check
+notifies is declared outside its definition (Appendix A.19), and that
+declaration does not exist yet. Until it does, every check notifies, so
+the trigger would hold for every such node, `tree-hot-and-deep`
+included, and a warning that is always there says nothing. For the same
+reason it has no case: a case would have to state the declaration. The
+code is reserved here so that the number is not given to something
+else.
 
 Each case below is a definition that is accepted, with the warning it
 MUST carry. Every `tree` case of this document is a case of the
@@ -5048,6 +5475,8 @@ added, or its version raised, only by a change of this document.
 | `absent` | operator | 1 | planned | Section 9.10 | |
 | `decision` | operator | 1 | planned | Section 9.12 | |
 | `delivery` | operator | 1 | planned | Section 9.13 | |
+| `all_firing` | operator | 1 | planned | Section 9.14 | |
+| `any_firing` | operator | 1 | planned | Section 9.14 | |
 
 The Status cell is exactly `planned` or `implemented`; anything to add
 is in Notes. An entry is `implemented` when the Python reference has it
@@ -5162,13 +5591,13 @@ The corpus at this draft:
 | Kind | Cases |
 |---|---|
 | executable marble diagrams | 11 |
-| planned marble diagrams | 21 |
-| step tables | 9 |
-| canonical trees | 19 |
-| refusals | 32 |
+| planned marble diagrams | 23 |
+| step tables | 10 |
+| canonical trees | 21 |
+| refusals | 36 |
 | warnings | 3 |
 | compiler sources | 5 |
-| all | 100 |
+| all | 109 |
 
 ### 18.3. Marble diagrams
 
@@ -5909,7 +6338,9 @@ standard, and nothing it produces is trusted by `ingest` (Section 7.5).
 
 - **Config files** use readable spellings that have one meaning each: a
   duration as `"5m"`, a debounce as `3` or `"30s"`, a reference by check
-  name alone, operator versions left out. The compiler writes the
+  name alone, operator versions left out, `all_firing(a, b)` for a
+  check over that node. The compiler writes the list of an `all_firing`
+  in order and its condition (`above 0.5`), the
   integers, the current versions and each `check_version`.
 - **A template** is a definition with typed parameters: a label name, a
   label value, a number, a duration, a count, or one of a listed set of
@@ -6099,7 +6530,7 @@ much of the language changes if the answer is different.
 - **Recommendation.** Keep `decision` and `delivery` as written until a
   second use needs more; decide the acknowledgement fact with the
   `deliver` process.
-- **What it changes.** Sections 4.4, 6.6, 9.11 to 9.13 and 19.4.
+- **What it changes.** Sections 4.4, 6.6, 9.11 to 9.14 and 19.4.
 
 ### A.12. Evidence
 
@@ -6205,6 +6636,11 @@ much of the language changes if the answer is different.
   out.
 - **Recommendation.** (a) now. (b) when the config file language is
   designed, as cases added beside these.
+- **A source spelling lowers one to one.** A front end's
+  `all_firing(a, b)` and `any_firing(a, b)` each become exactly one node
+  of Section 9.14, with the references in order and the condition
+  `above 0.5`; nothing is expanded into several checks. Under option (b)
+  that lowering is specified here.
 - **Also this draft's.** The size limit (GRG0504) is measured on the
   compiler's output, not on the source, so a source with much whitespace
   is not refused for it. A limit on the size of a source is then the
@@ -6215,6 +6651,47 @@ much of the language changes if the answer is different.
   (Sections 7.6, 18.5). The other reading, the warnings stage left
   out as well, would take the warning cases away from the compiler.
 - **What it changes.** Sections 7.6, 18.1 and 18.5.
+
+### A.19. Combining checks: `all_firing` and `any_firing`
+
+- **Decided** (2026-12-16). Two operators, `all_firing` and
+  `any_firing`, over check references only; two or more, in order, no
+  two equal; `1` or `0` per key; keys joined one to one; a named check
+  with nothing yet for the key gives `none`; the condition is
+  `above 0.5`.
+- **Nesting goes through named checks.** "a and (b or c)" is two checks:
+  `b_or_c`, and `all_firing(a, b_or_c)`. The arguments are never nodes.
+  The intermediate check is a check like any other.
+- **Detection is separate from notification** (decided 2026-12-16).
+  Every check writes `AlertChanged`, an intermediate one included: the
+  checks that read it, and the explanation of a decision, need the fact.
+  Whether a check notifies is declared explicitly, outside the check's
+  identity: it is not in the definition that is hashed, it is loaded as
+  a fact of the log, and it will belong to routing. The default is that
+  a check notifies. It is never inferred from references: a check does
+  not go quiet because another check reads it. This document covers
+  detection only; the declaration has its own decision record to come.
+  A warning for the double notification is reserved (GRG0604, Section
+  13.6).
+- **No exclusive or, and no `not`,** for now. Both need a value for "is
+  not firing", and an alert that has never changed has no fact that says
+  it is OK: whether a check is OK at its start, or unknown, is the
+  question to answer first. `not` over `none` would otherwise fire for
+  a check that has decided nothing.
+- **Open: the same question, already visible.** With "nothing yet" as
+  `none`, `any_firing(a, b)` says nothing while `a` fires and `b` has
+  never changed (the case `any-firing-waits-for-every-side`), and
+  `all_firing` waits the same way, harmlessly. Options: (a) as decided,
+  `none` until every named check has recorded a change; (b) a check is
+  OK from its start for these operators, so `any_firing` fires with the
+  first side; (c) every check records its first OK as a fact. (b) and
+  (c) also open the way to `not`.
+- **This draft's numbers and choices.** At most 8 references (as `by`
+  and `on`); one new code, GRG0208, for the rules of the list; a named
+  check's key schema is compared with the first's (GRG0302); on time
+  advance the node emits only while its value is `1`, as `decision`
+  does.
+- **What it changes.** Sections 9.14, 10.1, 13.3 and 13.6.
 
 ## Appendix B: Rationale
 

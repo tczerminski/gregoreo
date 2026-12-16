@@ -1,7 +1,8 @@
 # 57. The check language has a normative standard, and the standard is the test input
 
 - Status: Accepted; the standard itself is a draft; amended 2026-12-16:
-  five of the standard's open issues decided; two conformance targets
+  five of the standard's open issues decided; two conformance targets;
+  `all_firing` and `any_firing`
 - Date: 2026-12-16
 - Builds on: [0044](0044-the-check-language-and-the-config-compiler.md)
   (the check language and the config compiler, as direction),
@@ -270,3 +271,24 @@ Decided with it:
   schemas and clocks, a node above one that failed, or reading a check
   that failed, is not checked: it would need a schema or a clock that
   does not exist, and each implementation would invent its own.
+
+## Amendment (2026-12-16): checks are combined by two operators over check references
+
+- Decided: `all_firing` and `any_firing` join the operator registry, as
+  planned. Each names two or more checks by name and version, in order
+  and with no two equal, and gives 1 or 0 per key; a named check that
+  has recorded no change yet gives no value. A check over one of them
+  still has one condition (`above 0.5`). The options rejected were a
+  second condition inside a definition (`and`, `or` between thresholds),
+  which ends "one check, one condition, one phase machine", and
+  operators over streams, which need a boolean kind of stream. Nesting
+  goes through a named check. No exclusive or and no `not` for now: both
+  need to know whether a check that has decided nothing is OK. Cost:
+  `any_firing` says nothing until every named check has changed once.
+- Decided with it: detection is separate from notification. Every check
+  writes its alert changes. Whether a check notifies is declared
+  explicitly, outside the check's identity, as a fact of the log, and
+  will belong to routing; by default a check notifies, and it is never
+  inferred from another check reading it. The standard covers detection
+  only, and reserves a warning code for a check that reads one which
+  notifies on its own.
