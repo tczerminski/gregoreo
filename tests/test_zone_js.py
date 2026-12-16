@@ -498,13 +498,13 @@ def test_after_a_switch_the_axis_says_the_other_zone(board):  # noqa: F811
 def _readout(page: Node, steps_before: list, scripts, tz: str, storage=None) -> tuple[int, str]:
     svg = charts(page)[0]
     width = view_box(svg)[2]
-    x, _, t, _ = sorted(
+    x, y, t, _ = sorted(
         (p for line in series_lines(svg) for p in plotted(line)), key=lambda p: p[2]
     )[0]
     steps = [
         *steps_before,
-        ["pointer", ["svg.chart", 0], (x + 0.2) * SCALE],
-        ["query", "[data-readout]", ["svg.chart", 0]],
+        ["pointer", ["svg.chart", 0], (x + 0.2) * SCALE, y],
+        ["query", "[data-readout-label]", ["svg.chart", 0]],
     ]
     [[*_, answer]] = run(tz, scenario(body_of(page), steps, storage, width), scripts=scripts)
     return t, " ".join(words(a["text"]) for a in answer)

@@ -36,7 +36,8 @@
 // within it.
 //
 // Steps:
-//   ["pointer", target, clientX]  pointermove (bubbles) at clientX, clientY 0
+//   ["pointer", target, clientX, clientY?]  pointermove (bubbles) at clientX,
+//                                 clientY (0 when not given)
 //   ["leave", target]             pointerleave (does not bubble), then pointerout
 //   ["focus", target]             focus (does not bubble), then focusin
 //   ["blur", target]              blur, then focusout
@@ -91,7 +92,10 @@
 // compound selectors and the descendant and child combinators, closest,
 // matches, dataset, classList, textContent, children and parents,
 // createElementNS, appendChild, addEventListener with { once },
-// getBoundingClientRect, `hidden` (the attribute, reflected), matchMedia,
+// getBoundingClientRect, getComputedTextLength (a monospace advance of
+// 0.6 em per character, at the nearest `font-size`, 16 px where none is
+// set), `hidden` (the attribute, reflected), the Event and CustomEvent
+// constructors with dispatchEvent, matchMedia,
 // setTimeout, setInterval and requestAnimationFrame). `innerHTML`, `outerHTML` and `insertAdjacentHTML`
 // throw: the readout writes text, never markup. Attribute names are matched
 // without case, as the HTML parser lowers them (the server's `viewBox` is
@@ -500,6 +504,17 @@ class Element {
   dispatchEvent(event) {
     return dispatch(this, event, this.ownerDocument.defaultView);
   }
+  getComputedTextLength() {
+    let size = 16;
+    for (let el = this; el; el = el.parentNode) {
+      const said = el.getAttribute && el.getAttribute("font-size");
+      if (said) {
+        size = parseFloat(said);
+        break;
+      }
+    }
+    return this.textContent.length * 0.6 * size;
+  }
   getBoundingClientRect() {
     const r = this.ownerDocument._rect;
     return { left: 0, top: 0, x: 0, y: 0, width: r.width, height: r.height, right: r.width, bottom: r.height };
@@ -644,6 +659,15 @@ function run(source, scenario) {
     },
     getComputedStyle: () => ({}),
     Intl,
+    // `new Event(type, { bubbles })` and `new CustomEvent(type, { bubbles,
+    // detail })`: a script announcing a change of its own (a zone switched)
+    // to the others on the page, as a browser's constructors make them.
+    Event: function Event(type, init) {
+      return makeEvent(type, !!(init && init.bubbles));
+    },
+    CustomEvent: function CustomEvent(type, init) {
+      return makeEvent(type, !!(init && init.bubbles), { detail: init ? init.detail : null });
+    },
   };
   const stored = scenario.storage === null ? null : new Map(Object.entries(scenario.storage || {}));
   const storage = {
@@ -688,7 +712,7 @@ function run(source, scenario) {
   for (const step of scenario.steps) {
     const [kind, ...args] = step;
     if (kind === "pointer") {
-      dispatch(target(args[0]), makeEvent("pointermove", true, { clientX: args[1], clientY: 0, pointerType: "mouse" }), window);
+      dispatch(target(args[0]), makeEvent("pointermove", true, { clientX: args[1], clientY: args[2] || 0, pointerType: "mouse" }), window);
     } else if (kind === "leave") {
       const el = target(args[0]);
       dispatch(el, makeEvent("pointerleave", false, { pointerType: "mouse" }), window);

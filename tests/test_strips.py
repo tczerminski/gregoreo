@@ -282,7 +282,10 @@ def test_without_pending_facts_no_pending_segment_is_drawn(data):
 
 def test_when_says_the_clock_or_that_there_is_none():
     assert when(None, None) == "no time of its own (no clock)"
-    assert when(1_765_000_000_000, "wall") == "2025-12-06T05:46:40Z (wall clock, 1765000000000 ms)"
+    # The moment and its clock, never the epoch's milliseconds.
+    said = when(1_765_000_000_000, "wall")
+    assert said.startswith("2025-12-06T05:46:40Z") and "wall clock" in said, said
+    assert "1765000000000" not in said, said
 
 
 # A check's history, by LSN.

@@ -9,6 +9,7 @@
 //     "base": "http://127.0.0.1:<port>",
 //     "paths": ["/", "/checks/cpu", ...],
 //     "widths": [320, 375, 1440, 1920, 2560],
+//     "readout": {"/alerts/...": [<data time, ms>, ...]},
 //     "zones": [
 //       {
 //         "name": "utc",
@@ -36,7 +37,8 @@
 //     "crumbs": {"texts": [[top, bottom], ...], "room": true} or null,
 //     "columns": [{"list", "cells": {"<class>": [[left, width, content, ch, lines, em], ...]}}],
 //     "clipped": [{"what", "client", "scroll", "needs", "line"}],
-//     "advance": <the advance of "0" in the path, em>
+//     "advance": <the advance of "0" in the path, em>,
+//     "readout": [<per chart shown, what probeReadout found>] (paths asked)
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -254,6 +256,96 @@ function measure(slack) {
   return { overflows, overlaps, crumbs, columns, clipped, advance };
 }
 
+// The chart's point readout, probed as a reader uses it: for each time asked
+// (`ts`) that is a vertex of the chart shown at this width, a pointer moves
+// onto the vertex; then the keyboard (End, then ArrowLeft); then the
+// pointer leaves; at the last width, the zone toggle is pressed with a
+// point shown. What is read: the readout's dot (`[data-readout-dot]`) and
+// label (`[data-readout-label]`), where they are drawn, and the label's text.
+function probeReadout(ts, last) {
+  const rect = (el) => {
+    const r = el.getBoundingClientRect();
+    return [r.left, r.top, r.right, r.bottom];
+  };
+  const shown = (el) =>
+    el !== null && el.checkVisibility({ visibilityProperty: true }) &&
+    el.getClientRects().length > 0 && !(el.tagName.toLowerCase() === "text" && !el.textContent.trim());
+  const charts = [...document.querySelectorAll("svg.chart")].filter((svg) => svg.checkVisibility());
+  const out = [];
+  for (const svg of charts) {
+    const vertices = [];
+    for (const line of svg.querySelectorAll("polyline.series")) {
+      const ctm = line.getScreenCTM();
+      const times = line.getAttribute("data-t").split(" ").map(Number);
+      line.getAttribute("points").split(" ").forEach((pair, i) => {
+        const [x, y] = pair.split(",").map(Number);
+        const at = new DOMPoint(x, y).matrixTransform(ctm);
+        vertices.push({ t: times[i], x: at.x, y: at.y, stroke: getComputedStyle(line).stroke });
+      });
+    }
+    vertices.sort((a, b) => a.t - b.t);
+    const look = () => {
+      const dot = svg.querySelector("[data-readout-dot]");
+      const label = svg.querySelector("[data-readout-label]");
+      return {
+        dot: shown(dot) ? { rect: rect(dot), fill: getComputedStyle(dot).fill } : null,
+        label: shown(label)
+          ? {
+              rect: rect(label),
+              text: label.textContent,
+              lines: [...label.querySelectorAll("tspan")].map((span) => span.textContent),
+            }
+          : null,
+      };
+    };
+    const move = (v) =>
+      svg.dispatchEvent(
+        new PointerEvent("pointermove", { clientX: v.x, clientY: v.y, bubbles: true, pointerType: "mouse" }),
+      );
+    const hovers = [];
+    for (const t of ts) {
+      const v = vertices.find((w) => w.t === t);
+      if (!v) continue;
+      move(v);
+      hovers.push({ t, at: [v.x, v.y], stroke: v.stroke, ...look() });
+    }
+    const key = (name) => svg.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+    svg.focus();
+    key("End");
+    const end = look();
+    key("ArrowLeft");
+    const left = look();
+    const keyboard = {
+      end: { t: vertices[vertices.length - 1].t, ...end },
+      left: { t: vertices[Math.max(vertices.length - 2, 0)].t, ...left },
+    };
+    svg.blur();
+    move(vertices[0]);
+    svg.dispatchEvent(new PointerEvent("pointerleave", { bubbles: false }));
+    const left_ = look();
+    let switched = null;
+    if (last) {
+      move(vertices[0]);
+      const before = look();
+      const toggle = document.querySelector('[role="group"].zone button[aria-pressed="false"]');
+      if (toggle) toggle.click();
+      switched = { t: vertices[0].t, to: toggle ? toggle.value : null, before, after: look() };
+    }
+    out.push({
+      start: Number(svg.getAttribute("data-start")),
+      end: Number(svg.getAttribute("data-end")),
+      box: rect(svg),
+      corner: svg.querySelector("[data-readout]") !== null,
+      vertices: vertices.length,
+      hovers,
+      keyboard,
+      leave: left_,
+      switched,
+    });
+  }
+  return out;
+}
+
 function cdp(url) {
   const socket = new WebSocket(url);
   let next = 0;
@@ -378,7 +470,18 @@ async function main() {
             returnByValue: true,
           });
           if (exceptionDetails) throw new Error(JSON.stringify(exceptionDetails));
-          out.push({ path: at, zone: zone.name, width, ...result.value });
+          const measured = { path: at, zone: zone.name, width, ...result.value };
+          const ts = (input.readout || {})[at];
+          if (ts) {
+            const last = width === input.widths[input.widths.length - 1];
+            const probed = await send("Runtime.evaluate", {
+              expression: `(${probeReadout.toString()})(${JSON.stringify(ts)}, ${last})`,
+              returnByValue: true,
+            });
+            if (probed.exceptionDetails) throw new Error(JSON.stringify(probed.exceptionDetails));
+            measured.readout = probed.result.value;
+          }
+          out.push(measured);
         }
       }
       await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });

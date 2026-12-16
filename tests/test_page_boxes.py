@@ -55,18 +55,24 @@ macOS' Google Chrome), and is skipped without them:
 """
 
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import threading
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from gregoreo import open_live_shard
+from gregoreo.application.page_parts import alert_href
 from gregoreo.infrastructure.query_http import Reply, respond
 from tests.board_store import D, E, Pager, board_config, board_store, minute, patient, slow
+from tests.board_tools import tree
 from tests.explain_store import WALL, NanBuggy, hot, warm
 from tests.stores import open_disk_store
 from tests.test_status_board import Board
@@ -174,9 +180,40 @@ def vary(data: Path, written: dict) -> None:
             written[labels["host"]].append((at, value))
 
 
+def hovered(html: str, evidence: dict, written: dict) -> list[int]:
+    """The data times the readout is probed at on an alert page: its chart's
+    first and last vertex (the left and right edges), its highest sample
+    (the top edge) and every decision's sample (a marker's point)."""
+    chart = next(n for n in tree(html).walk() if n.tag == "svg" and "chart" in n.classes())
+    times = [
+        int(t)
+        for line in chart.walk()
+        if line.tag == "polyline"
+        for t in line.attrs["data-t"].split()
+    ]
+    samples = dict(written[evidence["group"]["host"]])
+    finite = [t for t in times if math.isfinite(samples[t])]
+    highest = max(finite, key=lambda t: samples[t])
+    decided = [t for t in decisions(evidence) if t in times]
+    return sorted({times[0], times[-1], highest, *decided})
+
+
+def decisions(evidence: dict) -> dict[int, dict]:
+    """Each decision's transition fact, by the data time of its sample."""
+    return {
+        sample["timestamp"]: fact
+        for fact in evidence["facts"]
+        if fact["kind"] == "transition"
+        for sample in fact["inputs"]
+        if isinstance(sample["value"], int | float) and math.isfinite(sample["value"])
+    }
+
+
 @pytest.fixture(scope="module")
-def laid_out(tmp_path_factory) -> list[dict]:
-    """Every page's measures at every width in both zones."""
+def run(tmp_path_factory) -> dict:
+    """Every page's measures at every width in every view (`measured`), the
+    board's samples as written (`written`, by host) and each alert page's
+    evidence (`evidence`, by path), as the query API answers it."""
     data = tmp_path_factory.mktemp("boxes") / "data"
     status: list = []
     written = board_store(data, status)
@@ -193,6 +230,16 @@ def laid_out(tmp_path_factory) -> list[dict]:
             if p.count("/") > 2:
                 alerts.setdefault(p.split("/")[2], p)
         paths = ["/", *checks, *alerts.values()]
+        evidence = {}
+        for alert in board.alerts:
+            found = alert["evidence"]
+            href = alert_href(alert["check"], found["group_key"], found["opened"]["lsn"])
+            if href in alerts.values():
+                evidence[href] = found
+        assert len(evidence) == len(alerts), (sorted(evidence), alerts)
+        readout = {
+            path: hovered(board.by_path[path], found, written) for path, found in evidence.items()
+        }
         server = serve(live)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -206,6 +253,7 @@ def laid_out(tmp_path_factory) -> list[dict]:
                         "paths": paths,
                         "widths": list(WIDTHS),
                         "zones": list(ZONES),
+                        "readout": readout,
                     }
                 ),
                 capture_output=True,
@@ -221,7 +269,13 @@ def laid_out(tmp_path_factory) -> list[dict]:
     measured = json.loads(done.stdout)
     assert {m["path"] for m in measured} == set(paths)
     assert len(measured) == len(paths) * len(WIDTHS) * len(ZONES)
-    return measured
+    return {"measured": measured, "written": written, "evidence": evidence}
+
+
+@pytest.fixture(scope="module")
+def laid_out(run) -> list[dict]:
+    """Every page's measures at every width in every view."""
+    return run["measured"]
 
 
 def test_every_kind_of_page_is_laid_out(laid_out):
@@ -416,3 +470,194 @@ def test_an_open_alerts_name_is_at_least_ten_em_wide_where_columns_are(laid_out)
                     found.append((*where, round(width, 1), "px, not", NAME_FLOOR * em))
     assert not found, "\n".join(map(str, found))
     assert seen, "no open alert's name measured"
+
+
+# The chart's point readout (static/chart.js): a dot on the point and a label
+# beside it, probed at every alert page probed above, in every view.
+
+KIRITIMATI = ZoneInfo("Pacific/Kiritimati")
+
+
+def zone_of(view: str, switched_to: str | None = None):
+    """The zone a view shows its moments in (after a press of the toggle's
+    `switched_to` button, when given)."""
+    kept = next(z for z in ZONES if z["name"] == view)["kept"]
+    chosen = switched_to or ("utc" if kept == "utc" else "local")
+    return UTC if chosen == "utc" else KIRITIMATI
+
+
+def moment(t: int, zone, start: int, end: int) -> str:
+    """A moment as the page says it in `zone`: `HH:MM:SS <label> data`, its
+    day first where the chart's window spans more than one day there."""
+    at = datetime.fromtimestamp(t / 1000, zone)
+    offset = at.utcoffset().total_seconds() // 60
+    label = (
+        "UTC"
+        if zone is UTC
+        else f"UTC{'+' if offset >= 0 else '-'}{int(abs(offset)) // 60:02}:{int(abs(offset)) % 60:02}"
+    )
+    days = {datetime.fromtimestamp(ms / 1000, zone).date() for ms in (start, end - 1)}
+    day = f"{at:%Y-%m-%d} " if len(days) > 1 else ""
+    return f"{day}{at:%H:%M:%S} {label} data"
+
+
+def readouts(run):
+    """Each probed chart: (its page's measure, the chart's probe)."""
+    found = [(m, chart) for m in run["measured"] for chart in m.get("readout", [])]
+    assert found, "no chart probed"
+    return found
+
+
+def expected_words(run, m, chart, t, zone) -> list[str]:
+    """What the label of the point at `t` must say: its series, its value
+    and its moment, from the board's own samples and the query API's
+    evidence; a decision's transition, LSN and cause besides."""
+    found = run["evidence"][m["path"]]
+    host = found["group"]["host"]
+    value = dict(run["written"][host])[t]
+    words = [f'temp{{host="{host}"}}', repr(value), moment(t, zone, chart["start"], chart["end"])]
+    fact = decisions(found).get(t)
+    if fact is not None:
+        words += [
+            f"{fact['from'].upper()} → {fact['to'].upper()}",
+            f"LSN {fact['lsn']}",
+            fact["cause"],
+        ]
+    return words
+
+
+def said(label: dict | None, word: str) -> bool:
+    """`word` stands whole in the label: in its text, its lines (`tspan`s)
+    read apart (a line's end is a word's end), or read on (a long selector
+    wrapped across lines)."""
+    if label is None:
+        return False
+    left = r"(?<![\w.])" if re.match(r"[\w.]", word) else ""
+    right = r"(?![\w])" if re.search(r"\w$", word) else ""
+    pattern = re.compile(left + re.escape(word) + right)
+    texts = [label["text"], "\n".join(label["lines"]), "".join(label["lines"])]
+    return any(pattern.search(text) for text in texts)
+
+
+def test_a_point_pointed_at_shows_a_dot_on_it_in_its_series_colour(run):
+    found, seen = [], 0
+    for m, chart in readouts(run):
+        for h in chart["hovers"]:
+            where = (m["path"], m["zone"], m["width"], h["t"])
+            if h["dot"] is None:
+                found.append((*where, "no dot"))
+                continue
+            left, top, right, bottom = h["dot"]["rect"]
+            centre = ((left + right) / 2, (top + bottom) / 2)
+            if math.dist(centre, h["at"]) > 1.5:
+                found.append((*where, "dot at", centre, "point at", h["at"]))
+            if right - left < 6:
+                found.append((*where, "dot narrower than 6 px", right - left))
+            if h["dot"]["fill"] != h["stroke"]:
+                found.append((*where, "dot", h["dot"]["fill"], "line", h["stroke"]))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
+
+
+def test_its_label_says_the_series_the_value_and_the_moment_in_the_zone_chosen(run):
+    found, seen = [], 0
+    for m, chart in readouts(run):
+        for h in chart["hovers"]:
+            where = (m["path"], m["zone"], m["width"], h["t"])
+            text = h["label"]["text"] if h["label"] else ""
+            words = expected_words(run, m, chart, h["t"], zone_of(m["zone"]))
+            missing = [w for w in words[:3] if not said(h["label"], w)]
+            if missing:
+                found.append((*where, text, "lacks", missing))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
+
+
+def test_a_decisions_point_also_says_its_transition_lsn_and_cause(run):
+    found, seen = [], 0
+    for m, chart in readouts(run):
+        for h in chart["hovers"]:
+            words = expected_words(run, m, chart, h["t"], zone_of(m["zone"]))
+            if len(words) == 3:
+                continue
+            text = h["label"]["text"] if h["label"] else ""
+            missing = [w for w in words[3:] if not said(h["label"], w)]
+            if missing:
+                found.append((m["path"], m["zone"], m["width"], h["t"], text, "lacks", missing))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen, "no decision's point probed"
+
+
+def test_the_label_stays_inside_the_plot_and_off_its_dot(run):
+    """At every width, a point at the right edge (the last), at the top (the
+    highest) and everywhere else probed: the label is within the chart's
+    box, flipped left or below where it must be, and never on its dot."""
+    found, seen = [], 0
+    for m, chart in readouts(run):
+        box = chart["box"]
+        for h in chart["hovers"]:
+            if h["label"] is None:
+                found.append((m["path"], m["zone"], m["width"], h["t"], "no label"))
+                continue
+            left, top, right, bottom = h["label"]["rect"]
+            where = (m["path"], m["zone"], m["width"], h["t"])
+            if (
+                left < box[0] - 0.5
+                or top < box[1] - 0.5
+                or right > box[2] + 0.5
+                or bottom > box[3] + 0.5
+            ):
+                found.append((*where, "label", h["label"]["rect"], "outside", box))
+            if h["dot"] is not None:
+                d = h["dot"]["rect"]
+                if (
+                    min(right, d[2]) - max(left, d[0]) > 0.5
+                    and min(bottom, d[3]) - max(top, d[1]) > 0.5
+                ):
+                    found.append((*where, "label", h["label"]["rect"], "covers its dot", d))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
+
+
+def test_the_keyboard_moves_the_dot_and_the_label(run):
+    """End shows the newest point, ArrowLeft the one before it."""
+    found = []
+    for m, chart in readouts(run):
+        for key, shown in chart["keyboard"].items():
+            text = shown["label"]["text"] if shown["label"] else ""
+            want = moment(shown["t"], zone_of(m["zone"]), chart["start"], chart["end"])
+            if shown["dot"] is None or not said(shown["label"], want):
+                found.append((m["path"], m["zone"], m["width"], key, text, "lacks", want))
+    assert not found, "\n".join(map(str, found[:40]))
+
+
+def test_switching_the_zone_rewrites_the_label_shown(run):
+    """With a point shown, pressing the zone toggle's other button rewrites
+    its label in the zone now chosen, without a reload."""
+    found, seen = [], 0
+    for m, chart in readouts(run):
+        if chart["switched"] is None:
+            continue
+        s = chart["switched"]
+        after = s["after"]["label"]["text"] if s["after"]["label"] else ""
+        want = moment(s["t"], zone_of(m["zone"], s["to"]), chart["start"], chart["end"])
+        if not said(s["after"]["label"], want):
+            found.append((m["path"], m["zone"], m["width"], s["to"], after, "lacks", want))
+        seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
+
+
+def test_the_corner_readout_is_gone_and_leaving_hides_the_point(run):
+    found = []
+    for m, chart in readouts(run):
+        where = (m["path"], m["zone"], m["width"])
+        if chart["corner"]:
+            found.append((*where, "a corner readout ([data-readout]) is still drawn"))
+        if chart["leave"]["dot"] is not None or chart["leave"]["label"] is not None:
+            found.append((*where, "still shown after pointerleave", chart["leave"]))
+    assert not found, "\n".join(map(str, found[:40]))

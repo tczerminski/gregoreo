@@ -8,9 +8,12 @@ Opt-in (`-m js`, like tests/test_shard_js.py): skipped where `node` is absent.
 Two jobs of the script, each held to what the server wrote:
 
 - **The hover readout** shows the value and the time of the plotted point
-  nearest the pointer, or the one the keyboard moved to, and a crosshair at
-  its x. It reads them from the SVG's `data-t` and `data-v` (one per vertex
-  of each series line, in the order of its `points`); it computes nothing.
+  nearest the pointer, or the one the keyboard moved to, in its label
+  (`[data-readout-label]`), and a crosshair at its x. It reads them from
+  the SVG's `data-t` and `data-v` (one per vertex of each series line, in
+  the order of its `points`); it computes nothing. Where the label and its
+  dot are drawn is a browser's to lay out (tests/test_page_boxes.py,
+  `-m js`); here only what it says, and when.
   The differential: the values the server wrote are replaced, for one
   scenario, by tokens no y coordinate could give (`<i>7</i>`), and the
   readout must show those tokens, as text.
@@ -21,6 +24,7 @@ Two jobs of the script, each held to what the server wrote:
 """
 
 import json
+import math
 import shutil
 import subprocess
 import time
@@ -39,6 +43,8 @@ pytestmark = [
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "gregoreo" / "infrastructure" / "static" / "chart.js"
 HARNESS = ROOT / "tests" / "js" / "chart_harness.js"
+LABEL = "[data-readout-label]"
+"""The readout's label, beside its dot: the point's series, value and time."""
 SCALE = 2
 """The chart is shown at twice its own width: a pointer's clientX is twice the
 viewBox x it points at."""
@@ -100,6 +106,12 @@ def readouts(answer: list[dict]) -> list[str]:
     return [found["text"] for found in answer]
 
 
+def hidden_now(label: list[dict], active: list[dict]) -> bool:
+    """The readout shows nothing: its label is empty, or the chart is not
+    active (shard.css hides an inactive chart's readout)."""
+    return all(t.strip() == "" for t in readouts(label)) or active == []
+
+
 # The hover readout.
 
 
@@ -107,7 +119,7 @@ def test_nothing_shows_and_nothing_runs_on_load(page):
     [answers] = run(
         scenario(
             page,
-            [["query", "[data-readout]"], ["query", "[data-hidden]"], ["pending"]],
+            [["query", LABEL], ["query", "[data-hidden]"], ["pending"]],
             width=view_box(charts(page)[0])[2],
         )
     )
@@ -117,21 +129,24 @@ def test_nothing_shows_and_nothing_runs_on_load(page):
 
 
 def test_the_pointer_shows_the_nearest_points_value_and_time_and_a_crosshair(page):
+    """The point nearest the pointer, on the screen: a pointer on a vertex
+    shows that vertex, though decimation keeps up to four points in one
+    pixel column (the nearest by x alone showed the column's earliest)."""
     for index, svg in enumerate(charts(page)):
         width = view_box(svg)[2]
         points = points_of(svg)
         assert len(points) >= 3
-        for aim, _, _, _ in (points[0], points[len(points) // 2], points[-1]):
-            # The nearest by x, the earliest of a tie (decimation keeps up to
-            # four points in one pixel column).
-            pointer = aim + 0.2
-            x, _, t, v = min(points, key=lambda p: (abs(p[0] - pointer), p[2]))
+        for aim_x, aim_y, _, _ in (points[0], points[len(points) // 2], points[-1]):
+            pointer = aim_x + 0.2
+            x, _, t, v = min(
+                points, key=lambda p: (math.hypot((p[0] - pointer) * SCALE, p[1] - aim_y), p[2])
+            )
             [answers] = run(
                 scenario(
                     page,
                     [
-                        ["pointer", ["svg.chart", index], pointer * SCALE],
-                        ["query", "[data-readout]", ["svg.chart", index]],
+                        ["pointer", ["svg.chart", index], pointer * SCALE, aim_y],
+                        ["query", LABEL, ["svg.chart", index]],
                         ["query", "[data-crosshair]", ["svg.chart", index]],
                     ],
                     width=width,
@@ -150,7 +165,7 @@ def test_the_keyboard_moves_the_readout_point_by_point(page):
     svg = charts(page)[0]
     points = points_of(svg)
     target = ["svg.chart", 0]
-    query = ["query", "[data-readout]", target]
+    query = ["query", LABEL, target]
     [answers] = run(
         scenario(
             page,
@@ -168,11 +183,13 @@ def test_the_keyboard_moves_the_readout_point_by_point(page):
                 query,
                 ["blur", target],
                 query,
+                ["query", "svg.chart[data-active]"],
             ],
             width=view_box(svg)[2],
         )
     )
-    last, before_last, first, still_first, second, gone = (" ".join(readouts(a)) for a in answers)
+    *said, active = answers
+    last, before_last, first, still_first, second, gone = (" ".join(readouts(a)) for a in said)
     for shown, (_, _, t, v) in (
         (last, points[-1]),
         (before_last, points[-2]),
@@ -181,7 +198,7 @@ def test_the_keyboard_moves_the_readout_point_by_point(page):
         (second, points[1]),
     ):
         assert v in shown and clock_text(t) in shown, (shown, v)
-    assert gone.strip() == ""
+    assert hidden_now(said[-1], active), gone
 
 
 def test_the_readout_leaves_with_the_pointer(page):
@@ -194,12 +211,13 @@ def test_the_readout_leaves_with_the_pointer(page):
             [
                 ["pointer", target, x * SCALE],
                 ["leave", target],
-                ["query", "[data-readout]", target],
+                ["query", LABEL, target],
+                ["query", "svg.chart[data-active]"],
             ],
             width=view_box(svg)[2],
         )
     )
-    assert " ".join(readouts(answers[0])).strip() == ""
+    assert hidden_now(*answers), answers
 
 
 def test_the_readout_shows_the_servers_values_as_text_never_its_own(page):
@@ -222,13 +240,13 @@ def test_the_readout_shows_the_servers_values_as_text_never_its_own(page):
     points = points_of(svg)
     # The token of the point at index 2 of its own line.
     line = series_lines(svg)[0]
-    x, _, _, _ = plotted(line)[2]
+    x, y, _, _ = plotted(line)[2]
     [answers] = run(
         scenario(
             page,
             [
-                ["pointer", ["svg.chart", 0], x * SCALE],
-                ["query", "[data-readout]", ["svg.chart", 0]],
+                ["pointer", ["svg.chart", 0], x * SCALE, y],
+                ["query", LABEL, ["svg.chart", 0]],
             ],
             width=view_box(svg)[2],
             body=body,
@@ -361,18 +379,26 @@ def test_focus_alone_shows_a_point_and_escape_hides_it(page):
     svg = charts(page)[0]
     points = points_of(svg)
     target = ["svg.chart", 0]
-    query = ["query", "[data-readout]", target]
+    query = ["query", LABEL, target]
     [answers] = run(
         scenario(
             page,
-            [["focus", target], query, ["key", target, "End"], ["key", target, "Escape"], query],
+            [
+                ["focus", target],
+                query,
+                ["key", target, "End"],
+                ["key", target, "Escape"],
+                query,
+                ["query", "svg.chart[data-active]"],
+            ],
             width=view_box(svg)[2],
         )
     )
-    shown, gone = (" ".join(readouts(a)) for a in answers)
+    *said, active = answers
+    shown, gone = (" ".join(readouts(a)) for a in said)
     assert any(v in shown and clock_text(t) in shown for _, _, t, v in points), shown
     assert "data" in shown
-    assert gone.strip() == "", gone
+    assert hidden_now(said[-1], active), gone
 
 
 def test_focus_shows_the_newest_point(page):
@@ -383,9 +409,7 @@ def test_focus_shows_the_newest_point(page):
     assert clock_text(points[0][2]) != clock_text(points[-1][2])
     target = ["svg.chart", 0]
     [[answer]] = run(
-        scenario(
-            page, [["focus", target], ["query", "[data-readout]", target]], width=view_box(svg)[2]
-        )
+        scenario(page, [["focus", target], ["query", LABEL, target]], width=view_box(svg)[2])
     )
     shown = " ".join(readouts(answer))
     assert clock_text(points[-1][2]) in shown, (shown, points[-1])
@@ -424,7 +448,7 @@ def test_a_chart_with_no_plotted_point_takes_every_input_and_shows_nothing(page)
                 ["key", target, "ArrowLeft"],
                 ["key", target, "Home"],
                 ["key", target, "ArrowRight"],
-                ["query", "[data-readout]", target],
+                ["query", LABEL, target],
                 ["blur", target],
             ],
             width=width,

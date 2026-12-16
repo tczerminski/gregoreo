@@ -90,10 +90,11 @@ def episode_strips(page: Node) -> list[Node]:
 
 def plot_edges(chart: Node) -> tuple[float, float]:
     """The chart's plot, left to right: where its crosshair rests (left) and
-    where its readout's text is anchored (right)."""
+    where its gridlines end (right)."""
     [line] = chart.having("data-crosshair")
-    [readout] = chart.having("data-readout")
-    return coordinate(line, "x1"), coordinate(readout, "x")
+    ends = {coordinate(g, "x2") for g in chart.tagged("line") if "grid" in g.classes()}
+    assert len(ends) == 1, ends
+    return coordinate(line, "x1"), ends.pop()
 
 
 # The alert page: the strip is the chart's axis.

@@ -1,6 +1,8 @@
 """A fact row's words (fact_text.py): what each kind says, its optional parts
 included, so a page never shows a fact as just its kind."""
 
+import re
+
 from gregoreo.application.fact_text import glyph, time_text, title, words
 
 
@@ -67,9 +69,13 @@ def test_times_and_titles_say_their_clock_or_that_there_is_none():
     assert time_text(None, None) == "—"
     assert time_text(0, "data") == "1970-01-01T00:00:00Z d"
     assert title({"lsn": 5, "at": None, "clock": None}) == "LSN 5 · no time of its own"
-    assert title({"lsn": 5, "at": 1, "clock": "wall", "position": {"offset": 7, "index": 2}}) == (
-        "LSN 5 · audit.log offset 7 index 2 · wall clock, 1 ms"
-    )
+    # A moment is said as a moment, with its clock: never as the epoch's
+    # milliseconds, which no reader can read (the chart's markers said
+    # "data clock, 1797300768000 ms").
+    said = title({"lsn": 5, "at": 1, "clock": "wall", "position": {"offset": 7, "index": 2}})
+    assert said.startswith("LSN 5 · audit.log offset 7 index 2 · "), said
+    assert "1970-01-01T00:00:00" in said and "wall clock" in said, said
+    assert not re.search(r"\b1 ms\b", said), said
 
 
 def test_a_transition_shows_its_states_glyph():

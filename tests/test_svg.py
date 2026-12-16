@@ -213,7 +213,8 @@ def test_the_chart_draws_runs_thresholds_markers_and_the_firing_span():
     )
     assert drawn.count("<polyline") == 2  # the NaN is a gap
     assert 'class="threshold"' in drawn and "threshold 0.9" in drawn
-    assert '<g class="marker"><title>LSN 7 · decision</title>' in drawn
+    # A marker may carry what the readout says of its decision (attributes).
+    assert re.search(r'<g class="marker"[^>]*><title>LSN 7 · decision</title>', drawn), drawn
     assert f'fill="{RED}"' in drawn
     assert 'class="firing-span"' in drawn
     assert "1 not finite (gaps)" in drawn
