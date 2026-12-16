@@ -35,6 +35,17 @@ replay makes the same ones again. One kind of *notification*.
 → [ADR 0028](adr/0028-a-check-is-one-alert.md),
 [`checks/base.py`](../gregoreo/domain/checks/base.py)
 
+**`all_firing` (planned).** An *operator* of the check language over two
+or more named checks: `1` while every one's alert is firing, else `0`,
+per key. Its arguments are check references (a name and a version),
+never streams, in order and with no two equal, so the check's identity
+does not depend on the order an author wrote them in. A named check is
+OK for a key from the first sample it evaluated for it; one that has
+never evaluated the key gives *no value*. A check over it
+has one condition, `above 0.5`. See *`any_firing`*.
+→ [docs/check-language.md](check-language.md), Section 9.14;
+[ADR 0057](adr/0057-the-check-language-standard.md)
+
 **Anchoring (audit, planned).** Keeping the newest audit chunk's hash
 where the process that writes the audit cannot change it: in the WAL as a
 fact recorded through `ingest`, in cold storage under object lock, or
@@ -46,6 +57,16 @@ that nobody rewrote all of them; an anchor does. Which of these is open.
 than once (after a crash, or a failed round), never lost. Receivers
 deduplicate on `(check, version, group, lsn)`. Not exactly-once.
 → [ADR 0006](adr/0006-at-least-once-delivery.md)
+
+**`any_firing` (planned).** As *`all_firing`*, with `1` while at least
+one named check's alert is firing. It fires with the first side that
+fires, once every named check has evaluated a sample for the key; until
+then it gives *no value*. Nesting ("a and (b or
+c)") goes through a named check; that check writes its own
+`AlertChanged`, and what it notifies is its *severity*, declared outside
+its identity (`silent` for none), never inferred from being read.
+→ [docs/check-language.md](check-language.md), Section 9.14 and
+Appendix A.19; [ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Audit chunk (planned).** A closed, immutable piece of the audit log whose
 header carries the hash of the chunk before it, as a segment carries
@@ -126,6 +147,17 @@ child process over a closed `.seg` read by path (`build_from_path`); in
 tests, in the test's own process (`compact_inline`). See *Build*.
 → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Canonical validator (planned).** The part of `ingest` that takes bytes
+claiming to be the canonical form of a check definition and accepts or
+refuses them, changing nothing in them: bytes that are a second spelling
+of a valid definition are refused. One of the two conformance targets
+for definitions; the other is the compiler, which starts from the
+*source form*. Their agreement: every output of the compiler is accepted
+by the validator, and the compiler refuses, with the same code, what the
+validator would refuse for its value.
+→ [docs/check-language.md](check-language.md), Sections 7.5 and 7.6;
+[ADR 0057](adr/0057-the-check-language-standard.md)
+
 **Catalog (series catalog).** The files `series.<lsn>.catalog` that hold
 every series definition (and drop) the log still needs, so a series
 outlives the segment it was defined in. Written in generations; a new one
@@ -167,7 +199,17 @@ two versions of `cpu_high` are two identities.
 operators over log events (samples and other facts, such as other checks'
 decisions or deliveries) ending in the threshold phase machine with its
 debounce. Written as a JSON expression tree first; a text syntax later
-compiles to the same tree. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+compiles to the same tree. Specified by the *check language standard*.
+→ [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
+[docs/check-language.md](check-language.md)
+
+**Check language standard.** The normative specification of the check
+language, [docs/check-language.md](check-language.md): the canonical form,
+every operator, the phase machine, limits, diagnostics and floating-point
+rules. It binds the Python reference and the Rust port, and its diagrams,
+trees, refusals and step tables are the *conformance cases* both must
+pass. A draft: its open issues are its Appendix A.
+→ [ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Check type.** The rule a check follows, the `"type"` of a check's JSON
 file. There is one: `threshold` (`ThresholdCheck`). A type defines its
@@ -180,6 +222,11 @@ as new types. → [ADR 0043](adr/0043-one-check-type.md),
 a config no longer lists, at the LSN of that `ConfigApplied`. A receiver
 closes whatever it holds open for it. A check added back later is a new
 check. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
+
+**Clock (of a stream, planned; `"clock"` in evidence).** Which time a
+*stream* of the check language runs on: `data` (sample timestamps and the
+watermark) or `wall` (wall-clock ticks). Both are made of facts; no check
+reads a clock. An operator never mixes the two. → [docs/check-language.md](check-language.md), Section 5
 
 **Closed segment.** Any segment but the active one: complete, synced and
 never written again. Only closed segments are deleted by retention or
@@ -252,6 +299,22 @@ cycles, the state budget; fast enough for CI) and data-aware (matchers
 that match nothing, cost estimates, the backtest; its own process reading
 the logs). `ingest` refuses an invalid config through the same library.
 → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+
+**Conformance case (planned).** One block of the check language standard
+that is a test: a marble diagram, a step table, a canonical tree with its
+identity, a refusal with its diagnostic code, a warning, or a source for
+the compiler with the canonical bytes or the diagnostic it must give.
+Each has a stable id in a comment line above it; an extractor reads them
+from the document, and an implementation reports pass or fail per id.
+Definitions have two targets: the *canonical validator* and the
+compiler. A case is required once
+every operator it names is implemented. → [docs/check-language.md](check-language.md), Section 18;
+[ADR 0057](adr/0057-the-check-language-standard.md)
+
+**Contribution (planned).** In continuous aggregation, one series' latest
+value inside an aggregate, with its timestamp. A new sample replaces it;
+it stops counting when it goes stale, and is forgotten when its series is
+dropped. → [docs/check-language.md](check-language.md), Section 9.3
 
 **`ConfigApplied`.** The fact that says which check identities the store
 runs from its LSN on (and the config repo's commit). Written when the set
@@ -466,6 +529,11 @@ follower* folded into a `ShardView`, plus the definitions a config gives
 `gregoreo.open_explorer` builds it over a read-only medium.
 → `application/explorer.py`
 
+**Expression tree (planned).** The operators of one check as nested JSON
+objects: the canonical form of a definition, and what is hashed into the
+check's identity. A text syntax, if one comes, compiles to it.
+→ [docs/check-language.md](check-language.md), Section 7
+
 **Fact (domain fact).** A domain event written to the WAL: something that
 happened and stays true, which replay must find, such as `ConfigApplied`,
 `RetentionForced`, `SegmentCompacted`, `CheckQuarantined`. Not an alert
@@ -582,6 +650,11 @@ resent batch of several scrapes stays idempotent there is open (ADR 0032's
 amendment, "What `ingest` keeps in memory"). The hot tail itself stays on
 disk.
 → [ADR 0039](adr/0039-the-disk-medium.md)
+
+**Key (of a stream, planned).** What tells the parts of a *stream* apart:
+a series (all its labels), or the values of a list of label names after
+an aggregation. The phase machine runs once per key of a check's final
+stream. → [docs/check-language.md](check-language.md), Section 4.5
 
 **Label normalization (`normalize_labels`).** The one rule every ingest
 path applies to turn labels into a series: an empty value is no label; a
@@ -728,6 +801,13 @@ segment (`SeriesRegistry.restore_newest`); live, a snapshot takes it from
 `SeriesRegistry.newest_samples()`. A series can have a newest time and no
 newest sample, once all its samples left. → [ADR 0042](adr/0042-local-recovery.md)
 
+**No value (`none`, planned).** An update of a *stream* saying a key has
+no value now: a missing side of a join, an aggregate with no live
+contribution, a window with too few points, a NaN result. Not zero and
+not an alert: it changes no phase. Not silence either, which emits
+nothing; `absent` is what turns silence into a value.
+→ [docs/check-language.md](check-language.md), Section 4.6
+
 **Notification (`Notification`).** What the store hands the notifier: an
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
 recorded as `Delivered`. → [`checks/base.py`](../gregoreo/domain/checks/base.py)
@@ -757,7 +837,13 @@ alert per value of the listed labels (a *group*).
 language, for example `increase`/`rate`, `ratio` by a key, or `absent`.
 Each declares its data-time semantics, its state bound per key (so a
 check's cost is known at load, and one over budget is refused) and the
-evidence it contributes to an explanation. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
+evidence it contributes to an explanation. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
+[docs/check-language.md](check-language.md), Section 9
+
+**Operator registry (planned).** The table in the check language standard
+of what a definition may name: each operator with its version and its
+status, `planned` or `implemented`. An operator enters the language only
+through it. → [docs/check-language.md](check-language.md), Section 17
 
 **Path (`page_parts.path`, `.crumbs`).** The heading of every page:
 `status › <check> › <group> › <opening> <state>` on an alert's page (no
@@ -985,6 +1071,18 @@ already synced as they were appended. → [ADR 0040](adr/0040-compacted-segments
 is always `.seg`; older segments become `.col`.
 → [ADR 0025](adr/0025-segments-and-series-catalog.md)
 
+**Severity (of a check, planned).** What a check's alert does beyond
+being recorded, declared for every check with no default: one of
+`critical` > `warning` > `info` > `silent`. A `silent` check writes
+`AlertChanged` and never notifies: the severity of a check that exists
+only to be read by another (*`all_firing`*, *`any_firing`*). It is
+outside the check's identity (not in the hashed definition), loaded from
+the config as a fact of the log, and never inferred from references. Its
+design, with routing, has its own ADR to come; the check language
+standard covers detection only.
+→ [docs/check-language.md](check-language.md), Appendix A.19;
+[ADR 0057](adr/0057-the-check-language-standard.md)
+
 **Segment.** A piece of the log, from a start LSN to the next segment's start,
 deleted whole. Stored as a `.seg` or, once compacted, a `.col`; the same
 records either way. → [ADR 0025](adr/0025-segments-and-series-catalog.md)
@@ -1072,6 +1170,14 @@ it; one without warms up from the hot tail.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md),
 [`snapshot.py`](../gregoreo/domain/snapshot.py)
 
+**Source form (of a check definition, planned).** What the config
+compiler's front end hands on: a JSON text whose value is a definition,
+with nothing left out, in any spelling. The compiler changes spelling
+only (whitespace, the order of members, the token of a float, string
+escapes) to make the canonical bytes; it never repairs a value.
+→ [docs/check-language.md](check-language.md), Section 7.6;
+[ADR 0057](adr/0057-the-check-language-standard.md)
+
 **Spawn pool (`spawn_pool`).** The compactor's default executor: one worker
 process, started by spawn (a fresh Python interpreter, not a fork of
 `ingest`), so the build's CPU work doesn't hold the GIL against the writer.
@@ -1110,6 +1216,11 @@ out. Rendered at a position its stream starts from (`/events?after=`); its
 own script (`static/shard.js`) moves that URL to each event's id. The
 header counts the open problems. → `application/fragments.py`
 
+**Stream (of the check language, planned).** What an operator produces:
+updates `(key, time, value or none)`, with a key schema and a *clock*.
+Not the `.col` *stream* below, which is a storage term.
+→ [docs/check-language.md](check-language.md), Section 4.5
+
 **Stream (`COL_RECORDS`, `COL_FRAME`).** The `.col`'s non-sample parts, each
 one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
 every record that isn't samples, FRAME says how to interleave them with
@@ -1134,6 +1245,11 @@ tenant chosen at ingestion by an HTTP path or a header such as
 `X-Scope-OrgID`.
 → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+
+**Tenant time (planned).** How far a tenant's clock has reached, by facts
+only: data time moves with a *watermark*, wall time with a *wall-clock
+tick*; a sample moves neither. Its rise (time advance) is how an operator
+learns that time passed with no data. → [docs/check-language.md](check-language.md), Section 5.3
 
 **Tier, tiered retention (planned).** A tier is one resolution of
 aggregates (for example 5 min or 1 h) that `downsample` writes and `query`
@@ -1243,6 +1359,12 @@ measures how much data has arrived, a tick how much time has passed for
 people (escalation). Today there is none: samples must arrive in strict
 order per series (vmagent with `-remoteWrite.queues=1`). Its own ADR is
 planned. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md), "Decision 4: the watermark"
+
+**Window (of an operator, planned).** The points an operator keeps per
+key: the last `n` samples, or the points of the last `d` of data time
+(at most `max_samples` of them, so the state bound is known at load). The
+same two forms as a debounce, whose window is `Window` in the code.
+→ [docs/check-language.md](check-language.md), Section 5.5
 
 **Writer thread.** The one thread that calls the store: it merges waiting
 HTTP requests into batches and runs posted items (compaction steps) between
