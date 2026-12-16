@@ -214,6 +214,12 @@ def chart_svg(
         low, high = low - 1.0, high + 1.0
     pad = (high - low) * 0.08
     low, high = low - pad, high + pad
+    # The y range reaches its outer ticks: a step coarse enough for its
+    # numbers to fit the gutter may put a tick past the padded range
+    # (`round_ticks`), and a tick is never drawn off the plot.
+    ticks = round_ticks(low, high)
+    if ticks:
+        low, high = min(low, float(ticks[0][0])), max(high, float(ticks[-1][0]))
     top, bottom = 8.0, height - 18.0
     left, right = plot_edges(width)
 
@@ -252,15 +258,15 @@ def chart_svg(
             f'<rect class="firing-span" x="{px(x0)}" y="0" width="{px(max(x1 - x0, 1))}"'
             f' height="{height}" fill="{RED}" fill-opacity="0.1"/>'
         )
-    for tick in round_ticks(low, high):
-        y_at = y(float(tick))
+    for value, tick in ticks:
+        y_at = y(float(value))
         plot.append(
             f'<line class="grid" x1="{px(left)}" y1="{px(y_at)}" x2="{px(right)}" y2="{px(y_at)}"'
             f' stroke="{GRID}"/>'
         )
         marks.append(
-            f'<text class="tick" data-tick-y="{tick}" x="{at(left - 3)}" y="{px(y_at + 4)}"'
-            f' fill="{MUTED}" text-anchor="end">{tick}</text>'
+            f'<text class="tick" data-tick-y="{_plain(value)}" x="{at(left - 3)}"'
+            f' y="{px(y_at + 4)}" fill="{MUTED}" text-anchor="end">{esc(tick)}</text>'
         )
         placed.append(text_box(left - 3, 0, "end", tick, y_at + 4))
     last = runs[-1][-1][0] if runs else None
@@ -437,28 +443,77 @@ def _no_samples(
     )
 
 
-def round_ticks(low: float, high: float, wanted: int = 4) -> list[str]:
-    """The y axis' ticks on [low, high]: every multiple of a round step (1, 2,
-    2.5 or 5 times a power of ten), the step the smallest of those that cuts
-    the range into at most `wanted` parts. As decimal text, exactly: 0.3,
-    not 0.30000000000000004.
+def round_ticks(low: float, high: float, wanted: int = 4) -> list[tuple[Decimal, str]]:
+    """The y axis' ticks on [low, high], each its value and its text: every
+    multiple of a round step (1, 2, 2.5 or 5 times a power of ten), the
+    step the smallest of those that cuts the range into at most `wanted`
+    parts and whose texts all fit the gutter (`TICK_CHARACTERS`). A text is
+    its value written whole, else with an SI prefix (`_tick_text`). Where
+    fewer than two multiples of that step fall in the range, the ticks are
+    the two that enclose it, and the chart's y range grows to them. Values
+    no prefix can shorten enough (beyond about 1e-12 to 1e18 in size) get
+    no ticks.
 
     Why decimals and not floats: a tick is read as a number (0.9, the
     threshold, sits on one), and 3 × 0.1 in binary is not 0.3. Options were
     formatting floats with a fixed precision (a step of 0.0025 needs four
     places, a step of 500 none) or computing in Decimal (this): each tick
-    is k × step, exactly, and its text is its value. At least two ticks
-    always fall inside: the step is under half the range.
+    is k × step, exactly, and its text is its value.
+
+    Why a coarser step where the texts do not fit, and not a wider gutter
+    or fewer digits: a narrow range near a long value (a FIRED at
+    0.8984375 under 0.9 stepped by 0.0005, `0.8985`) ran past the phone's
+    picture. The gutter is the strip's too (`plot_edges`): a chart and the
+    strip under it start their time at one x on every chart of a page, so
+    a gutter sized per chart breaks that, and still holds no `1500000000`
+    on a phone. Fewer digits would put a number off its gridline (`0.8985`
+    said `0.899`). The cost: a very narrow range gets coarse ticks (`899m`
+    and `0.9` around that FIRED, a step of 0.001), the exact value still
+    in its dot's title and the readout.
     """
     raw = Decimal(repr((high - low) / wanted))
-    power = Decimal(1).scaleb(raw.adjusted())
-    step = min(power * m for m in _ROUND if power * m >= raw)
-    lo = (Decimal(repr(low)) / step).to_integral_value(rounding=ROUND_CEILING)
-    hi = (Decimal(repr(high)) / step).to_integral_value(rounding=ROUND_FLOOR)
-    return [format((k * step).normalize(), "f") for k in range(int(lo), int(hi) + 1)]
+    lo, hi = Decimal(repr(low)), Decimal(repr(high))
+    most = max(abs(lo), abs(hi), raw).adjusted() + 2
+    for power in range(raw.adjusted(), most + 1):
+        for step in (m.scaleb(power) for m in _ROUND):
+            if step < raw:
+                continue
+            first = (lo / step).to_integral_value(rounding=ROUND_CEILING)
+            last = (hi / step).to_integral_value(rounding=ROUND_FLOOR)
+            if last <= first:
+                first = (lo / step).to_integral_value(rounding=ROUND_FLOOR)
+                last = max((hi / step).to_integral_value(rounding=ROUND_CEILING), first + 1)
+            values = [k * step for k in range(int(first), int(last) + 1)]
+            texts = [_tick_text(v) for v in values]
+            if all(len(t) <= TICK_CHARACTERS for t in texts):
+                return list(zip(values, texts, strict=True))
+    return []
 
 
-_ROUND = (Decimal(1), Decimal(2), Decimal("2.5"), Decimal(5), Decimal(10))
+TICK_CHARACTERS = 4
+"""The longest y tick text, characters: the gutter's 40 units less the 3
+before the plot, at the least scale (`LEAST_SCALE`), hold four of the
+chart's 11 px monospace."""
+_ROUND = (Decimal(1), Decimal(2), Decimal("2.5"), Decimal(5))
+_PREFIXES = {18: "E", 15: "P", 12: "T", 9: "G", 6: "M", 3: "k", -3: "m", -6: "µ", -9: "n", -12: "p"}
+"""The SI prefixes a y tick may end in, by the power of ten each stands for:
+Grafana's and Prometheus' convention for a unitless axis (`1.5G`, `250m`)."""
+
+
+def _plain(value: Decimal) -> str:
+    """A decimal written whole: 2500, 0.95, never 2.5E+3."""
+    return "0" if value == 0 else format(value.normalize(), "f")
+
+
+def _tick_text(value: Decimal) -> str:
+    """A tick's text: its value whole, else shortened by the SI prefix that
+    leaves 1 to 999 before it (`1.5G`, `120µ`), exactly; whole where no
+    prefix applies (the caller finds it too long)."""
+    whole = _plain(value)
+    power = 3 * (value.adjusted() // 3) if value else 0
+    if len(whole) <= TICK_CHARACTERS or power not in _PREFIXES:
+        return whole
+    return _plain(value.scaleb(-power)) + _PREFIXES[power]
 
 
 def _clock(at: int) -> str:

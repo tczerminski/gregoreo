@@ -938,6 +938,25 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Where:** `episode_strip` and `LEAST_SCALE` in
   `gregoreo/application/strips.py`.
 
+### A narrow range gets coarse y ticks, some with an SI prefix
+
+- **You might expect:** a chart's y ticks to be as fine as its range, so
+  a FIRED at 0.8984375 under a threshold of 0.9 reads against ticks such
+  as 0.8985 and 0.899.
+- **What happens:** the ticks are the finest round step whose numbers fit
+  the gutter in four characters: around that FIRED, a step of 0.001, read
+  `899m` and `0.9`, and the y range grows to them. Each number is written
+  whole where it fits and with an SI prefix where it does not, so one
+  axis may mix the two (`899m` beside `0.9`): `1.5G` for 1500000000,
+  `120µ` for 0.00012, `123k` for 123000. A value beyond about 1e18 or
+  under 1e-12 gets no tick.
+- **Why:** the gutter is 40 units at every width, the strip's too, so a
+  chart and its strip start their time at one x; `0.8985` ran past a
+  phone's picture. A tick never rounds its value (it is its gridline's),
+  so the step coarsens instead. The exact value is in the dot's title
+  and the readout.
+- **Where:** `round_ticks` in `gregoreo/application/svg.py`.
+
 ### An open alert's line can stop mid-chart
 
 - **You might expect:** an open alert's series line to reach the chart's

@@ -839,7 +839,14 @@ The rules every page keeps:
   the newest sample. A five-second episode drawn in a ten-minute window is
   a sliver (docs/gotchas.md). Its y ticks are round numbers (1, 2, 2.5 or 5
   times a power of ten, computed in decimals: 0.3, not
-  0.30000000000000004), the threshold line says `> 0.9`, the opening
+  0.30000000000000004), the step the smallest whose texts fit the
+  gutter's four characters, written whole or with an SI prefix (`1.5G`,
+  `250m`), and the y range grows to the outer ticks. A narrow range near
+  a long value (`0.8985`) ran past a phone's picture. A wider gutter was
+  rejected (it is the strip's too, so a chart and its strip start their
+  time at one x), and so were fewer digits (a number off its gridline).
+  The cost: a very narrow range gets coarse ticks, the exact value in
+  the dot's title and the readout. The threshold line says `> 0.9`, the opening
   decision says FIRED, and a hover or the keyboard shows the value and
   time of the nearest plotted point (focus alone shows one, the arrows
   move it, Escape hides it; a chart with no point takes every key and
