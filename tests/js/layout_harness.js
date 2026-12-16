@@ -1,0 +1,290 @@
+// A harness that lays the explorer's pages out in a real browser: headless
+// Chrome, driven over the DevTools protocol with node's own WebSocket, one
+// browser for the whole run. Used by tests/test_page_boxes.py, which serves
+// the pages and judges the answers.
+//
+// Input (stdin), JSON:
+//   {
+//     "chrome": "<path to the Chrome or Chromium binary>",
+//     "base": "http://127.0.0.1:<port>",
+//     "paths": ["/", "/checks/cpu", ...],
+//     "widths": [320, 375, 1440, 1920, 2560],
+//     "zones": [
+//       {
+//         "name": "utc",
+//         "timezone": "Pacific/Kiritimati",
+//         "kept": "utc"
+//       }
+//     ]
+//   }
+// `kept` is what localStorage `gregoreo.zone` holds as the page loads (null:
+// nothing, so the page shows the browser's zone, `timezone`).
+//
+// Each page is loaded once per zone, at the first width; the browser is then
+// resized to each width in turn and the page measured there (the stylesheet's
+// media queries follow the width; the zone's labels were written at load).
+//
+// Output (stdout), JSON: a list of
+//   {
+//     "path": "/",
+//     "zone": "utc",
+//     "width": 320,
+//     "overflows": [{"what", "client", "scroll"}],
+//     "overlaps": [{"a", "b", "at"}],
+//     "crumbs": {"texts": [[top, bottom], ...], "room": true} or null
+//   }
+// - `overflows`: every element whose overflow is visible and whose content
+//   is wider than its box (scrollWidth > clientWidth), the root included:
+//   text running out of its box.
+// - `overlaps`: pairs of sibling elements whose painted parts (their boxes'
+//   fragments, their texts' line fragments, their pictures) intersect;
+//   `at` is the first two that do, [left, top, right, bottom] each.
+// - `crumbs`: the top and bottom of each text fragment in the path, and
+//   whether its crumbs, as wide as laid out, fit side by side in it.
+
+"use strict";
+
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const SLACK = 1;
+// One CSS px: subpixel rounding of a box or a glyph run is not an overlap.
+
+function measure(slack) {
+  const describe = (el) => {
+    const cls = el.getAttribute && el.getAttribute("class");
+    const text = (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 60);
+    return `${el.tagName.toLowerCase()}${cls ? "." + cls.trim().split(/\s+/).join(".") : ""} "${text}"`;
+  };
+  // Shown: rendered and visible. A closed <details>' content keeps boxes a
+  // browser does not paint (content-visibility: hidden), so it is not shown.
+  const shown = (el) =>
+    el.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true }) &&
+    el.getClientRects().length > 0;
+  const clips = (el) => getComputedStyle(el).overflowX !== "visible";
+  const all = [...document.querySelectorAll("*")].filter(
+    (el) => !(el instanceof SVGElement && el.tagName.toLowerCase() !== "svg") && shown(el),
+  );
+
+  const overflows = [];
+  for (const el of all) {
+    const style = getComputedStyle(el);
+    if (style.display === "inline" || style.display === "contents" || clips(el)) continue;
+    if (el.tagName.toLowerCase() === "svg") continue;
+    if (el.scrollWidth > el.clientWidth + slack) {
+      overflows.push({ what: describe(el), client: el.clientWidth, scroll: el.scrollWidth });
+    }
+  }
+
+  // What an element paints: its own boxes, and inside it (down to a box that
+  // clips its content) each text's line fragments and each picture.
+  const painted = (el) => {
+    const rects = [...el.getClientRects()];
+    const walk = (node) => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          if (!child.textContent.trim()) continue;
+          const range = document.createRange();
+          range.selectNodeContents(child);
+          rects.push(...range.getClientRects());
+        } else if (child.nodeType === Node.ELEMENT_NODE && shown(child)) {
+          if (child.tagName.toLowerCase() === "svg" || child.tagName.toLowerCase() === "img") {
+            rects.push(...child.getClientRects());
+          } else if (!clips(child)) {
+            walk(child);
+          } else {
+            rects.push(...child.getClientRects());
+          }
+        }
+      }
+    };
+    if (!clips(el) && el.tagName.toLowerCase() !== "svg") walk(el);
+    return rects.filter((r) => r.width > 0 && r.height > 0);
+  };
+  const meet = (p, q) =>
+    Math.min(p.right, q.right) - Math.max(p.left, q.left) > slack &&
+    Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > slack;
+  const placed = (el) => {
+    const position = getComputedStyle(el).position;
+    return position !== "absolute" && position !== "fixed";
+  };
+
+  const overlaps = [];
+  for (const parent of all) {
+    if (parent.tagName.toLowerCase() === "svg") continue;
+    const kids = [...parent.children].filter((k) => all.includes(k) && placed(k));
+    const paints = kids.map(painted);
+    for (let i = 0; i < kids.length; i++) {
+      for (let j = i + 1; j < kids.length; j++) {
+        const box = (r) => [r.left, r.top, r.right, r.bottom].map(Math.round);
+        for (const p of paints[i]) {
+          const q = paints[j].find((q) => meet(p, q));
+          if (q) {
+            overlaps.push({ a: describe(kids[i]), b: describe(kids[j]), at: [box(p), box(q)] });
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // The path: each text's top and bottom, and whether its crumbs, at the
+  // widths the browser gave them, fit side by side in it (with the gaps
+  // between them): a label too long for any line leaves no room.
+  const path = document.querySelector(".crumbs");
+  let crumbs = null;
+  if (path) {
+    const texts = [];
+    const walker = document.createTreeWalker(path, NodeFilter.SHOW_TEXT);
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      if (!text.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      for (const r of range.getClientRects()) {
+        if (r.width > 0) texts.push([r.top, r.bottom]);
+      }
+    }
+    const items = [...path.children];
+    const gap = parseFloat(getComputedStyle(path).columnGap) || 0;
+    const wide = items.reduce((sum, li) => sum + li.getBoundingClientRect().width, 0);
+    crumbs = { texts, room: wide + gap * (items.length - 1) <= path.clientWidth + slack };
+  }
+  return { overflows, overlaps, crumbs };
+}
+
+function cdp(url) {
+  const socket = new WebSocket(url);
+  let next = 0;
+  const waiting = new Map();
+  const listeners = [];
+  socket.onmessage = (message) => {
+    const data = JSON.parse(message.data);
+    if (data.id !== undefined) {
+      const [resolve, reject] = waiting.get(data.id);
+      waiting.delete(data.id);
+      if (data.error) reject(new Error(JSON.stringify(data.error)));
+      else resolve(data.result);
+    } else {
+      for (const listen of listeners) listen(data);
+    }
+  };
+  const opened = new Promise((resolve, reject) => {
+    socket.onopen = resolve;
+    socket.onerror = reject;
+  });
+  return {
+    opened,
+    send(method, params = {}, sessionId) {
+      const id = ++next;
+      socket.send(JSON.stringify({ id, method, params, sessionId }));
+      return new Promise((resolve, reject) => waiting.set(id, [resolve, reject]));
+    },
+    once(method, sessionId) {
+      return new Promise((resolve) => {
+        const listen = (data) => {
+          if (data.method === method && data.sessionId === sessionId) {
+            listeners.splice(listeners.indexOf(listen), 1);
+            resolve(data.params);
+          }
+        };
+        listeners.push(listen);
+      });
+    },
+    close() {
+      socket.close();
+    },
+  };
+}
+
+async function port(profile, chrome) {
+  const file = path.join(profile, "DevToolsActivePort");
+  for (let i = 0; i < 300; i++) {
+    if (chrome.exitCode !== null) throw new Error(`Chrome exited: ${chrome.exitCode}`);
+    if (fs.existsSync(file)) {
+      const [number, at] = fs.readFileSync(file, "utf8").split("\n");
+      if (at) return `ws://127.0.0.1:${number}${at}`;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("Chrome never opened its DevTools port");
+}
+
+async function main() {
+  const input = JSON.parse(fs.readFileSync(0, "utf8"));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "gregoreo-layout-"));
+  const chrome = spawn(
+    input.chrome,
+    [
+      "--headless=new",
+      "--remote-debugging-port=0",
+      `--user-data-dir=${profile}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-gpu",
+      "--hide-scrollbars",
+      "--font-render-hinting=none",
+      "about:blank",
+    ],
+    { stdio: "ignore" },
+  );
+  const out = [];
+  try {
+    const browser = cdp(await port(profile, chrome));
+    await browser.opened;
+    const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" });
+    const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
+    const send = (method, params) => browser.send(method, params, sessionId);
+    await send("Page.enable");
+    const script = `(${measure.toString()})(${SLACK})`;
+    for (const zone of input.zones) {
+      await send("Emulation.setTimezoneOverride", { timezoneId: zone.timezone });
+      const kept =
+        zone.kept === null
+          ? "localStorage.removeItem('gregoreo.zone')"
+          : `localStorage.setItem('gregoreo.zone', ${JSON.stringify(zone.kept)})`;
+      const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", { source: kept });
+      for (const at of input.paths) {
+        await send("Emulation.setDeviceMetricsOverride", {
+          width: input.widths[0],
+          height: 900,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        const loaded = browser.once("Page.loadEventFired", sessionId);
+        await send("Page.navigate", { url: input.base + at });
+        await loaded;
+        for (const width of input.widths) {
+          await send("Emulation.setDeviceMetricsOverride", {
+            width,
+            height: 900,
+            deviceScaleFactor: 1,
+            mobile: false,
+          });
+          const { result, exceptionDetails } = await send("Runtime.evaluate", {
+            expression: `new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(${script}))))`,
+            awaitPromise: true,
+            returnByValue: true,
+          });
+          if (exceptionDetails) throw new Error(JSON.stringify(exceptionDetails));
+          out.push({ path: at, zone: zone.name, width, ...result.value });
+        }
+      }
+      await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    }
+    const exited = new Promise((resolve) => chrome.once("exit", resolve));
+    await browser.send("Browser.close").catch(() => {});
+    browser.close();
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5000))]);
+  } finally {
+    if (chrome.exitCode === null) chrome.kill("SIGKILL");
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+  process.stdout.write(JSON.stringify(out));
+}
+
+main().catch((error) => {
+  process.stderr.write(String(error && error.stack ? error.stack : error));
+  process.exit(1);
+});
