@@ -255,6 +255,12 @@ nav[aria-label="breadcrumb"] { margin: 8px 0 24px; }
 .crumbs li + li::before { content: "›"; color: var(--muted); margin-right: 8px; }
 .crumbs a { color: var(--muted); display: inline-flex; align-items: center; min-height: 24px; min-width: 24px; }
 .crumbs .group { display: inline-block; max-width: calc(100% - 2ch); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+/* The h1, the last crumb, is a shrink-to-fit box (inline-flex): where its
+   content does not fit, a browser makes it as wide as its crumb, though it
+   starts after the separator, so it ran 17.6 px past a 320 px phone. Capped
+   like the group, it leaves the separator's 2ch, and its time and badges
+   wrap inside it. */
+.crumbs h1 { max-width: calc(100% - 2ch); }
 /* A pointer target: at least 24 px high (WCAG 2.2, target size). */
 summary { min-height: 24px; }
 
