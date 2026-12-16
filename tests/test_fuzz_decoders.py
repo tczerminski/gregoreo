@@ -12,6 +12,7 @@ import hashlib
 import itertools
 import json
 import random
+import re
 import socket
 import struct
 import urllib.parse
@@ -2215,9 +2216,11 @@ def test_a_group_written_as_prometheus_writes_it_parses_back(pairs):
 
 
 # `query`'s URLs: a path and a query string from anyone. Every target is
-# answered 200, 400, 404 or 405 with a JSON body (the stream route aside),
-# never 500 and never an exception: the parser is the first thing a request
-# meets, and a bug in it would be a 500 for a typo.
+# answered 200, 400, 404 or 405, never 500 and never an exception: the
+# parser is the first thing a request meets, and a bug in it would be a 500
+# for a typo. The body is JSON, but for a page: HTML, 200, or a page route's
+# 400 or 404 with a way back (a page's wrong address is a page); never for
+# an API route (the stream route aside).
 
 _ROUTE_WORDS = st.sampled_from(
     ["", "api", "shard", "checks", "alerts", "timeline", "series", "events", "hot", "cold"]
@@ -2257,6 +2260,15 @@ def _targets(draw) -> str:
     return target
 
 
+def _a_page_answer(status: int, target: str, body: bytes) -> None:
+    """An HTML answer: the page (200), or a page route's refusal (400, 404)
+    with a link back to the status page; never an API route's."""
+    assert not target.startswith("/api/"), (target, status)
+    if status != 200:
+        assert status in (400, 404), (target, status)
+        assert re.search(rb'<a\s[^>]*href="/', body), (target, body[:200])
+
+
 def _answered_within_the_four(live, method: str, target: str, last_event_id) -> None:
     answer = respond(live, method, target, last_event_id)
     if isinstance(answer, Stream):
@@ -2267,13 +2279,15 @@ def _answered_within_the_four(live, method: str, target: str, last_event_id) -> 
         body = json.loads(answer.body)
         assert ("error" in body) == (answer.status != 200)
     else:
-        assert answer.status == 200
+        assert answer.content_type.startswith("text/html"), answer.content_type
+        _a_page_answer(answer.status, target, answer.body)
 
 
 @given(st.text(), st.one_of(st.none(), st.text()))
 @example("/api/checks/%", None)
 @example("/api/timeline?limit=99999999999999999999999999", None)
 @example("/events", "1-0\n")
+@example("/checks/", None)  # an empty check name: a page route's 404, HTML
 def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_event_id):
     _answered_within_the_four(query_live, "GET", target, last_event_id)
 
@@ -2285,6 +2299,7 @@ def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_even
         st.none(), st.text(max_size=12), st.from_regex(r"[0-9]{1,4}-[0-9]{1,3}", fullmatch=True)
     ),
 )
+@example("/checks/", "GET", None)
 def test_any_route_shaped_target_is_answered_200_400_404_or_405(
     query_live, target, method, last_event_id
 ):
@@ -2329,6 +2344,7 @@ def query_url(tmp_path_factory):
 
 @settings(max_examples=60, deadline=None)
 @given(_TOKEN, _RAW_TARGET)
+@example("GET", "/checks/")
 def test_any_method_and_target_through_a_socket_is_answered_json(query_url, method, target):
     parsed = urllib.parse.urlsplit(query_url)
     request = f"{method} {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
@@ -2348,7 +2364,7 @@ def test_any_method_and_target_through_a_socket_is_answered_json(query_url, meth
             body += chunk
     assert status in _ANSWERED
     if headers["Content-Type"].startswith("text/html"):
-        assert status == 200  # the page
+        _a_page_answer(status, target, body)
         return
     assert headers["Content-Type"] == "application/json; charset=utf-8"
     assert ("error" in json.loads(body)) == (status != 200)
