@@ -10,12 +10,17 @@ only in how many flaps they hold.
 """
 
 import json
+from pathlib import Path
+
+import pytest
 
 from gregoreo.domain import SampleAppended
 from gregoreo.domain.checks import Samples, SeriesPhaseChanged, ThresholdCheck
 from gregoreo.domain.checks.phases import PhaseEdge
 from gregoreo.infrastructure.audit_log import AUDIT
+from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.tenant_log import TenantLog, base_of
 from tests.stores import memory_events
 from tests.test_drop_series import _store
 from tests.test_retention import Clock
@@ -119,3 +124,112 @@ def test_the_bench_counts_an_edge_for_every_sample_of_every_series(tmp_path, cap
     report = json.loads(out)
     assert out == json.dumps(report, indent=2) + "\n"
     assert report["edges"] == 2 * 40
+
+
+# --- the bench's own figures --------------------------------------------------------
+
+# An audit write of one sample's edge is one record: the WAL's record header
+# (LENGTH u32 | CRC u32 | TYPE u8 | LSN u64: 17 bytes), then the audit's FLAG
+# u8, then the entry. The bench writes one scrape a write, so with one series
+# that is one edge a record.
+AUDIT_RECORD = 17 + 1
+
+
+def _bench(directory: Path, series: int, samples: int, capsys) -> dict:
+    from bench import flapping
+
+    flapping.main(["--series", str(series), "--samples", str(samples), "--data", str(directory)])
+    return json.loads(capsys.readouterr().out)
+
+
+def _segments(directory: Path) -> list[int]:
+    """The starts of a store's segments, from their file names."""
+    return sorted(int(p.name.removesuffix(".seg")) for p in (directory / "wal").glob("*.seg"))
+
+
+def _per_flap_is_two_edges(figures: dict) -> None:
+    # Both rounded to 3 places from the same total: at most a unit apart.
+    assert figures["per_flap"] == pytest.approx(2 * figures["per_edge"], abs=0.0011)
+
+
+def test_the_bench_s_seg_and_audit_bytes_per_edge_are_the_codec_s(tmp_path, capsys):
+    # One series, no roll: two runs that differ only by 40 scrapes differ by
+    # 40 edges of 53 B in the log (beyond the same samples) and by 40 audit
+    # records of 115 + 18 B. Whatever both runs hold alike (the config the
+    # check store records, the audit's header) cancels.
+    short = _bench(tmp_path / "short", 1, 40, capsys)
+    long = _bench(tmp_path / "long", 1, 80, capsys)
+    for run in ("short", "long"):
+        for store in ("with-check", "without-check"):
+            assert len(_segments(tmp_path / run / store)) == 1  # no roll
+    seg = {r: r_["seg_bytes"] for r, r_ in (("short", short), ("long", long))}
+    extra = {r: seg[r]["with_check"] - seg[r]["without_check"] for r in seg}
+    assert extra["long"] - extra["short"] == 40 * WAL_EDGE == 40 * 53
+    audit_short, audit_long = short["audit_bytes"], long["audit_bytes"]
+    assert audit_short["without_check"] == audit_long["without_check"]
+    assert audit_long["with_check"] - audit_short["with_check"] == 40 * (AUDIT_EDGE + AUDIT_RECORD)
+    assert AUDIT_EDGE + AUDIT_RECORD == 133
+    for report in (short, long):
+        assert report["edges"] == report["samples_per_series"]
+        _per_flap_is_two_edges(report["seg_bytes"])
+        _per_flap_is_two_edges(report["audit_bytes"])
+
+
+def test_the_bench_compacts_the_closed_segments_alone(tmp_path, capsys):
+    # 200 series a scrape: the check's store rolls every ~34 scrapes, the
+    # other every ~105. Runs of 110 and 120 scrapes have the same closed
+    # segments in both stores; the last 10 scrapes stay in the active one,
+    # which is never compacted, so the .col figures can't change.
+    first = _bench(tmp_path / "first", 200, 110, capsys)
+    second = _bench(tmp_path / "second", 200, 120, capsys)
+    for store in ("with-check", "without-check"):
+        a, b = _segments(tmp_path / "first" / store), _segments(tmp_path / "second" / store)
+        assert a == b and len(a) >= 2
+    assert first["col_bytes"]["with_check"] == second["col_bytes"]["with_check"]
+    assert first["col_bytes"]["without_check"] == second["col_bytes"]["without_check"]
+    # Its edges: those the WAL holds before the active segment, counted here.
+    directory = tmp_path / "second" / "with-check"
+    active = _segments(directory)[-1]
+    with DiskMedium(directory, base_of, read_only=True) as medium:
+        log = TenantLog(medium, full_read=True, read_only=True)
+        try:
+            events = list(log.recover()[1])
+        finally:
+            log.close()
+    before = sum(isinstance(e.event, SeriesPhaseChanged) and e.lsn < active for e in events)
+    col = second["col_bytes"]
+    assert col["edges"] == before > 0
+    # Per sample, scaled to those edges: the stores' closed segments hold
+    # different numbers of samples, so raw bytes would compare unlike things.
+    fs, qs = col["samples_with_check"], col["samples_without_check"]
+    assert fs != qs
+    extra = (col["with_check"] / fs - col["without_check"] / qs) * fs
+    assert col["per_edge"] == round(extra / before, 3)
+    _per_flap_is_two_edges(col)
+
+
+def test_the_bench_refuses_a_data_directory_that_holds_something(tmp_path, capsys):
+    # Kept runs never mix: a directory with anything in it is refused as a
+    # usage error, before anything is written.
+    (tmp_path / "note").write_text("kept")
+    from bench import flapping
+
+    with pytest.raises(SystemExit) as exit_:
+        flapping.main(["--series", "1", "--samples", "4", "--data", str(tmp_path)])
+    assert exit_.value.code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("usage: python -m bench.flapping") and "error:" in err
+    assert "Traceback" not in err
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["note"]
+    assert (tmp_path / "note").read_text() == "kept"
+
+
+def test_the_bench_has_no_segment_size_option(capsys):
+    # Every published figure uses the default segments; an option nothing
+    # uses is not offered.
+    from bench import flapping
+
+    with pytest.raises(SystemExit) as exit_:
+        flapping.main(["--series", "1", "--samples", "4", "--segment-size", "4096"])
+    assert exit_.value.code == 2
+    assert "unrecognized arguments: --segment-size" in capsys.readouterr().err
