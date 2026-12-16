@@ -23,8 +23,9 @@ order, the pairing of an alert change with its phase change).
 import struct
 
 import pytest
-from hypothesis import event, given, settings
+from hypothesis import event, find, given, settings
 from hypothesis import strategies as st
+from hypothesis.errors import NoSuchExample
 
 from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
 from gregoreo.domain.checks import (
@@ -374,7 +375,7 @@ ALERT_AFTER = {
 }
 
 _TEXT = st.text(max_size=4)
-_VERSION_TEXT = st.text(alphabet=st.characters(blacklist_characters="@"), max_size=4)
+_VERSION_TEXT = st.text(alphabet=st.characters(codec="utf-8", blacklist_characters="@"), max_size=4)
 _LABELS = st.dictionaries(st.text(min_size=1, max_size=3), st.text(max_size=3), max_size=2).map(
     Labels.of
 )
@@ -419,6 +420,18 @@ def units(draw) -> list[list]:
         unit += draw(decisions_of(series))
         out.append(unit)
     return out
+
+
+def test_a_drawn_version_is_always_encodable_text():
+    # st.characters() alone draws lone surrogates (U+D800..U+DFFF), which no
+    # UTF-8 encoder takes: Hypothesis found version="\ud800" and the round
+    # trip failed on input a real check can never make. A search for one
+    # must come up empty.
+    def lone_surrogate(text: str) -> bool:
+        return any(0xD800 <= ord(c) <= 0xDFFF for c in text)
+
+    with pytest.raises(NoSuchExample):
+        find(_VERSION_TEXT, lone_surrogate, settings=settings(max_examples=2_000, database=None))
 
 
 @settings(max_examples=examples(200), deadline=None)

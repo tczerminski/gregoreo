@@ -965,7 +965,9 @@ def _decision_units(draw):
         # tuple (check, version) differ. A version holds no "@" (a real one
         # is 16 hex digits), so distinct identities are distinct strings.
         names = st.text(max_size=2) | st.sampled_from(["a", "a-b", "a0", "a~"])
-        versions = st.text(alphabet=st.characters(blacklist_characters="@"), max_size=2)
+        versions = st.text(
+            alphabet=st.characters(codec="utf-8", blacklist_characters="@"), max_size=2
+        )
         identities = sorted(
             draw(st.sets(st.tuples(names, versions), max_size=3)),
             key=lambda i: f"{i[0]}@{i[1]}",
