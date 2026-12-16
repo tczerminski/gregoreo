@@ -15,7 +15,8 @@
 //   tooltip the other zone, whole, then the server's words after
 //   its time;
 // - the chart's last-sample label (`[data-last-sample]`, its moment in
-//   `data-said`): `last sample HH:MM:SS <zone> data`;
+//   `data-said`): `last sample HH:MM:SS <zone> data`, its day where that
+//   is not the page's, as a moment's, on a line above;
 // - the chart's axis ticks (`g.x-tick`): each label again by the server's
 //   rule over the times they say (`data-said`), the date where the chosen
 //   zone's day changes, the last ending in "data"; each tooltip every time
@@ -133,7 +134,25 @@
     for (const time of all(MOMENTS)) sayMoment(time, day);
     all("svg.chart").forEach(sayAxis);
     for (const last of all("[data-last-sample]")) {
-      last.textContent = "last sample " + moment(Number(last.getAttribute("data-said"))) + " data";
+      const ms = Number(last.getAttribute("data-said"));
+      const at = said(ms, chosen);
+      if (day === null || at.day === day) {
+        last.textContent = "last sample " + moment(ms) + " data";
+        continue;
+      }
+      // Its day on a line above: on one line, the label is wider than a
+      // phone's plot (application/svg.py, `_no_samples`, which reserved
+      // both lines). Each line its own chunk, centred where the label is.
+      last.textContent = "";
+      const lines = [["last sample " + at.day + " ", "-1.2em"], [moment(ms) + " data", "1.2em"]];
+      for (const [words, dy] of lines) {
+        const line = document.createElementNS("http://www.w3.org/2000/svg", "tspan");
+        line.setAttribute("x", last.getAttribute("x"));
+        line.setAttribute("dx", last.getAttribute("dx"));
+        line.setAttribute("dy", dy);
+        line.textContent = words;
+        last.appendChild(line);
+      }
     }
     for (const zone of all("[data-zone-at]")) {
       zone.textContent = said(Number(zone.getAttribute("data-zone-at")), chosen).label;

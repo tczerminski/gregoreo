@@ -63,7 +63,11 @@ Two constraints come from the pages as ADR 0045 built them:
   server's rule in the chosen zone, the date where that zone's day
   changes. The chart's "last sample" label carries its moment too
   (`data-said`) and is said again, its room the widest zone label's: it
-  said UTC, unlabelled, on a page in local time. The chart's point label
+  said UTC, unlabelled, on a page in local time. Off the page's day it
+  says its day too, by the same rule as every moment, on a line above
+  (`last sample 2024-12-12` over `10:47:30 UTC+14:00 data`): on one line
+  it is 46 characters, 304 px, wider than a 320 px phone's plot (251 px).
+  The server reserves both lines. The chart's point label
   (`static/chart.js`) asks the script for
   the time and the day, so either may load first; alone, it says UTC. A
   switch is announced (`gregoreo:zone`), and a label shown is said again. A page whose h1

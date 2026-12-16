@@ -470,9 +470,13 @@ def _no_samples(
     # (`data-said`, as an axis tick): a time of day with no zone is read in
     # whatever zone the reader assumes, and this one said UTC on a page in
     # local time. The room is its widest form, a zone's label of 9
-    # characters (`UTC+14:00`). Options were dropping the time from the
-    # label (it is the one place the chart says where its series stopped)
-    # or this.
+    # characters (`UTC+14:00`). Where its day is not the page's, the script
+    # says the day too, on a line above (`last sample 2024-12-12` over
+    # `10:47:30 UTC+14:00 data`): on one line, 46 characters, it is 304 px,
+    # wider than a 320 px phone's plot (251 px); each of the two lines is
+    # within this room, and the line above is reserved too. Options were
+    # dropping the time from the label (it is the one place the chart says
+    # where its series stopped) or this.
     said = f"last sample {_clock(last)} data"
     room = f"last sample {_clock(last)} UTC+00:00 data"
     half = len(room) * WORD_ADVANCE / 2
@@ -480,6 +484,8 @@ def _no_samples(
     dx = round(max(least, min(0.0, most)), 1)
     y = bottom - 6
     placed.append(text_box(at, dx, "middle", room, y))
+    # The day's line, 1.2em of the chart's 11 px above (static/zone.js).
+    placed.append(text_box(at, dx, "middle", f"last sample {iso_time(last)[:10]}", y - 13.2))
     return (
         f"<defs>{hatch(gap, MUTED)}</defs>"
         f'<rect data-no-samples="" x="{share(at, width)}" y="{px(top)}"'

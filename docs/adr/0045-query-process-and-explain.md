@@ -675,12 +675,16 @@ tells the truth about the model.
   age, its error and a link that lands on its fact (a delivery's on the
   timeline, a quarantine's on its check's page). A log the reader can't
   read is a banner too, right after them (`log_unreadable`), carried by
-  the reader's own event. Then a checks table (a row per
-  check: its state as a badge with its count of open alerts, its history
-  strip, how many of its open alerts were notified), the open alerts (each
-  with its value against its threshold, since when, how long it has
-  fired so far, and "sent ✓" or "not sent ✗"), and the shard timeline,
-  newest first.
+  the reader's own event. Then the open alerts, the page's whole width
+  (each with its value against its threshold, since when, how long it
+  has fired so far, and "sent ✓" or "not sent ✗"), and under them, side
+  by side where the screen holds both, a checks table (a row per check:
+  its state as a badge with its count of open alerts, its history strip,
+  how many of its open alerts were notified) and the shard timeline,
+  newest first. The open alerts sat in the checks' column, half a
+  1440 px screen: a since said with its day took three lines there, a
+  short alert five lines tall, beside the timeline's short rows; across
+  the width a row is one line, its since a second.
 - **A check's page: how is this check behaving?** Its path, `status ›
   <check>`, the check's name its h1 with its state's badge (FIRING with
   its count, FROZEN, dead, OK), and under it what it watches (`> 0.9 on
@@ -699,10 +703,13 @@ tells the truth about the model.
   one series next to each other are one line, with how long each lasted: a
   series' run gives way where another's closing falls between), its definitions
   collapsed, its own facts newest first.
-- **The check page's lists are paged.** The series and the episodes are
-  each served `PAGE_ROWS` (50) rows a page, the timeline's page size, the
-  page in the URL (`series_page`, `episodes_page`, from 1), so a link
-  shows the same rows; each pager's links keep the other list's page.
+- **The check page's lists are paged.** The series, the episodes and the
+  check's own facts are each served `PAGE_ROWS` (50) rows a page, the
+  timeline's page size, the page in the URL (`series_page`,
+  `episodes_page`, `facts_page`, from 1), so a link shows the same rows;
+  each pager's links keep the other lists' pages. The definitions are
+  not paged: they grow only with the check's own config versions (a
+  changed definition is a new check), not with its history.
   Open rows sort first, so the pages walk them first. The headings count
   the whole list (`series · 1240`). A pager is always shown, `page 1 of
   1` included (an empty list too: pages are `max(1, ceil(rows / 50))`),
@@ -1132,7 +1139,10 @@ reader waited a second for, only exactly on the dot.
   chart, which hides it. A drag across the chart reads the line
   (`touch-action: pan-y`); up and down it still scrolls the page. Without
   this, a tap showed the newest point (the focus handler's) and every
-  later tap nothing.
+  later tap nothing. A drag up or down is the browser's scroll, which
+  cancels the pointer (`pointercancel`): the label hides, as for a mouse
+  leaving; it stayed over the chart, and only a tap that picked another
+  point took it away.
 - **Every decision is a point of the line.** The line keeps four points
   per pixel column (`decimate`), and besides them every decision's
   sample: its marker is drawn from the fact, and pointing at a thinned

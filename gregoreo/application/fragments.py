@@ -367,11 +367,18 @@ def status_page(model: Json, reader: Json, position: str, assets: Assets = BARE)
         )
         # The path, the page's heading, as on every page: here its one crumb.
         + f'<main class="board">{path()}{problems_section(model)}{log_banner(reader)}'
+        # The open alerts under the banners, the whole width: impact first,
+        # problems, then what fires. In the left column beside the timeline,
+        # a row had half a 1440 px screen, and a since said with its day
+        # ("2024-12-12 10:46:45 UTC+01:00 data", then how long it fired)
+        # took three lines of it, a short alert five lines tall, while the
+        # right half held the timeline's short rows. Options were narrowing
+        # the other cells (the value and "sent" have no room to give) or
+        # this: across the width, a row is a line, its since a second.
+        + open_alerts(model["alerts"], model["newest"])
         # Side by side where the screen holds both (shard.css, `.columns`):
-        # the checks and the open alerts, then the timeline. The banners stay
-        # above, the whole width: impact first.
-        f'<div class="columns"><div class="column">{checks_section(model["checks"])}'
-        f"{open_alerts(model['alerts'], model['newest'])}</div>"
+        # the checks, then the timeline.
+        + f'<div class="columns"><div class="column">{checks_section(model["checks"])}</div>'
         f'<div class="column">{timeline_section(model["timeline"])}</div></div></main>'
         # Two swappers: the board's deltas run as a view transition (a row
         # that moves is seen moving, shard.css); the reader's state, every few

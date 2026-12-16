@@ -368,7 +368,9 @@ button {
      long duration reads on two or three lines, not one; a name, the row's
      subject, stays readable instead. */
   .rows.alerts, .rows.series, .rows.episodes { display: grid; column-gap: 12px; }
-  .rows.alerts { grid-template-columns: minmax(10em, 1fr) 8em minmax(8em, 14em) minmax(8em, max-content) 8em; }
+  /* The since takes its one-line width where the row has it: the open
+     alerts span the page's width (fragments.py, `status_page`). */
+  .rows.alerts { grid-template-columns: minmax(10em, 1fr) 8em minmax(8em, max-content) minmax(8em, max-content) 8em; }
   .rows.alerts .since time, .rows.alerts .since [data-span="firing"] { white-space: normal; }
   .rows.series { grid-template-columns: minmax(0, 14em) max-content max-content max-content minmax(0, 1fr); }
   /* A run's own episodes sit in its <details>, outside the list's grid:

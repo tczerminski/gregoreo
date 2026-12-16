@@ -577,13 +577,14 @@ the two newest segments are always in memory, about 16 bytes a sample).
 there is no authentication.
 
 - **The page**, server-rendered HTML, live over Server-Sent Events. The
-  status page: open alerts and problems, checks by section, the shard's
-  own timeline (HA, drops, retention, compaction). A page per check: its
+  status page: problems, then the open alerts across its width, then
+  checks by section beside the shard's own timeline (HA, drops, retention, compaction). A page per check: its
   series, each with its history strip by LSN, firing ones first; its
-  episodes, open ones first, then closed ones newest first; each list
-  50 rows a page, its pager always shown (`page 1 of 2`, `1–50 of 51`,
-  the page in the URL: `?series_page=2&episodes_page=1`); its
-  definitions and its facts. A page's wrong address (no such check, a
+  episodes, open ones first, then closed ones newest first; its
+  definitions; its own facts, newest first. The series, the episodes and
+  the facts are each 50 rows a page, a pager always shown (`page 1 of 2`,
+  `1–50 of 51`, the page in the URL:
+  `?series_page=2&episodes_page=1&facts_page=1`). A page's wrong address (no such check, a
   page past the last, a malformed page number) is a page with the way
   back, not JSON. A page per alert, as of the LSN it was
   rendered at: its cards (why it opened, its status, who knows, each

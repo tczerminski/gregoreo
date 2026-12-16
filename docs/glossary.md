@@ -846,12 +846,13 @@ status, `planned` or `implemented`. An operator enters the language only
 through it. → [docs/check-language.md](check-language.md), Section 17
 
 **Pager (`page_parts.pager`, `nav.pager`).** Under each of a check
-page's two lists, its series and its episodes: a link to the previous
+page's lists that grow with history, its series, its episodes and its
+facts (not its definitions): a link to the previous
 page, `page P of Q`, the rows shown (`1–50 of 51`, or `0 rows`) and a
 link to the next one. Always shown, `page 1 of 1` included; a link with
 nowhere to go is `aria-disabled` with no `href`. A page holds
 `PAGE_ROWS` rows; the page is in the URL (`series_page`,
-`episodes_page`, from 1). → [ADR 0045](adr/0045-query-process-and-explain.md)
+`episodes_page`, `facts_page`, from 1). → [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Path (`page_parts.path`, `.crumbs`).** The heading of every page:
 `status › <check> › <group> › <opening> <state>` on an alert's page (no

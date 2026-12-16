@@ -538,8 +538,7 @@ def check_page(
     *,
     newest: int | None = None,
     owed: Collection[tuple[str, int]] = frozenset(),
-    series_page: int = 1,
-    episodes_page: int = 1,
+    pages: Mapping[str, int] = {},
 ) -> str | None:
     """A check: its state, its series, its episodes, its definitions and its own
     facts, newest first (each with its id, `f-LSN`, which the status page's
@@ -547,18 +546,32 @@ def check_page(
     holds, where the series' ages and open episodes' FIRING end (left out:
     the check's own last data-time edge, and no FIRING for an open one).
     `owed`: (group key, opening LSN) of its episodes with a decision owed (the
-    view's `owed_episodes`), each marked not sent. `series_page` and
-    `episodes_page`: the page of each list shown, from 1 (PAGE_ROWS rows a
-    page); None where either is past its list's last page."""
-    if series_page > page_count(len(groups(check))) or episodes_page > page_count(
-        len(check["episodes"])
-    ):
+    view's `owed_episodes`), each marked not sent. `pages`: the page shown
+    of each list that grows with history, by its parameter (`series_page`,
+    `episodes_page`, `facts_page`), from 1 (PAGE_ROWS rows a page; 1 when
+    left out); None where one is past its list's last page.
+
+    The definitions are not paged: they grow only with this check's own
+    config versions (a changed definition is a new check, ADR 0026, so a
+    version per edit of its file), not with its history."""
+    rows = {
+        "series_page": len(groups(check)),
+        "episodes_page": len(check["episodes"]),
+        "facts_page": len(check["facts"]),
+    }
+    shown = {name: pages.get(name, 1) for name in rows}
+    if any(shown[name] > page_count(count) for name, count in rows.items()):
         return None
-    # Each pager's links keep the other list's page: a link is the whole page.
     base = check_href(check["name"])
     base += "&" if "?" in base else "?"
-    series_href = f"{base}episodes_page={episodes_page}&series_page="
-    episodes_href = f"{base}series_page={series_page}&episodes_page="
+
+    def href(name: str) -> str:
+        # Each pager's links keep the other lists' pages: a link is the page.
+        kept = "".join(f"{other}={n}&" for other, n in shown.items() if other != name)
+        return f"{base}{kept}{name}="
+
+    first = (shown["facts_page"] - 1) * PAGE_ROWS
+    facts = list(reversed(check["facts"]))[first : first + PAGE_ROWS]
     state, count = check_state(check)
     runs = check["live_identity"] or "no config runs it"
     episodes = check["episodes"]
@@ -577,12 +590,13 @@ def check_page(
         # Two columns where the screen holds both (shard.css, `.columns`):
         # what the check is doing, then what it is and what it did.
         + f'<div class="columns"><div class="column">'
-        f"{_series_rows(check, now, series_page, series_href)}"
-        f"{_episodes(check, owed, newest, episodes_page, episodes_href)}</div>"
+        f"{_series_rows(check, now, shown['series_page'], href('series_page'))}"
+        f"{_episodes(check, owed, newest, shown['episodes_page'], href('episodes_page'))}</div>"
         f'<div class="column">{_definitions(check["definitions"])}'
-        f'<section id="audit"><h2>facts · {len(check["facts"])}</h2><ol class="facts">'
-        + "".join(fact_row(row, f"f-{row['lsn']}") for row in reversed(check["facts"]))
-        + "</ol></section></div></div></main>"
+        f'<section id="audit"><h2>facts · {rows["facts_page"]}</h2><ol class="facts">'
+        + "".join(fact_row(row, f"f-{row['lsn']}") for row in facts)
+        + f"</ol>{pager('facts', rows['facts_page'], shown['facts_page'], href('facts_page'))}"
+        "</section></div></div></main>"
     )
     return document(f"{check['name']} · gregoreo", body, assets, newest=newest)
 

@@ -244,6 +244,9 @@ function readout(svg) {
   // the point under it, and only a mouse leaving hides it; a tap elsewhere
   // blurs the chart, which hides it. A drag along the chart reads the line
   // (shard.css: `touch-action: pan-y`, the page still scrolls up and down).
+  // A drag up or down is the browser's scroll: it cancels the pointer
+  // (pointercancel), and the label hides, as a mouse leaving hides it; it
+  // stayed over the chart, and no tap took it away without picking a point.
   svg.addEventListener("pointermove", pick);
   svg.addEventListener("pointerdown", pick);
   // Focus alone shows a point (the last one kept, else the newest): a reader
@@ -252,6 +255,7 @@ function readout(svg) {
     if (at < 0) at = points.length - 1;
     show(svg, points[at], points);
   });
+  svg.addEventListener("pointercancel", () => hide(svg));
   svg.addEventListener("pointerleave", (event) => {
     if (event.pointerType !== "touch") hide(svg);
   });

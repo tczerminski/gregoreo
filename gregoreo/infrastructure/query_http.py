@@ -299,24 +299,26 @@ def _static(name: str, version: str | None) -> Reply:
     )
 
 
+_PAGES = ("series_page", "episodes_page", "facts_page")
+"""The check page's paged lists, by their parameters (pages.py, `check_page`)."""
+
+
 def _check_page(live: LiveShard, name: str, params: dict[str, str]) -> Reply:
     # A malformed page number is a page's bad address, said as a page (the
     # other refusals of the route stay the API's JSON 400: no link a page
     # writes makes them).
-    numbers = [params.get(p, "1") for p in ("series_page", "episodes_page")]
-    if not all(_DECIMAL.fullmatch(n) and n != "0" for n in numbers):
+    numbers = {p: params.get(p, "1") for p in _PAGES}
+    if not all(_DECIMAL.fullmatch(n) and n != "0" for n in numbers.values()):
         said = "a page is a number from 1, with no sign and no leading zero"
         return _html(wrong_address_page("bad address", said, ASSETS), 400)
     found = live.check(name)
     if found is None:
         return _missing(f"check named {name!r}")
-    series, episodes = map(int, numbers)
+    pages = {p: int(n) for p, n in numbers.items()}
     owed, newest = live.owed_episodes(name), live.newest()
-    page = check_page(
-        found, ASSETS, newest=newest, owed=owed, series_page=series, episodes_page=episodes
-    )
+    page = check_page(found, ASSETS, newest=newest, owed=owed, pages=pages)
     if page is None:
-        return _missing(f"such page of check {name!r}'s series or episodes")
+        return _missing(f"such page of check {name!r}'s lists")
     return _html(page)
 
 
@@ -370,10 +372,10 @@ def _route(
             _only(params)
             return _page(live)
         case ["checks", name]:
-            _only(params, "series_page", "episodes_page")
+            _only(params, *_PAGES)
             return _check_page(live, name, params)
         case ["checks"]:
-            _only(params, "name", "series_page", "episodes_page")
+            _only(params, "name", *_PAGES)
             return _check_page(live, _required(params, "name"), params)
         case ["alerts", name, key, opened]:
             _only(params)
