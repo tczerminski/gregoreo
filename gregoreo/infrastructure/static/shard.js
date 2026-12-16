@@ -1,5 +1,5 @@
 // The stream's one script of our own, on the status page (application/fragments.py,
-// `status_page`) and on an open episode's page (application/pages.py,
+// `status_page`) and on an open episode's page (application/alert_page.py,
 // `episode_page`), a file so the page's CSP allows no eval and no inline script.
 //
 // After any stream message, the stream's own URL moves to that message's id:
@@ -27,7 +27,7 @@ document.addEventListener("htmx:sseMessage", function (event) {
 // every host's fact, within seconds on a check with many series.
 //
 // Nothing else on the page changes: every card stays as of the LSN its
-// header names. The page listens by `hx-trigger="sse:delta"` (pages.py), so
+// header names. The page listens by `hx-trigger="sse:delta"` (alert_page.py), so
 // the SSE extension hands the message to no swap, only to this listener. Once
 // shown it stays shown: the page is out of date until reloaded. Values are
 // compared whole, decoded from the attribute as the server escaped them

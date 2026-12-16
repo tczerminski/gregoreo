@@ -1,7 +1,7 @@
 """The shard explorer's status page, a status board: HTML built on the server from
 the evidence answers (evidence.py), in fragments a live stream swaps in
 place (docs/adr/0031). What the board's sections show, as data, is
-board.py's; an alert's and a check's pages are pages.py's; the parts all
+board.py's; an alert's page is alert_page.py's and a check's pages.py's; the parts all
 of them share are page_parts.py's; the timeline's rows are
 timeline_html.py's.
 
@@ -524,7 +524,7 @@ def delta_fragments(
     if new:
         parts += _timeline_delta(view, new)
     # Each fact's episode (its check, and its group key when it is one
-    # episode's), named for an open episode's page (pages.py, its newer facts
+    # episode's), named for an open episode's page (alert_page.py, its newer facts
     # indicator), which listens to this stream with no board to patch. A
     # hidden element, not out of band: the status page's swapper takes the
     # delta with `hx-swap="none"`, so it lands nowhere there. Options were a

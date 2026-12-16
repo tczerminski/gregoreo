@@ -1,7 +1,7 @@
 """The parts every page of the shard explorer is built from: the document and
 its header, links, state badges, icons, times with their clocks, and a
-fact's row. fragments.py (the status page and its stream) and pages.py (an
-alert's and a check's pages) compose them, so a badge, a time or a fact
+fact's row. fragments.py (the status page and its stream), alert_page.py
+(an alert's page) and pages.py (a check's) compose them, so a badge, a time or a fact
 reads the same on every page.
 
 Pure functions, dicts in and HTML out, every value through `esc`.
@@ -389,6 +389,12 @@ def document(
         f'<link rel="stylesheet" href="{esc(assets.css)}">{tags}</head>'
         f"<body{live}{'' if newest is None else f' data-newest="{newest}"'}>{body}</body></html>"
     )
+
+
+def as_of_header(assets: Assets, lsn: int, newer: str = "") -> str:
+    """A static page's header: the LSN it is as of, then `newer` (an open
+    episode's newer facts indicator)."""
+    return header(assets, f'<span class="sub">as of LSN {esc(lsn)}</span>{newer}')
 
 
 def header(assets: Assets, rest: str) -> str:

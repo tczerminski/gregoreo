@@ -789,7 +789,7 @@ directory, every append synced. The core sees only the protocol.
 → [ADR 0023](adr/0023-core-first-over-a-storage-medium.md),
 [ADR 0039](adr/0039-the-disk-medium.md)
 
-**Newer facts indicator (`#newer-facts`, `pages.episode_page`).** On an
+**Newer facts indicator (`#newer-facts`, `alert_page.episode_page`).** On an
 open episode's alert page, a hidden link in the header, "newer facts ·
 reload", to the page itself, a polite live region (`role="status"`). The
 page listens to the status page's stream (`/events`) from the position it
@@ -800,7 +800,7 @@ page's episode: its check (`data-fact-check`, beside the indicator's
 or no group key for a fact of every episode of the check (a removal, a
 quarantine; `fragments._fact_marker`). Nothing else is swapped: the page
 stays the evidence as of the LSN its header names. A closed episode's
-page opens no stream. → `application/pages.py`,
+page opens no stream. → `application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
@@ -1214,6 +1214,7 @@ at first glance (the status page: is anything wrong, and does anyone know?;
 a check's: how is it behaving?; an alert's: why, and who knows?), problems
 first with their impact, every state a colour, an icon and a word, every
 time with its clock. → `application/fragments.py`, `application/pages.py`,
+`application/alert_page.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Status card (`alert_cards.status`, `data-card="status"`).** The alert page's

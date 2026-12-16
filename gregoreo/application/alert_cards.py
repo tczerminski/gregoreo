@@ -1,4 +1,4 @@
-"""An alert page's cards and its two columns (pages.py's `episode_page` sets
+"""An alert page's cards and its two columns (alert_page.py's `episode_page` sets
 them around its chart and strip): the cards say why it opened, its state
 now and who knows, each ending with the evidence line of the fact it states
 (when it opened is the page's h1, said once); under the marble diagrams,

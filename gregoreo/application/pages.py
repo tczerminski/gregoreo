@@ -2,15 +2,15 @@
 the LSN it was rendered at (the status page, live, is fragments.py's). Each
 answers one question (docs/adr/0045, the status board):
 
-- an alert (`episode_page`): why did it happen, and who knows? Its state
-  as badges, its cards (why, status, who knows: alert_cards.py), a
-  chart fitted to the episode (`fitted`) in a wide and a phone layout, its
-  time strip, the check's machine around each edge as a marble diagram
-  (marbles.py), and its episode timeline beside its versions' definitions;
+- an alert (`episode_page`): why did it happen, and who knows? Drawn in
+  alert_page.py, re-exported here: the two pages together outgrew the
+  module limit (about 600 lines), and the alert page, the one with charts
+  and strips, is the cohesive part to cut off;
 - a check (`check_page`): how is it behaving? Its state as a badge with its
   open alerts' count, a row per series it fired for (state, history strip),
   its episodes (open ones first, runs of resolved ones of one series
-  collapsed), its definitions collapsed, its own facts newest first.
+  collapsed), its definitions collapsed, its own facts newest first; and a
+  page route's wrong address (`wrong_address_page`).
 
 Pure functions, dicts in and HTML out, every value through `esc`, built
 from page_parts.py's parts so a fact, a badge and a link read the same on
@@ -24,29 +24,27 @@ newer facts indicator, `episode_page`).
 """
 
 import itertools
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping
 
-from gregoreo.application.alert_cards import (
-    definition_html,
-    episode_state,
-    episode_timeline,
-    identity_title,
-    opening_threshold,
-    status,
-    versions,
-    who_knows,
-    why,
-)
-from gregoreo.application.fact_text import title, words
+from gregoreo.application.alert_cards import definition_html, identity_title
+
+# The alert page, its own module (alert_page.py: why the cut is there), and
+# its names still importable from here, where the callers have found them.
+from gregoreo.application.alert_page import CHART_HEIGHT as CHART_HEIGHT
+from gregoreo.application.alert_page import CHART_WIDTH as CHART_WIDTH
+from gregoreo.application.alert_page import PHONE_HEIGHT as PHONE_HEIGHT
+from gregoreo.application.alert_page import PHONE_WIDTH as PHONE_WIDTH
+from gregoreo.application.alert_page import _changed_inside as _changed_inside
+from gregoreo.application.alert_page import episode_page as episode_page
+from gregoreo.application.fact_text import title
 from gregoreo.application.facts import Json
-from gregoreo.application.fragments import stream_url
-from gregoreo.application.marbles import diagrams
 from gregoreo.application.page_parts import (
     BARE,
     PAGE_ROWS,
     Assets,
     age_html,
     alert_href,
+    as_of_header,
     badge,
     check_href,
     document,
@@ -65,23 +63,10 @@ from gregoreo.application.page_parts import (
 )
 from gregoreo.application.row_strips import reach, row_strip
 from gregoreo.application.status_json import series_text
-from gregoreo.application.strips import (
-    episode_strip,
-    groups,
-    history_spans,
-    placed,
-    version_spans,
-)
-from gregoreo.application.svg import chart_svg, defs, esc
+from gregoreo.application.strips import groups, history_spans
+from gregoreo.application.svg import esc
 from gregoreo.domain.labels import Labels
 
-CHART_WIDTH = 800
-CHART_HEIGHT = 220
-PHONE_WIDTH = 343
-"""The phone layout's chart width: a 375 px screen less the body's padding.
-Drawn at its own width, its 11-unit text is 11 px on that screen; the wide
-chart scaled down to it would be 5 px."""
-PHONE_HEIGHT = 180
 ROW_STRIP = 240
 """A series row's history strip, in its own units: stretched to its cell's width."""
 EPISODE_RUN = 3
@@ -102,242 +87,6 @@ def _definitions(definitions: Json) -> str:
     return (
         f'<section id="definitions"><h2>definitions · {len(items)}</h2>'
         f'<ul class="defs">{"".join(items)}</ul></section>'
-    )
-
-
-def _as_of(assets: Assets, lsn: int, newer: str = "") -> str:
-    return header(assets, f'<span class="sub">as of LSN {esc(lsn)}</span>{newer}')
-
-
-# The alert page.
-
-
-def fitted(evidence: Json, chart: Json, newest: int | None = None) -> tuple[int, int]:
-    """The chart's window, fitted to the episode: [start, end) of data time.
-
-    The chart answer (chart.py) reaches minutes back and to the newest
-    sample, so a five-second episode would be a sliver of a ten-minute
-    picture. Fitted: the episode's length D (to its closing, or to the
-    newest sample while open), a lead-in back to where the wait began (the
-    last sample at or below the threshold) and at least D/2 and a second,
-    and a tail of D/2 (a second at least) past the closing; an open
-    episode's ends at the newest sample the log holds (`newest`; the
-    answer's end, which may reach past it, when not given). Never past the
-    answer's own window. An episode closed by a removal (no data time) keeps the
-    answer's window: there is no closing to fit to.
-    """
-    opened, closed = evidence["opened"]["at"], evidence["closed"]
-    if closed is not None and closed["clock"] != "data":
-        return chart["start"], chart["end"]
-    now = chart["end"] - 1 if newest is None else newest
-    until = now if closed is None else closed["at"]
-    lasted = until - opened
-    threshold = opening_threshold(evidence)
-    waits = [
-        t
-        for t, v in chart["points"]
-        if t < opened and isinstance(v, int | float) and threshold is not None and v <= threshold
-    ]
-    lead = max([lasted // 2, 1_000] + [opened - t for t in waits[-1:]])
-    end = now + 1 if closed is None else min(until + max(lasted // 2, 1_000), chart["end"])
-    return max(opened - lead, chart["start"]), end
-
-
-def _chart_marks(evidence: Json, end: int):
-    """The chart's threshold lines (per version band, when its definition
-    records one), its decision dots (inputs with a finite value) and, by
-    each dot's time, what the readout's label says of its decision."""
-    facts = placed(evidence)
-    thresholds = []
-    for band in version_spans(evidence, facts, end):
-        definition = evidence["definitions"].get(band.kind, {}).get("definition")
-        value = None if definition is None else definition.get("threshold")
-        if isinstance(value, int | float) and not isinstance(value, bool):
-            thresholds.append(
-                (band.start, band.end, float(value), f"{band.kind}: threshold {value}")
-            )
-    decided = [
-        (s, row)
-        for _, row in facts
-        if row["kind"] == "transition"
-        for s in row["inputs"]
-        if isinstance(s["value"], int | float)
-    ]
-    markers = [
-        (s["timestamp"], float(s["value"]), row["to"], f"{title(row)} · {words(row)}")
-        for s, row in decided
-    ]
-    # The label's decision line: the transition, its fact and its cause, as
-    # the fact's own row says them (an arrow drawn, not typed).
-    decisions = {
-        s["timestamp"]: f"{row['from'].upper()} → {row['to'].upper()} ({row['cause']})"
-        f" · LSN {row['lsn']}"
-        for s, row in decided
-    }
-    closed = evidence["closed"]
-    until = end if closed is None or closed["clock"] != "data" else closed["at"]
-    return thresholds, markers, decisions, (evidence["opened"]["at"], until)
-
-
-def _charts(evidence: Json, chart: Json, start: int, end: int) -> str:
-    """The chart twice, laid out for a wide screen and for a phone (shard.css
-    shows one): one picture scaled to a phone has unreadable text."""
-    window = {**chart, "start": start, "end": end}
-    window["points"] = [p for p in chart["points"] if start <= p[0] < end]
-    thresholds, markers, decisions, shade = _chart_marks(evidence, end)
-    marks = {"thresholds": thresholds, "markers": markers, "decisions": decisions, "shade": shade}
-    marks["open_end"] = evidence["closed"] is None
-    wide = chart_svg(window, CHART_WIDTH, CHART_HEIGHT, ident="chart-wide", **marks)
-    narrow = chart_svg(window, PHONE_WIDTH, PHONE_HEIGHT, ident="chart-narrow", **marks)
-    # The axis' zone, once, under both layouts: on the last tick's label a
-    # phone's axis has no room for " UTC+01:00" (static/zone.js says it in
-    # the zone chosen, at the chart's start: a chart spans minutes).
-    return (
-        f'<section id="chart"><div class="wide">{wide}</div>'
-        f'<div class="narrow">{narrow}</div>'
-        f'<p class="sub">time axis in <span data-zone-at="{start}">UTC</span></p></section>'
-    )
-
-
-def _changed_inside(evidence: Json, start: int, end: int) -> bool:
-    """Whether a config changed the episode's version inside [start, end): the
-    only case its strip draws a version lane. Two definitions known is not
-    enough (one may be the identity before the window)."""
-    return any(
-        start <= t < end
-        for t, row in placed(evidence)
-        if row["kind"] == "config_applied"
-        and row.get("change") is not None
-        and row["change"]["from"] != row["change"]["to"]
-    )
-
-
-def _strips(evidence: Json, start: int, end: int) -> str:
-    """The time strip under each layout of the chart, on its plot's edges: the
-    wide one under the wide chart, the phone's (its text 11 px on a phone)
-    under the phone's."""
-    versions = _changed_inside(evidence, start, end)
-    # The hatches once, in an SVG of their own that both layouts use: each
-    # strip writing its own gave the page every hatch's id twice, and one
-    # layout's is `display: none`, where a browser may not resolve a pattern.
-    wide, narrow = (
-        episode_strip(evidence, start, end, w, versions=versions, ident=ident, hatches=False)
-        for w, ident in ((CHART_WIDTH, "strip-wide"), (PHONE_WIDTH, "strip-narrow"))
-    )
-    # No legend: each segment and each event icon names itself, in its own
-    # title (its tooltip and its accessible name). A legend under the strip
-    # said again what those titles say, and pushed the page down by two
-    # rows; the cost: an icon's meaning is read by pointing at it.
-    return (
-        f'<section id="strip"><svg class="hatches" width="0" height="0" aria-hidden="true">'
-        f'{defs()}</svg><div class="wide">{wide}</div><div class="narrow">{narrow}</div></section>'
-    )
-
-
-def episode_page(
-    evidence: Json,
-    chart: Json,
-    assets: Assets = BARE,
-    *,
-    decisions: Mapping[int, tuple[int, int]] = {},
-    newest: int | None = None,
-    lead: Sequence[Sequence[object]] = (),
-    stream: str | None = None,
-) -> str:
-    """An alert's episode: why it fired, who knows, what happened to it.
-
-    By keyword, as `query` gives them: `decisions`, its series' other
-    decisions by data time (marbles.py's `decisions_of`), for the diagram's
-    neighbours; `newest`, the newest sample time the log holds, where an
-    open episode's chart ends (left out: the chart answer's own end, which
-    may reach past the log's newest sample, `fitted`); `lead`, the series'
-    samples before the chart's window (chart.py's `lead_window`), where a
-    diagram's wait may begin. Left out, a diagram that needs them is not
-    drawn (marbles.py, the honesty guard). `stream`: the stream position
-    (an event id) as of the evidence, from which an open episode's page
-    listens for newer facts; left out, it opens no stream.
-
-    The newer facts indicator: the page is the evidence as of one LSN, and
-    an open episode goes on. Its page listens to the status page's stream
-    (`/events`) from where it was rendered, and the script (static/shard.js)
-    shows "newer facts · reload", a link to the page itself, once a delta
-    names a fact of its episode (`data-fact-check` its check, and
-    `data-fact-group` its group key, or none for a fact of every episode
-    of the check). Nothing on the page is swapped live: every card stays
-    as of the LSN the header names, and a reader reloads for a newer one.
-    Options were patching the page's cards live (a second kind of delta,
-    rendered per page and per follower) or no sign at all (an open page
-    goes stale without a word). A closed episode's facts are all in: its
-    page opens no stream."""
-    href = alert_href(evidence["check"], evidence["group_key"], evidence["opened"]["lsn"])
-    # The path is the heading: status, the check, the group, then the h1,
-    # which names the episode by its opening and its state. The check is
-    # named once above the chart, as a crumb, and the opening's time once,
-    # in the h1 (there is no since card to say it again). A check that
-    # groups nothing has one group, no labels: its crumb, "(one group)",
-    # took a phone's whole line to say nothing, so there is none.
-    opened = evidence["opened"]
-    group = (
-        [
-            f'<span class="group" title="{esc(evidence["identity"])}">'
-            f"{esc(screen_text(group_text(evidence['group'])))}</span>"
-        ]
-        if evidence["group"]
-        else []
-    )
-    heading = path(
-        f'<a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>',
-        *group,
-        current=time_html(opened["at"], opened["clock"])
-        + "".join(badge(state) for state in episode_state(evidence)),
-    )
-    live = stream is not None and evidence["closed"] is None
-    # A polite live region: shown, it is announced when a screen reader is
-    # idle, never interrupting; hidden, it is silent.
-    newer = (
-        f'<span id="newer-facts" hidden role="status" aria-live="polite"'
-        f' data-check="{esc(evidence["check"])}" data-group="{esc(evidence["group_key"])}">'
-        f'<a href="{esc(href)}">newer facts · reload</a></span>'
-        if live
-        else ""
-    )
-    # The stream's one listener hands its deltas to no swap. An `sse-swap`
-    # element's message goes to htmx's swap, and `hx-swap="none"` stops only
-    # the main swap, not the message's out-of-band ones: a delta is the
-    # status page's, its trim deletes `<li id="f-<lsn>-<index>">` rows, and this
-    # page's episode timeline uses those ids, so an open page lost a fact
-    # row. An `hx-trigger="sse:delta"` element with no request attribute
-    # gets the message as events only (`htmx:sseMessage`, which the script
-    # reads) and swaps nothing. Options were the script cancelling
-    # htmx:sseBeforeMessage here (the page then one script error from the
-    # swap), a second event name for alert pages (a second renderer per
-    # follower) or this.
-    listener = '<div hx-trigger="sse:delta" hidden></div>' if live else ""
-    start, end = fitted(evidence, chart, newest)
-    body = (
-        _as_of(assets, evidence["lsn"], newer)
-        + '<main class="alert">'
-        + heading
-        + '<div class="cards">'
-        f"{why(evidence, href)}"
-        f"{status(evidence, href, newest)}{who_knows(evidence, href)}</div>"
-        f"{_charts(evidence, chart, start, end)}"
-        f"{_strips(evidence, start, end)}"
-        # The marble diagrams stay full width, between the chart and the two
-        # columns; under them, what happened beside what it was checked by.
-        f'<section id="marbles"><h2>the check, sample by sample</h2>'
-        f"{diagrams(evidence, [*lead, *chart['points']], decisions)}</section>"
-        f'<div class="columns"><div class="column">{episode_timeline(evidence)}</div>'
-        f'<div class="column">{versions(evidence)}</div></div></main>{listener}'
-    )
-    attrs = f' hx-ext="sse" sse-connect="{esc(stream_url(stream))}"' if live else ""
-    return document(
-        f"{evidence['check']} · gregoreo",
-        body,
-        assets,
-        live=attrs,
-        scripts=(assets.chart,),
-        newest=newest,
     )
 
 
@@ -582,7 +331,7 @@ def check_page(
     now = max((_last_change([e]) for e in episodes), default=0)
     now = max(newest or 0, now)
     body = (
-        _as_of(assets, check["lsn"])
+        as_of_header(assets, check["lsn"])
         + '<main class="check">'
         + path(
             current=f'<span class="name" title="{esc(runs)}">{esc(check["name"])}</span>'

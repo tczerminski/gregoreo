@@ -596,7 +596,7 @@ true answers says what is known and what is not.
 ### The page: server-rendered HTML, htmx and SSE
 
 The page is HTML rendered by the server (`application/fragments.py`,
-`pages.py`, `page_parts.py`, `marbles.py`, `strips.py`, `svg_parts.py`,
+`pages.py` (a check's page), `alert_page.py` (an alert's), `page_parts.py`, `marbles.py`, `strips.py`, `svg_parts.py`,
 `svg.py`) from the same answers the API gives.
 The live stream is Server-Sent Events: each tick that folded live changes
 keeps a delta; an event carries the page's fragments that the delta can

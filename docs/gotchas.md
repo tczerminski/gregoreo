@@ -819,7 +819,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 - **Why:** a five-second episode in a ten-minute window is a sliver a few
   pixels wide, and the samples that decided it are one dot. Fitted, the
   episode fills the chart and the lead-in shows what came before.
-- **Where:** `fitted` in `gregoreo/application/pages.py`.
+- **Where:** `fitted` in `gregoreo/application/alert_page.py`.
 
 ### A marble diagram starts at the last OK sample, not at the series' first
 
@@ -1056,7 +1056,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   harness now follows the SSE extension's two paths (`registerSSE`): an
   `sse-swap` element's message is a swap, an `hx-trigger` one's only
   events, and a test asserts no swap on an alert page.
-- **Where:** `episode_page` in `gregoreo/application/pages.py`,
+- **Where:** `episode_page` in `gregoreo/application/alert_page.py`,
   `static/sse.js` (`registerSSE`), `tests/js/chart_harness.js`.
 
 ### An event icon can stand a few pixels off its time
@@ -1817,5 +1817,5 @@ test here, and to the Rust port, which is tested against this version.
   record (`page_parts.fact_id`); a link to the fact at an LSN targets
   index 0, and the live timeline's trim deletes by the full id. The
   alert page writes its hatches once, in an SVG of their own.
-- **Where:** `gregoreo/application/page_parts.py`, `pages.py` (`_strips`);
+- **Where:** `gregoreo/application/page_parts.py`, `alert_page.py` (`_strips`);
   `tests/test_fact_ids.py` checks every id on every page is unique.
