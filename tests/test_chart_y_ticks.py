@@ -105,7 +105,17 @@ def assert_y_ticks_in_the_gutter(svg: Node, said) -> None:
             assert right <= GUTTER * scale + EPS, (said, scale, tick.text(), "over the plot", right)
 
 
+def form(text: str) -> str:
+    """A tick text's form: its SI prefix, or "" for a number written whole."""
+    return text[-1] if text[-1:] in PREFIXES else ""
+
+
 def assert_y_ticks_say_their_values(svg: Node, said) -> list[Decimal]:
+    """Each tick's text is its value, exactly, and every tick of the axis is
+    written in one form: all whole, or all with one SI prefix (0 is 0 in
+    any: `-1k 0 1k`)."""
+    forms = {form(t.text()) for t in y_ticks(svg) if t.text() != "0"}
+    assert len(forms) <= 1, (said, [t.text() for t in y_ticks(svg)], "two forms on one axis")
     values = []
     for tick in y_ticks(svg):
         value = Decimal(tick.attrs["data-tick-y"])
@@ -256,6 +266,31 @@ def test_every_alert_pages_y_ticks_stay_in_the_gutter(board):  # noqa: F811
             said = (alert["check"], view_box(svg)[2])
             assert_y_ticks_in_the_gutter(svg, said)
             assert_two_round_ticks(assert_y_ticks_say_their_values(svg, said), said)
+
+
+# One axis, one form.
+
+ONE_FORM = {
+    "the FIRED at 0.8984375 under 0.9": ([0.8984375], 0.9, ["899m", "900m"]),
+    "0 to 1": ([0.0, 1.0], 0.9, ["0", "0.5", "1"]),
+    "bytes near 1.5e9": ([1.5e9, 1.52e9, 1.61e9], None, ["1.5G", "1.6G"]),
+    "9000 to 11000": ([9000.0, 11000.0], None, ["9k", "10k", "11k"]),
+    "900 to 1100": ([900.0, 1100.0], None, ["900", "1000", "1100"]),
+}
+"""Ranges whose finest fitting step had texts in two forms (`899m` beside
+`0.9`, `9000` beside `10k`), and two that are whole throughout, with the
+ticks the rule gives, worked out by hand: the finest round step whose
+ticks all fit four characters in one form, whole tried first."""
+
+
+@pytest.mark.parametrize("name", list(ONE_FORM))
+def test_one_axis_writes_its_ticks_in_one_form(name):
+    values, threshold, texts = ONE_FORM[name]
+    for width, height in LAYOUTS:
+        svg = _chart(values, width, height, threshold)
+        assert [t.text() for t in y_ticks(svg)] == texts, (name, width)
+        assert_y_ticks_in_the_gutter(svg, (name, width))
+        assert_two_round_ticks(assert_y_ticks_say_their_values(svg, name), name)
 
 
 @pytest.mark.parametrize(
