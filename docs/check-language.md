@@ -3635,7 +3635,7 @@ definitions (a config), the pointer starts with the definition's index:
 | GRG0601 | warning | `increase` or `rate` over an aggregation |
 | GRG0602 | warning | a count debounce on a stream driven by time advance |
 | GRG0603 | warning | a condition that can never hold |
-| GRG0604 | warning | planned, reported by no stage yet: an `all_firing` or `any_firing` that reads a check which notifies on its own, so one cause notifies twice |
+| GRG0604 | warning | planned, reported by no stage yet: an `all_firing` or `any_firing` that reads a check whose severity is not `silent`, so one cause notifies twice |
 | GRG0701 | warning | a matcher that matches no series (data-aware) |
 | GRG0702 | warning | a duration window that `max_samples` truncated in the data read (data-aware) |
 | GRG0703 | info | the estimated state of a check (data-aware) |
@@ -5034,16 +5034,15 @@ Each row follows from the values the operator can emit: `0` to `N`,
 
 **GRG0604** is planned and has no trigger yet: no implementation of
 this version reports it. It is for an `all_firing` or `any_firing` that
-names a check which notifies on its own, so that one cause sends two
-notifications. Its message will read "`<check>` notifies on its own; an
-alert of `<this check>` will notify a second time". Whether a check
-notifies is declared outside its definition (Appendix A.19), and that
-declaration does not exist yet. Until it does, every check notifies, so
-the trigger would hold for every such node, `tree-hot-and-deep`
-included, and a warning that is always there says nothing. For the same
-reason it has no case: a case would have to state the declaration. The
-code is reserved here so that the number is not given to something
-else.
+names a check whose severity is not `silent`, so that one cause sends
+two notifications. Its message will read "`<check>` has the severity
+`<severity>`, so it notifies on its own; an alert of `<this check>`
+will notify a second time". A check's severity is declared outside its
+definition (Appendix A.19), and neither that declaration nor the fact
+that holds it is designed yet. So the trigger cannot be evaluated from
+a config of definitions, which is all a case of this document can
+state, and the code has no case. It is reserved here so that the number
+is not given to something else.
 
 Each case below is a definition that is accepted, with the warning it
 MUST carry. Every `tree` case of this document is a case of the
@@ -6665,13 +6664,24 @@ much of the language changes if the answer is different.
 - **Detection is separate from notification** (decided 2026-12-16).
   Every check writes `AlertChanged`, an intermediate one included: the
   checks that read it, and the explanation of a decision, need the fact.
-  Whether a check notifies is declared explicitly, outside the check's
-  identity: it is not in the definition that is hashed, it is loaded as
-  a fact of the log, and it will belong to routing. The default is that
-  a check notifies. It is never inferred from references: a check does
-  not go quiet because another check reads it. This document covers
-  detection only; the declaration has its own decision record to come.
-  A warning for the double notification is reserved (GRG0604, Section
+  What a check's alert does beyond that is its **severity**, which every
+  check declares:
+  - it is REQUIRED, with no default: a config that leaves it out, or
+    misspells it, is refused;
+  - it is one of a closed, ordered list: `critical` > `warning` >
+    `info` > `silent`;
+  - `silent` is a check that writes `AlertChanged` and never notifies:
+    the severity of an intermediate check;
+  - it is outside the check's identity: it is not in the definition
+    that is hashed, so changing it does not make a new check. It is
+    loaded from the config as a fact of the log;
+  - it is never inferred from references: a check does not go quiet
+    because another check reads it.
+
+  This document covers detection only. The severity, its fact and what
+  routing does with it have their own decision record to come. A warning
+  for the double notification is reserved: a check over `all_firing` or
+  `any_firing` that reads a check that is not `silent` (GRG0604, Section
   13.6).
 - **No exclusive or, and no `not`,** for now. Both need a value for "is
   not firing", and an alert that has never changed has no fact that says

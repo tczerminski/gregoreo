@@ -286,9 +286,14 @@ Decided with it:
   need to know whether a check that has decided nothing is OK. Cost:
   `any_firing` says nothing until every named check has changed once.
 - Decided with it: detection is separate from notification. Every check
-  writes its alert changes. Whether a check notifies is declared
-  explicitly, outside the check's identity, as a fact of the log, and
-  will belong to routing; by default a check notifies, and it is never
-  inferred from another check reading it. The standard covers detection
-  only, and reserves a warning code for a check that reads one which
-  notifies on its own.
+  writes its alert changes. Every check also declares a severity, which
+  is required and has no default: one of `critical`, `warning`, `info`
+  and `silent`, in that order, where `silent` writes its alert changes
+  and never notifies. The severity is outside the check's identity, is
+  loaded from the config as a fact of the log, and is never inferred
+  from another check reading it. The option it replaces was a yes-or-no
+  "notifies" with a default of yes, under which a forgotten declaration
+  on an intermediate check notifies twice without anyone having chosen
+  that. The standard covers detection only, and reserves a warning code
+  for a check that reads one which is not `silent`; the severity has its
+  own decision record to come, with routing.

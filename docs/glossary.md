@@ -59,8 +59,8 @@ deduplicate on `(check, version, group, lsn)`. Not exactly-once.
 one named check's alert is firing. It too gives *no value* until every
 named check has recorded a change for the key. Nesting ("a and (b or
 c)") goes through a named check; that check writes its own
-`AlertChanged`, and whether it notifies is declared outside its
-identity, never inferred from being read.
+`AlertChanged`, and what it notifies is its *severity*, declared outside
+its identity (`silent` for none), never inferred from being read.
 → [docs/check-language.md](check-language.md), Section 9.14 and
 Appendix A.19; [ADR 0057](adr/0057-the-check-language-standard.md)
 
@@ -825,6 +825,18 @@ already synced as they were appended. → [ADR 0040](adr/0040-compacted-segments
 **`.seg`.** A segment as WAL records, `wal/<start:020d>.seg`. The hot tail
 is always `.seg`; older segments become `.col`.
 → [ADR 0025](adr/0025-segments-and-series-catalog.md)
+
+**Severity (of a check, planned).** What a check's alert does beyond
+being recorded, declared for every check with no default: one of
+`critical` > `warning` > `info` > `silent`. A `silent` check writes
+`AlertChanged` and never notifies: the severity of a check that exists
+only to be read by another (*`all_firing`*, *`any_firing`*). It is
+outside the check's identity (not in the hashed definition), loaded from
+the config as a fact of the log, and never inferred from references. Its
+design, with routing, has its own ADR to come; the check language
+standard covers detection only.
+→ [docs/check-language.md](check-language.md), Appendix A.19;
+[ADR 0057](adr/0057-the-check-language-standard.md)
 
 **Segment.** A piece of the log, from a start LSN to the next segment's start,
 deleted whole. Stored as a `.seg` or, once compacted, a `.col`; the same
