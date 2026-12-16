@@ -297,6 +297,15 @@ def chart_svg(
             f'<polyline class="series" fill="none" stroke="{LINE}" stroke-width="1.5"'
             f' points="{line}" data-t="{times}" data-v="{said}" data-series="{named}"/>'
         )
+    # The readout's dot (static/chart.js places it), drawn before the
+    # decisions' dots: on a decision's sample the marker, in its state's
+    # colour, stays on top and covers it whole (the marker reaches 4 px with
+    # its stroke, the dot's blue 3.5 px inside its own), so pointing at
+    # FIRED does not turn its red dot blue; elsewhere the dot is the line's.
+    marks.append(
+        f'<g class="readout"><circle data-readout-dot="" cx="{at(left)}" cy="{px(top)}" r="4"'
+        f' fill="{LINE}" stroke="{BACKGROUND}"/></g>'
+    )
     said_of = decisions or {}
     for t, value, state, title in markers:
         colour = STATE_COLOURS.get(state, TEXT)
@@ -351,10 +360,10 @@ def chart_svg(
     # The readout's marks, empty and out of sight until a pointer or the
     # keyboard picks a point (static/chart.js places and fills them). The
     # crosshair is on the plot, in its units, where chart.js moves it to a
-    # vertex's x; the dot and the label are at the page's size (a share of
-    # the width, as every dot and word here), the label on a backing in the
-    # panel's colour, so what it lies over is hidden, not smeared (a halo
-    # per glyph read as one smear with a tick or a word beneath).
+    # vertex's x; the label is at the page's size (a share of the width, as
+    # every dot and word here), on a backing in the panel's colour, so what
+    # it lies over is hidden, not smeared (a halo per glyph read as one
+    # smear with a tick or a word beneath).
     plot.append(
         f'<g class="readout"><line data-crosshair="" x1="{px(left)}" y1="{px(top)}"'
         f' x2="{px(left)}" y2="{px(bottom)}" stroke="{TEXT}" stroke-dasharray="2 2"/></g>'
@@ -363,8 +372,7 @@ def chart_svg(
     # under the label stays a hint of where it is, too faint to read into
     # the label's text (with none, the two texts read as one).
     marks.append(
-        f'<g class="readout"><circle data-readout-dot="" cx="{at(left)}" cy="{px(top)}" r="4"'
-        f' fill="{LINE}" stroke="{BACKGROUND}"/><rect data-readout-backing="" x="{at(left)}"'
+        f'<g class="readout"><rect data-readout-backing="" x="{at(left)}"'
         f' y="{px(top)}" width="0" height="0" fill="{PANEL}" fill-opacity="0.85"'
         f' stroke="{GRID}"/>'
         f'<text data-readout-label="" x="{at(left)}" y="{px(top)}" fill="{TEXT}"></text></g>'

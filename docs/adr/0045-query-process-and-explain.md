@@ -1091,7 +1091,9 @@ reader waited a second for, only exactly on the dot.
   while the label shows, as a tooltip hides what lies under it; they
   return when it goes. The label wraps between words (at ` · ` or a
   space), to the plot's width, else to the wider side of the dot; only a
-  word longer than a line (a long selector) is cut. A halo per glyph,
+  word longer than a line (a long selector) is cut. The dot is drawn
+  under the decisions' dots, so pointing at FIRED or RESOLVED keeps its
+  dot in its state's colour, not the line's. A halo per glyph,
   the first design, read as one smear with a tick or `RESOLVED` beneath,
   on a phone and on a wide screen alike. The dot and the label are at the
   page's size (a share of the width), as every word and dot of the chart.
