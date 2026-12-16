@@ -1303,3 +1303,21 @@ def test_an_open_alert_with_a_short_name_is_two_lines_at_most_on_a_wide_screen(r
             seen += 1
     assert not found, "\n".join(map(str, found[:40]))
     assert seen, "no open alert with a short name"
+
+
+PAINT_SERVERS = {"pattern", "lineargradient", "radialgradient"}
+
+
+def test_a_shape_painted_with_a_hatch_finds_it_on_its_page(laid_out):
+    """A shape filled `url(#…)` (a hatched state, the band where a series
+    has no more samples) finds a pattern of that id on its own page, at
+    every width: a missing one draws the shape as nothing, and no error
+    says so."""
+    found, seen = [], 0
+    for m in laid_out:
+        for paint in m["referenced"]:
+            if paint["target"] not in PAINT_SERVERS:
+                found.append((m["path"], m["zone"], m["width"], paint["fill"], paint["target"]))
+            seen += 1
+    assert not found, "\n".join(map(str, sorted(set(found))[:40]))
+    assert seen, "no shape painted with a reference"

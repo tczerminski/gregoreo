@@ -47,7 +47,8 @@
 //     "moments": [{"ms", "text"}],
 //     "pagers": [{"section", "rect", "within", "client", "scroll", "parts"}],
 //     "lastSamples": [{"text", "ms", "rect", "plot"}],
-//     "alertRows": [{"name", "height", "line"}]
+//     "alertRows": [{"name", "height", "line"}],
+//     "referenced": [{"fill", "target"}]
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
 //   is wider than its box (scrollWidth > clientWidth), the root included:
@@ -78,6 +79,9 @@
 //   moment it says (`data-said`, ms), its box and the plot's [left, right].
 // - `alertRows`: each open alert's row (`ul.rows.alerts > li`): its name,
 //   its content height and the height of one line of its text, px.
+// - `referenced`: each shown SVG shape whose computed fill is a reference
+//   (`url(#id)`): the fill, and the tag of the element with that id on the
+//   page, or null.
 // Every script the page runs is bounded (30 s): a page that never returns
 // fails the run at once.
 
@@ -344,7 +348,19 @@ function measure(slack) {
     const name = li.querySelector(".name");
     return { name: (name || li).textContent.replace(/\s+/g, " ").trim(), height, line };
   });
-  return { overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples, alertRows };
+  // Every shown SVG shape painted with a reference (a hatch, a gradient):
+  // its computed fill and the tag of the element the reference names on
+  // this page (null: none, and the shape is drawn as nothing).
+  const referenced = [...document.querySelectorAll("svg rect, svg path, svg circle, svg polygon")]
+    .filter((el) => el.closest("svg").checkVisibility() && !el.closest("pattern, defs"))
+    .flatMap((el) => {
+      const fill = getComputedStyle(el).fill;
+      const named = /url\("?#([^")]+)"?\)/.exec(fill);
+      if (!named) return [];
+      const target = document.getElementById(named[1]);
+      return [{ fill, target: target ? target.tagName.toLowerCase() : null }];
+    });
+  return { overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples, alertRows, referenced };
 }
 
 // The chart's point readout, probed as a reader uses it: for each time asked

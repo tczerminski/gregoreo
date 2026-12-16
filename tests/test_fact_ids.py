@@ -78,11 +78,19 @@ def test_every_id_on_every_page_is_unique(changed):
 def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed):
     """On every page, every fact row's id is `f-<lsn>-<index>`, the LSN its
     title says, the indices of one LSN's rows distinct; on the check page
-    the change's two facts, at one LSN, are indices 0 and 1."""
+    the change's two facts, at one LSN, are indices 0 and 1. An alert
+    page's decision rows (`k-transition`) keep `d-<lsn>`: a record decides
+    one series of a check once, so the LSN is unique on its page, and a
+    marble links to a decision by its LSN (the uniqueness of every id is
+    the test above)."""
     shared = 0
     for path, html in changed.items():
         by_lsn: dict[int, list[int]] = {}
         for row in fact_rows(html):
+            if path.startswith("/alerts/") and "k-transition" in row.classes():
+                lsn = int(re.match(r"LSN (\d+)", row.attrs["title"])[1])
+                assert row.attrs.get("id") == f"d-{lsn}", (path, row.attrs.get("id"), lsn)
+                continue
             lsn = int(re.match(r"LSN (\d+)", row.attrs["title"])[1])
             found = FACT_ID.fullmatch(row.attrs.get("id", ""))
             assert found and int(found[1]) == lsn, (path, row.attrs.get("id"), lsn)
@@ -131,3 +139,27 @@ def test_every_banner_link_reaches_its_fact(board):  # noqa: F811
         assert FACT_ID.fullmatch(fragment) and fragment.endswith("-0"), href
         ids = {n.attrs["id"] for n in tree(target).walk() if "id" in n.attrs}
         assert fragment in ids, href
+
+
+# Every reference within a page reaches its element.
+
+URL_REF = re.compile(r"url\(\s*['\"]?#([^)'\"\s]+)")
+
+
+def test_every_reference_within_a_page_reaches_an_element_on_it(board):  # noqa: F811
+    """On every page of the board (status, check, alert; each holds its wide
+    and its phone layout): every `url(#id)`, in an attribute or a style, and
+    every `href="#id"` names an element of that page. A row strip that
+    fills a state with `url(#hatch-…)` and a page that never defines the
+    pattern draws that state as nothing, with no error anywhere."""
+    found, seen = [], 0
+    for path, html in board.by_path.items():
+        nodes = list(tree(html).walk())
+        ids = {n.attrs["id"] for n in nodes if "id" in n.attrs}
+        wanted = set(URL_REF.findall(html))
+        wanted |= {n.attrs["href"][1:] for n in nodes if n.attrs.get("href", "").startswith("#")}
+        for ident in sorted(wanted - ids):
+            found.append((path, ident))
+        seen += len(wanted)
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
