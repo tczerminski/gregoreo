@@ -66,28 +66,34 @@ function when(svg, t) {
 }
 
 function wrapped(texts, measure, room) {
-  // The label's lines, at most `room` px wide, broken between words (a " · "
-  // or a space), never inside one; only a word longer than a line (a long
-  // selector: a hostile label is 200 characters) is cut, by its characters'
-  // advance (the page's font is monospace).
+  // The label's lines, at most `room` px wide. A text that does not fit
+  // breaks at its " · " first, then between words; an LSN and its number,
+  // and a time and its zone, are one word (a no-break space), as
+  // "LSN" / "485" or "03:12:51" / "UTC+01:00" read as two things. Only a
+  // word longer than a line (a long selector: a hostile label is 200
+  // characters) is cut, by its characters' advance (the font is monospace).
   const lines = [];
   for (const text of texts) {
+    const kept = text.replace(/LSN (\d)/g, "LSN\u00a0$1").replace(/(\d\d:\d\d:\d\d) UTC/g, "$1\u00a0UTC");
     let line = "";
-    for (let word of text.split(" ")) {
-      while (measure(word) > room) {
-        const fits = Math.max(Math.floor((room * word.length) / measure(word)), 1);
-        if (line) lines.push(line);
-        lines.push(word.slice(0, fits));
-        line = "";
-        word = word.slice(fits);
-      }
-      const longer = line ? line + " " + word : word;
-      if (line && measure(longer) > room) {
-        lines.push(line);
-        line = word;
-      } else {
-        line = longer;
-      }
+    for (const part of kept.split(" · ")) {
+      const words = measure(part) <= room ? [part] : part.split(" ");
+      words.forEach((word, i) => {
+        while (measure(word) > room) {
+          const fits = Math.max(Math.floor((room * word.length) / measure(word)), 1);
+          if (line) lines.push(line);
+          lines.push(word.slice(0, fits));
+          line = "";
+          word = word.slice(fits);
+        }
+        const longer = line ? line + (i === 0 ? " · " : " ") + word : word;
+        if (line && measure(longer) > room) {
+          lines.push(line);
+          line = word;
+        } else {
+          line = longer;
+        }
+      });
     }
     if (line) lines.push(line);
   }
@@ -166,17 +172,10 @@ function show(svg, point, points) {
   }
   const said = [point.series, point.v + " · " + when(svg, point.t)];
   if (point.decision) said.push(point.decision);
-  // Wrapped to the plot's width first; where that leaves the label no place
-  // off its dot, to the wider side of it, so it can stand beside the dot.
-  const sides = Math.max(plot.right - at.x, at.x - plot.left) - GAP;
-  let best = null;
-  for (const room of [plot.right - plot.left, sides]) {
-    const lines = wrapped(said, measure, room - 2 * PAD);
-    const size = { w: Math.max(...lines.map(measure)) + 2 * PAD, h: lines.length * LINE + 2 * PAD };
-    const where = place(at, size, plot, texts, points.map((p) => ({ x: p.x * scale, y: p.y })));
-    if (best === null || where.score < best.score) best = { ...where, lines, size };
-  }
-  const { box, lines, size, covered } = best;
+  const lines = wrapped(said, measure, plot.right - plot.left - 2 * PAD);
+  const size = { w: Math.max(...lines.map(measure)) + 2 * PAD, h: lines.length * LINE + 2 * PAD };
+  const vertices = points.map((p) => ({ x: p.x * scale, y: p.y }));
+  const { box, covered } = place(at, size, plot, texts, vertices);
   for (const t of covered) {
     t.text.setAttribute("visibility", "hidden");
     t.text.setAttribute("data-readout-hid", "");

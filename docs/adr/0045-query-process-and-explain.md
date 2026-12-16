@@ -1089,9 +1089,12 @@ reader waited a second for, only exactly on the dot.
   and the fewest points of the line, so it lies on the side away from
   the line. Only where every place covers a text are those texts hidden
   while the label shows, as a tooltip hides what lies under it; they
-  return when it goes. The label wraps between words (at ` · ` or a
-  space), to the plot's width, else to the wider side of the dot; only a
-  word longer than a line (a long selector) is cut. The dot is drawn
+  return when it goes. The label wraps once, to the plot's width: at its
+  ` · ` first, then between words, an LSN and its number and a time and
+  its zone kept together (a no-break space); only a word longer than a
+  line (a long selector) is cut. A second wrap, to the wider side of the
+  dot, was tried and dropped: no chart needed it to keep the label off
+  its dot. The dot is drawn
   under the decisions' dots, so pointing at FIRED or RESOLVED keeps its
   dot in its state's colour, not the line's. A halo per glyph,
   the first design, read as one smear with a tick or `RESOLVED` beneath,
