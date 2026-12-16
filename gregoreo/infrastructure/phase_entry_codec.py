@@ -4,7 +4,7 @@ edge as a `PhaseEntry` (audit kind 13), and a recorded alert change as the
 
 Its own module, apart from decision_codec.py (the WAL's entries for the same
 decisions): the audit's format is not the log's, and the WAL's codec then
-needs none of the audit's types. audit_log.py keeps only its table and
+needs none of the audit's types. audit_codec.py keeps only its table and
 dispatch. Options were one module for how a decision is written, in the log
 and in the audit (one place to look, but the log's codec importing the
 audit's domain types) or this split. Decided: this split.

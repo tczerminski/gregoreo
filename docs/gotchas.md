@@ -378,7 +378,7 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   alert transition with no phase entry before it), so it is refused by
   its number before it is scanned, never as corrupt.
 - **Where:** `decode_audit_header` in
-  `gregoreo/infrastructure/audit_log.py`, ADR
+  `gregoreo/infrastructure/audit_codec.py`, ADR
   [0031](adr/0031-audit-log.md), "Amendment: a format number".
 
 ### A fact can be gone from the log while its state lives on

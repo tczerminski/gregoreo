@@ -369,7 +369,7 @@ nothing else to refuse by.
 
 Decided: `AUDIT_HEADER` is `FORMAT_VERSION u8 | LOG_ID`, as a `.col`
 begins with its own version. `AUDIT_FORMAT_VERSION` (infrastructure/
-audit_log.py) is 1, the first numbered format: the one with kind 13 and
+audit_codec.py) is 1, the first numbered format: the one with kind 13 and
 the rule above. An unknown number is refused as `unknown audit format
 version N`, and a header of the log id alone as one without an audit
 format version. A start, `verify` and the audit's follower refuse by it

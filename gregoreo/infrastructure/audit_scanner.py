@@ -18,6 +18,7 @@ from gregoreo.domain.audit import (
 )
 from gregoreo.domain.checks.base import Cause
 from gregoreo.domain.checks.phases import edge_of
+from gregoreo.infrastructure.audit_codec import CHUNK, decode_audit_record, decode_write
 from gregoreo.infrastructure.decision_codec import CROSSING
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.wal import WalCorrupted
@@ -97,13 +98,6 @@ class AuditScanner:
 
     def feed(self, record_lsn: int, rtype: int, payload: bytes) -> list[AuditEntry]:
         """The entries of the write this record completes, if it does."""
-        # Imported here, not at the top: audit_log imports this module (its
-        # recovery and reads scan with it), so a top-level import either way
-        # is a cycle. Options were moving the audit's codec out of audit_log
-        # too, into a module of its own that audit_log re-exports (one more
-        # move commit, about 150 to 250 lines, no importer changes), or this.
-        from gregoreo.infrastructure.audit_log import CHUNK, decode_audit_record, decode_write
-
         if rtype != RecordType.AUDIT:
             raise WalCorrupted(f"record of type {rtype} in the audit log")
         more, chunk = decode_audit_record(payload)

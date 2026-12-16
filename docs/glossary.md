@@ -108,7 +108,7 @@ format with phase entries (kind 13) and an alert transition after its
 sample's phase change. An unknown number, or a header of the log id
 alone, is refused by number, never as damage: by a start, `gregoreo
 verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
-[`audit_log.py`](../gregoreo/infrastructure/audit_log.py)
+[`audit_codec.py`](../gregoreo/infrastructure/audit_codec.py)
 
 **Audit follower (`AuditFollower`).** The reader of `audit.log` from a
 process that never writes it (`query`, `gregoreo explain`): read-only,
