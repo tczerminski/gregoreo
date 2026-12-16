@@ -249,22 +249,47 @@ def _compound_matches(compound: str, node: Node) -> bool:
     return True
 
 
+class UnsupportedSelector(Exception):
+    """A rule for an element through a combinator the tests' cascade does not
+    model (`>`, `~`). Skipped, it would leave every geometry and colour test
+    blind to a rule the browser applies, and they would pass while the page
+    differs: refused loudly instead, so the reader is extended first."""
+
+
+def _previous_element(node: Node) -> Node | None:
+    before = None
+    for sibling in node.parent.children:
+        if sibling is node:
+            return before
+        before = sibling if isinstance(sibling, Node) else before
+    raise AssertionError("not among its parent's children")
+
+
+def _steps_match(steps: list[str], node: Node) -> bool:
+    """`steps` (compounds, each after its combinator: " " or "+") picks `node`."""
+    *before, last = steps
+    if not _compound_matches(last.lstrip("+ "), node):
+        return False
+    if not before:
+        return True
+    if last.startswith("+"):
+        previous = _previous_element(node)
+        return previous is not None and _steps_match(before, previous)
+    return any(_steps_match(before, at) for at in node.ancestors())
+
+
 def _selector_matches(selector: str, node: Node) -> bool:
-    """Descendant combinators only; a selector with a pseudo-class or another
-    combinator is not read (none of them colours a banner's text)."""
-    if ":" in selector or re.search(r"[>+~]", selector):
+    """Descendant (` `) and adjacent sibling (`+`) combinators. A selector with
+    a pseudo-class or pseudo-element is not read (none of them colours a
+    banner's text or sizes a box at rest; `::before` has its own reader,
+    tests/test_page_layout.py `_before`); one with `>` or `~` raises
+    `UnsupportedSelector`."""
+    if ":" in selector:
         return False
-    *ancestors, last = selector.split()
-    if not _compound_matches(last, node):
-        return False
-    at = node.parent
-    for compound in reversed(ancestors):
-        while at is not None and not _compound_matches(compound, at):
-            at = at.parent
-        if at is None:
-            return False
-        at = at.parent
-    return True
+    if re.search(r"[>~]", re.sub(r"\[[^\]]*\]", "", selector)):
+        raise UnsupportedSelector(selector)
+    steps = re.findall(r"(?:\+\s*)?[^\s+]+", selector.strip())
+    return _steps_match(steps, node)
 
 
 def _cascaded(node: Node, names: tuple[str, ...], rules, tokens) -> str | None:

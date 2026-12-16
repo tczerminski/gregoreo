@@ -15,6 +15,7 @@ the class hooks `.columns` (a group) and `.column` (one of its columns),
 the cards' `.cards`, and the rules that pick them.
 """
 
+import functools
 import json
 import re
 
@@ -49,10 +50,13 @@ CH = 0.6 * FONT
 """A `ch` of the page's monospace font, CSS px (0.6 em, as marbles.py takes it)."""
 
 
-def _rules() -> list[tuple[int, str, str]]:
+@functools.cache
+def _rules() -> tuple[tuple[int, str, str], ...]:
     """Every rule of shard.css, one per selector: the least screen width it
     applies from (its `@media (min-width: Npx)`, 0 outside one), its
-    selector and its declarations. Keyframes are not rules of the page."""
+    selector and its declarations. Keyframes are not rules of the page.
+    Read once per run: every cascade lookup asks for them, and parsing the
+    stylesheet again each time was most of the geometry tests' time."""
     out = []
     for head, body in css_blocks(CSS.read_text()):
         if any(h.startswith("@keyframes") for h in head[:-1]):
@@ -60,7 +64,39 @@ def _rules() -> list[tuple[int, str, str]]:
         floors = [int(n) for h in head[:-1] for n in re.findall(r"min-width\s*:\s*(\d+)px", h)]
         for selector in head[-1].split(","):
             out.append((max(floors, default=0), selector.strip(), body))
-    return out
+    return tuple(out)
+
+
+def _subject(selector: str) -> str:
+    """The one key of the element a selector picks, by which its rule is
+    filed: its `#id`, else its first `.class`, else its tag, else `*`. A
+    rule the cascade refuses (`>`, `~`) is filed under `*`, so it is tried
+    on every element and refused at the first."""
+    if re.search(r"[>~]", re.sub(r"\[[^\]]*\]", "", selector)):
+        return "*"
+    last = re.split(r"[\s+]+", selector.strip())[-1]
+    found = re.search(r"#[\w-]+", last) or re.search(r"\.[\w-]+", last)
+    found = found or re.match(r"[a-zA-Z][\w-]*", last)
+    return found[0] if found else "*"
+
+
+@functools.cache
+def _filed() -> dict[str, tuple[tuple[int, int, str, str], ...]]:
+    """`_rules()`, each with its place in the stylesheet, filed by `_subject`."""
+    filed: dict[str, list] = {}
+    for order, (floor, selector, body) in enumerate(_rules()):
+        filed.setdefault(_subject(selector), []).append((order, floor, selector, body))
+    return {key: tuple(rules) for key, rules in filed.items()}
+
+
+def _rules_for(node: Node) -> list[tuple[int, int, str, str]]:
+    """The rules that may pick `node` (place, floor, selector, body), in the
+    stylesheet's order: only those filed under its tag, a class of its, its
+    id or `*`, not all of them, for speed; the selector still decides."""
+    keys = ["*", node.tag, *(f".{c}" for c in node.classes())]
+    keys += [f"#{node.attrs['id']}"] if "id" in node.attrs else []
+    filed = _filed()
+    return sorted(rule for key in dict.fromkeys(keys) for rule in filed.get(key, ()))
 
 
 def _values(body: str, prop: str) -> list[str]:
@@ -68,7 +104,11 @@ def _values(body: str, prop: str) -> list[str]:
 
 
 def _picking(node: Node) -> list[tuple[int, str, str]]:
-    return [rule for rule in _rules() if _selector_matches(rule[1], node)]
+    return [
+        (floor, selector, body)
+        for _, floor, selector, body in _rules_for(node)
+        if _selector_matches(selector, node)
+    ]
 
 
 def _tokens(value: str) -> list[str]:

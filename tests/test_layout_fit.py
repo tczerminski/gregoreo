@@ -158,12 +158,12 @@ def _gap(node: Node, screen: int) -> float:
 
 def _cascaded_raw(node: Node, prop: str, screen: int) -> str | None:
     """A shorthand's own value (test_page_top's cascade expands `gap` to its row gap)."""
-    from tests.test_page_layout import _rules
+    from tests.test_page_layout import _rules_for
     from tests.test_page_top import _specificity
     from tests.test_status_board import _selector_matches
 
     best = None
-    for order, (floor, selector, body) in enumerate(_rules()):
+    for order, floor, selector, body in _rules_for(node):
         if floor > screen or not _selector_matches(selector, node):
             continue
         for place, (name, value) in enumerate(

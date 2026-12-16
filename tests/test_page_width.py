@@ -29,10 +29,18 @@ the box a browser gives the h1 is wider than the least it needs.
 
 Read from the markup and the stylesheet, with the cascade of
 tests/test_page_top.py and the widths of tests/test_page_layout.py; no
-browser.
+browser. That cascade reads descendant and adjacent sibling (`+`)
+selectors and refuses a rule for an element through `>` or `~` (it raises
+`UnsupportedSelector`) rather than skip it: skipped, the widths here would
+miss what the browser applies. A real browser lays out every element of
+every kind of page in tests/test_page_boxes.py (`-m js`); this model keeps
+the phone widths in the fast gate.
 """
 
 import copy
+import re
+
+import pytest
 
 from tests.board_tools import Node, tree
 from tests.test_page_layout import ROOM, _before, _crumbs, least_width
@@ -178,3 +186,43 @@ def test_the_widest_label_is_written_into_every_moment_and_the_axis(board):  # n
     assert moments and all("UTC+14:00" in t.text() for t in moments)
     assert all("UTC+14:00" in n.text() for n in page.having("data-zone-at"))
     assert page.having("data-zone-at")
+
+
+def _fed(monkeypatch, *rules: tuple[str, str]) -> None:
+    """The cascade reads `rules` (selector, declarations) instead of shard.css."""
+    from tests import test_page_layout
+
+    filed: dict[str, list] = {}
+    for order, (selector, body) in enumerate(rules):
+        filed.setdefault(test_page_layout._subject(selector), []).append((order, 0, selector, body))
+    monkeypatch.setattr(test_page_layout, "_filed", lambda: filed)
+
+
+PATH = '<ol class="crumbs"><li><a href="/">status</a></li><li><h1>cpu</h1></li></ol>'
+
+
+@pytest.mark.parametrize("selector", [".crumbs > li h1", ".crumbs li ~ li h1", "li>h1"])
+def test_a_rule_the_cascade_cannot_read_is_refused_not_skipped(monkeypatch, selector):
+    """Skipped, a rule through `>` or `~` would leave the geometry blind to
+    what the browser applies, and the tests would pass while the page runs
+    past the screen."""
+    from tests.test_page_top import _cascaded
+    from tests.test_status_board import UnsupportedSelector
+
+    _fed(monkeypatch, (selector, "max-width: 5px"))
+    [h1] = tree(PATH).tagged("h1")
+    with pytest.raises(UnsupportedSelector, match=re.escape(selector)):
+        _cascaded(h1, "max-width", 320)
+
+
+def test_an_adjacent_sibling_rule_picks_only_what_follows_its_sibling(monkeypatch):
+    """`+` is read: the h1 of a crumb after another crumb, not a lone one."""
+    from tests.test_page_top import _cascaded
+
+    _fed(monkeypatch, (".crumbs li + li h1", "max-width: 5px"))
+    [h1] = tree(PATH).tagged("h1")
+    assert _cascaded(h1, "max-width", 320) == "5px"
+    [lone] = tree('<ol class="crumbs"><li><h1>status</h1></li></ol>').tagged("h1")
+    assert _cascaded(lone, "max-width", 320) is None
+    [first] = tree('<ol class="crumbs"><li><h1>x</h1></li><li>y</li></ol>').tagged("h1")
+    assert _cascaded(first, "max-width", 320) is None

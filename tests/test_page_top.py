@@ -30,7 +30,7 @@ and add in a flex or grid parent, with its row gap.
 import re
 
 from tests.board_tools import Node, one, tree
-from tests.test_page_layout import _rules, _tokens
+from tests.test_page_layout import _rules_for, _tokens
 from tests.test_status_board import (
     _selector_matches,
     board,  # noqa: F401  (the module's fixture)
@@ -153,7 +153,7 @@ def _cascaded(node: Node, prop: str, screen: int) -> str | None:
     """The value the stylesheet's rules give `node`'s `prop` at `screen`
     px (by specificity, then order); None when no rule sets it."""
     best = None
-    for order, (floor, selector, body) in enumerate(_rules()):
+    for order, floor, selector, body in _rules_for(node):
         if floor > screen or not _selector_matches(selector, node):
             continue
         for place, (name, value) in enumerate(
