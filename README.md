@@ -17,30 +17,50 @@
 
 **Alerting you can replay and explain, to people and to agents.**
 
-A typical monitoring stack stores metrics in one system and alerts from
-another, a rule engine that queries the database every N seconds. An alert
-is the result of a stateless query, and nothing records *why* it fired. A
-week later the data and the rules have both changed, and no one can say why
-it did or didn't fire.
+A typical monitoring stack is assembled from independent parts: a database
+for metrics, a rule engine that queries it, and a chain that routes,
+groups, silences and pages, often split between a router and a paging
+service from another vendor, each with its own rules. Each part keeps its
+own state, its own log and its own retention. That costs money and moving
+parts, and the failures live at the seams: an alert lost between two parts
+is in neither part's log. Finding out why something did or didn't fire
+means reading several systems, often owned by different people and
+different companies, and waiting on their answers; a week later the data
+and the rules have changed, and no one can say.
 
-gregoreo is a time-series database in Python that runs the checks inside
-the write path instead. Every check is a materialized view over the stream
-of samples, updated the moment a sample arrives: no timer, no polling. Every
-decision is recorded with the sample that caused it, the version of the
-check and its position in the log; when and to whom it was delivered is a
-fact in the log. Replaying the log rebuilds every decision exactly, and an
-audit log derived from it keeps each one past retention. Recording the
-decisions in the log itself is planned
-([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
+gregoreo is a time-series database in Python that puts the whole chain in
+one system with one log: it runs the checks inside the write path. Every
+check is a materialized view over the stream of samples, updated the
+moment a sample arrives: no timer, no polling. Every decision is recorded
+with the sample that caused it, the version of the check and its position
+in the log; when and to whom it was delivered is a fact in the log.
+Replaying the log rebuilds every decision exactly, and an audit log
+derived from it keeps each one past retention. Recording the decisions in
+the log itself is planned ([ADR
+0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
 
 > An alert is a materialized view over metrics, so let the database compute it.
 
-That history is what makes an alert explainable. A person on call, or an AI
-agent working for them, can ask "why did this fire?" or "why did nobody get
-paged?" and get facts to cite, not a guess. An agent with no evidence makes
-one up, so the history is built to be read by agents too: today through
-`gregoreo explain` and the shard explorer, which give people the same
-answers, then through a planned MCP server, operating the system later.
+That history is what makes an alert explainable, in one place. "Why did
+this fire?" or "why did nobody get paged?" is one command, `gregoreo
+explain`, or one page in the shard explorer, and the answer is facts to
+cite, not a guess. The `query` process answers it from its own
+read-optimized structures in memory, built from the log and checked
+against a fresh read of it: an answer is a lookup, not a scan of the
+history. Building them is the cost, paid once at start, and it grows with
+the history. The same history is built to be read by agents: an agent with
+no evidence makes one up, so a support bot or an on-call agent gets the
+same facts, through a planned MCP server, and operates the system later.
+
+**One log, open to extension.** Everything gregoreo knows is a fact in
+that log, so a new part of the monitoring chain is a plugin that reads it,
+not another system to integrate. This is mostly planned: output adapters
+(notifiers, cold storage) as optional parts named in config
+([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md)),
+process plugins over the log and the audit
+([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md)),
+and sandboxed plugins at a check's decision points. Each one reads the same
+versioned facts, and its work is explained by the same history.
 
 The name comes from the Greek γρηγορέω, "to keep watch". This is an
 experiment and a showcase, not a product: the goal is to measure the idea
