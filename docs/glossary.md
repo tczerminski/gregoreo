@@ -1228,3 +1228,13 @@ planned. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md),
 HTTP requests into batches and runs posted items (compaction steps) between
 them. Only it changes the medium. → [ADR 0033](adr/0033-remote-write-ingestion.md),
 [`writer.py`](../gregoreo/infrastructure/writer.py)
+
+**Zone toggle (`page_parts.ZONE_TOGGLE`, `static/zone.js`).** The `local |
+UTC` pair of buttons at the end of every page's header bar: which zone the
+page's times are said in. The server renders every time in UTC, labelled
+(`10:40:00 UTC data`), and the toggle `hidden`; `zone.js` shows it and says
+each time again in the zone chosen, local by default, a local time labelled
+by its offset at that moment (`UTC+01:00`), the other zone in its tooltip.
+The choice is kept in localStorage (`gregoreo.zone`; only `utc` means UTC).
+The chart's axis ticks (`data-said`), its zone line (`data-zone-at`) and
+its readout follow it. → [ADR 0049](adr/0049-times-in-the-readers-zone.md)

@@ -172,9 +172,13 @@ def _charts(evidence: Json, chart: Json, start: int, end: int) -> str:
     marks["open_end"] = evidence["closed"] is None
     wide = chart_svg(window, CHART_WIDTH, CHART_HEIGHT, ident="chart-wide", **marks)
     narrow = chart_svg(window, PHONE_WIDTH, PHONE_HEIGHT, ident="chart-narrow", **marks)
+    # The axis' zone, once, under both layouts: on the last tick's label a
+    # phone's axis has no room for " UTC+01:00" (static/zone.js says it in
+    # the zone chosen, at the chart's start: a chart spans minutes).
     return (
         f'<section id="chart"><div class="wide">{wide}</div>'
-        f'<div class="narrow">{narrow}</div></section>'
+        f'<div class="narrow">{narrow}</div>'
+        f'<p class="sub">time axis in <span data-zone-at="{start}">UTC</span></p></section>'
     )
 
 

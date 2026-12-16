@@ -773,9 +773,11 @@ The rules every page keeps:
 - **A state is colour plus an icon plus a word.** A badge is never colour
   alone, and an icon is never alone (it is `aria-hidden`; the words are
   what a screen reader reads).
-- **Every time says its clock.** `10:42:00 data` or `10:42:05 wall`, in a
-  `<time>` whose title holds the ISO time; two clocks are labelled, never
-  merged (docs/gotchas.md).
+- **Every time says its zone and its clock.** `10:42:00 UTC data` or
+  `10:42:05 UTC wall` as served, in a `<time>` whose title holds the ISO
+  time; two clocks are labelled, never merged (docs/gotchas.md). A script
+  says each time again in the reader's zone, chosen by a `local | UTC`
+  toggle (ADR 0049).
 - **No sentence on screen**, outside tooltips and empty states: labels,
   numbers and states, the explanations in titles. A test reads every
   visible run of text for one.

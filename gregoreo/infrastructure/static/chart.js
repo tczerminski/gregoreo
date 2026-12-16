@@ -30,11 +30,15 @@ function vertices(svg) {
 }
 
 function show(svg, point) {
-  // The point's value, its time (UTC, the data clock), and a crosshair at it.
+  // The point's value, its time on the data clock, and a crosshair at it.
+  // The time is in the zone the page's times are in: static/zone.js's
+  // choice, asked each time (it may load after this script, and the
+  // reader may switch); UTC, labelled, where it does not run.
   const line = svg.querySelector("[data-crosshair]");
   line.setAttribute("x1", String(point.x));
   line.setAttribute("x2", String(point.x));
-  const when = new Date(point.t).toISOString().slice(11, 19);
+  const zone = window.gregoreoZone;
+  const when = zone ? zone.moment(point.t) : new Date(point.t).toISOString().slice(11, 19) + " UTC";
   svg.querySelector("[data-readout]").textContent = point.v + " · " + when + " data";
   svg.setAttribute("data-active", "");
 }

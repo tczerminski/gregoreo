@@ -770,9 +770,9 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 
 - **You might expect:** one timeline of everything, in time order, on an
   alert's or the shard's page.
-- **What happens:** every time on screen says its clock: `10:42:00 data`
-  (the sample's own time) or `10:42:05 wall` (the writer's, when it wrote
-  the fact), each with an icon and the whole ISO time in its title. Lists
+- **What happens:** every time on screen says its clock: `10:42:00 UTC
+  data` (the sample's own time) or `10:42:05 UTC wall` (the writer's, when
+  it wrote the fact), each with an icon and the whole ISO time in its title. Lists
   stay in audit order (LSN); nothing sorts a data time against a wall
   time.
 - **Why:** the two clocks can lie a year apart on a backfilled shard (the
@@ -781,6 +781,27 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   config applied today before samples written for last year.
 - **Where:** `time_html` in `gregoreo/application/page_parts.py`; a test
   reads every `<time>` and every visible run for an unlabelled time.
+
+### The server renders every time in UTC; the page shows local time
+
+- **You might expect:** the HTML the server sends to hold the times a
+  reader sees, in the reader's zone.
+- **What happens:** the server renders every time in UTC, labelled
+  (`10:40:00 UTC data`, the ISO time in `datetime`), and the zone toggle
+  `hidden`. `static/zone.js` then says each time again in the zone the
+  reader chose, local by default (`11:40:00 UTC+01:00 data`), and the
+  chart's axis labels with it. A test, `curl` or a page with scripts off
+  sees UTC; a browser sees local time. The server places the axis' labels
+  with room for a date any zone's midnight could add, so a chart's ticks
+  may merge where UTC's labels alone would fit.
+- **Why:** a stream's delta is one render for every page that follows the
+  stream, and must equal the page's own render byte for byte: a time in
+  the reader's zone would make it one render per reader. A page with no
+  script must still read right, so the server's UTC says it is UTC.
+- **Where:** `time_html` and `ZONE_TOGGLE` in
+  `gregoreo/application/page_parts.py`, `_labels` in
+  `gregoreo/application/chart_text.py`, and
+  `gregoreo/infrastructure/static/zone.js`; ADR 0049.
 
 ### An alert page's chart is fitted to the episode; the API's window is wider
 

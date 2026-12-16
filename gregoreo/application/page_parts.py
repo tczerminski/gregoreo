@@ -12,11 +12,13 @@ The rules every part keeps (docs/adr/0045, the status board):
   a flame, FROZEN yellow with a snowflake, and so on. The icon is never
   alone: it is `aria-hidden`, and the word beside it is what a screen
   reader and a reader with the sprite blocked get.
-- **Every time says its clock** (`time_html`): `10:42:00 data` or
-  `10:42:05 wall`, in a `<time>` whose title holds the whole ISO time and
-  the clock. Data time (a sample's own) and wall time (the writer's) can
-  lie a year apart on a backfilled shard; a list that showed both without
-  their labels would read as one timeline (docs/gotchas.md).
+- **Every time says its zone and its clock** (`time_html`): `10:42:00 UTC
+  data` or `10:42:05 UTC wall`, in a `<time>` whose title holds the whole
+  ISO time and the clock. The server says UTC; the page's script
+  (static/zone.js) says it again in the zone the reader chose. Data time
+  (a sample's own) and wall time (the writer's) can lie a year apart on a
+  backfilled shard; a list that showed both without their labels would
+  read as one timeline (docs/gotchas.md).
 - **No full hash on screen** (`screen_text`): an identity's version or a
   group key is cut to four digits (`hot@7f64…`); the whole one is in the
   row's title.
@@ -63,6 +65,7 @@ class Assets:
     mark: str = "/static/mark-dark.svg"
     icons: str = ICONS
     chart: str = "/static/chart.js"
+    zone: str = "/static/zone.js"
 
 
 BARE = Assets()
@@ -198,8 +201,18 @@ def clock_text(at: int) -> str:
 
 
 def time_html(at: int | None, clock: str | None) -> str:
-    """A time on screen: HH:MM:SS and its clock's word, the whole ISO time and
-    the clock's meaning in its title; "—" for a fact with no time."""
+    """A time on screen: HH:MM:SS, its zone (UTC) and its clock's word, the
+    whole ISO time and the clock's meaning in its title; "—" for a fact
+    with no time.
+
+    Why UTC, labelled, and not the reader's zone: a stream's delta is the
+    same markup whoever reads it (`delta_fragments` renders it once, for
+    every page that follows the stream), and a page with no script must
+    read right. So the server says UTC and says so; static/zone.js says
+    each time again in the reader's zone (local by default) from its
+    `datetime`. Options were a zone per request (a cookie or a query
+    parameter, so the stream's one render no longer fits every reader) or
+    this. The cost: a reader with no script sees UTC, labelled."""
     if at is None or clock is None:
         return '<span class="sub" title="no time of its own">—</span>'
     iso = iso_time(at)
@@ -207,7 +220,7 @@ def time_html(at: int | None, clock: str | None) -> str:
     return (
         f'<time data-clock="{esc(clock)}" datetime="{esc(iso)}"'
         f' title="{esc(iso)} · {esc(meaning)}">'
-        f"{icon(CLOCK_ICONS.get(clock, 'clock'))}{esc(clock_text(at))} {esc(clock)}</time>"
+        f"{icon(CLOCK_ICONS.get(clock, 'clock'))}{esc(clock_text(at))} UTC {esc(clock)}</time>"
     )
 
 
@@ -294,10 +307,12 @@ def fact_row(row: Json, ident: str | None = None) -> str:
 def document(
     title_text: str, body: str, assets: Assets, *, live: str = "", scripts: tuple[str, ...] = ()
 ) -> str:
-    """A whole page: its head (icons, stylesheet, `scripts`, and htmx's for a
-    live one) and `body`, `live` the body's stream attributes."""
+    """A whole page: its head (icons, stylesheet, `scripts`, htmx's for a live
+    one, and the zones' on every page: each says a time) and `body`, `live`
+    the body's stream attributes."""
     if live:
         scripts = (assets.htmx, assets.sse, assets.js, *scripts)
+    scripts = (*scripts, assets.zone)
     tags = "".join(f'<script src="{esc(src)}" defer></script>' for src in scripts)
     return (
         '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">'
@@ -323,11 +338,25 @@ def header(assets: Assets, rest: str) -> str:
     31 × 28, the mark's own shape (its viewBox, 98 × 88) at about 28 px high:
     sized by its attributes, so its box is known before the file loads and
     nothing below it moves. At 22 × 20 it was the size of the text under it,
-    and the top of the page had no first thing to look at."""
+    and the top of the page had no first thing to look at.
+
+    Last, the zone toggle: two buttons, local and UTC, `aria-pressed` the
+    zone the page says (UTC, as served). It is `hidden`: with no script
+    there is nothing to switch, and static/zone.js shows it."""
     return (
         f'<header class="top"><a class="home" href="/"><img src="{esc(assets.mark)}" alt=""'
-        f' width="31" height="28"><b>gregoreo</b></a>{rest}</header>'
+        f' width="31" height="28"><b>gregoreo</b></a>{rest}{ZONE_TOGGLE}</header>'
     )
+
+
+ZONE_TOGGLE = (
+    '<div class="zone" role="group" aria-label="time zone" hidden>'
+    '<button type="button" value="local" aria-pressed="false">local</button>'
+    '<button type="button" value="utc" aria-pressed="true">UTC</button></div>'
+)
+"""The zone toggle: which zone the page's times are said in, local or UTC.
+Real buttons, so the keyboard and touch reach them with no script of their
+own; `aria-pressed` says which is chosen."""
 
 
 FIRST_CRUMB = "status"

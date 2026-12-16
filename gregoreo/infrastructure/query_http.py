@@ -163,6 +163,7 @@ ASSETS = Assets(
     mark=url("mark-dark.svg"),
     icons=url("icons.svg"),
     chart=url("chart.js"),
+    zone=url("zone.js"),
 )
 
 

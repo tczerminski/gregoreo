@@ -1,8 +1,9 @@
 """The page's static files, served by `query` from this package
 (infrastructure/static/): three vendored (htmx, its SSE extension, and a
 subset of Lucide's icon sprite), the project's logo copied from docs/assets
-(the favicon and the mark), and our own stylesheet and two scripts (the
-status page's, and the alert page's chart readout and marble replay).
+(the favicon and the mark), and our own stylesheet and three scripts (the
+status page's, the alert page's chart readout and marble replay, and every
+page's times in the reader's zone).
 
 Vendored, not fetched from a CDN: the page must work on a host with no way
 out, and must run exactly the bytes that were reviewed. Each vendored file

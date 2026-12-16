@@ -329,3 +329,11 @@ button {
 @media (min-width: 2400px) {
   main, header { max-width: 2400px; margin-inline: auto; }
 }
+
+/* The zone toggle (page_parts.py, `ZONE_TOGGLE`): at the header bar's end,
+   two 24 px targets (WCAG 2.2, target size), the chosen one filled. No
+   display of its own: the server's `hidden` must keep it hidden until
+   static/zone.js shows it. */
+.zone { margin-left: auto; }
+.zone button { min-height: 24px; min-width: 24px; padding: 2px 8px; }
+.zone button[aria-pressed="true"] { background: var(--line); }

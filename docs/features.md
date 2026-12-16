@@ -591,8 +591,11 @@ there is no authentication.
   its episode lands. Every page is headed by its path (`status › check ›
   group › opening`, the group only for a check that groups by labels),
   smaller on a phone, and fills the screen's width in as many columns as
-  fit. htmx and its SSE extension are vendored and pinned by sha256; the
-  page runs no inline script and no eval.
+  fit. Every time is said in the reader's zone, labelled (`11:40:00
+  UTC+01:00 data`), or in UTC by a `local | UTC` toggle that is kept, the
+  other zone in its tooltip; with no script the page says UTC, labelled.
+  htmx and its SSE extension are vendored and pinned by sha256; the page
+  runs no inline script and no eval.
 - **The API**, the same answers as JSON: `/api/shard`, `/api/checks/{name}`,
   `/api/alerts/{check}/{group_key}/{opening_lsn}` (an episode's evidence),
   `/api/timeline?before=LSN&limit=N`, `/api/series?check=&group_key=&opening_lsn=`
