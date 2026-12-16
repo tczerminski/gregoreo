@@ -19,7 +19,7 @@ import pytest
 from gregoreo import _open
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import Labels, SampleAppended, SeriesDefined
+from gregoreo.domain import Labels, SampleAppended, SeriesDefined, SeriesDropped
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.infrastructure.tenant_log import TenantLog, base_of, catalog_name
 from gregoreo.infrastructure.writer import LogFailed, Writer
@@ -708,7 +708,9 @@ _DECIDING_OPS: list[tuple[str, list]] = [
     ("batch", [(A, 1, 10.0), (B, 1, 10.0)]),
     ("batch", [(A, 2, 99.0), (B, 2, 99.0)]),  # hot PENDING twice; forgetful mismatches at a2
     ("batch", [(A, 3, 99.0), (B, 3, 10.0)]),  # hot fires a, cancels b: the notifier is down
-    ("batch", [(A, 4, 10.0), (B, 4, 99.0)]),
+    ("drop", {"host": "a"}),  # a FIRING series: its closing is derived, never recorded
+    ("batch", [(A, 4, 10.0), (B, 4, 99.0)]),  # b PENDING
+    ("drop", {"host": "b"}),  # a PENDING series
     ("batch", [(A, 5, 10.0), (B, 5, 99.0)]),
     ("compact", []),
     ("batch", [(A, 6, 99.0), (B, 6, 10.0)]),
@@ -751,6 +753,8 @@ def _deciding_scenario(journal: list[int], upto: int = len(_DECIDING_OPS)):
             for kind, batch in _DECIDING_OPS[:upto]:
                 if kind == "batch":
                     assert not s.append_batch(batch).rejected
+                elif kind == "drop":
+                    assert s.drop_series(batch, "gone")
                 else:
                     assert compact_inline(s) is not None
                 journal.append(len(journal))
@@ -810,6 +814,17 @@ def test_the_deciding_scenario_records_rolls_compacts_and_quarantines_a_mismatch
         ("liar", a2, "DecisionMismatch"),
     ]
     assert pending and audit
+    # Both drops' closings are audited: out of FIRING (no window) and out of
+    # PENDING (the window it held), at their drops.
+    from gregoreo.domain.audit import PhaseEntry
+    from gregoreo.domain.checks import Cause, ThresholdPhase
+
+    drops = [lsn for lsn, e, _ in events if isinstance(e, SeriesDropped)]
+    closings = [e for e in audit if isinstance(e, PhaseEntry) and e.cause is Cause.SERIES_DROPPED]
+    assert [(e.lsn, e.from_phase, e.to_phase) for e in closings] == [
+        (drops[0], ThresholdPhase.FIRING, ThresholdPhase.OK),
+        (drops[1], ThresholdPhase.PENDING, ThresholdPhase.OK),
+    ]
     with DiskMedium(root, base_of) as m, _deciding_store(m) as s:
         assert len(s._log.segments()) > 2
         assert any(segment.compacted for segment in s._log.segments())
@@ -826,9 +841,24 @@ def test_every_system_call_crash_of_a_deciding_batch_recovers_its_state(tmp_path
     # quarantine is then recovery's to make and write. Counted, so the sweep
     # is known to reach them.
     fact_left_to_recovery = 0
+    # And those that left a drop durable and its closings not yet audited:
+    # derived, never recorded, so recovery derives them again from the drop.
+    closings_left_to_recovery = 0
 
     def check(root) -> None:
-        nonlocal fact_left_to_recovery
+        nonlocal fact_left_to_recovery, closings_left_to_recovery
+        in_flight = len(journal) - 1
+        if in_flight < len(_DECIDING_OPS) and _DECIDING_OPS[in_flight][0] == "drop":
+            from gregoreo.domain.audit import PhaseEntry
+            from gregoreo.infrastructure.audit_follower import AuditFollower
+
+            peek = _copy(root, tmp_path / "peek")
+            drops = [e.lsn for e in disk_events(peek) if isinstance(e.event, SeriesDropped)]
+            follower = AuditFollower(DiskMedium(peek, read_only=True))
+            audited = {e.lsn for e in follower.poll() if isinstance(e, PhaseEntry)}
+            shutil.rmtree(peek)
+            if drops and drops[-1] not in audited:
+                closings_left_to_recovery += 1
         if len(journal) - 1 == 1:  # one batch returned: the mismatching one in flight
             found = disk_events(_copy(root, tmp_path / "peek"))
             shutil.rmtree(tmp_path / "peek")
@@ -849,6 +879,7 @@ def test_every_system_call_crash_of_a_deciding_batch_recovers_its_state(tmp_path
     assert calls > 100
     # 6 of 206 calls when written: the clean and torn cuts at the facts' writes and syncs.
     assert fact_left_to_recovery > 0, "no cut came between the batch and its fact"
+    assert closings_left_to_recovery > 0, "no cut came between a drop and its closings"
 
 
 def test_a_deciding_record_and_its_fact_cut_at_any_byte_recover_whole_or_not_at_all(tmp_path):

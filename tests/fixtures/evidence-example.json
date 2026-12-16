@@ -72,7 +72,7 @@
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 100,
+        "offset": 101,
         "index": 1
       },
       "identity": "hot@7f64dff54d058d02",
@@ -98,7 +98,7 @@
       "clock": "data",
       "role": "cause",
       "position": {
-        "offset": 438,
+        "offset": 439,
         "index": 1
       },
       "identity": "hot@7f64dff54d058d02",
@@ -124,7 +124,7 @@
       "at": 1765000000000,
       "clock": "wall",
       "position": {
-        "offset": 312,
+        "offset": 313,
         "index": 0
       },
       "also_at": [],
@@ -141,7 +141,7 @@
       "at": 1765000060000,
       "clock": "wall",
       "position": {
-        "offset": 650,
+        "offset": 651,
         "index": 0
       },
       "also_at": [],

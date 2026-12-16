@@ -26,6 +26,7 @@ from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     CheckQuarantined,
     ConfigApplied,
+    Delivered,
     DropReason,
     ErrorValue,
     HaLeaderChanged,
@@ -61,7 +62,7 @@ from gregoreo.domain.ha import HaConfig
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
-from gregoreo.infrastructure.tenant_log import segment_name
+from gregoreo.infrastructure.tenant_log import TenantLog, segment_name
 from gregoreo.infrastructure.wal import HEADER_SIZE
 from tests import test_snapshots as snap
 from tests.hypothesis_profiles import examples
@@ -209,10 +210,10 @@ def test_a_sample_is_followed_by_its_decisions():
             assert _record_of(m, decision.lsn) == _record_of(m, sample.lsn)
 
 
-def test_two_identities_one_sample_go_by_check_then_version_in_the_log():
+def test_two_identities_one_sample_take_one_order_in_the_log_and_the_audit():
     # "a" < "a-b" as (check, version) tuples, but "a-b@..." < "a@..." as
-    # identity strings ('-' sorts before '@'). The log orders by the tuple;
-    # the audit by its own key, and reads its own write back.
+    # identity strings ('-' sorts before '@'). The log and the audit both
+    # order by the identity string: one rule for every reader.
     short = ThresholdCheck("a", CPU, 50.0)
     longer = ThresholdCheck("a-b", CPU, 50.0)
     m = MemoryMedium()
@@ -221,10 +222,10 @@ def test_two_identities_one_sample_go_by_check_then_version_in_the_log():
         audit = [e for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry)]
     [(_, decisions)] = _units(_log(m))
     assert [(d.event.check, type(d.event)) for d in decisions] == [
-        ("a", SeriesPhaseChanged),
-        ("a", AlertChanged),
         ("a-b", SeriesPhaseChanged),
         ("a-b", AlertChanged),
+        ("a", SeriesPhaseChanged),
+        ("a", AlertChanged),
     ]
     assert [(e.check, type(e)) for e in audit] == [
         ("a-b", PhaseEntry),
@@ -701,13 +702,18 @@ def test_a_live_mismatch_at_a_batch_s_last_sample_quarantines_at_that_write():
     # The ledger ends a sample's comparison at the first entry that is not one
     # of its decisions, or when the write ends: a mismatch at the batch's last sample quarantines
     # the check in this write, at that sample, not at the next write or the
-    # next start. The write itself stands: its sample is durable.
-    m = MemoryMedium()
-    with _open(m, [Forgetful("forgetful", CPU, 50.0)]) as s:
+    # next start. The write itself stands: its sample is durable. And the
+    # quarantine comes before the write's delivery round: what the check
+    # decided at that sample is not sent, and no Delivered precedes the fact.
+    m, notifier = MemoryMedium(), snap.Notifier()
+    with _open(m, [Forgetful("forgetful", CPU, 50.0)], notifier) as s:
         [a] = s.append_batch([(host("a"), 1, 99.0)]).lsns
         assert a is not None
         assert [(q.lsn, q.error) for q in s.quarantined] == [(a, _forgotten(1))]
         [fact] = [e for e in _log(m) if isinstance(e.event, CheckQuarantined)]
+        assert notifier.sent == []
+        assert s.pending == ()
+    assert not [e for e in _log(m) if isinstance(e.event, Delivered) and e.lsn < fact.lsn]
     assert fact.event.failed_lsn == a and fact.event.error == _forgotten(1)
     assert fact.event.cause == QuarantineCause(Labels.of(host("a")), 1, 99.0, a)
     found = _files(m)
@@ -727,7 +733,152 @@ def test_a_live_mismatch_mid_batch_quarantines_once_at_its_sample():
     assert b is not None
 
 
+class _TwoState(ThresholdCheck):
+    """A check type that keeps SeriesCheck's default phase_change: no phase
+    machine, so its alert changes come with no phase change before them."""
+
+    def phase_change(self, series_id, before, after, sample):
+        return None
+
+
+def test_an_alert_change_without_its_phase_change_is_refused_with_its_sample():
+    # The record's rule: an alert change follows its series' phase change
+    # crossing FIRING. A check type with no phase machine breaks it, so the
+    # encoder refuses the unit: the sample is rejected, nothing of it is
+    # written, the check is not quarantined and its state is as before.
+    m = MemoryMedium()
+    two = _TwoState("two", CPU, 50.0)
+    with _open(m, [two]) as s:
+        before = two.snapshot()
+        result = s.append_batch([(host("a"), 1, 99.0)])
+        assert result.lsns == (None,)
+        [(index, error)] = result.rejected
+        assert index == 0 and isinstance(error, ValueError)
+        assert "an alert change not after its phase change" in str(error)
+        assert s.quarantined == ()
+        assert two.snapshot() == before
+        assert s.pending == ()
+    assert [type(e.event) for e in _log(m)] == [ConfigApplied]
+
+
+class _Plain:
+    """A plain projection: it sees what the store hands it."""
+
+    def __init__(self) -> None:
+        self.seen: list[int] = []
+
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, SeriesPhaseChanged | AlertChanged):
+            self.seen.append(entry.lsn)
+
+
+class _Watching(_Plain):
+    """An Observer: it says which series it tracks."""
+
+    def observes(self, labels) -> bool:
+        return True
+
+
+class _SpyCheck(ThresholdCheck):
+    def __init__(self) -> None:
+        super().__init__("spy", CPU, 50.0)
+        self.seen: list[int] = []
+
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, SeriesPhaseChanged | AlertChanged):
+            self.seen.append(entry.lsn)
+        super().apply(entry)
+
+
+class _RaisesOn77(ThresholdCheck):
+    def apply(self, entry) -> None:
+        if isinstance(entry.event, SampleAppended) and entry.event.sample.value == 77.0:
+            raise ZeroDivisionError("77")
+        super().apply(entry)
+
+
+def test_subscribe_warms_up_with_what_dispatch_would_hand_over():
+    # Live, a recorded decision goes to a projection that is neither a check
+    # nor an Observer, and never an inert one. A projection subscribed later
+    # warms up from the log by the same rule.
+    m = MemoryMedium()
+    live_plain, live_watching = _Plain(), _Watching()
+    checks = [ThresholdCheck("hot", CPU, 50.0), _RaisesOn77("bad", CPU, 50.0)]
+    with _open(m, [*checks, live_plain, live_watching]) as s:
+        s.append_batch([(host("a"), 1, 99.0)])
+        # bad is quarantined at the 77: its decisions there and after are inert.
+        s.append_batch([(host("a"), 2, 77.0), (host("a"), 3, 10.0)])
+        [stop] = s.quarantined
+        plain, watching, spy = _Plain(), _Watching(), _SpyCheck()
+        for projection in (plain, watching, spy):
+            s.subscribe(projection)
+    expected = [
+        e.lsn
+        for e in _log(m)
+        if isinstance(e.event, SeriesPhaseChanged | AlertChanged)
+        and not (e.event.check == "bad" and e.cause >= stop.lsn)
+    ]
+    assert expected and len(expected) < len(
+        [e for e in _log(m) if isinstance(e.event, SeriesPhaseChanged | AlertChanged)]
+    )
+    assert live_plain.seen == expected and live_watching.seen == []
+    assert plain.seen == expected
+    assert watching.seen == []
+    assert spy.seen == []
+
+
 # --- the audit -----------------------------------------------------------------------
+
+
+def _audit_calls(monkeypatch) -> list[list]:
+    """What each write of the store hands the audit (TenantLog.audit)."""
+    calls: list[list] = []
+    original = TenantLog.audit
+
+    def audit(self, entries):
+        calls.append(list(entries))
+        return original(self, entries)
+
+    monkeypatch.setattr(TenantLog, "audit", audit)
+    return calls
+
+
+def _flapping_hot_tail(m: MemoryMedium) -> list:
+    """A hot tail of recorded decisions, every write audited; the entries of
+    each live write, as handed to the audit."""
+    hot = ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
+    with _open(m, [hot]) as s:
+        for t in range(1, 9):
+            s.append_batch([(host("a"), t, 99.0 if t % 2 else 10.0)])
+    return [ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])]
+
+
+def test_a_start_on_a_whole_audit_holds_none_of_its_decisions(monkeypatch):
+    # Replay derives an audit entry for every recorded decision, but keeps
+    # only those past what the audit holds: a start of a flapping log does
+    # not carry an entry per decision of the hot tail into its catch-up
+    # (AuditLog.append would skip them, after holding them all).
+    m = MemoryMedium()
+    checks = _flapping_hot_tail(m)
+    assert sum(isinstance(e.event, SeriesPhaseChanged) for e in _log(m)) == 8
+    calls = _audit_calls(monkeypatch)
+    with _open(m.crash(), checks):
+        pass
+    assert calls == [[]]
+
+
+def test_a_start_after_the_audit_s_last_write_was_cut_catches_up_that_write_alone(monkeypatch):
+    calls = _audit_calls(monkeypatch)
+    m = MemoryMedium()
+    checks = _flapping_hot_tail(m)
+    last = calls[-1]
+    assert last and all(isinstance(e.event, SeriesPhaseChanged) for e in last)
+    m = m.crash()
+    del m._files[AUDIT].entries[-1]  # the last write: one record
+    del calls[:]
+    with _open(m, checks):
+        pass
+    assert calls == [last]
 
 
 def _str(text: str) -> bytes:

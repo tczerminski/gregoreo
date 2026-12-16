@@ -267,7 +267,8 @@ def test_last_offsets_name_the_first_record_of_each_entrys_write(tmp_path):
     entries = follower.poll()
     assert len(follower.last_offsets) == len(entries) == 3
     assert follower.last_offsets[0] == follower.last_offsets[1] < follower.last_offsets[2]
-    assert follower.last_offsets[0] == HEADER_SIZE + len(LOG)  # the header record's end
+    # The header record's end: its FORMAT_VERSION byte, then the log id.
+    assert follower.last_offsets[0] == HEADER_SIZE + 1 + len(LOG)
     medium.close()
 
 

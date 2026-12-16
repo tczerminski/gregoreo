@@ -26,6 +26,12 @@ After every rule each check's phase and window equal its model's,
 a sample that changes no phase and restarts no window), and `decided()` hands
 over exactly the model's decisions: the edge's event with its window, and the
 alert's change when the series crossed FIRING, or nothing.
+
+Two more rules: a drop of the series ends its lifecycle (a closing out of
+any phase but OK, with the window it held, none out of FIRING; no alert
+change, the drop is the fact) and the series comes back as a new one; a
+restart snapshots each check and restores it into a new one, which must
+hold the model's state and go on deciding as the model does.
 """
 
 import math
@@ -35,10 +41,20 @@ from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
 
-from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.domain import (
+    DropReason,
+    Labels,
+    Recorded,
+    Sample,
+    SampleAppended,
+    SeriesDefined,
+    SeriesDropped,
+    SeriesId,
+)
 from gregoreo.domain.checks import (
     MAX_SAMPLES,
     AlertChanged,
+    Cause,
     CheckState,
     Debounce,
     Duration,
@@ -175,7 +191,14 @@ class PhaseMachine(RuleBasedStateMachine):
         self.lanes = [Lane(*f) for f in (no_wait, waits_to_resolve, waits_to_fire, drawn)]
         self.lsn = 0
         self.now = 0
-        defined = self._entry(SeriesDefined(SERIES, Labels.of({**CPU, "host": "a"})))
+        self.series = SERIES
+        self._define()
+
+    def _labels(self) -> Labels:
+        return Labels.of({**CPU, "host": f"a{self.series}"})
+
+    def _define(self) -> None:
+        defined = self._entry(SeriesDefined(self.series, self._labels()))
         for lane in self.lanes:
             lane.check.apply(defined)
 
@@ -185,11 +208,11 @@ class PhaseMachine(RuleBasedStateMachine):
 
     def _sample(self, step: int, value: float) -> None:
         self.now += step
-        entry = self._entry(SampleAppended(SERIES, Sample(self.now, value)))
+        entry = self._entry(SampleAppended(self.series, Sample(self.now, value)))
         for lane in self.lanes:
-            before = lane.check.state(SERIES)
+            before = lane.check.state(self.series)
             lane.check.apply(entry)
-            after = lane.check.state(SERIES)
+            after = lane.check.state(self.series)
             lane.check.drain()
             decided = lane.check.decided()
 
@@ -200,13 +223,13 @@ class PhaseMachine(RuleBasedStateMachine):
             assert after == ThresholdState(m.phase, m.since, m.count, m.last_seen)
             edge = ThresholdCheck.edge(before, after)
             assert (None if edge is None else edge.name) == expected
-            assert decided == self._decisions(lane, was, taken)
+            assert decided == self._decisions(lane, was, taken, self.series)
             # By row, not by edge name: FIRED, RESOLVED and WINDOW_RESTARTED each
             # name two rows, and a row never reached would hide behind its twin.
             event(f"row: {was.name} -> {m.phase.name} {expected or 'no fact'}")
 
     @staticmethod
-    def _decisions(lane: Lane, was: ThresholdPhase, taken) -> list:
+    def _decisions(lane: Lane, was: ThresholdPhase, taken, series: SeriesId) -> list:
         """What the check must hand over for this sample, built by hand: the
         edge's event with its window, then the alert's change when the one
         series crossed FIRING (RESOLVING still counts as FIRING)."""
@@ -214,14 +237,14 @@ class PhaseMachine(RuleBasedStateMachine):
             return []
         check, now = lane.check, lane.model.phase
         out: list = [
-            SeriesPhaseChanged(check.name, check.version, SERIES, was, now, Window(*taken[1]))
+            SeriesPhaseChanged(check.name, check.version, series, was, now, Window(*taken[1]))
         ]
         firing = {P.FIRING, P.RESOLVING}
         if (was in firing) != (now in firing):
             states = (CheckState.FIRING, CheckState.OK)
             from_state, to_state = states if was in firing else states[::-1]
             out.append(
-                AlertChanged(check.name, check.version, Labels.of({}), SERIES, from_state, to_state)
+                AlertChanged(check.name, check.version, Labels.of({}), series, from_state, to_state)
             )
         return out
 
@@ -244,6 +267,55 @@ class PhaseMachine(RuleBasedStateMachine):
     @rule(extra=st.integers(1, 30))
     def gap_then_below(self, extra) -> None:
         self._sample(SILENCE + extra, BELOW)
+
+    @rule()
+    def drop(self) -> None:
+        dropped = self._entry(SeriesDropped((self.series,), DropReason.OPERATOR, "gone", self.now))
+        for lane in self.lanes:
+            lane.check.apply(dropped)
+            lane.check.drain()
+            m, check = lane.model, lane.check
+            closing = []
+            if m.phase is not P.OK:
+                window = None if m.since is None else Window(m.since, m.count)
+                closing = [
+                    SeriesPhaseChanged(
+                        check.name,
+                        check.version,
+                        self.series,
+                        m.phase,
+                        P.OK,
+                        window,
+                        Cause.SERIES_DROPPED,
+                    )
+                ]
+            assert check.decided() == closing
+            assert check.state(self.series) is None
+            event(f"drop: out of {m.phase.name}")
+            lane.model = Model()
+        # It comes back as a new series, as a registry defines it.
+        self.series = SeriesId(self.series + 1)
+        self._define()
+
+    @rule()
+    def restart(self) -> None:
+        for lane in self.lanes:
+            data = lane.check.snapshot()
+            lane.check = ThresholdCheck(
+                "cpu_high",
+                CPU,
+                threshold=THRESHOLD,
+                debounce=lane.debounce,
+                resolve_debounce=lane.resolve_debounce,
+                max_gap=lane.max_gap,
+            )
+            lane.check.restore(data, {self.series: self._labels()})
+            m = lane.model
+            assert lane.check.state(self.series) == ThresholdState(
+                m.phase, m.since, m.count, m.last_seen
+            )
+            assert lane.check.decided() == []
+            event(f"restart: in {m.phase.name}")
 
 
 PhaseMachine.TestCase.settings = settings(

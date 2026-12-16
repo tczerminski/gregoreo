@@ -1,0 +1,134 @@
+"""A data directory of an older format is refused by its number, as found.
+
+`tests/fixtures/snapshot-v5/` was written by the real writer of the
+revision before decisions were recorded (15b95dd, snapshot version 5, an
+audit header holding the log id alone), run from an export of that
+revision:
+
+    check = ThresholdCheck("hot", {"__name__": "cpu"}, 50.0,
+                           debounce=Samples(2), independent_by=["host"])
+    with open_disk_store(d, [check], None, lambda: 1000) as s:
+        for t, v in [(1, 10.0), (2, 99.0), (3, 99.0), (4, 10.0)]:
+            s.append_batch([({"__name__": "cpu", "host": "a"}, t, v)])
+        known_a = os.path.getsize(catalog)
+        s.append_batch([({"__name__": "cpu", "host": "b"}, 5, 99.0)])
+    os.truncate(catalog, known_a)                  # the catalog lags the WAL
+    with open(segment, "ab") as f:                 # half a record after the last
+        f.write(bytes([40, 0, 0, 0, 1, 2, 3]))
+
+So it holds an alert fired and resolved (a transition with no phase entry
+before it, which this format calls damage), a lagging catalog and a torn
+tail: a start of that revision repairs both. This one must repair nothing,
+and say why by the format's number, not as damage.
+"""
+
+import shutil
+import struct
+from pathlib import Path
+
+import pytest
+
+from gregoreo import verify_log
+from gregoreo.domain.checks import Samples, ThresholdCheck
+from gregoreo.infrastructure.audit_follower import AuditFollower
+from gregoreo.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
+from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.infrastructure.event_log import RecordType
+from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.tenant_log import base_of
+from gregoreo.infrastructure.wal import WalCorrupted
+from tests import test_snapshots as snap
+from tests.stores import open_disk_store
+
+FIXTURE = Path(__file__).parent / "fixtures" / "snapshot-v5"
+CPU = {"__name__": "cpu"}
+# Refused by a number: the snapshot's, or the audit's, whichever is read
+# first. Never "an alert transition ... without its phase entry".
+BY_NUMBER = r"unknown snapshot version 5|audit format version"
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+def _copy(tmp_path: Path) -> Path:
+    data = tmp_path / "data"
+    shutil.copytree(FIXTURE, data)
+    assert _tree(data) == _tree(FIXTURE)
+    return data
+
+
+def _hot() -> ThresholdCheck:
+    return ThresholdCheck("hot", CPU, 50.0, debounce=Samples(2), independent_by=["host"])
+
+
+def test_a_directory_from_before_decisions_is_refused_by_its_number(tmp_path):
+    data = _copy(tmp_path)
+    with pytest.raises(WalCorrupted, match=BY_NUMBER):
+        open_disk_store(data, [_hot()], None, lambda: 1000)
+    assert _tree(data) == _tree(FIXTURE)  # the torn tail and the catalog as found
+
+
+def test_verify_refuses_a_directory_from_before_decisions_by_its_number(tmp_path):
+    data = _copy(tmp_path)
+    with (
+        DiskMedium(data, base_of, read_only=True) as medium,
+        pytest.raises(WalCorrupted, match=BY_NUMBER),
+    ):
+        verify_log(medium, None)
+    assert _tree(data) == _tree(FIXTURE)
+
+
+def test_the_audit_follower_alone_refuses_an_old_audit_by_its_number(tmp_path):
+    # `query` reads audit.log alone: the audit's own number is all it has.
+    data = _copy(tmp_path)
+    follower = AuditFollower(DiskMedium(data, read_only=True))
+    assert follower.poll() == []
+    assert follower.poll() == []
+    assert follower.problem is not None and "audit format version" in follower.problem
+    assert _tree(data) == _tree(FIXTURE)
+
+
+# --- the audit's format number -----------------------------------------------------
+
+
+def test_the_audit_header_carries_its_format_version():
+    # AUDIT_HEADER: FORMAT_VERSION u8 | LOG_ID, as a `.col` begins with its
+    # own: what a reader of the audit alone refuses an unknown format by.
+    from gregoreo.infrastructure.audit_log import AUDIT_FORMAT_VERSION
+
+    assert isinstance(AUDIT_FORMAT_VERSION, int) and AUDIT_FORMAT_VERSION >= 1
+    assert encode_audit_header(snap.LOG_A) == struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A
+    m = MemoryMedium()
+    with snap._open(m, []) as s:
+        s.append(CPU, 1, 1.0)
+    first = m._files[AUDIT].entries[0]
+    assert first[1:] == (
+        RecordType.AUDIT_HEADER,
+        struct.pack("<B", AUDIT_FORMAT_VERSION) + snap.LOG_A,
+    )
+    assert decode_audit_header(first[1], first[2]) == snap.LOG_A
+
+
+def test_an_audit_of_an_unknown_format_version_is_refused():
+    from gregoreo.infrastructure.audit_log import AUDIT_FORMAT_VERSION
+
+    newer = AUDIT_FORMAT_VERSION + 1
+    with pytest.raises(WalCorrupted, match=f"unknown audit format version {newer}"):
+        decode_audit_header(RecordType.AUDIT_HEADER, struct.pack("<B", newer) + snap.LOG_A)
+    # An audit from before the number: its header is the log id alone.
+    with pytest.raises(WalCorrupted, match="audit format version"):
+        decode_audit_header(RecordType.AUDIT_HEADER, snap.LOG_A)
+    # At a start, as found.
+    m = MemoryMedium()
+    with snap._open(m, [_hot()]) as s:
+        s.append({**CPU, "host": "a"}, 1, 99.0)
+    m = m.crash()
+    m._files[AUDIT].entries[0] = (
+        0,
+        RecordType.AUDIT_HEADER,
+        struct.pack("<B", newer) + snap.LOG_A,
+    )
+    snap._refuses(m, f"unknown audit format version {newer}", checks=[_hot()])

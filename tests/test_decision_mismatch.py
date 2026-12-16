@@ -26,6 +26,7 @@ import pytest
 from gregoreo.application import TimeSeriesStore
 from gregoreo.domain import (
     CheckQuarantined,
+    ConfigApplied,
     ErrorValue,
     Labels,
     QuarantineCause,
@@ -439,6 +440,49 @@ def test_entries_of_a_check_that_did_not_apply_are_not_compared(case):
 
 def sound() -> ThresholdCheck:
     return ThresholdCheck("sound", CPU, 50.0, independent_by=["host"])
+
+
+def test_a_check_out_and_back_twice_across_a_roll_is_not_held_to_its_first_absence():
+    # hot records PENDING twice, leaves, returns (warming up from the hot
+    # tail), a roll's snapshot takes its section, it records FIRED, leaves
+    # again and returns again: warmed up from a later hot tail than the one
+    # that decided FIRED, its state differs there. Only the last config that
+    # left it out bounds what is compared; the first one would hold the
+    # returned check to FIRED and quarantine a healthy check.
+    big, tiny = 1 << 20, 64
+
+    def hot3():
+        return ThresholdCheck("hot", CPU, 50.0, debounce=Samples(3), independent_by=["host"])
+
+    m = MemoryMedium()
+    runs = [
+        ([hot3()], big, [[(host("a"), 1, 99.0)], [(host("a"), 2, 99.0)]]),
+        ([hot3()], tiny, [[(host("z"), 3, 10.0)]]),  # a roll
+        ([], big, []),  # hot leaves
+        ([hot3()], big, []),  # and returns
+        ([hot3()], tiny, [[(host("z"), 4, 10.0)]]),  # a roll: hot's section PENDING 2
+        ([hot3()], big, [[(host("a"), 5, 99.0)]]),  # FIRED, recorded
+        ([], big, []),  # hot leaves again
+        ([hot3()], big, []),  # and returns again
+        ([hot3()], big, []),  # one more start
+    ]
+    for checks, size, batches in runs:
+        with _open(m, checks, segment_size=size) as s:
+            for batch in batches:
+                s.append_batch(batch)
+            assert s.quarantined == ()
+        m = m.crash()
+    logged = _log(m)
+    configs = [e for e in logged if isinstance(e.event, ConfigApplied)]
+    assert [bool(e.event.identities) for e in configs] == [True, False, True, False, True]
+    fired = [
+        e
+        for e in logged
+        if isinstance(e.event, SeriesPhaseChanged) and e.event.to_phase is ThresholdPhase.FIRING
+    ]
+    assert len(fired) == 1 and configs[2].lsn < fired[0].lsn < configs[3].lsn
+    assert len([n for n in m.names() if n.endswith(".seg")]) >= 3
+    assert _facts(m) == []
 
 
 def test_the_other_checks_keep_deciding():

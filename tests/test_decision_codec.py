@@ -307,6 +307,29 @@ def test_encode_events_refuses_a_unit_out_of_canonical_order(unit):
         encode_events(unit)
 
 
+def test_a_sample_s_decisions_are_ordered_by_identity_as_one_string():
+    # One order for one sample's decisions, in the WAL as in the audit: by
+    # `check@version` as a string. Not by the tuple (check, version): the two
+    # differ for names one of which extends the other ("a" and "a-b": "-"
+    # sorts before "@", "" before "-"), and two orders would be two rules
+    # for every reader.
+    v = VERSION.encode()
+    first, second = phase_entry(check=b"a-b"), phase_entry(back=SAMPLE_SIZE + 48, check=b"a")
+    assert len(first) == 45 + 3
+    unit = [_sample(), _fired(check="a-b"), _fired(check="a")]
+    assert encode_events(unit).data == sample_entry() + first + second
+    assert [r.event for r in _decoded(sample_entry() + first + second)] == unit
+    with pytest.raises(ValueError):
+        encode_events([_sample(), _fired(check="a"), _fired(check="a-b")])
+    tuple_order = (
+        sample_entry()
+        + phase_entry(check=b"a", version=v)
+        + phase_entry(back=SAMPLE_SIZE + 46, check=b"a-b", version=v)
+    )
+    with pytest.raises(WalCorrupted, match="not ascending"):
+        _decoded(tuple_order)
+
+
 def test_identities_ascend_per_sample_not_per_record():
     # Two units in one record (as pack_events joins them): the second
     # sample's decisions start the order again.
@@ -351,6 +374,7 @@ ALERT_AFTER = {
 }
 
 _TEXT = st.text(max_size=4)
+_VERSION_TEXT = st.text(alphabet=st.characters(blacklist_characters="@"), max_size=4)
 _LABELS = st.dictionaries(st.text(min_size=1, max_size=3), st.text(max_size=3), max_size=2).map(
     Labels.of
 )
@@ -360,7 +384,12 @@ _LABELS = st.dictionaries(st.text(min_size=1, max_size=3), st.text(max_size=3), 
 def decisions_of(draw, series: SeriesId) -> list:
     """A sample's decisions in canonical order: identities ascending, each a
     phase change, then its alert change when the move crosses FIRING."""
-    identities = sorted(draw(st.sets(st.tuples(_TEXT, _TEXT), max_size=3)))
+    # By `check@version` as one string; a version holds no "@" (a real one
+    # is 16 hex digits), so distinct identities are distinct strings.
+    identities = sorted(
+        draw(st.sets(st.tuples(_TEXT, _VERSION_TEXT), max_size=3)),
+        key=lambda i: f"{i[0]}@{i[1]}",
+    )
     out = []
     for check, version in identities:
         frm, to, opens = draw(st.sampled_from(LEGAL))

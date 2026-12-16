@@ -960,8 +960,15 @@ def _decision_units(draw):
     units = []
     for _ in range(draw(st.integers(1, 3))):
         series = draw(st.integers(1, 3))
+        # In canonical order: by `check@version` as one string. Biased to
+        # names one of which extends the other, where that order and the
+        # tuple (check, version) differ. A version holds no "@" (a real one
+        # is 16 hex digits), so distinct identities are distinct strings.
+        names = st.text(max_size=2) | st.sampled_from(["a", "a-b", "a0", "a~"])
+        versions = st.text(alphabet=st.characters(blacklist_characters="@"), max_size=2)
         identities = sorted(
-            draw(st.sets(st.tuples(st.text(max_size=2), st.text(max_size=2)), max_size=3))
+            draw(st.sets(st.tuples(names, versions), max_size=3)),
+            key=lambda i: f"{i[0]}@{i[1]}",
         )
         groups = []
         for check, version in identities:
