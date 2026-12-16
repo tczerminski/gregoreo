@@ -139,7 +139,7 @@ def test_rows_of_one_delta_are_prepended_newest_first():
     entries = (config(1, "cpu@v1"), leader(2), leader(3), leader(4))
     page, fresh, delta = patched(*entries, last=2)
     prepended = re.search(r'<ol hx-swap-oob="afterbegin:#timeline-rows">(.*?)</ol>', delta)[1]
-    assert re.findall(r'<li id="f-(\d+)"', prepended) == ["4", "3"]
+    assert re.findall(r'<li id="f-(\d+)-\d+"', prepended) == ["4", "3"]
     assert page == fresh
 
 
@@ -173,10 +173,10 @@ def test_a_full_list_drops_its_oldest_row_for_each_new_one(three):
     entries = (config(1, "cpu@v1"), *leaders(2, 6))
     page, fresh, delta = patched(*entries, last=2)
     # 4, 3, 2 on the page; 6 and 5 come: 3 and 2 fall out.
-    assert re.findall(r'<li hx-swap-oob="delete" id="f-(\d+)">', delta) == ["3", "2"]
+    assert re.findall(r'<li hx-swap-oob="delete" id="f-(\d+)-\d+">', delta) == ["3", "2"]
     assert page == fresh
     rows = re.search(r'<ol id="timeline-rows" class="facts">(.*?)</ol>', page)[1]
-    assert re.findall(r'<li id="f-(\d+)"', rows) == ["6", "5", "4"]
+    assert re.findall(r'<li id="f-(\d+)-\d+"', rows) == ["6", "5", "4"]
     assert 'hx-get="/fragments/timeline?before=4"' in page
 
 
@@ -199,7 +199,7 @@ def test_older_pages_a_reader_loaded_go_when_rows_fall_out(three):
     before = fold(config(1, "cpu@v1"), *leaders(2, 8))
     page = page_of(before)
     page = apply_swaps(page, timeline_page(timeline(before, 6, 3)))
-    assert re.search(r'<ol id="timeline-older" class="facts"><li id="f-5"', page)
+    assert re.search(r'<ol id="timeline-older" class="facts"><li id="f-5-0"', page)
     entries = (config(1, "cpu@v1"), *leaders(2, 9))
     view, _ = folded(*entries)
     delta = delta_fragments(view, rows_after(view, entries, len(entries) - 1))

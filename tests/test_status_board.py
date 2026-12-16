@@ -1837,7 +1837,7 @@ def test_a_run_of_failing_and_restored_is_collapsed_with_every_fact_reachable():
     page = tree(page_of(view))
     section = page.by_id("timeline")
     ids = [li.attrs["id"] for li in section.tagged("li") if li.attrs.get("id", "").startswith("f-")]
-    assert ids == [f"f-{n}" for n in range(lsn - 1, 2, -1)]  # every fact, newest first, once
+    assert ids == [f"f-{n}-0" for n in range(lsn - 1, 2, -1)]  # every fact, newest first, once
     collapsed = [
         d
         for d in section.tagged("details")

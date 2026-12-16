@@ -392,11 +392,17 @@ def versioned(tmp_path_factory) -> Board:
     return Board(data)
 
 
-def fact_lsns(doc) -> list[int]:
+def fact_ids(doc) -> list[str]:
+    """The ids of the facts' rows, in order: `f-<lsn>-<index>`, one per fact
+    (a config change writes two facts at one LSN)."""
     found = section(doc, "audit").all(
         lambda n: n.tag == "li" and n.attrs.get("id", "").startswith("f-")
     )
-    return [int(n.attrs["id"][2:]) for n in found]
+    return [n.attrs["id"] for n in found]
+
+
+def lsn_of(ident: str) -> int:
+    return int(ident.split("-")[1])
 
 
 def total_of(doc, name: str) -> int:
@@ -411,8 +417,8 @@ def test_the_facts_are_paged_newest_first_each_once(versioned):
     seen = []
     for number in range(1, last + 1):
         doc, _ = page(versioned, **{FACTS_PAGE: number})
-        lsns = fact_lsns(doc)
-        assert len(lsns) == min(PAGE_ROWS, total - (number - 1) * PAGE_ROWS), (number, len(lsns))
+        rows = fact_ids(doc)
+        assert len(rows) == min(PAGE_ROWS, total - (number - 1) * PAGE_ROWS), (number, len(rows))
         assert total_of(doc, "audit") == total
         said = " ".join(section(doc, "audit").text().split())
         assert rows_line(total, number) in said, said
@@ -424,9 +430,11 @@ def test_the_facts_are_paged_newest_first_each_once(versioned):
                 assert a.attrs.get("aria-disabled") == "true" and "href" not in a.attrs, a.attrs
             else:
                 assert "aria-disabled" not in a.attrs and a.attrs.get("href"), a.attrs
-        seen += lsns
+        seen += rows
+    # Every fact once: its row counted, not its LSN, which it may share.
     assert len(seen) == total == len(set(seen)), (len(seen), total)
-    assert seen == sorted(seen, reverse=True), seen[:10]
+    lsns = [lsn_of(i) for i in seen]
+    assert lsns == sorted(lsns, reverse=True), lsns[:10]
 
 
 def test_a_facts_link_reproduces_its_page_and_keeps_the_other_lists(versioned):
@@ -436,7 +444,7 @@ def test_a_facts_link_reproduces_its_page_and_keeps_the_other_lists(versioned):
     assert query.get(FACTS_PAGE) == ["2"], href
     assert query.get(SERIES_PAGE) == ["1"] and query.get(EPISODES_PAGE) == ["1"], href
     then = tree(get(versioned, href).body.decode())
-    assert fact_lsns(then) == fact_lsns(page(versioned, **{FACTS_PAGE: 2})[0])
+    assert fact_ids(then) == fact_ids(page(versioned, **{FACTS_PAGE: 2})[0])
     # And the other lists' links keep the facts' page.
     for name in ("series", "episodes"):
         for rel in ("prev", "next"):
@@ -459,7 +467,7 @@ def test_a_facts_page_past_the_end_is_404_and_a_malformed_one_400_as_html(versio
 def test_a_short_facts_list_still_has_its_pager_on_one_page(sized):
     doc, _ = page(sized)
     total = total_of(doc, "audit")
-    assert total == len(fact_lsns(doc)) <= PAGE_ROWS
+    assert total == len(fact_ids(doc)) <= PAGE_ROWS
     assert rows_line(total, 1) in " ".join(section(doc, "audit").text().split())
     nav = pager(doc, "audit")
     assert "page 1 of 1" in " ".join(nav.text().split())

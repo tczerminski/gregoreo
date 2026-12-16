@@ -1,0 +1,133 @@
+"""A fact's id on a page: `f-<lsn>-<index>`, its record's LSN and its place
+in that record.
+
+One record may hold several facts: a config change writes the new
+definition's `config_applied` and the old one's `check_removed` at one
+LSN. With ids by LSN alone the page held two `id="f-<lsn>"`: invalid HTML,
+a link to that id reached the first only, and the timeline's trim, which
+deletes the rows it pushes out by id, left the second behind. A link to
+"the fact at an LSN" (a banner's, an alert card's) targets its first fact,
+index 0.
+
+Expected values come from the boards and entries built here.
+"""
+
+import re
+
+import pytest
+
+from gregoreo import open_live_shard
+from gregoreo.application import fragments
+from gregoreo.application.fragments import delta_fragments
+from gregoreo.infrastructure.query_http import respond
+from tests.audit_entries import config, fold, leader
+from tests.board_tools import tree
+from tests.explain_store import WALL, A, Receipts, hot
+from tests.page_tools import apply_swaps, shown
+from tests.stores import open_disk_store
+from tests.test_deltas import rows_after
+from tests.test_fragments import folded, page_of
+from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+
+FACT_ID = re.compile(r"f-(\d+)-(\d+)")
+
+
+@pytest.fixture(scope="module")
+def changed(tmp_path_factory):
+    """hot fires on host a, then its config changes (a new threshold): the
+    change's record holds two facts, the new version applied and the old
+    one removed. Every page of the board: status, the check, the alert."""
+    data = tmp_path_factory.mktemp("changed") / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with open_disk_store(data, [hot(0.8)], Receipts(), lambda: WALL + 1) as store:
+        store.append(A, 2_000, 0.97)
+    with open_live_shard(data, None) as live:
+        while live.tick():
+            pass
+        status = respond(live, "GET", "/").body.decode()
+        check = respond(live, "GET", "/checks/hot").body.decode()
+        alerts = sorted(set(re.findall(r'href="(/alerts/hot/[^"#]+)"', status + check)))
+        assert alerts, "no alert page linked"
+        pages = {"/": status, "/checks/hot": check}
+        for path in alerts:
+            reply = respond(live, "GET", path)
+            assert reply.status == 200, path
+            pages[path] = reply.body.decode()
+        return pages
+
+
+def fact_rows(html: str) -> list:
+    """Every fact row: `li.fact` with its record's LSN in its title."""
+    return [
+        n
+        for n in tree(html).walk()
+        if n.tag == "li"
+        and "fact" in n.classes()
+        and re.match(r"LSN \d+", n.attrs.get("title", ""))
+    ]
+
+
+def test_every_id_on_every_page_is_unique(changed):
+    for path, html in changed.items():
+        ids = [n.attrs["id"] for n in tree(html).walk() if "id" in n.attrs]
+        twice = sorted({i for i in ids if ids.count(i) > 1})
+        assert not twice, (path, twice)
+
+
+def test_a_fact_rows_id_is_its_lsn_and_its_place_in_its_record(changed):
+    """On every page, every fact row's id is `f-<lsn>-<index>`, the LSN its
+    title says, the indices of one LSN's rows distinct; on the check page
+    the change's two facts, at one LSN, are indices 0 and 1."""
+    shared = 0
+    for path, html in changed.items():
+        by_lsn: dict[int, list[int]] = {}
+        for row in fact_rows(html):
+            lsn = int(re.match(r"LSN (\d+)", row.attrs["title"])[1])
+            found = FACT_ID.fullmatch(row.attrs.get("id", ""))
+            assert found and int(found[1]) == lsn, (path, row.attrs.get("id"), lsn)
+            by_lsn.setdefault(lsn, []).append(int(found[2]))
+        for lsn, indices in by_lsn.items():
+            assert len(set(indices)) == len(indices), (path, lsn, indices)
+            if path == "/checks/hot" and len(indices) == 2:
+                assert sorted(indices) == [0, 1], (lsn, indices)
+                shared += 1
+    assert shared, "no record with two facts on the check page"
+
+
+def test_the_timeline_trim_deletes_each_row_by_its_own_id(monkeypatch):
+    """PAGE_ROWS of 3: two newer facts push two rows out of the status
+    page's live list. The delta deletes each by the id it was drawn with,
+    `f-<lsn>-<index>` (by LSN alone, a record's second fact would stay),
+    and the page patched by it is the fresh render. (The shard timeline
+    lists one fact per LSN, so this pins the rule, not a collision.)"""
+    monkeypatch.setattr(fragments, "PAGE_ROWS", 3)
+    entries = (config(1, "cpu@v1"), *(leader(lsn) for lsn in range(2, 7)))
+    before = fold(*entries[:4])
+    drawn = [
+        n.attrs["id"]
+        for n in tree(page_of(before)).walk()
+        if n.attrs.get("id", "").startswith("f-")
+    ]
+    view, _ = folded(*entries)
+    delta = delta_fragments(view, rows_after(view, entries, 4))
+    deleted = re.findall(r'<li hx-swap-oob="delete" id="([^"]+)">', delta)
+    assert deleted and all(FACT_ID.fullmatch(i) for i in deleted), deleted
+    assert set(deleted) <= set(drawn), (deleted, drawn)
+    page = apply_swaps(page_of(before), delta)
+    assert shown(page) == shown(page_of(view))
+
+
+def test_every_banner_link_reaches_its_fact(board):  # noqa: F811
+    """A problem banner links to the fact it began with: on the status page
+    (`#f-…`) or on its check's page (`/checks/<name>#f-…`); the id is there,
+    the fact's first in its record."""
+    banners = tree(board.status_html).by_id("problems")
+    links = [a.attrs["href"] for a in banners.all(lambda n: n.tag == "a" and "act" in n.classes())]
+    assert links, "no banner links on the board"
+    for href in links:
+        path, _, fragment = href.partition("#")
+        target = board.by_path[path] if path else board.status_html
+        assert FACT_ID.fullmatch(fragment) and fragment.endswith("-0"), href
+        ids = {n.attrs["id"] for n in tree(target).walk() if "id" in n.attrs}
+        assert fragment in ids, href

@@ -29,7 +29,7 @@ Pinned here, from the server's markup and its deltas:
 Why no `sse-swap`: the SSE extension hands an `sse-swap` element's message
 to htmx's swap, and `hx-swap="none"` stops only the main swap: htmx still
 runs every `hx-swap-oob` element in it. A delta is the status page's: its
-trim deletes `<li id="f-<lsn>">` rows the status page's shard timeline
+trim deletes `<li id="f-<lsn>-<index>">` rows the status page's shard timeline
 pushed out, and the alert page's episode timeline uses the same ids, so an
 open alert page lost a fact row (a delivery failing, the who-knows card's
 evidence) once 50 newer facts arrived. An `hx-trigger="sse:<event>"`

@@ -271,12 +271,12 @@ def test_the_timeline_pages_lazily_and_whole(tmp_path):
         audit.append(restored(*range(1, total + 1)))
         live.tick()
         page = respond(live, "GET", "/").body.decode()
-        lsns = re.findall(r'<li id="f-\d+" class="fact[^"]*" title="LSN (\d+)', page)
+        lsns = re.findall(r'<li id="f-\d+-\d+" class="fact[^"]*" title="LSN (\d+)', page)
         while (more := re.search(r'hx-get="(/fragments/timeline\?before=\d+)"', page)) is not None:
             reply = respond(live, "GET", more[1])
             assert reply.status == 200
             page = reply.body.decode()
-            lsns += re.findall(r'<li id="f-\d+" class="fact[^"]*" title="LSN (\d+)', page)
+            lsns += re.findall(r'<li id="f-\d+-\d+" class="fact[^"]*" title="LSN (\d+)', page)
         assert [int(lsn) for lsn in lsns] == list(range(total, 0, -1))
         assert respond(live, "GET", "/fragments/timeline").status == 400
         assert respond(live, "GET", "/fragments/timeline?before=x").status == 400
@@ -580,7 +580,7 @@ def test_an_older_page_carries_the_before_it_was_asked_for(tmp_path):
             assert reply.status == 200
             body = reply.body.decode()
             assert carried_before(body) == before, body[:300]
-            assert all(int(lsn) < before for lsn in re.findall(r'<li id="f-(\d+)"', body))
+            assert all(int(lsn) < before for lsn in re.findall(r'<li id="f-(\d+)-\d+"', body))
 
 
 def test_older_pages_taken_in_turn_are_the_whole_timeline_once_each(tmp_path):

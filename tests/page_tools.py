@@ -334,6 +334,6 @@ def timeline_lsns(page: str) -> tuple[list[int], list[int]]:
     s, e = by_id(page, "timeline")
     section = page[s:e]
     rs, re_ = by_id(section, "timeline-rows")
-    live = [int(n) for n in re.findall(r'<li id="f-(\d+)"', section[rs:re_])]
-    older = [int(n) for n in re.findall(r'<li id="f-(\d+)"', section[:rs] + section[re_:])]
+    live = [int(n) for n in re.findall(r'<li id="f-(\d+)-\d+"', section[rs:re_])]
+    older = [int(n) for n in re.findall(r'<li id="f-(\d+)-\d+"', section[:rs] + section[re_:])]
     return live, older

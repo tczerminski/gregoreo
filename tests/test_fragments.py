@@ -103,7 +103,7 @@ def test_the_status_page_renders_every_section_from_a_fixture_view():
     assert "transition:false" not in swaps["delta,reset"]
     # Every timeline fact has its row, by id, newest first (a collapsed run's
     # rows included).
-    rows = re.findall(r'<li id="f-(\d+)"', page)
+    rows = re.findall(r'<li id="f-(\d+)-\d+"', page)
     assert rows == [str(e.lsn) for e in view.timeline(None, PAGE_ROWS)]
     assert_html_whole(page)
 
@@ -698,7 +698,7 @@ def test_page_rows_bound_the_first_render():
     a button for the rest (the first config is cpu's, not the shard's)."""
     view = fold(*[config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 50)])
     page = page_of(view)
-    lsns = [int(lsn) for lsn in re.findall(r'<li id="f-(\d+)"', page)]
+    lsns = [int(lsn) for lsn in re.findall(r'<li id="f-(\d+)-\d+"', page)]
     assert lsns == list(range(PAGE_ROWS + 49, 49, -1))
     assert 'hx-get="/fragments/timeline?before=50"' in page
 

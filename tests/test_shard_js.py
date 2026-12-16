@@ -600,7 +600,7 @@ def _deltas() -> dict[str, str]:
 
 def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board):  # noqa: F811
     """A delta is the status page's: its trim deletes the shard timeline's
-    pushed-out rows by id (`<li hx-swap-oob="delete" id="f-<lsn>">`), and
+    pushed-out rows by id (`<li hx-swap-oob="delete" id="f-<lsn>-<index>">`), and
     the alert page's episode timeline uses those ids. Handed to htmx's
     swap, `hx-swap="none"` stops the main swap but not the out-of-band
     ones: a real browser deleted a fact row of an open alert's page. So the
