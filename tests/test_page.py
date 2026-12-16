@@ -234,7 +234,13 @@ def test_the_check_and_alert_pages_and_their_refusals(tmp_path):
         ):
             reply = respond(live, "GET", target)
             assert reply.status == status, target
-            assert set(json.loads(reply.body)) == {"error"}
+            if status == 404:
+                # A page's wrong address is a page, with a way back
+                # (tests/test_query_http.py holds the rule for every route).
+                assert reply.content_type == "text/html; charset=utf-8", target
+                assert re.search(r'<a\s[^>]*href="/"', reply.body.decode()), target
+            else:
+                assert set(json.loads(reply.body)) == {"error"}
 
 
 def test_a_check_of_any_name_has_its_page_and_its_link(tmp_path):
