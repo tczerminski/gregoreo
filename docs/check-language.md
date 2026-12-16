@@ -26,14 +26,15 @@ registry of Section 17 says what is implemented and what is planned.
 
 The normative text binds two implementations: the Python reference and the
 Rust port. Where they differ, the Python reference is wrong or this
-document is; neither is "implementation-defined". A behaviour this document
-leaves open is listed in Appendix A, and an implementation MUST NOT ship a
-choice for it that this document does not state.
+document is; nothing is "implementation-defined". A behaviour this
+document does not determine is a defect of the document: it is raised and
+written here before either implementation relies on it.
 
-Appendix A lists the parts that are proposals awaiting confirmation. Each
-is written as normative in the body, so that the document reads as one
-language; confirming or changing a proposal changes the sections that
-appendix names.
+Appendix A lists what was chosen while writing. Its first part, A.1 to
+A.5, is **decided** (2026-12-16): those sections are settled. Its second
+part, A.6 onward, is proposals awaiting confirmation. Each proposal is
+written as normative in the body, so that the document reads as one
+language; changing one changes the sections that appendix names.
 
 ## Table of Contents
 
@@ -257,6 +258,16 @@ A key's **current value** is the value of its latest update; a key with no
 update yet has none. Within one key, the times of a stream's updates never
 decrease (Section 5.4).
 
+**The order of keys.** Keys have one total order, used wherever this
+document says "in ascending order of key". A key's **label list** is the
+JSON list of its `[name, value]` pairs in ascending order of name: for a
+`series` key, every label of the series; for a key of a list schema, one
+pair per name of the schema, the value `""` included. Two keys are
+compared by the canonical bytes of their label lists (Section 7.4), byte
+by byte as unsigned bytes, a shorter list of bytes that is a prefix of the
+other first. For example `[["__name__","a"],["x","1"]]` comes before
+`[["__name__","a"],["y","1"]]`.
+
 There is one kind of stream. There are no scalars, no vectors with a
 timestamp of evaluation, and no ranges as values: a window is an
 operator's state, never a value passed between operators.
@@ -312,14 +323,14 @@ Each event has one time and one clock, taken from its content:
 | sample | the sample's timestamp | `data` |
 | watermark | the `T` it states | `data` |
 | wall-clock tick | the `T` it states | `wall` |
-| decision (`SeriesPhaseChanged`, `AlertChanged`) | the time of the event that caused it | the clock of the deciding check's stream |
+| decision (`SeriesPhaseChanged`, `AlertChanged`) | Section 5.6 | the clock of the deciding check's stream |
 | delivery (`Delivered`) | each delivery's `at` | `wall` |
 | acknowledgement (planned) | its `at` | `wall` |
 | problem (`CheckQuarantined`, `DeliveryFailing`, `DeliveryRestored`) | its `at` | `wall` |
 | `ConfigApplied`, `SeriesDropped` | its `at` | `wall` |
 
-A decision inherits the time of its cause: a decision caused by a sample
-has that sample's timestamp.
+The time of a fact with an `at` is wall time. It is never the time of
+anything on the `data` clock (Section 5.6).
 
 ### 5.3. Tenant time
 
@@ -332,8 +343,9 @@ only when a fact moves them:
 - **Wall.** A tick fact `Tick(T)` says "the wall clock read `T`". The
   tenant's wall time becomes `max(previous, T)`.
 
-A fact that does not raise tenant time is still an event of the log, and
-advances nothing.
+The first watermark of a tenant is a rise, from undefined to its `T`; so
+is the first tick. A fact that does not raise tenant time is still an
+event of the log, and advances nothing.
 
 **Time advance** is the event "tenant time on clock `c` rose to `T`". It
 is delivered to every operator whose stream runs on `c` (Section 6.3). It
@@ -383,7 +395,31 @@ A window is evicted only on arrival, never on time advance. `max_samples`
 is REQUIRED in the duration form: it is what makes the state bound known
 at load (Section 12.2, Appendix A.8).
 
+Where an operator needs "a window of at least `m` samples", that is
+`samples >= m` in the count form and `max_samples >= m` in the duration
+form (GRG0203, at that member).
+
 A `none` is not a point: it enters no window.
+
+### 5.6. The time of a decision
+
+A decision is made by the phase machine of a check (Section 10), whose
+stream runs on one clock. The decision's time is on that clock:
+
+- **Caused by an update of its stream** (a sample, a time advance, a
+  decision or a delivery it reads): the time of that update.
+- **Caused by a fact that is not on its stream** (a series dropped, a
+  config applied, the check removed): the greater of the time of the
+  key's previous update and the tenant time on the stream's clock, where
+  that is defined. A decision about no single key (the closing of a
+  removed check) takes the greatest such time over the check's keys.
+
+The second rule is the principle of Section 5.1 applied to decisions: the
+wall clock decided that the fact was written, and nothing more. The
+`at` of a `SeriesDropped` or a `ConfigApplied` is wall time and MUST NOT
+become the time of a decision on the `data` clock: a check that reads
+that decision would otherwise see a key's time jump to a wall-clock
+reading, and measure a debounce across two clocks.
 
 ## 6. Evaluation model
 
@@ -413,23 +449,36 @@ A check is a pure function:
 
 ### 6.3. One event through one check
 
-When an event reaches a check, the nodes of its tree are evaluated
-**leaves first**: a node is evaluated after all its inputs. For one event:
+A check processes one event as an ordered list of **steps**:
 
-- a node is evaluated at most once;
-- it emits at most one update per key;
-- then the condition and the phase machine take the root's updates, in
-  ascending order of key (the label values compared as code point
-  sequences, name by name in sorted name order).
+1. **The time-advance step**, when the event raises tenant time on the
+   clock of the check's stream (Section 5.3).
+2. **One arrival step for each fact the check reads at this event**, in
+   this order: the event itself, when a leaf of the tree reads it (a
+   sample, a delivery fact, the end of a key); then each decision that a
+   check it depends on made at this event, in the order those decisions
+   were made (Section 6.4).
 
-There are three ways an event reaches a node:
+Most events give a check one step or none. A step is one pass over the
+tree, **leaves first**: a node is evaluated after all its inputs. In one
+step:
 
-- **Arrival.** An input emitted an update, or the node is a leaf and the
-  event is one it reads. Each operator's "on arrival" rule applies.
-- **Time advance.** Tenant time on the node's clock rose (Section 5.3).
-  Each operator's "on time advance" rule applies. A node whose input also
-  emitted at this event applies time advance first, then arrival.
-- **End of a key** (Section 6.6).
+- a node applies its "on time advance" rule (in the time-advance step
+  only), then its "on arrival" rule to the updates its inputs emitted in
+  this step, or to the fact of this step when it is a leaf;
+- a node emits **at most one update per key**: when both rules produce
+  one for the same key, the later replaces the earlier;
+- then the condition and the phase machine take the root's updates of
+  this step, in ascending order of key (Section 4.5).
+
+So a key can receive two updates at one event only in two steps, and
+then it receives both, in order: nothing is merged across steps, and no
+transition is lost. The case `decision-resolves-at-watermark` (Section
+9.12) shows a key that fires in the time-advance step and resolves in
+the arrival step of the same event.
+
+The end of a key (Section 6.6) is processed in the arrival step of the
+fact that ended it.
 
 ### 6.4. Checks that read other checks
 
@@ -443,9 +492,12 @@ the **check graph**.
 - For each event, the checks are evaluated in **topological order**: a
   check is evaluated after every check it depends on. Among checks with no
   order between them, the order is ascending by name (code points).
+- A check finishes all its steps for an event before any check that
+  reads it begins.
 - A decision that a check makes at an event is delivered to the checks
   that read it **at the same event**, before the next event of the log is
-  evaluated. Its time is the time of that event (Section 5.2).
+  evaluated: each is one arrival step of the reader (Section 6.3), in the
+  order the decisions were made. Its time is that of Section 5.6.
 
 The case `decision-topological` in Section 9.12 shows this order event by
 event.
@@ -510,12 +562,12 @@ it lives (Appendix A.11).
   event, by a fact. There is no automatic re-arm: a quarantined check
   stays quarantined until its definition is replaced (Section 11.4).
 
-A state that depends on the whole history (the mean of `ewma_band`) is
-therefore not the same after a warm-up as after an unbroken run. That is
-permitted: the comparison of Section 11.4 covers only a history that is
-continuous with the run that recorded it. Every other operator of this
-version is a function of its window or of its current contributions, and
-decides the same after a warm-up that covers them.
+A state that reaches back before the warm-up began is not the same after
+a warm-up as after an unbroken run: the mean of `ewma_band`, the `seen`
+of `absent`, the `firing` of `decision`, the `sent` of `delivery`, and
+the phase of a key whose data stopped. That is permitted: the comparison
+of Section 11.4 covers only a history that is continuous with the run
+that recorded it.
 
 ## 7. The expression tree and its canonical form
 
@@ -596,9 +648,9 @@ debounce   = "null" / samples-form / ms-form
 
 | Type | Canonical JSON | Range |
 |---|---|---|
-| float | a number, in the form of Section 7.4 | finite |
-| count | an integer | stated per parameter |
-| duration | an integer of milliseconds | 1 to 9223372036854775807 |
+| float | a float token, in the form of Section 7.4 | finite, not negative zero |
+| count | an integer token | stated per parameter |
+| duration | an integer token, of milliseconds | 1 to 9223372036854775807 |
 | label name | a string | 1 to 255 UTF-8 bytes |
 | label names | a list of strings, sorted ascending by code points, no duplicates | stated per parameter |
 | enum | a string from a stated set | |
@@ -607,6 +659,17 @@ debounce   = "null" / samples-form / ms-form
 In the canonical form a duration is always an integer of milliseconds. A
 spelling such as `"5m"` belongs to config files; the compiler turns it into
 the integer, and it never reaches a definition.
+
+**Number tokens are typed by their spelling.** An **integer token** has
+no `.`, `e` or `E`; every other number token is a **float token**.
+
+- A count, a duration, `semantics` and `version` MUST be integer tokens.
+  A float token there is the wrong type, whatever its value: `"samples":
+  4.0` is refused (GRG0103).
+- A float parameter given an integer token has a value (`13` is 13.0),
+  so it is not the wrong type; but its bytes are not canonical, and
+  `ingest` refuses them (GRG0107, Section 7.5). No implementation
+  accepts `13` where the canonical form is `13.0`.
 
 ### 7.4. Canonical bytes
 
@@ -622,7 +685,9 @@ rules. They are what is hashed (Section 11.1) and what `ingest` accepts.
    below U+0020, and every code point from U+007F up, as `\uXXXX` with
    four lowercase hexadecimal digits, a code point above U+FFFF as its
    UTF-16 surrogate pair. `/` is not escaped. The bytes are therefore
-   ASCII.
+   ASCII. A string is a sequence of Unicode scalar values: a surrogate
+   code point on its own, escaped or not, is not a string, and bytes
+   that hold one are refused (GRG0100).
 4. **Integers.** Decimal digits with no leading zero, `-` before a
    negative one, no fraction and no exponent.
 5. **Floats.** The shortest decimal string that reads back as the same
@@ -632,19 +697,25 @@ rules. They are what is hashed (Section 11.1) and what `ingest` accepts.
      the point (`90.0`, `0.9`, `0.0001`, `1000000000000000.0`).
    - Otherwise: `d1[.d2...dk]e[+-]XX`, the exponent `e - 1` with a sign and
      at least two digits (`1e-05`, `1e+16`, `1.5e+16`, `5e-324`).
-   - Negative zero is not a canonical float: the compiler writes `0.0`.
+   - Negative zero is not a value of a definition: it is refused
+     (GRG0201) before anything is serialized.
 6. **`null`** is `null`. Booleans do not occur.
-7. **Lists** keep their order; a list of label names, and the values of
-   an `in` matcher, are sorted ascending by code points and hold no
-   duplicates.
+7. **Lists** are written in the order they have. Serialization never
+   sorts a list. That a list of label names, or the values of an `in`
+   matcher, is in ascending order of code points with no duplicate is a
+   rule of validation (GRG0205, GRG0206): an unsorted list is refused,
+   not put in order.
 8. **One spelling for each thing.** A key with a default is always
    written. `independent_by` is the one exception: it is absent when the
    list would be empty, and an empty list is refused.
 
-These rules are those of `json.dumps(definition, sort_keys=True,
-separators=(",", ":"))` in the Python reference. An implementation in
-another language MUST produce the same bytes; rule 5 in particular is not
-the number form of RFC 8785.
+For a valid definition these rules give the bytes of
+`json.dumps(definition, sort_keys=True, separators=(",", ":"))` in the
+Python reference. They differ from it in two places, both refused by
+validation before serialization: `json.dumps` writes negative zero as
+`-0.0`, and it writes a lone surrogate. An implementation in another
+language MUST produce the same bytes; rule 5 in particular is not the
+number form of RFC 8785.
 
 The canonical bytes of `tree-cpu-high`, 235 bytes, wrapped here for the
 page (the bytes hold no line break and no space):
@@ -662,13 +733,21 @@ The config compiler produces canonical bytes from config files and
 templates (Sections 13 and 21). `ingest` accepts only canonical bytes and
 trusts nothing validated outside it:
 
-1. `ingest` parses the bytes as JSON. Bytes that are not JSON, or hold a
-   number token that is not finite, are refused (GRG0100).
+1. `ingest` parses the bytes as JSON. Bytes that are not JSON are
+   refused (GRG0100); so are a key twice in one object, a lone surrogate
+   in a string, and a number token that is too long or whose value is
+   not finite (`NaN`, `Infinity`, or a token that overflows, such as
+   `1e999`).
 2. It validates the value by every rule of this document, with the same
-   limits as the compiler.
-3. It serializes the value by Section 7.4 and compares the result with
-   the bytes it was given. A difference is refused (GRG0107): the bytes
-   were a second spelling of a definition.
+   limits as the compiler (Section 13.4 says in what order, and what one
+   failure hides).
+3. If the value is valid, it serializes it by Section 7.4 and compares
+   the result with the bytes it was given. A difference is refused
+   (GRG0107): the bytes were a second spelling of a definition.
+
+**A config** is a list of definitions, submitted and validated together:
+the bytes of each, in the list's order. The rules about several checks
+(names, references, the graph) are validated over the whole list.
 
 A refusal writes nothing and changes nothing. The compiler and `ingest`
 MUST refuse the same definitions with the same diagnostic codes at the
@@ -822,10 +901,12 @@ claim is a fact or names one, so a reader can check it.
 - `fact` is the LSN of the event that caused the update.
 - `inputs` are the rows it rests on: samples (`labels`, `value`,
   `timestamp`), or the derived claims of its inputs. Rows are in ascending
-  order of time, then of key.
-- `omitted` is how many rows were left out. An implementation MAY cap
-  `inputs` at 64 rows per claim; it keeps the newest rows and counts the
-  rest here. It MUST NOT leave rows out silently.
+  order of time, then of key (Section 4.5).
+- `inputs` holds at most 64 rows. When a claim rests on more, `inputs`
+  MUST hold exactly the last 64 of them in that order (the newest), and
+  `omitted` MUST be the number left out; otherwise `omitted` is `0`. The
+  number is the same in every implementation, so evidence can be
+  compared value for value (Section 14.4).
 - Each operator adds the members its section names, and no others.
 
 A decision's `inputs` list (the explain format) holds the root's claim.
@@ -931,11 +1012,17 @@ moment a series leaves an aggregate is a fact of the log.
 
 | Operator | `n = 0` | `n >= 1` |
 |---|---|---|
-| `sum` | `none` | the exact sum, rounded once (Section 14.2) |
+| `sum` | `none` | the exact sum, rounded once (Section 14.2); `none` when a contribution is not finite |
 | `count` | `none` | `n` as a float |
 | `min` | `none` | the least `vi` |
 | `max` | `none` | the greatest `vi` |
-| `avg` | `none` | `fl(sum / n)`, `sum` as above |
+| `avg` | `none` | `fl(sum / n)`, `sum` as above; `none` when `sum` is |
+
+`min` and `max` compare as IEEE 754 compares, so `0.0` and `-0.0` are
+equal, and an infinity is the least or the greatest. When several
+contributions are equal to the extreme, the result is the value of the
+one with the earliest time, and among those of the key that comes first
+(Section 4.5). That fixes the sign of a zero.
 
 Informative: with contributions `5`, `7.5` and `-1`, `sum` is `11.5`,
 `count` `3.0`, `min` `-1.0`, `max` `7.5` and `avg`
@@ -947,10 +1034,11 @@ Informative: with contributions `5`, `7.5` and `-1`, `sum` is `11.5`,
 |---|---|---|
 | `c[s]=v@t` | the contribution of input key `s`; ` stale` after it when not live | 2 per input key |
 | `n` | live contributions of the output key | 1 per output key |
-| `sum` | their exact sum (`sum`, `avg` only) | 36 per output key |
+| `sum` | the exact sum of the finite live contributions (`sum`, `avg` only); `0` when there are none | 34 per output key |
+| `nf` | how many live contributions are not finite (`sum`, `avg` only); left out of a step table when `0` | 1 per output key |
 | `t` | the time of the output key's last update | 1 per output key |
 
-State bound: 2 cells per input key, and 38 (`sum`, `avg`) or 2 (`count`,
+State bound: 2 cells per input key, and 37 (`sum`, `avg`) or 2 (`count`,
 `min`, `max`) per output key.
 
 A contribution is kept, live or not, until its series is dropped; the
@@ -962,10 +1050,23 @@ contributions of the key, since the extreme may be the one that changed
 (Appendix A.15).
 
 **Evidence.** `inputs`: one row per live contribution, each with its own
-timestamp, so skew between series is shown, not hidden. Added member
-`left`: the contributions that stopped being live at this event, each
-`{"labels", "timestamp", "reason"}` with `reason` `"stale"`, `"none"` or
-`"dropped"`.
+timestamp, so skew between series is shown, not hidden. Added members:
+`non_finite`, how many live contributions are not finite (`sum` and `avg`;
+`0` for the others), and `left`, the contributions that stopped being
+live at this event, in ascending order of key. A row of `left`, with
+`reason` one of `"stale"`, `"none"` or `"dropped"`:
+
+```json
+{
+  "labels": {
+    "__name__": "queue_depth",
+    "instance": "1",
+    "service": "api"
+  },
+  "timestamp": 15000,
+  "reason": "stale"
+}
+```
 
 **Errors.** GRG0301: `by` names a label the input's key lacks. GRG0205:
 `by` is not sorted, has a duplicate, more than 8 names, or a never-stored
@@ -1080,9 +1181,13 @@ and clock.
   A counter that went down restarted from zero, so the whole of `v(i)` is
   growth. `increase` is the exact sum of `step(1) ... step(k)`, rounded
   once (Section 14.2).
+- If any point of the window, or any step, is not finite: emit `none`.
+  An infinite counter value says nothing about growth, and it stops
+  being in the way when it leaves the window.
 - `rate` is `fl(increase / seconds)` with
-  `seconds = fl((t(k) - t(0)) / 1000)`. When `t(k) = t(0)` it emits
-  `none`.
+  `seconds = fl(float(t(k) - t(0)) / 1000.0)`: the difference of the
+  times as an integer, converted once, then divided. When `increase` is
+  `none`, or `t(k) = t(0)`, it emits `none`.
 
 There is no extrapolation to the window's edges: the result is what the
 points in the window show, over the time they span.
@@ -1102,9 +1207,11 @@ State bound: `2 * N` cells per key, where `N` is `samples` or
 
 **Evidence.** `inputs`: the window's first and last point. Added members:
 `points` (how many the window holds), `resets` (how many steps were
-resets), `window` (the parameter), `truncated` (Section 5.5).
+resets), `non_finite` (how many points or steps are not finite), `window`
+(the parameter), `truncated` (Section 5.5).
 
-**Errors.** GRG0203: a window of fewer than 2 samples, or over the limit.
+**Errors.** GRG0203: a window of fewer than 2 samples (Section 5.5), or
+over the limit.
 GRG0601 (warning): the input is an aggregation; a reset of one series is
 invisible in a sum, so take `increase` of each series and aggregate the
 results.
@@ -1161,6 +1268,21 @@ notify:  .     .    .   ●     ○
 | 3 | `a` = 5 at 30: 5 < 110, a reset, step 5 | w=[100@0 110@15] | w=[100@0 110@15 5@30] | 15 |
 | 4 | `a` = 12 at 45: step 7 | w=[100@0 110@15 5@30] | w=[100@0 110@15 5@30 12@45] | 22 |
 | 5 | `a` = 20 at 60: step 8; 100@0 leaves, and its step of 10 with it | w=[100@0 110@15 5@30 12@45] | w=[110@15 5@30 12@45 20@60] | 20 |
+
+An infinite value on a counter: no value while it is in the window. The
+window of 4 holds it through column 5; at column 6 it holds 110, 120,
+130 and 140, three steps of 10.
+
+<!-- case: increase-non-finite-point; requires: canonical-form, select, increase; of: tree-requests-burst -->
+```marble-planned
+def a:   __name__=http_requests_total instance=1
+t:       0     15        30    45    60    75
+series:  a     a         a     a     a     a
+value:   100   Infinity  110   120   130   140
+out:     none  none      none  none  none  30
+phase:   OK    OK        OK    OK    OK    FIRE
+notify:  .     .         .     .     .     ●
+```
 
 `rate` over a duration window of 30 s. At column 5 the counter resets to
 30, so the growth in the window is `60 + 30 = 90` over 30 s:
@@ -1264,11 +1386,13 @@ Divides one stream by another, key by key: the join of the language.
 MUST have exactly the key schema `on` (GRG0302) and both the same clock
 (GRG0303). Output: key schema `on`, that clock.
 
-**Every join is one to one.** A side reaches the key `on` only through an
-aggregation `by` those names, so a key has at most one value on each side.
-There is no many-to-one matching and nothing like `group_left`: a side
-with several series per key is first aggregated, by an operator the
-definition names.
+**Every join is one to one.** A stream keyed by `on` has one value per
+key, so a key has at most one value on each side. A stream of samples is
+keyed by series and gets the key `on` only through an aggregation `by`
+those names; a `decision` or a `delivery` has it when the check it names
+is grouped by them. There is no many-to-one matching and nothing like
+`group_left`: a side with several series per key is first aggregated, by
+an operator the definition names.
 
 **On arrival** of an update on either side, or both, for key `K`, with
 `num` and `den` the current values of the two sides:
@@ -1277,7 +1401,7 @@ definition names.
 - otherwise emit `fl(num / den)`; a NaN result (`0 / 0`, or two
   infinities) is `none` (Section 14.3).
 
-A missing side gives no value: not `0`, and not an alert. An event that
+A missing side gives no value: not `0`, and not an alert. A step that
 updates both sides is evaluated once, after both (Section 6.3).
 
 **On time advance.** Nothing of its own. The sides' aggregations process
@@ -1386,8 +1510,7 @@ notify:                  .     .     ●     .     .     ○
 | 5 | numerator `none` (stale at watermark 78) | num=3, den=4, t=20 | num=none, den=4, t=78 | none |
 | 6 | numerator 1: 1 / 4 | num=none, den=4, t=78 | num=1, den=4, t=79 | 0.25 |
 
-At column 5 the requests series is 58 s old and stays. At column 6 it is
-still live: staleness is processed only on time advance.
+At column 5 the requests series is 58 s old and stays.
 
 ### 9.6. `predict_linear`
 
@@ -1485,7 +1608,7 @@ out of range.
 **Example.** A tank that loses 1000 units every 8 s (`b = -0.125` per ms),
 looked at 16 s ahead:
 
-<!-- case: tree-tank-empty-soon; requires: canonical-form, select, predict_linear -->
+<!-- case: tree-tank-empty-soon; requires: canonical-form, direction-below, select, predict_linear -->
 ```tree
 {
   "definition": {
@@ -1517,7 +1640,7 @@ looked at 16 s ahead:
 }
 ```
 
-<!-- case: predict-linear-centred; requires: canonical-form, select, predict_linear; of: tree-tank-empty-soon -->
+<!-- case: predict-linear-centred; requires: canonical-form, direction-below, select, predict_linear; of: tree-tank-empty-soon -->
 ```marble-planned
 def a:   __name__=tank_level tank=1
 t:       0     8     16    24     32
@@ -1528,8 +1651,8 @@ phase:   OK    OK    OK    FIRE   FIRE
 notify:  .     .     .     ●      .
 ```
 
-The running sums of each column, with time centred on the window's first
-point. In column 5 the window has slid: its first point is at 8 s, so
+The window of each column, with time centred on its first point. In
+column 5 the window has slid: its first point is at 8 s, so
 every `x` is counted from there and the intercept `a` is the fitted value
 at 8 s.
 
@@ -1595,14 +1718,18 @@ linear fit of Section 9.6 and
     now = fl(a + fl(b * x_last))       the fitted value at the newest point
     r   = fl(target - now)
 
-emit, by the first rule that applies:
+emit, by the first rule that applies, every comparison as IEEE 754
+compares (so `-0.0 = 0`, and `-0.0 < 0` is false):
 
 1. the fit has no value: `none`;
 2. `r = 0`: `0.0` (the line is at the target now);
 3. `b = 0`: positive infinity (a flat line never reaches it);
-4. `q = fl(r / b)` is negative: positive infinity (the line is moving
+4. `q = fl(r / b)` and `q < 0`: positive infinity (the line is moving
    away from the target, or crossed it in the past);
-5. otherwise `q`.
+5. `q = 0`: `0.0` (a quotient that underflowed to either zero is "now");
+6. otherwise `q`.
+
+A zero is always emitted as `0.0`, never `-0.0`.
 
 Positive infinity is a value, and means "never". With `direction`
 `"below"` it is not below any threshold, so a key whose line has turned
@@ -1617,12 +1744,12 @@ On `none`: emit `none`.
 **Evidence.** As `predict_linear`, with `target` and `fitted_now` (`now`)
 in place of `horizon`.
 
-**Errors.** GRG0203, as `predict_linear`. GRG0201: `target` is not
-finite.
+**Errors.** GRG0203, as `predict_linear`. GRG0201: `target` is negative
+zero.
 
 **Example.** The same tank, asked when it will be empty:
 
-<!-- case: tree-tank-empty-in; requires: canonical-form, select, time_to -->
+<!-- case: tree-tank-empty-in; requires: canonical-form, direction-below, select, time_to -->
 ```tree
 {
   "definition": {
@@ -1654,7 +1781,7 @@ finite.
 }
 ```
 
-<!-- case: time-to-target; requires: canonical-form, select, time_to; of: tree-tank-empty-in -->
+<!-- case: time-to-target; requires: canonical-form, direction-below, select, time_to; of: tree-tank-empty-in -->
 ```marble-planned
 def a:   __name__=tank_level tank=1
 t:       0     8      16     24    32
@@ -1673,7 +1800,7 @@ applies.
 
 A line that is flat, or moving away, never reaches the target:
 
-<!-- case: time-to-never; requires: canonical-form, select, time_to; of: tree-tank-empty-in -->
+<!-- case: time-to-never; requires: canonical-form, direction-below, select, time_to; of: tree-tank-empty-in -->
 ```marble-planned
 def a:   __name__=tank_level tank=1
 t:       0     8         16        24
@@ -1686,7 +1813,7 @@ notify:  .     .         .         ●
 
 Column 2: `b = 0` and `r = -1000`, rule 3. Column 3: the window holds
 1000 and 2000, so `b = 0.125`, `now = 2000`, `r = -2000`, and `q =
--16000` is negative: rule 4. Column 4: the window holds 2000 and 1000,
+-16000 < 0`: rule 4. Column 4: the window holds 2000 and 1000,
 `b = -0.125`, `now = 1000`, `q = -1000 / -0.125 = 8000`.
 
 Rule 4 has a consequence worth knowing: a line that has already passed
@@ -1901,17 +2028,17 @@ On `none`: emit `none`; the window is unchanged.
 
 | Field | Meaning | Cells |
 |---|---|---|
-| `ring=[b ...]` | per point of the window, oldest first: 1 when beyond the level, else 0 | with its time, 2 per point |
+| `ring=[b ...]` | per point of the window, oldest first: 1 when beyond the level, else 0. With a duration window each is written `b@t`, with the point's time; with a count window the times are not state | 1 per point (count window), 2 per point (duration window) |
 | `k` | how many are 1 | 1 |
 
-State bound: `2 * N + 1` cells per key. An implementation with a count
-window MAY keep one bit per point; the bound is an upper bound.
+State bound: `N + 1` cells per key with a count window, `2 * N + 1` with
+a duration window.
 
 **Evidence.** `inputs`: the window's points that are beyond the level.
 Added members: `points`, `direction`, `level`, `window`, `truncated`.
 
 **Errors.** GRG0207: `direction` is neither value. GRG0201: `level` is
-not finite. GRG0603 (warning): with a count window of `n`, a condition
+negative zero. GRG0203: a window of no samples. GRG0603 (warning): with a count window of `n`, a condition
 `above` a threshold of `n` or more can never hold.
 
 **Example.** Three of the last five above 0.9. The dip at column 5 does
@@ -2168,7 +2295,7 @@ last changed the alert.
 }
 ```
 
-<!-- case: tree-cpu-hot-long; requires: canonical-form, decision -->
+<!-- case: tree-cpu-hot-long; requires: canonical-form, select, decision -->
 ```tree
 {
   "definition": {
@@ -2226,6 +2353,65 @@ cpu_hot_long.notify:  .     .     .     .     ●
 | 3 | watermark 15: time advance | firing=1 | firing=1 | 1 |
 | 4 | sample 0.95 at 30: `cpu_hot` decides nothing | firing=1 | firing=1 | . |
 | 5 | watermark 30: time advance; 30 s since the window opened | firing=1 | firing=1 | 1 |
+
+**Two steps at one event.** `queue_deep` (Section 9.3) resolves at the
+watermark of `t=80`, when one of its two contributions goes stale and the
+sum falls to 7.5. `queue_deep_long` reads it and fires on the third
+update in a row:
+
+<!-- case: tree-queue-deep-long; requires: canonical-form, select, sum, decision -->
+```tree
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "queue_deep_long",
+    "input": {
+      "op": "decision",
+      "version": 1,
+      "check": "queue_deep",
+      "check_version": "74b480986df0d016"
+    },
+    "direction": "above",
+    "threshold": 0.5,
+    "debounce": {
+      "samples": 3
+    },
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "identity": "queue_deep_long@f15e8340ead1b316"
+}
+```
+
+<!-- case: decision-resolves-at-watermark; requires: canonical-form, select, sum, decision; of: tree-queue-deep, tree-queue-deep-long -->
+```marble-planned
+def a:                   __name__=queue_depth service=api instance=1
+def b:                   __name__=queue_depth service=api instance=2
+t:                       0   5   15  20    30    80
+series:                  a   b   a   b     WM    WM
+value:                   5   7   6   7.5   .     .
+queue_deep.out:          5   12  13  13.5  .     7.5
+queue_deep.phase:        OK  OK  OK  FIRE  FIRE  OK
+queue_deep.notify:       .   .   .   ●     .     ○
+queue_deep_long.out:     .   .   .   1     1     1>0
+queue_deep_long.count:   .   .   .   1     2     .
+queue_deep_long.phase:   OK  OK  OK  PEND  PEND  OK
+queue_deep_long.notify:  .   .   .   .     .     ●>○
+```
+
+- Column 5: at the watermark of 30 neither contribution is stale (15 s
+  and 10 s old), so `queue_deep` emits nothing. `queue_deep_long` has a
+  time-advance step: its alert is FIRING, so it emits 1, the second in a
+  row.
+- Column 6: `queue_deep` is evaluated first. `a` is 65 s old and leaves,
+  the sum is 7.5, and the alert resolves. `queue_deep_long` then has two
+  steps (Section 6.3). In its time-advance step the `decision` node's
+  `firing` is still 1, so it emits 1: the third in a row, FIRED. In its
+  arrival step the resolve arrives: it emits 0, and with no
+  `resolve_debounce` the key is RESOLVED. Both decisions are made, in
+  that order, at one event; `1>0` and `●>○` write the two steps of the
+  column.
 
 ### 9.13. `delivery`
 
@@ -2361,8 +2547,13 @@ Rules:
 
 - The states are exactly OK, PENDING, FIRING and RESOLVING. RESOLVING is
   FIRING to the outside.
-- The edges are exactly those drawn. A move that is not drawn MUST be
-  refused, never ignored: the check is quarantined rather than recording
+- The edges are exactly those drawn, and the table below sends every
+  phase and every outcome of the condition along one of them. A move that
+  is not drawn can therefore come only from a state that evaluation
+  never makes, such as one decoded from a damaged snapshot. A decoder of
+  state MUST refuse a state that is not one of the machine's (a window
+  on OK or FIRING, none on PENDING or RESOLVING), and an implementation
+  that meets an undrawn move MUST quarantine the check rather than record
   a phase nobody drew.
 - An update whose value is `none` does nothing: no phase changes, no
   window counts it, and no window is broken by it. It is not the key's
@@ -2520,16 +2711,26 @@ When a key ends (Section 6.6) and its phase is not OK, the machine takes
 the DROPPED edge to OK, recording the window it had open, if any. A key
 that is OK ends with no decision.
 
+The drop is a fact with a wall-clock `at`. The decision it causes is on
+the check's clock, by the second rule of Section 5.6. Below, the drop is
+written at wall time 5000 s; the tenant's data time is 45 s, from the
+watermark, and the key's last update was at 30 s. The decision's time is
+`max(30, 45) = 45` s, and the 5000 appears nowhere in it.
+
 <!-- case: pm-dropped-key; requires: canonical-form, select; of: tree-cpu-high -->
 ```marble-planned
 def a:   __name__=cpu_usage job=api host=a
-t:       0     15    30    31
-series:  a     a     a     drop(a)
-value:   0.95  0.95  0.95  .
-count:   1     2     .     .
-phase:   PEND  PEND  FIRE  OK
-notify:  .     .     ●     ○
+t:       0     15    30    45    5000
+series:  a     a     a     WM    drop(a)
+value:   0.95  0.95  0.95  .     .
+count:   1     2     .     .     .
+phase:   PEND  PEND  FIRE  FIRE  OK
+notify:  .     .     ●     .     ○
+at:      0     .     30    .     45
 ```
+
+The `at:` row is the time of the decisions made at each column: PENDING
+entered at 0, FIRED at 30, DROPPED at 45.
 
 ### 10.6. Alerts
 
@@ -2563,7 +2764,8 @@ Every decision names the kind of event that caused it:
 `sample`, `watermark`, `tick`, `decision` and `delivery` take the edges
 of Section 10.4; `series_dropped` takes DROPPED. The first, the last
 three, and their recording exist today; the rest are planned (Appendix
-A.10).
+A.10). The time of a decision is that of Section 5.6: for the last three
+causes it is never the wall-clock `at` of the fact.
 
 ## 11. Identity and versioning
 
@@ -2656,7 +2858,6 @@ and by `ingest` alike.
 | labels of a series | at most 30, `__name__` counted | decided (at the gate) | |
 | a debounce count | 1 to 4294967295 | decided | GRG0203 |
 | a duration | 1 to 9223372036854775807 ms | decided | GRG0202 |
-| checks in one config | about 2000 (64 KiB of identities in one record) | decided | |
 | `by`, `on` | 0 to 8 names, each at most 255 UTF-8 bytes | proposed | GRG0205 |
 | members of a matcher | 1 to 30 | proposed | GRG0206 |
 | values of an `in` set | 2 to 64, each at most 255 UTF-8 bytes | proposed | GRG0206 |
@@ -2669,6 +2870,11 @@ and by `ingest` alike.
 
 "Proposed" numbers are Appendix A.13. The depth and size limits are
 checked before a tree is walked recursively (Section 15.1).
+
+One limit is not this document's: the identities of a config are written
+to the log in one record of 64 KiB, which holds about 2000 of them. A
+larger config is refused by the store when it starts, not by a
+diagnostic of Section 13.
 
 ### 12.2. The cost model
 
@@ -2685,10 +2891,10 @@ time):
 | Operator | Cells per key |
 |---|---|
 | `select` | 0 |
-| `sum`, `avg` | 2 per input key + 38 per output key |
+| `sum`, `avg` | 2 per input key + 37 per output key |
 | `count`, `min`, `max` | 2 per input key + 2 per output key |
 | `increase`, `rate`, `predict_linear`, `time_to` | `2 * N` |
-| `count_over` | `2 * N + 1` |
+| `count_over` | `N + 1` (count window), `2 * N + 1` (duration window) |
 | `ratio` | 5 |
 | `ewma_band` | 3 |
 | `absent` | 1 |
@@ -2700,7 +2906,7 @@ window.
 
 The bound is known from the definition alone, at load. A check whose
 bound exceeds the budget of Section 12.1 MUST be refused (GRG0503). For
-example `queue_deep` (Section 9.3) costs `0 + 2 + 38 + 4 = 44` cells, and
+example `queue_deep` (Section 9.3) costs `0 + 2 + 37 + 4 = 43` cells, and
 `tank_empty_soon` (Section 9.6) `0 + 2 * 4 + 4 = 12`.
 
 <!-- case: refuse-over-state-budget; requires: canonical-form, select, increase, sum, ratio -->
@@ -2772,7 +2978,7 @@ example `queue_deep` (Section 9.3) costs `0 + 2 + 38 + 4 = 44` cells, and
 }
 ```
 
-Its bound is `2 * (2 * 4096 + 2 + 38) + 5 + 4 = 16473` cells, over
+Its bound is `2 * (2 * 4096 + 2 + 37) + 5 + 4 = 16471` cells, over
 16384.
 
 What the bound does not say is how many keys there are: that depends on
@@ -2795,7 +3001,9 @@ The config compiler is a pure library (no I/O) with a process of its own
 around it; `ingest` uses the same rules on the canonical form (Section
 7.5).
 
-- Validation MUST report **every** diagnostic it finds, not the first.
+- Validation MUST report **every** diagnostic of the set Section 13.4
+  defines, not the first. That set is exact: two implementations report
+  the same diagnostics for the same input.
 - A definition with at least one diagnostic of severity `error` is
   refused. A refusal writes nothing and changes nothing.
 - There are two levels. The **static** level needs no data: shape, types,
@@ -2839,15 +3047,15 @@ definitions (a config), the pointer starts with the definition's index:
 
 | Code | Severity | Meaning |
 |---|---|---|
-| GRG0100 | error | not JSON, a key twice in one object, a number token that is not finite or is too long |
+| GRG0100 | error | not JSON; a key twice in one object; a lone surrogate in a string; a number token that is too long or whose value is not finite |
 | GRG0101 | error | an unknown key |
 | GRG0102 | error | a required key is missing |
-| GRG0103 | error | a value of the wrong JSON type |
+| GRG0103 | error | a value of the wrong JSON type, a float token where an integer is required included |
 | GRG0104 | error | an unknown check `type` |
 | GRG0105 | error | an unknown operator |
 | GRG0106 | error | a `semantics` or operator `version` this implementation does not have |
 | GRG0107 | error | bytes that are not canonical (Section 7.5) |
-| GRG0201 | error | a float that is not finite, or negative zero |
+| GRG0201 | error | a float parameter that is negative zero |
 | GRG0202 | error | a duration out of range |
 | GRG0203 | error | a count out of range |
 | GRG0204 | error | a check name that is empty or too long |
@@ -2875,7 +3083,68 @@ definitions (a config), the pointer starts with the definition's index:
 A diagnostic output for pull requests (SARIF) and the process's exit
 codes are the compiler's own and outside this document.
 
-### 13.4. Refusals
+### 13.4. Where a diagnostic points, and which are reported
+
+**The pointer.** Each code has one rule for its pointer. A member of an
+object is named by the object's pointer and the key, with `~` and `/` in
+a key escaped as RFC 6901 says. With a config of several definitions,
+every pointer starts with the definition's index in the list.
+
+| Code | The pointer names |
+|---|---|
+| GRG0100, GRG0107, GRG0502, GRG0503, GRG0504 | the whole definition: `""` (in a config, `/<index>`) |
+| GRG0101 | the unknown member |
+| GRG0102 | the object's pointer and the missing key. It names where the member belongs, so it does not resolve in the input |
+| GRG0103, GRG0201, GRG0202, GRG0203, GRG0204, GRG0207 | the value |
+| GRG0104 | `/type` |
+| GRG0105 | the node's `op` |
+| GRG0106 | `/semantics`, or the node's `version` |
+| GRG0205 | the list, for a rule about the list (not sorted, too many names, empty where one is required); the element, for a rule about one name (the second of two equal names, a name too long, a label never stored) |
+| GRG0206 | the matcher, when it is empty or has too many members; the member, for a label never stored or a value that is empty or too long; the `in` list, when it is not sorted or has too few or too many values; the element, for the second of two equal values or a value that is empty or too long |
+| GRG0301 | the element of `by`, `on` or `independent_by` that names the label |
+| GRG0302 | the side: the `numerator` or `denominator` node |
+| GRG0303 | the operator node whose inputs differ |
+| GRG0401 | the referring node's `check` |
+| GRG0402 | the `check` of one reference: among the checks on the cycle, the one whose name comes first (code points), and in it the first reference into the cycle, in the order `input`, `numerator`, `denominator` |
+| GRG0403 | the referring node's `check_version` |
+| GRG0404 | the `name` of every definition after the first with that name, in list order |
+| GRG0501 | each node at depth one more than the limit |
+| GRG0601 | the `increase` or `rate` node |
+| GRG0602 | `/debounce` or `/resolve_debounce` |
+| GRG0603 | `/threshold` |
+| GRG0701 | the matcher |
+| GRG0702 | the window |
+| GRG0703 | the whole definition |
+
+**The set.** Validation runs in stages. A failure at one stage hides the
+later stages for what failed, so one mistake gives one diagnostic, and
+the set does not depend on how an implementation walks the tree.
+
+1. **Bytes.** GRG0504 (size), then GRG0100. Either one is the only
+   diagnostic of the input.
+2. **Structure.** GRG0501 and GRG0502, counted while reading. If either
+   is reported, nothing else is.
+3. **Shape, object by object,** from the top: GRG0101, GRG0102 and
+   GRG0103 for the object's own members, then GRG0104, GRG0105 or
+   GRG0106. All that apply to one object are reported together. An
+   object with any of them is **failed**: no other rule is applied to it,
+   and nothing inside it is validated.
+4. **Values.** For each object that is not failed: GRG0201 to GRG0207 for
+   its own members, all that apply. A value error does not hide the
+   object's inputs, which are validated in turn.
+5. **Kinds.** For each node with no error in it or beneath it: GRG0301,
+   GRG0302, GRG0303.
+6. **The graph,** over the whole config: GRG0404; GRG0401 for a
+   reference to a name the config lacks; GRG0402 once for each cycle;
+   GRG0403 for a reference that is neither GRG0401 nor on a cycle, and
+   whose target has no error. A reference on a cycle never has a version
+   that matches (Section 11.2), so a cycle is reported as GRG0402 alone.
+7. **Cost.** GRG0503, for a definition with no error so far.
+8. **Canonical bytes.** GRG0107, for bytes whose value has no error.
+9. **Warnings and information** (GRG06xx, GRG07xx), for a definition
+   with no error.
+
+### 13.5. Refusals
 
 Each case below is a definition that MUST be refused, with the error it
 MUST report. Section 8 and Section 12.2 hold three more.
@@ -3231,6 +3500,101 @@ after one colon, so they are not canonical:
 }
 ```
 
+A count written as a float token is the wrong type, whatever its value:
+
+<!-- case: refuse-count-as-float-token; requires: canonical-form, select, increase -->
+```refuse
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "requests_burst",
+    "input": {
+      "op": "increase",
+      "version": 1,
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "http_requests_total"
+        }
+      },
+      "window": {
+        "samples": 4.0
+      }
+    },
+    "direction": "above",
+    "threshold": 20.0,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0103",
+  "pointer": "/input/window/samples"
+}
+```
+
+A float written as an integer token has a value, but its bytes are not
+canonical (the canonical form is `13.0`):
+
+<!-- case: refuse-float-as-integer-token; requires: canonical-form, select, sum -->
+```refuse
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "queue_deep",
+    "input": {
+      "op": "sum",
+      "version": 1,
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "queue_depth"
+        }
+      },
+      "by": [
+        "service"
+      ],
+      "stale_after": 60000
+    },
+    "direction": "above",
+    "threshold": 13,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0107",
+  "pointer": ""
+}
+```
+
+<!-- case: refuse-negative-zero; requires: canonical-form, select -->
+```refuse
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "cpu_high",
+    "input": {
+      "op": "select",
+      "version": 1,
+      "matcher": {
+        "__name__": "cpu_usage"
+      }
+    },
+    "direction": "above",
+    "threshold": -0.0,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0201",
+  "pointer": "/threshold"
+}
+```
+
 A second aggregation cannot group by a label the first one dropped:
 
 <!-- case: refuse-by-a-label-the-key-lacks; requires: canonical-form, select, sum, max -->
@@ -3425,10 +3789,236 @@ A reference whose version is not the named check's (`cpu_hot` is
 }
 ```
 
-GRG0100, GRG0201, GRG0303, GRG0404 and the limits GRG0501, GRG0502 and
-GRG0504 have no case written out here: their inputs are not JSON values
-(GRG0100, GRG0201), or are too large for a page. Section 18.7 says how
-they are covered.
+A join of a wall-clock stream with a data-clock one. Both sides have
+the key `[]`, so only the clocks differ:
+
+<!-- case: refuse-join-across-clocks; requires: canonical-form, select, sum, delivery, ratio -->
+```refuse
+{
+  "definitions": [
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "cpu_hot",
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "cpu_usage"
+        }
+      },
+      "direction": "above",
+      "threshold": 0.9,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    },
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "wait_per_cpu",
+      "input": {
+        "op": "ratio",
+        "version": 1,
+        "numerator": {
+          "op": "delivery",
+          "version": 1,
+          "check": "cpu_hot",
+          "check_version": "d988008189fba5c4"
+        },
+        "denominator": {
+          "op": "sum",
+          "version": 1,
+          "input": {
+            "op": "select",
+            "version": 1,
+            "matcher": {
+              "__name__": "cpu_usage"
+            }
+          },
+          "by": [],
+          "stale_after": 60000
+        },
+        "on": []
+      },
+      "direction": "above",
+      "threshold": 1.0,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    }
+  ],
+  "code": "GRG0303",
+  "pointer": "/1/input"
+}
+```
+
+Two checks with one name; the second is the one reported:
+
+<!-- case: refuse-duplicate-check-name; requires: canonical-form, select -->
+```refuse
+{
+  "definitions": [
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "cpu_hot",
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "cpu_usage"
+        }
+      },
+      "direction": "above",
+      "threshold": 0.9,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    },
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "cpu_hot",
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "cpu_usage"
+        }
+      },
+      "direction": "above",
+      "threshold": 0.95,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    }
+  ],
+  "code": "GRG0404",
+  "pointer": "/1/name"
+}
+```
+
+GRG0100 and the limits GRG0501, GRG0502 and GRG0504 have no case written
+out here: the inputs of GRG0100 are not JSON values, and the others are
+too large for a page. Section 18.7 says how they are covered.
+
+### 13.6. Warnings
+
+Each case below is a definition that is accepted, with the warning it
+MUST carry.
+
+`increase` over a sum: a reset of one series is invisible in the sum.
+
+<!-- case: warn-increase-over-aggregation; requires: canonical-form, select, sum, increase -->
+```warn
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "requests_burst",
+    "input": {
+      "op": "increase",
+      "version": 1,
+      "input": {
+        "op": "sum",
+        "version": 1,
+        "input": {
+          "op": "select",
+          "version": 1,
+          "matcher": {
+            "__name__": "http_requests_total"
+          }
+        },
+        "by": [
+          "service"
+        ],
+        "stale_after": 60000
+      },
+      "window": {
+        "samples": 4
+      }
+    },
+    "direction": "above",
+    "threshold": 20.0,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0601",
+  "pointer": "/input"
+}
+```
+
+A count debounce over `absent`, whose `1` is emitted by time advance:
+
+<!-- case: warn-count-debounce-on-time-advance; requires: canonical-form, select, absent -->
+```warn
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "heartbeat_lost",
+    "input": {
+      "op": "absent",
+      "version": 1,
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "heartbeat"
+        }
+      },
+      "after": 30000
+    },
+    "direction": "above",
+    "threshold": 0.5,
+    "debounce": {
+      "samples": 3
+    },
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0602",
+  "pointer": "/debounce"
+}
+```
+
+More than 5 of the last 5 can never be:
+
+<!-- case: warn-condition-never-holds; requires: canonical-form, select, count_over -->
+```warn
+{
+  "definition": {
+    "type": "threshold",
+    "semantics": 1,
+    "name": "cpu_mostly_high",
+    "input": {
+      "op": "count_over",
+      "version": 1,
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "cpu_usage"
+        }
+      },
+      "direction": "above",
+      "level": 0.9,
+      "window": {
+        "samples": 5
+      }
+    },
+    "direction": "above",
+    "threshold": 5.0,
+    "debounce": null,
+    "resolve_debounce": null,
+    "max_gap": null
+  },
+  "code": "GRG0603",
+  "pointer": "/threshold"
+}
+```
 
 ## 14. Determinism and floating point
 
@@ -3462,12 +4052,15 @@ sums of the linear fit), the result is defined as:
 
 - The result does not depend on the order of the terms, or on which
   terms were added and removed before. A zero sum is `+0.0`.
-- A sum whose magnitude is too large for a float rounds to an infinity,
-  as IEEE 754 rounds any real number.
-- If a term is an infinity: with both signs among the terms the sum is
-  NaN, so `none` (Section 14.3); with one sign, that infinity.
-- The exact sum of no terms does not occur: each operator says what it
-  emits then.
+- A sum of finite terms whose magnitude is too large for a float rounds
+  to an infinity, as IEEE 754 rounds any real number.
+- **A term that is not finite gives no value.** If any term is an
+  infinity or a NaN, the operator emits `none` for that key, and its
+  evidence counts the terms that are not finite (`non_finite`). There is
+  no sum with an infinity in it, so the order of terms can never matter.
+  When the term leaves, the sum of the rest is exact again.
+- The accumulator of no terms holds `0`. No operator emits it: each says
+  what it emits for no terms.
 
 **Why not a running float.** "Subtract the old contribution, add the
 new" on a float depends on history. After a contribution of `1e300`
@@ -3482,9 +4075,10 @@ and decide differently.
 `2^-1074`. An accumulator that holds the sum as an integer count of that
 unit adds and removes a term exactly; the output is that integer rounded
 once. The integer needs 2163 bits for any sum of up to `2^64` floats: 34
-cells, plus one counter for each sign of infinity among the terms. That
-is the 36 cells of `sum`'s state in Section 9.3. The Python reference
-uses its built-in integers; the Rust port a fixed array of 34 words.
+cells. One more cell counts the terms that are not finite, which are
+kept out of the integer. Those are the `sum` and `nf` fields of Section
+9.3. The Python reference uses its built-in integers; the Rust port a
+fixed array of 34 words.
 
 An implementation MAY compute an exact sum any other way that gives the
 same bits.
@@ -3494,13 +4088,22 @@ same bits.
 - **NaN is never a value.** A sample whose value is NaN is dropped by
   `select`. An operation whose result is NaN gives `none`. No stream, no
   state and no decision ever holds a NaN.
-- **An infinity is a value.** It is compared, aggregated and divided as
-  IEEE 754 says. `time_to` uses positive infinity to say "never".
+- **An infinity is a value.** It is compared and divided as IEEE 754
+  says, and `min` and `max` take it as the extreme. `time_to` uses
+  positive infinity to say "never". It is not a term: an exact sum with
+  an infinity among its terms has no value (Section 14.2), and neither
+  has a window of `increase` that holds one (Section 9.4).
+- **Zero has a sign only where a rule gives it one.** Every zero this
+  document produces by a rule is `+0.0`: an exact sum, `time_to`'s "now",
+  a count. `min` and `max` return one of their contributions, chosen by
+  the rule of Section 9.3. Elsewhere the sign is the one the IEEE
+  operation gives.
 - **State stays usable.** `ewma_band` does not absorb a value that is
   not finite, nor one that would make its state not finite (Section
   9.8). The other operators keep points as they arrived, so a point that
   leaves a window takes its effect with it.
-- A parameter of a definition is always finite (GRG0201).
+- A parameter of a definition is always finite (GRG0100) and never
+  negative zero (GRG0201).
 
 ### 14.4. What two implementations must agree on
 
@@ -3508,8 +4111,9 @@ A differential test between the Python reference and the Rust port,
 given the same definitions and the same log, MUST find the same:
 
 1. canonical bytes and identity of every definition;
-2. refusals: for a refused input, the same set of `(code, severity,
-   pointer)`; the message and hint text is not compared;
+2. diagnostics: for every input, the same set of `(code, severity,
+   pointer)`, which Section 13.4 determines; the message and hint text
+   is not compared;
 3. updates of every node: key, time and value, the value compared as 64
    bits (so `0.1 + 0.2` and `0.3` differ);
 4. state of every node and of the phase machine, as a snapshot holds it;
@@ -3556,9 +4160,9 @@ A.6).
 
 ### 15.3. Poison inputs
 
-- A NaN never enters a stream; an infinity is a value and cannot leave
-  an aggregate broken once it is gone, because sums are exact (Section
-  14.2).
+- A NaN never enters a stream. An infinity gives a sum no value while
+  it is a term, and cannot leave the sum broken once it is gone, because
+  sums are exact (Section 14.2).
 - A value cannot make `ewma_band`'s state unusable (Section 9.8).
 - A counter that goes down is a reset, by definition (Section 9.4); it
   is never an error, and it can never yield a negative increase.
@@ -3627,30 +4231,31 @@ that reads it changes identity too (Section 11.2), in the same config.
 The registry is the list of what a definition may name. An entry is
 added, or its version raised, only by a change of this document.
 
-| Name | Kind | Version | Status | Reference |
-|---|---|---|---|---|
-| `phase-machine` | core | `semantics` 1 | implemented, with `direction` `"above"` only | Section 10 |
-| `canonical-form` | core | 1 | planned | Sections 7, 8, 11, 12, 13 |
-| `select` | operator | 1 | planned | Section 9.2 |
-| `sum` | operator | 1 | planned | Section 9.3 |
-| `count` | operator | 1 | planned | Section 9.3 |
-| `min` | operator | 1 | planned | Section 9.3 |
-| `max` | operator | 1 | planned | Section 9.3 |
-| `avg` | operator | 1 | planned | Section 9.3 |
-| `increase` | operator | 1 | planned | Section 9.4 |
-| `rate` | operator | 1 | planned | Section 9.4 |
-| `ratio` | operator | 1 | planned | Section 9.5 |
-| `predict_linear` | operator | 1 | planned | Section 9.6 |
-| `time_to` | operator | 1 | planned | Section 9.7 |
-| `ewma_band` | operator | 1 | planned | Section 9.8 |
-| `count_over` | operator | 1 | planned | Section 9.9 |
-| `absent` | operator | 1 | planned | Section 9.10 |
-| `decision` | operator | 1 | planned | Section 9.12 |
-| `delivery` | operator | 1 | planned | Section 9.13 |
+| Name | Kind | Version | Status | Reference | Notes |
+|---|---|---|---|---|---|
+| `phase-machine` | core | 1 | implemented | Section 10 | the version is `semantics`; today's check is `direction` `"above"` |
+| `direction-below` | core | 1 | planned | Section 10.2 | the condition `v < threshold` |
+| `canonical-form` | core | 1 | planned | Sections 7, 8, 11, 12, 13 | the tree, its validation and its identity |
+| `select` | operator | 1 | planned | Section 9.2 | |
+| `sum` | operator | 1 | planned | Section 9.3 | |
+| `count` | operator | 1 | planned | Section 9.3 | |
+| `min` | operator | 1 | planned | Section 9.3 | |
+| `max` | operator | 1 | planned | Section 9.3 | |
+| `avg` | operator | 1 | planned | Section 9.3 | |
+| `increase` | operator | 1 | planned | Section 9.4 | |
+| `rate` | operator | 1 | planned | Section 9.4 | |
+| `ratio` | operator | 1 | planned | Section 9.5 | |
+| `predict_linear` | operator | 1 | planned | Section 9.6 | |
+| `time_to` | operator | 1 | planned | Section 9.7 | |
+| `ewma_band` | operator | 1 | planned | Section 9.8 | |
+| `count_over` | operator | 1 | planned | Section 9.9 | |
+| `absent` | operator | 1 | planned | Section 9.10 | |
+| `decision` | operator | 1 | planned | Section 9.12 | |
+| `delivery` | operator | 1 | planned | Section 9.13 | |
 
-Status is `planned` or `implemented`. An entry is `implemented` when the
-Python reference has it and passes every case that requires it (Section
-18.2).
+The Status cell is exactly `planned` or `implemented`; anything to add
+is in Notes. An entry is `implemented` when the Python reference has it
+and passes every case that requires it (Section 18.2).
 
 Rules for a new entry:
 
@@ -3729,6 +4334,7 @@ The kind of a case is what follows the comment:
 | a table whose header row is `# / event / state before / state after / emits` | a step table | 18.4 |
 | a fenced block with the language `tree` | a canonical tree | 18.5 |
 | a fenced block with the language `refuse` | a refusal | 18.5 |
+| a fenced block with the language `warn` | a warning | 18.5 |
 
 A fenced block opens with a line of three backticks and the language,
 and closes with a line of three backticks, each indented at most three
@@ -3742,25 +4348,48 @@ disagree. So when an operator's status becomes `implemented`, its
 `marble-planned` blocks are renamed `marble` in the same change, and
 from then on the repository's marble test runs them on every commit.
 
-The corpus at this draft: 72 cases: 11 executable marble diagrams, 17 planned marble diagrams, 7 step tables, 16 canonical trees, 21 refusals.
+The corpus at this draft:
+
+| Kind | Cases |
+|---|---|
+| executable marble diagrams | 11 |
+| planned marble diagrams | 19 |
+| step tables | 7 |
+| canonical trees | 17 |
+| refusals | 26 |
+| warnings | 3 |
+| all | 83 |
 
 ### 18.3. Marble diagrams
 
 One column is one event of the log, in log order. Rows above are the
 input; rows below are what is expected.
 
+A block is UTF-8 text. Two characters outside ASCII occur in it, and no
+others: `●` (U+25CF) and `○` (U+25CB).
+
 ```abnf
 marble      = 1*( row LF )
 row         = check-row / def-row / column-row
 check-row   = "check:" 1*SP check-text
+check-text  = "threshold" SP number *( "," SP setting )
+setting     = ( "debounce" / "resolve_debounce" ) SP ( 1*DIGIT / duration )
+            / "max_gap" SP duration
+duration    = 1*DIGIT ( "ms" / "s" / "m" / "h" )
 def-row     = "def" SP series-name ":" *( 1*SP pair )
-pair        = label-name "=" label-value            ; no space in either
+pair        = label-name "=" label-value
+label-name  = 1*( ALPHA / DIGIT / "_" )
+label-value = 1*( %x21-2B / %x2D-5C / %x5E-7E )     ; VCHAR but "," and "]"
 column-row  = row-name ":" 1*( 1*SP token )
 row-name    = [ check-name "." ] kind [ "@" pointer ] [ "[" pair *( "," pair ) "]" ]
-kind        = "t" / "series" / "value" / "out" / "count" / "phase" / "notify"
+kind        = "t" / "series" / "value" / "out" / "count" / "phase" / "notify" / "at"
 series-name = 1*( ALPHA / DIGIT )
-token       = 1*VCHAR
+token       = 1*( VCHAR / %x25CF / %x25CB )
+number      = [ "-" ] 1*DIGIT [ "." 1*DIGIT ] [ "e" ( "+" / "-" ) 1*DIGIT ]
 ```
+
+Each kind of row allows only the tokens its table below lists; `token`
+is their common outer form.
 
 **Layout.** Every column row has the same number of tokens. A column is
 as wide as its widest token, columns are two spaces apart, and every row
@@ -3796,6 +4425,13 @@ Tokens of `series:`:
 | `count:` | a whole number or `.` | the count of the key's debounce window after the column, `.` for no window |
 | `phase:` | `OK`, `PEND`, `FIRE`, `RESOLV` | the key's phase after the column; a key with no state is `OK` |
 | `notify:` | `●`, `○`, `.` | the alert went FIRING, went OK, or nothing was notified |
+| `at:` | a whole number or `.` | the time, in seconds on the check's clock, of the decisions made at this column (Section 5.6); `.` when none was made |
+
+**Two steps in one column.** When a check has more than one step at an
+event (Section 6.3) and a row has something to say in more than one of
+them, the column's token is the steps' tokens joined by `>`, in order:
+`1>0`, `●>○`. A step with nothing to say is left out of the join.
+`count:` and `phase:` are always the state after the whole column.
 
 A row name is qualified when the case needs it:
 
@@ -3804,8 +4440,9 @@ A row name is qualified when the case needs it:
 - `@<pointer>` after `out`: the row is about that node of the tree.
   Without it, `out` is the root, the stream the condition reads.
 - `[<pairs>]` at the end: the row is about that key (for `notify`, that
-  group). Without it, the row is about the key of the column's event,
-  and the case has one key per check.
+  group). Without it the case has one key per check, and the row is
+  about that key in every column, the columns of a watermark, a tick or
+  another check's event included.
 
 An expected row that is absent is not compared. A row that is present
 MUST be right in every column.
@@ -3843,16 +4480,20 @@ The table's header row is exactly:
 |---|---|
 | `#` | the column number of the traced marble, from 1; every column of it has one row, in order |
 | `event` | prose for the reader; not compared |
-| `state before`, `state after` | the node's state for the key of the column's event: `-` for no state, or fields separated by `, ` |
+| `state before`, `state after` | the node's state before and after the column, for the node's one key in the traced case (a step table traces a case with one key at that node): `-` for no state, or fields separated by `, ` |
 | `emits` | a token of an `out` row |
 
 ```abnf
-state  = "-" / field *( "," SP field )
-field  = field-name [ "[" series-name "]" ] "=" value [ "@" seconds ] [ SP "stale" ]
-       / field-name "=[" [ item *( SP item ) ] "]"
-item   = value [ "@" seconds ]
-value  = number / "none"
+state      = "-" / field *( "," SP field )
+field      = field-name [ "[" series-name "]" ] "=" value [ "@" seconds ] [ SP "stale" ]
+           / field-name "=[" [ item *( SP item ) ] "]"
+item       = value [ "@" seconds ]
+value      = number / "none"
+field-name = 1*( ALPHA / "_" )
+seconds    = 1*DIGIT
 ```
+
+`number` is that of Section 18.3.
 
 The field names are those of each operator's State table (Section 9). A
 time after `@` is in seconds, as in the traced marble. `sum` is written
@@ -3865,13 +4506,28 @@ in memory.
 
 ### 18.5. Trees and refusals
 
-A `tree` block and a `refuse` block each hold one JSON object,
+A `tree`, a `refuse` and a `warn` block each hold one JSON object,
 pretty-printed.
 
 ```abnf
 tree-block   = object   ; members "definition", "identity"
 refuse-block = object   ; members ( "definition" / "definitions" / "bytes" ), "code", "pointer"
+warn-block   = object   ; members "definition", "code", "pointer"
 ```
+
+**Submission bytes.** A `definition` in a block is a JSON value on a
+page; what is submitted is bytes. They are made from the value by rules
+1 to 4 and 6 of Section 7.4 (sorted keys, no whitespace, the string
+escapes, integers, `null`), with two differences that keep a wrong input
+wrong:
+
+- every list is written in the order the block gives, never sorted;
+- every number token is copied as the block writes it: `13` stays `13`,
+  `4.0` stays `4.0`, `-0.0` stays `-0.0`.
+
+For a valid definition these are its canonical bytes. `definitions` is a
+config (Section 7.5): the submission bytes of each definition, in the
+list's order, submitted together. `bytes` is submitted as it is.
 
 A **tree** case:
 
@@ -3895,13 +4551,17 @@ A **refusal** case:
 | `code` | the diagnostic code that MUST be reported |
 | `pointer` | where, as a JSON Pointer |
 
-It passes when the input is refused, the diagnostics include one of
-severity `error` with that code at that pointer, and nothing was
-written: a refusal changes no state. A `definition` or `definitions`
-value is submitted as its canonical bytes; a `bytes` value as it is.
+It passes when the input is refused, the diagnostics of severity `error`
+are exactly the one written (that code at that pointer, Section 13.4),
+and nothing was written: a refusal changes no state.
 
-Both the compiler and `ingest` are run on every tree and refusal case,
-and MUST agree.
+A **warning** case has a `definition`, a `code` and a `pointer`. It
+passes when the definition is accepted, with no diagnostic of severity
+`error`, and its diagnostics of severity `warning` are exactly the one
+written.
+
+Both the compiler and `ingest` are run on every tree, refusal and
+warning case, and MUST agree.
 
 ### 18.6. The extractor
 
@@ -3933,8 +4593,10 @@ page cannot hold:
 
 - **Limits**: for each limit of Section 12.1, an input at the limit is
   accepted and one just over it is refused with the code listed.
-- **Bytes**: inputs that are not JSON, hold a key twice, or hold a
-  number token that is not finite or too long, are refused (GRG0100);
+- **Bytes**: inputs that are not JSON, hold a key twice, hold a lone
+  surrogate (escaped as `\ud800` or as raw bytes), or hold a number token
+  that is too long or not finite (`NaN`, `Infinity`, `1e999`), are
+  refused (GRG0100);
   every decoder of a definition is fuzzed, with hostile inputs mixed
   into the random ones.
 - **Batches**: the same events split into batches at every position
@@ -3985,7 +4647,7 @@ flowchart TD
 
 **How much will be left in 4 hours?** `predict_linear`, below zero:
 
-<!-- case: tree-disk-full-in-4h; requires: canonical-form, select, predict_linear -->
+<!-- case: tree-disk-full-in-4h; requires: canonical-form, direction-below, select, predict_linear -->
 ```tree
 {
   "definition": {
@@ -4024,7 +4686,7 @@ flowchart TD
 
 **When will it be full?** `time_to` zero, below 4 hours (14400000 ms):
 
-<!-- case: tree-disk-full-within-4h; requires: canonical-form, select, time_to -->
+<!-- case: tree-disk-full-within-4h; requires: canonical-form, direction-below, select, time_to -->
 ```tree
 {
   "definition": {
@@ -4068,7 +4730,7 @@ The case uses one sample an hour, to fit a page. The disk loses
 3686400000 bytes an hour, which is exactly 1024 bytes per millisecond,
 from 22118400000 free: it is full 6 hours after the first sample.
 
-<!-- case: disk-predict-linear; requires: canonical-form, select, predict_linear; of: tree-disk-full-in-4h -->
+<!-- case: disk-predict-linear; requires: canonical-form, direction-below, select, predict_linear; of: tree-disk-full-in-4h -->
 ```marble-planned
 def d:   __name__=node_filesystem_avail_bytes instance=db1 mountpoint=/data
 t:       0            3600         7200         10800
@@ -4079,7 +4741,7 @@ phase:   OK           OK           OK           FIRE
 notify:  .            .            .            ●
 ```
 
-<!-- case: disk-time-to; requires: canonical-form, select, time_to; of: tree-disk-full-within-4h -->
+<!-- case: disk-time-to; requires: canonical-form, direction-below, select, time_to; of: tree-disk-full-within-4h -->
 ```marble-planned
 def d:   __name__=node_filesystem_avail_bytes instance=db1 mountpoint=/data
 t:       0            3600         7200         10800
@@ -4229,7 +4891,7 @@ reset of one counter is invisible in a sum (GRG0601).
 }
 ```
 
-Its state bound is `2 * (2 * 32 + 2 + 38) + 5 + 4 = 217` cells per key.
+Its state bound is `2 * (2 * 32 + 2 + 37) + 5 + 4 = 215` cells per key.
 
 Two series of one service: `ok` (code 200) and `err` (code 500). `err`
 matches both matchers, so its growth counts in the numerator and in the
@@ -4304,7 +4966,7 @@ flowchart TD
   C --> M["cpu_hot_unacked<br/>phase machine"]
 ```
 
-<!-- case: tree-cpu-hot-unacked; requires: canonical-form, delivery -->
+<!-- case: tree-cpu-hot-unacked; requires: canonical-form, select, delivery -->
 ```tree
 {
   "definition": {
@@ -4408,11 +5070,17 @@ that compiles to the tree.
 
 ## Appendix A: Open issues
 
-Each item is written into the body as normative so the document reads as
-one language. Each awaits confirmation. They are ordered by how much of
-the language changes if the answer is different.
+Each item was chosen while writing and is written into the body as
+normative, so the document reads as one language. They are ordered by how
+much of the language changes if the answer is different.
+
+- **A.1 to A.5 are decided** (2026-12-16), as recommended. They stay
+  here as the record of the options; the sections they name are settled.
+- **A.6 onward await confirmation.**
 
 ### A.1. Every check gets a tree: `input` replaces `matcher`
+
+**Decided: (b), 2026-12-16.**
 
 - **Now.** A definition holds `matcher` at the top; there is no tree.
 - **Options.** (a) Keep `matcher` for plain checks and add `input` only
@@ -4422,10 +5090,14 @@ the language changes if the answer is different.
   file may still write `matcher` as sugar.
 - **Recommendation.** (b): one form, one validator, one thing hashed.
 - **What it changes.** Sections 7.1 and 9.2. With (b), every existing
-  check's identity changes once, as when the debounce changed form.
-  `direction` (A.7) is added in the same step.
+  check's identity changes once, as when the debounce changed form. The
+  key `direction` is part of the tree's form and is decided with it:
+  every definition writes it. Which comparisons it offers, and whether
+  they are strict, is A.7.
 
 ### A.2. Sums are exact, not running floats
+
+**Decided: (b), 2026-12-16.**
 
 - **Options.** (a) The value of a sum is the recurrence "subtract the
   old, add the new" in floats: simplest code, but the value depends on
@@ -4436,10 +5108,14 @@ the language changes if the answer is different.
   O(n) per sample.
 - **Recommendation.** (b).
 - **What it changes.** Sections 9.3, 9.4, 9.6 and 14.2; the state bound
-  of `sum` and `avg` (36 cells of accumulator against 1); every expected
-  value whose terms are not exactly representable.
+  of `sum` and `avg` (35 cells of accumulator and counter against 1);
+  every expected value whose terms are not exactly representable. A
+  term that is not finite gives no value rather than an infinite sum,
+  so that no order of terms can matter.
 
 ### A.3. Semantics numbers per operator, and references by version
+
+**Decided: (b) and (b), 2026-12-16.**
 
 - **Options for the number.** (a) One `semantics` number for the whole
   language: a change to one operator changes every check's identity. (b)
@@ -4455,6 +5131,8 @@ the language changes if the answer is different.
 
 ### A.4. Joins are one to one, through a named aggregation
 
+**Decided: (b), 2026-12-16.**
+
 - **The proposal.** A multi-input operator's sides are each aggregated
   to the `on` key first, so every join is 1:1; there is no `group_left`
   or `group_right`.
@@ -4468,6 +5146,8 @@ the language changes if the answer is different.
   `stale_after` and the state of two aggregations.
 
 ### A.5. A missing side is no value; silence never moves a phase
+
+**Decided: (a), as written, 2026-12-16.** `none` never moves a phase.
 
 - **The proposal.** A missing side of a join gives `none`: not 0, and
   not an alert. `none` does nothing at the phase machine. `absent` is
@@ -4499,9 +5179,9 @@ the language changes if the answer is different.
   an operator.
 - **Recommendation.** (a). Whether `direction` has a default (`"above"`,
   to keep today's files unchanged) is a question for the config layer;
-  the canonical form always writes it.
-- **What it changes.** Sections 7.1 and 10.2, and `count_over`'s
-  parameter of the same name.
+  the canonical form always writes it (decided with A.1).
+- **What it changes.** Section 10.2, the values `direction` may take,
+  and `count_over`'s parameter of the same name.
 
 ### A.8. A duration window is bounded by `max_samples`
 
@@ -4533,8 +5213,16 @@ the language changes if the answer is different.
   event.
 - **The proposal.** Four more causes (`watermark`, `tick`, `decision`,
   `delivery`), each recorded in the same unit as its causing event.
-- **What it changes.** Section 10.7, the transition table's key, and
-  the formats that record a decision.
+- **The time of a decision** is not open (Section 5.6): a decision caused
+  by a wall-clock fact (a drop, a config) carries time on its check's
+  clock, never the fact's `at`. Today a drop's closing is stamped with
+  the wall-clock `at`; that changes with the language. One detail of the
+  rule is this draft's: where a tenant has no watermark yet, its data
+  time is undefined, so the rule takes the greater of the key's previous
+  update and tenant time, which is always defined for a key that has a
+  phase.
+- **What it changes.** Sections 5.6 and 10.7, the transition table's
+  key, and the formats that record a decision.
 
 ### A.11. Event inputs
 
@@ -4594,7 +5282,11 @@ the language changes if the answer is different.
 
 ### A.17. Smaller choices made by this draft
 
-- Negative zero is not a canonical float (Section 7.4).
+- Negative zero is refused as a parameter (GRG0201, Section 7.4).
+- Several steps of one check at one event are written in a marble as
+  tokens joined by `>` (Section 18.3).
+- A float parameter written as an integer token is refused by its bytes
+  (GRG0107), not by its type (Section 7.3).
 - `rate` is per second; `time_to` and `delivery` are in milliseconds.
 - A point exactly as old as a duration window stays in it; a
   contribution exactly `stale_after` old stays; a key exactly `after`

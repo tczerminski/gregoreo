@@ -1,6 +1,7 @@
 # 57. The check language has a normative standard, and the standard is the test input
 
-- Status: Accepted; the standard itself is a draft
+- Status: Accepted; the standard itself is a draft; amended 2026-12-16:
+  five of the standard's open issues decided
 - Date: 2026-12-16
 - Builds on: [0044](0044-the-check-language-and-the-config-compiler.md)
   (the check language and the config compiler, as direction),
@@ -73,7 +74,8 @@ Decided: option 4.
     `marble-planned` for what is not);
   - every canonical tree, with its expected identity;
   - every definition that must be refused, with its diagnostic code and
-    JSON Pointer;
+    JSON Pointer, and every definition that must be accepted with a
+    warning;
   - every step table: an operator's state before and after each event,
     and what it emitted.
 
@@ -124,3 +126,67 @@ Decided: option 4.
   changed on its own; those that are architectural (the watermark, the
   acknowledgement fact, the causes of decisions not made by a sample)
   get their own ADRs.
+
+## Amendment (2026-12-16): five open issues decided
+
+Decided, each as the standard's Appendix A recommended. The options and
+their costs are below, so this record stands without the appendix.
+
+1. **Every check is a tree.** A definition holds `input`, an expression
+   tree; a plain threshold check's tree is one `select` node. Options
+   were keeping the top-level `matcher` for plain checks and adding a
+   tree only for checks with operators (no existing identity changes,
+   but two canonical forms for one meaning, and two validators), or one
+   form for every check (chosen). Cost: every existing check's identity
+   changes once, as when the debounce changed form (ADR 0043). The key
+   `direction` is part of the form and always written; which comparisons
+   it offers stays open.
+2. **Sums are exact.** The value of a sum is the sum of its terms as real
+   numbers, rounded once. Options were a running float ("subtract the
+   old, add the new": the value depends on history, one very large
+   contribution destroys the small ones for good, and a warm-up or a
+   backtest decides differently from the live run), recomputing from all
+   contributions at every sample (O(n) per sample), or an exact
+   accumulator (chosen). Cost: 35 cells of state per output key against
+   1, and an integer wide enough for any float in the Rust port. A term
+   that is not finite gives no value rather than an infinite sum.
+3. **A version per operator, and references by version.** A definition
+   carries one evaluation-semantics number for the model and the phase
+   machine, and each node the version of its operator. A node that reads
+   another check names that check's version, which is hashed. Options
+   were one number for the whole language (a change to one operator
+   changes every identity) and references by name only (a changed check
+   leaves its readers' identities unchanged although what they decide
+   changed). Cost: the compiler must write versions, and a change of a
+   check changes the identity of every check that reads it.
+4. **Joins are one to one, through a named aggregation.** Each side of a
+   join must already be keyed by the join's `on` labels, which for
+   samples only an aggregation in the definition can do. The option
+   rejected was a join that aggregates each side itself with an implied
+   function. Cost: a longer canonical form; a front end may insert the
+   aggregation.
+5. **A missing value moves nothing.** A missing side of a join gives no
+   value: not zero, and not an alert; and no value never changes a
+   phase. Options were letting it resolve a firing key after
+   `resolve_debounce`, or a parameter per check. Cost, accepted: a
+   firing key whose data stops stays firing until its series is dropped,
+   unless the author writes that with `absent`.
+
+Decided with them, while tightening the text so that two implementations
+cannot differ:
+
+- **Steps.** A check processes an event as ordered steps: time advance
+  first, then one arrival step per fact it reads at that event. A node
+  emits at most one update per key per step, and nothing is merged
+  across steps, so no transition is lost. Cost: a key can receive two
+  updates at one event.
+- **A decision never carries wall time on the data clock.** A decision
+  caused by a wall-clock fact (a series dropped, a config applied) takes
+  its time from its check's own clock: the wall clock decides only which
+  facts are written.
+- **Diagnostics are deterministic.** Each code has one rule for its JSON
+  Pointer, and validation runs in stages in which a failure hides what
+  lies beneath it, so the set of diagnostics for an input is exact.
+- **Number tokens are typed by spelling.** A count written `4.0` is
+  refused; a float written `13` is refused by its bytes, which are not
+  canonical.

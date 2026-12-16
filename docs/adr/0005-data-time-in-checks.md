@@ -48,3 +48,9 @@ checks at all, by design.
   reached) would make absence decidable in data time, deterministic on
   replay, as the `absent` operator. ADR
   [0044](0044-the-check-language-and-the-config-compiler.md).
+- **"Never the wall clock"** still holds for every check over samples.
+  Escalation is planned as a check over delivery facts whose time comes
+  from wall-clock ticks: facts in the log that `deliver` reports, never a
+  clock a check reads. ADR
+  [0044](0044-the-check-language-and-the-config-compiler.md), "Decision
+  5: wall-clock ticks".

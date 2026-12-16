@@ -246,7 +246,7 @@ the logs). `ingest` refuses an invalid config through the same library.
 
 **Conformance case (planned).** One block of the check language standard
 that is a test: a marble diagram, a step table, a canonical tree with its
-identity, or a refusal with its diagnostic code. Each has a stable id in
+identity, a refusal with its diagnostic code, or a warning. Each has a stable id in
 a comment line above it; an extractor reads them from the document, and
 an implementation reports pass or fail per id. A case is required once
 every operator it names is implemented. → [docs/check-language.md](check-language.md), Section 18;
