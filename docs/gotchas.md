@@ -1717,3 +1717,20 @@ test here, and to the Rust port, which is tested against this version.
   from the name and the strip. `max-content` needs no guess either way.
 - **Where:** `gregoreo/infrastructure/static/shard.css` (the wide screen's
   rows), checked by `tests/test_page_boxes.py` in a browser.
+
+### A column squeezed to a few pixels overflows nothing and overlaps nothing
+
+- **What happens:** a `minmax(0, 1fr)` track gets what the other tracks
+  leave. On the status page at 1440 px, the open alerts' since column took
+  its one-line width (221 px) in a 668 px card and left the name 9 px:
+  with `overflow-wrap: anywhere` every name broke one character a line.
+  Wrapped text stays inside its box, so the overflow and overlap checks
+  passed.
+- **The fix:** the name has a floor (10em), and the since cell wraps
+  where the row has no room for its one line.
+- **Testing lesson:** a layout check needs a readability bound as well as
+  overflow and overlap: no cell whose text takes two or more lines is
+  narrower than 8ch, and the open alerts' name keeps 10em where columns
+  are.
+- **Where:** `gregoreo/infrastructure/static/shard.css` (`.rows.alerts`),
+  `tests/test_page_boxes.py`.

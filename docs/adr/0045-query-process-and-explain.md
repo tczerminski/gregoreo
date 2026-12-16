@@ -966,8 +966,11 @@ the page's size.
   is capped only past 2400 px, centred, where lines that long no longer read as one; a cap of 1200 px
   left 700 px of a 1920 px screen empty. A column is `min-width: 0`, so a
   long line in a `<pre>` scrolls inside it instead of widening the page.
-  An open alert's duration has a track as wide as its text (`max-content`):
-  a fixed 10em held "firing 5s" and not "firing 20h 47m data so far".
+  An open alert's duration has a track as wide as its text where the row
+  has room (`minmax(8em, max-content)`): a fixed 10em held "firing 5s"
+  and not "firing 20h 47m data so far". Where the row has no room, the
+  duration wraps and the name keeps 10em: taken to one line, the widest
+  duration left a name 9 px, one character a line.
   The open alerts, the series and the episodes are each one grid whose
   rows take its columns (`subgrid`), so a state, a time with its zone or
   a duration gets a column as wide as its widest cell and still lines up
