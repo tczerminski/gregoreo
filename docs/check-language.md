@@ -863,9 +863,10 @@ is the wrong type in a source as in canonical bytes (GRG0103).
    The stages are global, so the two changes also decide which later
    stages run. For bytes that are valid but not canonical the validator
    stops at GRG0107 and reports no warning, while the compiler goes on
-   and reports the warnings of the value. For a source too large as it
-   is written, the validator stops at the first stage, while the
-   compiler goes on to the other stages. Neither is a disagreement.
+   and reports the warnings of the value. For a source too large, as
+   it is written or once compiled, the validator stops at the first
+   stage, while the compiler goes on to the stages after it and may
+   report another definition's error. None of these is a disagreement.
 2. When the compiler accepts `S`, the bytes it produces MUST be accepted
    by the canonical validator, with the same warnings.
 
@@ -4130,10 +4131,9 @@ A check that reads a check the config does not have:
 }
 ```
 
-The same mistake inside a join. The graph stage runs before the kinds
-stage (Section 13.4): the `decision` node names no check, so it has no
-key schema and no clock, and the join above it is never asked whether
-its sides fit. The config has exactly one diagnostic:
+The same mistake inside a join. The graph stage reports GRG0401, so
+the kinds stage does not run (Section 13.4): the join is never asked
+whether its sides fit. The config has exactly one diagnostic:
 
 <!-- case: refuse-unknown-check-inside-join; requires: canonical-form, select, sum, decision, ratio -->
 ```refuse
@@ -4398,6 +4398,98 @@ stage): the config has exactly one diagnostic, at the inner join.
   ],
   "code": "GRG0303",
   "pointer": "/1/input/numerator"
+}
+```
+
+A check that reads a check whose kinds do not fit. `error_share` is the
+definition of `refuse-join-side-not-on-key`, with its GRG0302. The
+second definition reads it through `decision`, with the right version
+(`0404ec040f2ef698`, the hash of the first definition's canonical bytes), so
+the graph stage is clean. In the kinds stage the `decision` node has
+no key schema and no clock to take from a definition that has none
+settled: it is not checked, and neither is the join above it (Section
+13.4). The config has exactly one diagnostic, the first definition's:
+
+<!-- case: refuse-reads-check-with-kind-error; requires: canonical-form, select, sum, decision, ratio -->
+```refuse
+{
+  "definitions": [
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "error_share",
+      "input": {
+        "op": "ratio",
+        "version": 1,
+        "numerator": {
+          "op": "select",
+          "version": 1,
+          "matcher": {
+            "__name__": "errors"
+          }
+        },
+        "denominator": {
+          "op": "sum",
+          "version": 1,
+          "input": {
+            "op": "select",
+            "version": 1,
+            "matcher": {
+              "__name__": "requests"
+            }
+          },
+          "by": [
+            "service"
+          ],
+          "stale_after": 60000
+        },
+        "on": [
+          "service"
+        ]
+      },
+      "direction": "above",
+      "threshold": 0.5,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    },
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "error_share_per_cpu",
+      "input": {
+        "op": "ratio",
+        "version": 1,
+        "numerator": {
+          "op": "decision",
+          "version": 1,
+          "check": "error_share",
+          "check_version": "0404ec040f2ef698"
+        },
+        "denominator": {
+          "op": "sum",
+          "version": 1,
+          "input": {
+            "op": "select",
+            "version": 1,
+            "matcher": {
+              "__name__": "cpu_count"
+            }
+          },
+          "by": [],
+          "stale_after": 60000
+        },
+        "on": []
+      },
+      "direction": "above",
+      "threshold": 0.5,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    }
+  ],
+  "code": "GRG0302",
+  "pointer": "/0/input/numerator"
 }
 ```
 
@@ -5073,10 +5165,10 @@ The corpus at this draft:
 | planned marble diagrams | 21 |
 | step tables | 9 |
 | canonical trees | 19 |
-| refusals | 31 |
+| refusals | 32 |
 | warnings | 3 |
 | compiler sources | 5 |
-| all | 99 |
+| all | 100 |
 
 ### 18.3. Marble diagrams
 
@@ -6117,13 +6209,11 @@ much of the language changes if the answer is different.
   compiler's output, not on the source, so a source with much whitespace
   is not refused for it. A limit on the size of a source is then the
   compiler's own.
-- **Open: which stages the compiler leaves out.** This draft: only the
-  canonical-bytes stage, so the compiler reports warnings, and the
-  warning cases are cases of the compiler too (Sections 7.6, 18.5). The
-  other reading: the warnings stage is left out as well, and warnings
-  are reported by the canonical validator alone; then Section 18.5 runs
-  the warning cases on the validator only, and "with the same warnings"
-  leaves Section 7.6.
+- **Decided** (2026-12-16): the one stage the compiler leaves out is
+  the canonical-bytes stage. It runs the warnings stage, so the compiler
+  reports warnings, and the warning cases are cases of the compiler too
+  (Sections 7.6, 18.5). The other reading, the warnings stage left
+  out as well, would take the warning cases away from the compiler.
 - **What it changes.** Sections 7.6, 18.1 and 18.5.
 
 ## Appendix B: Rationale
