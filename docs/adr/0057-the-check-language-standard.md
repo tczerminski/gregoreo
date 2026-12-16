@@ -263,3 +263,10 @@ Decided with it:
 - **Bytes and sources are UTF-8 with no byte order mark.** A JSON
   library that guesses the encoding (Python's reads UTF-16) would accept
   what another refuses.
+- **No stage reads what a later stage establishes.** The graph of checks
+  (a name defined twice, a reference to nothing, a cycle, a stale
+  version) is validated before key schemas and clocks, because a node
+  that reads another check takes both from it. Within the stage of key
+  schemas and clocks, a node above one that failed, or reading a check
+  that failed, is not checked: it would need a schema or a clock that
+  does not exist, and each implementation would invent its own.

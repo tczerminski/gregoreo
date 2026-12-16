@@ -801,8 +801,8 @@ outside it. The canonical validator works in this order:
    UTF-32, which is not valid UTF-8 JSON. An implementation MUST NOT let
    a JSON library guess the encoding or skip a mark. Bytes that are not
    JSON are refused (GRG0100); so are a key twice in one object, a lone
-   surrogate in a string, and a number token that is too long, or whose value is not
-   finite (`NaN`, `Infinity`, or a token that overflows, such as
+   surrogate in a string, and a number token that is too long, or whose
+   value is not finite (`NaN`, `Infinity`, or a token that overflows, such as
    `1e999`), or that has a digit other than `0` and the value zero
    (`1e-999`).
 2. It validates the value by every rule of this document, with the same
@@ -830,7 +830,8 @@ What the front end hands on is the **source form** of a definition: any
 JSON text (RFC 8259) whose value is a definition, with nothing left
 out, in UTF-8 with no byte order mark, as canonical bytes are (Section
 7.5; anything else is GRG0100). The part of the compiler this document
-specifies, and the corpus tests, starts there; "the compiler" below is that part.
+specifies, and the corpus tests, starts there; "the compiler" below is
+that part.
 
 The compiler **normalizes the spelling** of a source, and nothing else.
 Exactly these four things differ between a source and the canonical
@@ -851,11 +852,20 @@ is the wrong type in a source as in canonical bytes (GRG0103).
 
 **Agreement.** For every source `S`:
 
-1. The diagnostics of the compiler for `S` are those of the canonical
-   validator for the bytes of `S` (the same codes, severities and
-   pointers), with two differences: the compiler never reports GRG0107,
-   since spelling is what it is there to change; and it applies the size
-   limit (GRG0504) to the canonical bytes it would produce, not to `S`.
+1. The diagnostics of the compiler for `S` are the set the canonical
+   validator computes for the bytes of `S` (the same codes, severities
+   and pointers) by the stages of Section 13.4, run with two changes:
+   the canonical-bytes stage (GRG0107) is left out, since spelling is
+   what the compiler is there to change; and the size limit (GRG0504)
+   is not measured on `S` in the first stage but, in the place of the
+   stage left out, on the canonical bytes the compiler would produce.
+
+   The stages are global, so the two changes also decide which later
+   stages run. For bytes that are valid but not canonical the validator
+   stops at GRG0107 and reports no warning, while the compiler goes on
+   and reports the warnings of the value. For a source too large as it
+   is written, the validator stops at the first stage, while the
+   compiler goes on to the other stages. Neither is a disagreement.
 2. When the compiler accepts `S`, the bytes it produces MUST be accepted
    by the canonical validator, with the same warnings.
 
@@ -3429,7 +3439,10 @@ refused is not called a reference to nothing.
    (size), GRG0505 (nesting, Section 12.1), GRG0100 (the encoding, then
    everything else GRG0100 names). The first that applies is the only
    diagnostic of that definition.
-2. **Structure.** GRG0501 and GRG0502, counted while reading.
+2. **Structure.** GRG0501 and GRG0502, counted while reading. What is
+   counted is told by position alone, since no object's shape is known
+   yet: a node is an object that is the value of a member `input`,
+   `numerator` or `denominator` of the definition or of a node.
 3. **Shape, object by object,** from the top, in two parts.
    - **What the object is.** A definition is told by `type` and then
      `semantics`; a node by `op` and then `version`. They are checked
@@ -3451,16 +3464,36 @@ refused is not called a reference to nothing.
    inside it is validated. The objects beside it are.
 4. **Values.** GRG0202 to GRG0207 for the members of every object, all
    that apply.
-5. **Kinds.** GRG0301, GRG0302 and GRG0303 for every node, and GRG0301
-   for the `independent_by` of every definition (which is not a node).
-6. **The graph,** over the whole config: GRG0404; GRG0401 for a
+5. **The graph,** over the whole config: GRG0404; GRG0401 for a
    reference to a name the config lacks; GRG0402 once for each cycle;
    GRG0403 for a reference that is neither GRG0401 nor on a cycle. A
    reference on a cycle never has a version that matches (Section 11.2),
    so a cycle is reported as GRG0402 alone. A reference to a name that
    two or more definitions have (GRG0404) has no one target: it gets no
    diagnostic of its own, and it is not an edge of the graph when cycles
-   are looked for.
+   are looked for. This stage needs only names and versions, which the
+   stages before it settled; it needs no key schema and no clock.
+6. **Kinds.** GRG0301, GRG0302 and GRG0303, with key schemas and clocks
+   computed leaves first, the checks in topological order (Section 6.4).
+   The graph stage comes first because a `decision` or a `delivery` node
+   takes its key schema and its clock from the check it names (Section
+   9.11): after that stage, every reference has exactly one target, and
+   no cycle.
+
+   A node with a diagnostic of this stage has no key schema and no
+   clock, and what would need them is **not checked**:
+   - a node is checked only when no node beneath it has a diagnostic of
+     this stage;
+   - the `independent_by` of a definition (which is not a node) is
+     checked only when no node of its tree has one;
+   - a `decision` or a `delivery` node is checked, and has a key schema
+     and a clock, only when the definition it names has no diagnostic of
+     this stage; otherwise it counts as a node with one, though none is
+     reported at it.
+
+   So one mistake of kind gives one diagnostic, at the lowest node where
+   the kinds do not fit, and nothing above it or reading it adds
+   another.
 7. **Cost.** GRG0503.
 8. **Canonical bytes.** GRG0107, for each definition whose bytes are not
    its canonical bytes. The canonical validator only: the compiler has
@@ -3470,9 +3503,19 @@ refused is not called a reference to nothing.
    reported an error. Each warning has a closed list of what triggers it
    (Section 13.6).
 
-Every name the graph stage needs is there when it runs: a definition
-whose `name` is missing or not a string failed stage 3, and one whose
-name is empty or too long failed stage 4.
+**No stage reads what a later stage establishes.** What each needs, and
+where it was settled:
+
+| Stage | Needs | Settled by |
+|---|---|---|
+| 2, structure | which objects are nodes | position alone, stated in the stage |
+| 3, shape | nothing but the object | |
+| 4, values | each object's operator and members | 3 |
+| 5, the graph | every definition's `name`; each reference's `check` and `check_version`; each definition's version, a hash of its value | 3 and 4: a `name` that is missing or not a string failed stage 3, one that is empty or too long failed stage 4 |
+| 6, kinds | each named check's `independent_by` and clock; one target for each reference, and no cycle | 5; within the stage, the guard above |
+| 7, cost | every operator and window | 3 and 4 |
+| 8, canonical bytes | a valid value | 1 to 7 |
+| 9, warnings | a valid config | 1 to 8 |
 
 ### 13.5. Refusals
 
@@ -4087,6 +4130,55 @@ A check that reads a check the config does not have:
 }
 ```
 
+The same mistake inside a join. The graph stage runs before the kinds
+stage (Section 13.4): the `decision` node names no check, so it has no
+key schema and no clock, and the join above it is never asked whether
+its sides fit. The config has exactly one diagnostic:
+
+<!-- case: refuse-unknown-check-inside-join; requires: canonical-form, select, sum, decision, ratio -->
+```refuse
+{
+  "definitions": [
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "hot_per_cpu",
+      "input": {
+        "op": "ratio",
+        "version": 1,
+        "numerator": {
+          "op": "decision",
+          "version": 1,
+          "check": "cpu_hot",
+          "check_version": "0000000000000000"
+        },
+        "denominator": {
+          "op": "sum",
+          "version": 1,
+          "input": {
+            "op": "select",
+            "version": 1,
+            "matcher": {
+              "__name__": "cpu_count"
+            }
+          },
+          "by": [],
+          "stale_after": 60000
+        },
+        "on": []
+      },
+      "direction": "above",
+      "threshold": 0.5,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    }
+  ],
+  "code": "GRG0401",
+  "pointer": "/0/input/numerator/check"
+}
+```
+
 A check that reads itself:
 
 <!-- case: refuse-check-reads-itself; requires: canonical-form, decision -->
@@ -4222,6 +4314,90 @@ the key `[]`, so only the clocks differ:
   ],
   "code": "GRG0303",
   "pointer": "/1/input"
+}
+```
+
+One join inside another. The inner join's sides are on two clocks, so
+it has no clock of its own. The outer join, which would need one to
+compare with its other side, is not checked (Section 13.4, the kinds
+stage): the config has exactly one diagnostic, at the inner join.
+
+<!-- case: refuse-nested-join-across-clocks; requires: canonical-form, select, sum, delivery, ratio -->
+```refuse
+{
+  "definitions": [
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "cpu_hot",
+      "input": {
+        "op": "select",
+        "version": 1,
+        "matcher": {
+          "__name__": "cpu_usage"
+        }
+      },
+      "direction": "above",
+      "threshold": 0.9,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    },
+    {
+      "type": "threshold",
+      "semantics": 1,
+      "name": "wait_per_cpu_per_host",
+      "input": {
+        "op": "ratio",
+        "version": 1,
+        "numerator": {
+          "op": "ratio",
+          "version": 1,
+          "numerator": {
+            "op": "delivery",
+            "version": 1,
+            "check": "cpu_hot",
+            "check_version": "d988008189fba5c4"
+          },
+          "denominator": {
+            "op": "sum",
+            "version": 1,
+            "input": {
+              "op": "select",
+              "version": 1,
+              "matcher": {
+                "__name__": "cpu_count"
+              }
+            },
+            "by": [],
+            "stale_after": 60000
+          },
+          "on": []
+        },
+        "denominator": {
+          "op": "sum",
+          "version": 1,
+          "input": {
+            "op": "select",
+            "version": 1,
+            "matcher": {
+              "__name__": "host_count"
+            }
+          },
+          "by": [],
+          "stale_after": 60000
+        },
+        "on": []
+      },
+      "direction": "above",
+      "threshold": 1.0,
+      "debounce": null,
+      "resolve_debounce": null,
+      "max_gap": null
+    }
+  ],
+  "code": "GRG0303",
+  "pointer": "/1/input/numerator"
 }
 ```
 
@@ -4897,10 +5073,10 @@ The corpus at this draft:
 | planned marble diagrams | 21 |
 | step tables | 9 |
 | canonical trees | 19 |
-| refusals | 29 |
+| refusals | 31 |
 | warnings | 3 |
 | compiler sources | 5 |
-| all | 97 |
+| all | 99 |
 
 ### 18.3. Marble diagrams
 
@@ -5191,8 +5367,9 @@ page cannot hold:
 - **Agreement**: over a shared corpus of sources, generated and
   hostile, the compiler and the canonical validator agree as Section 7.6
   requires: every output of the compiler is accepted by the validator,
-  and their diagnostics for one input differ only by GRG0107 and by
-  where GRG0504 is measured. The Python reference and the Rust port
+  and the compiler's diagnostics for an input are the validator's
+  stages run without the canonical-bytes stage and with GRG0504
+  measured on the output. The Python reference and the Rust port
   agree on Section 14.4.
 - **The front end**: what a config file or a template leaves out or
   spells in its own way (Section 21) is tested by the compiler's own
@@ -5895,6 +6072,11 @@ much of the language changes if the answer is different.
   costs a cell of state per alert outside any tree.
 - A reference to a name defined twice gets no diagnostic beyond the
   GRG0404 (Section 13.4).
+- In the kinds stage, a `decision` or `delivery` node that names a
+  definition with a diagnostic of that stage is not checked, and nothing
+  above it is (Section 13.4).
+- In the structure stage, a node is told by its position (the value of
+  `input`, `numerator` or `denominator`), before any shape is known.
 - The order of the three checks on bytes: size, nesting, then encoding
   and JSON, so bytes in UTF-16 nested too deep by the byte count are
   GRG0505 (Section 13.4).
@@ -5935,6 +6117,13 @@ much of the language changes if the answer is different.
   compiler's output, not on the source, so a source with much whitespace
   is not refused for it. A limit on the size of a source is then the
   compiler's own.
+- **Open: which stages the compiler leaves out.** This draft: only the
+  canonical-bytes stage, so the compiler reports warnings, and the
+  warning cases are cases of the compiler too (Sections 7.6, 18.5). The
+  other reading: the warnings stage is left out as well, and warnings
+  are reported by the canonical validator alone; then Section 18.5 runs
+  the warning cases on the validator only, and "with the same warnings"
+  leaves Section 7.6.
 - **What it changes.** Sections 7.6, 18.1 and 18.5.
 
 ## Appendix B: Rationale
