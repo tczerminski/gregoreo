@@ -71,7 +71,7 @@ import pytest
 from gregoreo import open_live_shard
 from gregoreo.application.page_parts import alert_href
 from gregoreo.infrastructure.query_http import Reply, respond
-from tests.board_store import D, E, Pager, board_config, board_store, minute, patient, slow
+from tests.board_store import LONG, D, E, Pager, board_config, board_store, minute, patient, slow
 from tests.board_tools import tree
 from tests.explain_store import WALL, NanBuggy, hot, warm
 from tests.stores import open_disk_store
@@ -159,12 +159,19 @@ LATER = 400 * 86_400_000
 """How long after the board's story the varied rows' samples come, ms."""
 
 
+LONG_VALUE = 0.1 + 0.2
+"""The long label's late value: its repr, `0.30000000000000004`, is the
+longest a float's says, so its readout's value and moment (with the day:
+nanny's chart spans the 400 days) take more than a phone's line."""
+
+
 def vary(data: Path, written: dict) -> None:
     """The board, with rows whose texts differ in width: 400 days after its
     story host e reports once more (still OK), so every series that changed
     long ago is `400d 0h data` old and every open episode `firing 400d 0h
     data so far`, while host d fires 45 s before that (`45s data`, `firing
-    45s data so far`). On the board alone every series row said the same
+    45s data so far`) and the long label reports `0.30000000000000004` 30 s
+    before it. On the board alone every series row said the same
     words, so columns sized per row lined up by chance; with these a
     column sized to its own row's text moves, and a fixed em width runs
     over. The store is opened again as `ingest` reopens it, the pager
@@ -175,7 +182,12 @@ def vary(data: Path, written: dict) -> None:
     clock = iter(range(WALL + 20_000_000, WALL + 30_000_000, 1_000))
     checks = [hot(), warm(), NanBuggy(), slow(), patient(), minute()]
     with open_disk_store(data, checks, pager, lambda: next(clock)) as store:
-        for labels, at, value in ((D, last + LATER - 45_000, 0.99), (E, last + LATER, 0.2)):
+        late = (
+            (D, last + LATER - 45_000, 0.99),
+            (LONG, last + LATER - 30_000, LONG_VALUE),
+            (E, last + LATER, 0.2),
+        )
+        for labels, at, value in late:
             store.append(labels, at, value)
             written[labels["host"]].append((at, value))
 
@@ -528,14 +540,16 @@ def expected_words(run, m, chart, t, zone) -> list[str]:
 
 def said(label: dict | None, word: str) -> bool:
     """`word` stands whole in the label: in its text, its lines (`tspan`s)
-    read apart (a line's end is a word's end), or read on (a long selector
-    wrapped across lines)."""
+    read apart (a line's end is a word's end), read on (a long selector
+    wrapped across lines) or read on across a space (a moment wrapped
+    between its words)."""
     if label is None:
         return False
     left = r"(?<![\w.])" if re.match(r"[\w.]", word) else ""
     right = r"(?![\w])" if re.search(r"\w$", word) else ""
     pattern = re.compile(left + re.escape(word) + right)
-    texts = [label["text"], "\n".join(label["lines"]), "".join(label["lines"])]
+    lines = label["lines"]
+    texts = [label["text"], "\n".join(lines), "".join(lines), " ".join(lines)]
     return any(pattern.search(text) for text in texts)
 
 
@@ -661,3 +675,146 @@ def test_the_corner_readout_is_gone_and_leaving_hides_the_point(run):
         if chart["leave"]["dot"] is not None or chart["leave"]["label"] is not None:
             found.append((*where, "still shown after pointerleave", chart["leave"]))
     assert not found, "\n".join(map(str, found[:40]))
+
+
+def _crosses(a: list[float], b: list[float]) -> bool:
+    """Two boxes [left, top, right, bottom] share more than half a px each way."""
+    return min(a[2], b[2]) - max(a[0], b[0]) > 0.5 and min(a[3], b[3]) - max(a[1], b[1]) > 0.5
+
+
+def _within(inner: list[float], outer: list[float]) -> bool:
+    return (
+        inner[0] >= outer[0] - 0.5
+        and inner[1] >= outer[1] - 0.5
+        and inner[2] <= outer[2] + 0.5
+        and inner[3] <= outer[3] + 0.5
+    )
+
+
+def test_the_label_lies_on_a_backing_inside_the_plot_over_no_other_text(run):
+    """On a phone the label was written over the y axis' `0.9`, the
+    threshold's `> 0.9` and a decision's `RESOLVED`, each glyph haloed, the
+    two texts one smear. The label sits on a backing in the panel's colour
+    (`[data-readout-backing]`, holding its text), and the two lie inside
+    the plot (its gridlines across, its crosshair down), clear of every
+    other text the chart shows (its ticks, the threshold's label, the
+    decisions' words) and of its own dot: at every width, in every view,
+    at an ordinary point, a decision's, the right edge and the top."""
+    found, seen = [], 0
+    for m, chart in readouts(run):
+        for h in chart["hovers"]:
+            where = (m["path"], m["zone"], m["width"], h["t"])
+            if h["label"] is None or h["backing"] is None:
+                found.append((*where, "no label" if h["label"] is None else "no backing"))
+                continue
+            label, backing = h["label"]["rect"], h["backing"]["rect"]
+            if h["backing"]["fill"] != h["panel"]:
+                found.append((*where, "backing", h["backing"]["fill"], "panel", h["panel"]))
+            if not _within(label, backing):
+                found.append((*where, "label", label, "outside its backing", backing))
+            if not _within(backing, h["plot"]):
+                found.append((*where, "backing", backing, "outside the plot", h["plot"]))
+            for other in h["others"]:
+                if _crosses(backing, other["rect"]):
+                    found.append((*where, "over", repr(other["text"]), other["rect"], backing))
+            if h["dot"] is not None and _crosses(backing, h["dot"]["rect"]):
+                found.append((*where, "backing", backing, "covers its dot", h["dot"]["rect"]))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
+
+
+def test_a_point_with_no_decision_says_no_decision(run):
+    """Only a decision's point says a transition: every other point's label
+    is its series and its value with its moment, nothing after (a label
+    that said the chart's first decision at every point stated a decision
+    the point never had). Where each fits its line (from 1440 px, a short
+    selector), that is exactly two lines."""
+    found, seen = [], 0
+    for m, chart in readouts(run):
+        for h in chart["hovers"]:
+            words = expected_words(run, m, chart, h["t"], zone_of(m["zone"]))
+            if len(words) > 3:
+                continue
+            where = (m["path"], m["zone"], m["width"], h["t"])
+            if h["label"] is None:
+                found.append((*where, "no label"))
+                continue
+            text, lines = h["label"]["text"], [x for x in h["label"]["lines"] if x.strip()]
+            if "→" in text or re.search(r"\bLSN\b", text) or not text.rstrip().endswith("data"):
+                found.append((*where, "says a decision", text))
+            short = len(words[0]) <= 40
+            if m["width"] >= ONE_LINE_FROM and short and len(lines) != 2:
+                found.append((*where, len(lines), "lines, not 2", lines))
+            seen += 1
+    assert not found, "\n".join(map(str, found[:40]))
+    assert seen
+
+
+def _days(chart, zone) -> int:
+    return len(
+        {
+            datetime.fromtimestamp(ms / 1000, zone).date()
+            for ms in (chart["start"], chart["end"] - 1)
+        }
+    )
+
+
+DAY = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+
+
+def test_a_window_within_one_day_says_no_day(run):
+    """The day is said only where the chart's window spans more than one day
+    in the zone chosen; within one day a label says the time alone (a label
+    that always said the day passed every other test: `HH:MM:SS` reads on
+    after it). Hovered, by keyboard and after a zone switch."""
+    found, within, across = [], 0, 0
+    for m, chart in readouts(run):
+        zone = zone_of(m["zone"])
+        shown = [(h, zone) for h in chart["hovers"]]
+        shown += [(chart["keyboard"]["end"], zone), (chart["keyboard"]["left"], zone)]
+        if chart["switched"] is not None:
+            shown.append((chart["switched"]["after"], zone_of(m["zone"], chart["switched"]["to"])))
+        for h, z in shown:
+            if h["label"] is None:
+                continue
+            one = _days(chart, z) == 1
+            # Its lines read apart: a day wrapped before its time runs on
+            # into it in `textContent` (`2026-01-1610:52:45`).
+            if one == bool(DAY.search(" ".join(h["label"]["lines"]) or h["label"]["text"])):
+                said = "says a day" if one else "says no day"
+                found.append(
+                    (m["path"], m["zone"], m["width"], h["t"], str(z), said, h["label"]["text"])
+                )
+            within += one
+            across += not one
+    assert not found, "\n".join(map(str, found[:40]))
+    assert within and across, (within, across)
+
+
+def test_the_label_wraps_between_words_never_inside_one(run):
+    """A line of the label ends at a space or at ` · `: on a phone the value
+    and the moment with its day (the long label's `0.30000000000000004`
+    on nanny's 400 days) took more than a line, and cutting every n
+    characters wrote `UTC+14:00 d` over `ata`. Only a word longer than a
+    whole line (the 200-character selector) is cut, a line of its pieces
+    each."""
+    found, wrapped = [], 0
+    for m, chart in readouts(run):
+        for h in chart["hovers"]:
+            if h["label"] is None:
+                continue
+            words = expected_words(run, m, chart, h["t"], zone_of(m["zone"]))
+            whole = {piece.strip("()") for word in words for piece in word.split()} | {"·"}
+            lines = [line.split() for line in h["label"]["lines"] if line.strip()]
+            for line in lines:
+                cut = [w for w in line if w.strip("(),") not in whole]
+                long = len(line) == 1 and line[0] in words[0] and len(line[0]) < len(words[0])
+                if cut and not long:
+                    where = (m["path"], m["zone"], m["width"], h["t"])
+                    found.append((*where, "cuts", cut, "in", [" ".join(x) for x in lines]))
+            value_line = next((i for i, x in enumerate(lines) if words[1] in x), None)
+            data_line = next((i for i, x in enumerate(lines) if "data" in x), None)
+            wrapped += value_line is not None and data_line is not None and value_line != data_line
+    assert not found, "\n".join(map(str, found[:40]))
+    assert wrapped, "no value and moment took two lines: this tests no wrap"

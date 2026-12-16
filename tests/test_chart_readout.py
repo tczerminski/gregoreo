@@ -141,3 +141,36 @@ def test_every_vertex_has_its_place_on_the_value_scale(board):  # noqa: F811
                     assert abs(y - want) <= 0.1, (alert["check"], t, samples[t], y, want)
                     vertices += 1
     assert vertices
+
+
+# One way to say a transition.
+
+
+def shown_texts(html: str) -> list[str]:
+    shown = _Shown()
+    shown.feed(html)
+    shown.close()
+    return shown.texts
+
+
+TRANSITION = re.compile(
+    r"\b(OK|PENDING|FIRING|RESOLVING)\s*(->|→)\s*(OK|PENDING|FIRING|RESOLVING)\b"
+)
+
+
+def test_a_transition_is_said_with_one_arrow_everywhere(board):  # noqa: F811
+    """The readout's label says `OK → FIRING`; a marker's title, a fact row
+    and every other text say a transition the same way, never `OK ->
+    FIRING`: one name for one thing, its arrow included. Every alert page
+    says at least one transition (its opening)."""
+    found, said = [], set()
+    for path, html in board.by_path.items():
+        for text in shown_texts(html):
+            if "->" in text:
+                found.append((path, text[:120]))
+            if path.startswith("/alerts/") and TRANSITION.search(text):
+                said.add(path)
+    assert not found, "\n".join(map(str, found[:30]))
+    assert said == {p for p in board.by_path if p.startswith("/alerts/")}, (
+        "an alert page says no transition"
+    )

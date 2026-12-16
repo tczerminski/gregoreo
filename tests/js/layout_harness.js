@@ -261,7 +261,9 @@ function measure(slack) {
 // onto the vertex; then the keyboard (End, then ArrowLeft); then the
 // pointer leaves; at the last width, the zone toggle is pressed with a
 // point shown. What is read: the readout's dot (`[data-readout-dot]`) and
-// label (`[data-readout-label]`), where they are drawn, and the label's text.
+// label (`[data-readout-label]`), where they are drawn, and the label's text;
+// its backing (`[data-readout-backing]`) and the panel's colour; the plot's
+// rectangle; and every other text the chart shows, where it is drawn.
 function probeReadout(ts, last) {
   const rect = (el) => {
     const r = el.getBoundingClientRect();
@@ -284,10 +286,26 @@ function probeReadout(ts, last) {
       });
     }
     vertices.sort((a, b) => a.t - b.t);
+    // The plot: across, where its gridlines run; down, where the crosshair
+    // runs (the plot's top to its bottom). Read while a point is shown.
+    const plot = () => {
+      const grid = [...svg.querySelectorAll("line.grid")].map(rect);
+      const cross = rect(svg.querySelector("[data-crosshair]"));
+      return [Math.min(...grid.map((r) => r[0])), cross[1], Math.max(...grid.map((r) => r[2])), cross[3]];
+    };
+    const panel = getComputedStyle(svg.querySelector("rect")).fill;
     const look = () => {
       const dot = svg.querySelector("[data-readout-dot]");
       const label = svg.querySelector("[data-readout-label]");
+      const backing = svg.querySelector("[data-readout-backing]");
+      const others = [...svg.querySelectorAll("text")]
+        .filter((text) => text !== label && shown(text))
+        .map((text) => ({ text: text.textContent.trim(), rect: rect(text) }));
       return {
+        plot: shown(label) ? plot() : null,
+        panel,
+        others,
+        backing: shown(backing) ? { rect: rect(backing), fill: getComputedStyle(backing).fill } : null,
         dot: shown(dot) ? { rect: rect(dot), fill: getComputedStyle(dot).fill } : null,
         label: shown(label)
           ? {

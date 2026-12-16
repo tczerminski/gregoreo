@@ -16,8 +16,9 @@ def test_a_drop_closing_names_the_series_and_why():
         "inputs": [],
         "drop": {"reason": "operator", "note": "gone", "series": {"__name__": "cpu", "h": "a"}},
     }
+    # The transition's arrow is the readout label's, `→`: one way to say it.
     assert words(row) == (
-        'cpu@v1 FIRING -> OK (series_dropped): cpu{h="a"} dropped (operator: gone)'
+        'cpu@v1 FIRING → OK (series_dropped): cpu{h="a"} dropped (operator: gone)'
     )
     assert glyph(row) == ("○", "st-ok")
 
@@ -37,8 +38,8 @@ def test_a_config_change_lists_its_differences_and_its_note():
         },
     }
     assert words(row) == (
-        "config applied: runs nothing; change cpu@v1 -> none; threshold: 0.9 -> 0.8;"
-        " debounce: None -> 5m (absent before); definition after: not recorded (cpu@v2)"
+        "config applied: runs nothing; change cpu@v1 → none; threshold: 0.9 → 0.8;"
+        " debounce: None → 5m (absent before); definition after: not recorded (cpu@v2)"
     )
 
 

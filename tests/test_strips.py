@@ -85,7 +85,8 @@ def test_a_version_change_is_two_bands_with_a_marker_old_to_new(data):
     ]
     assert bands[0][1] == "url(#hatch-unknown)"  # not recorded: hatched
     assert bands[1][1].startswith("#")  # a neutral hue
-    assert f"▲ @{hot().version[:8]}-&gt;@{hot(0.8).version[:8]}" in drawn
+    # One arrow on every page, the readout's: `→`, never `->`.
+    assert f"▲ @{hot().version[:8]}→@{hot(0.8).version[:8]}" in drawn
     assert "definition not recorded" in drawn
     states = assert_every_state_segment_has_text(drawn)
     assert [s["class"] for s in states] == ["seg s-ok", "seg s-firing", "seg s-ok"]
@@ -401,7 +402,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two():
         ("ok", 500, 1_000),
     ]
     drawn = episode_strip(found, 0, 1_000, 800)
-    assert "HA leader a -&gt; b (context)" in drawn
+    assert "HA leader a → b (context)" in drawn
     assert_every_state_segment_has_text(drawn)
 
 
