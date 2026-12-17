@@ -733,17 +733,63 @@ function cdp(url) {
   };
 }
 
-async function port(profile, chrome) {
+// How long Chrome may take to write its DevTools port. 15 s (300 polls of
+// 50 ms) failed the js job of PR #20's CI run 50134075948, first attempt:
+// the job's first Chrome (tests/test_check_page_layout.py, the first test to
+// lay a page out) wrote no port within 15 s, and the next test's Chrome, in
+// the same job, started and passed about 4 s later. Why the first was slow
+// is not known: its stderr was thrown away, which is why it is kept now
+// (`launch`). Options were a retry (a second Chrome, hiding what the first
+// one said), a warm-up launch before the tests (a fixture every layout test
+// would wait on) or an honest bound (this): a minute, four times what
+// failed, which costs nothing while Chrome starts as it usually does and a
+// minute, once, when it does not, with what it said in the error.
+const PORT_BOUND_MS = 60000;
+const POLL_MS = 50;
+// The tail of Chrome's stderr an error carries: what it said last.
+const SAID_BYTES = 4096;
+
+// Chrome started with its stderr kept (its last SAID_BYTES, as `said`): the
+// error of a Chrome that never opens its port says what Chrome said. Its
+// stdout is not read: headless Chrome writes the DevTools URL there, which
+// `port` reads from the profile instead.
+function launch(binary, args) {
+  const child = spawn(binary, args, { stdio: ["ignore", "ignore", "pipe"] });
+  child.said = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => {
+    child.said = (child.said + chunk).slice(-SAID_BYTES);
+  });
+  child.closed = new Promise((resolve) => child.once("close", resolve));
+  return child;
+}
+
+function diagnosis(what, chrome) {
+  const how =
+    chrome.exitCode !== null
+      ? `exit code ${chrome.exitCode}`
+      : chrome.signalCode !== null
+        ? `killed by ${chrome.signalCode}`
+        : "still running";
+  return `${what} (${how}); its stderr:\n${chrome.said.trim() || "(nothing)"}`;
+}
+
+async function port(profile, chrome, bound = PORT_BOUND_MS) {
   const file = path.join(profile, "DevToolsActivePort");
-  for (let i = 0; i < 300; i++) {
-    if (chrome.exitCode !== null) throw new Error(`Chrome exited: ${chrome.exitCode}`);
+  const deadline = Date.now() + bound;
+  while (Date.now() < deadline) {
+    if (chrome.exitCode !== null || chrome.signalCode !== null) {
+      // Its stderr may still be in the pipe as it exits: read to its end.
+      await Promise.race([chrome.closed, new Promise((resolve) => setTimeout(resolve, 1000))]);
+      throw new Error(diagnosis("Chrome exited before it opened its DevTools port", chrome));
+    }
     if (fs.existsSync(file)) {
       const [number, at] = fs.readFileSync(file, "utf8").split("\n");
       if (at) return `ws://127.0.0.1:${number}${at}`;
     }
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   }
-  throw new Error("Chrome never opened its DevTools port");
+  throw new Error(diagnosis(`Chrome never opened its DevTools port in ${bound} ms`, chrome));
 }
 
 // The "older facts" button pressed as a reader presses it: the ids of the
@@ -780,7 +826,7 @@ function pressOlder() {
 async function main() {
   const input = JSON.parse(fs.readFileSync(0, "utf8"));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "gregoreo-layout-"));
-  const chrome = spawn(
+  const chrome = launch(
     input.chrome,
     [
       "--headless=new",
@@ -793,7 +839,6 @@ async function main() {
       "--font-render-hinting=none",
       "about:blank",
     ],
-    { stdio: "ignore" },
   );
   const out = [];
   try {
@@ -917,7 +962,13 @@ async function main() {
   process.stdout.write(JSON.stringify(out));
 }
 
-main().catch((error) => {
-  process.stderr.write(String(error && error.stack ? error.stack : error));
-  process.exit(1);
-});
+// Run as a script, it lays pages out; required, it lends `launch` and
+// `port` to tests/test_layout_harness.py, which starts a fake Chrome.
+if (require.main === module) {
+  main().catch((error) => {
+    process.stderr.write(String(error && error.stack ? error.stack : error));
+    process.exit(1);
+  });
+}
+
+module.exports = { launch, port };
