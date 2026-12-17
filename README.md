@@ -137,7 +137,10 @@ and neither is fixed by tuning:
 ## Quick start
 
 Requires Linux, Python 3.14 and [uv](https://docs.astral.sh/uv/): gregoreo
-supports Linux only ([ADR 0052](docs/adr/0052-linux-only.md)). On macOS or
+supports Linux only ([ADR 0052](docs/adr/0052-linux-only.md)). Keep the data directory on
+ext4 ([ADR 0058](docs/adr/0058-ext4-is-the-recommended-filesystem.md)),
+recommended for gregoreo's write pattern: many small synced appends and no
+parallel writes. Nothing checks it. On macOS or
 any other system, `python -m gregoreo` refuses to start, with one line naming
 the container to run it in; with [Docker](https://docs.docker.com/get-docker/),
 replace the last line below with
