@@ -10,9 +10,11 @@ call in turn. It proves our calls, not a filesystem's behaviour (the LazyFS
 job does that).
 """
 
+import contextlib
 import errno
 import os
 import shutil
+from collections import Counter
 
 import pytest
 
@@ -24,6 +26,7 @@ from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.infrastructure.tenant_log import TenantLog, base_of, catalog_name
 from gregoreo.infrastructure.writer import LogFailed, Writer
 from tests.disk_faults import ALLOCATING, CachingOps, for_each_syscall_failure
+from tests.explain_store import Receipts
 from tests.test_retention import Clock
 
 CPU = {"__name__": "cpu"}
@@ -916,6 +919,150 @@ def test_a_deciding_record_and_its_fact_cut_at_any_byte_recover_whole_or_not_at_
             assert _deciding_state(crashed) == state, cut
             assert _tree(crashed) == tree, cut
         shutil.rmtree(crashed)
+
+
+# --- a failed sync at every sync of a deciding history --------------------------
+
+
+class _FailsOneSync(FileOps):
+    """Real calls, but the `at`-th fsync (the WAL's fdatasync) fails with EIO.
+    Every write, truncate and fsync on the descriptor it failed on, until that
+    descriptor is closed (its number may be reused after), is counted in
+    `after`. `syncs` counts every fsync asked for."""
+
+    def __init__(self, at: int) -> None:
+        self.at, self.syncs = at, 0
+        self.poisoned: int | None = None
+        self.after: list[str] = []
+
+    def fsync(self, fd: int) -> None:
+        self.syncs += 1
+        if fd == self.poisoned:
+            self.after.append("fsync")
+        if self.syncs == self.at:
+            self.poisoned = fd
+            raise OSError(errno.EIO, "injected EIO")
+        super().fsync(fd)
+
+    def write(self, fd: int, data: bytes) -> int:
+        if fd == self.poisoned:
+            self.after.append("write")
+        return super().write(fd, data)
+
+    def truncate(self, fd: int, size: int) -> None:
+        if fd == self.poisoned:
+            self.after.append("truncate")
+        super().truncate(fd, size)
+
+    def close(self, fd: int) -> None:
+        if fd == self.poisoned:
+            self.poisoned = None
+        super().close(fd)
+
+
+def _sweep_checks() -> list:
+    from gregoreo.domain.checks import Samples, ThresholdCheck
+
+    return [
+        ThresholdCheck("hot", CPU, 0.9, independent_by=["host"]),
+        ThresholdCheck("slow", CPU, 0.5, Samples(2), Samples(2), independent_by=["host"]),
+    ]
+
+
+# Hosts a and b in turn. hot fires and resolves on a more than once, slow
+# goes to PENDING and back and fires; b is at OK when it is dropped (after
+# the seventh sample), and comes back after the restart.
+_SWEEP_VALUES = [0.95, 0.6, 0.7, 0.2, 0.97, 0.1, 0.1, 0.8, 0.95, 0.3]
+# Small enough that the history rolls its segment: a snapshot is written.
+_SWEEP_SEGMENT_SIZE = 600
+
+
+def _sweep_history(root, ops: FileOps) -> None:
+    """Two runs of the store (a restart between), each appending _SWEEP_VALUES
+    one by one and dropping b once, the notifier up. Raises what the store
+    raises, and makes no call after it: fail-stop is the Writer's, which
+    refuses every batch after a log failure (writer.py). A close after a
+    failure is allowed to fail too, and says nothing more."""
+    t = 0
+    for _ in range(2):
+        os.makedirs(root, exist_ok=True)
+        m = DiskMedium(root, base_of, ops=ops)
+        try:
+            s = _open(
+                m,
+                _sweep_checks(),
+                Receipts(),
+                Clock(1_000),
+                segment_size=_SWEEP_SEGMENT_SIZE,
+                retention=None,
+                ha=None,
+            )
+            try:
+                for i, value in enumerate(_SWEEP_VALUES):
+                    t += 1_000
+                    s.append({**CPU, "host": "ab"[i % 2]}, t, value)
+                    if i == 6:
+                        s.drop_series({"host": "b"}, "retired")
+            finally:
+                with contextlib.suppress(Exception):
+                    s.close()
+        finally:
+            with contextlib.suppress(Exception):
+                m.close()
+
+
+def _sweep_decisions(root) -> tuple[Counter, Counter, int]:
+    """After recovery by a new store: the WAL's recorded decisions and the
+    audit's, each counted by the LSN of the sample that caused them, and the
+    number of segments."""
+    from gregoreo.domain.audit import PhaseEntry, TransitionEntry
+    from gregoreo.domain.checks import AlertChanged, SeriesPhaseChanged
+    from tests.stores import events_from
+
+    with DiskMedium(root, base_of) as m:
+        s = _open(
+            m,
+            _sweep_checks(),
+            Receipts(),
+            Clock(1_000),
+            segment_size=64 << 20,
+            retention=None,
+            ha=None,
+        )
+        try:
+            wal = Counter(
+                r.cause
+                for r in events_from(s._log)
+                if isinstance(r.event, SeriesPhaseChanged | AlertChanged)
+            )
+            audit = Counter(e.lsn for e in s.audit() if isinstance(e, PhaseEntry | TransitionEntry))
+            segments = len(s._log.segments())
+        finally:
+            s.close()
+    return wal, audit, segments
+
+
+def test_a_failed_sync_anywhere_in_a_deciding_history_raises_poisons_and_recovers(tmp_path):
+    """A failed fdatasync at each sync of a history that decides, drops a
+    series, rolls a segment (its snapshot) and restarts (docs/adr/0039): the
+    call that synced raises the EIO, the descriptor it failed on takes no
+    write, truncate or sync after it, and a new store recovers a log whose
+    audit holds exactly the WAL's recorded decisions."""
+    clean = _FailsOneSync(0)
+    _sweep_history(tmp_path / "clean", clean)
+    wal, audit, segments = _sweep_decisions(tmp_path / "clean")
+    assert wal and wal == audit
+    assert segments > 1, "the history never rolled its segment"
+    assert clean.syncs > 20
+    for at in range(1, clean.syncs + 1):
+        root = tmp_path / f"fail-{at}"
+        ops = _FailsOneSync(at)
+        with pytest.raises(OSError) as raised:
+            _sweep_history(root, ops)
+        assert raised.value.errno == errno.EIO, (at, raised.value)
+        assert ops.after == [], (at, ops.after)
+        wal, audit = _sweep_decisions(root)[:2]
+        assert wal == audit, (at, wal - audit, audit - wal)
 
 
 # --- the model itself: CachingOps keeps only what a power cut keeps -------------
