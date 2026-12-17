@@ -50,13 +50,18 @@ as above, on every push to `master` and on pull requests (ADR 0052).
 | --- | --- | --- |
 | The gates: `pytest` with and without the fuzzer, `ruff` | yes, `gates` | `test` job, same image |
 | `-m process` | yes, `dev` | `test` job, same image |
-| The deep profile | yes, `dev` | nightly, `deep` |
-| `-m timelapse` | yes, `dev` | nightly, `timelapse` |
-| `-m js` | no: the image has no node and no Chrome | `js` job |
-| `-m containers`, `-m lazyfs` | no: the image has no container runtime, and the tests run gregoreo in the test process | `containers` and `lazyfs` jobs; the corpus replay in `corpus-replay.yml` |
+| The deep profile | yes, `dev` | nightly, `deep`, same image |
+| `-m timelapse` | yes, `dev` | nightly, `timelapse`, same image |
+| `-m js` | no: the image has no node and no Chrome | `js` job, runner's CPython |
+| `-m containers`, `-m lazyfs` | no: the image has no container runtime, and the tests run gregoreo in the test process | `containers` and `lazyfs` jobs; the corpus replay in `corpus-replay.yml` and nightly's `codec-corpus`; runner's CPython |
 
 The suites marked "no" run on a Linux host that has what they need, or in CI
-only.
+only. The CI jobs that run on the runner's CPython (whatever patch
+ubuntu-latest carries) rather than the image's: `lint` (ruff does not depend
+on CPython's patch, and runs in the image too, as a gate), `js` (node and
+Chrome), `containers`, `lazyfs`, `corpus-replay` and `codec-corpus` (a
+container runtime), and `bench-smoke` (it runs where `bench.yml` measures).
+A failure only one of them shows may come from that difference.
 
 ## How it is tested
 

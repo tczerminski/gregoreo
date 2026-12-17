@@ -41,13 +41,18 @@ x-dev: &dev
   # the same examples as CI did outside one. Unset on a laptop, it stays unset.
   environment:
     - CI
-  # tar skips the host's virtualenv (the image's /opt/venv is used instead),
-  # git data, other worktrees, caches and the benchmarks' downloaded tools and
-  # results (tens of MiB in the main checkout). pipefail makes the first tar's
-  # status count, not only the second's; tar's 1 is accepted, since it means
-  # "file changed as we read it", which a read-only bind mount through a VM
-  # (Podman or Docker Desktop on a Mac) reports on every run while the copy is
-  # whole; 2 is an error, and stops the run before the command.
+  # The copy. find lists the worktree, skipping the host's virtualenv (the
+  # image's /opt/venv is used instead), git data, other worktrees, caches and
+  # the benchmarks' downloaded tools and results (tens of MiB in the main
+  # checkout); tar copies exactly that list; then the copy's own listing must
+  # equal it, or the run stops before the command. tar's exit status is only
+  # printed: it cannot say whether the copy is whole. GNU tar exits 1 both
+  # for "file changed as we read it", which a read-only bind mount through a
+  # VM (Podman or Docker Desktop on a Mac) reports on every run while the
+  # copy is whole, and for "file removed before we read it", which an
+  # unreadable file gets through the same mount while the copy lacks it.
+  # The listings compare names and types, not contents: a file edited while
+  # the copy is made may be copied half old, half new.
   entrypoint:
     - bash
     - -euo
@@ -55,23 +60,32 @@ x-dev: &dev
     - -c
     - |
       rm -rf /work/* /work/.[!.]*
-      status=0
-      tar -C /src --exclude=.venv --exclude=.git --exclude=.worktrees --exclude=.superpowers --exclude=.hypothesis --exclude=.pytest_cache --exclude=.ruff_cache --exclude=.coverage --exclude=__pycache__ --exclude=bench/.tools --exclude=bench/results -cf - . | tar -C /work -xf - || status=$$?
-      if [ "$$status" -gt 1 ]; then echo "copy of the worktree failed: tar exited $$status" >&2; exit "$$status"; fi
+      cd /src
+      find . \( -name .venv -o -name .git -o -name .worktrees -o -name .superpowers -o -name .hypothesis -o -name .pytest_cache -o -name .ruff_cache -o -name .coverage -o -name __pycache__ -o -path ./bench/.tools -o -path ./bench/results \) -prune -o -printf '%y %p\0' | sort -z > /tmp/source.list
+      sed -z 's/^. //' /tmp/source.list | tar --null --no-recursion -T - -cf - | tar -C /work --warning=no-timestamp -xf - || echo "tar exited $$?; the listings decide" >&2
       cd /work
+      find . -printf '%y %p\0' | sort -z > /tmp/copy.list
+      if ! cmp -s /tmp/source.list /tmp/copy.list; then
+        echo "the copy of the worktree differs from it (< worktree, > copy):" >&2
+        diff <(tr '\0' '\n' < /tmp/source.list) <(tr '\0' '\n' < /tmp/copy.list) >&2 || true
+        exit 1
+      fi
       exec "$$@"
     - entrypoint
 
 services:
   gates:
     <<: *dev
-    # The five commands are the ones in AGENTS.md, "Gates"; the copy is fresh,
-    # so the bytecode-clearing line is a no-op here but kept so the list stays
-    # the same as the one run by hand.
+    # First the versions, so a log shows which CPython and uv it gated on.
+    # Then the five commands of AGENTS.md, "Gates"; the copy is fresh, so the
+    # bytecode-clearing line is a no-op here but kept so the list stays the
+    # same as the one run by hand.
     command:
       - bash
       - -euxc
       - |
+        uv run --locked python --version
+        uv --version
         find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
         PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q
         PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q --ignore=tests/test_fuzz_decoders.py

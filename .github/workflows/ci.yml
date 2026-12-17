@@ -13,9 +13,27 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Which CPython each job runs on (docs/adr/0052). `test` runs in the image
+# of compose.yaml, on the laptops' CPython. The others run on the runner's
+# own (whatever patch ubuntu-latest carries), each for a reason:
+# - lint: ruff is a binary that does not depend on CPython's patch, and it
+#   runs in the image too, inside `test`; this job only adds GitHub's
+#   annotations;
+# - js: needs node and Chrome, which the image does not have;
+# - containers and lazyfs: need a container runtime, and the tests run
+#   gregoreo in the test process beside the containers they start;
+# - bench-smoke: runs where bench.yml takes the benchmarks' numbers, so a
+#   benchmark broken on the runner breaks here.
+# The same holds outside this file: corpus-replay.yml and nightly.yml's
+# codec-corpus need a container runtime; nightly's deep and timelapse run in
+# the image.
 jobs:
   lint:
     runs-on: ubuntu-latest
+    # 9 to 22 seconds measured (master runs 49771956661, 50040076323). A job
+    # timeout is in whole minutes, and twice 22 s is under the runner's own
+    # setup noise, so 2.
+    timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -42,9 +60,16 @@ jobs:
     # branch coverage (docs/adr/0024), and ruff. GitHub sets CI=true, which
     # compose passes in and which loads the derandomized Hypothesis profile
     # (tests/conftest.py): the same examples, and so the same coverage, on
-    # every run. The jobs below that need node, Chrome or a container runtime
-    # stay on the runner, which the image does not give them.
+    # every run.
     runs-on: ubuntu-latest
+    # Not yet measured in the image on a runner. Estimated from the job it
+    # replaces: one pytest run and `-m process` took 6:30 and 9:37 on the
+    # runner (master runs 49771956661, 50040076323); the gates run pytest
+    # twice, plus ruff and the image build, so about 22 minutes; twice that
+    # is 45. A job timeout stops a hang from
+    # holding the runner for GitHub's default of 6 hours; the first runs set
+    # the measured figure.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Gates in the container (100% branch coverage)
@@ -140,6 +165,8 @@ jobs:
     # The full benchmarks run only on master (bench.yml); this catches a broken
     # benchmark on the PR that breaks it, in about a minute.
     runs-on: ubuntu-latest
+    # 1:29 and 1:41 measured (the same two master runs); twice is about 4.
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

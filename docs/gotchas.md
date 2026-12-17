@@ -1296,7 +1296,8 @@ test here, and to the Rust port, which is tested against this version.
 - **You might expect:** `uv run pytest` or `uv run python -m gregoreo ingest`
   on a Mac runs as it did before ADR 0052, perhaps with a few failures.
 - **What happens:** `pytest` stops before collecting anything, exit code 2,
-  with one line naming `docker compose --profile dev run --rm gates`; every
+  with one line naming the `gates` service for the whole gate and the `dev`
+  service for one test or a slow suite; every
   `python -m gregoreo` command exits 2 before it opens anything, with one
   line naming the `dev` service. The same on any system but Linux.
 - **Why:** the log's durability rests on Linux's `fdatasync`, and no other
@@ -1324,15 +1325,34 @@ test here, and to the Rust port, which is tested against this version.
   on the image built before the bump, and passed on the old CPython.
 - **Where:** `compose.yaml`, `Dockerfile`.
 
-### The container prints "tar: .: file changed as we read it"
+### The container's copy step can print tar errors and still go on
 
 - **What happens:** each run copies the read-only worktree into the
   container with `tar | tar`. Through a VM's bind mount (Podman or Docker
-  Desktop on a Mac) the first tar reports a file changed while it read it,
-  prints this line and exits 1, on every run, while the copy is whole.
-- **What to do:** nothing. The copy accepts tar's status 1 and stops the run
-  on 2, a real error, before the command starts.
+  Desktop on a Mac) tar may print `file changed as we read it` and exit 1 on
+  every run, while the copy is whole. The run prints `tar exited N; the
+  listings decide` and goes on.
+- **Why tar's status is not trusted:** GNU tar exits 1 for "file changed"
+  and also for "file removed before we read it", which an unreadable file
+  gets through the same mount while the copy lacks it. So the entrypoint
+  compares a listing of the worktree (minus the excludes) with one of the
+  copy, names and types, and stops before the command on any difference,
+  printing it. A mode-000 file in the worktree stops the run.
+- **Limit:** contents are not compared; a file edited during the copy may be
+  copied half old, half new.
 - **Where:** the entrypoint in `compose.yaml`.
+
+### A seam can hide a call that skips the poison check
+
+- **What happened:** the poison tests failed `FileOps.fsync`, the seam, and
+  checked `append`, `read` and `recover` afterwards. `cut_tail`, also a
+  truncate and a sync, never checked the poison, and no test called it on a
+  poisoned handle. A test that fails `os.fdatasync` itself with EIO, and
+  then tries every call, found it.
+- **Rule:** a refusal test tries every public call of the refused object,
+  not the ones the code was written to refuse.
+- **Where:** `WriteAheadLog.cut_tail` in `gregoreo/infrastructure/wal.py`,
+  `tests/test_wal.py`, ADR [0039](adr/0039-the-disk-medium.md) ("fsyncgate").
 
 ### In a container, an orphan needs an init to be reaped
 
