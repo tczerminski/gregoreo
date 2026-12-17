@@ -343,8 +343,9 @@ class ShardView:
                 episode = self._newest.get((name, group))
                 # A version change: the old identity's removal closed it at
                 # this LSN, and the new one announces FIRING. Only a config's
-                # announcement can share a removal's LSN (the audit holds at
-                # most one fact per LSN), so the LSN says it.
+                # announcement can share a removal's LSN (a sample's LSN holds
+                # lifecycle edges and transitions, never a removal), so the
+                # LSN says it.
                 if episode is None or not (
                     episode.closed_by == "removed" and episode.closing_lsn == entry.lsn
                 ):
@@ -574,7 +575,8 @@ class ShardView:
     def _page(self, before: int | None, limit: int) -> list[_Placed]:
         # The cursor is a SOURCE_LSN, which every entry carries and a page can
         # hand on, not an offset, which the entries don't. It is exact: the
-        # timeline holds facts only, and the audit at most one fact per LSN,
+        # timeline holds facts only, and a sample's LSN carries a PhaseEntry
+        # and a TransitionEntry per identity, neither placed on the timeline,
         # so no two timeline entries share one and a page never splits one.
         # Entries are in LSN order (the audit's), so the cut is a bisection.
         end = len(self._timeline)

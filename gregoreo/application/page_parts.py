@@ -157,7 +157,9 @@ def pager(name: str, rows: int, number: int, href: str, section: str) -> str:
 def fact_id(lsn: int, index: int = 0) -> str:
     """A fact row's id: `f-<lsn>-<index>`, its record's LSN and its place in
     that record (the audit's `position.index`). A link to "the fact at an
-    LSN" (a banner's, a card's) takes index 0, its record's first fact.
+    LSN" (a banner's, a card's) takes index 0, its record's first entry,
+    which is a fact where the record is a config's or a quarantine's; a sample
+    write's index 0 may be a lifecycle edge (PhaseEntry), which has no row.
 
     Why the index: one record may hold several facts (a config change
     writes the new version's `config_applied` and the old one's

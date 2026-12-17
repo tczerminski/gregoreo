@@ -95,7 +95,7 @@ from typing import Literal, Protocol
 from gregoreo.application.chart import SeriesLog, episode_chart, lead_window
 from gregoreo.application.evidence import check, evidence, shard, timeline
 from gregoreo.application.explorer import Explorer
-from gregoreo.application.facts import Json, fact
+from gregoreo.application.facts import NOT_FACT_ROWS, Json, fact
 from gregoreo.domain.audit import AuditEntry
 from gregoreo.domain.episodes import Position as Place
 from gregoreo.domain.shard_view import ShardView
@@ -198,8 +198,14 @@ def _line(answer: Json) -> str:
 
 
 def delta_text(view: ShardView, rows: Sequence[Row]) -> str:
-    """The folded entries as fact rows (facts.py), one JSON object per line."""
-    return "\n".join(_line(fact(entry, Place(*position))) for position, entry in rows)
+    """The folded entries as fact rows (facts.py), one JSON object per line.
+    Entries that are no fact row (NOT_FACT_ROWS) are skipped, so a write of
+    those alone is an empty delta."""
+    return "\n".join(
+        _line(fact(entry, Place(*position)))
+        for position, entry in rows
+        if type(entry) not in NOT_FACT_ROWS
+    )
 
 
 def reset_text(view: ShardView) -> str:
