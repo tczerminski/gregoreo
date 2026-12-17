@@ -1040,6 +1040,8 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
   one OKLCH lightness and chroma (the version hues theirs). A hex tuned by
   eye fails it, and a new semantic hue starts at L 0.76, C 0.12 at its own
   hue. firing's red is softer than before (C 0.12, was 0.18) for this.
+  A colour written in a shard.css rule outside `:root` fails too, a
+  banner's ground included: it is a token, a tint of its state's hue.
 - **Why:** so no meaning is louder than another by accident.
 - **Where:** `gregoreo/application/svg_parts.py` (its derivation table),
   ADR 0061.

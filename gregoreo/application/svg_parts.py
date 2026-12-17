@@ -87,6 +87,15 @@ import html
 # - The definition versions' hues (NEUTRAL_HUES) share theirs too, lighter
 #   and softer (L 0.80, C 0.10), so a version band never reads as a state,
 #   as information or as a link.
+# - A banner's ground and border are tints of its state's hue (its accent,
+#   the left border: a problem's orange, a quarantine's yellow) at a
+#   neutral's lightness and chroma: a dark surface leaning toward its
+#   state, never a second orange or yellow. All grounds share L 0.245 and
+#   C 0.03 (just above a panel, the earlier banners' 0.246), all borders
+#   L 0.40 and C 0.06 (between the grid and muted). On a ground the text is
+#   10.9:1, the accent 7.4:1 and muted text 4.7:1, all AA, so the
+#   quarantine banner no longer needs its time and error in the text's
+#   colour (muted was 4.34:1 on its earlier, hand-picked ground).
 #
 # The tolerances (tests/test_palette.py): equal L within two JNDs (0.04),
 # equal C within one and a half (0.03), the neutrals' hues within 10°;
@@ -116,6 +125,10 @@ import html
 # version 1    0.80  0.10  264.2   #9dbdff   0.799 0.101 264.3
 # version 2    0.80  0.10  299.5   #c7aff5   0.799 0.100 299.9
 # version 3    0.80  0.10  330     #e3a6dd   0.800 0.101 329.9
+# PROBLEM_GROUND      0.245 0.03 50.6  #2c1c13  0.244 0.030  50.2
+# PROBLEM_BORDER      0.40  0.06 50.6  #623e29  0.401 0.060  50.6
+# QUARANTINED_GROUND  0.245 0.03 75.4  #291e10  0.244 0.030  72.4
+# QUARANTINED_BORDER  0.40  0.06 75.4  #5a4320  0.400 0.060  76.1
 #
 # The neutrals keep the lightness and chroma they had before the rule (only
 # their hue was set to 270); the hues are the earlier colours' own, and the
@@ -146,6 +159,15 @@ INFO = "#8ab0fe"
 chart's note, the chart's series. Yellow means a quarantine only."""
 LINK = "#5bbdf3"
 """A link, and the focus ring."""
+PROBLEM_GROUND = "#2c1c13"
+"""A banner's ground (a failing delivery's, an unreadable log's): every banner
+but a quarantine's."""
+PROBLEM_BORDER = "#623e29"
+"""A problem banner's border, its accent (PROBLEM) on the left."""
+QUARANTINED_GROUND = "#291e10"
+"""A quarantine banner's ground."""
+QUARANTINED_BORDER = "#5a4320"
+"""A quarantine banner's border, its accent (YELLOW) on the left."""
 
 STATE_COLOURS: dict[str, str] = {
     "ok": GREEN,

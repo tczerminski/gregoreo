@@ -110,11 +110,19 @@ and one colour has one name. The values are derived by a rule, in OKLCH
   six fit in sRGB, each keeping its earlier hue;
 - the definition versions' hues share theirs, L 0.80 and C 0.10, lighter
   and softer than the semantic ones, so a version band never reads as a
-  state, as information or as a link.
+  state, as information or as a link;
+- a banner's ground and border are tints of its state's hue (its accent:
+  a problem's orange, a quarantine's yellow) at a neutral's lightness and
+  chroma, every ground at L 0.245 and C 0.03, every border at L 0.40 and
+  C 0.06: a dark surface leaning toward its state, never a second orange
+  or yellow. The text, the accent and muted text each meet AA on a ground.
+
+The stylesheet writes no colour outside `:root`: every rule names a
+token, so every colour on the page is one of the palette's.
 
 The tolerances are two JNDs for an equal lightness, one and a half for an
 equal chroma (8-bit rounding and the gamut's edge rule out exact equality),
-and 10° for the neutrals' hue. Contrast is checked after the derivation:
+and 10° for the neutrals' hue and for a tint's hue against its state's. Contrast is checked after the derivation:
 every pair used, badge words on their fills included, meets WCAG AA
 (4.5:1). `svg_parts.py` lists each token's target and measured L, C and h.
 
@@ -130,8 +138,10 @@ every pair used, badge words on their fills included, meets WCAG AA
   theme would be a second ramp under the same rule.
 - If a hue fails AA at the shared lightness, the shared lightness moves,
   for all six.
-- The quarantine's icon stays the sprite's snowflake: an icon is no word,
-  and a new one means vendoring another symbol.
+- A quarantine is drawn with Lucide's `circle-pause` (a check taken out of
+  dispatch, paused) on its badge, its banner and its facts, vendored from
+  lucide-static 1.91.0 as the sprite's other symbols are. The snowflake,
+  the "frozen" metaphor, is dropped from the sprite.
 - ADR 0038 and other earlier ADRs say "frozen" for an alert a quarantine
   holds; read it as `quarantined` (they are records of their time and are
   not rewritten). ADR 0045 is amended in place.

@@ -895,12 +895,16 @@ included; an end with nowhere to go is a `<span aria-disabled="true">`. A page h
 `episodes_page`, `facts_page`, from 1). → [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Palette (`svg_parts`; `--background`, `--panel`, `--grid`, `--muted`,
-`--text`, `--green`, `--red`, `--yellow`, `--problem`, `--info`, `--link`).**
+`--text`, `--green`, `--red`, `--yellow`, `--problem`, `--info`, `--link`,
+`--problem-ground`, `--problem-border`, `--quarantined-ground`,
+`--quarantined-border`).**
 The explorer's colours, one token per meaning, held in `svg_parts.py` and
 carried name for name by shard.css's `:root` (`LINK` is `--link`).
 Derived in OKLCH: the neutrals one hue on a rising lightness ramp, the six
 semantic hues one lightness and one chroma, the definition versions' hues
-(`NEUTRAL_HUES`) likewise; every pair used meets WCAG AA. A state is
+(`NEUTRAL_HUES`) likewise, a banner's ground and border tints of its
+state's hue at a neutral's lightness; every pair used meets WCAG AA, and
+no colour is written in the stylesheet outside `:root`. A state is
 filled where settled, hatched where on its way, a muted outline where past.
 → `application/svg_parts.py`, [ADR 0061](adr/0061-one-word-per-state-one-colour-per-word.md)
 

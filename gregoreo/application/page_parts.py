@@ -9,8 +9,9 @@ Pure functions, dicts in and HTML out, every value through `esc`.
 The rules every part keeps (docs/adr/0045, the status board):
 
 - **A state is colour plus an icon plus a word** (`badge`): firing red with
-  a flame, quarantined yellow with a snowflake, and so on; the word is the
-  state as the domain spells it (docs/adr/0061). The icon is never
+  a flame, quarantined yellow with a paused circle (`circle-pause`: a check
+  taken out of dispatch), and so on; the word is the state as the domain
+  spells it (docs/adr/0061). The icon is never
   alone: it is `aria-hidden`, and the word beside it is what a screen
   reader and a reader with the sprite blocked get.
 - **Every time says its zone and its clock** (`time_html`): `10:42:00 UTC
@@ -208,7 +209,7 @@ def screen_parts(said: list[str]) -> str:
 STATE_ICONS: dict[str, str] = {
     "ok": "circle-check",
     "firing": "flame",
-    "quarantined": "snowflake",
+    "quarantined": "circle-pause",
     "pending": "hourglass",
     "resolving": "timer",
     "closed": "check-check",
@@ -228,7 +229,7 @@ KIND_ICONS: dict[str, str] = {
     "delivery": "mail",
     "ha_leader_changed": "server",
     "ha_config_applied": "server",
-    "check_quarantined": "snowflake",
+    "check_quarantined": "circle-pause",
     "delivery_failing": "bell-off",
     "delivery_restored": "rotate-ccw",
 }

@@ -29,6 +29,10 @@
   --problem: #ee9a68;
   --info: #8ab0fe;
   --link: #5bbdf3;
+  --problem-ground: #2c1c13;
+  --problem-border: #623e29;
+  --quarantined-ground: #291e10;
+  --quarantined-border: #5a4320;
 }
 
 * { box-sizing: border-box; }
@@ -197,8 +201,8 @@ a.act, .card a { white-space: nowrap; }
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 12px;
   align-items: baseline;
-  background: #2a1c22;
-  border: 1px solid #5a2b38;
+  background: var(--problem-ground);
+  border: 1px solid var(--problem-border);
   border-left: 4px solid var(--problem);
   border-radius: 4px;
   padding: 8px 12px;
@@ -209,10 +213,12 @@ a.act, .card a { white-space: nowrap; }
 /* On a phone the since line has its own row: beside the impact it had 79 px
    for "since 03:12:48 UTC+01:00 wall" (198 px). */
 .banner .since { grid-column: 1 / -1; }
-.banner.quarantined { background: #2a2618; border-color: #5a4c28; border-left-color: var(--yellow); }
+.banner.quarantined {
+  background: var(--quarantined-ground);
+  border-color: var(--quarantined-border);
+  border-left-color: var(--yellow);
+}
 .banner.quarantined .what { color: var(--yellow); }
-/* Muted text on the quarantine banner's yellow-brown ground is 4.34:1, under AA. */
-.banner.quarantined time, .banner.quarantined .err { color: var(--text); }
 
 /* Rows: a check, an open alert, a series, an episode. On a phone a row is
    its name and its state, the rest below. */

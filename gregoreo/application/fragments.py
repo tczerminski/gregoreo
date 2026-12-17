@@ -261,7 +261,7 @@ def problems_section(model: Json) -> str:
         banners.append(
             f'<div class="banner quarantined" data-problem="check_quarantined"{key}'
             f' data-quarantined="{held}" title="{esc(answer["subject"])}">'
-            f'<div class="what">{icon("snowflake")}{esc(name)} quarantined</div>'
+            f'<div class="what">{icon("circle-pause")}{esc(name)} quarantined</div>'
             f'<div class="impact"><b>{held}</b> quarantined</div>'
             f'<div class="since">since {since}</div>{error}{on}'
             # The fact itself, on its check's page (its facts have ids there):
