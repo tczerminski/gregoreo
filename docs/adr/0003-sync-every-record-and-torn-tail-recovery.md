@@ -1,6 +1,6 @@
 # 3. Sync every record; a torn tail is cut off, anything else is corruption
 
-- Status: Accepted
+- Status: Accepted; the macOS sync removed, Linux only (0052)
 - Date: 2026-12-07
 - Commits: 5628a1c, aa9d453, d3e256b
 

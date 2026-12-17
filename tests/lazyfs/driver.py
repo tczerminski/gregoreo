@@ -2,6 +2,8 @@
 
     python tests/lazyfs/driver.py run [--seed N] [--cuts N]
     GREGOREO_LAZYFS_MUTANT=skip-segment-fsync python tests/lazyfs/driver.py run
+    python tests/lazyfs/driver.py shrink
+    GREGOREO_LAZYFS_MUTANT=skip-truncate-sync python tests/lazyfs/driver.py shrink
 
 docs/adr/0039, "Four test levels", level 4. tests/test_kill9.py kills a real
 `ingest`, but a kill leaves the page cache, so data written and not synced
@@ -54,6 +56,11 @@ is patched; the variable is not read by gregoreo.
   clear, not the rule), never syncing a segment (closed segments lose
   their snapshots: WalCorrupted again) or this.
 
+`shrink` (below) is the other direction of a size change: a torn tail cut
+by a restart's truncate must stay cut after a power cut, which holds only
+because the truncate is synced (fdatasync covers a size change, growing or
+shrinking). Its mutant, `skip-truncate-sync`, skips exactly that sync.
+
 No mutant for a missing directory sync: LazyFS can't see one (README.md
 here). It passes create, unlink and mkdir straight through to its root
 directory (lfs_create, lfs_unlink, lfs_mkdir) and has no fsyncdir (the
@@ -87,6 +94,7 @@ from gregoreo.infrastructure.compactor import disk_compactor  # noqa: E402
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.infrastructure.http_ingest import serve  # noqa: E402
 from gregoreo.infrastructure.tenant_log import base_of  # noqa: E402
+from gregoreo.infrastructure.wal import encode_record  # noqa: E402
 from tests.ingest_process import IngestProcess  # noqa: E402
 from tests.kill_rule import check, recovered, sent_batches, write_config  # noqa: E402
 
@@ -102,6 +110,19 @@ STARTUP_CUTS = {4, 10}
 COL_CUTS = {3, 8, 13}
 SEED = 20261212
 DEADLINE_S = 10.0
+# The first mount of a driver process: LazyFS's first start in a fresh
+# container on a cold runner (the binary and its libraries read from disk
+# for the first time, /dev/fuse first opened, the 512 MB cache set up). CI
+# run 50127033503 (lazyfs job, PR #20) timed out at DEADLINE_S on the job's
+# first mount, while the job's three later mounts, each a new container on
+# the same, now warm runner, mounted in time, and the rerun passed all four.
+# Options were raising DEADLINE_S for every wait (a hang anywhere would then
+# take longer to surface, for no measured reason) or a longer deadline for
+# this one wait, where the slowness was seen. Decided: the latter, 60 s, six
+# times the deadline that was missed, still far inside the test's
+# RUN_TIMEOUT_S; a mount slower than that is reported with LazyFS's own
+# output (_wait_mounted), not just a timeout.
+FIRST_MOUNT_DEADLINE_S = 60.0
 COL_DEADLINE_S = 30.0  # for a `.col` to appear: only ever reached when the run fails
 
 
@@ -155,6 +176,30 @@ class SkipSegmentFsync(FileOps):
 MUTANTS: dict[str, type[FileOps]] = {"skip-segment-fsync": SkipSegmentFsync}
 
 
+class SkipTruncateSync(FileOps):
+    """Skips the sync that follows a truncate: a cut tail is cut in the cache only.
+
+    By fd, as SkipSegmentFsync: a truncate marks its fd, and the next sync
+    of that fd is skipped. Every other sync (each append's) is made.
+    """
+
+    def __init__(self) -> None:
+        self._truncated: set[int] = set()
+
+    def truncate(self, fd: int, size: int) -> None:
+        super().truncate(fd, size)
+        self._truncated.add(fd)
+
+    def fsync(self, fd: int) -> None:
+        if fd in self._truncated:
+            self._truncated.discard(fd)
+            return
+        super().fsync(fd)
+
+
+SHRINK_MUTANTS: dict[str, type[FileOps]] = {"skip-truncate-sync": SkipTruncateSync}
+
+
 def ingest_mutant(argv: list[str]) -> None:
     """`python -m gregoreo ingest`'s composition over the mutant named in MUTANT.
 
@@ -187,8 +232,38 @@ def ingest_mutant(argv: list[str]) -> None:
 # --- LazyFS ----------------------------------------------------------------------
 
 
+def _wait_mounted(process: subprocess.Popen, mount: Path, stderr: Path, deadline_s: float) -> None:
+    """Return once `mount` is mounted; else fail with what LazyFS said.
+
+    A LazyFS that exited (a missing /dev/fuse, a bad option, a crash) fails
+    at once with its exit code and stderr, not after the deadline; one still
+    running at the deadline fails with its stderr so far. A bare "timed out"
+    could not tell a slow start from a dead one.
+    """
+    deadline = time.monotonic() + deadline_s
+    while not os.path.ismount(mount):
+        code = process.poll()
+        if code is not None:
+            raise AssertionError(
+                f"LazyFS exited with {code} before mounting; its stderr:\n{_text(stderr)}"
+            )
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"LazyFS still running but not mounted after {deadline_s:.0f} s; "
+                f"its stderr so far:\n{_text(stderr)}"
+            )
+        time.sleep(0.01)
+
+
+def _text(path: Path) -> str:
+    return path.read_text(errors="replace") if path.exists() else ""
+
+
 class LazyFS:
     """One mount of LazyFS: started, its FIFOs open, and unmounted on `close`."""
+
+    # Whether this process has mounted LazyFS before (FIRST_MOUNT_DEADLINE_S).
+    _mounted_before = False
 
     def __init__(self, work: Path) -> None:
         self.mount = work / "mnt"
@@ -213,14 +288,23 @@ class LazyFS:
         )
         # LazyFS aborts on unmount ("terminate called without an active
         # exception", a thread it doesn't join): harmless, but no core file.
-        self._process = subprocess.Popen(
-            [LAZYFS, str(self.mount), "--config-path", str(config)]
-            + ["-o", "allow_other", "-o", "modules=subdir", "-o", f"subdir={root}", "-s", "-f"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)),
+        # Its stderr goes to a file, read only when the mount fails: a pipe
+        # nobody reads could fill and stall it.
+        stderr = work / "lazyfs.stderr"
+        with open(stderr, "wb") as sink:
+            self._process = subprocess.Popen(
+                [LAZYFS, str(self.mount), "--config-path", str(config)]
+                + ["-o", "allow_other", "-o", "modules=subdir", "-o", f"subdir={root}"]
+                + ["-s", "-f"],
+                stdout=subprocess.DEVNULL,
+                stderr=sink,
+                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)),
+            )
+        first = not LazyFS._mounted_before
+        _wait_mounted(
+            self._process, self.mount, stderr, FIRST_MOUNT_DEADLINE_S if first else DEADLINE_S
         )
-        _until(lambda: os.path.ismount(self.mount), "LazyFS mounted")
+        LazyFS._mounted_before = True
         # LazyFS's faults worker opens the completion FIFO for writing,
         # which blocks until a reader opens it: open ours non-blocking, once
         # LazyFS has made it.
@@ -412,6 +496,94 @@ def run(seed: int, cuts: int) -> int:
     return 0
 
 
+# --- a size change, both ways --------------------------------------------------
+
+SEGMENT = "wal/00000000000000000000.seg"
+
+
+def _log(data: Path, ops: FileOps):
+    """The one segment of `data`, opened (created if new) and not yet recovered."""
+    medium = DiskMedium(data, base_of, ops=ops)
+    return medium, medium.open(SEGMENT, 0)
+
+
+def shrink() -> int:
+    """A torn tail cut by a restart stays cut after a power cut; an append after it stays too.
+
+    1. Two records appended (each synced), then a torn third record written
+       and synced by hand: the disk holds a torn tail, as after a cut in
+       the middle of an append whose bytes partly reached the disk.
+    2. A restart: `recover()` truncates the tail and syncs.
+    3. A power cut (LazyFS drops what was not synced), then a fresh mount.
+    4. The file ends at the cut, without another recover; a restart reads
+       the two records and appends the next one at the cut.
+    5. Another power cut and a fresh mount: the append is there (the grow
+       direction, which `run` checks under load).
+    """
+    mutant = os.environ.get(MUTANT)
+    if mutant is not None and mutant not in SHRINK_MUTANTS:
+        raise SystemExit(f"{MUTANT}={mutant}: one of {sorted(SHRINK_MUTANTS)}")
+    ops = FileOps() if mutant is None else SHRINK_MUTANTS[mutant]()
+    print(f"shrink, medium: {mutant or 'DiskMedium'}", flush=True)
+    work = Path(tempfile.mkdtemp(prefix="lazyfs-"))
+
+    lazyfs = LazyFS(work)
+    try:
+        data = lazyfs.mount / "data"
+        data.mkdir()
+        medium, wal = _log(data, ops)
+        for _ in wal.recover():
+            pass
+        wal.append(1, b"first")
+        wal.append(1, b"second")
+        cut = wal.end
+        wal.close()
+        medium.close()
+        torn = encode_record(cut, 1, b"third, never acknowledged")[:-7]
+        fd = os.open(data / SEGMENT, os.O_WRONLY | os.O_APPEND)
+        try:
+            os.write(fd, torn)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        assert os.path.getsize(data / SEGMENT) == cut + len(torn)
+        medium, wal = _log(data, ops)
+        assert [payload for _, _, payload in wal.recover()] == [b"first", b"second"]
+        assert wal.end == cut and os.path.getsize(data / SEGMENT) == cut
+        wal.close()
+        medium.close()
+        lazyfs.clear_cache()
+    finally:
+        lazyfs.close()
+
+    lazyfs = LazyFS(work)
+    try:
+        size = os.path.getsize(data / SEGMENT)
+        assert size == cut, f"the power cut brought the torn tail back: {size} bytes, cut at {cut}"
+        medium, wal = _log(data, ops)
+        assert [payload for _, _, payload in wal.recover()] == [b"first", b"second"]
+        assert wal.append(1, b"third") == cut, "the next append did not land at the cut"
+        end = wal.end
+        wal.close()
+        medium.close()
+        lazyfs.clear_cache()
+    finally:
+        lazyfs.close()
+
+    lazyfs = LazyFS(work)
+    try:
+        assert os.path.getsize(data / SEGMENT) == end, "the power cut lost an acknowledged append"
+        medium, wal = _log(data, ops)
+        records = [payload for _, _, payload in wal.recover()]
+        assert records == [b"first", b"second", b"third"], records
+        wal.close()
+        medium.close()
+    finally:
+        lazyfs.close()
+    print(f"PASSED: shrink to {cut} and grow to {end} both survived a power cut", flush=True)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["ingest"]:
         ingest_mutant(argv[1:])
@@ -421,7 +593,10 @@ def main(argv: list[str]) -> int:
     runs = commands.add_parser("run", help="power cuts at seeded random moments")
     runs.add_argument("--seed", type=int, default=SEED)
     runs.add_argument("--cuts", type=int, default=CUTS)
+    commands.add_parser("shrink", help="a cut torn tail and the next append survive power cuts")
     args = parser.parse_args(argv)
+    if args.command == "shrink":
+        return shrink()
     return run(args.seed, args.cuts)
 
 

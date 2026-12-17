@@ -49,8 +49,10 @@ Options for following the file:
   not yet restarted) each poll also runs the torn-tail rule's look-ahead
   over it, a check of every byte position for a valid record, over at most
   one record's length, 64 KiB: bounded, and paid only while the tail is torn.
-- inotify and kqueue to know when to poll: not portable (the target runs on
-  macOS and Linux), and a poll that finds nothing new is now cheap enough.
+- inotify (and kqueue) to know when to poll: first rejected as not portable,
+  before ADR 0052 made Linux the only target. It stays rejected because a
+  poll that finds nothing new is cheap enough, and a poll has one path with
+  no watch to lose. inotify is a later candidate, as its own change.
 
 What this gives up: damage in bytes already returned is not seen. A
 reader that checks the whole file is `gregoreo verify`; "corruption before

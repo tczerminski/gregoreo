@@ -1,0 +1,100 @@
+# Development tooling, in a Linux container (ADR 0052), since gregoreo runs on
+# Linux only:
+#   docker compose --profile dev run --rm gates             the gates of AGENTS.md
+#   docker compose --profile dev run --rm dev <command>     any command, e.g.
+#     uv run pytest -m process --no-cov, or uv run python -m gregoreo ...
+#
+# The project name is compose's default, the directory's name, so each
+# worktree has its own images and its own uv cache volume. Options: one name
+# for all (`name: gregoreo`: one cache, but two worktrees would race to tag
+# one image, each running the other's build) or one per worktree. Decided: one
+# per worktree. Cost: each worktree fills its own uv cache once.
+
+x-dev: &dev
+  profiles: [dev]
+  build:
+    context: .
+    target: dev
+  # Builds on every run. `compose run` alone builds only a missing image, so a
+  # changed Dockerfile (a new CPython, a new uv) would be gated on the image
+  # built before it. Cost: about a second when nothing changed, the layers
+  # being cached.
+  pull_policy: build
+  # An init as PID 1, which reaps orphans. Without it the command is PID 1
+  # (the entrypoint execs it), and a process whose parent was killed is
+  # reparented to it and never reaped: it stays a zombie, which still
+  # answers kill(pid, 0), so a `-m process` test waiting for an orphaned
+  # compaction worker to exit times out (`test_a_worker_dies_with_its_parent`).
+  init: true
+  volumes:
+    # Read-only: the run cannot change the host tree, so neither .hypothesis
+    # nor __pycache__ nor .coverage leaks into it. Options: a writable bind
+    # mount (simplest, but leaves root-or-uid-mismatched files and stale
+    # bytecode on the host) or a copy. Decided: a copy into /work, made by the
+    # entrypoint below before the command runs, so every command gets a
+    # writable tree for its caches. Cost: a copy of the tree on every run (a
+    # few MiB in a worktree, well under a second).
+    - .:/src:ro
+    - uv-cache:/uv-cache
+  # CI=true on GitHub loads the derandomized Hypothesis profile
+  # (tests/conftest.py); passed through, so the gates in CI's container draw
+  # the same examples as CI did outside one. Unset on a laptop, it stays unset.
+  environment:
+    - CI
+  # The copy. find lists the worktree, skipping the host's virtualenv (the
+  # image's /opt/venv is used instead), git data, other worktrees, caches and
+  # the benchmarks' downloaded tools and results (tens of MiB in the main
+  # checkout); tar copies exactly that list; then the copy's own listing must
+  # equal it, or the run stops before the command. tar's exit status is only
+  # printed: it cannot say whether the copy is whole. GNU tar exits 1 both
+  # for "file changed as we read it", which a read-only bind mount through a
+  # VM (Podman or Docker Desktop on a Mac) reports on every run while the
+  # copy is whole, and for "file removed before we read it", which an
+  # unreadable file gets through the same mount while the copy lacks it.
+  # The listings compare names and types, not contents: a file edited while
+  # the copy is made may be copied half old, half new.
+  entrypoint:
+    - bash
+    - -euo
+    - pipefail
+    - -c
+    - |
+      rm -rf /work/* /work/.[!.]*
+      cd /src
+      find . \( -name .venv -o -name .git -o -name .worktrees -o -name .superpowers -o -name .hypothesis -o -name .pytest_cache -o -name .ruff_cache -o -name .coverage -o -name __pycache__ -o -path ./bench/.tools -o -path ./bench/results \) -prune -o -printf '%y %p\0' | sort -z > /tmp/source.list
+      sed -z 's/^. //' /tmp/source.list | tar --null --no-recursion -T - -cf - | tar -C /work --warning=no-timestamp -xf - || echo "tar exited $$?; the listings decide" >&2
+      cd /work
+      find . -printf '%y %p\0' | sort -z > /tmp/copy.list
+      if ! cmp -s /tmp/source.list /tmp/copy.list; then
+        echo "the copy of the worktree differs from it (< worktree, > copy):" >&2
+        diff <(tr '\0' '\n' < /tmp/source.list) <(tr '\0' '\n' < /tmp/copy.list) >&2 || true
+        exit 1
+      fi
+      exec "$$@"
+    - entrypoint
+
+services:
+  gates:
+    <<: *dev
+    # First the versions, so a log shows which CPython and uv it gated on.
+    # Then the five commands of AGENTS.md, "Gates"; the copy is fresh, so the
+    # bytecode-clearing line is a no-op here but kept so the list stays the
+    # same as the one run by hand.
+    command:
+      - bash
+      - -euxc
+      - |
+        uv run --locked python --version
+        uv --version
+        find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
+        PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q
+        PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q --ignore=tests/test_fuzz_decoders.py
+        uv run --locked ruff check
+        uv run --locked ruff format --check
+
+  dev:
+    <<: *dev
+    command: [bash]
+
+volumes:
+  uv-cache:

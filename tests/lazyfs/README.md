@@ -9,8 +9,8 @@ remounts, and checks that every acknowledged batch is still there.
 Run it (deselected from a plain `uv run pytest`):
 
 ```sh
-# Podman on a Mac (podman machine start, if it isn't running)
-DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')" \
+# Podman on Linux (rootless: its socket under $XDG_RUNTIME_DIR)
+DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock" \
 TESTCONTAINERS_RYUK_DISABLED=true GREGOREO_IT_REQUIRE_RUNTIME=1 \
 uv run pytest -m lazyfs --no-cov -v
 

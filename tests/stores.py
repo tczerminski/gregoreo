@@ -5,9 +5,7 @@ now runs on the one write path, `TenantLog` over a `DiskMedium` in the
 test's directory.
 """
 
-import fcntl
 import os
-import sys
 from collections.abc import Callable, Iterable, Iterator
 
 from gregoreo import _open
@@ -132,13 +130,11 @@ def log_bytes(directory: str | os.PathLike) -> int:
 
 
 def fd_path(fd: int) -> str:
-    """The path of an open file, as the kernel has it (macOS and Linux each their way).
+    """The path of an open file, as the kernel has it (/proc/self/fd).
 
     For tests that count syncs per file: the segment, the catalog and the
     audit each sync their own appends.
     """
-    if sys.platform == "darwin":
-        return fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0").decode()
     return os.readlink(f"/proc/self/fd/{fd}")
 
 

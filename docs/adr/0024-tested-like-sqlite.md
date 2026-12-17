@@ -1,7 +1,8 @@
 # 24. Tested like SQLite: full branch coverage, a failure at every write, fuzzed decoders
 
 - Status: Accepted; refined by [0039](0039-the-disk-medium.md) (a
-  system-call power-cut sweep, `kill -9` of real processes, LazyFS)
+  system-call power-cut sweep, `kill -9` of real processes, LazyFS); CI on
+  Linux only, and no other platform's sync to exclude (0052)
 - Date: 2026-12-10
 
 ## Context

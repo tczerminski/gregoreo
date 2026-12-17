@@ -1291,11 +1291,86 @@ reviewer who finds a surprising behaviour missing here treats it as a finding.
 Surprises met while testing gregoreo itself. They matter to anyone writing a
 test here, and to the Rust port, which is tested against this version.
 
+### On macOS nothing runs, not even the tests
+
+- **You might expect:** `uv run pytest` or `uv run python -m gregoreo ingest`
+  on a Mac runs as it did before ADR 0052, perhaps with a few failures.
+- **What happens:** `pytest` stops before collecting anything, exit code 2,
+  with one line naming the `gates` service for the whole gate and the `dev`
+  service for one test or a slow suite; every
+  `python -m gregoreo` command exits 2 before it opens anything, with one
+  line naming the `dev` service. The same on any system but Linux.
+- **Why:** the log's durability rests on Linux's `fdatasync`, and no other
+  platform's sync is kept. Without the refusal a Mac printed hundreds of
+  `AttributeError: module 'os' has no attribute 'fdatasync'` among
+  thousands of passing tests, which reads as a broken branch, and `ingest`
+  left a 0-byte catalog behind before it failed.
+- **What to do:** run in the container (docs/development.md, "What runs
+  where"). `-m js`, `-m containers` and `-m lazyfs` need more than the image
+  has, and run in CI.
+- **Where:** `main` in `gregoreo/__main__.py`, `tests/conftest.py`, ADR
+  [0052](adr/0052-linux-only.md).
+
+### The container rebuilds its image on every run
+
+- **You might expect:** `docker compose run` uses the image it built the
+  first time, as it does by default: it builds only an image that is
+  missing.
+- **What happens:** the `gates` and `dev` services set `pull_policy: build`,
+  so each run builds first; when nothing changed that is a second of cached
+  layers. An image started any other way (`docker run linux-gates-gates`,
+  an IDE's run configuration) is whatever was built last, which may be an
+  older CPython.
+- **Why:** without the rebuild, a bump of the base image or of uv was gated
+  on the image built before the bump, and passed on the old CPython.
+- **Where:** `compose.yaml`, `Dockerfile`.
+
+### The container's copy step can print tar errors and still go on
+
+- **What happens:** each run copies the read-only worktree into the
+  container with `tar | tar`. Through a VM's bind mount (Podman or Docker
+  Desktop on a Mac) tar may print `file changed as we read it` and exit 1 on
+  every run, while the copy is whole. The run prints `tar exited N; the
+  listings decide` and goes on.
+- **Why tar's status is not trusted:** GNU tar exits 1 for "file changed"
+  and also for "file removed before we read it", which an unreadable file
+  gets through the same mount while the copy lacks it. So the entrypoint
+  compares a listing of the worktree (minus the excludes) with one of the
+  copy, names and types, and stops before the command on any difference,
+  printing it. A mode-000 file in the worktree stops the run.
+- **Limit:** contents are not compared; a file edited during the copy may be
+  copied half old, half new.
+- **Where:** the entrypoint in `compose.yaml`.
+
+### A seam can hide a call that skips the poison check
+
+- **What happened:** the poison tests failed `FileOps.fsync`, the seam, and
+  checked `append`, `read` and `recover` afterwards. `cut_tail`, also a
+  truncate and a sync, never checked the poison, and no test called it on a
+  poisoned handle. A test that fails `os.fdatasync` itself with EIO, and
+  then tries every call, found it.
+- **Rule:** a refusal test tries every public call of the refused object,
+  not the ones the code was written to refuse.
+- **Where:** `WriteAheadLog.cut_tail` in `gregoreo/infrastructure/wal.py`,
+  `tests/test_wal.py`, ADR [0039](adr/0039-the-disk-medium.md) ("fsyncgate").
+
+### In a container, an orphan needs an init to be reaped
+
+- **What happened:** `test_a_worker_dies_with_its_parent` (`-m process`)
+  timed out in the `dev` service: the compaction worker had exited, but as
+  a zombie, still answering `kill(pid, 0)`. Its parent was killed, so it
+  was reparented to PID 1, which was the test command itself (the
+  entrypoint `exec`s it), and nothing reaped it.
+- **Rule:** a container that runs tests which kill parents needs an init as
+  PID 1; the services set `init: true`. On a host, PID 1 is an init already.
+- **Where:** `compose.yaml`, `tests/test_compactor.py`.
+
 ### A sleep is a lower bound, never a margin
 
 - **What happened:** a kill meant to land before `ingest` bound slept up to
   20 ms after start, on the reasoning that a start takes longer. A loaded
-  macOS CI runner overslept it past the bind, and the test failed.
+  macOS CI runner (before ADR 0052) overslept it past the bind, and the test
+  failed.
 - **Rule:** a test must not depend on the scheduler being fast. Make the
   condition hold by construction (here: kill at once, with no sleep) instead
   of guessing a margin. Narrowing a margin only makes the flake rarer.

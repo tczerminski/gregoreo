@@ -25,8 +25,9 @@ jobs:
     # with compaction through the writer. Deselected from CI's test job by
     # pytest's addopts, as the containers, process and lazyfs tests are.
     # Outside the coverage gate (--no-cov): the short time-lapses in the
-    # gate reach the same lines. Linux only: they test the store's logic
-    # over MemoryMedium, which is the same on every OS.
+    # gate reach the same lines. In the gates' image, as every test of
+    # gregoreo runs on Linux only (docs/adr/0052), so a night's failure
+    # reproduces in the `dev` service on the same CPython.
     runs-on: ubuntu-latest
     # The four took 22:43 on an M3 Pro, single-threaded, under a background
     # load (each compares the store with a reopened copy every simulated
@@ -39,11 +40,10 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version-file: .tool-versions
+      # In the gates' image (compose.yaml, docs/adr/0052), so a night's
+      # failure reproduces in the `dev` service on the same CPython.
       - name: Long time-lapses
-        run: uv run --locked pytest -m timelapse --no-cov -v
+        run: docker compose --profile dev run --rm dev uv run --locked pytest -m timelapse --no-cov -v
 
   deep:
     # Every property test with the deep Hypothesis profile
@@ -58,13 +58,10 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version-file: .tool-versions
+      # In the gates' image, as the time-lapses: a falsifying example found
+      # here must reproduce in the `dev` service on the same CPython.
       - name: Property tests, deep profile
-        env:
-          GREGOREO_HYPOTHESIS: deep
-        run: uv run --locked pytest --no-cov -q
+        run: docker compose --profile dev run --rm -e GREGOREO_HYPOTHESIS=deep dev uv run --locked pytest --no-cov -q
 
   codec-corpus:
     # `.col` against VictoriaMetrics on the committed real corpora

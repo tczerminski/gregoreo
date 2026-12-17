@@ -176,8 +176,8 @@ def test_segment_size_for_scales_with_target_and_series():
 
 @pytest.fixture
 def no_fsync(monkeypatch):
-    """Skip the fsyncs: what is measured is bytes on disk, not durability, and
-    F_FULLFSYNC on macOS would make the replay seconds slower per hundred requests."""
+    """Skip the syncs: what is measured is bytes on disk, not durability, and a
+    sync per append would only slow the replay."""
     monkeypatch.setattr(wal_module, "sync", lambda fd: None)
     monkeypatch.setattr(wal_module, "_flush_directory", lambda fd: None)
 

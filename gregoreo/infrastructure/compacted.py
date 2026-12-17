@@ -109,7 +109,7 @@ MAX_BLOCK_SAMPLES = 4096
 # (every append on a medium is synced, so a `.col` costs one fsync per
 # record, on the writer thread), the file the unit of the physical hash. One
 # block per record made fsyncs scale with the number of series (100k series,
-# 100k fsyncs, F_FULLFSYNC on macOS); packed, they scale with the file's
+# 100k fsyncs); packed, they scale with the file's
 # size. Options were:
 # - 64 KiB, the WAL's cap (chosen): about 50 fsyncs for a 3 MiB `.col`, and a
 #   selective read of one block reads at most 64 KiB around it;
@@ -121,8 +121,9 @@ MAX_BLOCK_SAMPLES = 4096
 # Why 64 KiB was chosen, measured on real data (docs/adr/0040,
 # "Measurements"): an 8 MiB segment of node_exporter samples makes a `.col`
 # of 13 to 14 records, 33 to 41 ms of fsyncs per roll on an M3 Pro
-# (F_FULLFSYNC, about 2.7 ms each whatever the size); 16 KiB would double
-# that, 4 KiB make it eight times, for a smaller read per block.
+# (F_FULLFSYNC, about 2.7 ms each whatever the size, measured on macOS before
+# ADR 0052); 16 KiB would double that, 4 KiB make it eight times, for a
+# smaller read per block.
 #
 # Part of the on-disk format, not a tuning knob: streams are cut every
 # COL_RECORD_TARGET bytes and blocks packed greedily under it, and `expand`

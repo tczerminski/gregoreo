@@ -1,4 +1,3 @@
-import fcntl
 import os
 import struct
 import zlib
@@ -36,45 +35,30 @@ HEADER_SIZE = _HEADER.size
 _SEED = struct.Struct("<QB")
 
 
-# Only one of the two branches below runs on a given platform, so each is
-# excluded from coverage; CI runs the tests on Linux and on macOS, so each is
-# exercised by every append there (and test_sync_method_matches_the_platform
-# checks the choice). Measuring them would need a combined report from both
-# runners, a CI step that buys nothing these tests don't already show.
-if hasattr(fcntl, "F_FULLFSYNC"):
-    SYNC_METHOD = "F_FULLFSYNC"  # pragma: no cover (macOS only, see above)
+# The sync: Linux only (ADR 0052), so one call and no platform branch.
+# fdatasync flushes the data and the metadata needed to read it back (the
+# size and the block allocation) and skips only timestamps. An append grows
+# the file, so on the append path it costs the same journal commit as fsync;
+# it saves a commit only where nothing but timestamps changed (the sync at
+# open). Both ask the drive to flush its write cache, with write barriers on
+# (the default).
+SYNC_METHOD = "fdatasync"
 
-    def sync(fd: int) -> None:  # pragma: no cover (macOS only, see above)
-        """Make a file's data durable.
 
-        macOS needs F_FULLFSYNC: a plain fsync hands the data to the drive but
-        does not make the drive flush its own write cache.
-        """
-        # Much slower than fsync (it is most of an append's cost, see the
-        # benchmark), but fsync alone would make "durable" a lie on macOS.
-        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+def sync(fd: int) -> None:
+    """Make a file's data durable (and the metadata needed to read it back)."""
+    os.fdatasync(fd)
 
-    # A directory's entries need the drive flushed as much as a file's data:
-    # a retention unlink or a stale catalog generation's delete that sits in
-    # the drive's cache comes back after a power cut, beside the generation
-    # that replaced it, and the store can't start. F_FULLFSYNC works on a
-    # directory's fd. Options were a plain fsync (what this did: the entry
-    # reaches the drive, not its platter) or this.
-    _flush_directory = sync  # pragma: no cover (macOS only, see above)
-else:  # pragma: no cover (Linux only, see above)
-    SYNC_METHOD = "fdatasync"
 
-    def sync(fd: int) -> None:
-        """Make a file's data durable (and the metadata needed to read it back)."""
-        # fdatasync rather than fsync: it still flushes the file size (needed
-        # to read appended records back) but skips timestamps nobody reads.
-        os.fdatasync(fd)
-
-    # fsync, not fdatasync: a directory's entries are what must be durable,
-    # and fsync on the directory's fd is the call POSIX and the kernel
-    # document for it; fdatasync on a directory is left to each filesystem.
-    def _flush_directory(fd: int) -> None:
-        os.fsync(fd)
+# A directory's entries need the drive flushed as much as a file's data: a
+# retention unlink or a stale catalog generation's delete that sits in the
+# drive's cache comes back after a power cut, beside the generation that
+# replaced it, and the store can't start. fsync, not fdatasync: a directory's
+# entries are what must be durable, and fsync on the directory's fd is the
+# call POSIX and the kernel document for it; fdatasync on a directory is left
+# to each filesystem.
+def _flush_directory(fd: int) -> None:
+    os.fsync(fd)
 
 
 def sync_directory(path: str | os.PathLike) -> None:
@@ -340,12 +324,13 @@ class WriteAheadLog:
         # rule that makes "append returned" mean "durable", and recovery
         # depends on it: at most the last record can be torn. The price is
         # that the sync is nearly the whole cost of an append (about 96% with
-        # F_FULLFSYNC, see the benchmark). The way out we chose is group
-        # commit as ONE record per batch (many samples under one CRC), not
-        # several records per sync: separate records in one write could
-        # reach the disk out of order and break the torn-tail rule. Skipping
-        # the sync for "unimportant" records (Delivered, say) is out for the
-        # same reason: a later synced record after an unsynced one breaks it.
+        # F_FULLFSYNC on macOS, measured before ADR 0052, see the benchmark).
+        # Decided: group commit as ONE record per batch (many samples
+        # under one CRC), not several records per sync: separate
+        # records in one write could reach the disk out of order and break
+        # the torn-tail rule. Skipping the sync for "unimportant" records
+        # (Delivered, say) is out for the same reason: a later synced record
+        # after an unsynced one breaks it.
         self._sync()
         self._lsn = lsn + wrote
         return lsn
@@ -391,9 +376,9 @@ class WriteAheadLog:
             # one's end) that never syncs this one: a power cut would then
             # leave a gap. Options were syncing before a roll only (every
             # later path relying on a file's end would have to remember) or
-            # here, once per writable file per start. Not free: on macOS
-            # F_FULLFSYNC flushes the drive's cache even when nothing of
-            # this file is dirty.
+            # here, once per writable file per start. Not free: on ext4
+            # and XFS a sync asks the drive to flush its cache even when
+            # nothing of this file is dirty.
             #
             # Not when `strict`: a closed segment can't hold unsynced bytes.
             # Every append was synced, and the restart that last found it
@@ -419,6 +404,12 @@ class WriteAheadLog:
         PermissionError if read-only, whether or not there is a tail to cut.
         """
         self._check_open()
+        # Refused on a poisoned handle, as append and recover are: a cut is
+        # a truncate and a sync, so a write, and after a failed sync this
+        # handle must add nothing to what the kernel may have lost (the
+        # fsyncgate rule, docs/adr/0039). Without this check a cut after a
+        # failed sync truncated through the handle and synced again.
+        self._check_synced()
         self._check_writable()
         if at is None:
             if self._torn_at is None:

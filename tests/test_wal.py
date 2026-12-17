@@ -1,3 +1,4 @@
+import errno
 import os
 import struct
 
@@ -92,13 +93,98 @@ def test_recover_truncates_garbage_after_last_record(path, wal):
     assert os.path.getsize(path) == good_end
 
 
-def test_sync_method_matches_the_platform():
+# gregoreo supports Linux only (ADR 0052): the WAL syncs a file with
+# fdatasync and a directory with fsync, whatever `fcntl` offers. The tests
+# below load wal and disk_medium afresh where `fcntl` has F_FULLFSYNC (macOS
+# has it, Linux has not), so a sync chosen by what the platform offers, as
+# it once was, shows as a call other than fdatasync. The fresh modules stand
+# in for the real ones only for the test; monkeypatch puts the real ones back.
+
+
+def _loaded_where_fcntl_offers_f_fullfsync(monkeypatch):
+    """`wal` and `disk_medium` as an import loads them where fcntl.F_FULLFSYNC exists."""
+    import fcntl
+    import importlib.util
+    import sys
+
+    import gregoreo.infrastructure as infrastructure
+
+    monkeypatch.setattr(fcntl, "F_FULLFSYNC", 51, raising=False)  # macOS' value
+    loaded = []
+    for name in ("wal", "disk_medium"):  # disk_medium imports wal: wal first
+        qualified = f"gregoreo.infrastructure.{name}"
+        spec = importlib.util.spec_from_file_location(qualified, sys.modules[qualified].__file__)
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, qualified, module)
+        monkeypatch.setattr(infrastructure, name, module)
+        spec.loader.exec_module(module)
+        loaded.append(module)
+    return loaded
+
+
+def _recording_syncs(monkeypatch) -> list:
+    """Every open, fsync, fdatasync and fcntl from now on, by the path its fd names.
+
+    fcntl.fcntl is recorded and not made: F_FULLFSYNC is no command on Linux.
+    """
     import fcntl
 
-    from gregoreo.infrastructure.wal import SYNC_METHOD
+    from tests.stores import fd_path
 
-    expected = "F_FULLFSYNC" if hasattr(fcntl, "F_FULLFSYNC") else "fdatasync"
-    assert expected == SYNC_METHOD
+    calls = []
+    real_open, real_fsync, real_fdatasync = os.open, os.fsync, os.fdatasync
+
+    def opening(path, flags, *rest):
+        calls.append(("open", str(path), flags))
+        return real_open(path, flags, *rest)
+
+    def fsyncing(fd):
+        calls.append(("fsync", fd_path(fd)))
+        return real_fsync(fd)
+
+    def fdatasyncing(fd):
+        calls.append(("fdatasync", fd_path(fd)))
+        return real_fdatasync(fd)
+
+    def controlling(fd, command, *rest):
+        calls.append(("fcntl", command))
+        return 0
+
+    monkeypatch.setattr(os, "open", opening)
+    monkeypatch.setattr(os, "fsync", fsyncing)
+    monkeypatch.setattr(os, "fdatasync", fdatasyncing)
+    monkeypatch.setattr(fcntl, "fcntl", controlling)
+    return calls
+
+
+def test_the_wal_syncs_with_fdatasync_even_where_fcntl_offers_f_fullfsync(tmp_path, monkeypatch):
+    wal_module, disk_medium = _loaded_where_fcntl_offers_f_fullfsync(monkeypatch)
+    assert wal_module.SYNC_METHOD == "fdatasync"
+    log = wal_module.WriteAheadLog(tmp_path / "wal.bin", ops=disk_medium.FileOps())
+    try:
+        list(log.recover())
+        calls = _recording_syncs(monkeypatch)
+        log.append(0, b"x")
+        recorded = list(calls)
+    finally:
+        monkeypatch.undo()
+        log.close()
+    # One append, one sync: an fdatasync of the WAL's own file, nothing else.
+    assert recorded == [("fdatasync", str(tmp_path / "wal.bin"))]
+
+
+def test_a_directory_is_synced_with_fsync_even_where_fcntl_offers_f_fullfsync(
+    tmp_path, monkeypatch
+):
+    _, disk_medium = _loaded_where_fcntl_offers_f_fullfsync(monkeypatch)
+    calls = _recording_syncs(monkeypatch)
+    disk_medium.FileOps().sync_directory(tmp_path)
+    recorded = list(calls)
+    monkeypatch.undo()
+    (opened, path, flags), *rest = recorded
+    assert (opened, path) == ("open", str(tmp_path))
+    assert flags & os.O_DIRECTORY
+    assert rest == [("fsync", str(tmp_path))]
 
 
 def test_sync_directory_accepts_a_directory(tmp_path):
@@ -107,12 +193,11 @@ def test_sync_directory_accepts_a_directory(tmp_path):
     sync_directory(tmp_path)  # must not raise
 
 
-def test_a_directory_is_flushed_to_the_drive_as_a_file_is(tmp_path, monkeypatch):
+def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(tmp_path, monkeypatch):
     # Retention's unlinks and a catalog generation's delete are durable only
-    # through the directory's sync; on macOS a plain fsync leaves them in the
-    # drive's cache, so a power cut could bring a deleted segment back beside
-    # a newer catalog generation. The directory gets the platform's full
-    # flush, through an fd opened as a directory and closed on exec.
+    # through the directory's sync, or a power cut could bring a deleted
+    # segment back beside a newer catalog generation. The directory gets an
+    # fsync, through an fd opened as a directory and closed on exec.
     import fcntl
 
     from gregoreo.infrastructure.wal import sync_directory
@@ -141,10 +226,7 @@ def test_a_directory_is_flushed_to_the_drive_as_a_file_is(tmp_path, monkeypatch)
     assert calls[0][0] == "open"
     assert flags & os.O_DIRECTORY and flags & os.O_CLOEXEC
     assert flags & os.O_ACCMODE == os.O_RDONLY
-    if hasattr(fcntl, "F_FULLFSYNC"):
-        assert calls[1:] == [("fcntl", fcntl.F_FULLFSYNC)]
-    else:
-        assert calls[1:] == [("fsync", None)]
+    assert calls[1:] == [("fsync", None)]
 
 
 def test_a_file_is_not_synced_as_a_directory(tmp_path):
@@ -382,6 +464,59 @@ def test_a_sync_that_fails_in_recovery_poisons_the_handle(path):
         with pytest.raises(OSError, match="a sync failed"):
             call()
     log.close()
+
+
+@pytest.mark.parametrize("where", ["append", "truncate"])
+def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(path, monkeypatch, where):
+    # The poison tests above fail `FileOps.fsync`, the seam. This one fails
+    # the system call underneath it, `os.fdatasync`, the only sync a file
+    # gets on Linux (ADR 0052), with the errno a failing disk gives (EIO),
+    # once. What must hold (ADR 0039, "fsyncgate": nothing in the process
+    # writes through that handle): the failing call raises; this handle then
+    # refuses every append, read, recover and cut, and makes no further
+    # sync; the file keeps byte for byte what the failed call left;
+    # and a new open, as a new process makes after the fail-stop, reads the
+    # file and appends again.
+    log = WriteAheadLog(path)
+    list(log.recover())
+    first = log.append(0, b"first")
+    real = os.fdatasync
+    calls = []
+
+    def failing_once(fd):
+        calls.append(fd)
+        if len(calls) == 1:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(fd)
+
+    if where == "truncate":
+        with open(path, "ab") as raw:
+            raw.write(b"\x07" * 5)  # a torn tail: recover() cuts it, then syncs
+        monkeypatch.setattr(os, "fdatasync", failing_once)
+        with pytest.raises(OSError) as raised:
+            list(log.recover())
+    else:
+        monkeypatch.setattr(os, "fdatasync", failing_once)
+        with pytest.raises(OSError) as raised:
+            log.append(0, b"failed")
+    assert raised.value.errno == errno.EIO
+    left = path.read_bytes()
+    for call in (
+        lambda: log.append(0, b"after"),
+        lambda: list(log.read()),
+        lambda: list(log.recover()),
+        lambda: log.cut_tail(first),  # a truncate and a sync: a write too
+    ):
+        with pytest.raises(OSError, match="a sync failed"):
+            call()
+    assert len(calls) == 1, "the poisoned handle synced again"
+    assert path.read_bytes() == left
+    log.close()
+    fresh = WriteAheadLog(path)
+    assert [lsn for lsn, _, _ in fresh.recover()][0] == first
+    end = fresh.end
+    assert fresh.append(0, b"after") == end
+    fresh.close()
 
 
 # --- read-only: verify's handle, which writes nothing -------------------------------------

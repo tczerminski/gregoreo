@@ -10,6 +10,14 @@ A time-series database that runs alerting checks in the write path, so every ale
 
 All green before a branch is offered for review or a PR. The one exception is the test author's RED commit, which records the failing output in its message.
 
+gregoreo supports Linux only (ADR 0052), so the gates run in a Linux container. On macOS, and anywhere else, run all of them with:
+
+```sh
+docker compose --profile dev run --rm gates
+```
+
+The service mounts the worktree read-only and runs the commands below on a copy, so nothing leaks into the host tree. One test file or a slow suite runs the same way in the `dev` service: `docker compose --profile dev run --rm dev uv run pytest <arguments>`. Inside a Linux environment (the container, CI) the commands run directly:
+
 ```sh
 find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
 PYTHONDONTWRITEBYTECODE=1 uv run pytest -q
@@ -18,7 +26,7 @@ uv run ruff check
 uv run ruff format --check
 ```
 
-The first line clears stale bytecode, skipping the virtualenv and other worktrees. A deleted package whose directory still holds a `__pycache__` imports as an empty namespace package, so a test can pass against a package that no longer exists. `PYTHONDONTWRITEBYTECODE=1` stops the runs from leaving new caches behind. The second run proves the 100% branch coverage comes from behaviour tests, not from the fuzzer. Slow suites are opt-in: `uv run pytest -m <process|containers|lazyfs|timelapse> --no-cov` (docs/development.md).
+The first line clears stale bytecode, skipping the virtualenv and other worktrees. A deleted package whose directory still holds a `__pycache__` imports as an empty namespace package, so a test can pass against a package that no longer exists. `PYTHONDONTWRITEBYTECODE=1` stops the runs from leaving new caches behind. The second run proves the 100% branch coverage comes from behaviour tests, not from the fuzzer. Slow suites are opt-in: `uv run pytest -m <process|containers|lazyfs|timelapse> --no-cov`. Off Linux, `-m process` and `-m timelapse` run in the `dev` service; `-m js`, `-m containers` and `-m lazyfs` need more than the image has and run in CI (docs/development.md, "What runs where").
 
 ## Two implementations, two roles
 

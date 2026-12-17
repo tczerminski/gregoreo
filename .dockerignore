@@ -1,0 +1,14 @@
+# The build needs pyproject.toml, uv.lock and .tool-versions only (the
+# Dockerfile copies nothing else yet); excluding the rest keeps the build
+# context small and stops a local .venv, caches or other worktrees from
+# reaching the image.
+.git
+.worktrees
+.superpowers
+.venv
+.hypothesis
+.pytest_cache
+.coverage
+**/__pycache__
+bench/results
+bench/.tools

@@ -6,7 +6,7 @@ How to run (deselected by default: `addopts` has `-m "not ... lazyfs"`):
 
 With Podman, as for tests/containers (README.md here has the whole line):
 
-    export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
+    export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock"
 
 The test builds the image (tests/lazyfs/Containerfile: LazyFS at a pinned
 commit, Python 3.14, the locked dev dependencies; a cache hit after the
@@ -14,12 +14,12 @@ first build) and runs tests/lazyfs/driver.py in it, with the repo mounted
 read-only. Everything that touches LazyFS happens in the container; here
 only the driver's exit code and output are judged. Options were the driver
 in the container (this) or the test here talking to a LazyFS in a
-container (the store would run on the host, on macOS, over a mount it
-can't see: a FUSE mount lives in the Linux VM).
+container (the store would run on the host, which before ADR 0052 could be
+macOS, over a mount it can't see: a FUSE mount lives in the Linux VM).
 
 The container needs /dev/fuse and CAP_SYS_ADMIN, to mount; on Docker also
 an unconfined AppArmor profile, whose default denies mount(2) even with the
-capability. Podman on a Mac (podman-machine, rootful) runs it as is.
+capability.
 """
 
 import io
@@ -87,11 +87,11 @@ def image(client) -> str:
     return IMAGE
 
 
-def _driver(client, image: str, mutant: str | None = None) -> tuple[int, str]:
-    """Run the driver in a container: its exit code and its output."""
+def _driver(client, image: str, mutant: str | None = None, command: str = "run") -> tuple[int, str]:
+    """Run the driver's `command` in a container: its exit code and its output."""
     container = client.containers.run(
         image,
-        ["python", "tests/lazyfs/driver.py", "run"],
+        ["python", "tests/lazyfs/driver.py", command],
         detach=True,
         environment={} if mutant is None else {"GREGOREO_LAZYFS_MUTANT": mutant},
         volumes={str(ROOT): {"bind": "/src", "mode": "ro"}},
@@ -123,3 +123,26 @@ def test_lazyfs_catches_a_medium_that_skips_the_segment_fsync(client, image):
     code, output = _driver(client, image, "skip-segment-fsync")
     assert code != 0, output
     assert "acknowledged batch" in output, output
+
+
+def test_a_cut_torn_tail_and_the_next_append_survive_power_cuts(client, image):
+    """A size change survives a power cut both ways (driver.py, `shrink`).
+
+    A shrink: a torn tail a restart truncated is still cut after the power
+    goes, with no second recover, and the next append lands at the cut. A
+    grow: that append is still there after another cut.
+    """
+    code, output = _driver(client, image, command="shrink")
+    assert code == 0, output
+    assert "PASSED" in output, output
+
+
+def test_lazyfs_catches_a_truncate_that_is_not_synced(client, image):
+    """Without the sync after the truncate, the cut brings the torn tail back.
+
+    Proves that LazyFS drops an unsynced size change, so the test above
+    judges the sync and not only the truncate.
+    """
+    code, output = _driver(client, image, "skip-truncate-sync", command="shrink")
+    assert code != 0, output
+    assert "brought the torn tail back" in output, output

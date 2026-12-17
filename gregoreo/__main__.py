@@ -101,6 +101,9 @@ cold segments the series cache keeps (256 MiB by default). It prints
 - 1, with Python's traceback, for anything else.
 A damaged audit or log is not an exit: `query` keeps what it folded and
 says why it stopped following in `/api/shard`'s `reader`.
+
+Every command, on a platform other than Linux (ADR 0052), exits 2 before it
+opens anything, with one line on stderr naming the container to run it in.
 """
 
 import argparse
@@ -166,6 +169,22 @@ def main(
     default; tests pass one that keeps them, since pytest owns the signals
     of the process they run in, and only the main thread may install one.
     """
+    # Linux only (ADR 0052): the log's durability rests on Linux's
+    # fdatasync semantics, and no other platform's sync is kept. Refused
+    # here, before anything is opened, so a refusal changes nothing (before
+    # this check, a start on macOS failed on the missing os.fdatasync after
+    # it had created a 0-byte catalog). The check reads `sys.platform`, the
+    # kernel the ADR names, not a feature such as `hasattr(os, "fdatasync")`,
+    # which other unsupported systems pass. It is read here, in the body, so
+    # a test that patches it is seen; this is the one platform read in
+    # gregoreo/. Code 2, as for other unusable starting conditions.
+    if sys.platform != "linux":
+        print(
+            "gregoreo supports Linux only (ADR 0052); run it in its container: "
+            "docker compose --profile dev run --rm dev uv run python -m gregoreo ...",
+            file=sys.stderr,
+        )
+        return 2
     parser = argparse.ArgumentParser(prog="python -m gregoreo")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("ingest", help="ingest remote write and run the checks")
