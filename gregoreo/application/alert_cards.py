@@ -21,6 +21,7 @@ from gregoreo.application.page_parts import (
     icon,
     screen_text,
     time_html,
+    timeline_place,
 )
 from gregoreo.application.svg import esc
 
@@ -79,7 +80,7 @@ def _anchor(row: Json) -> str:
     return fact_id(row["lsn"], row["position"]["index"])
 
 
-def _evidence(evidence: Json, page: str, lsn: int) -> str:
+def _evidence(evidence: Json, page: str, lsn: int, listed_from: int = 0) -> str:
     """A card's last line: the LSN of the fact the card states, linked to its
     row in the episode timeline.
 
@@ -91,15 +92,17 @@ def _evidence(evidence: Json, page: str, lsn: int) -> str:
     Where it lands: the fact's row in the episode timeline; a delivery,
     which has no row there, on the time strip, where its icon's title names
     its LSN; a fact older than the episode (a delivery failing before it
-    opened, which its decisions wait behind) on the status page's shard
-    timeline, where a fact of no one alert is listed."""
+    opened, which its decisions wait behind) on the shard timeline, where a
+    fact of no one alert is listed: the status page while it lists the
+    fact (from LSN `listed_from` up), else the timeline's own page
+    (`page_parts.timeline_place`, the rule a problem's banner follows)."""
     rows = {row["lsn"]: row for row in evidence["facts"]}
     if lsn in rows:
         href = f"{page}#{_anchor(rows[lsn])}"
     elif any(d["lsn"] == lsn for d in evidence["deliveries"]):
         href = f"{page}#strip"
     else:
-        href = f"/#{fact_id(lsn)}"
+        href = f"{timeline_place(lsn, listed_from, '/')}#{fact_id(lsn)}"
     return f'<div class="evidence"><a href="{esc(href)}">LSN {esc(lsn)}</a></div>'
 
 
@@ -148,11 +151,12 @@ def status(evidence: Json, page: str, newest: int | None) -> str:
     )
 
 
-def who_knows(evidence: Json, page: str) -> str:
+def who_knows(evidence: Json, page: str, listed_from: int = 0) -> str:
     """Who was told, and when (each delivery, its wall time); or that its
     decisions were not sent, since the first that waits. Its evidence: the
     failing delivery's fact it waits behind, else the newest delivery, else
-    none ("nobody" is no fact)."""
+    none ("nobody" is no fact). `listed_from`: the oldest LSN the status
+    page's timeline lists (`_evidence`)."""
     told = [
         f'<div class="v" title="{esc(words({**d, "kind": "delivery"}))}">{icon("mail")}'
         f"{esc(d['recipient'])} · {esc(d['channel'])} {time_html(d['at'], d['clock'])}</div>"
@@ -165,7 +169,7 @@ def who_knows(evidence: Json, page: str) -> str:
         first = next(row for row in evidence["facts"] if row["lsn"] in blocked["decisions"])
         told.append(f'<div class="v no">not sent ✗ {time_html(first["at"], first["clock"])}</div>')
     body = "".join(told) or f'<div class="v">{icon("bell-off")}nobody</div>'
-    line = "" if fact is None else _evidence(evidence, page, fact)
+    line = "" if fact is None else _evidence(evidence, page, fact, listed_from)
     return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{body}{line}</div>'
 
 

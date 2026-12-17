@@ -742,7 +742,11 @@ tells the truth about the model.
   of, or a second element with its id) or linking to the stream's
   fragment (no style, no way back). While a problem is open, new
   timeline rows re-render the banners, so a live page's link moves when
-  its row is trimmed. A pager's
+  its row is trimmed. An alert's who knows card links to the failing
+  delivery its decisions wait behind by the same rule
+  (`page_parts.timeline_place`). A malformed `before` on that page is a
+  page's bad address, the HTML 400 page with the way back, as a check
+  page's malformed page number is; a missing one stays JSON. A pager's
   link ends with its list's section (`#series`, `#episodes`, `#audit`),
   and an end with nowhere to go is a `<span aria-disabled="true">`, not an
   `<a>` with no `href`. A page number of any length past the end is the

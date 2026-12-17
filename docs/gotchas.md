@@ -1843,8 +1843,22 @@ test here, and to the Rust port, which is tested against this version.
 - **The fix:** the banner links to its row while the row is on the page,
   and to `/timeline?before=<its LSN + 1>#f-…` (the timeline's own page,
   which holds it however long the timeline grows) once it is not
-  (`board._fact_place`). On a live page, new timeline rows during an
+  (`page_parts.timeline_place`, through `board._fact_place`). An alert's
+  who knows card, which links to the same fact, follows the same rule. On a live page, new timeline rows during an
   open problem re-render the banners, so the link moves when the trim
   cuts the row (`fragments.delta_fragments`).
 - **Where:** `gregoreo/application/board.py`, `timeline_html.timeline_from`,
   `infrastructure/query_http.py`; `tests/test_fact_ids.py`.
+
+### The layout harness refuses a page without `main`
+
+- **What happens:** under load, a browser layout run once measured a page
+  before it was there: the harness waited for any `load` event, and the
+  new tab's own `about:blank` could fire one after `Page.enable`. The
+  test then got `"main": null` and failed on unpacking it, with no word
+  of what had been loaded.
+- **The fix:** the harness waits for the `load` of its own navigation
+  (by its loader id), then for a complete document in the page, with no
+  timer. Every page gregoreo serves has a `main`, so a page without one
+  (an error page, an API answer) stops the run and names its URL.
+- **Where:** `tests/js/layout_harness.js`; `tests/test_check_page_layout.py`.

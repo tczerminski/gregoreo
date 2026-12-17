@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 
 from gregoreo.application.evidence import blocked_by, check, frozen_since, shard
 from gregoreo.application.facts import Json
-from gregoreo.application.page_parts import PAGE_ROWS, check_href, timeline_href
+from gregoreo.application.page_parts import PAGE_ROWS, check_href, timeline_place
 from gregoreo.application.row_strips import shared_axis
 from gregoreo.application.strips import history_spans
 from gregoreo.domain.audit import CheckQuarantinedEntry
@@ -93,6 +93,12 @@ def check_rows(view: ShardView, alerts: Sequence[Json], definition: Definition) 
     return rows
 
 
+def listed_from(view: ShardView) -> int:
+    """The oldest LSN the status page's timeline lists (its newest PAGE_ROWS
+    facts; 0 when it lists none): `page_parts.timeline_place`'s bound."""
+    return min((entry.lsn for entry in view.timeline(None, PAGE_ROWS)), default=0)
+
+
 def _fact_place(view: ShardView, problem: Problem) -> tuple[str, int]:
     """Where a problem's opening fact is, which its banner links to: the page
     that holds it ("" for the status page itself) and its place in its audit
@@ -113,9 +119,7 @@ def _fact_place(view: ShardView, problem: Problem) -> tuple[str, int]:
     no way back)."""
     if problem.kind == "delivery_failing":
         [(_, index)] = view.timeline_positions(problem.since_lsn + 1, 1)
-        oldest = view.timeline(None, PAGE_ROWS)[-1].lsn
-        page = "" if problem.since_lsn >= oldest else timeline_href(problem.since_lsn + 1)
-        return page, index
+        return timeline_place(problem.since_lsn, listed_from(view), ""), index
     name = problem.subject.rpartition("@")[0]
     places = zip(view.check_facts(name), view.check_positions(name), strict=True)
     return check_href(name), next(

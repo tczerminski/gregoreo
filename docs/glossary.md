@@ -1145,7 +1145,8 @@ retention, compaction, and configs that change no check. A check's facts
 are on its own page; an episode's in its *episode timeline*. The newest
 page of it is on the status page; `/timeline?before=LSN`, its own page,
 lists it from below an LSN down (`timeline_html.timeline_from`), where a
-failing delivery's banner links once its row left the status page.
+failing delivery's banner and an alert's who knows card link once its
+row left the status page (`page_parts.timeline_place`).
 → `application/fragments.py`
 
 **`ShardView`.** The shard as its audit tells it: checks by name (live,

@@ -93,6 +93,17 @@ def timeline_href(before: int) -> str:
     return f"/timeline?before={before}"
 
 
+def timeline_place(lsn: int, listed_from: int, status: str) -> str:
+    """The page that holds the shard timeline's fact at `lsn`, where a link to
+    it goes: `status` (the status page, as the linking page names it) while
+    the status page lists it (its newest PAGE_ROWS facts, from LSN
+    `listed_from` up), else the timeline's own page from it down, which
+    holds it however long the timeline grows. One rule for every link to a
+    timeline fact (a problem's banner, an alert's who knows card): a link
+    to the status page alone dangles once newer facts push the row off."""
+    return status if lsn >= listed_from else timeline_href(lsn + 1)
+
+
 def _dotted(route: str, **params: object) -> str:
     """A check named "." or "..": as a path segment, a browser would resolve it
     away (a dot segment, even percent-encoded: the URL standard), so its
