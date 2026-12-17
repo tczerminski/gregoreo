@@ -17,9 +17,12 @@ load()
 # run that tested less than the gate does), or stopping the run before
 # collection with one sentence saying where it runs (this). tests/test_platform.py
 # runs it in a subprocess with `sys.platform` patched.
+# Both commands: `gates` runs the whole gate (about 11 minutes), and `dev`
+# runs any one command, such as a single test file or a slow suite.
 NOT_LINUX = (
-    "gregoreo supports Linux only (ADR 0052); "
-    "run the tests in its container: docker compose --profile dev run --rm gates"
+    "gregoreo supports Linux only (ADR 0052); run the gates in its container with "
+    "docker compose --profile dev run --rm gates, or one test or a slow suite with "
+    "docker compose --profile dev run --rm dev uv run pytest <arguments>"
 )
 
 

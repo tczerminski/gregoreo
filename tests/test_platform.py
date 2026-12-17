@@ -192,6 +192,7 @@ def test_a_run_on_another_host_stops_with_one_sentence(tmp_path, platform):
     assert run.returncode == 2, output
     assert NOT_LINUX in output
     assert "docker compose --profile dev run --rm gates" in NOT_LINUX
+    assert "docker compose --profile dev run --rm dev uv run pytest" in NOT_LINUX
     assert "\n" not in NOT_LINUX and ". " not in NOT_LINUX  # one sentence
     # Stopped before collection: no test was collected.
     assert "test_check_purity.py::" not in output, output
