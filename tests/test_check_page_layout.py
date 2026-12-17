@@ -38,7 +38,8 @@ half; the lists side by side, the episodes longer, under a fifth; each
 across the page, none."""
 
 
-def _measured(tmp_path_factory) -> list[dict]:
+def _harness(tmp_path_factory, paths: list[str]):
+    """The harness run on `paths` of the 67-series board, at WIDE."""
     data = tmp_path_factory.mktemp("long-check") / "data"
     many(data, 7, 60)
     with open_live_shard(data, None) as live:
@@ -53,7 +54,7 @@ def _measured(tmp_path_factory) -> list[dict]:
                     {
                         "chrome": chrome(),
                         "base": f"http://127.0.0.1:{server.server_address[1]}",
-                        "paths": ["/checks/hot"],
+                        "paths": paths,
                         "widths": list(WIDE),
                         "zones": [ZONES[0]],
                     }
@@ -63,6 +64,11 @@ def _measured(tmp_path_factory) -> list[dict]:
             server.shutdown()
             server.server_close()
             thread.join()
+    return done
+
+
+def _measured(tmp_path_factory) -> list[dict]:
+    done = _harness(tmp_path_factory, ["/checks/hot"])
     assert done.returncode == 0, done.stderr
     measured = json.loads(done.stdout)
     assert len(measured) == len(WIDE)
@@ -103,3 +109,14 @@ def test_a_long_check_pages_lists_use_a_wide_screen(tmp_path_factory):
         if empty > EMPTY_SHARE * width * tall:
             found.append((m["width"], f"{empty / (width * tall):.0%} of the sections' area empty"))
     assert not found, "\n".join(map(str, found))
+
+
+def test_the_harness_refuses_a_page_without_main(tmp_path_factory):
+    """Every page gregoreo serves has a `main`. A page without one is not the
+    page asked for (a browser's error page, an API answer), and the harness says
+    so and stops, naming it. Under load a run once measured a page with no
+    `main` and handed the test `None`, with no word of what it had
+    loaded."""
+    done = _harness(tmp_path_factory, ["/api/shard"])
+    assert done.returncode != 0, done.stdout[:300]
+    assert "no <main> on" in done.stderr and "/api/shard" in done.stderr, done.stderr

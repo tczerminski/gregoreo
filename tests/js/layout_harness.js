@@ -49,7 +49,7 @@
 //     "lastSamples": [{"text", "ms", "rect", "plot", "lines"}],
 //     "alertRows": [{"name", "height", "line", "since", "sinceText", "value", "valueText"}],
 //     "referenced": [{"fill", "target"}],
-//     "main": [left, top, right, bottom],
+//     "main": [left, top, right, bottom] (a page without one fails the run),
 //     "sections": [{"id", "rect"}]
 //   }
 // - `overflows`: every element whose overflow is visible and whose content
@@ -377,13 +377,16 @@ function measure(slack) {
       const target = document.getElementById(named[1]);
       return [{ fill, target: target ? target.tagName.toLowerCase() : null }];
     });
+  // Every page gregoreo serves has a `main`: a page without one is not the
+  // page asked (an error page), and is said so, not measured as empty.
   const main = document.querySelector("main");
-  const sections = main
-    ? [...main.querySelectorAll("section[id]")].filter(visible).map((el) => ({ id: el.id, rect: box(el) }))
-    : [];
+  if (!main) throw new Error(`no <main> on ${location.href}: ${document.title}`);
+  const sections = [...main.querySelectorAll("section[id]")]
+    .filter(visible)
+    .map((el) => ({ id: el.id, rect: box(el) }));
   return {
     overflows, overlaps, crumbs, columns, clipped, advance, clocks, moments, pagers, lastSamples,
-    alertRows, referenced, main: main ? box(main) : null, sections,
+    alertRows, referenced, main: box(main), sections,
   };
 }
 
@@ -710,16 +713,14 @@ function cdp(url) {
       socket.send(JSON.stringify({ id, method, params, sessionId }));
       return new Promise((resolve, reject) => waiting.set(id, [resolve, reject, method]));
     },
-    once(method, sessionId) {
-      return new Promise((resolve) => {
-        const listen = (data) => {
-          if (data.method === method && data.sessionId === sessionId) {
-            listeners.splice(listeners.indexOf(listen), 1);
-            resolve(data.params);
-          }
-        };
-        listeners.push(listen);
-      });
+    on(method, sessionId, listen) {
+      // Every `method` event of the session, until the returned function
+      // stops listening.
+      const each = (data) => {
+        if (data.method === method && data.sessionId === sessionId) listen(data.params);
+      };
+      listeners.push(each);
+      return () => listeners.splice(listeners.indexOf(each), 1);
     },
     close() {
       socket.close();
@@ -766,6 +767,7 @@ async function main() {
     const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
     const send = (method, params) => browser.send(method, params, sessionId);
     await send("Page.enable");
+    await send("Page.setLifecycleEventsEnabled", { enabled: true });
     const script = `(${measure.toString()})(${SLACK})`;
     // Every script the page runs is bounded: a page that never returns (a
     // loop in its own script: the label laid out on a hidden chart had
@@ -814,9 +816,29 @@ async function main() {
           deviceScaleFactor: 1,
           mobile: false,
         });
-        const loaded = browser.once("Page.loadEventFired", sessionId);
-        await send("Page.navigate", { url: input.base + at });
+        // Loaded: the `load` of this navigation, by its loader, not any
+        // load event. The target opens on about:blank, whose own load could
+        // come after Page.enable and stand in for the page's: under load
+        // the page was measured before it was there (no `main`). The events
+        // are kept from before the navigation is asked, so one that comes
+        // before its answer is not missed.
+        const loads = new Set();
+        let wanted = null;
+        let ready;
+        const loaded = new Promise((resolve) => {
+          ready = resolve;
+        });
+        const stop = browser.on("Page.lifecycleEvent", sessionId, (event) => {
+          if (event.name !== "load") return;
+          loads.add(event.loaderId);
+          if (event.loaderId === wanted) ready();
+        });
+        const { loaderId, errorText } = await send("Page.navigate", { url: input.base + at });
+        if (errorText) throw new Error(`${at}: ${errorText}`);
+        wanted = loaderId;
+        if (loads.has(loaderId)) ready();
         await loaded;
+        stop();
         for (const width of input.widths) {
           await send("Emulation.setDeviceMetricsOverride", {
             width,
@@ -827,8 +849,10 @@ async function main() {
           // A throw inside the frame's callback would leave the promise
           // pending, and the harness waiting until its caller's timeout
           // (with Chrome orphaned): it rejects, and fails here at once.
+          // Ready: the document complete (its `load`, awaited in the page
+          // where it has not come yet: no timer), then its fonts.
           const result = await evaluate(
-            `document.fonts.ready.then(() => new Promise((done, fail) => requestAnimationFrame(() => requestAnimationFrame(() => { try { done(${script}); } catch (error) { fail(error); } }))))`,
+            `new Promise((done) => document.readyState === "complete" ? done() : addEventListener("load", done, { once: true })).then(() => document.fonts.ready).then(() => new Promise((done, fail) => requestAnimationFrame(() => requestAnimationFrame(() => { try { done(${script}); } catch (error) { fail(error); } }))))`,
           );
           const measured = { path: at, zone: zone.name, width, ...result };
           const ts = (input.readout || {})[at];

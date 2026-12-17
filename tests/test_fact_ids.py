@@ -21,14 +21,14 @@ import pytest
 from gregoreo import open_live_shard
 from gregoreo.application import fragments
 from gregoreo.application.delivery import NotifierUnavailable
-from gregoreo.application.fragments import delta_fragments
+from gregoreo.application.fragments import delta_fragments, page_renderers
 from gregoreo.application.page_parts import PAGE_ROWS
 from gregoreo.domain import CheckQuarantined, DeliveryFailing, SampleAppended
 from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.infrastructure.query_http import respond
 from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
-from tests.explain_store import TEMP, WALL, A, Receipts, Switch, hot, warm
+from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
 from tests.page_tools import apply_swaps, shown
 from tests.stores import open_disk_store
 from tests.test_deltas import rows_after
@@ -280,6 +280,108 @@ def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_
         assert len(links) == 1, links
         dangling = [href for href in links if not _lands(live, href)]
         assert not dangling, f"no element at {dangling} on the page each names"
+
+
+def _drop_many(data, notifier, count: int, start: int = 0) -> None:
+    """`count` series written and dropped: each drop a timeline fact."""
+    with open_disk_store(data, [hot()], notifier, lambda: WALL) as store:
+        for i in range(start, start + count):
+            host = f"gone{i:03}"
+            store.append({"__name__": "temp", "host": host}, 2_000 + i, 0.1)
+            store.drop_series({"host": host}, "the host was retired")
+
+
+def _dead_fragments(html: str) -> list[str]:
+    """Each `href="#id"` of a page that names no element of it."""
+    nodes = list(tree(html).walk())
+    ids = {n.attrs["id"] for n in nodes if "id" in n.attrs}
+    wanted = {n.attrs["href"][1:] for n in nodes if n.attrs.get("href", "").startswith("#")}
+    return sorted(wanted - ids)
+
+
+def test_a_live_status_page_keeps_its_banner_landing_as_drops_stream_in(tmp_path):
+    """A status page open during an outage (the notifier down since hot
+    fired), patched by the stream while more than PAGE_ROWS drops come, each
+    read after it lands (a live delta, not a catch-up's reset): after every
+    delta its links to its own rows name rows it holds (the trim never
+    leaves a dead `#f-…`), and the banner's link lands on its fact, on this
+    page or on the page it names. At the end the patched page is a fresh
+    render."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    options = {"writes_per_poll": 1, "kept_deltas": 10_000, **page_renderers()}
+    with open_live_shard(data, None, **options) as live:
+        while live.tick():
+            pass
+        position, page = live.position, page_of(live._explorer.view)
+        kinds, moved = [], set()
+        with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+            for i in range(PAGE_ROWS + 15):
+                host = f"gone{i:03}"
+                store.append({"__name__": "temp", "host": host}, 2_000 + i, 0.1)
+                store.drop_series({"host": host}, "the host was retired")
+                more = True
+                while more:
+                    more = live.tick()
+                    event = live.changes_after(position)
+                    if event is None:
+                        continue
+                    kinds.append(event.kind)
+                    page = apply_swaps(page, event.data)
+                    position = live.position
+                    assert not _dead_fragments(page), (i, _dead_fragments(page))
+                    hrefs = [
+                        a.attrs["href"]
+                        for a in tree(page)
+                        .by_id("problems")
+                        .all(lambda n: n.tag == "a" and "act" in n.classes())
+                    ]
+                    assert len(hrefs) == 1, hrefs
+                    [href] = hrefs
+                    if not href.startswith("#"):
+                        assert _lands(live, href), (i, href)
+                        moved.add(href.partition("#")[0])
+        assert kinds.count("delta") > PAGE_ROWS and "reset" not in kinds, kinds
+        assert moved, "the banner's fact never left the live list"
+        assert shown(page) == shown(page_of(live._explorer.view))
+
+
+def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_path):
+    """hot fires on a with the notifier down: the delivery fails. More than
+    PAGE_ROWS drops follow, then hot fires on b, its decision waiting
+    behind that failing delivery, a fact older than its episode, which its
+    "who knows" card names. Every link of every open alert's cards, followed
+    as a browser does, lands on an element of the page it names."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    _drop_many(data, Switch(False), PAGE_ROWS + 10)
+    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        store.append(B, 100_000, 0.95)
+    with _walked(data) as live:
+        status = tree(respond(live, "GET", "/").body.decode())
+        alerts = sorted(
+            {
+                a.attrs["href"]
+                for a in status.by_id("open-alerts").tagged("a")
+                if a.attrs.get("href", "").startswith("/alerts/")
+            }
+        )
+        assert len(alerts) == 2, alerts
+        dangling, seen = [], 0
+        for alert in alerts:
+            reply = respond(live, "GET", alert)
+            assert reply.status == 200, alert
+            cards = tree(reply.body.decode()).all(lambda n: "card" in n.classes())
+            for card in cards:
+                for a in card.all(lambda n: n.tag == "a" and "href" in n.attrs):
+                    href = urllib.parse.urljoin(alert, a.attrs["href"])
+                    seen += 1
+                    if not _lands(live, href):
+                        dangling.append((alert, card.attrs.get("data-card"), a.attrs["href"]))
+        assert seen
+        assert not dangling, dangling
 
 
 # Every reference within a page reaches its element.
