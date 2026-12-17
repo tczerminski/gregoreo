@@ -143,7 +143,7 @@ def test_rows_of_one_delta_are_prepended_newest_first():
     assert page == fresh
 
 
-def test_an_open_alert_held_by_a_quarantine_shows_frozen_on_its_row():
+def test_an_open_alert_held_by_a_quarantine_shows_firing_and_quarantined_on_its_row():
     rows = tree(page_of(every_kind())).by_id("open-alerts").having("data-notified")
     by_check = {
         a.attrs["href"].split("/")[2]: row
@@ -152,9 +152,13 @@ def test_an_open_alert_held_by_a_quarantine_shows_frozen_on_its_row():
         if a.attrs.get("href", "").startswith("/alerts/")
     }
     assert set(by_check) == {"cpu", "mem"}
-    assert by_check["mem"].attrs["data-state"] == "frozen"
+    assert by_check["mem"].attrs["data-state"] == "firing"
+    assert [b.attrs["data-badge"] for b in by_check["mem"].having("data-badge")] == [
+        "firing",
+        "quarantined",
+    ]
     assert by_check["cpu"].attrs["data-state"] == "firing"
-    assert "FROZEN" not in by_check["cpu"].text()
+    assert "quarantined" not in by_check["cpu"].text()
 
 
 # The live list: at most PAGE_ROWS rows; what falls out is deleted by id.

@@ -578,7 +578,7 @@ def expected_words(run, m, chart, t, zone) -> list[str]:
     fact = decisions(found).get(t)
     if fact is not None:
         words += [
-            f"{fact['from'].upper()} → {fact['to'].upper()}",
+            f"{fact['from']} → {fact['to']}",
             f"LSN {fact['lsn']}",
             fact["cause"],
         ]

@@ -154,14 +154,14 @@ def shown_texts(html: str) -> list[str]:
 
 
 TRANSITION = re.compile(
-    r"\b(OK|PENDING|FIRING|RESOLVING)\s*(->|→)\s*(OK|PENDING|FIRING|RESOLVING)\b"
+    r"\b(ok|pending|firing|resolving)\s*(->|→)\s*(ok|pending|firing|resolving)\b"
 )
 
 
 def test_a_transition_is_said_with_one_arrow_everywhere(board):  # noqa: F811
-    """The readout's label says `OK → FIRING`; a marker's title, a fact row
-    and every other text say a transition the same way, never `OK ->
-    FIRING`: one name for one thing, its arrow included. Every alert page
+    """The readout's label says `ok → firing`; a marker's title, a fact row
+    and every other text say a transition the same way, never `ok ->
+    firing`: one name for one thing, its arrow included. Every alert page
     says at least one transition (its opening)."""
     found, said = [], set()
     for path, html in board.by_path.items():

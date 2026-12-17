@@ -1,0 +1,500 @@
+"""One word per state: every state word, badge and colour on the explorer's
+pages (status, check, alert, timeline) is a domain term, spelled as the
+domain spells it, on one of three axes, with one colour per value.
+
+The axes and their values, read from the domain, never from the pages'
+tables:
+
+- series phase: `ThresholdPhase`'s values (ok, pending, firing, resolving);
+- alert and episode: an alert is `CheckState` ok or firing (ADR 0028: never
+  pending); an open episode shows its alert's state, a closed one `closed`
+  and its cause;
+- check: the `ShardView` sections (live, quarantined, dead) and a removed
+  version (`CheckRemoved`).
+
+A closed episode's cause is the word of the decision that closed it, the
+`Cause` value the fact sentences already show in brackets ("firing → ok
+(series_dropped)"), so a cause reads the same on a badge and in a fact:
+`closed_by` `sample` reads `sample`, `drop` reads `series_dropped`, and
+`removed` reads `removed` (the glossary's `CheckRemoved`). Not "recovered",
+which the glossary already uses for a store's recovery.
+
+"frozen" and "resolved" were the pages' own words, in no enum and no
+glossary entry: an alert of a quarantined check is `firing` with a
+`quarantined` marker; a closed episode is `closed` with its cause.
+
+The marble diagram (`figure.marble`) is exempt from the spelling rule: its
+rows are the docs' marble notation (`OK`, `PEND`, `FIRE`, `RESOLV`; ADR
+0043), shared with docs/checks.md, whose diagrams run as tests. Its words
+change with that notation, not with the page's.
+
+The pages are served by `query`'s own handler from two real stores: the
+status board's (tests/board_store.py: a quarantine, debounces, closings by
+samples) and `closings` here (an episode closed by each `closed_by` value,
+and a dead check).
+"""
+
+import re
+from pathlib import Path
+from typing import get_args
+
+import pytest
+
+from gregoreo import open_live_shard
+from gregoreo.application.page_parts import alert_href, check_href
+from gregoreo.domain.checks import ThresholdPhase
+from gregoreo.domain.checks.base import Cause, CheckState
+from gregoreo.domain.episodes import ClosedBy
+from gregoreo.domain.shard_view import Section
+from gregoreo.infrastructure.query_http import respond
+from gregoreo.infrastructure.static_files import DIRECTORY
+from tests.board_tools import Node, badges, css_blocks, one, tree
+from tests.explain_store import WALL, A, B, Receipts, hot, tenant, warm
+from tests.stores import open_disk_store
+from tests.test_status_board import board, frozen  # noqa: F401  (the board's module fixture)
+
+ROOT = Path(__file__).resolve().parent.parent
+GLOSSARY = ROOT / "docs" / "glossary.md"
+CSS = DIRECTORY / "shard.css"
+C = {"__name__": "temp", "host": "c"}
+
+PHASES = frozenset(p.value for p in ThresholdPhase)
+ALERT_STATES = frozenset(s.value for s in CheckState) - {"pending"}
+"""ADR 0028: an alert is ok or firing, never pending."""
+EPISODE_CLOSED = "closed"
+CHECK_AXIS = frozenset(get_args(Section.__value__)) | {"removed"}
+"""The check's sections in the view, and a removed version (`CheckRemoved`)."""
+ALLOWED = PHASES | ALERT_STATES | {EPISODE_CLOSED} | CHECK_AXIS
+"""Every value a badge, a state class or a strip segment may carry."""
+
+CAUSE_WORDS = {
+    "sample": Cause.SAMPLE.value,
+    "drop": Cause.SERIES_DROPPED.value,
+    "removed": "removed",
+}
+"""A closed episode's cause word, by its `closed_by` (module docstring)."""
+
+UPPER = re.compile(r"\b(OK|FIRING|PENDING|RESOLVING)\b")
+"""A domain state spelled in capitals: the `.upper()` the pages wrote."""
+PAGE_ONLY = re.compile(r"\b(frozen|resolved)\b", re.IGNORECASE)
+"""The two words the pages made up, in any case and in any place: text,
+titles, classes, `data-*` names and values."""
+SAID_ATTRIBUTES = ("title", "aria-label", "alt", "data-decision")
+"""Attributes a reader reads: tooltips, accessible names, and a chart
+marker's decision, which the chart's readout shows (static/chart.js)."""
+
+
+def assert_closings_cover_the_domain() -> None:
+    assert set(CAUSE_WORDS) == set(get_args(ClosedBy.__value__))
+
+
+# The pages.
+
+
+def _get(live, path: str) -> str:
+    reply = respond(live, "GET", path)
+    assert reply.status == 200, (path, reply.status)
+    return reply.body.decode()
+
+
+def _caught_up(live) -> None:
+    for _ in range(10_000):
+        live.tick()
+        if live.shard()["reader"]["caught_up"]:
+            return
+    raise AssertionError("the reader never caught up")
+
+
+class Closings:
+    """A shard with an episode closed by each `closed_by` value, an open one,
+    and a dead check: its pages by path, and each episode's `closed_by`."""
+
+    def __init__(self, live) -> None:
+        self.by_path: dict[str, str] = {"/": _get(live, "/")}
+        self.closed_by: dict[str, str | None] = {}
+        """Each episode's alert page path: its `closed_by` (None while open)."""
+        for name in ("hot", "warm"):
+            self.by_path[check_href(name)] = _get(live, check_href(name))
+            episodes, _, _ = live.snapshot(lambda view, n=name: list(view.episodes(n)))
+            for e in episodes:
+                href = alert_href(name, e.group_key, e.opening_lsn)
+                self.by_path[href] = _get(live, href)
+                self.closed_by[href] = e.closed_by
+        for html in list(self.by_path.values()):
+            for a in tree(html).tagged("a"):
+                target = a.attrs.get("href", "").replace("&amp;", "&").partition("#")[0]
+                if target.startswith("/timeline?") and target not in self.by_path:
+                    self.by_path[target] = _get(live, target)
+
+
+@pytest.fixture(scope="module")
+def closings(tmp_path_factory) -> Closings:
+    """hot and warm on hosts a, b and c: a's episodes closed by a drop, b's by
+    a sample, c's open; then a config without hot closes hot's c episode by
+    its removal (hot is dead from there on), while warm's stays open."""
+    data = tmp_path_factory.mktemp("closings") / "data"
+    with open_disk_store(data, [hot(), warm()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        store.drop_series({"host": "a"}, "retired")
+        store.append(B, 2_000, 0.95)
+        store.append(B, 3_000, 0.1)
+        store.append(C, 4_000, 0.95)
+    with open_disk_store(data, [warm()], Receipts(), lambda: WALL):
+        pass
+    with open_live_shard(data, tenant(hot(), warm())) as live:
+        _caught_up(live)
+        found = Closings(live)
+    assert set(found.closed_by.values()) == {"sample", "drop", "removed", None}, found.closed_by
+    return found
+
+
+def every_page(board, closings) -> dict[str, str]:  # noqa: F811
+    pages = {f"board {path}": html for path, html in board.by_path.items()}
+    pages |= {f"closings {path}": html for path, html in closings.by_path.items()}
+    assert any("/timeline?" in path for path in pages), "no timeline page among the pages"
+    return pages
+
+
+# What a reader reads.
+
+
+def in_marble(node: Node) -> bool:
+    return node.inside(lambda n: n.tag == "figure" and "marble" in n.classes())
+
+
+def said(root: Node) -> list[tuple[str, str]]:
+    """Everything a reader reads on a page, outside the marble diagrams: each
+    text (an SVG `<title>`, a tooltip, included) and each read attribute,
+    with where it stands."""
+    out = []
+    for node in root.walk():
+        marble = node.tag == "figure" and "marble" in node.classes()
+        if node.tag in ("script", "style") or marble or in_marble(node):
+            continue
+        for child in node.children:
+            if isinstance(child, str) and child.strip():
+                out.append((f"<{node.tag} {node.attrs}>", child))
+        for name in SAID_ATTRIBUTES:
+            if name in node.attrs:
+                out.append((f"<{node.tag}> {name}", node.attrs[name]))
+    return out
+
+
+# 1. One spelling.
+
+
+def test_no_page_spells_a_state_in_capitals(board, closings):  # noqa: F811
+    """Every state word a reader reads (text, SVG titles, tooltips, fact
+    sentences, strip labels, a chart marker's decision) is lowercase, as
+    the domain's enums spell it."""
+    found = []
+    for path, html in every_page(board, closings).items():
+        for where, text in said(tree(html)):
+            if UPPER.search(text):
+                found.append((path, where[:80], text[:120]))
+    assert found == [], found[:10]
+
+
+def test_a_transition_sentence_spells_its_states_as_the_domain_does(board):  # noqa: F811
+    """A transition fact reads `from → to (cause)` with the evidence's own
+    values (`ok → firing (sample)`) on an alert page's facts and on the
+    timeline, and a chart marker's decision says the same."""
+    sentences = 0
+    for alert in board.alerts:
+        page = tree(alert["html"])
+        text = page.text()
+        markers = [n.attrs["data-decision"] for n in page.having("data-decision")]
+        for fact in alert["evidence"]["facts"]:
+            if fact["kind"] != "transition":
+                continue
+            assert {fact["from"], fact["to"]} <= ALERT_STATES, fact
+            want = f"{fact['from']} → {fact['to']} ({fact['cause']})"
+            assert want in text, (alert["check"], want)
+            sentences += 1
+        said_ = [m for m in markers if not any(m.startswith(f"{a} → ") for a in ALERT_STATES)]
+        assert markers and said_ == [], said_[:3]
+    assert sentences >= 10, sentences
+    timeline = [html for path, html in board.by_path.items() if path.startswith("/timeline?")]
+    assert any("ok → firing (sample)" in tree(html).text() for html in timeline)
+
+
+def test_a_strip_before_its_opening_says_its_state_in_lowercase(board):  # noqa: F811
+    """The episode strip's lead-in segment, before the opening's LSN, reads
+    `ok before LSN …`: the state the alert was in, spelled as the domain
+    spells it."""
+    seen = 0
+    for alert in board.alerts:
+        lsn = alert["evidence"]["opened"]["lsn"]
+        strip = tree(alert["html"]).by_id("strip")
+        for title in strip.tagged("title"):
+            text = "".join(c for c in title.children if isinstance(c, str))
+            if f"before LSN {lsn}" in text:
+                assert text.startswith(f"ok before LSN {lsn}"), text
+                seen += 1
+    assert seen, "no strip has a segment before its opening"
+
+
+# 2. No page-only words.
+
+
+def test_frozen_and_resolved_appear_nowhere_on_any_page(board, closings):  # noqa: F811
+    """Neither word, in any case, as a word, a `data-badge` value, a class,
+    a `data-*` name or a title, on any page, nor in a selector of the
+    stylesheet the pages link."""
+    found = []
+    for path, html in every_page(board, closings).items():
+        for m in PAGE_ONLY.finditer(html):
+            found.append((path, html[max(0, m.start() - 60) : m.end() + 20]))
+    assert found == [], found[:10]
+    selectors = [head[-1] for head, _ in css_blocks(CSS.read_text())]
+    assert [s for s in selectors if PAGE_ONLY.search(s)] == []
+
+
+def quarantined_episodes(board) -> list[dict]:  # noqa: F811
+    held = [a for a in board.alerts if a["evidence"]["closed"] is None and frozen(a["evidence"])]
+    assert len(held) == 4, len(held)  # nanny's on a, b, the script label and the long label
+    return held
+
+
+def test_an_alert_of_a_quarantined_check_is_firing_with_a_quarantined_marker(board):  # noqa: F811
+    """On its alert page (the h1), its check's page (its episode's item) and
+    the status page (its open-alert row): `firing`, and `quarantined`
+    beside it; the row's state is the alert's, `firing`."""
+    status = tree(board.status_html)
+    rows = status.by_id("open-alerts").having("data-notified")
+    _, check_html = board.checks["nanny"]
+    items = tree(check_html).by_id("episodes").having("data-episode")
+    for alert in quarantined_episodes(board):
+        e = alert["evidence"]
+        h1 = one(tree(alert["html"]).tagged("h1"), "h1")
+        assert [b.attrs["data-badge"] for b in badges(h1)] == ["firing", "quarantined"]
+        href = alert_href("nanny", e["group_key"], e["opened"]["lsn"])
+        [row] = [r for r in rows if any(a.attrs.get("href") == href for a in r.tagged("a"))]
+        assert row.attrs["data-state"] == "firing", row.attrs
+        assert [b.attrs["data-badge"] for b in badges(row)] == ["firing", "quarantined"]
+        [item] = [i for i in items if i.attrs["data-episode"] == str(e["opened"]["lsn"])]
+        assert [b.attrs["data-badge"] for b in badges(item)][:2] == ["firing", "quarantined"]
+    # The check itself is on the check axis: quarantined.
+    [row] = status.by_id("checks").having("data-check", "nanny")
+    assert row.attrs["data-state"] == "quarantined"
+    assert badges(row)[0].attrs["data-badge"] == "quarantined"
+
+
+def closed_badge(node: Node) -> Node:
+    return one([b for b in badges(node) if b.attrs["data-badge"] == EPISODE_CLOSED], "closed")
+
+
+@pytest.mark.parametrize("closed_by", sorted(CAUSE_WORDS))
+def test_a_closed_episode_shows_closed_and_its_cause(closings, closed_by):
+    """Its alert page's h1 and its item on its check's page: one `closed`
+    badge whose words, on screen and in its title, are `closed · <cause>`;
+    no state badge beside it."""
+    assert_closings_cover_the_domain()
+    hrefs = [h for h, c in closings.closed_by.items() if c == closed_by]
+    assert hrefs, closed_by
+    want = f"closed · {CAUSE_WORDS[closed_by]}"
+    for href in hrefs:
+        page = tree(closings.by_path[href])
+        h1 = one(page.tagged("h1"), "h1")
+        assert [b.attrs["data-badge"] for b in badges(h1)] == [EPISODE_CLOSED], href
+        badge = closed_badge(h1)
+        assert badge.text() == want, (href, badge.text())
+        assert badge.attrs.get("title") == want, (href, badge.attrs)
+        check = href.split("/")[2]
+        opened = href.rsplit("/", 1)[1]
+        items = tree(closings.by_path[check_href(check)]).by_id("episodes")
+        [item] = [i for i in items.having("data-episode") if i.attrs["data-episode"] == opened]
+        assert closed_badge(item).text() == want, (href, item.text())
+
+
+def test_an_open_episode_beside_closed_ones_shows_its_alerts_state(closings):
+    [href] = [h for h, c in closings.closed_by.items() if c is None]
+    h1 = one(tree(closings.by_path[href]).tagged("h1"), "h1")
+    assert [b.attrs["data-badge"] for b in badges(h1)] == ["firing"]
+
+
+# 3. A closed map.
+
+
+def state_values(root: Node) -> list[tuple[str, str]]:
+    """Every state a page carries as a seam: `data-badge` and `data-state`
+    values, `st-*` classes, and strip segments' `s-*` classes."""
+    out = []
+    for node in root.walk():
+        for name in ("data-badge", "data-state"):
+            if name in node.attrs:
+                out.append((name, node.attrs[name]))
+        for c in node.classes():
+            if c.startswith("st-"):
+                out.append(("st-", c[3:]))
+            if c.startswith("s-") and "seg" in node.classes():
+                out.append(("s-", c[2:]))
+    return out
+
+
+def test_every_state_on_every_page_is_a_value_of_one_axis(board, closings):  # noqa: F811
+    seen = set()
+    stray = []
+    for path, html in every_page(board, closings).items():
+        for seam, value in state_values(tree(html)):
+            seen.add(value)
+            if value not in ALLOWED:
+                stray.append((path, seam, value))
+    assert stray == [], sorted(set((s, v) for _, s, v in stray))
+    assert {"ok", "firing", "closed", "quarantined", "dead"} <= seen, seen
+
+
+def glossary_terms() -> list[set[str]]:
+    """The code spans (`` `name` ``) of each glossary entry's bold term
+    (`**term.**`): the exact code names an entry defines."""
+    out = []
+    for paragraph in GLOSSARY.read_text().split("\n\n"):
+        found = re.match(r"\*\*(.+?)\*\*", paragraph.strip(), re.S)
+        if found:
+            out.append(set(re.findall(r"`([^`]+)`", found[1])))
+    assert len(out) > 100, len(out)
+    return out
+
+
+@pytest.mark.parametrize("value", sorted(ALLOWED))
+def test_every_state_value_has_its_glossary_entry(value):
+    """A word shown is a term: some entry's bold term names it with its
+    exact code spelling, as a code span (`` `quarantined` ``). A term that
+    merely contains the word does not count: `all_firing` is an operator,
+    `store.pending` the notifications owed, a closed segment a file."""
+    assert any(value in spans for spans in glossary_terms()), value
+
+
+# 4. The colour rule.
+
+
+def css_rules() -> list[tuple[str, str]]:
+    css = CSS.read_text()
+    return [
+        (selector.strip(), body)
+        for head, body in css_blocks(css)
+        if not any(h.startswith("@") for h in head[:-1])
+        for selector in head[-1].split(",")
+    ]
+
+
+def tokens() -> dict[str, str]:
+    """The stylesheet's palette: `:root`'s custom properties, by name."""
+    [(_, body)] = [(s, b) for s, b in css_rules() if s == ":root"]
+    return {k: v.lower() for k, v in re.findall(r"--([\w-]+)\s*:\s*(#[0-9a-fA-F]{6})", body)}
+
+
+def declared(selector: str, prop: str) -> str | None:
+    """The value of `prop` in the rule for exactly `selector` (the last one)."""
+    found = None
+    for s, body in css_rules():
+        if s == selector:
+            for name, value in re.findall(r"([\w-]+)\s*:\s*([^;]+)", body):
+                if name == prop:
+                    found = value.strip()
+    return found
+
+
+def var_names(value: str | None) -> list[str]:
+    return re.findall(r"var\(--([\w-]+)\)", value or "")
+
+
+SOLID = {"ok": "green", "firing": "red", "quarantined": "yellow"}
+"""A settled state's fill, by the palette's name: ok green, firing red, a
+quarantine yellow (the palette's quarantine-only colour)."""
+HATCHED = {"pending": "red", "resolving": "green"}
+"""A transitional phase: hatched in its destination's hue (pending on its way
+to firing, resolving on its way to ok)."""
+MUTED = ("removed", "dead")
+SEMANTIC = ("green", "red", "yellow", "orange")
+
+
+def test_a_settled_states_badge_is_filled_in_its_colour():
+    for state, colour in SOLID.items():
+        background = declared(f".badge.st-{state}", "background")
+        assert var_names(background) == [colour], (state, background)
+        assert "gradient" not in background, (state, background)
+
+
+def test_a_transitional_phases_badge_is_hatched_in_its_destinations_hue():
+    for state, colour in HATCHED.items():
+        background = declared(f".badge.st-{state}", "background")
+        assert background is not None and "repeating-linear-gradient" in background, state
+        assert colour in var_names(background), (state, background)
+        assert not set(var_names(background)) & (set(SEMANTIC) - {colour}), background
+
+
+def test_a_closed_episodes_badge_is_a_muted_outline():
+    background = declared(".badge.st-closed", "background")
+    assert background in ("none", "transparent"), background
+    border = declared(".badge.st-closed", "border")
+    assert var_names(border) == ["muted"], border
+    assert var_names(declared(".badge.st-closed", "color")) == ["muted"]
+
+
+def test_a_removed_or_dead_badge_is_muted():
+    for state in MUTED:
+        assert var_names(declared(f".badge.st-{state}", "color")) == ["muted"], state
+        background = declared(f".badge.st-{state}", "background")
+        assert not set(var_names(background)) & set(SEMANTIC), (state, background)
+
+
+def test_yellow_means_a_quarantine_only():
+    """Every rule in yellow is about a quarantine."""
+    for selector, body in css_rules():
+        if "var(--yellow)" in body:
+            assert "quarantin" in selector, selector
+
+
+def test_each_state_has_one_colour_across_its_rules():
+    """Every rule for a state's class (its badge, its glyph `.g.st-*`) uses at
+    most one state hue, and it is the state's."""
+    expected = {**SOLID, **HATCHED}
+    for state in sorted(ALLOWED):
+        hues = set()
+        for selector, body in css_rules():
+            if re.search(rf"\.st-{state}\b", selector):
+                hues |= set(var_names(body)) & set(SEMANTIC)
+        if state in expected:
+            assert hues == {expected[state]}, (state, hues)
+        else:
+            assert hues == set(), (state, hues)
+
+
+def segment_fills(root: Node) -> list[tuple[str, str]]:
+    """(state, fill) of every strip segment: its `s-*` class and its rect's fill."""
+    out = []
+    for g in root.tagged("g"):
+        if "seg" in g.classes():
+            [state] = [c[2:] for c in g.classes() if c.startswith("s-")]
+            for rect in g.tagged("rect"):
+                out.append((state, rect.attrs["fill"].lower()))
+    return out
+
+
+def test_strip_segments_and_hatches_are_drawn_in_the_stylesheets_colours(board, closings):  # noqa: F811
+    """A segment of a settled state is filled with its palette colour (the
+    stylesheet's token), a transitional one with its hatch, whose stripes
+    are its destination's hue; removed and dead segments in a neutral."""
+    palette = tokens()
+    want = {state: palette[colour] for state, colour in SOLID.items()}
+    want |= {state: f"url(#hatch-{state})" for state in HATCHED}
+    semantic = {palette[c] for c in SEMANTIC}
+    seen = set()
+    for path, html in every_page(board, closings).items():
+        page = tree(html)
+        for state, fill in segment_fills(page):
+            seen.add(state)
+            if state in want:
+                assert fill == want[state], (path, state, fill)
+            else:
+                assert state in MUTED, (path, state)
+                assert fill not in semantic and not fill.startswith("url("), (path, state, fill)
+        for pattern in page.tagged("pattern"):
+            name = pattern.attrs["id"]
+            if name.removeprefix("hatch-") in HATCHED:
+                stripes = {r.attrs["fill"].lower() for r in pattern.tagged("rect")}
+                hue = palette[HATCHED[name.removeprefix("hatch-")]]
+                assert hue in stripes and not (stripes - {hue}) & semantic, (name, stripes)
+                seen.add(name)
+    assert {"ok", "firing", "quarantined", "dead", "hatch-pending", "hatch-resolving"} <= seen, seen

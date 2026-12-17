@@ -234,21 +234,21 @@ def test_a_longer_history_adds_no_bytes_to_the_checks_section():
 
 
 def test_a_row_strip_column_shows_the_worst_state_it_holds():
-    """A column shows the worst state among the spans it touches (frozen, then
-    firing, then ok), dead where none does: a flap shorter than a column
+    """A column shows the worst state among the spans it touches (quarantined,
+    then firing, then ok), dead where none does: a flap shorter than a column
     still reads in it, a status board's whole point."""
     from gregoreo.application.row_strips import columns
     from gregoreo.application.strips import Span
 
-    ok, firing_, frozen = (
+    ok, firing_, quarantined = (
         Span(0, 10, "ok", ""),
         Span(4, 5, "firing", ""),
-        Span(4, 5, "frozen", ""),
+        Span(4, 5, "quarantined", ""),
     )
     assert columns([ok, firing_], 0, 10, 1) == [(0, 10, "firing")]
     assert columns([firing_, ok], 0, 10, 1) == [(0, 10, "firing")]
-    assert columns([ok, firing_, frozen], 0, 10, 1) == [(0, 10, "frozen")]
-    assert columns([frozen, firing_], 0, 10, 1) == [(0, 10, "frozen")]
+    assert columns([ok, firing_, quarantined], 0, 10, 1) == [(0, 10, "quarantined")]
+    assert columns([quarantined, firing_], 0, 10, 1) == [(0, 10, "quarantined")]
     assert columns([], 0, 10, 1) == [(0, 10, "dead")]
 
 

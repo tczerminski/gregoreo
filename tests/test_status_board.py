@@ -194,12 +194,13 @@ def evidence_of(board: Board, alert: dict) -> dict:
 
 
 def check_state(board: Board, name: str) -> tuple[str, int]:
-    """A check's state as the view has it, and its open alerts: FROZEN while
-    quarantined, dead when no config runs it, else FIRING with any open, else OK."""
+    """A check's state as the view has it, and its open alerts: quarantined
+    while quarantined, dead when no config runs it, else firing with any
+    open, else ok."""
     section = next(s for s, names in board.shard["checks"].items() if name in names)
     count = sum(1 for a in board.shard["open_alerts"] if a["check"] == name)
     if section == "quarantined":
-        return "frozen", count
+        return "quarantined", count
     if section == "dead":
         return "dead", count
     return ("firing" if count else "ok"), count
@@ -677,18 +678,20 @@ def test_a_check_pages_episode_row_says_not_sent_while_its_decisions_are_owed(bo
     assert owed_closed >= 4  # host e's episodes, resolved with the pager down
 
 
-def test_the_quarantine_banner_counts_the_alerts_it_froze_as_the_rows_do(board):
+def test_the_quarantine_banner_counts_the_alerts_it_holds_as_the_rows_do(board):
+    """An alert a quarantine holds is firing, with a quarantined marker
+    beside it; the banner counts the rows with the marker."""
     page = tree(board.status_html)
     rows = page.by_id("open-alerts").having("data-notified")
-    frozen_rows = [r for r in rows if attr(r, "data-state") == "frozen"]
+    held_rows = [r for r in rows if r.having("data-badge", "quarantined")]
     expected = [a for a in board.shard["open_alerts"] if frozen(evidence_of(board, a))]
     # nanny's on a (notified before the pager went down) and on b, the script
     # label and the long label (not notified).
-    assert len(frozen_rows) == len(expected) == 4
-    assert {r.attrs["data-state"] for r in rows} <= {"firing", "frozen"}
+    assert len(held_rows) == len(expected) == 4
+    assert {r.attrs["data-state"] for r in rows} == {"firing"}
     banner = one(page.having("data-problem", "check_quarantined"), "quarantine banners")
-    assert int(attr(banner, "data-frozen")) == len(frozen_rows)
-    assert re.search(r"\b4\b\D*frozen", banner.text()), banner.text()
+    assert int(attr(banner, "data-quarantined")) == len(held_rows)
+    assert re.search(r"\b4\b\D*quarantined", banner.text()), banner.text()
 
 
 def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board):
@@ -702,7 +705,7 @@ def test_each_check_row_shows_its_state_its_count_and_who_was_notified(board):
         badge = first_badge(row)
         assert badge.attrs["data-badge"] == state, name
         if state == "firing":
-            assert re.search(rf"\b{count}\b FIRING", badge.text()), badge.text()
+            assert re.search(rf"\b{count}\b firing", badge.text()), badge.text()
         mine = [a for a in board.shard["open_alerts"] if a["check"] == name]
         if mine:
             told = sum(1 for a in mine if not blocked(evidence_of(board, a)))
@@ -745,7 +748,7 @@ def test_a_dead_and_a_quiet_check_read_dead_and_ok(tmp_path):
     assert rows["warm"].attrs["data-state"] == "ok"
     assert first_badge(rows["hot"]).attrs["data-badge"] == "dead"
     assert "dead" in first_badge(rows["hot"]).text()
-    assert "OK" in first_badge(rows["warm"]).text()
+    assert "ok" in first_badge(rows["warm"]).text()
     for row in rows.values():
         assert segment_states(strips(row)[0])[-1] == row.attrs["data-state"]
 
@@ -771,7 +774,7 @@ def test_a_check_headers_badge_is_its_state_with_its_count(board):
         badge = first_badge(h1)
         assert badge.attrs["data-badge"] == state, name
         if state == "firing":
-            assert re.search(rf"\b{count}\b FIRING", badge.text()), badge.text()
+            assert re.search(rf"\b{count}\b firing", badge.text()), badge.text()
         # The identity it runs: in a tooltip, not on screen.
         if answer["live_identity"] is not None:
             titles = [n.attrs["title"] for n in page.having("title")]
@@ -788,7 +791,7 @@ def test_a_check_page_has_a_row_per_series_whose_badge_and_strip_end_agree(board
             key = row.attrs["data-group"]
             open_ = [e for e in answer["episodes"] if e["group_key"] == key and e["closed"] is None]
             if answer["section"] == "quarantined":
-                state = "frozen"  # nothing decides for any of its series
+                state = "quarantined"  # nothing decides for any of its series
             elif open_:
                 address = (name, key, open_[0]["opened"]["lsn"])
                 held = [
@@ -797,7 +800,7 @@ def test_a_check_page_has_a_row_per_series_whose_badge_and_strip_end_agree(board
                     if (a["check"], a["evidence"]["group_key"], a["evidence"]["opened"]["lsn"])
                     == address
                 ]
-                state = "frozen" if frozen(held[0]["evidence"]) else "firing"
+                state = "quarantined" if frozen(held[0]["evidence"]) else "firing"
             else:
                 state = "ok"
             assert attr(row, "data-state") == state, (name, key)
@@ -826,10 +829,10 @@ def test_a_closed_episode_is_never_badged_ok_and_open_ones_come_first(board):
             )
             badge = first_badge(item).attrs["data-badge"]
             if e["closed"] is None:
-                assert badge in ("firing", "frozen"), badge
+                assert badge == "firing", badge
             else:
-                assert badge == ("removed" if e["closed"]["cause"] == "removed" else "resolved")
-                assert "resolved" in first_badge(item).text() or badge == "removed"
+                assert badge == "closed", badge
+                assert first_badge(item).text().startswith("closed · "), item.text()
 
 
 def test_a_run_of_resolved_episodes_of_one_series_is_collapsed_and_whole(board):
@@ -866,10 +869,9 @@ def test_an_alert_headers_badge_is_its_state_never_ok_once_closed(board):
         states = [b.attrs["data-badge"] for b in badges(h1)]
         e = alert["evidence"]
         if e["closed"] is None:
-            assert states == (["firing", "frozen"] if frozen(e) else ["firing"]), states
+            assert states == (["firing", "quarantined"] if frozen(e) else ["firing"]), states
         else:
-            want = "removed" if e["closed"]["cause"] == "removed" else "resolved"
-            assert states == [want], states
+            assert states == ["closed"], states
 
 
 def test_the_card_says_why_status_and_who_knows_each_with_its_clock(board):
@@ -978,7 +980,7 @@ def test_the_threshold_and_the_opening_are_labelled_on_the_chart(board):
             assert lines and all(threshold in title for title in lines), lines
             labels = [g for g in svg.tagged("g") if "threshold-label" in g.classes()]
             assert all(f"> {threshold}" in g.text() for g in labels), text
-            assert "FIRED" in text, text
+            assert "fired" in text, text
 
 
 def test_no_version_lane_unless_the_version_changed(board):
@@ -1779,7 +1781,7 @@ def board_numbers(html: str) -> dict:
     row = one(page.having("data-check", "cpu"), "rows of cpu")
     alerts = page.by_id("open-alerts").having("data-notified")
     banners = {
-        b.attrs["data-problem"]: b.attrs.get("data-owed", b.attrs.get("data-frozen"))
+        b.attrs["data-problem"]: b.attrs.get("data-owed", b.attrs.get("data-quarantined"))
         for b in page.having("data-problem")
     }
     notified = re.search(r"(\d+) of (\d+) notified", row.text())
@@ -1817,9 +1819,9 @@ def board_numbers(html: str) -> dict:
         pytest.param(
             (config(1, "cpu@v1"), firing(2), quarantined(4, failed_lsn=3)),
             {
-                "check": "frozen",
+                "check": "quarantined",
                 "notified": "1 of 1 notified",
-                "alerts": [("frozen", "yes")],
+                "alerts": [("firing", "yes")],
                 "banners": {"check_quarantined": "1"},
             },
             id="quarantined",
@@ -2834,10 +2836,10 @@ def test_each_not_sent_says_its_cross_once(board):
 
 def expected_badges(e: dict) -> list[str]:
     """The episode's state now, as its title chip says it (by the evidence):
-    FIRING (FROZEN beside it while a quarantine holds it), or how it closed."""
+    firing (quarantined beside it while a quarantine holds it), or closed."""
     if e["closed"] is None:
-        return ["firing", "frozen"] if frozen(e) else ["firing"]
-    return ["removed" if e["closed"]["cause"] == "removed" else "resolved"]
+        return ["firing", "quarantined"] if frozen(e) else ["firing"]
+    return ["closed"]
 
 
 def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board):
@@ -2965,7 +2967,7 @@ def test_every_badge_says_its_state_in_its_title(board):
             assert state in badge.attrs.get("title", "").lower(), badge.attrs
             assert badge.text(), badge.attrs
             seen.add(state)
-    assert {"firing", "ok", "resolved", "frozen"} <= seen, seen
+    assert {"firing", "ok", "closed", "quarantined"} <= seen, seen
 
 
 def test_the_status_page_is_titled_status(board):

@@ -209,7 +209,9 @@ def test_every_page_renders_from_a_real_store(tmp_path):
     for html in [page, *pages, *checks]:
         assert_html_whole(html)
     headers = [tree(p).tagged("h1")[0] for p in pages]
-    assert any(b.attrs["data-badge"] == "frozen" for h in headers for b in h.having("data-badge"))
+    assert any(
+        b.attrs["data-badge"] == "quarantined" for h in headers for b in h.having("data-badge")
+    )
     knows = [n for p in pages for n in tree(p).having("data-card", "who-knows")]
     assert any("not sent" in n.text() for n in knows)  # waits behind the failing delivery
     assert all('class="chart' in p and re.search(r'class="strip\b', p) for p in pages)
@@ -232,9 +234,10 @@ def test_an_episode_page_draws_the_threshold_of_each_recorded_version(tmp_path):
         assert sum("threshold" in c for c in groups) == 2
         assert sum("marker" in c for c in groups) == 2  # the opening and the closing decisions
     assert "threshold 0.9" in html and "threshold 0.8" in html
-    # Closed by a sample: resolved, never the green OK of a state.
+    # Closed by a sample: closed, with its cause, never the green ok of a state.
     [h1] = tree(html).tagged("h1")
-    assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["resolved"]
+    assert [b.attrs["data-badge"] for b in h1.having("data-badge")] == ["closed"]
+    assert h1.having("data-badge")[0].text() == "closed · sample"
     assert "recorded from the next release" not in html
 
 
