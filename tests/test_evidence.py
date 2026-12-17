@@ -205,7 +205,7 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data)
                 "inputs": [{"labels": A, "value": 0.1, "timestamp": 3_000}],
                 "drop": None,
             },
-            "frozen_since": None,
+            "quarantined_since": None,
             "blocked_by": None,
             "facts": [
                 {
@@ -281,7 +281,7 @@ def test_a_sample_opened_episode_with_a_matching_config_is_explained_whole(data)
             "group_key",
             "opened",
             "closed",
-            "frozen_since",
+            "quarantined_since",
             "blocked_by",
             "facts",
             "deliveries",
@@ -697,18 +697,19 @@ def test_a_quarantine_freezes_the_alert_from_its_failed_lsn(data):
         "failure": {"lsn": failed, "labels": A, "timestamp": 2_000, "value": "NaN"},
         "error": "ZeroDivisionError: bug in nanny",
     }
-    assert found["frozen_since"] == {
+    assert found["quarantined_since"] == {
         "derived": True,
         "failed_lsn": failed,
-        "until": None,  # still open: frozen now
+        "until": None,  # still open: quarantined now
         "fact": quarantine["lsn"],
     }
     # The definition is still the config's: a quarantine changes no version.
     assert found["definitions"][f"nanny@{nanny().version}"]["definition"] == nanny().definition()
 
 
-def test_a_frozen_alert_closed_later_was_frozen_until_its_closing(data):
-    """Quarantined, then the check is removed: frozen from the failure to the removal."""
+def test_a_quarantined_alert_closed_later_was_quarantined_until_its_closing(data):
+    """Quarantined, then the check is removed: quarantined from the failure to
+    the removal."""
     with open_disk_store(data, [NanBuggy()], Receipts(), lambda: WALL) as store:
         store.append(A, 1_000, 0.95)
         failed = store.append(A, 2_000, math.nan)
@@ -716,8 +717,8 @@ def test_a_frozen_alert_closed_later_was_frozen_until_its_closing(data):
         pass
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer, "nanny"))
-    frozen = found["frozen_since"]
-    assert (frozen["failed_lsn"], frozen["until"]) == (failed, found["closed"]["lsn"])
+    held = found["quarantined_since"]
+    assert (held["failed_lsn"], held["until"]) == (failed, found["closed"]["lsn"])
 
 
 def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data):
@@ -731,12 +732,12 @@ def test_a_quarantine_of_a_version_the_alert_left_does_not_freeze_it(data):
     with explored(data) as explorer:
         found = explain(explorer, only_episode(explorer, "nanny"))
     assert "check_quarantined" in [f["kind"] for f in found["facts"]]
-    assert found["frozen_since"] is None
+    assert found["quarantined_since"] is None
 
 
 def test_the_earliest_failure_is_where_the_alert_froze():
     """Two quarantines of one identity (a second with an earlier failed LSN, as
-    /status allows): frozen from the earliest failed LSN, resting on its fact."""
+    /status allows): quarantined from the earliest failed LSN, resting on its fact."""
     view = fold(
         config(1, "cpu@v1"),
         firing(2),
@@ -746,7 +747,12 @@ def test_the_earliest_failure_is_where_the_alert_froze():
     [episode] = view.episodes("cpu")
     found = evidence(view, "cpu", episode.group_key, 2, lambda identity: None)
     assert found is not None
-    assert found["frozen_since"] == {"derived": True, "failed_lsn": 5, "until": None, "fact": 11}
+    assert found["quarantined_since"] == {
+        "derived": True,
+        "failed_lsn": 5,
+        "until": None,
+        "fact": 11,
+    }
 
 
 def test_an_undelivered_decision_behind_its_own_failure_is_blocked(data):

@@ -23,10 +23,14 @@ which the glossary already uses for a store's recovery.
 glossary entry: an alert of a quarantined check is `firing` with a
 `quarantined` marker; a closed episode is `closed` with its cause.
 
-The marble diagram (`figure.marble`) is exempt from the spelling rule: its
-rows are the docs' marble notation (`OK`, `PEND`, `FIRE`, `RESOLV`; ADR
-0043), shared with docs/checks.md, whose diagrams run as tests. Its words
-change with that notation, not with the page's.
+The marble diagram keeps the docs' marble notation for its phase codes
+(`OK`, `PEND`, `FIRE`, `RESOLV`; ADR 0043, shared with docs/checks.md,
+whose diagrams run as tests), and only there: every word in it meant for a
+reader (its edge labels, its columns' titles, its tooltips) is the domain
+word, and it carries a legend (`[data-legend]`, one `[data-code]` entry
+per code it uses) that maps each code to its domain word, so the codes are
+explained, not a second vocabulary. A legend entry's code is the one
+place a code is shown.
 
 The pages are served by `query`'s own handler from two real stores: the
 status board's (tests/board_store.py: a quarantine, debounces, closings by
@@ -34,6 +38,7 @@ samples) and `closings` here (an episode closed by each `closed_by` value,
 and a dead check).
 """
 
+import json
 import re
 from pathlib import Path
 from typing import get_args
@@ -50,8 +55,9 @@ from gregoreo.infrastructure.query_http import respond
 from gregoreo.infrastructure.static_files import DIRECTORY
 from tests.board_tools import Node, badges, css_blocks, one, tree
 from tests.explain_store import WALL, A, B, Receipts, hot, tenant, warm
+from tests.marble import _PHASES as MARBLE_PHASES
 from tests.stores import open_disk_store
-from tests.test_status_board import board, frozen  # noqa: F401  (the board's module fixture)
+from tests.test_status_board import board, under_quarantine  # noqa: F401  (the board's module fixture)
 
 ROOT = Path(__file__).resolve().parent.parent
 GLOSSARY = ROOT / "docs" / "glossary.md"
@@ -158,22 +164,34 @@ def every_page(board, closings) -> dict[str, str]:  # noqa: F811
 # What a reader reads.
 
 
-def in_marble(node: Node) -> bool:
-    return node.inside(lambda n: n.tag == "figure" and "marble" in n.classes())
+CODES = {code: phase.value for phase, code in MARBLE_PHASES.items()}
+"""The marble notation's phase codes (tests/marble.py, the docs' engine), by
+code: each one's domain word, `ThresholdPhase`'s value."""
+
+
+def legend_code(node: Node) -> str | None:
+    """The code a marble legend's entry (`[data-code]`) explains, if `node`
+    is in one."""
+    for at in (node, *node.ancestors()):
+        if "data-code" in at.attrs:
+            return at.attrs["data-code"]
+    return None
 
 
 def said(root: Node) -> list[tuple[str, str]]:
-    """Everything a reader reads on a page, outside the marble diagrams: each
-    text (an SVG `<title>`, a tooltip, included) and each read attribute,
-    with where it stands."""
+    """Everything a reader reads on a page: each text (an SVG `<title>`, a
+    tooltip, included) and each read attribute, with where it stands. In a
+    marble legend's entry, its code is taken out: the one place a code is
+    shown."""
     out = []
     for node in root.walk():
-        marble = node.tag == "figure" and "marble" in node.classes()
-        if node.tag in ("script", "style") or marble or in_marble(node):
+        if node.tag in ("script", "style"):
             continue
+        code = legend_code(node)
         for child in node.children:
             if isinstance(child, str) and child.strip():
-                out.append((f"<{node.tag} {node.attrs}>", child))
+                text = child if code is None else re.sub(rf"\b{re.escape(code)}\b", "", child)
+                out.append((f"<{node.tag} {node.attrs}>", text))
         for name in SAID_ATTRIBUTES:
             if name in node.attrs:
                 out.append((f"<{node.tag}> {name}", node.attrs[name]))
@@ -234,6 +252,46 @@ def test_a_strip_before_its_opening_says_its_state_in_lowercase(board):  # noqa:
     assert seen, "no strip has a segment before its opening"
 
 
+def marbles(board) -> list[tuple[str, Node]]:  # noqa: F811
+    found = [
+        (f"{alert['check']} {alert['evidence']['opened']['lsn']}", figure)
+        for alert in board.alerts
+        for figure in tree(alert["html"]).tagged("figure")
+        if "marble" in figure.classes()
+    ]
+    assert len(found) >= 20, len(found)
+    return found
+
+
+def test_a_marble_columns_title_says_its_phase_in_the_domains_word(board):  # noqa: F811
+    """A column's tooltip names its phase as `ThresholdPhase` spells it
+    (`· ok ·`, `· pending ·`), not by its notation code (`OK`, `PEND`), which
+    only its `data-phase` seam and the legend carry."""
+    seen = set()
+    for where, figure in marbles(board):
+        for column in figure.having("data-phase"):
+            word = CODES[column.attrs["data-phase"]]
+            [title] = [n for n in column.children if isinstance(n, Node) and n.tag == "title"]
+            parts = [p.strip() for p in "".join(title.children).split("·")]
+            assert word in parts, (where, column.attrs["data-phase"], parts)
+            assert not set(parts) & set(CODES), (where, parts)
+            seen.add(word)
+    assert {"ok", "pending", "firing"} <= seen, seen
+
+
+def test_a_marble_diagram_explains_each_code_it_uses_in_a_legend(board):  # noqa: F811
+    """Each diagram's legend has one entry per phase code its columns use,
+    saying the code and its domain word."""
+    for where, figure in marbles(board):
+        used = {c.attrs["data-phase"] for c in figure.having("data-phase")}
+        legend = one(figure.having("data-legend"), f"legends of {where}")
+        entries = {e.attrs["data-code"]: e for e in legend.having("data-code")}
+        assert used <= set(entries), (where, used, sorted(entries))
+        for code, entry in entries.items():
+            words = re.findall(r"[A-Za-z]+", entry.text())
+            assert code in words and CODES[code] in words, (where, code, entry.text())
+
+
 # 2. No page-only words.
 
 
@@ -250,8 +308,26 @@ def test_frozen_and_resolved_appear_nowhere_on_any_page(board, closings):  # noq
     assert [s for s in selectors if PAGE_ONLY.search(s)] == []
 
 
+def test_the_evidence_and_the_glossary_say_quarantined_never_frozen(board):  # noqa: F811
+    """The evidence answer's derived claim is `quarantined_since` (it was
+    `frozen_since`), and the glossary, which defines every word an answer
+    shows, never says frozen. Python's `frozen=True` (an immutable
+    dataclass) is no state, and stays."""
+    for alert in board.alerts:
+        said = json.dumps(alert["evidence"])
+        assert "frozen" not in said.lower(), (alert["check"], said[:200])
+        assert "quarantined_since" in alert["evidence"], sorted(alert["evidence"])
+    glossary = re.sub(r"frozen=True", "", GLOSSARY.read_text())
+    found = [m.start() for m in PAGE_ONLY.finditer(glossary) if m[1].lower() == "frozen"]
+    assert found == [], [glossary[max(0, i - 40) : i + 20] for i in found[:5]]
+
+
 def quarantined_episodes(board) -> list[dict]:  # noqa: F811
-    held = [a for a in board.alerts if a["evidence"]["closed"] is None and frozen(a["evidence"])]
+    held = [
+        a
+        for a in board.alerts
+        if a["evidence"]["closed"] is None and under_quarantine(a["evidence"])
+    ]
     assert len(held) == 4, len(held)  # nanny's on a, b, the script label and the long label
     return held
 

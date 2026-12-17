@@ -62,7 +62,7 @@
     ],
     "drop": null
   },
-  "frozen_since": null,
+  "quarantined_since": null,
   "blocked_by": null,
   "facts": [
     {

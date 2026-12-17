@@ -245,7 +245,7 @@ def fixture_evidence(*transitions: tuple[str, str, int]) -> dict:
         "group_key": "0" * 16,
         "opened": {k: opening[k] for k in ("lsn", "at", "clock", "cause", "identity", "inputs")},
         "closed": None,
-        "frozen_since": None,
+        "quarantined_since": None,
         "blocked_by": None,
         "facts": rows,
         "deliveries": [],
@@ -392,7 +392,7 @@ def test_a_frozen_span_inside_a_longer_state_cuts_it_in_two():
     }
     closing = {**found["facts"][1], "lsn": 4}
     found["facts"] = [found["facts"][0], quarantine, leader, closing]
-    found["frozen_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
+    found["quarantined_since"] = {"derived": True, "failed_lsn": 2, "until": 3, "fact": 2}
     spans = state_spans(found, placed(found), 0, 1_000)
     assert [(s.kind, s.start, s.end) for s in spans] == [
         ("ok", 0, 100),

@@ -175,8 +175,8 @@ def blocked(alert_evidence: dict) -> bool:
     return alert_evidence["blocked_by"] is not None
 
 
-def frozen(alert_evidence: dict) -> bool:
-    held = alert_evidence["frozen_since"]
+def under_quarantine(alert_evidence: dict) -> bool:
+    held = alert_evidence["quarantined_since"]
     return held is not None and held["until"] is None
 
 
@@ -684,7 +684,7 @@ def test_the_quarantine_banner_counts_the_alerts_it_holds_as_the_rows_do(board):
     page = tree(board.status_html)
     rows = page.by_id("open-alerts").having("data-notified")
     held_rows = [r for r in rows if r.having("data-badge", "quarantined")]
-    expected = [a for a in board.shard["open_alerts"] if frozen(evidence_of(board, a))]
+    expected = [a for a in board.shard["open_alerts"] if under_quarantine(evidence_of(board, a))]
     # nanny's on a (notified before the pager went down) and on b, the script
     # label and the long label (not notified).
     assert len(held_rows) == len(expected) == 4
@@ -800,7 +800,7 @@ def test_a_check_page_has_a_row_per_series_whose_badge_and_strip_end_agree(board
                     if (a["check"], a["evidence"]["group_key"], a["evidence"]["opened"]["lsn"])
                     == address
                 ]
-                state = "quarantined" if frozen(held[0]["evidence"]) else "firing"
+                state = "quarantined" if under_quarantine(held[0]["evidence"]) else "firing"
             else:
                 state = "ok"
             assert attr(row, "data-state") == state, (name, key)
@@ -869,7 +869,9 @@ def test_an_alert_headers_badge_is_its_state_never_ok_once_closed(board):
         states = [b.attrs["data-badge"] for b in badges(h1)]
         e = alert["evidence"]
         if e["closed"] is None:
-            assert states == (["firing", "quarantined"] if frozen(e) else ["firing"]), states
+            assert states == (["firing", "quarantined"] if under_quarantine(e) else ["firing"]), (
+                states
+            )
         else:
             assert states == ["closed"], states
 
@@ -2838,7 +2840,7 @@ def expected_badges(e: dict) -> list[str]:
     """The episode's state now, as its title chip says it (by the evidence):
     firing (quarantined beside it while a quarantine holds it), or closed."""
     if e["closed"] is None:
-        return ["firing", "quarantined"] if frozen(e) else ["firing"]
+        return ["firing", "quarantined"] if under_quarantine(e) else ["firing"]
     return ["closed"]
 
 

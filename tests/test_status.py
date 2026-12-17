@@ -110,7 +110,7 @@ def test_a_quarantine_is_503_with_the_adr_s_fields_in_the_adr_s_order():
                     "value": 0.42,
                 },
                 "error": "ZeroDivisionError: float division by zero",
-                "impact": "the check is blind; 2 open alerts frozen",
+                "impact": "the check is blind; 2 open alerts quarantined",
                 "remedy": {
                     "text": QUARANTINE_REMEDY,
                     "actions": [
@@ -163,14 +163,24 @@ def test_a_quarantine_without_a_cause_has_cause_null_too():
     _, body = _rendered(_view([_quarantine(cause=None)], {"high_latency@3f9a1c": 0}))
     [problem] = body["problems"]
     assert "cause" in problem and problem["cause"] is None
-    assert problem["impact"] == "the check is blind; 0 open alerts frozen"
+    assert problem["impact"] == "the check is blind; 0 open alerts quarantined"
+
+
+def test_the_answer_says_quarantined_never_frozen():
+    """One word for a quarantine's alerts in every answer (AGENTS.md, one
+    language): the page, the evidence and `explain` say quarantined, and so
+    does /status, in its words and its keys."""
+    _, body = _rendered(_view([_quarantine(), _failing()], {"high_latency@3f9a1c": 2}, 1, 7))
+    said = json.dumps(body)
+    assert "frozen" not in said.lower(), said
+    assert "2 open alerts quarantined" in said, said
 
 
 @pytest.mark.parametrize(
     ("frozen", "pending", "quarantine", "delivery"),
     [
-        (1, 1, "the check is blind; 1 open alert frozen", "1 notification pending"),
-        (2, 2, "the check is blind; 2 open alerts frozen", "2 notifications pending"),
+        (1, 1, "the check is blind; 1 open alert quarantined", "1 notification pending"),
+        (2, 2, "the check is blind; 2 open alerts quarantined", "2 notifications pending"),
     ],
 )
 def test_impact_counts_in_english(frozen, pending, quarantine, delivery):
@@ -468,7 +478,7 @@ def test_a_server_with_both_kinds_answers_503_every_field_pinned():
                     "value": POISON,
                 },
                 "error": "ZeroDivisionError: float division by zero",
-                "impact": "the check is blind; 2 open alerts frozen",
+                "impact": "the check is blind; 2 open alerts quarantined",
                 "remedy": {
                     "text": QUARANTINE_REMEDY,
                     "actions": [
