@@ -1164,16 +1164,25 @@ def test_where_a_link_lands_is_outlined_and_flashed_once_never_under_the_header(
 # The alert page under its chart: no legend; its timeline beside its definition.
 
 
-def test_an_alert_page_has_no_legend(board):  # noqa: F811
+def test_an_alert_pages_strip_has_no_legend(board):  # noqa: F811
     """The legend under the strip said again what each icon's and each
     segment's own title says (tests/test_status_board.py pins those), and
-    pushed the page down by two rows. No alert page has one: no
-    `[data-legend]`, no `.legend`, no `[data-legend-group]`."""
+    pushed the page down by two rows. No alert page has one outside its
+    marble diagrams: no `[data-legend]`, no `.legend`, no
+    `[data-legend-group]`. A marble diagram's legend is required
+    (tests/test_vocabulary.py): it explains the notation's codes, which no
+    title on the page does."""
+
+    def outside_marbles(found: list[Node]) -> list[Node]:
+        marble = lambda n: n.tag == "figure" and "marble" in n.classes()  # noqa: E731
+        return [n for n in found if not marble(n) and not n.inside(marble)]
+
     for alert in board.alerts:
         page = tree(alert["html"])
-        assert page.having("data-legend") == [], alert["check"]
-        assert page.having("data-legend-group") == [], alert["check"]
-        assert page.all(lambda n: "legend" in n.classes()) == [], alert["check"]
+        assert outside_marbles(page.having("data-legend")) == [], alert["check"]
+        assert outside_marbles(page.having("data-legend-group")) == [], alert["check"]
+        legends = page.all(lambda n: "legend" in n.classes())
+        assert outside_marbles(legends) == [], alert["check"]
 
 
 TIMELINE_HEADING = "timeline"

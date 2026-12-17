@@ -216,12 +216,13 @@ def test_no_page_spells_a_state_in_capitals(board, closings):  # noqa: F811
 
 def test_a_transition_sentence_spells_its_states_as_the_domain_does(board):  # noqa: F811
     """A transition fact reads `from → to (cause)` with the evidence's own
-    values (`ok → firing (sample)`) on an alert page's facts and on the
-    timeline, and a chart marker's decision says the same."""
+    values (`ok → firing (sample)`) in an alert page's episode timeline (the
+    shard timeline lists no transitions: they are per episode), and a chart
+    marker's decision says the same."""
     sentences = 0
     for alert in board.alerts:
         page = tree(alert["html"])
-        text = page.text()
+        text = page.by_id("episode-timeline").text()
         markers = [n.attrs["data-decision"] for n in page.having("data-decision")]
         for fact in alert["evidence"]["facts"]:
             if fact["kind"] != "transition":
@@ -233,8 +234,6 @@ def test_a_transition_sentence_spells_its_states_as_the_domain_does(board):  # n
         said_ = [m for m in markers if not any(m.startswith(f"{a} → ") for a in ALERT_STATES)]
         assert markers and said_ == [], said_[:3]
     assert sentences >= 10, sentences
-    timeline = [html for path, html in board.by_path.items() if path.startswith("/timeline?")]
-    assert any("ok → firing (sample)" in tree(html).text() for html in timeline)
 
 
 def test_a_strip_before_its_opening_says_its_state_in_lowercase(board):  # noqa: F811
@@ -520,7 +519,7 @@ HATCHED = {"pending": "red", "resolving": "green"}
 """A transitional phase: hatched in its destination's hue (pending on its way
 to firing, resolving on its way to ok)."""
 MUTED = ("removed", "dead")
-SEMANTIC = ("green", "red", "yellow", "orange")
+SEMANTIC = ("green", "red", "yellow", "problem")
 
 
 def test_a_settled_states_badge_is_filled_in_its_colour():
