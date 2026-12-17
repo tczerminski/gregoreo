@@ -1,3 +1,4 @@
+import errno
 import os
 import struct
 
@@ -463,6 +464,59 @@ def test_a_sync_that_fails_in_recovery_poisons_the_handle(path):
         with pytest.raises(OSError, match="a sync failed"):
             call()
     log.close()
+
+
+@pytest.mark.parametrize("where", ["append", "truncate"])
+def test_an_eio_from_fdatasync_itself_poisons_the_handle_until_a_new_open(path, monkeypatch, where):
+    # The poison tests above fail `FileOps.fsync`, the seam. This one fails
+    # the system call underneath it, `os.fdatasync`, the only sync a file
+    # gets on Linux (ADR 0052), with the errno a failing disk gives (EIO),
+    # once. What must hold (ADR 0039, "fsyncgate": nothing in the process
+    # writes through that handle): the failing call raises; this handle then
+    # refuses every append, read, recover and cut, and makes no further
+    # sync; the file keeps byte for byte what the failed call left;
+    # and a new open, as a new process makes after the fail-stop, reads the
+    # file and appends again.
+    log = WriteAheadLog(path)
+    list(log.recover())
+    first = log.append(0, b"first")
+    real = os.fdatasync
+    calls = []
+
+    def failing_once(fd):
+        calls.append(fd)
+        if len(calls) == 1:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(fd)
+
+    if where == "truncate":
+        with open(path, "ab") as raw:
+            raw.write(b"\x07" * 5)  # a torn tail: recover() cuts it, then syncs
+        monkeypatch.setattr(os, "fdatasync", failing_once)
+        with pytest.raises(OSError) as raised:
+            list(log.recover())
+    else:
+        monkeypatch.setattr(os, "fdatasync", failing_once)
+        with pytest.raises(OSError) as raised:
+            log.append(0, b"failed")
+    assert raised.value.errno == errno.EIO
+    left = path.read_bytes()
+    for call in (
+        lambda: log.append(0, b"after"),
+        lambda: list(log.read()),
+        lambda: list(log.recover()),
+        lambda: log.cut_tail(first),  # a truncate and a sync: a write too
+    ):
+        with pytest.raises(OSError, match="a sync failed"):
+            call()
+    assert len(calls) == 1, "the poisoned handle synced again"
+    assert path.read_bytes() == left
+    log.close()
+    fresh = WriteAheadLog(path)
+    assert [lsn for lsn, _, _ in fresh.recover()][0] == first
+    end = fresh.end
+    assert fresh.append(0, b"after") == end
+    fresh.close()
 
 
 # --- read-only: verify's handle, which writes nothing -------------------------------------
