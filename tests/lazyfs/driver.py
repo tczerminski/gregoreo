@@ -2,6 +2,8 @@
 
     python tests/lazyfs/driver.py run [--seed N] [--cuts N]
     GREGOREO_LAZYFS_MUTANT=skip-segment-fsync python tests/lazyfs/driver.py run
+    python tests/lazyfs/driver.py shrink
+    GREGOREO_LAZYFS_MUTANT=skip-truncate-sync python tests/lazyfs/driver.py shrink
 
 docs/adr/0039, "Four test levels", level 4. tests/test_kill9.py kills a real
 `ingest`, but a kill leaves the page cache, so data written and not synced
@@ -54,6 +56,11 @@ is patched; the variable is not read by gregoreo.
   clear, not the rule), never syncing a segment (closed segments lose
   their snapshots: WalCorrupted again) or this.
 
+`shrink` (below) is the other direction of a size change: a torn tail cut
+by a restart's truncate must stay cut after a power cut, which holds only
+because the truncate is synced (fdatasync covers a size change, growing or
+shrinking). Its mutant, `skip-truncate-sync`, skips exactly that sync.
+
 No mutant for a missing directory sync: LazyFS can't see one (README.md
 here). It passes create, unlink and mkdir straight through to its root
 directory (lfs_create, lfs_unlink, lfs_mkdir) and has no fsyncdir (the
@@ -87,6 +94,7 @@ from gregoreo.infrastructure.compactor import disk_compactor  # noqa: E402
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps  # noqa: E402
 from gregoreo.infrastructure.http_ingest import serve  # noqa: E402
 from gregoreo.infrastructure.tenant_log import base_of  # noqa: E402
+from gregoreo.infrastructure.wal import encode_record  # noqa: E402
 from tests.ingest_process import IngestProcess  # noqa: E402
 from tests.kill_rule import check, recovered, sent_batches, write_config  # noqa: E402
 
@@ -153,6 +161,30 @@ class SkipSegmentFsync(FileOps):
 
 
 MUTANTS: dict[str, type[FileOps]] = {"skip-segment-fsync": SkipSegmentFsync}
+
+
+class SkipTruncateSync(FileOps):
+    """Skips the sync that follows a truncate: a cut tail is cut in the cache only.
+
+    By fd, as SkipSegmentFsync: a truncate marks its fd, and the next sync
+    of that fd is skipped. Every other sync (each append's) is made.
+    """
+
+    def __init__(self) -> None:
+        self._truncated: set[int] = set()
+
+    def truncate(self, fd: int, size: int) -> None:
+        super().truncate(fd, size)
+        self._truncated.add(fd)
+
+    def fsync(self, fd: int) -> None:
+        if fd in self._truncated:
+            self._truncated.discard(fd)
+            return
+        super().fsync(fd)
+
+
+SHRINK_MUTANTS: dict[str, type[FileOps]] = {"skip-truncate-sync": SkipTruncateSync}
 
 
 def ingest_mutant(argv: list[str]) -> None:
@@ -412,6 +444,94 @@ def run(seed: int, cuts: int) -> int:
     return 0
 
 
+# --- a size change, both ways --------------------------------------------------
+
+SEGMENT = "wal/00000000000000000000.seg"
+
+
+def _log(data: Path, ops: FileOps):
+    """The one segment of `data`, opened (created if new) and not yet recovered."""
+    medium = DiskMedium(data, base_of, ops=ops)
+    return medium, medium.open(SEGMENT, 0)
+
+
+def shrink() -> int:
+    """A torn tail cut by a restart stays cut after a power cut; an append after it stays too.
+
+    1. Two records appended (each synced), then a torn third record written
+       and synced by hand: the disk holds a torn tail, as after a cut in
+       the middle of an append whose bytes partly reached the disk.
+    2. A restart: `recover()` truncates the tail and syncs.
+    3. A power cut (LazyFS drops what was not synced), then a fresh mount.
+    4. The file ends at the cut, without another recover; a restart reads
+       the two records and appends the next one at the cut.
+    5. Another power cut and a fresh mount: the append is there (the grow
+       direction, which `run` checks under load).
+    """
+    mutant = os.environ.get(MUTANT)
+    if mutant is not None and mutant not in SHRINK_MUTANTS:
+        raise SystemExit(f"{MUTANT}={mutant}: one of {sorted(SHRINK_MUTANTS)}")
+    ops = FileOps() if mutant is None else SHRINK_MUTANTS[mutant]()
+    print(f"shrink, medium: {mutant or 'DiskMedium'}", flush=True)
+    work = Path(tempfile.mkdtemp(prefix="lazyfs-"))
+
+    lazyfs = LazyFS(work)
+    try:
+        data = lazyfs.mount / "data"
+        data.mkdir()
+        medium, wal = _log(data, ops)
+        for _ in wal.recover():
+            pass
+        wal.append(1, b"first")
+        wal.append(1, b"second")
+        cut = wal.end
+        wal.close()
+        medium.close()
+        torn = encode_record(cut, 1, b"third, never acknowledged")[:-7]
+        fd = os.open(data / SEGMENT, os.O_WRONLY | os.O_APPEND)
+        try:
+            os.write(fd, torn)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        assert os.path.getsize(data / SEGMENT) == cut + len(torn)
+        medium, wal = _log(data, ops)
+        assert [payload for _, _, payload in wal.recover()] == [b"first", b"second"]
+        assert wal.end == cut and os.path.getsize(data / SEGMENT) == cut
+        wal.close()
+        medium.close()
+        lazyfs.clear_cache()
+    finally:
+        lazyfs.close()
+
+    lazyfs = LazyFS(work)
+    try:
+        size = os.path.getsize(data / SEGMENT)
+        assert size == cut, f"the power cut brought the torn tail back: {size} bytes, cut at {cut}"
+        medium, wal = _log(data, ops)
+        assert [payload for _, _, payload in wal.recover()] == [b"first", b"second"]
+        assert wal.append(1, b"third") == cut, "the next append did not land at the cut"
+        end = wal.end
+        wal.close()
+        medium.close()
+        lazyfs.clear_cache()
+    finally:
+        lazyfs.close()
+
+    lazyfs = LazyFS(work)
+    try:
+        assert os.path.getsize(data / SEGMENT) == end, "the power cut lost an acknowledged append"
+        medium, wal = _log(data, ops)
+        records = [payload for _, _, payload in wal.recover()]
+        assert records == [b"first", b"second", b"third"], records
+        wal.close()
+        medium.close()
+    finally:
+        lazyfs.close()
+    print(f"PASSED: shrink to {cut} and grow to {end} both survived a power cut", flush=True)
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["ingest"]:
         ingest_mutant(argv[1:])
@@ -421,7 +541,10 @@ def main(argv: list[str]) -> int:
     runs = commands.add_parser("run", help="power cuts at seeded random moments")
     runs.add_argument("--seed", type=int, default=SEED)
     runs.add_argument("--cuts", type=int, default=CUTS)
+    commands.add_parser("shrink", help="a cut torn tail and the next append survive power cuts")
     args = parser.parse_args(argv)
+    if args.command == "shrink":
+        return shrink()
     return run(args.seed, args.cuts)
 
 
