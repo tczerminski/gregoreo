@@ -123,6 +123,15 @@ class Board:
                 self.alerts.append(
                     {"evidence": evidence, "chart": chart, "html": html, "check": name}
                 )
+        # The timeline's own pages its pages link to (an alert card's
+        # permalink to a fact older than its episode): fetched too, so a
+        # link there is checked where it lands, not refused as a page the
+        # board does not serve.
+        for html in list(self.by_path.values()):
+            for a in tree(html).tagged("a"):
+                target = a.attrs.get("href", "").replace("&amp;", "&").partition("#")[0]
+                if target.startswith("/timeline?") and target not in self.by_path:
+                    self.by_path[target] = _get(live, target)
 
     def pages(self) -> list[str]:
         return [self.status_html, *(html for _, html in self.checks.values())] + [
