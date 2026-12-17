@@ -38,6 +38,7 @@ samples) and `closings` here (an episode closed by each `closed_by` value,
 and a dead check).
 """
 
+import ast
 import json
 import re
 from pathlib import Path
@@ -320,6 +321,43 @@ def test_the_evidence_and_the_glossary_say_quarantined_never_frozen(board):  # n
     glossary = re.sub(r"frozen=True", "", GLOSSARY.read_text())
     found = [m.start() for m in PAGE_ONLY.finditer(glossary) if m[1].lower() == "frozen"]
     assert found == [], [glossary[max(0, i - 40) : i + 20] for i in found[:5]]
+
+
+def identifier_words(name: str) -> list[str]:
+    """A name's words: cut at underscores and at a lowercase-to-capital step
+    (`quarantined_alerts`, `QuarantinedSince`)."""
+    return [
+        w.lower()
+        for part in name.split("_")
+        for w in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])", part)
+    ]
+
+
+def test_no_name_in_the_code_says_frozen():
+    """The one-language rule covers code names: a quarantine's alerts are
+    quarantined in every identifier under gregoreo/ (functions, classes,
+    arguments, variables, attributes, keyword names). The one exception is
+    no name of ours: `frozen=True`, a dataclass' keyword argument."""
+    found = []
+    for path in sorted((ROOT / "gregoreo").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(), str(path))):
+            names = []
+            if isinstance(node, ast.Name):
+                names = [node.id]
+            elif isinstance(node, ast.Attribute):
+                names = [node.attr]
+            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                names = [node.name]
+            elif isinstance(node, ast.arg):
+                names = [node.arg]
+            elif isinstance(node, ast.alias):
+                names = [node.name.rpartition(".")[2], node.asname or ""]
+            elif isinstance(node, ast.keyword) and node.arg != "frozen":
+                names = [node.arg or ""]
+            for name in names:
+                if "frozen" in identifier_words(name):
+                    found.append(f"{path.relative_to(ROOT)}:{node.lineno}: {name}")
+    assert found == [], found
 
 
 def quarantined_episodes(board) -> list[dict]:  # noqa: F811

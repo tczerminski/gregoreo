@@ -5,7 +5,7 @@ What is pinned here:
 - the JSON, key by key and in the ADR's order, for each problem kind, from a
   view built by hand (render_status) and from a real server on port 0;
 - 200 with no problem, 503 with any;
-- what the store puts in a view (status_view): frozen alerts per quarantined
+- what the store puts in a view (status_view): quarantined alerts per quarantined
   identity, the pending count and the oldest pending LSN, durable_lsn;
 - a writer stuck in notify(): /status still answers, and as_of_lsn stops.
 """
@@ -51,12 +51,12 @@ DELIVERY_REMEDY = (
 )
 
 
-def _view(problems=(), frozen=None, pending=0, oldest=None, lsn=918273) -> StatusView:
+def _view(problems=(), quarantined=None, pending=0, oldest=None, lsn=918273) -> StatusView:
     return StatusView(
         durable_lsn=lsn,
         as_of_lsn=lsn,
         problems=tuple(problems),
-        frozen_alerts=MappingProxyType(frozen or {}),
+        quarantined_alerts=MappingProxyType(quarantined or {}),
         pending=pending,
         oldest_pending_lsn=oldest,
     )
@@ -177,14 +177,14 @@ def test_the_answer_says_quarantined_never_frozen():
 
 
 @pytest.mark.parametrize(
-    ("frozen", "pending", "quarantine", "delivery"),
+    ("held", "pending", "quarantine", "delivery"),
     [
         (1, 1, "the check is blind; 1 open alert quarantined", "1 notification pending"),
         (2, 2, "the check is blind; 2 open alerts quarantined", "2 notifications pending"),
     ],
 )
-def test_impact_counts_in_english(frozen, pending, quarantine, delivery):
-    view = _view([_quarantine(), _failing()], {"high_latency@3f9a1c": frozen}, pending, 7)
+def test_impact_counts_in_english(held, pending, quarantine, delivery):
+    view = _view([_quarantine(), _failing()], {"high_latency@3f9a1c": held}, pending, 7)
     _, body = _rendered(view)
     assert [p["impact"] for p in body["problems"]] == [quarantine, f"{delivery}, oldest from LSN 7"]
 
@@ -308,7 +308,7 @@ def test_a_new_store_with_checks_is_at_its_config():
     assert (view.durable_lsn, view.as_of_lsn) == (config, config)
 
 
-def test_the_view_counts_frozen_alerts_and_pending():
+def test_the_view_counts_quarantined_alerts_and_pending():
     notifier, check = Notifier(), BuggyCheck()
     store = _store(MemoryMedium(), [check], notifier)
     store.append_batch([_sample("a", 1, 1.0), _sample("b", 1, 1.0), _sample("c", 1, 0.1)])
@@ -318,12 +318,12 @@ def test_the_view_counts_frozen_alerts_and_pending():
     store.append_batch([_sample("a", 3, POISON)])
     view = store.status_view()
     assert [p.kind for p in view.problems] == ["delivery_failing", "check_quarantined"]
-    # a, b and c: a and b delivered, c pending; all three frozen.
-    assert dict(view.frozen_alerts) == {check.identity: 3}
+    # a, b and c: a and b delivered, c pending; all three quarantined.
+    assert dict(view.quarantined_alerts) == {check.identity: 3}
     assert (view.pending, view.oldest_pending_lsn) == (1, owed)
     assert view.durable_lsn == view.as_of_lsn == view.problems[-1].since_lsn
     with pytest.raises(TypeError):
-        view.frozen_alerts[check.identity] = 0  # type: ignore[index]
+        view.quarantined_alerts[check.identity] = 0  # type: ignore[index]
 
 
 def test_durable_lsn_is_the_newest_applied_and_never_moves_back():
