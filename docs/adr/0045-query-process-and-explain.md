@@ -1,6 +1,13 @@
 # 45. The query process explains a shard: a fold over the audit, followed without locks, one evidence contract
 
-- Status: Accepted
+- Status: Accepted; amended 2026-12-17 by
+  [0061](0061-one-word-per-state-one-colour-per-word.md): the derived claim
+  `frozen_since` is now `quarantined_since`, `/status`' impact of a
+  quarantine counts its open alerts "quarantined", not "frozen", and the
+  pages spell every state as the domain does (`firing`, `ok`; a closed
+  episode is `closed` with its cause, not "resolved"; a quarantined
+  check's alert is `firing` with a `quarantined` marker, not "FROZEN"). The
+  text below is amended in place.
 - Date: 2026-12-14
 - Refines: [0032](0032-serve-and-query-are-separate-processes.md) (the
   query process exists: its first cut explains alerts; PromQL is still
@@ -259,7 +266,7 @@ shape.
   entry, with its LSN and `position`. A claim computed from facts is a
   *derived claim*: an object with `"derived": true` and `"fact"`, the LSN
   of the fact it rests on, so a reader can check it. Two exist:
-  `frozen_since` (a quarantine of the identity the episode is held under:
+  `quarantined_since` (a quarantine of the identity the episode is held under:
   nothing evaluates it from the failed LSN on) and `blocked_by` (its
   decisions owed behind an open delivery problem).
 - **Two roles** on an episode's facts, from the reason the fold joined
@@ -364,7 +371,7 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
     ],
     "drop": null
   },
-  "frozen_since": null,
+  "quarantined_since": null,
   "blocked_by": null,
   "facts": [
     {
@@ -547,12 +554,12 @@ it to 0.8; 0.5 resolved it), read with the config of the 0.8 version:
 
 **Problem rows are `/status` rows minus `impact` and `remedy`.** The
 shard answer's `problems` are serialized by `/status`'s own serializer
-(`application/status_json.py`), `cause` included. `impact` (alerts frozen,
+(`application/status_json.py`), `cause` included. `impact` (alerts quarantined,
 notifications pending) is `ingest`'s live queue state, which no audit
 entry holds; deriving it from the audit would be a second reading of the
 store's pending queue, one a restart filters and a live store does not:
 two answers for one problem. What the audit can show, the fact and the
-alerts it froze or blocked, is in the evidence (`frozen_since`,
+alerts it holds or blocked, is in the evidence (`quarantined_since`,
 `blocked_by`).
 
 ### The API, and the `reader` object
@@ -671,7 +678,7 @@ tells the truth about the model.
   its path (its one crumb, "status", the page's heading), a banner per
   open problem with its impact counted from the very rows the page lists
   below it (a failing delivery: how many
-  notifications are owed, below; a quarantine: how many alerts it froze), its
+  notifications are owed, below; a quarantine: how many alerts it holds), its
   age, its error and a link that lands on its fact (a delivery's on the
   timeline, a quarantine's on its check's page). A log the reader can't
   read is a banner too, right after them (`log_unreadable`), carried by
@@ -686,8 +693,8 @@ tells the truth about the model.
   short alert five lines tall, beside the timeline's short rows; across
   the width a row is one line, its since a second.
 - **A check's page: how is this check behaving?** Its path, `status ›
-  <check>`, the check's name its h1 with its state's badge (FIRING with
-  its count, FROZEN, dead, OK), and under it what it watches (`> 0.9 on
+  <check>`, the check's name its h1 with its state's badge (firing with
+  its count, quarantined, dead, ok), and under it what it watches (`> 0.9 on
   temp, per host`), a row per series it fired for (its
   state, for how long, `×N / 10 min` when it flaps, and its history
   strip, agreeing by construction: the badge is the strip's last
@@ -698,8 +705,9 @@ tells the truth about the model.
   across every series (a closing by a sample is in data time and one by
   a removal in wall time, which do not compare; the log's order does),
   each with how long it fired, and "not sent ✗" on one whose
-  decision is owed, resolved ones included; a closed one is "resolved", never a green OK, since OK is a
-  check's state and a closed alert is no check; three or more resolved of
+  decision is owed, closed ones included; a closed one is `closed` with its
+  cause (`closed · sample`), never a green ok, since ok is a check's state
+  and a closed alert is no check; three or more closed of
   one series next to each other are one line, with how long each lasted: a
   series' run gives way where another's closing falls between), its definitions
   collapsed, its own facts newest first.
@@ -786,13 +794,13 @@ tells the truth about the model.
   decision's dot carrying its word beside it, at the
   dot's place plus a px offset so it stays there at every width, and
   ending at the dot near the right edge so it is never clipped. A dot is
-  a fact, so its word is its edge's name in the past tense: FIRED,
-  RESOLVED, or PENDING ENTERED and RESOLVING ENTERED for a debounce's
-  wait; FIRING beside the opening's dot read as the check's state. The
+  a fact, so its word is its edge's name in the past tense: `fired`,
+  `closed`, or `pending entered` and `resolving entered` for a debounce's
+  wait; `firing` beside the opening's dot read as the check's state. The
   word is looked up by the state the decision enters, so it is the edge's
   past tense for every edge recorded today (OK to FIRING and back); a
   decision from RESOLVING back to FIRING, an aborted resolve, would read
-  FIRED, though nothing fired. Naming such an edge needs the word keyed by
+  `fired`, though nothing fired. Naming such an edge needs the word keyed by
   both states, which waits for phase facts in the log. The
   state words (FIRING, OK) stay with what lasts: the strip's segments and
   the chart's red band. Its time axis has a tick at each dot, besides its
@@ -877,8 +885,8 @@ The rules every page keeps:
 - **A row's history strip is bucketed**, on one axis per page. Every row
   strip of a page shares [lo, hi) of LSNs (the status page's ends just past
   the checks' last fact, a check page's at its answer's LSN), cut into at
-  most 63 columns, each its worst state (FROZEN over FIRING over OK over
-  dead), and a cap at the end, 12 units wide, in the state now: at most
+  most 63 columns, each its worst state (quarantined over firing over ok
+  over dead), and a cap at the end, 12 units wide, in the state now: at most
   64 segments whatever the history. Measured before: the checks section
   of two checks was 21 KB at 6 flaps, 96 KB at 60 and 342 KB at 240,
   re-sent with every decision; bucketed it stays under 16 KB, a
@@ -913,7 +921,7 @@ The rules every page keeps:
   time at one x), and so were fewer digits (a number off its gridline).
   The cost: a very narrow range gets coarse ticks, the exact value in
   the dot's title and the readout. The threshold line says `> 0.9`, the opening
-  decision says FIRED, and a hover or the keyboard shows the value and
+  decision says `fired`, and a hover or the keyboard shows the value and
   time of the nearest plotted point (focus alone shows one, the arrows
   move it, Escape hides it; a chart with no point takes every key and
   shows nothing): the server writes each vertex's time
@@ -992,7 +1000,7 @@ decision of that identity, owed or not, so after a check is removed or
 its version changes during an outage only the closing is owed. So it is
 not the sum of the episodes' `blocked_by`, which still names a closed
 episode's untold decisions. A check page's episode a notification owed
-tells of carries "not sent ✗", a resolved one too; episodes are told
+tells of carries "not sent ✗", a closed one too; episodes are told
 apart by group and opening LSN, since two groups' episodes can open at
 one LSN. The cost: one entry per owed notification held while a
 delivery fails, as `ingest` holds them.
@@ -1091,7 +1099,7 @@ the page's size.
   its earliest decision, else the start, else the end. A decision
   outranks the window's ends because the decisions are what the axis is
   for, while the chart's edges already bound its start and end: a merged
-  tick that said the start hid FIRED, the alert's own time, 3 s after
+  tick that said the start hid `fired`, the alert's own time, 3 s after
   the chart's start, at every width, and on a phone both of its
   decisions. Options were the start and end only (a dot's time read off
   a hover), dropping a colliding label (its time on no tick), or labels
@@ -1120,12 +1128,12 @@ the page's size.
   right of its dot, then the left. A decision is a fact, and its word
   gives way only to the axes; a threshold is seen as its dashed line, so
   its label is the one that gives way: at a resolve at the right edge just
-  under the threshold, the commonest resolve, RESOLVED stays and `> 0.9`
+  under the threshold, the commonest resolve, `closed` stays and `> 0.9`
   is left out, the line's title still saying the value. A word or a label
   clear nowhere is left out, and its mark's title still says it. Options
   were every word always drawn (a flap's words overprinted each other on
   a phone, and a resolve at the right edge lay on `> 0.9` at every width),
-  the threshold's label placed first (it then took RESOLVED's place) or
+  the threshold's label placed first (it then took `closed`'s place) or
   shrinking the text (unreadable on a phone). The cost: a chart may show
   its threshold without its label, and words a second apart (a flap on a
   phone) may show fewer words than dots.
@@ -1167,9 +1175,9 @@ reader waited a second for, only exactly on the dot.
   tried, was dropped with the rest of that rule. A second wrap, to the wider side
   of the dot, was tried and dropped: no chart needed it to keep the label
   off its dot. The dot is drawn
-  under the decisions' dots, so pointing at FIRED or RESOLVED keeps its
+  under the decisions' dots, so pointing at `fired` or `closed` keeps its
   dot in its state's colour, not the line's. A halo per glyph,
-  the first design, read as one smear with a tick or `RESOLVED` beneath,
+  the first design, read as one smear with a tick or `closed` beneath,
   on a phone and on a wide screen alike. The dot and the label are at the
   page's size (a share of the width), as every word and dot of the chart.
 - **One arrow.** Every transition on a page is said with `→`, the label's,

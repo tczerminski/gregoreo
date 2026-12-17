@@ -49,7 +49,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0042 | [Local recovery: a start reads the hot tail, memory is the hot tail, `gregoreo verify` reads the rest](0042-local-recovery.md) | Accepted |
 | 0043 | [One check type: `threshold`, debounced by a count of samples or a duration](0043-one-check-type.md) | Accepted; removes `n_of_m` |
 | 0044 | [The check language and the config compiler](0044-the-check-language-and-the-config-compiler.md) | Accepted as direction; every part planned |
-| 0045 | [The query process explains a shard: a fold over the audit, followed without locks, one evidence contract](0045-query-process-and-explain.md) | Accepted; refines 0031, 0032, 0038 |
+| 0045 | [The query process explains a shard: a fold over the audit, followed without locks, one evidence contract](0045-query-process-and-explain.md) | Accepted; refines 0031, 0032, 0038; amended 2026-12-17 by 0061: `quarantined_since`, the pages' state words |
 | 0046 | [Measure what transfers: published numbers are ones the Rust version keeps](0046-measure-what-transfers.md) | Accepted; partly supersedes 0016 |
 | 0047 | [Tests by a separate author: the tests come first, and the implementer may not touch them](0047-tests-by-a-separate-author.md) | Accepted |
 | 0048 | [Domain-driven design: one language, a pure domain, facts as events](0048-domain-driven-design.md) | Accepted |
@@ -57,3 +57,4 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0055 | [Times in the reader's zone: the server says UTC, the page says it again](0055-times-in-the-readers-zone.md) | Accepted; refines 0045 |
 | 0057 | [The check language has a normative standard, and the standard is the test input](0057-the-check-language-standard.md) | Accepted; the standard itself is a draft; amended 2026-12-16: five open issues decided; two conformance targets; `all_firing` and `any_firing` |
 | 0058 | [ext4 is the recommended filesystem: many small synced appends, no parallel writes](0058-ext4-is-the-recommended-filesystem.md) | Accepted |
+| 0061 | [One word per state, one colour per word: the domain's words on three axes, a palette derived in OKLCH](0061-one-word-per-state-one-colour-per-word.md) | Accepted; amends 0045 |

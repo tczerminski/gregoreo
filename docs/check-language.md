@@ -3452,7 +3452,7 @@ one, where the history is continuous with the run that recorded it.
   (`CheckQuarantined`, with the error `DecisionMismatch`). The other
   checks go on deciding.
 - There is no automatic re-arm. A quarantined check stays quarantined,
-  with its open alerts frozen, until its definition is replaced.
+  with its open alerts quarantined, until its definition is replaced.
 
 So Section 11.3 is not a courtesy: a release that changes a decision
 without raising a number quarantines every check it touches at the next

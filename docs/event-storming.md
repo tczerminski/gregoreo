@@ -317,7 +317,7 @@ the audit keeps them past retention.
 ```mermaid
 flowchart LR
   check[check] -. apply raised, store live .-> quarantined[CheckQuarantined]:::event
-  quarantined --> frozen{{"its open alerts stay open, frozen: nothing resolved"}}:::policy
+  quarantined --> held{{"its open alerts stay open and firing, quarantined: nothing closes them"}}:::policy
   notifier[notifier] -. round ends failed, none open .-> failing[DeliveryFailing]:::event
   notifier --> restored[DeliveryRestored]:::event
   restored --> okround{{"round ends without a failure, a problem open → restored, even with nothing pending"}}:::policy
