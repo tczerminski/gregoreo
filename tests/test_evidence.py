@@ -44,6 +44,7 @@ from gregoreo.application.facts import (
     labels_object,
     number,
 )
+from gregoreo.application.live_shard import delta_text
 from gregoreo.config import Config
 from gregoreo.domain import (
     Delivered,
@@ -745,6 +746,22 @@ def test_every_audit_entry_kind_is_a_fact_row_or_named_as_none():
         assert row["lsn"] == entry.lsn
         assert words.setdefault(type(entry), row["kind"]) == row["kind"]
     assert len(set(words.values())) == len(words), words
+
+
+def test_the_default_live_delta_has_one_row_for_every_entry_but_a_lifecycle_edge():
+    """`NOT_FACT_ROWS` is exactly {PhaseEntry}: a new exclusion is a decision
+    (a kind that leaves the live delta is a kind a page never shows as a
+    row), taken here on purpose, not by adding a type to the set. The check
+    is on the rendered delta, not on the set alone: over EVERY_KIND (an entry
+    of every other kind) `delta_text` writes one row per entry, so a kind
+    that vanished from the delta, as a transition would if it were added to
+    the set, leaves a line missing."""
+    assert {PhaseEntry} == facts.NOT_FACT_ROWS
+    rows = [((i, 0), entry) for i, entry in enumerate(EVERY_KIND)]
+    text = delta_text(ShardView(), rows)
+    lines = text.split("\n")
+    assert len(lines) == len(EVERY_KIND)
+    assert [json.loads(line)["lsn"] for line in lines] == [e.lsn for e in EVERY_KIND]
 
 
 def test_number_is_a_number_unless_json_has_none():

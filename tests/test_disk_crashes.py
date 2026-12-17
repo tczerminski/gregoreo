@@ -1042,12 +1042,13 @@ def _sweep_decisions(root) -> tuple[Counter, Counter, int]:
     return wal, audit, segments
 
 
-def test_a_failed_sync_anywhere_in_a_deciding_history_raises_poisons_and_recovers(tmp_path):
+def test_a_failed_sync_anywhere_in_a_deciding_history_raises_and_recovers(tmp_path):
     """A failed fdatasync at each sync of a history that decides, drops a
     series, rolls a segment (its snapshot) and restarts (docs/adr/0039): the
-    call that synced raises the EIO, the descriptor it failed on takes no
-    write, truncate or sync after it, and a new store recovers a log whose
-    audit holds exactly the WAL's recorded decisions."""
+    call that synced raises the EIO, and a new store recovers a log whose
+    audit holds exactly the WAL's recorded decisions. The history makes no
+    call after the failure, so this cannot see a missing poison (a handle
+    that goes on taking writes); that is pinned in tests/test_wal.py."""
     clean = _FailsOneSync(0)
     _sweep_history(tmp_path / "clean", clean)
     wal, audit, segments = _sweep_decisions(tmp_path / "clean")
