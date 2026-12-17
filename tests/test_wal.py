@@ -92,12 +92,6 @@ def test_recover_truncates_garbage_after_last_record(path, wal):
     assert os.path.getsize(path) == good_end
 
 
-def test_the_sync_method_is_fdatasync():
-    from gregoreo.infrastructure.wal import SYNC_METHOD
-
-    assert SYNC_METHOD == "fdatasync"
-
-
 # gregoreo supports Linux only (ADR 0052): the WAL syncs a file with
 # fdatasync and a directory with fsync, whatever `fcntl` offers. The tests
 # below load wal and disk_medium afresh where `fcntl` has F_FULLFSYNC (macOS
@@ -198,7 +192,7 @@ def test_sync_directory_accepts_a_directory(tmp_path):
     sync_directory(tmp_path)  # must not raise
 
 
-def test_a_directory_is_flushed_to_the_drive_as_a_file_is(tmp_path, monkeypatch):
+def test_a_directory_is_synced_with_fsync_through_a_read_only_directory_fd(tmp_path, monkeypatch):
     # Retention's unlinks and a catalog generation's delete are durable only
     # through the directory's sync, or a power cut could bring a deleted
     # segment back beside a newer catalog generation. The directory gets an

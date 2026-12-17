@@ -139,9 +139,10 @@ def _recovered(root) -> tuple[dict[Labels, tuple[int, float]], list[Sample]]:
     # On the real files the crash left, through the real calls, but without
     # their syncs: the directory is deleted once checked, so the restart's
     # own durability is not under test, and syncs cost time for nothing the
-    # sweep checks. Measured on macOS before ADR 0052 (Linux only), where
-    # each sync was an F_FULLFSYNC of milliseconds, two thirds of the
-    # sweep's time. Options were real syncs (about 3x slower there) or this.
+    # sweep checks. The cost is a measurement taken on macOS before ADR 0052
+    # (Linux only), where each sync was an F_FULLFSYNC of milliseconds, two
+    # thirds of the sweep's time; on Linux it has not been measured. Options
+    # were real syncs (about 3x slower there) or this.
     #
     # A recovery that raises is a failed check too, not an error of the
     # test: a missing file between two segments, say, is WalCorrupted.
