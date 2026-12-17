@@ -162,12 +162,12 @@ class HalfBuggy(ThresholdCheck):
 
 def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_path):
     """hot and nanny on one series: 0.95 to 0.98 fire hot, then 0.5 resolves
-    hot and crashes nanny. The batch's audit entry holds two facts: hot's
-    transition (at the sample's LSN) first, nanny's quarantine (at its own
-    record's LSN, read here from the WAL) second, at index 1. The
-    quarantine banner links to the quarantine, `/checks/nanny#f-<lsn>-1`,
-    and the nanny page holds that row; a link to index 0 named an id the
-    page does not hold."""
+    hot and crashes nanny. The batch's audit entry holds three facts: hot's
+    lifecycle edge and then its transition (both at the sample's LSN) first,
+    nanny's quarantine (at its own record's LSN, read here from the WAL)
+    last, at index 2. The quarantine banner links to the quarantine,
+    `/checks/nanny#f-<lsn>-2`, and the nanny page holds that row; a link to
+    index 0 named an id the page does not hold."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot(), HalfBuggy()], Receipts(), lambda: WALL) as store:
         for i, value in enumerate((0.95, 0.96, 0.97, 0.98)):
@@ -189,7 +189,7 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
         if b.attrs["data-problem"] == "check_quarantined"
     ]
     [href] = [a.attrs["href"] for a in banner.all(lambda n: n.tag == "a" and "act" in n.classes())]
-    assert href == f"/checks/nanny#f-{quarantined}-1", href
+    assert href == f"/checks/nanny#f-{quarantined}-2", href
     rows = {n.attrs["id"]: n for n in tree(nanny_page).walk() if "id" in n.attrs}
     fragment = href.partition("#")[2]
     assert fragment in rows, (href, sorted(i for i in rows if i.startswith("f-")))
