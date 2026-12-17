@@ -1,0 +1,63 @@
+name: Corpus replay
+
+# tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely
+# alone takes 16 to over 23 minutes on a GitHub runner, so it is not in CI's
+# containers job (ci.yml deselects it there), and it runs where it can find
+# something:
+# - on a pull request that changes what it replays through: the `.col`
+#   codec, the WAL, compaction, the replay's own test and harness, or the
+#   committed corpora (the paths below). A change elsewhere cannot move it,
+#   and would cost a runner 16 to 23 minutes for nothing;
+# - every night, in nightly.yml's codec-corpus job, which runs the whole of
+#   test_codec_corpus.py on master. Not here too: a schedule in this file
+#   would replay twice a night.
+# Options were every pull request (a broken replay is seen on the PR that
+# breaks it, whatever it touches; cost: a 16 to 23 minute runner per push),
+# nightly only (a break is seen the next morning, on master), or these paths
+# plus nightly. Decided: the last. Cost: a break caused by a file outside
+# these paths shows only the next night; the list grows when such a file is
+# found.
+on:
+  pull_request:
+    paths:
+      - "gregoreo/infrastructure/column_codec.py"
+      - "gregoreo/infrastructure/wal.py"
+      - "gregoreo/infrastructure/compactor.py"
+      - "gregoreo/infrastructure/compacted.py"
+      - "tests/containers/test_codec_corpus.py"
+      - "bench/corpus_compare.py"
+      - "bench/corpus/**"
+      - ".github/workflows/corpus-replay.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corpus-replay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  corpus-replay:
+    runs-on: ubuntu-latest
+    # Measured on GitHub runners: 16:01 (master run 49771956661) and 22:56
+    # (run 50033884876), both finished; run 49759808030 was cancelled inside
+    # the replay at 23:38, unfinished, so that run would have taken at least
+    # 23:38. The spread is the runner's disk: the replay syncs every record.
+    # The rule: a timeout is at least 2x the longest observed time, here 2 x
+    # 23:38 = 47:16 from a lower bound, rounded up to 50. It only guards
+    # against a hang, which must not hold the runner for GitHub's default of
+    # 6 hours.
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Replay of the committed corpora
+        # A missing Docker fails, not skips (as in ci.yml's containers job).
+        env:
+          GREGOREO_IT_REQUIRE_RUNTIME: "1"
+        run: >-
+          uv run --locked pytest --no-cov -v -m containers
+          tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely

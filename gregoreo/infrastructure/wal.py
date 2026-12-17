@@ -325,8 +325,8 @@ class WriteAheadLog:
         # depends on it: at most the last record can be torn. The price is
         # that the sync is nearly the whole cost of an append (about 96% with
         # F_FULLFSYNC on macOS, measured before ADR 0052, see the benchmark).
-        # The way out we chose is group commit as ONE record per batch (many
-        # samples under one CRC), not several records per sync: separate
+        # Decided: group commit as ONE record per batch (many samples
+        # under one CRC), not several records per sync: separate
         # records in one write could reach the disk out of order and break
         # the torn-tail rule. Skipping the sync for "unimportant" records
         # (Delivered, say) is out for the same reason: a later synced record

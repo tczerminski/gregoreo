@@ -27,31 +27,37 @@ jobs:
         run: uv run --locked ruff format --check
 
   test:
-    # Linux only (docs/adr/0052): gregoreo supports no other platform, so
-    # macOS runs were dropped from CI.
+    # Linux only (docs/adr/0052). The gates run in the image the laptops run
+    # them in (Dockerfile, compose.yaml), not on the runner's own Python.
+    # Options: the runner's CPython (whatever patch the runner image carries:
+    # 3.14.4 on master run 49771956661, while the container had 3.14.11, and
+    # `http.server` changed between the two under three tests), a pinned
+    # uv-managed CPython on the runner (the same patch, but a second definition
+    # of the environment beside the Dockerfile), or the same image. Decided:
+    # the same image, so a test cannot be green on one CPython and red on the
+    # other, and the Dockerfile and compose.yaml run on every push. Cost: the
+    # image is built from scratch on every run, a fresh runner having no
+    # cached layers. The service runs the five commands of AGENTS.md,
+    # "Gates": pytest with and without the fuzzer, each failing below 100%
+    # branch coverage (docs/adr/0024), and ruff. GitHub sets CI=true, which
+    # compose passes in and which loads the derandomized Hypothesis profile
+    # (tests/conftest.py): the same examples, and so the same coverage, on
+    # every run. The jobs below that need node, Chrome or a container runtime
+    # stay on the runner, which the image does not give them.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version-file: .tool-versions
-      - name: Sync method
-        run: uv run --locked python -c "from gregoreo.infrastructure.wal import SYNC_METHOD; print(SYNC_METHOD)"
-      # pytest's addopts run coverage, and fail_under = 100 fails the step
-      # below 100% branch coverage (docs/adr/0024).
-      # GitHub sets CI=true, which loads the derandomized Hypothesis profile
-      # (tests/conftest.py): the same examples, and so the same coverage, on
-      # every run.
-      - name: Tests (100% branch coverage gate)
-        run: uv run --locked pytest
+      - name: Gates in the container (100% branch coverage)
+        run: docker compose --profile dev run --rm gates
       # The tests that start and kill a real `python -m gregoreo ingest`
       # (kill -9 at seeded random moments, a second ingest on the same data):
-      # deselected from the step above by pytest's addopts, as the container
-      # tests are, so they run here. --no-cov: their code runs in child
-      # processes, and in-process tests of main keep the gate at 100%.
+      # deselected from the gates by pytest's addopts, as the container
+      # tests are, so they run here, in the same image. --no-cov: their code
+      # runs in child processes, and in-process tests of main keep the gate
+      # at 100%.
       - name: Tests that kill a real ingest process
         timeout-minutes: 10
-        run: uv run --locked pytest -m process --no-cov -v
+        run: docker compose --profile dev run --rm dev uv run --locked pytest -m process --no-cov -v
 
   js:
     # The page scripts (`-m js`): under node (tests/test_shard_js.py,
@@ -91,9 +97,9 @@ jobs:
     # pinned by digest in tests/containers/conftest.py.
     runs-on: ubuntu-latest
     # About 9 minutes on a GitHub runner without the corpus replay (master run
-    # 49771956661); the replay has its own job below. A hung container must
-    # not hold the runner for GitHub's default of 6 hours. 30 minutes is over
-    # 3x the measured time.
+    # 49771956661); the replay has a workflow of its own (corpus-replay.yml).
+    # A hung container must not hold the runner for GitHub's default of 6
+    # hours. 30 minutes is over 3x the measured time.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -108,30 +114,6 @@ jobs:
         run: >-
           uv run --locked pytest -m containers --no-cov -v
           --deselect tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely
-
-  corpus-replay:
-    # tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely
-    # alone takes 16 to over 24 minutes on a GitHub runner: 16 minutes on
-    # master run 49771956661, 23 on run 50033884876, and run 49759808030 was
-    # cancelled inside it after 24. Inside the containers job's 30 minutes it
-    # was cancelled at random, so it has a job of its own. The rule: a
-    # timeout is at least 2x the slowest measured run, here 2 x 24 = 48,
-    # rounded up to 50. The cost accepted: one more runner started per
-    # pull request, in parallel with the others, so the wall time of CI is
-    # this job's, not the sum.
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version-file: .tool-versions
-      - name: Replay of the committed corpora
-        env:
-          GREGOREO_IT_REQUIRE_RUNTIME: "1"
-        run: >-
-          uv run --locked pytest --no-cov -v -m containers
-          tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely
 
   lazyfs:
     # Power cuts over LazyFS (tests/lazyfs): a FUSE filesystem that drops

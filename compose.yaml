@@ -1,36 +1,86 @@
-# Development tooling. `docker compose --profile dev run --rm gates` runs the
-# gates of AGENTS.md in a Linux container (ADR 0052).
+# Development tooling, in a Linux container (ADR 0052), since gregoreo runs on
+# Linux only:
+#   docker compose --profile dev run --rm gates             the gates of AGENTS.md
+#   docker compose --profile dev run --rm dev <command>     any command, e.g.
+#     uv run pytest -m process --no-cov, or uv run python -m gregoreo ...
+#
+# The project name is compose's default, the directory's name, so each
+# worktree has its own images and its own uv cache volume. Options: one name
+# for all (`name: gregoreo`: one cache, but two worktrees would race to tag
+# one image, each running the other's build) or one per worktree. Decided: one
+# per worktree. Cost: each worktree fills its own uv cache once.
+
+x-dev: &dev
+  profiles: [dev]
+  build:
+    context: .
+    target: dev
+  # Builds on every run. `compose run` alone builds only a missing image, so a
+  # changed Dockerfile (a new CPython, a new uv) would be gated on the image
+  # built before it. Cost: about a second when nothing changed, the layers
+  # being cached.
+  pull_policy: build
+  # An init as PID 1, which reaps orphans. Without it the command is PID 1
+  # (the entrypoint execs it), and a process whose parent was killed is
+  # reparented to it and never reaped: it stays a zombie, which still
+  # answers kill(pid, 0), so a `-m process` test waiting for an orphaned
+  # compaction worker to exit times out (`test_a_worker_dies_with_its_parent`).
+  init: true
+  volumes:
+    # Read-only: the run cannot change the host tree, so neither .hypothesis
+    # nor __pycache__ nor .coverage leaks into it. Options: a writable bind
+    # mount (simplest, but leaves root-or-uid-mismatched files and stale
+    # bytecode on the host) or a copy. Decided: a copy into /work, made by the
+    # entrypoint below before the command runs, so every command gets a
+    # writable tree for its caches. Cost: a copy of the tree on every run (a
+    # few MiB in a worktree, well under a second).
+    - .:/src:ro
+    - uv-cache:/uv-cache
+  # CI=true on GitHub loads the derandomized Hypothesis profile
+  # (tests/conftest.py); passed through, so the gates in CI's container draw
+  # the same examples as CI did outside one. Unset on a laptop, it stays unset.
+  environment:
+    - CI
+  # tar skips the host's virtualenv (the image's /opt/venv is used instead),
+  # git data, other worktrees, caches and the benchmarks' downloaded tools and
+  # results (tens of MiB in the main checkout). pipefail makes the first tar's
+  # status count, not only the second's; tar's 1 is accepted, since it means
+  # "file changed as we read it", which a read-only bind mount through a VM
+  # (Podman or Docker Desktop on a Mac) reports on every run while the copy is
+  # whole; 2 is an error, and stops the run before the command.
+  entrypoint:
+    - bash
+    - -euo
+    - pipefail
+    - -c
+    - |
+      rm -rf /work/* /work/.[!.]*
+      status=0
+      tar -C /src --exclude=.venv --exclude=.git --exclude=.worktrees --exclude=.superpowers --exclude=.hypothesis --exclude=.pytest_cache --exclude=.ruff_cache --exclude=.coverage --exclude=__pycache__ --exclude=bench/.tools --exclude=bench/results -cf - . | tar -C /work -xf - || status=$$?
+      if [ "$$status" -gt 1 ]; then echo "copy of the worktree failed: tar exited $$status" >&2; exit "$$status"; fi
+      cd /work
+      exec "$$@"
+    - entrypoint
+
 services:
   gates:
-    profiles: [dev]
-    build:
-      context: .
-      target: dev
-    volumes:
-      # Read-only: the run cannot change the host tree, so neither .hypothesis
-      # nor __pycache__ nor .coverage leaks into it. Options: a writable bind
-      # mount (simplest, but leaves root-or-uid-mismatched files and stale
-      # bytecode on the host) or a copy. Decided: a copy, made in the command
-      # below. Cost: a copy of the tree on every run (a few MiB, well under a
-      # second).
-      - .:/src:ro
-      - uv-cache:/uv-cache
-    # tar skips the host's virtualenv, git data and other worktrees; the image's
-    # /opt/venv is used instead. The five commands are the ones in AGENTS.md,
-    # "Gates"; the copy is fresh, so the bytecode-clearing line is a no-op here
-    # but kept so the list stays the same as the one run by hand.
+    <<: *dev
+    # The five commands are the ones in AGENTS.md, "Gates"; the copy is fresh,
+    # so the bytecode-clearing line is a no-op here but kept so the list stays
+    # the same as the one run by hand.
     command:
       - bash
       - -euxc
       - |
-        rm -rf /work/* /work/.[!.]*
-        tar -C /src --exclude=.venv --exclude=.git --exclude=.worktrees --exclude=.superpowers --exclude=.hypothesis --exclude=.pytest_cache --exclude=.coverage --exclude=__pycache__ -cf - . | tar -C /work -xf -
-        cd /work
         find . \( -name .venv -o -name .git -o -name .worktrees \) -prune -o -type d -name __pycache__ -prune -exec rm -rf {} +
-        PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest -q
-        PYTHONDONTWRITEBYTECODE=1 uv run --frozen pytest -q --ignore=tests/test_fuzz_decoders.py
-        uv run --frozen ruff check
-        uv run --frozen ruff format --check
+        PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q
+        PYTHONDONTWRITEBYTECODE=1 uv run --locked pytest -q --ignore=tests/test_fuzz_decoders.py
+        uv run --locked ruff check
+        uv run --locked ruff format --check
+
+  dev:
+    <<: *dev
+    command: [bash]
 
 volumes:
   uv-cache:

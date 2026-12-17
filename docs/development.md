@@ -10,9 +10,27 @@ docker compose --profile dev run --rm gates
 The service builds the `dev` stage of the `Dockerfile` (Python 3.14, uv, the
 project's dependencies, a non-root user), mounts the worktree read-only, copies
 it into a writable directory and runs the gates of `AGENTS.md` there, so no
-`.hypothesis`, `__pycache__` or `.coverage` reaches the host tree. The uv cache
-is a named volume: a changed lock file downloads only the packages that
-changed. `docker compose --profile dev down -v` removes it.
+`.hypothesis`, `__pycache__` or `.coverage` reaches the host tree. The `dev`
+service does the same for any other command:
+
+```sh
+docker compose --profile dev run --rm dev uv run pytest -m process --no-cov
+docker compose --profile dev run --rm dev uv run pytest tests/test_wal.py --no-cov
+docker compose --profile dev run --rm -e GREGOREO_HYPOTHESIS=deep dev uv run pytest -q
+docker compose --profile dev run --rm dev   # a shell
+```
+
+Both services rebuild the image on every run (`pull_policy: build`; about a
+second when nothing changed), so a changed `Dockerfile` is never gated on the
+image built before it. The copy lives as long as the container: what a command
+writes into it (a data directory, caches) is gone after the run. Each worktree
+is its own compose project, with its own image and its own uv cache, a named
+volume: a changed lock file downloads only the packages that changed. `docker
+compose --profile dev down -v` removes it.
+
+On macOS, and on any system but Linux, the tests do not run: `pytest` stops
+before collecting anything, and `python -m gregoreo` exits 2 before it opens
+anything, each with one line naming the container.
 
 Inside a Linux environment with Python 3.14 and
 [uv](https://docs.astral.sh/uv/) the commands run directly:
@@ -23,8 +41,22 @@ uv run ruff check
 uv run ruff format
 ```
 
-CI runs the tests, the linter and a formatting check on every push to
-`master` and on pull requests, on Linux only (ADR 0052).
+CI runs the linter and the formatting check, and the gates in the same image
+as above, on every push to `master` and on pull requests (ADR 0052).
+
+### What runs where
+
+| Suite | In the container (`gates`, `dev`) | CI |
+| --- | --- | --- |
+| The gates: `pytest` with and without the fuzzer, `ruff` | yes, `gates` | `test` job, same image |
+| `-m process` | yes, `dev` | `test` job, same image |
+| The deep profile | yes, `dev` | nightly, `deep` |
+| `-m timelapse` | yes, `dev` | nightly, `timelapse` |
+| `-m js` | no: the image has no node and no Chrome | `js` job |
+| `-m containers`, `-m lazyfs` | no: the image has no container runtime, and the tests run gregoreo in the test process | `containers` and `lazyfs` jobs; the corpus replay in `corpus-replay.yml` |
+
+The suites marked "no" run on a Linux host that has what they need, or in CI
+only.
 
 ## How it is tested
 
@@ -41,8 +73,8 @@ speed later ([ADR 0022](adr/0022-python-prototype-correctness-first-rust-later.m
   100, a new untested branch would hide among old ones. The gate holds
   without the fuzz tests too, so coverage comes from behaviour tests, not
   from random inputs that happen to pass through. The handful of
-  `# pragma: no cover` lines each say why (the other OS's sync call, an
-  exhaustive `match`).
+  `# pragma: no cover` lines each say why (code that ends the process or
+  runs only in a spawned child, an exhaustive `match`).
 - **A failure at every write.** `tests/faults.for_each_failure` runs a
   scenario on an in-memory medium that fails at write 1, then 2, 3, ...,
   once cleanly and once leaving a torn, half-written record, and after
@@ -118,7 +150,7 @@ to set. With Podman, point testcontainers at its socket and turn off Ryuk,
 testcontainers' reaper container, which often fails on Podman:
 
 ```sh
-export DOCKER_HOST="unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')"
+export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/podman/podman.sock"
 export TESTCONTAINERS_RYUK_DISABLED=true
 ```
 
@@ -127,13 +159,19 @@ under Podman and `host.docker.internal` under Docker; `GREGOREO_IT_HOST`
 overrides the name. CI runs them on Linux with Docker, with
 `GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a skip
 into a failure. The `containers` job runs all of them but one; the corpus
-replay (`test_the_committed_corpora_replay_completely`, 16 to over 24 minutes
-on a runner) is the `corpus-replay` job, with a timeout of 50 minutes.
+replay (`test_the_committed_corpora_replay_completely`: 16:01 and 22:56 in two
+finished runs, and one run cancelled inside it after 23:38) runs on a pull
+request only when it changes the codec, the WAL, compaction, the replay's test
+or harness, or the corpora
+([corpus-replay.yml](../.github/workflows/corpus-replay.yml), a timeout of
+50 minutes), and every night in the `codec-corpus` job of
+[nightly.yml](../.github/workflows/nightly.yml).
 
 Four more markers are left out of the plain run too:
 
 - `process` starts and `kill -9`s real `python -m gregoreo ingest`
-  processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it.
+  processes (about 10 s): `uv run pytest -m process --no-cov`. CI runs it,
+  in the gates' image.
 - `js` runs the status page's script (`gregoreo/infrastructure/static/shard.js`)
   in node, through `tests/js/shard_harness.js`: the stale older page rule
   against the Python one, and the listeners each request leaves (about
@@ -155,7 +193,8 @@ The machines run a few dozen examples each in the plain run, to keep it
 a gate run before each commit. The deep run is the same tests with 300
 examples or more per deepened machine, random, with no deadline
 (`tests/hypothesis_profiles.py`, ADR 0045); it belongs to the gate before
-a pull request, with `-m process` and `-m js`:
+a pull request, with `-m process` (both in the `dev` service on a Mac) and
+`-m js` (CI only on a Mac):
 
 ```sh
 GREGOREO_HYPOTHESIS=deep uv run pytest -q

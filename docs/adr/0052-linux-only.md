@@ -5,10 +5,9 @@
 
 ## Context
 
-gregoreo is distributed as a Docker image: one image, a role chosen by the
-command, a container per process. The only place it runs is a Linux kernel.
-Development still happens on macOS laptops, and until now the code and the
-tests carried the cost of both systems:
+gregoreo is meant to run on Linux only: nothing is deployed on any other
+system. Development still happens on macOS laptops, and until now the code
+and the tests carried the cost of both systems:
 - durable writes differ: `fdatasync` on Linux, `F_FULLFSYNC` on macOS, each
   with a `# pragma: no cover` for the other one's branch;
 - CI ran the tests on Linux and macOS;
@@ -37,13 +36,25 @@ Decided: option 2.
 - gregoreo supports Linux only. Linux-only facilities are allowed where they
   simplify the code: `SOCK_SEQPACKET` now; `SO_PEERCRED`, `eventfd` and
   `memfd` later, and only when a change needs them.
-- macOS-specific branches (`F_FULLFSYNC` and its `pragma: no cover` partner)
-  are removed in their own change, not in this one.
+- The macOS-specific branches (`F_FULLFSYNC` and its `pragma: no cover`
+  partner) are removed. Off Linux, every `python -m gregoreo` command
+  refuses to start before it opens anything: one line on stderr naming the
+  container, exit code 2. The test run stops the same way, before
+  collection (`tests/conftest.py`). The composition root's check is the only
+  place `gregoreo/` reads the platform.
 - The gates run in a Linux container: `docker compose --profile dev run --rm
   gates`. The image (`Dockerfile`, stage `dev`) has Python 3.14, uv and the
   project's dependencies, and runs as a non-root user. The service mounts the
   worktree read-only and runs the gates on a copy of it, so no `.hypothesis`,
-  `__pycache__` or `.coverage` reaches the host tree.
+  `__pycache__` or `.coverage` reaches the host tree. A second service,
+  `dev`, runs any other command on such a copy (`docker compose --profile dev
+  run --rm dev uv run pytest -m process --no-cov`). Both rebuild the image on
+  every run, so a changed Dockerfile is never gated on the image built before
+  it.
+- CI's test job runs the same services in the same image, so the gates in CI
+  and on a laptop run on one CPython. The jobs that need what the image does
+  not have (node and Chrome for `-m js`, a container runtime for
+  `-m containers` and `-m lazyfs`) run on the runner.
 - The plain commands of `AGENTS.md` stay documented, for running inside a
   Linux environment (the container, CI).
 
@@ -56,11 +67,16 @@ Decided: option 2.
   otherwise need.
 - Developing needs Docker. The uv cache is a named volume, so a rebuild after
   a changed lock file downloads only what changed.
-- The macOS entry in CI and the macOS-only sync code were removed by their
-  own changes: `wal.py` syncs with `os.fdatasync` and a directory with
-  `os.fsync`, with no platform branch. The benchmark tooling under `bench/`
-  keeps its platform branches until it moves into a container.
-- The image's base is pinned to a patch tag (`python:3.14.11-slim`), so every
-  gate run sees the same CPython. A floating tag let `http.server` change
-  between 3.14.5 and 3.14.11 under three tests. Cost: a base bump is manual,
-  and each one goes in its own commit.
+- CI has no macOS entry, and `wal.py` syncs a file with `os.fdatasync` and a
+  directory with `os.fsync`, with no platform branch. The benchmark tooling
+  under `bench/` keeps its platform branches until it moves into a
+  container; since it writes through `DiskMedium`, those branches no longer
+  run on macOS either.
+- Nothing of gregoreo runs on a macOS host: not the tests, not `ingest`.
+  Both run in the container. The suites that need node, Chrome or a
+  container runtime run in CI, or on a Linux host that has them.
+- The image's base is pinned to a patch tag and the digest of its
+  multi-platform index (`python:3.14.11-slim@sha256:…`), and uv by digest,
+  so every gate run sees the same CPython and the same uv. A floating tag
+  let `http.server` change between 3.14.5 and 3.14.11 under three tests.
+  Cost: a base bump is manual, and each one goes in its own commit.
