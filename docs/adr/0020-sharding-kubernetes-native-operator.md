@@ -64,7 +64,22 @@ the pieces below (the StatefulSet, the `gregoreo` output adapter, the
 aggregating shard, the pointers between shards, the cluster view)
 exists yet. The decisions fix the direction, so that what is built
 before them (the `deliver` process, the ingest port, the watermark)
-does not close it off.
+does not close it off. Also not built, and not yet defined anywhere:
+
+- **A reference to another shard's check.** A global check over
+  reported facts names a check on another shard: its shard id, plus the
+  check's name and version. The check language (ADR 0057) defines
+  references to checks of the same shard only. Such a reference gets an
+  amendment of ADR 0057 when it is built.
+- **A reported fact as a submission.** A fact reported from another
+  shard, with its provenance, is a new kind of submission to the one
+  inbound port of `ingest` (ADR 0044, "Decision 7"). It is recorded
+  there, beside samples, definitions and ticks, when it is built.
+
+The original text above stays as written. Its "own WAL file" and
+"one-file rule" read, since ADR 0039, as one data directory per tenant
+per shard, holding that shard's WAL segments (with the catalog and the
+audit beside them).
 
 ### Many small shards on light, cheap machines, as StatefulSets
 
@@ -128,6 +143,12 @@ other shards.
   `ingest`. To the leaf it is one more receiver; to the aggregating
   shard it is one more inbound adapter of its ingest port (ADR 0044,
   "Decision 7"), and the reported event one more kind of submission.
+- **The process rule holds within a shard.** "Processes never talk to
+  each other directly" (ADR 0032) governs the processes of one shard,
+  which share files and local IPC. Across shards the only channel is
+  this one: a leaf's delivery into an aggregating shard's ingest port.
+  From the aggregating shard's side it is an event reported to `ingest`
+  like any other, which `ingest` accepts as a fact or refuses.
 - **The aggregating shard writes each event to its own WAL with its
   provenance**: the source shard id and the source LSN. The fact is the
   aggregating shard's, ordered by its own log, and it says where it came
@@ -151,10 +172,12 @@ other shards.
   as far as every source has reached. A source that goes idle would hold
   that time back for ever, so an idle source is a fact in the
   aggregating shard's log. With it, "shard N is silent" is an ordinary
-  check over a fact, not a special mechanism. How idleness is decided
-  belongs to the watermark's own ADR; as for every wall-clock
-  judgement, the clock decides only which fact is written (ADR 0044,
-  "Decision 5").
+  check over a fact, not a special mechanism.
+- **A dependency on the watermark's own ADR.** That planned ADR defines
+  the watermark across sources: the minimum over the sources' times, and
+  when a source counts as idle. This amendment only uses both. As for
+  every wall-clock judgement, the clock decides only which fact is
+  written (ADR 0044, "Decision 5").
 - **Two variants, in this order:**
   1. **Alert events first.** A leaf reports its alert changes, and the
      aggregating shard checks over them. They come with the
@@ -226,9 +249,14 @@ shard's view can, because "shard N went silent" is a fact in its WAL.
 
 - The Consequences above, "something to combine the partial results",
   is the aggregating shard.
-- The one-file rule now reads "one WAL per shard": a shard is a data
-  directory (ADR 0039), and an aggregating shard is a shard like any
-  other.
+- The one-file rule reads as one data directory per tenant per shard
+  (ADR 0039), as said above, and an aggregating shard is a shard like
+  any other.
+- Schedules and escalation policies as CRDs: a CRD, like a config
+  repository, is only the source of a definition, and applying it is a
+  config fact in the WAL; runtime actions (an override, an
+  acknowledgement) are facts submitted through the ingest port. ADR
+  0059 records this.
 - Routing writes to the right shard stays to be decided.
 - A new kind of submission at the ingest port (a reported event with
   its provenance), a new output adapter (`gregoreo`), a provenance on

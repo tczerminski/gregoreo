@@ -91,6 +91,12 @@ Decided: option 3.
   is a fold over the log. Who was on call at a past instant is the same
   fold, stopped at that instant's LSN: the schedule, every override
   then in force, and nothing written after.
+- **Definitions come from config; actions are facts.** A CRD (ADR
+  0020), like a config repository (ADR 0026), is only the source of a
+  definition: a schedule or an escalation policy. Applying it becomes a
+  config fact in the WAL, from whose LSN it holds. Runtime actions (an
+  override, an acknowledgement) are facts submitted through the ingest
+  port (ADR 0044, "Decision 7"), never edits of a definition.
 - **The UI is modelled on PagerDuty and incident.io**: layers, the final
   timeline, overrides drawn on top, and who is on call now at the top
   of the page.
