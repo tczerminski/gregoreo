@@ -11,6 +11,7 @@
 //     "widths": [320, 375, 1440, 1920, 2560],
 //     "readout": {"/alerts/...": [<data time, ms>, ...]},
 //     "touch": 375,
+//     "older": ["/timeline?before=...", ...],
 //     "zones": [
 //       {
 //         "name": "utc",
@@ -21,6 +22,9 @@
 //   }
 // `touch` is the width at which, in the first zone, each readout path's
 // chart is also tried with a finger (see `touch`).
+// `older`: paths whose "older facts" button (`#timeline-more button`) is
+// pressed once, in the first zone, after the last width is measured (see
+// `pressOlder`).
 // `kept` is what localStorage `gregoreo.zone` holds as the page loads (null:
 // nothing, so the page shows the browser's zone, `timezone`). A zone may
 // carry `css`: a stylesheet added after the page's own as it loads (a
@@ -43,6 +47,7 @@
 //     "advance": <the advance of "0" in the path, em>,
 //     "readout": [<per chart shown, what probeReadout found>] (paths asked),
 //     "touch": {"taps", "drag"} (paths asked, at the touch width, first zone),
+//     "older": {"before", "after", "pressed", "htmx"} (paths asked, last width, first zone),
 //     "clocks": [{"text", "tick", "moment"}],
 //     "moments": [{"ms", "text"}],
 //     "pagers": [{"section", "rect", "within", "client", "scroll", "parts"}],
@@ -741,6 +746,37 @@ async function port(profile, chrome) {
   throw new Error("Chrome never opened its DevTools port");
 }
 
+// The "older facts" button pressed as a reader presses it: the ids of the
+// timeline's rows (`#timeline li[id]`) before and after. With htmx on the
+// page, after the swap settles (htmx:afterSettle, then two frames); a
+// failed request fails the run. Without it a press does nothing, and the
+// rows after are read two frames later: as many as before.
+function pressOlder() {
+  const ids = () => [...document.querySelectorAll("#timeline li[id]")].map((li) => li.id);
+  const before = ids();
+  const button = document.querySelector("#timeline-more button");
+  const htmx = typeof window.htmx !== "undefined";
+  const frames = () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  if (!button) return Promise.resolve({ before, after: before, pressed: false, htmx });
+  if (!htmx) {
+    button.click();
+    return frames().then(() => ({ before, after: ids(), pressed: true, htmx }));
+  }
+  return new Promise((done, fail) => {
+    document.body.addEventListener(
+      "htmx:afterSettle",
+      () => frames().then(() => done({ before, after: ids(), pressed: true, htmx })),
+      { once: true },
+    );
+    document.body.addEventListener(
+      "htmx:responseError",
+      (event) => fail(new Error(`older facts answered ${event.detail.xhr.status}`)),
+      { once: true },
+    );
+    button.click();
+  });
+}
+
 async function main() {
   const input = JSON.parse(fs.readFileSync(0, "utf8"));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "gregoreo-layout-"));
@@ -860,6 +896,10 @@ async function main() {
             const last = width === input.widths[input.widths.length - 1];
             measured.readout = await evaluate(`(${probeReadout.toString()})(${JSON.stringify(ts)}, ${last})`);
             if (width === input.touch && zone === input.zones[0]) measured.touch = await touch(send, evaluate);
+          }
+          const last = width === input.widths[input.widths.length - 1];
+          if (last && zone === input.zones[0] && (input.older || []).includes(at)) {
+            measured.older = await evaluate(`(${pressOlder.toString()})()`);
           }
           out.push(measured);
         }

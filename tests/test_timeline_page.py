@@ -7,6 +7,9 @@ the status page's newest rows.
   row's id `f-<lsn>-<index>`.
 - **The page.** Its "older facts" button when older facts remain, the path
   back to the status page (`/`), and the header saying the LSN it is as of.
+  The log's newest sample time as the body's `data-newest`, as the status
+  page carries it: the day its moments are dated against. With no fact
+  below `before`, words that say so.
 - **A bad `before`.** Not a number (letters, empty, a sign, a leading zero,
   a fraction, more digits than an LSN has): the bad-address page, an HTML
   400 with a way back, as a malformed page number on a check's page. The
@@ -128,3 +131,25 @@ def test_a_malformed_before_is_the_bad_address_page(dropped, value):
     assert reply.status == 400, (value, reply.status)
     assert reply.content_type == "text/html; charset=utf-8", (value, reply.content_type)
     assert re.search(r'<a\s[^>]*href="/', reply.body.decode()), value
+
+
+def test_the_page_carries_the_logs_newest_sample_as_its_day(dropped):
+    """The status page's `data-newest` (the log's newest sample time) is the
+    day zone.js dates each moment against; the timeline's own page, the
+    same rows, carries the same: the drops' samples' newest time."""
+    data, lsns = dropped
+    [body] = page(data, lsns[-1] + 1).tagged("body")
+    assert body.attrs.get("data-newest") == str(1_000 + DROPS - 1), body.attrs
+
+
+@pytest.mark.parametrize("where", ["1", "the oldest drop"])
+def test_an_empty_page_says_there_are_no_facts_below_its_lsn(dropped, where):
+    """No timeline fact lies below the first drop (the board's only other
+    facts are hot's config and samples, which are not on it): the page
+    says so, in words."""
+    data, lsns = dropped
+    before = {"1": 1, "the oldest drop": lsns[0]}[where]
+    doc = page(data, before)
+    assert rows(doc) == []
+    said = " ".join(doc.by_id("timeline").text().split())
+    assert f"no facts below LSN {before}" in said, said

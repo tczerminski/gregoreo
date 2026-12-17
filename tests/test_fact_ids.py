@@ -384,6 +384,79 @@ def test_every_alert_card_link_lands_after_a_page_of_newer_timeline_facts(tmp_pa
         assert not dangling, dangling
 
 
+def test_a_delivery_banner_links_to_its_row_on_the_status_page_while_it_is_listed(tmp_path):
+    """The notifier is down from hot's first firing on, then a few drops
+    come: the failing delivery is no longer the timeline's newest fact,
+    but still among the status page's PAGE_ROWS. Its banner links to its
+    row on that page (`#f-<lsn>-0`, the LSN read from the WAL), not to the
+    timeline's own page."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        failing = next(r.lsn for r in store._log.replay(0) if isinstance(r.event, DeliveryFailing))
+    _drop_many(data, Switch(False), 5)
+    with _walked(data) as live:
+        [href] = _banner_links(live)
+        assert href == f"#f-{failing}-0", href
+        assert _lands(live, href), href
+
+
+def _card_links(live, alert: str) -> list[tuple[str, str]]:
+    """Each link of an alert page's cards: (its card, its href as written)."""
+    reply = respond(live, "GET", alert)
+    assert reply.status == 200, alert
+    return [
+        (card.attrs.get("data-card"), a.attrs["href"])
+        for card in tree(reply.body.decode()).all(lambda n: "card" in n.classes())
+        for a in card.all(lambda n: n.tag == "a" and "href" in n.attrs)
+    ]
+
+
+def test_an_alert_pages_links_still_land_after_a_page_of_newer_timeline_facts(tmp_path):
+    """An alert page is evidence as of one LSN, and is kept open: a closed
+    episode's page opens no stream, an open one only offers a reload. hot
+    fires on a with the notifier down (the delivery fails); 5 drops follow,
+    then hot fires on b, its decision waiting behind that failing delivery,
+    which b's "who knows" card names. The alert pages are rendered then,
+    while the failing delivery is still on the status page. Then more
+    than PAGE_ROWS drops push it off. Every link of the pages as first
+    rendered, followed as a browser does, still lands; b's names the
+    failing delivery through the timeline's own page (`/timeline?before=
+    <lsn + 1>`, which holds it however long the timeline grows), and no
+    card links to a fact through the status page (`/#f-…`)."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        failing = next(r.lsn for r in store._log.replay(0) if isinstance(r.event, DeliveryFailing))
+    _drop_many(data, Switch(False), 5)
+    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        store.append(B, 100_000, 0.95)
+    with _walked(data) as live:
+        status = tree(respond(live, "GET", "/").body.decode())
+        alerts = sorted(
+            {
+                a.attrs["href"]
+                for a in status.by_id("open-alerts").tagged("a")
+                if a.attrs.get("href", "").startswith("/alerts/")
+            }
+        )
+        assert len(alerts) == 2, alerts
+        rendered = {alert: _card_links(live, alert) for alert in alerts}
+    _drop_many(data, Switch(False), PAGE_ROWS + 10, start=5)
+    with _walked(data) as live:
+        dangling = [
+            (alert, card, href)
+            for alert, links in rendered.items()
+            for card, href in links
+            if not _lands(live, urllib.parse.urljoin(alert, href))
+        ]
+    hrefs = [href for links in rendered.values() for _, href in links]
+    assert hrefs
+    assert not dangling, dangling
+    assert f"/timeline?before={failing + 1}#f-{failing}-0" in hrefs, hrefs
+    assert not [h for h in hrefs if h.startswith("/#")], hrefs
+
+
 # Every reference within a page reaches its element.
 
 URL_REF = re.compile(r"url\(\s*['\"]?#([^)'\"\s]+)")

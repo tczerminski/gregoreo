@@ -33,9 +33,11 @@ def test_a_delivery_the_episode_timeline_does_not_list_is_evidenced_on_the_strip
     """Who knows rests on the newest delivery, which has no row in the episode
     timeline: its evidence link lands on the page's own time strip, where
     the delivery's icon names its LSN, never on the status page's shard
-    timeline (`/#f-<lsn>-0`, its record's first fact), which pages it out once 50 newer facts arrive.
+    timeline, which pages it out once 50 newer facts arrive.
     A fact older than the episode (a failing delivery its decisions wait
-    behind) is in neither, and goes to the shard timeline."""
+    behind) is in neither, and goes to the timeline's own page from just
+    above it down (`/timeline?before=<lsn + 1>#f-<lsn>-0`, its record's
+    first fact), which holds it however many newer facts arrive."""
     strip = elsewhere = 0
     for alert in board.alerts:
         e = alert["evidence"]
@@ -52,7 +54,7 @@ def test_a_delivery_the_episode_timeline_does_not_list_is_evidenced_on_the_strip
             assert page.by_id("strip") is not None
             strip += 1
         else:
-            assert href == f"/#f-{fact}-0", (alert["check"], fact, href)
+            assert href == f"/timeline?before={fact + 1}#f-{fact}-0", (alert["check"], fact, href)
             elsewhere += 1
     assert strip and elsewhere, (strip, elsewhere)
 
