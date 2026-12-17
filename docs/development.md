@@ -124,9 +124,11 @@ export TESTCONTAINERS_RYUK_DISABLED=true
 
 The containers reach gregoreo on the host as `host.containers.internal`
 under Podman and `host.docker.internal` under Docker; `GREGOREO_IT_HOST`
-overrides the name. CI runs them in their own job, on Linux with Docker,
-with `GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a
-skip into a failure.
+overrides the name. CI runs them on Linux with Docker, with
+`GREGOREO_IT_REQUIRE_RUNTIME=1`, which turns a missing runtime from a skip
+into a failure. The `containers` job runs all of them but one; the corpus
+replay (`test_the_committed_corpora_replay_completely`, 16 to over 24 minutes
+on a runner) is the `corpus-replay` job, with a timeout of 50 minutes.
 
 Four more markers are left out of the plain run too:
 

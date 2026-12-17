@@ -90,8 +90,10 @@ jobs:
     # job above; a few minutes of real scrapes and sends. The images are
     # pinned by digest in tests/containers/conftest.py.
     runs-on: ubuntu-latest
-    # About 7 minutes locally; a hung container must not hold the runner
-    # for GitHub's default of 6 hours.
+    # About 9 minutes on a GitHub runner without the corpus replay (master run
+    # 49771956661); the replay has its own job below. A hung container must
+    # not hold the runner for GitHub's default of 6 hours. 30 minutes is over
+    # 3x the measured time.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,7 +105,33 @@ jobs:
         # Docker gone missing on the runner would leave the job green.
         env:
           GREGOREO_IT_REQUIRE_RUNTIME: "1"
-        run: uv run --locked pytest -m containers --no-cov -v
+        run: >-
+          uv run --locked pytest -m containers --no-cov -v
+          --deselect tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely
+
+  corpus-replay:
+    # tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely
+    # alone takes 16 to over 24 minutes on a GitHub runner: 16 minutes on
+    # master run 49771956661, 23 on run 50033884876, and run 49759808030 was
+    # cancelled inside it after 24. Inside the containers job's 30 minutes it
+    # was cancelled at random, so it has a job of its own. The rule: a
+    # timeout is at least 2x the slowest measured run, here 2 x 24 = 48,
+    # rounded up to 50. The cost accepted: one more runner started per
+    # pull request, in parallel with the others, so the wall time of CI is
+    # this job's, not the sum.
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Replay of the committed corpora
+        env:
+          GREGOREO_IT_REQUIRE_RUNTIME: "1"
+        run: >-
+          uv run --locked pytest --no-cov -v -m containers
+          tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely
 
   lazyfs:
     # Power cuts over LazyFS (tests/lazyfs): a FUSE filesystem that drops
