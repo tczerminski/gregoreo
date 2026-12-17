@@ -2175,3 +2175,15 @@ test here, and to the Rust port, which is tested against this version.
   timer. Every page gregoreo serves has a `main`, so a page without one
   (an error page, an API answer) stops the run and names its URL.
 - **Where:** `tests/js/layout_harness.js`; `tests/test_check_page_layout.py`.
+
+### A lifecycle edge takes an index but is no fact row
+
+- **What happens:** a sample's audit write holds a lifecycle edge
+  (`PhaseEntry`) before the decisions it caused, and the edge takes an
+  index in that write, but no row is built for it. A fact's `position.index`
+  may therefore be above 0 with no visible fact before it, and a write of
+  edges alone is an empty live delta.
+- **Why:** edges come at sample rate; as rows they would bury a check's own
+  facts. The series-phase fold shows them as lanes, on the read side, later.
+- **Where:** `NOT_FACT_ROWS` in `gregoreo/application/facts.py`;
+  `delta_text` in `gregoreo/application/live_shard.py`.

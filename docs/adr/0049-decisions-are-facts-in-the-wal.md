@@ -1,6 +1,6 @@
 # 49. Decisions are facts in the WAL: every edge of a series' lifecycle, in its sample's record
 
-- Status: Proposed (draft; finished with the change that implements it)
+- Status: Accepted (the read side, the explorer's lanes, is planned)
 - Date: 2026-12-15
 - Refines: [0001](0001-wal-is-the-source-of-truth.md) (a decision is now a
   record, not only a replay's result), [0031](0031-audit-log.md) (the audit
@@ -255,6 +255,11 @@ Option 4.
     not an option.
 - The explorer reads PENDING and RESOLVING from facts: lanes, durations and
   near-misses. The marble fold becomes its differential oracle.
+- A lifecycle edge (`PhaseEntry`) is an audit entry but no fact row
+  (`NOT_FACT_ROWS` in `facts.py`): edges come at sample rate and as rows
+  would bury a check's own facts. The live delta skips them, and the
+  series-phase fold shows them as lanes. A row per edge was the other
+  option.
 
 ## The audit side
 

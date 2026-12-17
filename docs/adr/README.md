@@ -53,7 +53,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0046 | [Measure what transfers: published numbers are ones the Rust version keeps](0046-measure-what-transfers.md) | Accepted; partly supersedes 0016 |
 | 0047 | [Tests by a separate author: the tests come first, and the implementer may not touch them](0047-tests-by-a-separate-author.md) | Accepted |
 | 0048 | [Domain-driven design: one language, a pure domain, facts as events](0048-domain-driven-design.md) | Accepted |
-| 0049 | [Decisions are facts in the WAL: every edge of a series' lifecycle, in its sample's record](0049-decisions-are-facts-in-the-wal.md) | Proposed; refines 0001, 0031, 0045 |
+| 0049 | [Decisions are facts in the WAL: every edge of a series' lifecycle, in its sample's record](0049-decisions-are-facts-in-the-wal.md) | Accepted (read side planned); refines 0001, 0031, 0045 |
 | 0052 | [Linux only: gregoreo supports Linux, and the gates run in a Linux container](0052-linux-only.md) | Accepted |
 | 0055 | [Times in the reader's zone: the server says UTC, the page says it again](0055-times-in-the-readers-zone.md) | Accepted; refines 0045 |
 | 0056 | [Evaluation semantics number: a change of what `threshold` decides is a new identity for every check](0056-evaluation-semantics-number.md) | Accepted; refines 0026, 0049 |

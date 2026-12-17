@@ -102,14 +102,6 @@ Where a chunk closes (with each segment roll, or by size or time) is open.
 Today `audit.log` is one file with a CRC per record and no hashes.
 → [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-the-audit-log-is-chunks-linked-by-hashes-planned)
 
-**Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
-audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 1 today: the
-format with phase entries (kind 13) and an alert transition after its
-sample's phase change. An unknown number, or a header of the log id
-alone, is refused by number, never as damage: by a start, `gregoreo
-verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
-[`audit_codec.py`](../gregoreo/infrastructure/audit_codec.py)
-
 **Audit follower (`AuditFollower`).** The reader of `audit.log` from a
 process that never writes it (`query`, `gregoreo explain`): read-only,
 by offset, returning the entries of whole audit writes only (a write cut
@@ -117,6 +109,14 @@ by `ingest`'s next start would be entries the audit never held). Damage or
 an `OSError` is believed on the second poll that meets it at the same
 place, then `problem`, sticky. → `infrastructure/audit_follower.py`,
 [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Audit format version (`AUDIT_FORMAT_VERSION`).** The number the
+audit's header begins with (`FORMAT_VERSION u8 | LOG_ID`), 1 today: the
+format with phase entries (kind 13) and an alert transition after its
+sample's phase change. An unknown number, or a header of the log id
+alone, is refused by number, never as damage: by a start, `gregoreo
+verify` and the *audit follower*. → [ADR 0031](adr/0031-audit-log.md),
+[`audit_codec.py`](../gregoreo/infrastructure/audit_codec.py)
 
 **Audit log (`audit.log`).** A second file beside the segments, holding
 every domain fact except raw data (samples, definitions), each decision
