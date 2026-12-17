@@ -185,9 +185,10 @@ borders, muted text, text."""
 
 def neutrals() -> dict[str, str]:
     """Every token that is not a semantic hue (a state's, a problem's,
-    information's or the links')."""
+    information's or the links') nor a banner's tint of one."""
     hues = {v.lower() for v in [*STATE_COLOURS.values(), PROBLEM, INFO, link_colour()]}
-    return {n: v for n, v in python_palette().items() if v not in hues}
+    tinted = {css_palette()[name] for _, _, name, _ in banner_tints()}
+    return {n: v for n, v in python_palette().items() if v not in hues | tinted}
 
 
 def test_the_neutrals_share_one_hue():
@@ -221,6 +222,91 @@ def test_the_semantic_hues_share_one_lightness_and_one_chroma():
 
 def test_the_definition_versions_hues_share_one_lightness_and_one_chroma():
     assert_one_lightness_and_chroma({f"version {i}": c for i, c in enumerate(NEUTRAL_HUES)})
+
+
+# Tints: a banner's ground and border, its state's hue on the neutral ramp.
+
+COLOUR_LITERAL = re.compile(
+    r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(", re.IGNORECASE
+)
+TINT_HUE_DEGREES = NEUTRAL_HUE_DEGREES
+"""How far a tint's hue may stand from its state's, in degrees: the
+neutrals' bound, for the same reason. A tint's chroma is a neutral's (a
+dark ground carrying a hint of its state), where ten degrees move it by
+under one JND."""
+
+
+def test_no_colour_is_written_outside_the_palette():
+    """Every colour of the stylesheet is a `:root` token, so every one is the
+    Python palette's (one source) and derived by its rules: no literal (a
+    hex value, `rgb(…)`, `oklch(…)` and the like) in any other rule."""
+    found = [
+        (head[-1], literal)
+        for head, body in css_blocks(CSS.read_text())
+        if head != [":root"]
+        for literal in COLOUR_LITERAL.findall(body)
+    ]
+    assert found == [], found
+
+
+def _banner_rules() -> dict[str, dict[str, str]]:
+    """Each `.banner` rule's declarations, by its selector (`.banner`,
+    `.banner.quarantined`)."""
+    out: dict[str, dict[str, str]] = {}
+    for selector, body in _rules():
+        if re.fullmatch(r"\.banner(\.[\w-]+)?", selector):
+            out.setdefault(selector, {}).update(
+                (k, v.strip()) for k, v in re.findall(r"(?<![-\w])([\w-]+)\s*:\s*([^;]+)", body)
+            )
+    return out
+
+
+def banner_tints() -> list[tuple[str, str, str, str]]:
+    """(banner, property, token, its state's token) of every colour a banner's
+    ground or border takes (`background`, `border`, `border-color`): its
+    state is the colour of its accent, the left border (`border-left`,
+    `border-left-color`), its own or `.banner`'s."""
+    rules = _banner_rules()
+
+    def accent(selector: str) -> str:
+        for rule in (rules[selector], rules[".banner"]):
+            for prop in ("border-left-color", "border-left"):
+                names = re.findall(r"var\(--([\w-]+)\)", rule.get(prop, ""))
+                if names:
+                    return names[0]
+        raise AssertionError(f"{selector} has no accent")
+
+    out = []
+    for selector, rule in rules.items():
+        for prop in ("background", "border", "border-color"):
+            for name in re.findall(r"var\(--([\w-]+)\)", rule.get(prop, "")):
+                out.append((selector, prop, name, accent(selector)))
+    return out
+
+
+def test_each_banners_ground_and_border_are_its_states_hue_on_the_neutral_ramp():
+    """A banner's tints are derived, not picked: each has its state's hue
+    (within TINT_HUE_DEGREES) and a lightness inside the neutral ramp's range
+    (the page's background to its text), so a banner is a neutral surface
+    leaning toward its state, never a second red or yellow. Its text (the
+    page's text, and its accent, the `.what` line) meets AA on its ground."""
+    rules = _banner_rules()
+    assert {".banner", ".banner.quarantined"} <= set(rules), sorted(rules)
+    tints = banner_tints()
+    grounds = {(s, p) for s, p, _, _ in tints}
+    assert {(".banner", "background"), (".banner.quarantined", "background")} <= grounds, tints
+    palette = css_palette()
+    darkest, lightest = oklch(BACKGROUND.lower())[0], oklch(TEXT.lower())[0]
+    for selector, prop, name, state in tints:
+        lightness, _, hue = oklch(palette[name])
+        state_hue = oklch(palette[state])[2]
+        off = abs((hue - state_hue + 180) % 360 - 180)
+        assert off <= TINT_HUE_DEGREES, (selector, prop, name, state, round(off, 1))
+        assert darkest <= lightness <= lightest, (selector, prop, name, round(lightness, 3))
+        if prop == "background":
+            for ink in (TEXT.lower(), palette[state]):
+                ratio = contrast(ink, palette[name])
+                assert ratio >= AA, (selector, ink, palette[name], round(ratio, 2))
 
 
 # Contrast: every badge's word on its fill.

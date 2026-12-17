@@ -359,6 +359,49 @@ def test_no_name_in_the_code_says_frozen():
     assert found == [], found
 
 
+QUARANTINE_ICON = "circle-pause"
+"""A quarantine's symbol: a check taken out of dispatch, paused. Not a
+snowflake, the "frozen" metaphor the pages no longer use."""
+SPRITE = DIRECTORY / "icons.svg"
+
+
+def symbols(node: Node) -> list[str]:
+    """The sprite symbols the `<use>`s under `node` draw."""
+    return [u.attrs.get("href", "").rpartition("#")[2] for u in node.tagged("use")]
+
+
+def test_a_quarantine_is_drawn_paused_never_frozen(board):  # noqa: F811
+    """The quarantined badge, the quarantine banner's line and a quarantine
+    fact's icon (in a facts list, `svg.i.st-quarantined`) draw
+    `circle-pause`; no page draws a snowflake."""
+    seen = {"badge": 0, "banner": 0, "fact": 0}
+    for path, html in board.by_path.items():
+        page = tree(html)
+        assert "snowflake" not in symbols(page), path
+        for badge in page.having("data-badge", "quarantined"):
+            assert symbols(badge) == [QUARANTINE_ICON], (path, symbols(badge))
+            seen["badge"] += 1
+        for banner in page.having("data-problem", "check_quarantined"):
+            what = one([n for n in banner.walk() if "what" in n.classes()], "banner lines")
+            assert symbols(what) == [QUARANTINE_ICON], (path, symbols(what))
+            seen["banner"] += 1
+        for icon in page.tagged("svg"):
+            if "st-quarantined" in icon.classes():
+                assert symbols(icon) == [QUARANTINE_ICON], (path, symbols(icon))
+                seen["fact"] += 1
+    assert all(seen.values()), seen
+
+
+def test_the_sprite_holds_circle_pause_and_no_snowflake():
+    """The symbol is vendored as the others are: a symbol of the sprite (a
+    subset of lucide-static's, only the symbols the pages use), whose sha256
+    and licence static_files.VENDORED pins (tests/test_status_board.py holds
+    the file to them)."""
+    sprite = SPRITE.read_text()
+    assert f'<symbol id="{QUARANTINE_ICON}"' in sprite
+    assert '<symbol id="snowflake"' not in sprite  # only the symbols the pages use
+
+
 def quarantined_episodes(board) -> list[dict]:  # noqa: F811
     held = [
         a
