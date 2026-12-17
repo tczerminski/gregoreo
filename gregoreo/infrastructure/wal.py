@@ -404,6 +404,12 @@ class WriteAheadLog:
         PermissionError if read-only, whether or not there is a tail to cut.
         """
         self._check_open()
+        # Refused on a poisoned handle, as append and recover are: a cut is
+        # a truncate and a sync, so a write, and after a failed sync this
+        # handle must add nothing to what the kernel may have lost (the
+        # fsyncgate rule, docs/adr/0039). Without this check a cut after a
+        # failed sync truncated through the handle and synced again.
+        self._check_synced()
         self._check_writable()
         if at is None:
             if self._torn_at is None:

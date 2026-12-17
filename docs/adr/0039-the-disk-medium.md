@@ -1,6 +1,7 @@
 # 39. The disk medium: a directory of WAL files, one composition root, `python -m gregoreo ingest`
 
-- Status: Accepted; the macOS sync and CI removed, Linux only (0052)
+- Status: Accepted; the macOS sync and CI removed, Linux only (0052);
+  amended 2026-12-17: `cut_tail` refuses a poisoned handle too
 - Date: 2026-12-12
 - Refines: [0023](0023-core-first-over-a-storage-medium.md) (the disk
   medium it promised, and the crash model it is tested against),
@@ -134,8 +135,8 @@ append, cut a torn tail, refuse anything else (ADR 0003).
 
 Any failed `fsync` (in `append`, or in the truncate of `recover` or
 `cut_tail`) poisons that `WriteAheadLog` handle. After it, `append`,
-`read` and `recover` raise "a sync failed; only a new process may reopen
-this file".
+`read`, `recover` and `cut_tail` raise "a sync failed; only a new process
+may reopen this file".
 
 - Why: on Linux, a failed fsync may mark the dirty pages clean. A retried
   fsync then succeeds with nothing written, and the process believes data
@@ -398,5 +399,9 @@ that fills up on command, which isn't portable.
   migration.
 - A supervisor that restarts on failure should be told not to restart on
   65 (above); one that doesn't still loops, as it would have on 1.
+- Amended 2026-12-17: until then `cut_tail` did not check the poison, so a
+  cut after a failed sync truncated through the poisoned handle and synced
+  again. A test that fails `os.fdatasync` itself with EIO found it; the cut
+  now refuses like the other calls.
 - The shared-`Config` hazard stays latent until a reload or in-process
   reopen exists; the guard is named above.
