@@ -64,6 +64,7 @@ import subprocess
 import threading
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from itertools import pairwise
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -1387,3 +1388,84 @@ def test_an_open_alerts_value_is_one_line_on_a_wide_screen(run):
     assert seen, "no open alert with a short name"
     # 14em is 23 characters of Menlo's 0.602em: a longer value tests it.
     assert widest >= 24, "no value wider than 14em on the board"
+
+
+SECTION_GAP = 16
+"""The one spacing between two sections stacked one above the other, px:
+an `h2`'s top margin (shard.css, `h2 { margin: 16px 0 6px }`), which opens
+every section. The status page measures it between each section and the
+next at every width (problems, open alerts, checks, timeline), and the
+check page at 375 px."""
+GAP_SLACK = 2
+"""How far a measured gap may stray from SECTION_GAP, px: layout rounds a
+box's edge to a device pixel, and a section's last line may carry a
+pixel of border."""
+CHECK_COLUMNS = (("series", "episodes"), ("definitions", "audit"))
+"""The check page's two columns, each top to bottom, left to right: the
+lists, then what the check is (its definitions) and what it did (its facts,
+the section `audit`)."""
+STACKED_AT = (375, 1440, 1920, 2560)
+"""The widths the check page's stacking is judged at: a phone's, where the
+page is one column, and the wide screens, where it is two."""
+
+
+def stacking_found(m: dict) -> list:
+    """What breaks the check page's stacking in one measure `m` of the
+    harness: an empty list when it holds.
+
+    The page's sections stack in two independent columns, series then
+    episodes beside definitions then facts, each column spacing its sections
+    by SECTION_GAP alone; a phone, one column wide, has them in the order
+    they are written. Not one grid of rows (series beside episodes, then
+    definitions beside facts), which the page had: a row is as tall as the
+    taller of its two sections, so under the shorter one a hole as tall as
+    their difference opened (episodes two lines a row against the series'
+    one: thousands of px under the series before the definitions), while
+    the rows themselves had no gap, so the facts touched the episodes. A
+    stretched grid item even hides the hole inside its own box; here the
+    columns are read from the boxes the browser draws: sections are in one
+    visual column when their x ranges overlap, and within it, each next
+    one starts SECTION_GAP below the end of the one above it."""
+    boxes = {s["id"]: s["rect"] for s in m["sections"]}
+    found = []
+    if m["width"] >= 1440:
+        meant = [[n for n in column if n in boxes] for column in CHECK_COLUMNS]
+    else:
+        meant = [[n for column in CHECK_COLUMNS for n in column if n in boxes]]
+    meant = [column for column in meant if column]
+    drawn: list[list[str]] = []
+    for name in sorted(boxes, key=lambda n: (boxes[n][0], boxes[n][1])):
+        left, _, right, _ = boxes[name]
+        column = next((c for c in drawn if left < boxes[c[0]][2] and right > boxes[c[0]][0]), None)
+        if column is None:
+            drawn.append([name])
+        else:
+            column.append(name)
+    for column in drawn:
+        column.sort(key=lambda n: boxes[n][1])
+    if drawn != meant:
+        found.append((m["path"], m["width"], "columns", drawn, "meant", meant))
+    tops = {boxes[column[0]][1] for column in drawn}
+    if max(tops) - min(tops) > GAP_SLACK:
+        found.append((m["path"], m["width"], "columns start at", sorted(tops)))
+    for column in drawn:
+        for upper, lower in pairwise(column):
+            gap = boxes[lower][1] - boxes[upper][3]
+            if abs(gap - SECTION_GAP) > GAP_SLACK:
+                found.append((m["path"], m["width"], upper, lower, f"{gap:.0f} px apart"))
+    return found
+
+
+def test_a_check_pages_sections_stack_in_two_columns_one_gap_apart(laid_out):
+    """The board's check pages at STACKED_AT, in every view
+    (`stacking_found`)."""
+    pages = [
+        m
+        for m in laid_out
+        if m["path"].startswith("/checks/")
+        and m["path"].count("/") == 2
+        and m["width"] in STACKED_AT
+    ]
+    assert pages
+    found = [f for m in pages for f in stacking_found(m)]
+    assert not found, "\n".join(map(str, found[:40]))
