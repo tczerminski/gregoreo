@@ -187,7 +187,6 @@ def episode_page(
     newest: int | None = None,
     lead: Sequence[Sequence[object]] = (),
     stream: str | None = None,
-    listed_from: int = 0,
 ) -> str:
     """An alert's episode: why it fired, who knows, what happened to it.
 
@@ -200,10 +199,7 @@ def episode_page(
     diagram's wait may begin. Left out, a diagram that needs them is not
     drawn (marbles.py, the honesty guard). `stream`: the stream position
     (an event id) as of the evidence, from which an open episode's page
-    listens for newer facts; left out, it opens no stream. `listed_from`:
-    the oldest LSN the status page's timeline lists, where a card's link to
-    a shard-wide fact goes (alert_cards.py, `_evidence`); left out, 0: the
-    status page lists them all.
+    listens for newer facts; left out, it opens no stream.
 
     The newer facts indicator: the page is the evidence as of one LSN, and
     an open episode goes on. Its page listens to the status page's stream
@@ -268,7 +264,7 @@ def episode_page(
         + heading
         + '<div class="cards">'
         f"{why(evidence, href)}"
-        f"{status(evidence, href, newest)}{who_knows(evidence, href, listed_from)}</div>"
+        f"{status(evidence, href, newest)}{who_knows(evidence, href)}</div>"
         f"{_charts(evidence, chart, start, end)}"
         f"{_strips(evidence, start, end)}"
         # The marble diagrams stay full width, between the chart and the two

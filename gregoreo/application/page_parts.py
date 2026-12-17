@@ -98,9 +98,10 @@ def timeline_place(lsn: int, listed_from: int, status: str) -> str:
     it goes: `status` (the status page, as the linking page names it) while
     the status page lists it (its newest PAGE_ROWS facts, from LSN
     `listed_from` up), else the timeline's own page from it down, which
-    holds it however long the timeline grows. One rule for every link to a
-    timeline fact (a problem's banner, an alert's who knows card): a link
-    to the status page alone dangles once newer facts push the row off."""
+    holds it however long the timeline grows. The status page's banners
+    only: its deltas re-render them, so the link moves when the row is
+    trimmed. A page rendered once (an alert's) links by the permalink
+    alone (`timeline_href`), which never moves."""
     return status if lsn >= listed_from else timeline_href(lsn + 1)
 
 

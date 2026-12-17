@@ -102,7 +102,6 @@ from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
-from gregoreo.application.board import listed_from
 from gregoreo.application.fragments import (
     PAGE_ROWS,
     Assets,
@@ -330,14 +329,14 @@ def _check_page(live: LiveShard, name: str, params: dict[str, str]) -> Reply:
 
 
 def _timeline_page(live: LiveShard, before: str) -> Reply:
-    # The page's own links (a banner's, a card's) write `before`, so a
+    # The pages' own links (a banner's, a card's) write `before`, so a
     # malformed one is a page's bad address, said as a page, as a check
     # page's bad page number is; a missing one stays the API's JSON 400.
     try:
         lsn = _lsn(before, "before")
     except _BadRequest as refusal:
         return _html(wrong_address_page("bad address", str(refusal), ASSETS), 400)
-    return _html(timeline_from(live.timeline(lsn, PAGE_ROWS), lsn, ASSETS))
+    return _html(timeline_from(live.timeline(lsn, PAGE_ROWS), lsn, ASSETS, live.newest()))
 
 
 def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
@@ -346,7 +345,7 @@ def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
     # taken before its evidence is read, so a fact folded in between is sent
     # again on the stream (the indicator shows for a fact the page already
     # holds, a reload too many) and never lost (the page silently stale).
-    listed, _, position = live.snapshot(listed_from)
+    _, _, position = live.snapshot(lambda view: None)
     episode = live.alert_chart(name, key, lsn)
     if episode is None:
         return _missing(f"episode {name}/{key}/{lsn}")
@@ -365,7 +364,6 @@ def _episode_page(live: LiveShard, name: str, key: str, opened: str) -> Reply:
             newest=live.newest(),
             lead=live.lead_in(evidence, chart),
             stream=event_id(position),
-            listed_from=listed,
         )
     )
 

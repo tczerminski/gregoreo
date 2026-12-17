@@ -1844,7 +1844,10 @@ test here, and to the Rust port, which is tested against this version.
   and to `/timeline?before=<its LSN + 1>#f-…` (the timeline's own page,
   which holds it however long the timeline grows) once it is not
   (`page_parts.timeline_place`, through `board._fact_place`). An alert's
-  who knows card, which links to the same fact, follows the same rule. On a live page, new timeline rows during an
+  who knows card links to the same fact by the permalink alone
+  (`/timeline?before=…#f-…`): its page is rendered once, nothing moves
+  its link afterwards, and the status page's rule read at render time
+  dangled once newer facts arrived. On a live page, new timeline rows during an
   open problem re-render the banners, so the link moves when the trim
   cuts the row (`fragments.delta_fragments`).
 - **Where:** `gregoreo/application/board.py`, `timeline_html.timeline_from`,

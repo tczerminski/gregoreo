@@ -21,7 +21,7 @@ from gregoreo.application.page_parts import (
     icon,
     screen_text,
     time_html,
-    timeline_place,
+    timeline_href,
 )
 from gregoreo.application.svg import esc
 
@@ -80,7 +80,7 @@ def _anchor(row: Json) -> str:
     return fact_id(row["lsn"], row["position"]["index"])
 
 
-def _evidence(evidence: Json, page: str, lsn: int, listed_from: int = 0) -> str:
+def _evidence(evidence: Json, page: str, lsn: int) -> str:
     """A card's last line: the LSN of the fact the card states, linked to its
     row in the episode timeline.
 
@@ -93,16 +93,23 @@ def _evidence(evidence: Json, page: str, lsn: int, listed_from: int = 0) -> str:
     which has no row there, on the time strip, where its icon's title names
     its LSN; a fact older than the episode (a delivery failing before it
     opened, which its decisions wait behind) on the shard timeline, where a
-    fact of no one alert is listed: the status page while it lists the
-    fact (from LSN `listed_from` up), else the timeline's own page
-    (`page_parts.timeline_place`, the rule a problem's banner follows)."""
+    fact of no one alert is listed: always on the timeline's own page from
+    it down (`/timeline?before=<lsn + 1>`), a permalink. The log below an
+    LSN never changes, so that page holds the fact for as long as the page
+    linking to it is kept open. Options were the status page while it
+    lists the fact (`page_parts.timeline_place`, the banners' rule): an
+    alert page is rendered once, as of one LSN, and nothing re-renders its
+    link when newer facts push the row off the status page, so the link
+    dangled. Cost: the reader lands on the timeline's page, not on the
+    status page. A live open alert page is planned; this link stays a
+    permalink there too."""
     rows = {row["lsn"]: row for row in evidence["facts"]}
     if lsn in rows:
         href = f"{page}#{_anchor(rows[lsn])}"
     elif any(d["lsn"] == lsn for d in evidence["deliveries"]):
         href = f"{page}#strip"
     else:
-        href = f"{timeline_place(lsn, listed_from, '/')}#{fact_id(lsn)}"
+        href = f"{timeline_href(lsn + 1)}#{fact_id(lsn)}"
     return f'<div class="evidence"><a href="{esc(href)}">LSN {esc(lsn)}</a></div>'
 
 
@@ -151,12 +158,11 @@ def status(evidence: Json, page: str, newest: int | None) -> str:
     )
 
 
-def who_knows(evidence: Json, page: str, listed_from: int = 0) -> str:
+def who_knows(evidence: Json, page: str) -> str:
     """Who was told, and when (each delivery, its wall time); or that its
     decisions were not sent, since the first that waits. Its evidence: the
     failing delivery's fact it waits behind, else the newest delivery, else
-    none ("nobody" is no fact). `listed_from`: the oldest LSN the status
-    page's timeline lists (`_evidence`)."""
+    none ("nobody" is no fact)."""
     told = [
         f'<div class="v" title="{esc(words({**d, "kind": "delivery"}))}">{icon("mail")}'
         f"{esc(d['recipient'])} · {esc(d['channel'])} {time_html(d['at'], d['clock'])}</div>"
@@ -169,7 +175,7 @@ def who_knows(evidence: Json, page: str, listed_from: int = 0) -> str:
         first = next(row for row in evidence["facts"] if row["lsn"] in blocked["decisions"])
         told.append(f'<div class="v no">not sent ✗ {time_html(first["at"], first["clock"])}</div>')
     body = "".join(told) or f'<div class="v">{icon("bell-off")}nobody</div>'
-    line = "" if fact is None else _evidence(evidence, page, fact, listed_from)
+    line = "" if fact is None else _evidence(evidence, page, fact)
     return f'<div class="card" data-card="who-knows"><h2>who knows</h2>{body}{line}</div>'
 
 

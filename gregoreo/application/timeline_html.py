@@ -105,13 +105,15 @@ def timeline_more(page: Json) -> str:
     return more_button(page["next"])
 
 
-def timeline_section(page: Json) -> str:
+def timeline_section(page: Json, note: str = "") -> str:
+    """The timeline's section: its newest page of rows, the list older pages
+    are appended to, the button for the next one, then `note` (HTML)."""
     return (
         '<section id="timeline"><h2 title="the facts of no one check or alert: drops,'
         " retention, compaction, HA, delivery trouble, configs that change no check;"
         " a check's and an alert's facts are on their pages\">shard timeline</h2>"
         f'<ol id="timeline-rows" class="facts">{timeline_rows(page)}</ol>'
-        f'<ol id="timeline-older" class="facts"></ol>{timeline_more(page)}</section>'
+        f'<ol id="timeline-older" class="facts"></ol>{timeline_more(page)}{note}</section>'
     )
 
 
@@ -138,13 +140,25 @@ def timeline_page(page: Json, before: int | None = None) -> str:
     )
 
 
-def timeline_from(page: Json, before: int, assets: Assets = BARE) -> str:
+def timeline_from(page: Json, before: int, assets: Assets = BARE, newest: int | None = None) -> str:
     """`/timeline?before=LSN`: the timeline's own page, from the newest fact
     below `before` down, with the button for each older page (htmx, as on
     the status page; no stream: the page is as of its LSN, and nothing
     trims it). A banner whose fact has left the status page's newest
-    PAGE_ROWS links here (board.py, `_fact_place`)."""
+    PAGE_ROWS links here (board.py, `_fact_place`), and an alert's who knows
+    card always does (alert_cards.py, `_evidence`). `newest`, the newest
+    sample time the log holds, is the day its moments are said against, as
+    on the status page (page_parts.document). With no fact below `before`,
+    it says so."""
+    none = "" if page["facts"] else f'<p class="none">no facts below LSN {esc(before)}</p>'
     body = as_of_header(assets, page["lsn"]) + (
-        f"<main>{path(current=f'timeline below LSN {esc(before)}')}{timeline_section(page)}</main>"
+        f"<main>{path(current=f'timeline below LSN {esc(before)}')}"
+        f"{timeline_section(page, none)}</main>"
     )
-    return document(f"gregoreo · timeline below LSN {before}", body, assets, scripts=(assets.htmx,))
+    return document(
+        f"gregoreo · timeline below LSN {before}",
+        body,
+        assets,
+        scripts=(assets.htmx,),
+        newest=newest,
+    )

@@ -365,8 +365,12 @@ def wrong_address_page(heading: str, said: str, assets: Assets = BARE) -> str:
 
     Why a page and not the API's JSON: a stale link from a chat lands here,
     in a browser, and `{"error": ...}` is a dead end there. The API routes
-    stay JSON; the status is the same either way."""
+    stay JSON; the status is the same either way. What is wrong echoes the
+    address's value whole, which may be one unbroken word longer than a
+    phone's width (a 120-digit position): it wraps anywhere (`.said`,
+    shard.css). Options were cutting the echo with an ellipsis (the value
+    no longer read in full) or this."""
     body = header(assets, "") + (
-        f'<main>{path(current=esc(heading))}<p class="none">{esc(said)}</p></main>'
+        f'<main>{path(current=esc(heading))}<p class="none said">{esc(said)}</p></main>'
     )
     return document(f"{heading} · gregoreo", body, assets)
