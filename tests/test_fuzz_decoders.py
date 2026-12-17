@@ -2283,8 +2283,15 @@ def _a_static_answer(method: str, status: int, target: str, content_type: str) -
     """Whether the answer is one of the page's static files: a GET of a
     `/static/` path answered 200, of its suffix's type. Neither JSON nor
     HTML: a favicon is an icon. Any other answer there is not a file and
-    is checked as the API's: another method's 405, a missing file's 404."""
-    path = urllib.parse.urlsplit(target).path
+    is checked as the API's: another method's 405, a missing file's 404.
+
+    The path is what comes before the first `?`, as the server's router
+    takes it (query_http._parse: `target.partition("?")`), not
+    `urllib.parse.urlsplit(target).path`. urlsplit reads a URL, not a
+    request target: it raises on `//[` (an unclosed IPv6 host), takes
+    `//x/static/a.js` for host `x` and path `/static/a.js`, and drops a
+    `#fragment`, none of which the server does."""
+    path = target.partition("?")[0]
     suffix = "." + path.rpartition(".")[2]
     if not (method == "GET" and status == 200 and path.startswith("/static/")):
         return False
@@ -2378,6 +2385,7 @@ def query_url(tmp_path_factory):
 @example("GET", "/static/favicon.ico")
 @example("0", "/static/.svg")  # not GET: a 405, JSON
 @example("GET", "/static/missing.svg")  # no such file: a 404, JSON
+@example("0", "//[")  # a target urllib.parse can't split: a 405, JSON
 def test_any_method_and_target_through_a_socket_is_answered_json(query_url, method, target):
     parsed = urllib.parse.urlsplit(query_url)
     request = f"{method} {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
