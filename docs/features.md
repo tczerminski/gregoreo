@@ -581,7 +581,10 @@ there is no authentication.
   checks by section beside the shard's own timeline (HA, drops, retention, compaction). A page per check: its
   series, each with its history strip by LSN, firing ones first; its
   episodes, open ones first, then closed ones newest first; its
-  definitions; its own facts, newest first. The series, the episodes and
+  definitions; its own facts, newest first. The timeline has a page of
+  its own below any LSN (`/timeline?before=LSN`), where a failing
+  delivery's banner links once newer facts pushed its row off the status
+  page. The series, the episodes and
   the facts are each 50 rows a page (on a wide screen series beside
   episodes, then definitions beside facts), a pager always shown (`page 1 of 2`,
   `1–50 of 51`, the page in the URL:

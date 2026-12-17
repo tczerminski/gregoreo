@@ -9,7 +9,17 @@ delta keeps the live list as a fresh render groups it
 from collections.abc import Sequence
 
 from gregoreo.application.facts import Json
-from gregoreo.application.page_parts import fact_id, fact_row, icon, time_html
+from gregoreo.application.page_parts import (
+    BARE,
+    Assets,
+    as_of_header,
+    document,
+    fact_id,
+    fact_row,
+    icon,
+    path,
+    time_html,
+)
 from gregoreo.application.svg import esc
 
 # The newest page of rows in #timeline-rows, the older pages a
@@ -126,3 +136,15 @@ def timeline_page(page: Json, before: int | None = None) -> str:
         f'<ol hx-swap-oob="beforeend:#timeline-older"{carried}>{timeline_rows(page)}</ol>'
         f"{timeline_more(page)}"
     )
+
+
+def timeline_from(page: Json, before: int, assets: Assets = BARE) -> str:
+    """`/timeline?before=LSN`: the timeline's own page, from the newest fact
+    below `before` down, with the button for each older page (htmx, as on
+    the status page; no stream: the page is as of its LSN, and nothing
+    trims it). A banner whose fact has left the status page's newest
+    PAGE_ROWS links here (board.py, `_fact_place`)."""
+    body = as_of_header(assets, page["lsn"]) + (
+        f"<main>{path(current=f'timeline below LSN {esc(before)}')}{timeline_section(page)}</main>"
+    )
+    return document(f"gregoreo · timeline below LSN {before}", body, assets, scripts=(assets.htmx,))

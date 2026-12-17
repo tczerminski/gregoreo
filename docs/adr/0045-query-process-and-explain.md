@@ -731,7 +731,18 @@ tells the truth about the model.
   is its own record but shares the audit write of the batch that raised
   it, after that batch's transitions: index 1 or more); an alert card's
   link to the shard timeline, which holds one fact per LSN, targets index
-  0; the live timeline's trim deletes each row by its full id. A pager's
+  0; the live timeline's trim deletes each row by its full id. A failing
+  delivery's banner links to its row while the row is among the status
+  page's newest timeline rows, and to the timeline's own page from its
+  fact down (`/timeline?before=LSN`) once newer facts pushed it off: an
+  outage during which an operator retires a page of hosts would
+  otherwise leave the banner pointing at nothing. Options were keeping
+  the fact on the status page while its problem is open (a row out of
+  order, which the live trim and every older page would have to know
+  of, or a second element with its id) or linking to the stream's
+  fragment (no style, no way back). While a problem is open, new
+  timeline rows re-render the banners, so a live page's link moves when
+  its row is trimmed. A pager's
   link ends with its list's section (`#series`, `#episodes`, `#audit`),
   and an end with nowhere to go is a `<span aria-disabled="true">`, not an
   `<a>` with no `href`. A page number of any length past the end is the

@@ -72,6 +72,7 @@ from gregoreo.application.svg import esc
 from gregoreo.application.timeline_html import (
     blocks,
     more_button,
+    timeline_from,
     timeline_page,
     timeline_section,
 )
@@ -99,6 +100,7 @@ __all__ = [
     "reader_event",
     "reset_fragments",
     "status_page",
+    "timeline_from",
     "timeline_page",
     "unknown",
 ]
@@ -231,7 +233,7 @@ def problems_section(model: Json) -> str:
     `#open-alerts` lists."""
     alerts = model["alerts"]
     banners = []
-    for answer, problem, index in model["problems"]:
+    for answer, problem, page, index in model["problems"]:
         since = time_html(problem.since_at, "wall")
         key = f' data-key="p-{esc(answer["id"])}"'
         error = f'<div class="err">{esc(answer["error"])}</div>'
@@ -244,7 +246,7 @@ def problems_section(model: Json) -> str:
                 f'<div class="impact"><b>{owed}</b> notification{"" if owed == 1 else "s"}'
                 " owed</div>"
                 f'<div class="since">since {since}</div>{error}'
-                f'<a class="act" href="#{fact_id(answer["since"]["lsn"], index)}">'
+                f'<a class="act" href="{esc(page)}#{fact_id(answer["since"]["lsn"], index)}">'
                 f"LSN {esc(answer['since']['lsn'])}</a></div>"
             )
             continue
@@ -264,8 +266,7 @@ def problems_section(model: Json) -> str:
             f'<div class="since">since {since}</div>{error}{on}'
             # The fact itself, on its check's page (its facts have ids there):
             # the quarantine, its error and its failing sample.
-            f'<a class="act" href="{esc(check_href(name))}'
-            f'#{fact_id(answer["since"]["lsn"], index)}">'
+            f'<a class="act" href="{esc(page)}#{fact_id(answer["since"]["lsn"], index)}">'
             f"LSN {esc(answer['since']['lsn'])}</a></div>"
         )
     body = "".join(banners) or '<p class="none" data-empty="">no open problems</p>'
@@ -515,13 +516,19 @@ def delta_fragments(
     and the episode of each fact in `rows` that has one (`data-fact-check`,
     `data-fact-group`: `_fact_marker`)."""
     parts = [_oob(lsn_fragment(view.lsn))]
-    if any(isinstance(entry, _BOARD) for _, entry in rows):
-        parts += _board(view, definition, newest)
     new = [
         fact_row(fact(entry, Position(*position)), fact_id(entry.lsn, position[1]))
         for position, entry in reversed(rows)
         if _on_timeline(view, entry, position)
     ]
+    # New timeline rows while a problem is open re-render the banners too:
+    # they can push a failing delivery's row off the live list, and its
+    # banner then links to the timeline's own page (board.py, `_fact_place`).
+    # Options were the trim telling when it cuts that very row (the trim
+    # would have to know the problems) or this: a board render per timeline
+    # fact during a problem, a rare pair.
+    if any(isinstance(entry, _BOARD) for _, entry in rows) or (new and view.problems()):
+        parts += _board(view, definition, newest)
     if new:
         parts += _timeline_delta(view, new)
     # Each fact's episode (its check, and its group key when it is one

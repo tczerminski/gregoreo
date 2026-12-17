@@ -88,6 +88,11 @@ def check_href(name: str) -> str:
     return f"/checks/{urllib.parse.quote(name, safe='')}"
 
 
+def timeline_href(before: int) -> str:
+    """The timeline's own page, from the newest fact below LSN `before` down."""
+    return f"/timeline?before={before}"
+
+
 def _dotted(route: str, **params: object) -> str:
     """A check named "." or "..": as a path segment, a browser would resolve it
     away (a dot segment, even percent-encoded: the URL standard), so its

@@ -11,6 +11,7 @@ and the answer into bytes, and refuses what it can't route:
     GET /checks?name=                                   the same, for "." and ".."
     GET /alerts/{check}/{group_key}/{opening_lsn}       an episode's page
     GET /alerts?check=&group_key=&opening_lsn=          the same, for "." and ".."
+    GET /timeline?before=LSN                            the timeline's page below LSN
     GET /fragments/timeline?before=LSN                  an older page of the timeline
     GET /static/{name}[?v=VERSION]                      the page's static files
     GET /api/shard                                      what burns, what is broken
@@ -106,6 +107,7 @@ from gregoreo.application.fragments import (
     Assets,
     page_model,
     status_page,
+    timeline_from,
     timeline_page,
 )
 from gregoreo.application.live_shard import (
@@ -392,6 +394,10 @@ def _route(
                 _required(params, "group_key"),
                 _required(params, "opening_lsn"),
             )
+        case ["timeline"]:
+            _only(params, "before")
+            before = _lsn(_required(params, "before"), "before")
+            return _html(timeline_from(live.timeline(before, PAGE_ROWS), before, ASSETS))
         case ["fragments", "timeline"]:
             _only(params, "before")
             before = _lsn(_required(params, "before"), "before")

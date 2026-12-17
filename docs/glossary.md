@@ -547,7 +547,7 @@ also audited. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 audit's `position.index`). One record may hold several facts (a config
 change: the new version's `config_applied` and the old one's
 `check_removed`). A problem banner links to its fact's real place
-(`board._fact_index`: a quarantine may be index 1 or more); an alert
+(`board._fact_place`: a quarantine may be index 1 or more); an alert
 card's link to the shard timeline targets index 0; the live timeline's
 trim deletes by the full id. On an alert page a decision's row is `d-<lsn>`. →
 [ADR 0045](adr/0045-query-process-and-explain.md)
@@ -1142,7 +1142,11 @@ unit of config and retention, and a shard the unit of the log. → [ADR
 **Shard timeline.** The status page's list of facts that belong to no one
 check or alert: HA leader changes, delivery failing and restored, drops,
 retention, compaction, and configs that change no check. A check's facts
-are on its own page; an episode's in its *episode timeline*. → `application/fragments.py`
+are on its own page; an episode's in its *episode timeline*. The newest
+page of it is on the status page; `/timeline?before=LSN`, its own page,
+lists it from below an LSN down (`timeline_html.timeline_from`), where a
+failing delivery's banner links once its row left the status page.
+→ `application/fragments.py`
 
 **`ShardView`.** The shard as its audit tells it: checks by name (live,
 quarantined, dead), alert *episodes*, deliveries, problems (through

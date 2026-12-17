@@ -1828,7 +1828,23 @@ test here, and to the Rust port, which is tested against this version.
   then `f-<quarantine lsn>-1` (or more), and a banner linking to `-0`
   named an id the check page does not hold.
 - **The fix:** the board model reads each problem's fact's place from the
-  view (`board._fact_index`: a quarantine among its check's facts, a
+  view (`board._fact_place`: a quarantine among its check's facts, a
   failing delivery on the timeline), and the banner links to it.
 - **Where:** `gregoreo/application/board.py`, `fragments.problems_section`;
   `tests/test_fact_ids.py`.
+
+### A failing delivery's banner can link off the status page
+
+- **What happens:** the status page lists the shard timeline's newest
+  `PAGE_ROWS` facts. While the notifier is down, an operator retiring
+  more hosts than that writes as many newer timeline facts (drops), and
+  the failing delivery's row leaves the page; its banner's `#f-…` then
+  named nothing there.
+- **The fix:** the banner links to its row while the row is on the page,
+  and to `/timeline?before=<its LSN + 1>#f-…` (the timeline's own page,
+  which holds it however long the timeline grows) once it is not
+  (`board._fact_place`). On a live page, new timeline rows during an
+  open problem re-render the banners, so the link moves when the trim
+  cuts the row (`fragments.delta_fragments`).
+- **Where:** `gregoreo/application/board.py`, `timeline_html.timeline_from`,
+  `infrastructure/query_http.py`; `tests/test_fact_ids.py`.
