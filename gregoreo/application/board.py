@@ -14,6 +14,8 @@ from gregoreo.application.evidence import blocked_by, check, frozen_since, shard
 from gregoreo.application.facts import Json
 from gregoreo.application.row_strips import shared_axis
 from gregoreo.application.strips import history_spans
+from gregoreo.domain.audit import CheckQuarantinedEntry
+from gregoreo.domain.problems import Problem
 from gregoreo.domain.shard_view import ShardView
 
 type Definition = Callable[[str], Mapping[str, object] | None]
@@ -90,12 +92,31 @@ def check_rows(view: ShardView, alerts: Sequence[Json], definition: Definition) 
     return rows
 
 
+def _fact_index(view: ShardView, problem: Problem) -> int:
+    """The place of a problem's opening fact in its audit write (`fact_id`'s
+    index), where its banner links. Not always 0: a quarantine is its own
+    WAL record but shares the audit write of the batch that raised it, after
+    that batch's transitions. A failing delivery's fact is on the timeline
+    at its LSN; a quarantine's among its check's own facts."""
+    if problem.kind == "delivery_failing":
+        [(_, index)] = view.timeline_positions(problem.since_lsn + 1, 1)
+        return index
+    name = problem.subject.rpartition("@")[0]
+    places = zip(view.check_facts(name), view.check_positions(name), strict=True)
+    return next(
+        place.index
+        for entry, place in places
+        if isinstance(entry, CheckQuarantinedEntry) and entry.lsn == problem.id
+    )
+
+
 def board_model(
     view: ShardView, definition: Definition = unknown, newest: int | None = None
 ) -> Json:
     """What the board's sections show (all but the timeline), as of the view's
     LSN: the shard answer, the open alerts' rows, each open problem with its
-    answer and its fact (for its wall time), the notifications owed, the
+    answer, its fact (for its wall time) and its fact's place in its audit
+    write (`_fact_index`, where its banner links), the notifications owed, the
     checks' rows, and `newest`, the newest sample time the log holds (where
     an open alert's FIRING ends; None: not said)."""
     answer = shard(view)
@@ -104,7 +125,10 @@ def board_model(
         "lsn": view.lsn,
         "shard": answer,
         "alerts": alerts,
-        "problems": list(zip(answer["problems"], view.problems(), strict=True)),
+        "problems": [
+            (row, problem, _fact_index(view, problem))
+            for row, problem in zip(answer["problems"], view.problems(), strict=True)
+        ],
         "owed": view.owed(),
         "newest": newest,
         "checks": check_rows(view, alerts, definition),

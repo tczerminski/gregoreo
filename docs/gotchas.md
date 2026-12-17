@@ -1819,3 +1819,16 @@ test here, and to the Rust port, which is tested against this version.
   alert page writes its hatches once, in an SVG of their own.
 - **Where:** `gregoreo/application/page_parts.py`, `alert_page.py` (`_strips`);
   `tests/test_fact_ids.py` checks every id on every page is unique.
+
+### A quarantine's fact is not always its audit write's first
+
+- **What happens:** a check that raises is quarantined in a WAL record of
+  its own, but the quarantine reaches the audit in the same write as the
+  batch that raised it, after that batch's transitions. Its fact id is
+  then `f-<quarantine lsn>-1` (or more), and a banner linking to `-0`
+  named an id the check page does not hold.
+- **The fix:** the board model reads each problem's fact's place from the
+  view (`board._fact_index`: a quarantine among its check's facts, a
+  failing delivery on the timeline), and the banner links to it.
+- **Where:** `gregoreo/application/board.py`, `fragments.problems_section`;
+  `tests/test_fact_ids.py`.

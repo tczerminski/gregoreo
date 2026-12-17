@@ -231,7 +231,7 @@ def problems_section(model: Json) -> str:
     `#open-alerts` lists."""
     alerts = model["alerts"]
     banners = []
-    for answer, problem in model["problems"]:
+    for answer, problem, index in model["problems"]:
         since = time_html(problem.since_at, "wall")
         key = f' data-key="p-{esc(answer["id"])}"'
         error = f'<div class="err">{esc(answer["error"])}</div>'
@@ -244,7 +244,7 @@ def problems_section(model: Json) -> str:
                 f'<div class="impact"><b>{owed}</b> notification{"" if owed == 1 else "s"}'
                 " owed</div>"
                 f'<div class="since">since {since}</div>{error}'
-                f'<a class="act" href="#{fact_id(answer["since"]["lsn"])}">'
+                f'<a class="act" href="#{fact_id(answer["since"]["lsn"], index)}">'
                 f"LSN {esc(answer['since']['lsn'])}</a></div>"
             )
             continue
@@ -264,7 +264,8 @@ def problems_section(model: Json) -> str:
             f'<div class="since">since {since}</div>{error}{on}'
             # The fact itself, on its check's page (its facts have ids there):
             # the quarantine, its error and its failing sample.
-            f'<a class="act" href="{esc(check_href(name))}#{fact_id(answer["since"]["lsn"])}">'
+            f'<a class="act" href="{esc(check_href(name))}'
+            f'#{fact_id(answer["since"]["lsn"], index)}">'
             f"LSN {esc(answer['since']['lsn'])}</a></div>"
         )
     body = "".join(banners) or '<p class="none" data-empty="">no open problems</p>'

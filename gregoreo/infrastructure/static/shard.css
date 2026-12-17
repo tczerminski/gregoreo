@@ -135,7 +135,7 @@ time { white-space: nowrap; color: var(--muted); }
    on a narrow screen, never over each other; a link with nowhere to go
    keeps its place, muted. */
 nav.pager { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-top: 8px; }
-nav.pager a[aria-disabled] { color: var(--muted); }
+nav.pager [aria-disabled] { color: var(--muted); }
 /* A moment that says its day (static/zone.js, `dated`: its day is not the
    page's) may wrap between its words: "2024-12-13 00:51:15 UTC+14:00 data"
    is 34 characters, wider than a phone's card holds on one line. */
@@ -396,6 +396,23 @@ button {
   .banner .since { grid-column: auto; }
   .wide { display: block; }
   .narrow { display: none; }
+  /* The check page's four sections in one grid of at most two tracks: its
+     columns (series, episodes | definitions, facts) give their sections to
+     it (display: contents), so a wide screen reads series beside episodes,
+     then definitions beside facts. In two columns the lists, hundreds of
+     rows, ran down the left half while the right one ended after the
+     definitions and the few facts: half a 1440 px screen empty for
+     thousands of px. Options were each list across the page (no empty
+     area, but the page twice as long and a series row 2500 px wide at
+     2560 px) or this. A track is at least 600 px and 40% of the width, so
+     never more than two (three take 120% and two gaps); a phone has one,
+     the sections in the order they are written. In the 720 px block: below
+     it a phone's one column is as it was. */
+  main.check .columns {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, max(600px, 40%)), 1fr));
+  }
+  main.check .column { display: contents; }
+  main.check .column section { min-width: 0; } /* as `.column`'s */
 }
 
 /* A very wide screen: past 2400 px the page stops growing, centred, the

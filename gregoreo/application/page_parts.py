@@ -98,7 +98,7 @@ def _dotted(route: str, **params: object) -> str:
 PAGE_ROWS = 50
 """Rows per page of a long list: the timeline's (the first render's, each
 older page's, and the most the live list keeps: `delta_fragments` trims
-past it) and each of the check page's two lists (`pager`)."""
+past it) and each of the check page's three lists (`pager`)."""
 
 
 def page_count(rows: int) -> int:
@@ -106,25 +106,29 @@ def page_count(rows: int) -> int:
     return max(1, -(-rows // PAGE_ROWS))
 
 
-def pager(name: str, rows: int, number: int, href: str) -> str:
+def pager(name: str, rows: int, number: int, href: str, section: str) -> str:
     """A list's pager: a link to the previous page, `page P of Q`, the rows
     this page shows (`1–50 of 51`, or `0 rows`) and a link to the next one.
-    `href` is the page's own URL with `{name}=` last, the number appended.
+    `href` is the page's own URL with `{name}=` last, the number appended,
+    then `#section`, the list's section: a link lands on the list it pages,
+    not on the page's top (a check's episodes sit below its series).
 
     Why always shown, `page 1 of 1` included: a pager that comes and goes
     with the list's length tells a reader nothing about where the list ends;
-    one that is always there says it holds every row. A link with nowhere to
-    go stays in its place, `aria-disabled` and with no `href`, so the pager's
-    parts never move and a keyboard skips it. Links and no script: a page is
-    a URL, so a link to it (from a chat) shows the same rows."""
+    one that is always there says it holds every row. An end with nowhere to
+    go stays in its place as a `<span aria-disabled="true">`, so the pager's
+    parts never move and a keyboard skips it; an `<a>` with no `href` was a
+    link a crawler could not follow (Lighthouse's crawlable anchors). Links
+    and no script: a page is a URL, so a link to it (from a chat) shows the
+    same rows."""
     last = page_count(rows)
     first = (number - 1) * PAGE_ROWS + 1
     shows = f"{first}–{min(number * PAGE_ROWS, rows)} of {rows}" if rows else "0 rows"
 
     def link(rel: str, to: int, words: str) -> str:
         if 1 <= to <= last:
-            return f'<a rel="{rel}" href="{esc(href)}{to}">{words}</a>'
-        return f'<a rel="{rel}" aria-disabled="true">{words}</a>'
+            return f'<a rel="{rel}" href="{esc(href)}{to}#{section}">{words}</a>'
+        return f'<span aria-disabled="true">{words}</span>'
 
     return (
         f'<nav class="pager" aria-label="{esc(name)} pages">'

@@ -582,7 +582,8 @@ there is no authentication.
   series, each with its history strip by LSN, firing ones first; its
   episodes, open ones first, then closed ones newest first; its
   definitions; its own facts, newest first. The series, the episodes and
-  the facts are each 50 rows a page, a pager always shown (`page 1 of 2`,
+  the facts are each 50 rows a page (on a wide screen series beside
+  episodes, then definitions beside facts), a pager always shown (`page 1 of 2`,
   `1–50 of 51`, the page in the URL:
   `?series_page=2&episodes_page=1&facts_page=1`). A page's wrong address (no such check, a
   page past the last, a malformed page number) is a page with the way

@@ -301,6 +301,7 @@ def _static(name: str, version: str | None) -> Reply:
 
 _PAGES = ("series_page", "episodes_page", "facts_page")
 """The check page's paged lists, by their parameters (pages.py, `check_page`)."""
+_PAGE = re.compile(r"[1-9][0-9]*")
 
 
 def _check_page(live: LiveShard, name: str, params: dict[str, str]) -> Reply:
@@ -308,17 +309,20 @@ def _check_page(live: LiveShard, name: str, params: dict[str, str]) -> Reply:
     # other refusals of the route stay the API's JSON 400: no link a page
     # writes makes them).
     numbers = {p: params.get(p, "1") for p in _PAGES}
-    if not all(_DECIMAL.fullmatch(n) and n != "0" for n in numbers.values()):
+    if not all(_PAGE.fullmatch(n) for n in numbers.values()):
         said = "a page is a number from 1, with no sign and no leading zero"
         return _html(wrong_address_page("bad address", said, ASSETS), 400)
     found = live.check(name)
     if found is None:
         return _missing(f"check named {name!r}")
-    pages = {p: int(n) for p, n in numbers.items()}
+    # A number of any length is a page, past the end where no list reaches
+    # it: 20 digits or more stand for 10**19 (a list that long holds
+    # 5 * 10**20 rows), not int() of them, which refuses past 4300 digits.
+    pages = {p: int(n) if len(n) < 20 else 10**19 for p, n in numbers.items()}
     owed, newest = live.owed_episodes(name), live.newest()
     page = check_page(found, ASSETS, newest=newest, owed=owed, pages=pages)
     if page is None:
-        return _missing(f"such page of check {name!r}'s lists")
+        return _missing(f"such page in the lists of check {name!r}")
     return _html(page)
 
 

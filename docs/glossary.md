@@ -546,9 +546,10 @@ also audited. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 `f-<lsn>-<index>`, its record's LSN and its place in that record (the
 audit's `position.index`). One record may hold several facts (a config
 change: the new version's `config_applied` and the old one's
-`check_removed`). A link to the fact at an LSN (a problem banner's, an
-alert card's) targets index 0; the live timeline's trim deletes by the
-full id. On an alert page a decision's row is `d-<lsn>`. →
+`check_removed`). A problem banner links to its fact's real place
+(`board._fact_index`: a quarantine may be index 1 or more); an alert
+card's link to the shard timeline targets index 0; the live timeline's
+trim deletes by the full id. On an alert page a decision's row is `d-<lsn>`. →
 [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Fail-stop.** What `ingest` does when the log fails at runtime (a failed
@@ -859,8 +860,9 @@ through it. → [docs/check-language.md](check-language.md), Section 17
 page's lists that grow with history, its series, its episodes and its
 facts (not its definitions): a link to the previous
 page, `page P of Q`, the rows shown (`1–50 of 51`, or `0 rows`) and a
-link to the next one. Always shown, `page 1 of 1` included; a link with
-nowhere to go is `aria-disabled` with no `href`. A page holds
+link to the next one, each link ending with its list's section
+(`#series`, `#episodes`, `#audit`). Always shown, `page 1 of 1`
+included; an end with nowhere to go is a `<span aria-disabled="true">`. A page holds
 `PAGE_ROWS` rows; the page is in the URL (`series_page`,
 `episodes_page`, `facts_page`, from 1). → [ADR 0045](adr/0045-query-process-and-explain.md)
 

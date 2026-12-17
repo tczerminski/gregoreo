@@ -174,7 +174,7 @@ def _series_rows(check: Json, newest: int, number: int, href: str) -> str:
     )
     return (
         f'<section id="series"><h2>series · {len(every)}</h2>{body}'
-        f"{pager('series', len(every), number, href)}</section>"
+        f"{pager('series', len(every), number, href, 'series')}</section>"
     )
 
 
@@ -263,7 +263,7 @@ def _episodes(
     )
     return (
         f'<section id="episodes"><h2>episodes · {len(every)}</h2>{body}'
-        f"{pager('episodes', len(every), number, href)}</section>"
+        f"{pager('episodes', len(every), number, href, 'episodes')}</section>"
     )
 
 
@@ -294,8 +294,8 @@ def check_page(
     pages: Mapping[str, int] = {},
 ) -> str | None:
     """A check: its state, its series, its episodes, its definitions and its own
-    facts, newest first (each with its id, `f-LSN`, which the status page's
-    quarantine banner links to). `newest`: the newest sample time the log
+    facts, newest first (each with its id, `f-<lsn>-<index>`: `fact_id`,
+    which the status page's quarantine banner links to). `newest`: the newest sample time the log
     holds, where the series' ages and open episodes' FIRING end (left out:
     the check's own last data-time edge, and no FIRING for an open one).
     `owed`: (group key, opening LSN) of its episodes with a decision owed (the
@@ -348,8 +348,9 @@ def check_page(
         f'<div class="column">{_definitions(check["definitions"])}'
         f'<section id="audit"><h2>facts · {rows["facts_page"]}</h2><ol class="facts">'
         + "".join(fact_row(row, fact_id(row["lsn"], row["position"]["index"])) for row in facts)
-        + f"</ol>{pager('facts', rows['facts_page'], shown['facts_page'], href('facts_page'))}"
-        "</section></div></div></main>"
+        + "</ol>"
+        + pager("facts", rows["facts_page"], shown["facts_page"], href("facts_page"), "audit")
+        + "</section></div></div></main>"
     )
     return document(f"{check['name']} · gregoreo", body, assets, newest=newest)
 

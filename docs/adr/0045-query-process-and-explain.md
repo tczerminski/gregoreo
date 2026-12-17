@@ -726,9 +726,16 @@ tells the truth about the model.
   is `f-<lsn>-<index>` (the audit's `position.index`), a decision's row on
   an alert page `d-<lsn>`. One record may hold several facts (a config
   change: the new version applied, the old one removed), and by LSN alone
-  a page held two equal ids, a link reaching the first only. A link to the
-  fact at an LSN (a problem banner's, an alert card's) targets index 0;
-  the live timeline's trim deletes each row by its full id.
+  a page held two equal ids, a link reaching the first only. A problem
+  banner links to its fact's real place, read from the audit (a quarantine
+  is its own record but shares the audit write of the batch that raised
+  it, after that batch's transitions: index 1 or more); an alert card's
+  link to the shard timeline, which holds one fact per LSN, targets index
+  0; the live timeline's trim deletes each row by its full id. A pager's
+  link ends with its list's section (`#series`, `#episodes`, `#audit`),
+  and an end with nowhere to go is a `<span aria-disabled="true">`, not an
+  `<a>` with no `href`. A page number of any length past the end is the
+  same 404 as the first page past it.
 - **An alert's page: why did it happen, and who knows?** Its path is its
   heading, the largest text above the chart, 22 px from about 1440 px and
   down to 16 px on a 320 px phone (`clamp()`, so the path takes two short
@@ -1002,6 +1009,12 @@ the page's size.
   is capped only past 2400 px, centred, where lines that long no longer read as one; a cap of 1200 px
   left 700 px of a 1920 px screen empty. A column is `min-width: 0`, so a
   long line in a `<pre>` scrolls inside it instead of widening the page.
+  The check page's columns give their sections to one grid of at most two
+  tracks (`display: contents`): series beside episodes, then definitions
+  beside facts. In two columns, the lists ran hundreds of rows down the
+  left half beside a right half that ended after the definitions and the
+  few facts, about half of a wide screen empty; each list across the page
+  doubled the page's length.
   An open alert's duration has a track as wide as its text where the row
   has room (`minmax(8em, max-content)`): a fixed 10em held "firing 5s"
   and not "firing 20h 47m data so far". Where the row has no room, the
