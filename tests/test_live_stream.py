@@ -18,7 +18,11 @@ from gregoreo.application.live_shard import (
     parse_event_id,
     reset_text,
 )
+from gregoreo.domain.audit import PhaseEntry
+from gregoreo.domain.checks import Samples, ThresholdCheck, ThresholdPhase
 from gregoreo.domain.episodes import Position
+from tests.explain_store import TEMP, WALL, A, Receipts
+from tests.stores import audit_writes, open_disk_store
 from tests.test_live_shard import audit_writer, fresh, live_of, lsns_of, restored, wait_until
 
 # The live stream: deltas, resume, reset.
@@ -65,6 +69,38 @@ def test_a_delta_is_the_folded_entries_as_fact_rows_one_per_line(tmp_path):
     assert event.data.split("\n") == [
         json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":")) for row in rows
     ]
+
+
+def test_a_write_of_a_lifecycle_edge_alone_is_a_delta_of_no_rows(tmp_path):
+    """slow fires after three samples over its threshold, so its first such
+    sample moves the series from OK to PENDING and does nothing else: that
+    sample's audit write holds one entry, the lifecycle edge (PhaseEntry).
+    Lifecycle edges are not fact rows. The default delta, after that write,
+    renders without raising and holds no row."""
+    data = tmp_path / "data"
+
+    def slow() -> ThresholdCheck:
+        return ThresholdCheck("slow", TEMP, 0.9, Samples(3), independent_by=["host"])
+
+    with open_disk_store(data, [slow()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.1)
+    with live_of(data) as live:
+        while live.tick():
+            pass
+        position = live.position
+        with open_disk_store(data, [slow()], Receipts(), lambda: WALL) as store:
+            store.append(A, 2_000, 0.95)
+        while live.tick():
+            pass
+        [(offset, written)] = [(o, w) for o, w in audit_writes(data).items() if o > position[0]]
+        [edge] = written
+        assert isinstance(edge, PhaseEntry)
+        assert (edge.from_phase, edge.to_phase) == (ThresholdPhase.OK, ThresholdPhase.PENDING)
+        assert live.position == (offset, 0)
+        event = live.changes_after(position)
+    assert event is None or event.kind == "delta", event
+    rows = [] if event is None else [line for line in event.data.split("\n") if line]
+    assert rows == []
 
 
 def test_a_resume_gets_exactly_the_missed_changes(tmp_path):

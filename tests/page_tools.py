@@ -2,8 +2,8 @@
 attribute names, apart from the text they hold), its SVG segments, and the
 out-of-band swaps htmx applies, done here by id on the page's text.
 
-Plus the views the fragment tests render: one fold holding every fact kind
-(`every_kind`), and a real store's (`real_store`).
+Plus the views the fragment tests render: one fold holding every kind of
+fact row (`every_kind`), and a real store's (`real_store`).
 """
 
 import math
@@ -231,31 +231,38 @@ def shown(page: str) -> str:
 # Views to render.
 
 
+EVERY_KIND = (
+    HaConfigEntry(1, HaConfigApplied(HaConfig(), 10)),
+    config(2, "cpu@v1", "mem@m1"),
+    firing(3),
+    delivered(4, delivery(3, reference="ref-3")),
+    leader(5),
+    TtlDropEntry(6, 60, 2, SeriesId(4), SeriesId(9)),
+    RetentionEntry(7, RetentionForced(0, 100, "ttl", 70)),
+    SegmentCompactedEntry(8, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
+    resolved(9),
+    firing(10),
+    DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", WEB, 10, DOWN, 110)),
+    DeliveryRestoredEntry(12, DeliveryRestored(120)),
+    DeliveredEntry(13, Delivered(12)),
+    firing(14, check="mem", version="m1"),
+    quarantined(15, identity="mem@m1"),
+    config(16, "cpu@v2", "mem@m1"),
+    removed(16, version="v1"),
+    firing(16, version="v2", cause=Cause.CONFIG),
+    OperatorDropEntry(17, 170, "gone", (WEB,)),
+    HaConfigEntry(18, HaConfigApplied(None, 180)),
+)
+"""An entry of every kind of the AuditEntry union that is a fact row: every
+kind but those facts.py names in NOT_FACT_ROWS (a series' lifecycle edges,
+PhaseEntry, are none). With a version change, a frozen alert, a closed and
+an open episode, a failing and restored delivery. A kind added to the union
+fails tests/test_evidence.py until it is here, with a row, or excluded."""
+
+
 def every_kind():
-    """A fold holding every fact kind the audit has, a version change, a frozen
-    alert, a closed and an open episode, a failing and restored delivery."""
-    return fold(
-        HaConfigEntry(1, HaConfigApplied(HaConfig(), 10)),
-        config(2, "cpu@v1", "mem@m1"),
-        firing(3),
-        delivered(4, delivery(3, reference="ref-3")),
-        leader(5),
-        TtlDropEntry(6, 60, 2, SeriesId(4), SeriesId(9)),
-        RetentionEntry(7, RetentionForced(0, 100, "ttl", 70)),
-        SegmentCompactedEntry(8, SegmentCompacted(0, 100, bytes(range(32)), 4096)),
-        resolved(9),
-        firing(10),
-        DeliveryFailingEntry(11, DeliveryFailing("cpu", "v1", WEB, 10, DOWN, 110)),
-        DeliveryRestoredEntry(12, DeliveryRestored(120)),
-        DeliveredEntry(13, Delivered(12)),
-        firing(14, check="mem", version="m1"),
-        quarantined(15, identity="mem@m1"),
-        config(16, "cpu@v2", "mem@m1"),
-        removed(16, version="v1"),
-        firing(16, version="v2", cause=Cause.CONFIG),
-        OperatorDropEntry(17, 170, "gone", (WEB,)),
-        HaConfigEntry(18, HaConfigApplied(None, 180)),
-    )
+    """A fold of EVERY_KIND."""
+    return fold(*EVERY_KIND)
 
 
 def real_store(data: Path) -> None:

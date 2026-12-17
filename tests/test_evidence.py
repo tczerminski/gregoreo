@@ -22,6 +22,7 @@ from typing import get_args
 import pytest
 
 from gregoreo import open_explorer
+from gregoreo.application import facts
 from gregoreo.application.evidence import (
     PENDING,
     Definitions,
@@ -54,11 +55,13 @@ from gregoreo.domain import (
     SeriesId,
 )
 from gregoreo.domain.audit import (
+    AuditEntry,
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
     HaConfigEntry,
     OperatorDropEntry,
+    PhaseEntry,
     RetentionEntry,
     SegmentCompactedEntry,
     TtlDropEntry,
@@ -100,6 +103,7 @@ from tests.explain_store import (
     tenant,
     warm,
 )
+from tests.page_tools import EVERY_KIND
 from tests.stores import open_disk_store
 
 
@@ -635,6 +639,29 @@ def test_causes_are_one_closed_vocabulary():
     assert closings == {"sample": "sample", "drop": "series_dropped", "removed": "removed"}
     with pytest.raises(KeyError):
         cause_of_closing("config")  # type: ignore[arg-type]
+
+
+def test_every_audit_entry_kind_is_a_fact_row_or_named_as_none():
+    """Each member of the AuditEntry union has a fact row (`fact`) or is in
+    facts.py's one set of kinds that are not fact rows, NOT_FACT_ROWS. A
+    series' lifecycle edge (PhaseEntry) is in it: edges come at sample rate,
+    and pages show a lifecycle from its fold, not as rows. EVERY_KIND holds
+    an entry of every other kind, and each has a row with a kind word of
+    its own. So a kind added to the union fails here until it gets a row
+    (and its place in EVERY_KIND) or is excluded by name."""
+    union = set(get_args(AuditEntry.__value__))
+    excluded = getattr(facts, "NOT_FACT_ROWS", None)
+    assert excluded is not None, "facts.py names no set of kinds that are not fact rows"
+    assert PhaseEntry in excluded
+    assert set(excluded) <= union, set(excluded) - union
+    held = {type(entry) for entry in EVERY_KIND}
+    assert union - set(excluded) <= held, union - set(excluded) - held
+    words: dict[type, str] = {}
+    for entry in EVERY_KIND:
+        row = fact(entry)
+        assert row["lsn"] == entry.lsn
+        assert words.setdefault(type(entry), row["kind"]) == row["kind"]
+    assert len(set(words.values())) == len(words), words
 
 
 def test_number_is_a_number_unless_json_has_none():
