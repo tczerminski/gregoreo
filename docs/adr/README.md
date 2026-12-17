@@ -24,7 +24,7 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0017 | [Delivered is a domain event: what, to whom, how, where, when](0017-delivered-is-a-domain-event.md) | Accepted |
 | 0018 | [One file is the source of truth; derived files are allowed](0018-one-source-of-truth-file-derived-files-allowed.md) | Accepted; refined by 0025 (segments, series catalog); second stateful file (the audit log) by 0031 |
 | 0019 | [The WAL is the truth within retention; older history goes out through plugins](0019-retention-wal-truth-within-retention-history-to-plugins.md) | Accepted (direction); the window refined by 0029; decision history kept by the audit log, 0031; amended 2026-12-13: downsampling is derived data on the read side, cold storage is read back, retention waits for every consumer (planned) |
-| 0020 | [Scale out by sharding, Kubernetes-native, with an operator and CRDs](0020-sharding-kubernetes-native-operator.md) | Accepted (direction) |
+| 0020 | [Scale out by sharding, Kubernetes-native, with an operator and CRDs](0020-sharding-kubernetes-native-operator.md) | Accepted (direction; not implemented yet); amended 2026-12-17: many small shards as StatefulSets, aggregating shards for global checks, explain across shards, the cluster view |
 | 0021 | [Charts are drawn twice: light, and a chosen dark theme](0021-charts-in-light-and-dark.md) | Accepted |
 | 0022 | [The Python prototype aims at correct features; performance waits for a Rust rewrite](0022-python-prototype-correctness-first-rust-later.md) | Accepted; refined by 0036 (amended 2026-12-12: Python for readers, Rust for speed) |
 | 0023 | [Core first, over a storage medium port](0023-core-first-over-a-storage-medium.md) | Accepted; crash model refined by 0024; the disk medium refined by 0039 |
@@ -57,3 +57,5 @@ Why gregoreo is the way it is, one decision per file. See [0000](0000-record-dec
 | 0055 | [Times in the reader's zone: the server says UTC, the page says it again](0055-times-in-the-readers-zone.md) | Accepted; refines 0045 |
 | 0057 | [The check language has a normative standard, and the standard is the test input](0057-the-check-language-standard.md) | Accepted; the standard itself is a draft; amended 2026-12-16: five open issues decided; two conformance targets; `all_firing` and `any_firing` |
 | 0058 | [ext4 is the recommended filesystem: many small synced appends, no parallel writes](0058-ext4-is-the-recommended-filesystem.md) | Accepted |
+| 0059 | [Notification adapters, on-call schedules, overrides and escalations](0059-notification-adapters-on-call-and-escalations.md) | Accepted (direction; not implemented yet) |
+| 0060 | [A browser replay demo on GitHub Pages](0060-browser-replay-demo-on-github-pages.md) | Accepted (direction; not implemented yet) |

@@ -18,8 +18,10 @@ commands from `TimeSeriesStore`.
 A dashed border means planned, not built yet: escalations, cold storage,
 the `compact`, `downsample`, `audit` and `deliver` processes reporting events to `ingest`, decisions recorded as
 WAL events, hash-linked audit chunks, the query side's PromQL (ADR 0032,
-ADR 0019 and ADR 0031, amendments of 2026-12-13), and the check language
-with its watermark and config compiler (ADR 0044).
+ADR 0019 and ADR 0031, amendments of 2026-12-13), the check language
+with its watermark and config compiler (ADR 0044), notification adapters,
+on-call schedules, overrides and escalation policies (ADR 0059), and
+aggregating shards (ADR 0020's amendment of 2026-12-17).
 
 The big picture, every process on one page, is in the [README](../README.md#architecture).
 
@@ -115,6 +117,13 @@ whose checks run on data time (ADR 0032's amendment of 2026-12-13);
 later escalations are checks timed by the wall-clock ticks `deliver`
 reports (ADR 0044).
 
+Planned (ADR 0059): `deliver` sends through notification adapters behind
+its delivery port (email over SMTP, a webhook, Slack, PagerDuty,
+Opsgenie, and `gregoreo` to an aggregating shard, section 12), and it
+holds on-call schedules, overrides and escalation policies, each an
+explicit finite state machine whose every transition is a fact. Who was
+paged, and who was on call at any past LSN, is a fold over the log.
+
 ```mermaid
 flowchart LR
   pending[pending notifications]:::read --> deliver[deliver]:::command
@@ -127,6 +136,12 @@ flowchart LR
   delivered --> escalate{{"escalation check over delivery facts: no ack within N wall-clock ticks → escalate"}}:::planned
   ticks[WallClockTick, reported by deliver]:::planned --> escalate
   escalate --> escalated[Escalated]:::planned
+  notifier -.-> adapters[notification adapters: SMTP, webhook, Slack, PagerDuty, Opsgenie, gregoreo]:::planned
+  oncall([on-call lead]):::actor -.-> override[override: this person instead, from then until then]:::planned
+  override -.-> schedule[on-call schedule: layers, final timeline, who is on call now]:::planned
+  schedule -.-> policy[escalation policy: levels, timeouts; acknowledge, resolve]:::planned
+  escalated -.-> policy
+  policy -.-> adapters
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -474,6 +489,45 @@ flowchart LR
   analyzer --> sarif[SARIF, exit code, PR comment]:::planned
   analyzer --> backtest[backtest: replay the WAL with the proposed config, diff the decisions]:::planned
   analyzer --> load[ingest refuses an invalid config at load]:::command
+  classDef event fill:#ff9f43,stroke:#b35900,color:#000
+  classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
+  classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
+  classDef aggregate fill:#feca57,stroke:#a07800,color:#000
+  classDef read fill:#7bed9f,stroke:#2e8b57,color:#000
+  classDef actor fill:#fff7c2,stroke:#a09000,color:#000
+  classDef planned fill:#ffffff,stroke:#666,stroke-dasharray:5 5,color:#000
+```
+
+## 12. Shards: leaf, aggregating, and the cluster view (planned, ADR 0020)
+
+Nothing here is built; today there is one shard. A shard is a pod of a
+StatefulSet, its ordinal the shard id. A leaf shard's `deliver` reports
+chosen events, first its alert changes, through the `gregoreo`
+notification adapter to an aggregating shard's `ingest`. The aggregating
+shard writes each with its provenance (source shard id, source LSN),
+drops a duplicate by that key, orders sources by the watermark, records
+a source that goes idle as a fact, and runs global checks over the
+facts. Shards form a DAG. Its explorer is the cluster view; explain
+follows the provenance back to each leaf.
+
+```mermaid
+flowchart LR
+  leaf[leaf shard: ingest, checks, AlertTransition]:::planned -.-> ldeliver[leaf deliver: gregoreo notification adapter]:::planned
+  ldeliver -.->|reported event| port[aggregating shard's ingest port]:::planned
+  port -.-> dup{{"same source shard id and source LSN as a held fact → duplicate, nothing written"}}:::planned
+  port -.-> reported[reported fact with provenance: source shard id, source LSN]:::planned
+  quiet{{"a source stops reporting → idle source fact"}}:::planned -.-> idle[idle source]:::planned
+  reported -.-> wm[watermark across sources]:::planned
+  idle -.-> wm
+  wm -.-> global[global check: all_firing, any_firing]:::planned
+  dag{{"shards form a DAG: a cycle is refused in the config"}}:::planned -.-> port
+  global -.-> galert[AlertTransition on the aggregating shard]:::planned
+  galert -.-> adeliver[aggregating shard's deliver: notification adapters]:::planned
+  reported -.-> view[cluster view: each leaf's last LSN and time, reporting or silent; global alerts; links to leaves]:::planned
+  idle -.-> view
+  operator([operator]):::actor -.-> view
+  agent([AI agent]):::actor -.-> mcp[MCP: follows provenance hop by hop, hop limit, shard id → headless Service]:::planned
+  mcp -.-> reported
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
