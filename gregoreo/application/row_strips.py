@@ -8,7 +8,7 @@ draws them.
 from bisect import bisect_left
 
 from gregoreo.application.strips import Span, history_spans
-from gregoreo.application.svg import STATE_LABELS, esc, px, state_fill
+from gregoreo.application.svg import esc, px, state_fill
 
 
 def reach(check: dict) -> tuple[int, int]:
@@ -51,11 +51,11 @@ units): visible however long the history before it."""
 COLUMNS = 63
 """A row strip's history columns at most, the now cap aside: 64 segments at
 most, whatever the length of the history."""
-SEVERITY = ("frozen", "firing", "ok", "dead")
+SEVERITY = ("quarantined", "firing", "ok", "dead")
 """Which state a column of many LSNs shows, first first: the order
 `history_spans` lays them over each other (a quarantine holds whatever
-fires; firing is what an OK check was doing at the time)."""
-_HEIGHTS = {"frozen": 16, "firing": 12, "ok": 7, "dead": 3}
+fires; firing is what an ok check was doing at the time)."""
+_HEIGHTS = {"quarantined": 16, "firing": 12, "ok": 7, "dead": 3}
 """A row strip's segment height by state: the state in its shape as well as
 its colour (a strip stretched to its cell carries no glyph, `row_strip`)."""
 
@@ -144,7 +144,7 @@ def row_strip(
     for x0, x1, where, state in drawn:
         tall = _HEIGHTS[state]
         parts.append(
-            f'<g class="seg s-{esc(state)}"><title>{esc(STATE_LABELS[state])} · {where}</title>'
+            f'<g class="seg s-{esc(state)}"><title>{esc(state)} · {where}</title>'
             f'<rect x="{px(x0)}" y="{px((ROW_HEIGHT - tall) / 2)}" width="{px(x1 - x0)}"'
             f' height="{tall}" fill="{state_fill(state)}"/></g>'
         )

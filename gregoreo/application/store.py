@@ -1731,11 +1731,11 @@ class TimeSeriesStore:
 
         Called by the writer, on its thread, after each batch (whose delivery
         round runs inside it) and once at start; see Writer.status. Nothing
-        here is stored: a quarantine's frozen alerts are read from OpenAlerts,
+        here is stored: a quarantine's quarantined alerts are read from OpenAlerts,
         delivery's backlog from what is pending, at the moment of the call.
         """
         problems = self._problems.open()
-        frozen = {
+        quarantined = {
             p.subject: len(self._open.open_for(p.subject))
             for p in problems
             if p.kind == "check_quarantined"
@@ -1745,7 +1745,7 @@ class TimeSeriesStore:
             # The same: see StatusView for why both, and when they would differ.
             self._durable_lsn,
             problems,
-            MappingProxyType(frozen),
+            MappingProxyType(quarantined),
             len(self._pending),
             self._pending[0].lsn if self._pending else None,
         )

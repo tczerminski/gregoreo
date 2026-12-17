@@ -110,7 +110,7 @@ function place(at, size, plot, texts, points) {
   // and of the four places beside the dot (right or left, above or below),
   // the one that covers, in this order of weight, the dot (never, where
   // any place can help it), the fewest other texts (a tick, `> 0.9`,
-  // RESOLVED: the label crossed RESOLVED even on a wide screen) and the
+  // `closed`: the label crossed `closed` even on a wide screen) and the
   // fewest points of the line (the side away from it). Its score says
   // which texts it covers: where every place covers one, they are hidden
   // while the label shows (show), as a tooltip hides what lies under it.

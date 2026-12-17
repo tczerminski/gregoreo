@@ -16,7 +16,7 @@ callers have always found them.
 from collections.abc import Mapping, Sequence
 
 from gregoreo.application.alert_cards import (
-    episode_state,
+    episode_badges,
     episode_timeline,
     opening_threshold,
     status,
@@ -33,7 +33,6 @@ from gregoreo.application.page_parts import (
     Assets,
     alert_href,
     as_of_header,
-    badge,
     check_href,
     document,
     group_text,
@@ -114,8 +113,7 @@ def _chart_marks(evidence: Json, end: int):
     # The label's decision line: the transition, its fact and its cause, as
     # the fact's own row says them (an arrow drawn, not typed).
     decisions = {
-        s["timestamp"]: f"{row['from'].upper()} → {row['to'].upper()} ({row['cause']})"
-        f" · LSN {row['lsn']}"
+        s["timestamp"]: f"{row['from']} → {row['to']} ({row['cause']}) · LSN {row['lsn']}"
         for s, row in decided
     }
     closed = evidence["closed"]
@@ -232,8 +230,7 @@ def episode_page(
     heading = path(
         f'<a href="{esc(check_href(evidence["check"]))}">{esc(evidence["check"])}</a>',
         *group,
-        current=time_html(opened["at"], opened["clock"])
-        + "".join(badge(state) for state in episode_state(evidence)),
+        current=time_html(opened["at"], opened["clock"]) + episode_badges(evidence),
     )
     live = stream is not None and evidence["closed"] is None
     # A polite live region: shown, it is announced when a screen reader is

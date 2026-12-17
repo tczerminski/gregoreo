@@ -147,12 +147,12 @@ def episode(answer: dict) -> str:
     else:
         lines.append(_field("closed", _decision(closed)))
         lines.append(_under(closed["identity"], definitions))
-    if (frozen := answer["frozen_since"]) is not None:
-        if frozen["until"] is None:
-            text = f"since LSN {frozen['failed_lsn']}"
+    if (held := answer["quarantined_since"]) is not None:
+        if held["until"] is None:
+            text = f"since LSN {held['failed_lsn']}"
         else:
-            text = f"was frozen from LSN {frozen['failed_lsn']} to LSN {frozen['until']}"
-        lines.append(_field("frozen", text + _derived(frozen)))
+            text = f"from LSN {held['failed_lsn']} to LSN {held['until']}"
+        lines.append(_field("quarantined", text + _derived(held)))
     if (blocked := answer["blocked_by"]) is not None:
         decisions = ", ".join(str(lsn) for lsn in blocked["decisions"])
         text = f"decisions at LSN {decisions} wait behind the failing delivery"

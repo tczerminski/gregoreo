@@ -26,16 +26,17 @@ from gregoreo.application.page_parts import (
 from gregoreo.application.svg import esc
 
 
-def episode_state(evidence: Json) -> list[str]:
-    """The episode's badges: FIRING while open (FROZEN beside it while a
-    quarantine holds it now), or how it closed: resolved, or removed. Never
-    OK: OK is a check's state, and a closed alert is not a check."""
+def episode_badges(evidence: Json) -> str:
+    """The episode's badges: firing while open (quarantined beside it while a
+    quarantine holds it now: the check's state, on the check axis), or
+    closed with its cause (`closed · series_dropped`). Never ok: ok is a
+    series' phase and a check's state, and a closed alert is neither."""
     closed = evidence["closed"]
-    frozen = evidence["frozen_since"]
     if closed is None:
-        held = frozen is not None and frozen["until"] is None
-        return ["firing"] + (["frozen"] if held else [])
-    return ["removed" if closed["cause"] == "removed" else "resolved"]
+        held = evidence["quarantined_since"]
+        under = held is not None and held["until"] is None
+        return badge("firing") + (badge("quarantined") if under else "")
+    return badge("closed", cause=closed["cause"])
 
 
 def opening_threshold(evidence: Json) -> float | None:
@@ -137,7 +138,7 @@ def status(evidence: Json, page: str, newest: int | None) -> str:
     now is no fact yet. Once closed ("status"), when, how long it lasted (by
     data time; nothing when a clock is the wall's), and the closing's LSN."""
     opened, closed = evidence["opened"], evidence["closed"]
-    state = "".join(badge(s) for s in episode_state(evidence))
+    state = episode_badges(evidence)
     # Headed "current status" while open: "status" alone did not say whether
     # it was the state now or the one the episode ended in. Once closed, its
     # state will not change again, and "current" would say it might.

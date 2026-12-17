@@ -96,7 +96,7 @@ def axis_ticks(
 
     Why a decision outranks the window's ends: the decisions are what the
     axis is for, and the chart's edges already bound its start and end. A
-    merged tick that said the start hid FIRED, the alert's own time, 3 s
+    merged tick that said the start hid `fired`, the alert's own time, 3 s
     after a chart's start, at every width, and on a phone both of its
     decisions. The cost: an end merged with a decision is said only in its
     tick's title.

@@ -10,7 +10,7 @@ to bottom (docs/adr/0045, the status board):
 
 - `#problems`: a banner per open problem, with its impact counted from the
   same rows the page lists below it (how many open alerts were not
-  notified, how many a quarantine froze), its age, its error, and a link
+  notified, how many a quarantine holds), its age, its error, and a link
   to its fact;
 - `#reader-problem`: a banner when this process can't read the shard's
   logs (`log_banner`), carried by the `reader` event;
@@ -229,7 +229,7 @@ def problems_section(model: Json) -> str:
     """The open problems, oldest first, as banners, each with its impact: the
     notifications a failing delivery owes (the view's count, over open and
     closed episodes alike: an alert that resolved with nobody told is owed
-    too), or the open alerts a quarantine froze, counted from the same rows
+    too), or the open alerts a quarantine holds, counted from the same rows
     `#open-alerts` lists."""
     alerts = model["alerts"]
     banners = []
@@ -250,7 +250,7 @@ def problems_section(model: Json) -> str:
                 f"LSN {esc(answer['since']['lsn'])}</a></div>"
             )
             continue
-        held = sum(1 for a in alerts if a["frozen"] and a["identity"] == answer["subject"])
+        held = sum(1 for a in alerts if a["quarantined"] and a["identity"] == answer["subject"])
         name = check_name(answer["subject"])
         cause = answer["cause"]
         on = (
@@ -259,10 +259,10 @@ def problems_section(model: Json) -> str:
             else f'<div class="err">on {esc(cause["series"])} = {cause["value"]}</div>'
         )
         banners.append(
-            f'<div class="banner frozen" data-problem="check_quarantined"{key}'
-            f' data-frozen="{held}" title="{esc(answer["subject"])}">'
+            f'<div class="banner quarantined" data-problem="check_quarantined"{key}'
+            f' data-quarantined="{held}" title="{esc(answer["subject"])}">'
             f'<div class="what">{icon("snowflake")}{esc(name)} quarantined</div>'
-            f'<div class="impact"><b>{held}</b> frozen</div>'
+            f'<div class="impact"><b>{held}</b> quarantined</div>'
             f'<div class="since">since {since}</div>{error}{on}'
             # The fact itself, on its check's page (its facts have ids there):
             # the quarantine, its error and its failing sample.
@@ -277,7 +277,7 @@ def problems_section(model: Json) -> str:
 
 
 def checks_section(rows: Sequence[Json]) -> str:
-    """A row per check: its name, its state badge (FIRING with its count), its
+    """A row per check: its name, its state badge (firing with its count), its
     history strip, and how many of its open alerts were notified."""
     items = []
     for row in rows:
@@ -326,21 +326,22 @@ def told_html(notified: bool) -> str:
 
 
 def open_alerts(alerts: Sequence[Json], newest: int | None = None) -> str:
-    """The open alerts, oldest first (the first is often the cause): FIRING, or
-    FROZEN while its check's quarantine holds it; its value against its
-    threshold; since when, and how long it has fired up to `newest`; and
-    whether anyone was told."""
+    """The open alerts, oldest first (the first is often the cause): each
+    firing, with quarantined beside it while its check's quarantine holds it
+    (an alert is ok or firing, never anything else: the quarantine is its
+    check's state); its value against its threshold; since when, and how
+    long it has fired up to `newest`; and whether anyone was told."""
     rows = []
     for alert in alerts:
         opened = alert["opened"]
-        state = "frozen" if alert["frozen"] else "firing"
         href = alert_href(alert["check"], alert["group_key"], opened["lsn"])
         rows.append(
             f'<li class="row" data-notified="{"yes" if alert["notified"] else "no"}"'
-            f' data-state="{state}" data-key="a-{esc(href)}" title="{esc(alert["identity"])}">'
+            f' data-state="firing" data-key="a-{esc(href)}" title="{esc(alert["identity"])}">'
             f'<div class="name"><a href="{esc(href)}">{esc(alert["check"])}'
             f" · {esc(screen_text(group_text(alert['group'])))}</a></div>"
-            f'<div class="state">{badge(state)}</div>'
+            f'<div class="state">{badge("firing")}'
+            f"{badge('quarantined') if alert['quarantined'] else ''}</div>"
             f'<div class="value">{esc(_value_text(opened, alert["threshold"]))}</div>'
             f'<div class="since">{time_html(opened["at"], opened["clock"])}'
             f" {firing_html(opened, None, newest)}</div>"

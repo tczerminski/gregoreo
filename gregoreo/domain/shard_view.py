@@ -33,8 +33,8 @@ What it holds, and the rule for each:
 - **Problems, through `Problems` itself** (see `_problem_fact`).
 - **Evidence in the episode.** Besides its transitions, an episode holds
   the facts that explain it: the HA leader changes while it was open (often
-  why it closed), a quarantine of its identity while it was open (it froze
-  there: the check is blind), the DeliveryFailing that names one of its
+  why it closed), a quarantine of its identity while it was open (it was
+  quarantined there: the check is blind), the DeliveryFailing that names one of its
   decisions and the DeliveryRestored that ended it, and, for a removal or a version change,
   the config that made it.
 - **The timeline**: the facts that belong to no check and no alert, and the
@@ -250,7 +250,7 @@ class ShardView:
                 identity = entry.fact.identity
                 held = self._held(entry)
                 self._check(_name(identity), identity).facts.append(held)
-                # Its open alerts froze here: the check no longer decides.
+                # Its open alerts are quarantined here: the check no longer decides.
                 for episode in self._open_by_identity.get(identity, {}).values():
                     episode.facts.append(held)
             case HaLeaderEntry():

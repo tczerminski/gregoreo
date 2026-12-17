@@ -8,8 +8,9 @@ spans.
   under, in neutral hues (svg.NEUTRAL_HUES), never a state colour; a
   marker at each config change, labelled old→new; a definition not
   recorded is hatched and says so;
-- state: what the decisions made it (OK, FIRING, and PENDING and
-  RESOLVING once facts of them exist), FROZEN where a quarantine left it,
+- state: what the decisions made it (ok, firing, and pending and
+  resolving once facts of them exist), quarantined where a quarantine
+  held it,
   "removed" after a removal closed it;
 - events: the decisions (with their inputs), the deliveries (with how
   often each went out), delivery failing and restored, quarantines, and
@@ -124,7 +125,7 @@ def placed(evidence: dict) -> list[tuple[int, dict]]:
     sample is in data time, and is where the check stopped deciding. But the
     failing sample may be another group's, and another group's producer may
     lag (or lead) this one's by any amount: placed at that time alone, a
-    quarantine a day behind would start FROZEN where this episode was not
+    quarantine a day behind would start quarantined where this episode was not
     even firing yet, and every wall fact after it would inherit that place.
     So a quarantine is placed at the later of its failing sample's time and
     the place before it: the audit order is the truth about which came
@@ -354,8 +355,8 @@ def _version_band(band: Span, x, y: float, evidence: dict, of: int) -> tuple[str
 
 
 def state_spans(evidence: dict, facts: list[tuple[int, dict]], start: int, end: int) -> list[Span]:
-    """What the decisions made the alert, segment by segment, FROZEN laid over
-    the time a quarantine held it."""
+    """What the decisions made the alert, segment by segment, quarantined laid
+    over the time a quarantine held it."""
     marks: list[tuple[int, str, str]] = []  # (time, state, title)
     transitions = [(t, row) for t, row in facts if row["kind"] == "transition"]
     closed = evidence["closed"]
@@ -365,8 +366,7 @@ def state_spans(evidence: dict, facts: list[tuple[int, dict]], start: int, end: 
         (
             start,
             first,
-            f"{first.upper()} before LSN {opened['lsn']} · before"
-            f" {when(opened['at'], opened['clock'])}",
+            f"{first} before LSN {opened['lsn']} · before {when(opened['at'], opened['clock'])}",
         )
     )
     for t, row in facts:
@@ -388,24 +388,24 @@ def state_spans(evidence: dict, facts: list[tuple[int, dict]], start: int, end: 
             last = spans.pop()
             t, title = last.start, last.title
         spans.append(Span(t, next_t, state, title))
-    frozen = evidence["frozen_since"]
-    if frozen is None:
+    held = evidence["quarantined_since"]
+    if held is None:
         return spans
-    return _overlay(spans, _frozen_span(evidence, facts, frozen, end))
+    return _overlay(spans, _quarantined_span(evidence, facts, held, end))
 
 
-def _frozen_span(evidence: dict, facts: list[tuple[int, dict]], frozen: dict, end: int) -> Span:
-    since, row = next((t, row) for t, row in facts if row["lsn"] == frozen["fact"])
+def _quarantined_span(evidence: dict, facts: list[tuple[int, dict]], held: dict, end: int) -> Span:
+    since, row = next((t, row) for t, row in facts if row["lsn"] == held["fact"])
     until = end
-    if frozen["until"] is not None:
-        until = next((t for t, r in facts if r["lsn"] == frozen["until"]), end)
+    if held["until"] is not None:
+        until = next((t for t, r in facts if r["lsn"] == held["until"]), end)
     title = (
-        f"FROZEN: quarantined (LSN {frozen['fact']}, {when(row['at'], row['clock'])}),"
-        f" nothing decides from LSN {frozen['failed_lsn']}"
-        + ("" if frozen["until"] is None else f" until LSN {frozen['until']}")
+        f"quarantined (LSN {held['fact']}, {when(row['at'], row['clock'])}),"
+        f" nothing decides from LSN {held['failed_lsn']}"
+        + ("" if held["until"] is None else f" until LSN {held['until']}")
         + " (derived)"
     )
-    return Span(since, max(until, since), "frozen", title)
+    return Span(since, max(until, since), "quarantined", title)
 
 
 def _overlay(spans: list[Span], over: Span) -> list[Span]:
@@ -480,11 +480,11 @@ def _input_text(sample: dict) -> str:
 
 
 def history_spans(check: dict, episodes: list[dict] | None = None) -> tuple[list[Span], int, int]:
-    """The check's state from its first fact to the view's LSN, by LSN: FROZEN
-    where a quarantine held an identity, else FIRING where one of `episodes`
-    (all the check's, by default; one group's for its lane) was open, else
-    OK where a config ran it, else dead. And the axis' [lo, hi), the same
-    for every lane."""
+    """The check's state from its first fact to the view's LSN, by LSN:
+    quarantined where a quarantine held an identity, else firing where one of
+    `episodes` (all the check's, by default; one group's for its lane) was
+    open, else ok where a config ran it, else dead. And the axis' [lo, hi),
+    the same for every lane."""
     chosen = check["episodes"] if episodes is None else episodes
     hi = check["lsn"] + 1
     lsns = [p["from"] for p in check["periods"]]
@@ -495,24 +495,24 @@ def history_spans(check: dict, episodes: list[dict] | None = None) -> tuple[list
         (e["opened"]["lsn"], hi if e["closed"] is None else e["closed"]["lsn"], e["group"])
         for e in chosen
     ]
-    frozen = list(_quarantines(check, hi))
+    held_by = list(_quarantines(check, hi))
     live = [(p["from"], hi if p["to"] is None else p["to"]) for p in check["periods"]]
     edges = {lo, hi}
-    for a, b, _ in firing + frozen:
+    for a, b, _ in firing + held_by:
         edges |= {a, b}
     for a, b in live:
         edges |= {a, b}
     cuts = sorted(c for c in edges if lo <= c <= hi)
     spans: list[Span] = []
     for a, b in zip(cuts, cuts[1:], strict=False):
-        held = [title for q0, q1, title in frozen if q0 <= a < q1]
+        held = [title for q0, q1, title in held_by if q0 <= a < q1]
         burning = [_group_text(group) for f0, f1, group in firing if f0 <= a < f1]
         if held:
-            kind, what = "frozen", "; ".join(held)
+            kind, what = "quarantined", "; ".join(held)
         elif burning:
-            kind, what = "firing", f"FIRING: {', '.join(burning)}"
+            kind, what = "firing", f"firing: {', '.join(burning)}"
         elif any(p0 <= a < p1 for p0, p1 in live):
-            kind, what = "ok", "OK: live, nothing firing"
+            kind, what = "ok", "ok: live, nothing firing"
         else:
             kind, what = "dead", "dead: no config runs it"
         if spans and (spans[-1].kind, spans[-1].label) == (kind, what):
@@ -542,7 +542,7 @@ def _quarantines(check: dict, hi: int):
         if ended is None:
             ended = hi if check["section"] == "quarantined" else row["lsn"] + 1
         title = (
-            f"FROZEN: {row['identity']} quarantined at LSN {row['lsn']}"
+            f"quarantined: {row['identity']} at LSN {row['lsn']}"
             f" ({when(row['at'], row['clock'])}): {row['error']}"
         )
         yield row["lsn"], ended, title

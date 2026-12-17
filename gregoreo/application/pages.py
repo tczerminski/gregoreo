@@ -8,7 +8,7 @@ answers one question (docs/adr/0045, the status board):
   and strips, is the cohesive part to cut off;
 - a check (`check_page`): how is it behaving? Its state as a badge with its
   open alerts' count, a row per series it fired for (state, history strip),
-  its episodes (open ones first, runs of resolved ones of one series
+  its episodes (open ones first, runs of closed ones of one series
   collapsed), its definitions collapsed, its own facts newest first; and a
   page route's wrong address (`wrong_address_page`).
 
@@ -70,7 +70,7 @@ from gregoreo.domain.labels import Labels
 ROW_STRIP = 240
 """A series row's history strip, in its own units: stretched to its cell's width."""
 EPISODE_RUN = 3
-"""Resolved episodes of one series shown as one collapsed line from this many:
+"""Closed episodes of one series shown as one collapsed line from this many:
 two read as two lines; past that, a flapping series fills the page."""
 
 
@@ -94,11 +94,11 @@ def _definitions(definitions: Json) -> str:
 
 
 def check_state(check: Json) -> tuple[str, int]:
-    """The check's state and its open alerts: FROZEN while quarantined, dead
-    when no config runs it, else FIRING with any open, else OK."""
+    """The check's state and its open alerts: quarantined while quarantined,
+    dead when no config runs it, else firing with any open, else ok."""
     count = sum(1 for e in check["episodes"] if e["closed"] is None)
     section = check["section"]
-    state = {"quarantined": "frozen", "dead": "dead"}.get(section, "firing" if count else "ok")
+    state = section if section in ("quarantined", "dead") else "firing" if count else "ok"
     return state, count
 
 
@@ -178,23 +178,25 @@ def _series_rows(check: Json, newest: int, number: int, href: str) -> str:
     )
 
 
-def _episode(check: Json, e: Json, frozen: bool, owed: bool, newest: int | None) -> str:
-    """One episode: its state, its series, when it opened, how long it fired
-    (else, on the wall clock, its LSNs), and ✗ while a decision of it is owed
-    (`owed`: the view's count, open and closed episodes alike)."""
+def _episode(check: Json, e: Json, quarantined: bool, owed: bool, newest: int | None) -> str:
+    """One episode: its state (firing, with quarantined beside it while its
+    check is quarantined, or closed with its cause), its series, when it
+    opened, how long it fired (else, on the wall clock, its LSNs), and ✗
+    while a decision of it is owed (`owed`: the view's count, open and
+    closed episodes alike)."""
     opened, closed = e["opened"], e["closed"]
     href = alert_href(check["name"], e["group_key"], opened["lsn"])
     if closed is None:
-        state = "frozen" if frozen else "firing"
+        state = badge("firing") + (badge("quarantined") if quarantined else "")
     else:
-        state = "removed" if closed["cause"] == "removed" else "resolved"
+        state = badge("closed", cause=closed["cause"])
     lasted = firing_html(opened, closed, newest) or (
         "" if closed is None else esc(f"LSN {opened['lsn']} to {closed['lsn']}")
     )
     return (
         f'<li class="row" data-episode="{esc(opened["lsn"])}"'
         f'{' data-notified="no"' if owed else ""} title="{esc(title(opened))}'
-        f' · {esc(e["identity"])}"><div class="state">{badge(state)}</div>'
+        f' · {esc(e["identity"])}"><div class="state">{state}</div>'
         f'<div class="name"><a href="{esc(href)}">{esc(screen_text(group_text(e["group"])))}</a>'
         f'</div><div class="when">{time_html(opened["at"], opened["clock"])}</div>'
         f'<div class="lasted">{lasted}'
@@ -228,10 +230,10 @@ def _episodes(
     decided in. Why one order across series and not each series' run: the
     list then reads as time, newest first, and a page boundary falls at one
     place; a series' run gives way where another's closing falls between."""
-    frozen = check["section"] == "quarantined"
+    quarantined = check["section"] == "quarantined"
 
     def row(e: Json) -> str:
-        return _episode(check, e, frozen, (e["group_key"], e["opened"]["lsn"]) in owed, newest)
+        return _episode(check, e, quarantined, (e["group_key"], e["opened"]["lsn"]) in owed, newest)
 
     every = [e for e in check["episodes"] if e["closed"] is None] + sorted(
         (e for e in check["episodes"] if e["closed"] is not None),
@@ -248,7 +250,7 @@ def _episodes(
         if done and len(closed) >= EPISODE_RUN:
             first, last = closed[-1]["opened"], closed[0]["opened"]
             lines = [
-                f'<li class="run"><details><summary>{badge("resolved")}'
+                f'<li class="run"><details><summary>{badge("closed")}'
                 f'<div class="name">{esc(screen_text(group_text(closed[0]["group"])))}'
                 f" <b>×{len(closed)}</b></div>"
                 f'<div class="when">{time_html(first["at"], first["clock"])} –'
