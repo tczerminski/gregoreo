@@ -23,6 +23,13 @@ it is full, it rolls. Never deleted by retention, never compacted. Not the
 same as the *hot tail*, which also includes the newest closed segment.
 → [ADR 0025](adr/0025-segments-and-series-catalog.md)
 
+**Aggregating shard (planned).** A full shard whose input is facts that
+other shards report: each written to its own WAL with its *provenance*,
+duplicates dropped by it, and global checks (*`all_firing`*,
+*`any_firing`*) run over them. The global half of the local/global split
+of checks. Not a query over other shards: it reads only its own log.
+See *leaf shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
+
 **Alert.** What a check tells the world about: one per check, or one per
 group with `independent_by`. It is FIRING while at least one series of its
 group fires, OK otherwise. Not a series' state: a series can be PENDING,
@@ -231,6 +238,12 @@ reads a clock. An operator never mixes the two. → [docs/check-language.md](che
 **Closed segment.** Any segment but the active one: complete, synced and
 never written again. Only closed segments are deleted by retention or
 compacted. → [ADR 0025](adr/0025-segments-and-series-catalog.md)
+
+**Cluster view (planned).** The *aggregating shard*'s own explorer, a
+read model of its WAL: each *leaf shard* as a source (its last LSN and
+time, reporting or silent, as facts), the global alerts, and links to
+each leaf's explorer. Not an application polling every shard's
+`/status`, which could not be replayed. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
 **`.col` (compacted segment).** A closed segment in its columnar form,
 `wal/<start:020d>.col`: each series' samples together in blocks, an index,
@@ -486,6 +499,12 @@ sequential batches (`MergedEqualsSequential`), a local start, a full-read
 start and the live store (`LocalEqualsFullRead`).
 → [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0042](adr/0042-local-recovery.md)
 
+**Escalation policy (planned).** Levels, each with its targets and a
+timeout: an alert nobody acknowledges within a level's timeout goes to
+the next level; acknowledge and resolve end it. An explicit finite state
+machine whose every transition is a fact, and whose timeouts are decided
+by *wall-clock ticks*, never by a timer. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
+
 **Evidence (the evidence contract).** An episode explained from its facts,
 as JSON: what opened and closed it (each decision with its `cause` and
 `inputs`), every fact joined to it with its *role* and position, its
@@ -634,6 +653,11 @@ memory holds only its samples (plus each series' newest). Defined by
 position (which segments), not by time.
 → [ADR 0040](adr/0040-compacted-segments.md), "The hot tail"; [ADR 0042](adr/0042-local-recovery.md)
 
+**Idle source (planned).** A *leaf shard* that has stopped reporting to
+an *aggregating shard*, written there as a fact, so that the
+aggregating shard's *watermark* is not held back for ever and "shard N
+is silent" is an ordinary check. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
+
 **Index (`COL_INDEX`).** The `.col`'s table of blocks: per block its series,
 record offset, place within the record, count, time and value ranges. A
 range read finds its blocks here, from `COL_END`, without reading the
@@ -689,6 +713,11 @@ baseline does. Not a range read (`read_series`).
 State, not a label; every change is a `HaLeaderChanged` fact, decided from
 sample timestamps (another replica takes over after the leader is silent
 for `failover_timeout_ms`). → [ADR 0034](adr/0034-ha-pairs-a-leader-per-cluster.md)
+
+**Leaf shard (planned).** A shard whose input is samples, and whose
+`deliver` reports chosen events to an *aggregating shard* through the
+`gregoreo` *notification adapter*. Every shard today is a leaf with
+nowhere to report. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
 **Leftover (segment).** A closed segment still on the medium although a
 durable `RetentionForced` deleted it: a crash between the fact and the
@@ -823,6 +852,13 @@ nothing; `absent` is what turns silence into a value.
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
 recorded as `Delivered`. → [`checks/base.py`](../gregoreo/domain/checks/base.py)
 
+**Notification adapter (planned).** An output adapter behind the
+delivery port that `deliver` owns: email over SMTP, a generic webhook,
+Slack, PagerDuty, Opsgenie, and `gregoreo` (to an *aggregating shard*).
+Each lives in `gregoreo/adapters/notifier/<name>/`, is an optional extra
+and is imported only when the config names it. Not the *notification*,
+which is what it sends. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
+
 **Now cap (`row_strips.NOW_CAP`).** A row strip's last segment, 12 units wide,
 in the state now: always visible after any length of history, and the
 same state as the row's badge.
@@ -837,6 +873,12 @@ delivery's banner counts them (`N notifications owed`, `data-owed`), a
 check page's episode one tells of says "not sent ✗". It equals `ingest`'s
 own pending count, not the sum of the episodes' `blocked_by`.
 → `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**On-call schedule (planned).** Who is on call when: layers, each a
+rotation of people with its hand-off times, combined into the final
+timeline, which answers who is on call now. *Overrides* lie on top.
+Each change is a fact, so who was on call at a past instant is a fold
+over the log stopped at that LSN. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **One alert per check (`independent_by`).** A check evaluates each series on
 its own, but reports one alert: FIRING when its first series fires,
@@ -855,6 +897,10 @@ evidence it contributes to an explanation. → [ADR 0044](adr/0044-the-check-lan
 of what a definition may name: each operator with its version and its
 status, `planned` or `implemented`. An operator enters the language only
 through it. → [docs/check-language.md](check-language.md), Section 17
+
+**Override (planned).** "This person instead, from then until then",
+laid on top of an *on-call schedule*. A fact in the WAL, never an edit of
+the schedule. → [ADR 0059](adr/0059-notification-adapters-on-call-and-escalations.md)
 
 **Pager (`page_parts.pager`, `nav.pager`).** Under each of a check
 page's lists that grow with history, its series, its episodes and its
@@ -936,6 +982,12 @@ state: feeding it the log from the start always rebuilds the same state,
 so its `apply` is deterministic and has no side effects. Not stored as
 truth; snapshots only save replay. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md)
 
+**Provenance (planned).** What a fact reported by another shard carries
+on an *aggregating shard*: the source shard id and the source LSN. The
+key that drops a duplicate (delivery is at least once), and the pointer
+that explain and the MCP server follow back to the source shard, with a
+permalink to its explorer. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
+
 **Quarantine (`CheckQuarantined`).** A check whose `apply` raised is taken
 out of dispatch at that LSN, by a fact, so a restart quarantines it at the
 same place; its open alerts stay open, frozen. Other checks and ingestion
@@ -1012,6 +1064,12 @@ store replays from the first, and the registry rolls at the others.
 `replayed_to()` is where the valid records end (a torn tail not counted),
 what `verify` reports. It replaced `TenantLog.read()`.
 → [ADR 0042](adr/0042-local-recovery.md)
+
+**Replay demo (planned).** gregoreo's core run under Pyodide in a
+reader's browser, from GitHub Pages: it replays a recorded WAL record by
+record and renders the explorer with `query`'s renderers, with no
+server. Its own entry point beside `main`. Faithful because decisions
+read no clock. → [ADR 0060](adr/0060-browser-replay-demo-on-github-pages.md)
 
 **Replay shift (`corpus_compare.shift`).** Moving every timestamp of a
 corpus by one constant before it is replayed, so its newest sample lands a
@@ -1138,6 +1196,11 @@ facts. Every page of the shard explorer is one shard's. Today a shard is
 one *tenant*, one to one; the two words stay apart because a tenant is the
 unit of config and retention, and a shard the unit of the log. → [ADR
 0032](adr/0032-serve-and-query-are-separate-processes.md)
+
+**Shard id (planned).** A shard's number in a cluster: its StatefulSet
+ordinal. Resolved to an address through the StatefulSet's headless
+Service, with no central index. Part of every fact's *provenance* on an
+*aggregating shard*. → [ADR 0020](adr/0020-sharding-kubernetes-native-operator.md)
 
 **Shard timeline.** The status page's list of facts that belong to no one
 check or alert: HA leader changes, delivery failing and restored, drops,
