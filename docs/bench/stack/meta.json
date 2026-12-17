@@ -1,6 +1,6 @@
 {
   "preset": "full",
-  "commit": "fa16452",
+  "commit": "eda6cfe",
   "victoriametrics": "v1.158.0",
   "python": "3.14.4",
   "machine": "x86_64",
