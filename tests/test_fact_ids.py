@@ -12,19 +12,23 @@ index 0.
 Expected values come from the boards and entries built here.
 """
 
+import contextlib
 import re
+import urllib.parse
 
 import pytest
 
 from gregoreo import open_live_shard
 from gregoreo.application import fragments
+from gregoreo.application.delivery import NotifierUnavailable
 from gregoreo.application.fragments import delta_fragments
-from gregoreo.domain import CheckQuarantined, SampleAppended
+from gregoreo.application.page_parts import PAGE_ROWS
+from gregoreo.domain import CheckQuarantined, DeliveryFailing, SampleAppended
 from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.infrastructure.query_http import respond
 from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
-from tests.explain_store import TEMP, WALL, A, Receipts, hot
+from tests.explain_store import TEMP, WALL, A, Receipts, Switch, hot, warm
 from tests.page_tools import apply_swaps, shown
 from tests.stores import open_disk_store
 from tests.test_deltas import rows_after
@@ -190,6 +194,92 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
     fragment = href.partition("#")[2]
     assert fragment in rows, (href, sorted(i for i in rows if i.startswith("f-")))
     assert "quarantine" in rows[fragment].text(), rows[fragment].text()
+
+
+@contextlib.contextmanager
+def _walked(data):
+    """The live shard over `data`, caught up."""
+    with open_live_shard(data, None) as live:
+        while live.tick():
+            pass
+        yield live
+
+
+def _banner_links(live) -> list[str]:
+    status = tree(respond(live, "GET", "/").body.decode())
+    return [
+        a.attrs["href"]
+        for a in status.by_id("problems").all(lambda n: n.tag == "a" and "act" in n.classes())
+    ]
+
+
+def _lands(live, href: str) -> bool:
+    """Whether `href`, followed from the status page as a browser does (its
+    path and its query asked, its fragment looked for in the answer),
+    reaches an element of the page it names."""
+    parts = urllib.parse.urlsplit(urllib.parse.urljoin("/", href))
+    target = parts.path + (f"?{parts.query}" if parts.query else "")
+    reply = respond(live, "GET", target)
+    if reply.status != 200:
+        return False
+    ids = {n.attrs["id"] for n in tree(reply.body.decode()).walk() if "id" in n.attrs}
+    return parts.fragment in ids
+
+
+class Once(Receipts):
+    """Tells alice once, then the pager is down: a round that delivers its
+    first notification and fails at its second."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def notify(self, notification):
+        self.calls += 1
+        if self.calls > 1:
+            raise NotifierUnavailable("the pager went down")
+        return super().notify(notification)
+
+
+def test_a_delivery_banner_links_to_its_fact_when_the_fact_is_not_its_writes_first(tmp_path):
+    """hot and warm fire on one sample: two notifications in one round. The
+    first is delivered, the second fails. The round's audit write holds the
+    delivery first and the failing delivery second, at index 1, on the
+    timeline at its own LSN (read here from the WAL). The banner links
+    there, and the status page holds it."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot(), warm()], Once(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        failing = next(r.lsn for r in store._log.replay(0) if isinstance(r.event, DeliveryFailing))
+    with _walked(data) as live:
+        [href] = _banner_links(live)
+        assert href == f"#f-{failing}-1", href
+        assert _lands(live, href), href
+
+
+def test_a_delivery_banner_still_lands_after_a_page_of_newer_timeline_facts(tmp_path):
+    """The notifier is down from hot's first firing on, and the operator then
+    drops more than PAGE_ROWS series: each drop a timeline fact newer than
+    the failing delivery. The status page lists the timeline's newest
+    PAGE_ROWS; the banner's link still lands on its fact, wherever the page
+    it names keeps it.
+
+    The quarantine banner's twin, its fact pushed to its check's second
+    facts page, has no board today: no fact of a check's own can follow
+    its open quarantine (a frozen check decides nothing; a new version or
+    a removal ends the quarantine with it). This invariant holds it the
+    day one can."""
+    data = tmp_path / "data"
+    with open_disk_store(data, [hot()], Switch(False), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+        for i in range(PAGE_ROWS + 10):
+            host = {"__name__": "temp", "host": f"gone{i:03}"}
+            store.append(host, 2_000 + i, 0.1)
+            store.drop_series({"host": f"gone{i:03}"}, "the host was retired")
+    with _walked(data) as live:
+        links = _banner_links(live)
+        assert len(links) == 1, links
+        dangling = [href for href in links if not _lands(live, href)]
+        assert not dangling, f"no element at {dangling} on the page each names"
 
 
 # Every reference within a page reaches its element.

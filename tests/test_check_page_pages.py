@@ -335,11 +335,17 @@ def test_a_page_past_the_end_is_an_html_404_with_a_way_back(sized):
         assert "'hot''s" not in said, said
 
 
-@pytest.mark.parametrize("digits", ["9" * 19, "9" * 20, "1" + "0" * 19, "9" * 30])
+@pytest.mark.parametrize(
+    "digits",
+    ["9" * 19, "9" * 20, "1" + "0" * 19, "9" * 30, "9" * 4301],
+    ids=lambda d: f"{len(d)} digits from {d[0]}",
+)
 def test_a_page_number_of_any_length_past_the_end_is_that_404(ordered, digits):
     """A page number is a page or one past the end, however many digits it
     has: one rule, the same answer as the first page past the end. Not a
-    400 saying "a page is a number from 1", which the number given is."""
+    400 saying "a page is a number from 1", which the number given is, and
+    not an error from 4301 digits on, where Python's int() refuses a
+    decimal string (its 4300-digit limit)."""
     for _, parameter in LISTS + (("audit", FACTS_PAGE),):
         past = get(ordered, f"/checks/hot?{parameter}=2")
         assert past.status == 404, (parameter, past.status)
