@@ -2279,15 +2279,16 @@ _STATIC_TYPES = {
 }
 
 
-def _a_static_answer(status: int, target: str, content_type: str) -> bool:
-    """Whether the answer is one of the page's static files: a 200 for a
-    `/static/` path, of its suffix's type. Neither JSON nor HTML: a
-    favicon is an icon."""
+def _a_static_answer(method: str, status: int, target: str, content_type: str) -> bool:
+    """Whether the answer is one of the page's static files: a GET of a
+    `/static/` path answered 200, of its suffix's type. Neither JSON nor
+    HTML: a favicon is an icon. Any other answer there is not a file and
+    is checked as the API's: another method's 405, a missing file's 404."""
     path = urllib.parse.urlsplit(target).path
     suffix = "." + path.rpartition(".")[2]
-    if not (path.startswith("/static/") and suffix in _STATIC_TYPES):
+    if not (method == "GET" and status == 200 and path.startswith("/static/")):
         return False
-    assert status == 200, (target, status)
+    assert suffix in _STATIC_TYPES, (target, content_type)
     assert content_type.split(";")[0] == _STATIC_TYPES[suffix], (target, content_type)
     return True
 
@@ -2301,7 +2302,7 @@ def _answered_within_the_four(live, method: str, target: str, last_event_id) -> 
     if answer.content_type.startswith("application/json"):
         body = json.loads(answer.body)
         assert ("error" in body) == (answer.status != 200)
-    elif _a_static_answer(answer.status, target, answer.content_type):
+    elif _a_static_answer(method, answer.status, target, answer.content_type):
         return
     else:
         assert answer.content_type.startswith("text/html"), answer.content_type
@@ -2327,6 +2328,8 @@ def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_even
 )
 @example("/checks/", "GET", None)
 @example("/static/favicon.ico", "GET", None)
+@example("/static/.svg", "POST", None)  # not GET: a 405, JSON
+@example("/static/missing.svg", "GET", None)  # no such file: a 404, JSON
 def test_any_route_shaped_target_is_answered_200_400_404_or_405(
     query_live, target, method, last_event_id
 ):
@@ -2373,6 +2376,8 @@ def query_url(tmp_path_factory):
 @given(_TOKEN, _RAW_TARGET)
 @example("GET", "/checks/")
 @example("GET", "/static/favicon.ico")
+@example("0", "/static/.svg")  # not GET: a 405, JSON
+@example("GET", "/static/missing.svg")  # no such file: a 404, JSON
 def test_any_method_and_target_through_a_socket_is_answered_json(query_url, method, target):
     parsed = urllib.parse.urlsplit(query_url)
     request = f"{method} {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
@@ -2391,7 +2396,7 @@ def test_any_method_and_target_through_a_socket_is_answered_json(query_url, meth
         while chunk := connection.recv(65536):
             body += chunk
     assert status in _ANSWERED
-    if _a_static_answer(status, target, headers["Content-Type"]):
+    if _a_static_answer(method, status, target, headers["Content-Type"]):
         return
     if headers["Content-Type"].startswith("text/html"):
         _a_page_answer(status, target, body)
