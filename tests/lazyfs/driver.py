@@ -110,6 +110,19 @@ STARTUP_CUTS = {4, 10}
 COL_CUTS = {3, 8, 13}
 SEED = 20261212
 DEADLINE_S = 10.0
+# The first mount of a driver process: LazyFS's first start in a fresh
+# container on a cold runner (the binary and its libraries read from disk
+# for the first time, /dev/fuse first opened, the 512 MB cache set up). CI
+# run 50127033503 (lazyfs job, PR #20) timed out at DEADLINE_S on the job's
+# first mount, while the job's three later mounts, each a new container on
+# the same, now warm runner, mounted in time, and the rerun passed all four.
+# Options were raising DEADLINE_S for every wait (a hang anywhere would then
+# take longer to surface, for no measured reason) or a longer deadline for
+# this one wait, where the slowness was seen. Decided: the latter, 60 s, six
+# times the deadline that was missed, still far inside the test's
+# RUN_TIMEOUT_S; a mount slower than that is reported with LazyFS's own
+# output (_wait_mounted), not just a timeout.
+FIRST_MOUNT_DEADLINE_S = 60.0
 COL_DEADLINE_S = 30.0  # for a `.col` to appear: only ever reached when the run fails
 
 
@@ -219,8 +232,38 @@ def ingest_mutant(argv: list[str]) -> None:
 # --- LazyFS ----------------------------------------------------------------------
 
 
+def _wait_mounted(process: subprocess.Popen, mount: Path, stderr: Path, deadline_s: float) -> None:
+    """Return once `mount` is mounted; else fail with what LazyFS said.
+
+    A LazyFS that exited (a missing /dev/fuse, a bad option, a crash) fails
+    at once with its exit code and stderr, not after the deadline; one still
+    running at the deadline fails with its stderr so far. A bare "timed out"
+    could not tell a slow start from a dead one.
+    """
+    deadline = time.monotonic() + deadline_s
+    while not os.path.ismount(mount):
+        code = process.poll()
+        if code is not None:
+            raise AssertionError(
+                f"LazyFS exited with {code} before mounting; its stderr:\n{_text(stderr)}"
+            )
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"LazyFS still running but not mounted after {deadline_s:.0f} s; "
+                f"its stderr so far:\n{_text(stderr)}"
+            )
+        time.sleep(0.01)
+
+
+def _text(path: Path) -> str:
+    return path.read_text(errors="replace") if path.exists() else ""
+
+
 class LazyFS:
     """One mount of LazyFS: started, its FIFOs open, and unmounted on `close`."""
+
+    # Whether this process has mounted LazyFS before (FIRST_MOUNT_DEADLINE_S).
+    _mounted_before = False
 
     def __init__(self, work: Path) -> None:
         self.mount = work / "mnt"
@@ -245,14 +288,23 @@ class LazyFS:
         )
         # LazyFS aborts on unmount ("terminate called without an active
         # exception", a thread it doesn't join): harmless, but no core file.
-        self._process = subprocess.Popen(
-            [LAZYFS, str(self.mount), "--config-path", str(config)]
-            + ["-o", "allow_other", "-o", "modules=subdir", "-o", f"subdir={root}", "-s", "-f"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)),
+        # Its stderr goes to a file, read only when the mount fails: a pipe
+        # nobody reads could fill and stall it.
+        stderr = work / "lazyfs.stderr"
+        with open(stderr, "wb") as sink:
+            self._process = subprocess.Popen(
+                [LAZYFS, str(self.mount), "--config-path", str(config)]
+                + ["-o", "allow_other", "-o", "modules=subdir", "-o", f"subdir={root}"]
+                + ["-s", "-f"],
+                stdout=subprocess.DEVNULL,
+                stderr=sink,
+                preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)),
+            )
+        first = not LazyFS._mounted_before
+        _wait_mounted(
+            self._process, self.mount, stderr, FIRST_MOUNT_DEADLINE_S if first else DEADLINE_S
         )
-        _until(lambda: os.path.ismount(self.mount), "LazyFS mounted")
+        LazyFS._mounted_before = True
         # LazyFS's faults worker opens the completion FIFO for writing,
         # which blocks until a reader opens it: open ours non-blocking, once
         # LazyFS has made it.
