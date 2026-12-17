@@ -58,6 +58,36 @@ jobs:
         timeout-minutes: 10
         run: uv run --locked pytest -m process --no-cov -v
 
+  js:
+    # The page scripts (`-m js`): under node (tests/test_shard_js.py,
+    # tests/test_chart_js.py, tests/test_zone_js.py, tests/test_wrapped_fuzz.py)
+    # and laid out by headless Chrome over the DevTools protocol
+    # (tests/test_page_boxes.py, which needs node and Chrome both).
+    # Deselected from the test job by pytest's addopts, and skipped where
+    # node or Chrome is absent; here a skip is a failure, so a runner image
+    # without either is read as the cause, not left green over untested
+    # scripts. GitHub's ubuntu-latest image carries node and Chrome, so no
+    # setup action is pinned for them; `node --version` fails the job first
+    # if node ever goes. Outside the coverage gate (--no-cov): the code under
+    # test is JavaScript.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version-file: .tool-versions
+      - name: Node is there
+        run: node --version
+      - name: Page scripts under node (a skip fails)
+        # `shell: bash` runs the step with -eo pipefail: without it (GitHub's
+        # default is `bash -e`) the pipe's status is tee's, and a failing
+        # test would pass the step.
+        shell: bash
+        run: |
+          uv run --locked pytest -m js --no-cov -v -rs | tee js.log
+          if grep -q "SKIPPED" js.log; then echo "a js test was skipped"; exit 1; fi
+
   containers:
     # Real Prometheus and vmagent in containers (tests/containers, ADR 0024
     # "Real senders"). Linux only: GitHub's macOS runners have no Docker.

@@ -64,7 +64,7 @@ from gregoreo.infrastructure.audit_log import (
     CHUNK,
     DATA_EVENTS,
     AuditKind,
-    _Scanner,
+    AuditScanner,
     decode_body,
     decode_write,
     encode_audit_header,
@@ -492,7 +492,7 @@ def _audited_as_found(m: MemoryMedium) -> list:
         return []
     records = m.open(AUDIT).recover(cut=False)
     next(records, None)  # the header
-    scanner = _Scanner()
+    scanner = AuditScanner()
     return [e for lsn, rtype, payload in records for e in scanner.feed(lsn, rtype, payload)]
 
 
@@ -1347,3 +1347,17 @@ def test_a_segment_compacted_is_audited_whole_and_read_back():
     # Stored code 12: changing it would change what an existing audit means.
     assert AuditKind.SEGMENT_COMPACTED == 12
     assert decode_body(AuditKind.SEGMENT_COMPACTED, encode_body(entry), 4096) == entry
+
+
+def test_no_name_lives_in_the_code_only_for_the_tests():
+    """Tests import what production code uses, from where it lives: an alias
+    kept only for the tests (`_Scanner`, `PAGE_RENDERERS`, a re-export of the
+    feed's changes from the cache) is code no caller runs and a second name
+    for one thing."""
+    from gregoreo.application import fragments, series_cache
+    from gregoreo.infrastructure import audit_log
+
+    assert not hasattr(audit_log, "_Scanner")
+    assert not hasattr(fragments, "PAGE_RENDERERS")
+    assert "PAGE_RENDERERS" not in fragments.__all__
+    assert not hasattr(series_cache, "Cataloged") and not hasattr(series_cache, "Rolled")

@@ -1,0 +1,655 @@
+"""The status page's script, `static/shard.js`, under node (tests/js/shard_harness.js).
+
+Opt-in (`-m js`, like `containers`): it needs node, which the gate's Python
+environment doesn't have; skipped where `node` is absent. Run it with
+
+    uv run pytest -m js --no-cov
+
+Held here, and nowhere else in the suite:
+
+- **The stale-older rule is `arrive_older`'s.** The script and
+  tests/page_tools.py's `arrive_older` are two implementations of one rule
+  (an older timeline page whose `before` isn't what the page's button asks
+  for now, or that finds no button, is dropped): a differential test feeds
+  both the same pages and answers, known hostile ones and random ones, and
+  wants the same verdict. The server's side is held to `arrive_older` by
+  tests/test_page.py; this ties the browser's side to the same reference.
+- **No listener outlives its request.** The script adds a one-shot
+  `htmx:beforeSwap` listener on the request's target at `htmx:beforeRequest`.
+  htmx fires no beforeSwap for a request that errs, is aborted or times
+  out, but it always fires `htmx:afterRequest`: whatever the script adds
+  for a request is gone once that has fired, on the target and on the
+  document, and another request's listener is left alone.
+
+Why a differential over a seeded generator and not Hypothesis: node starts
+in about 50 ms, so one run of the harness takes every case at once; the
+cases are drawn once from a fixed seed (the same on every run), hostile
+ones listed by hand among them, and the test asserts what the draw
+reached, so a generator that stopped making stale answers fails loudly.
+"""
+
+import html
+import json
+import random
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from gregoreo.application.fragments import PAGE_ROWS, delta_fragments
+from gregoreo.application.timeline_html import timeline_page
+from gregoreo.domain import DeliveryFailing, Labels
+from gregoreo.domain.audit import DeliveryFailingEntry
+from gregoreo.domain.episodes import group_key
+from tests.audit_entries import DOWN, WEB, config, firing, removed
+from tests.board_tools import Node, as_json, tree
+from tests.page_tools import arrive_older
+from tests.test_fragments import folded, page_of
+from tests.test_status_board import board  # noqa: F401  (the module's fixture)
+
+pytestmark = [
+    pytest.mark.js,
+    pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed"),
+]
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "gregoreo" / "infrastructure" / "static" / "shard.js"
+HARNESS = ROOT / "tests" / "js" / "shard_harness.js"
+
+
+def run(*scenarios: list) -> list[list]:
+    done = subprocess.run(
+        ["node", str(HARNESS)],
+        input=json.dumps({"script": str(SCRIPT), "scenarios": list(scenarios)}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _href(before: int) -> str:
+    return f"/fragments/timeline?before={before}"
+
+
+def _page(button: int | None) -> str:
+    """The timeline section as the page holds it: rows, the older rows, and the
+    button asking for `button` (none: the last page was loaded)."""
+    more = (
+        '<div id="timeline-more"></div>'
+        if button is None
+        else f'<div id="timeline-more"><button hx-get="{_href(button)}"'
+        ' hx-target="#timeline-more" hx-swap="outerHTML">older facts</button></div>'
+    )
+    return (
+        '<section id="timeline"><ol id="timeline-rows" class="facts">'
+        '<li id="f-90">x</li></ol><ol id="timeline-older" class="facts"></ol>'
+        f"{more}</section>"
+    )
+
+
+def _answer(carried: int | None, rows: str, next_before: int | None) -> str:
+    """An older page as the server renders it (fragments.timeline_page), its rows
+    replaced by `rows` (a row's text is the hostile part)."""
+    rendered = timeline_page({"facts": [], "next": next_before}, carried)
+    return rendered.replace("></ol>", f">{rows}</ol>", 1)
+
+
+# Rows whose text mentions what the rule reads: escaped, as the server's
+# esc() writes text, so neither implementation may take it for the attribute.
+HOSTILE_ROWS = [
+    '<li id="f-7">plain</li>',
+    '<li id="f-7">data-before=&quot;9&quot;</li>',
+    '<li id="f-7">before=9 ?before=9 &amp;before=9</li>',
+    '<li id="f-7">hx-get=&quot;/fragments/timeline?before=51&quot;</li>',
+    '<li id="f-8">&lt;ol data-before=&quot;51&quot;&gt;</li>',
+]
+BIG = 2**63 - 1  # an LSN as large as the WAL's u64 lets it be, in a signed column
+
+
+def _cases() -> list[tuple[int | None, int | None, str, int | None]]:
+    """(the button's before, the answer's carried before, its rows, its next
+    page's before): the hostile cases, then random ones from a fixed seed.
+
+    Canonical decimals only, as the server writes them: a leading zero
+    ("051") is a string the two rules compare differently (shard.js by text,
+    arrive_older by number), and the server never writes one."""
+    hostile = [
+        (51, 51, HOSTILE_ROWS[0], 31),  # current
+        (53, 51, HOSTILE_ROWS[0], 31),  # stale: the list moved
+        (None, 51, HOSTILE_ROWS[0], None),  # stale: no button any more
+        (51, None, HOSTILE_ROWS[0], 31),  # carries nothing: swapped
+        (None, None, HOSTILE_ROWS[0], None),  # neither
+        (51, 5, HOSTILE_ROWS[0], 1),  # a prefix of the other's digits
+        (5, 51, HOSTILE_ROWS[0], 1),
+        (0, 0, HOSTILE_ROWS[0], None),
+        (BIG, BIG, HOSTILE_ROWS[0], BIG - 1),
+        (BIG, BIG - 1, HOSTILE_ROWS[0], 1),
+        *[(51, 51, rows, 31) for rows in HOSTILE_ROWS[1:]],
+        *[(53, 51, rows, 31) for rows in HOSTILE_ROWS[1:]],
+        *[(51, None, rows, 31) for rows in HOSTILE_ROWS[1:]],
+    ]
+    draw = random.Random(20261214)
+
+    def lsn() -> int | None:
+        return draw.choice([None, draw.randrange(100), draw.randrange(BIG), 51])
+
+    randoms = [
+        (lsn(), lsn() if draw.random() < 0.5 else None, draw.choice(HOSTILE_ROWS), lsn())
+        for _ in range(300)
+    ]
+    # Half of the random ones current: a draw of two LSNs rarely agrees.
+    randoms = [
+        (b, b if i % 2 and b is not None else c, rows, n)
+        for i, (b, c, rows, n) in enumerate(randoms)
+    ]
+    return hostile + randoms
+
+
+def test_the_stale_rule_is_arrive_olders():
+    cases = _cases()
+    scenarios = []
+    expected = []
+    for button, carried, rows, next_before in cases:
+        page, answer = _page(button), _answer(carried, rows, next_before)
+        # arrive_older's verdict: a dropped answer leaves the page as it was
+        # (a kept one always changes it: its row is appended).
+        expected.append(arrive_older(page, answer) == page)
+        href = None if button is None else _href(button)
+        scenarios.append([["new", "t"], ["button", href], ["request", "t"], ["swap", "t", answer]])
+    results = run(*scenarios)
+    dropped = [not result[0]["swap"] for result in results]
+    wrong = [
+        (case, want, got)
+        for case, want, got in zip(cases, expected, dropped, strict=True)
+        if want != got
+    ]
+    assert not wrong, wrong[:5]
+    # What the draw reached: both verdicts, each way of being stale, and the
+    # hostile rows under each.
+    assert sum(expected) >= 50 and len(expected) - sum(expected) >= 50
+    assert any(e and b is None for e, (b, *_) in zip(expected, cases, strict=True))
+    assert any(
+        e and c is not None and b is not None for e, (b, c, *_) in zip(expected, cases, strict=True)
+    )
+
+
+def test_a_current_answer_for_a_button_rendered_again_goes_to_the_one_shown():
+    # A reset rendered the button again while the request was in flight,
+    # asking for the same page: the answer replaces the button shown, by id.
+    answer = _answer(51, HOSTILE_ROWS[0], 31)
+    [result] = run(
+        [
+            ["new", "old"],
+            ["button", _href(51)],
+            ["request", "old"],
+            ["detach", "old"],
+            ["new", "shown"],
+            ["swap", "old", answer],
+        ]
+    )
+    assert result == [{"swap": True, "target": "shown"}]
+
+
+def test_a_stale_answer_for_a_button_gone_is_dropped_not_retargeted():
+    answer = _answer(51, HOSTILE_ROWS[0], 31)
+    [result] = run(
+        [
+            ["new", "old"],
+            ["button", _href(51)],
+            ["request", "old"],
+            ["detach", "old"],
+            ["new", "shown"],
+            ["button", _href(53)],
+            ["swap", "old", answer],
+        ]
+    )
+    assert result == [{"swap": False, "target": "old"}]
+
+
+def test_a_request_of_another_target_adds_nothing():
+    [result] = run(
+        [
+            ["new", "t"],
+            ["new", "row", "f-7"],
+            ["count", "row"],
+            ["request", "row"],
+            ["count", "row"],
+        ]
+    )
+    before, after = result
+    assert after == before
+
+
+# Listeners: none outlives its request.
+
+
+@pytest.mark.parametrize("outcome", ["error", "abort", "timeout"])
+def test_a_request_that_fails_leaves_no_listener_behind(outcome):
+    """htmx fires no beforeSwap for a request that errs, is aborted or times out:
+    the one-shot listener added for it must go on htmx:afterRequest."""
+    [result] = run(
+        [
+            ["new", "t"],
+            ["button", _href(51)],
+            ["count", "t"],
+            ["request", "t"],
+            ["after", "t", outcome],
+            ["count", "t"],
+        ]
+    )
+    before, after = result
+    assert after == before, (
+        f"left behind by a request that ended in {outcome}: {after}, before it: {before}"
+    )
+
+
+def test_a_request_that_succeeds_leaves_no_listener_behind():
+    answer = _answer(51, HOSTILE_ROWS[0], 31)
+    [result] = run(
+        [
+            ["new", "t"],
+            ["button", _href(51)],
+            ["count", "t"],
+            ["request", "t"],
+            ["swap", "t", answer],
+            ["after", "t", "ok"],
+            ["count", "t"],
+        ]
+    )
+    before, swapped, after = result
+    assert swapped == {"swap": True, "target": "t"}
+    assert after == before
+
+
+def test_many_failed_clicks_leave_nothing_and_the_next_answer_is_swapped():
+    answer = _answer(51, HOSTILE_ROWS[0], 31)
+    steps = [["new", "t"], ["button", _href(51)], ["count", "t"]]
+    for outcome in ("error", "abort", "timeout", "error"):
+        steps += [["request", "t"], ["after", "t", outcome]]
+    steps += [["count", "t"], ["request", "t"], ["swap", "t", answer], ["after", "t", "ok"]]
+    steps += [["count", "t"]]
+    [result] = run(steps)
+    before, after_failures, swapped, after = result
+    assert after_failures == before
+    assert swapped == {"swap": True, "target": "t"}
+    assert after == before
+
+
+def test_one_requests_end_leaves_another_targets_listener_in_place():
+    """Two requests in flight on two targets (a delta replaced the first button
+    meanwhile): the first one's end removes its own listener only, and the
+    second's answer is still judged (here: stale, so dropped)."""
+    answer = _answer(51, HOSTILE_ROWS[0], 31)
+    [result] = run(
+        [
+            ["new", "old"],
+            ["button", _href(51)],
+            ["request", "old"],
+            ["detach", "old"],
+            ["new", "shown"],
+            ["count", "shown"],
+            ["request", "shown"],
+            ["after", "old", "error"],
+            ["count", "old"],
+            ["count", "shown"],
+            ["button", _href(53)],
+            ["swap", "shown", answer],
+            ["after", "shown", "ok"],
+            ["count", "shown"],
+        ]
+    )
+    idle, old_after, shown_waiting, swapped, shown_after = result
+    assert old_after["target"] == 0
+    assert shown_waiting["target"] > idle["target"]
+    assert swapped == {"swap": False, "target": "shown"}
+    assert shown_after == idle
+
+
+def test_the_stream_url_follows_the_last_message():
+    [result] = run([["sse", "40-1"], ["sse", ""], ["sse", "41-0&x=1"]])
+    assert result == ["/events?after=40-1", "/events?after=40-1", "/events?after=41-0%26x%3D1"]
+
+
+# Motion on a live page: which rows a delta changed, and rows that move.
+#
+# Run under tests/js/chart_harness.js, a small DOM built from the server's own
+# HTML (the stale-page rule above needs none, and keeps its own harness):
+# the status page as rendered, then a delta's out-of-band sections swapped in
+# as htmx 2 swaps them (htmx:oobBeforeSwap on the old section, the new one in
+# its place, htmx:oobAfterSwap on it).
+
+PAGE_HARNESS = ROOT / "tests" / "js" / "chart_harness.js"
+CHANGED_MS = 1_200
+"""How long a changed row stays marked (shard.js); the harness' timers are fake."""
+IDENT = re.compile(r"-?[_a-zA-Z][_a-zA-Z0-9-]*")
+"""A CSS <custom-ident> without escapes: what a view-transition-name may be."""
+
+
+def run_page(*scenarios: dict) -> list[list]:
+    done = subprocess.run(
+        ["node", str(PAGE_HARNESS)],
+        input=json.dumps({"script": str(SCRIPT), "scenarios": list(scenarios)}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def body_of(html: str) -> list[dict]:
+    [body] = tree(html).tagged("body")
+    return [as_json(child) for child in body.children if not isinstance(child, str)]
+
+
+def oob_sections(fragments: str) -> list[dict]:
+    """A delta's sections that replace their namesakes by id (`hx-swap-oob=
+    "true"`), as htmx swaps them: without the attribute. The timeline's
+    prepends and deletes carry no keyed rows, and are left out."""
+    out = []
+    for node in tree(fragments).children:
+        if isinstance(node, Node) and node.attrs.get("hx-swap-oob") == "true":
+            attrs = {k: v for k, v in node.attrs.items() if k != "hx-swap-oob"}
+            out.append(as_json(Node(node.tag, attrs, node.children)))
+    return out
+
+
+def raw_text(node: Node) -> str:
+    """An element's textContent as a browser has it: every text under it,
+    tooltips included, whitespace as written."""
+    return "".join(c if isinstance(c, str) else raw_text(c) for c in node.children)
+
+
+FAILING = DeliveryFailingEntry(3, DeliveryFailing("cpu", "v1", WEB, 2, DOWN, 30))
+
+
+def a_delta():
+    """The page before a delivery failed, the delta that says it did, and the
+    keys of the rows whose words that delta changes (or that are new)."""
+    before = page_of(folded(config(1, "cpu@v1"), firing(2))[0])
+    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
+    fragments = delta_fragments(view, rows)
+    old = {n.attrs["data-key"]: raw_text(n) for n in tree(before).having("data-key")}
+    changed = set()
+    for section in oob_sections(fragments):
+        for row in tree(json_html(section)).having("data-key"):
+            if old.get(row.attrs["data-key"]) != raw_text(row):
+                changed.add(row.attrs["data-key"])
+    return before, oob_sections(fragments), changed
+
+
+def json_html(node: dict) -> str:
+    """A harness node back as HTML, for tests/board_tools.py's `tree`."""
+    if "text" in node:
+        return html.escape(node["text"], quote=False)
+    attrs = "".join(f' {k}="{html.escape(v)}"' for k, v in node["attrs"].items())
+    inner = "".join(json_html(child) for child in node["children"])
+    return f"<{node['tag']}{attrs}>{inner}</{node['tag']}>"
+
+
+def keyed(answer: list[dict]) -> dict[str, dict]:
+    return {element["attrs"]["data-key"]: element for element in answer}
+
+
+def test_a_delta_marks_the_rows_it_changed_once():
+    """The banner it opened, the alert now not sent, its check's count: each
+    marked `data-changed` after the swap, and unmarked once its moment is
+    over, with no timer left."""
+    before, sections, changed = a_delta()
+    assert {key[:2] for key in changed} >= {"p-", "a-", "c-"}, changed
+    steps = [["oob", section] for section in sections]
+    steps += [["query", "[data-changed]"], ["advance"], ["query", "[data-changed]"], ["pending"]]
+    [answers] = run_page({"body": body_of(before), "reduced": False, "steps": steps})
+    marked, _, after, pending = answers
+    assert set(keyed(marked)) == changed, (set(keyed(marked)), changed)
+    assert after == [] and pending == 0
+
+
+def test_nothing_is_marked_on_load():
+    before, _, _ = a_delta()
+    [answers] = run_page(
+        {"body": body_of(before), "steps": [["query", "[data-changed]"], ["pending"]]}
+    )
+    assert answers == [[], 0]
+
+
+def test_under_reduced_motion_a_delta_marks_nothing():
+    before, sections, _ = a_delta()
+    steps = [["oob", section] for section in sections]
+    steps += [["query", "[data-changed]"], ["pending"]]
+    [answers] = run_page({"body": body_of(before), "reduced": True, "steps": steps})
+    assert answers == [[], 0]
+
+
+def transition_names(answer: list[dict]) -> dict[str, str]:
+    return {
+        key: element["style"].get("view-transition-name", "")
+        for key, element in keyed(answer).items()
+    }
+
+
+def test_every_keyed_row_moves_under_a_name_its_key_gives_it():
+    """`match-element` pairs an element with itself only, and a swap replaces
+    the rows: a row must carry a view-transition-name from its `data-key`,
+    the same before and after a swap, unique on the page, so the browser
+    moves it from its old place to its new one."""
+    before, sections, _ = a_delta()
+    steps = [["query", "[data-key]"]]
+    steps += [["oob", section] for section in sections]
+    steps += [["query", "[data-key]"]]
+    [answers] = run_page({"body": body_of(before), "steps": steps})
+    loaded, swapped = (transition_names(answer) for answer in answers)
+    for names in (loaded, swapped):
+        assert names, "no keyed rows"
+        for key, name in names.items():
+            assert IDENT.fullmatch(name) and name not in ("none", "auto"), (key, name)
+        assert len(set(names.values())) == len(names), names
+    for key in loaded.keys() & swapped.keys():
+        assert loaded[key] == swapped[key], (key, loaded[key], swapped[key])
+
+
+def test_the_boards_rows_each_get_their_own_name(board):  # noqa: F811
+    """On the board (hostile labels in its alerts' keys, a 200-character host):
+    every keyed row named, every name a CSS identifier, no two alike."""
+    [[answer]] = run_page({"body": body_of(board.status_html), "steps": [["query", "[data-key]"]]})
+    names = transition_names(answer)
+    assert len(names) >= 10
+    for key, name in names.items():
+        assert IDENT.fullmatch(name) and name not in ("none", "auto"), (key, name)
+    assert len(set(names.values())) == len(names)
+
+
+# The newer facts indicator, on an open episode's page (tests/test_newer_facts.py
+# pins the markup and the deltas' `data-fact-check` and `data-fact-group`):
+# run under the page harness, on the page as the server rendered it, with the
+# stream's messages as htmx's SSE extension passes them on to the elements
+# that listen to them (`htmx:sseMessage`, and a swap for an `sse-swap`).
+
+
+def _open_alert(board) -> dict:  # noqa: F811
+    [alert] = [a for a in board.alerts if a["check"] == "hot" and a["evidence"]["closed"] is None][
+        :1
+    ]
+    return alert
+
+
+def _open_page(board) -> str:  # noqa: F811
+    return _open_alert(board)["html"]
+
+
+def _group(board) -> Labels:  # noqa: F811
+    """The open hot episode's group, as labels a decision carries."""
+    e = _open_alert(board)["evidence"]
+    labels = Labels.of(e["group"])
+    assert group_key(labels) == e["group_key"], (e["group"], e["group_key"])
+    return labels
+
+
+OTHER = Labels.of({"host": "zz-another-host"})
+"""A group of hot that is not the open page's."""
+
+
+def _delta_of(check: str, group: Labels = WEB) -> str:
+    """A delta carrying one decision of `check` for `group`, as the stream sends it."""
+    view, rows = folded(config(1, f"{check}@v1"), firing(2, check=check, group=group))
+    return delta_fragments(view, rows)
+
+
+def _removal_of(check: str) -> str:
+    """A delta carrying `check`'s removal: a fact of every episode of it."""
+    view, rows = folded(
+        config(1, f"{check}@v1"), firing(2, check=check), config(3), removed(3, check=check)
+    )
+    return delta_fragments(view, rows)
+
+
+def _indicator(answer: list[dict]) -> bool:
+    """Whether the one #newer-facts is shown (no `hidden` attribute)."""
+    [element] = answer
+    return "hidden" not in element["attrs"]
+
+
+def _with_check(body: list[dict], check: str) -> list[dict]:
+    """The page's body with its indicator waiting for `check` instead."""
+
+    def walk(node: dict) -> dict:
+        if "text" in node:
+            return node
+        attrs = dict(node["attrs"])
+        if attrs.get("id") == "newer-facts":
+            attrs["data-check"] = check
+        return {**node, "attrs": attrs, "children": [walk(c) for c in node["children"]]}
+
+    return [walk(node) for node in body]
+
+
+def test_a_delta_with_a_fact_of_the_pages_episode_shows_the_newer_facts_link(board):  # noqa: F811
+    """Hidden on load; another check's delta, a check whose name only starts
+    with this one's, a reader message naming it, and a fact of another
+    episode of this check leave it hidden; a delta with a fact of this
+    episode shows it, and it stays shown."""
+    body = body_of(_open_page(board))
+    own = _group(board)
+    query = ["query", "#newer-facts"]
+    steps = [
+        query,
+        ["sse", "delta", _delta_of("cpu", own), "10-0"],
+        query,
+        ["sse", "delta", _delta_of("hotter", own), "11-0"],
+        query,
+        ["sse", "reader", '<span id="reader" data-fact-check="hot">hot</span>', "11-0"],
+        query,
+        ["sse", "delta", _delta_of("hot", OTHER), "11-1"],
+        query,
+        ["sse", "delta", _delta_of("hot", own), "12-0"],
+        query,
+        ["sse", "delta", _delta_of("cpu", own), "13-0"],
+        query,
+    ]
+    [answers] = run_page({"body": body, "steps": steps})
+    assert [_indicator(a) for a in answers] == [False, False, False, False, False, True, True]
+
+
+def test_a_fact_of_the_whole_check_shows_it_on_every_episodes_page(board):  # noqa: F811
+    """A removal closes every episode of the check (as a quarantine freezes
+    them all): it names no group, and the page of each shows the link."""
+    body = body_of(_open_page(board))
+    steps = [["sse", "delta", _removal_of("hot"), "12-0"], ["query", "#newer-facts"]]
+    [answers] = run_page({"body": body, "steps": steps})
+    assert [_indicator(a) for a in answers] == [True]
+
+
+def test_a_hostile_check_name_is_matched_whole(board):  # noqa: F811
+    """The page's check and the delta's name compared as the names they are:
+    the attribute decoded, never a substring."""
+    name = "a\"b<c>&d'e"
+    own = _group(board)
+    body = _with_check(body_of(_open_page(board)), name)
+    steps = [
+        ["sse", "delta", _delta_of("a", own), "10-0"],
+        ["query", "#newer-facts"],
+        ["sse", "delta", _delta_of(name, own), "11-0"],
+        ["query", "#newer-facts"],
+    ]
+    [answers] = run_page({"body": body, "steps": steps})
+    assert [_indicator(a) for a in answers] == [False, True]
+
+
+def _deltas() -> dict[str, str]:
+    """A delta of each kind the status page's stream sends: the board's
+    sections (a delivery failing), new timeline rows prepended, rows pushed
+    out of the shard timeline deleted by id (with the older pages' list and
+    the button), the whole list sent again (a run cut), and a reset."""
+    _, board_sections, _ = a_delta()
+    view, rows = folded(config(1, "cpu@v1"), firing(2), FAILING)
+    shown = delta_fragments(view, rows)
+    assert 'hx-swap-oob="true"' in shown and board_sections, shown
+    configs = [config(lsn, "cpu@v1") for lsn in range(1, PAGE_ROWS + 3)]
+    prepend = delta_fragments(*folded(*configs[:-1]))
+    trim = delta_fragments(*folded(*configs))
+    assert "afterbegin:#timeline-rows" in prepend, prepend
+    assert 'hx-swap-oob="delete"' in trim, trim
+    return {"board": shown, "prepend": prepend, "trim": trim}
+
+
+def test_no_delta_of_any_kind_is_swapped_into_an_alert_page(board):  # noqa: F811
+    """A delta is the status page's: its trim deletes the shard timeline's
+    pushed-out rows by id (`<li hx-swap-oob="delete" id="f-<lsn>-<index>">`), and
+    the alert page's episode timeline uses those ids. Handed to htmx's
+    swap, `hx-swap="none"` stops the main swap but not the out-of-band
+    ones: a real browser deleted a fact row of an open alert's page. So the
+    page hands no message of the stream to htmx's swap, whatever the kind
+    (the board's sections, a prepend, a trim, a reset, a reader's), and
+    everything but the indicator reads as it did."""
+    body = body_of(_open_page(board))
+    own = _group(board)
+    steps = [["query", "main *"]]
+    for kind, fragments in _deltas().items():
+        steps.append(["sse", "delta", fragments + _delta_of("hot", own), f"20-{len(steps)}"])
+        assert kind
+    steps += [
+        ["sse", "reset", '<section id="checks" hx-swap-oob="true"></section>', "21-0"],
+        ["sse", "reader", '<span id="reader">caught up</span>', "21-1"],
+        ["swaps"],
+        ["query", "main *"],
+        ["query", "#newer-facts"],
+    ]
+    [answers] = run_page({"body": body, "steps": steps})
+    before, swaps, after, indicator = answers
+    assert swaps == [], swaps
+    assert _indicator(indicator)
+    assert [(e["attrs"], e["text"]) for e in after] == [(e["attrs"], e["text"]) for e in before]
+
+
+def test_showing_the_indicator_changes_nothing_else_on_the_page(board):  # noqa: F811
+    """No card, chart or section is swapped live: everything but the
+    indicator reads as it did, as of the header's LSN."""
+    body = body_of(_open_page(board))
+    steps = [
+        ["query", "main *"],
+        ["sse", "delta", _delta_of("hot", _group(board)), "12-0"],
+        ["query", "main *"],
+        ["query", "#newer-facts"],
+    ]
+    [answers] = run_page({"body": body, "steps": steps})
+    before, after, indicator = answers
+    assert _indicator(indicator)
+    assert [(e["attrs"], e["text"]) for e in after] == [(e["attrs"], e["text"]) for e in before]
+
+
+def test_the_status_page_takes_a_named_delta_without_an_indicator():
+    """The status page has no #newer-facts: a delta naming a check changes
+    nothing the script looks for there, and raises nothing. Its swappers
+    still hand the delta to htmx: the board is patched by it."""
+    before, _, _ = a_delta()
+    steps = [["sse", "delta", _delta_of("cpu"), "10-0"], ["query", "#newer-facts"], ["swaps"]]
+    [answers] = run_page({"body": body_of(before), "steps": steps})
+    indicator, swaps = answers
+    assert indicator == []
+    assert [s["attrs"].get("id") for s in swaps] == ["stream"], swaps

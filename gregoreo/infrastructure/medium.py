@@ -60,6 +60,17 @@ class RecordFile(Protocol):
         `cut_tail`, up to it (append refuses until the cut)."""
         ...
 
+    def follow(self, start: int) -> Iterator[tuple[int, int, bytes]]:
+        """The valid records from `start` (a record's LSN, or the end) to the end
+        of the file as it is now; for a reader beside the writer.
+
+        Changes nothing and needs no recovery. A torn tail ends it quietly;
+        WalCorrupted for a valid record after an invalid one, and for a
+        `start` before the first record or past the end. What is before
+        `start` is not read, so damage there is not seen (docs/adr/0031).
+        """
+        ...
+
     def append(self, rtype: int, payload: bytes) -> int: ...
 
     def close(self) -> None: ...
@@ -180,6 +191,26 @@ class MemoryRecordFile:
             yield entry
             lsn = entry[0] + HEADER_SIZE + len(entry[2])
         self._end = lsn
+
+    def follow(self, start: int) -> Iterator[tuple[int, int, bytes]]:
+        self._check_open()
+        lsn = self._file.base
+        entries = list(self._file.entries)
+        for i, entry in enumerate(entries):
+            if isinstance(entry, _Torn):
+                # As on disk: a torn record ends the read quietly if it is the
+                # last thing, and anything valid after it is damage. An entry
+                # before `start` is not looked at, so damage there is not seen.
+                if i == len(entries) - 1:
+                    break
+                if lsn >= start:
+                    raise WalCorrupted(f"WAL corrupted at LSN {lsn}")
+                continue
+            if entry[0] >= start:
+                yield entry
+            lsn = entry[0] + HEADER_SIZE + len(entry[2])
+        if not self._file.base <= start <= lsn:
+            raise WalCorrupted(f"WAL has no record at LSN {start}")
 
     def cut_tail(self, at: int | None = None) -> None:
         self._check_open()

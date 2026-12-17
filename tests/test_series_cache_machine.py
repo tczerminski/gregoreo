@@ -1,0 +1,266 @@
+"""The series cache against the oracle, after every step of a random history on a
+real disk store: samples, rolls, compaction, retention, drops and re-adds,
+restarts of the writer, and torn tails (a crash's, which the next start cuts).
+A history draws its retention: by age only, or with a disk limit that deletes
+segments while they are still the hot tail's; and the live cache may be polled
+inside the writer, between a roll's RetentionForced and its delete.
+
+After every step, polled once, three readers must agree with a fresh read
+(`series_window` over `open_series_log`, a local start per chart):
+
+- the long-lived cache, followed since the first step (live; a `sleep` lets
+  the writer go on for many segments unpolled, so it folds again);
+- a cache folded from the files now (restart): live equals restart;
+- a long-lived cache whose budget holds nothing (eviction changes no answer);
+- one whose budget holds a series but not a segment (.seg read in part).
+
+Each for exact labels, a check's group selections, and at LSNs the history
+passed (a series dropped and written again is named by its LSN), over
+windows the rules draw, inverted ones too.
+"""
+
+import shutil
+import tempfile
+from pathlib import Path
+
+from hypothesis import HealthCheck, event, settings
+from hypothesis import strategies as st
+from hypothesis.stateful import (
+    RuleBasedStateMachine,
+    initialize,
+    invariant,
+    precondition,
+    rule,
+)
+
+from gregoreo import open_series_log
+from gregoreo.application.chart import Selector, series_window
+from gregoreo.application.series_cache import SeriesCache
+from gregoreo.config import Retention
+from gregoreo.domain import Labels
+from gregoreo.infrastructure.disk_medium import DiskMedium
+from gregoreo.infrastructure.series_follower import LogFollower
+from gregoreo.infrastructure.tenant_log import base_of
+from tests.hypothesis_profiles import examples
+from tests.stores import compact_inline, open_disk_store
+from tests.test_retention import Clock
+
+SIZE = 200
+TTL = 2_000
+HOSTS = "abc"
+CPU = {"__name__": "cpu"}
+
+
+def _labels(host: str) -> Labels:
+    return Labels.of({**CPU, "host": host})
+
+
+SELECTORS = [Selector(_labels(h)) for h in HOSTS] + [
+    Selector(Labels.of(CPU), Labels.of({"host": "a"})),
+    Selector(Labels.of(CPU), Labels.of({})),
+]
+
+
+class Cached:
+    """A cache over its own read-only medium."""
+
+    def __init__(self, data: Path, cache_bytes: int) -> None:
+        self.medium = DiskMedium(data, base_of, read_only=True)
+        self.cache = SeriesCache(LogFollower(self.medium), cache_bytes=cache_bytes)
+
+    def close(self) -> None:
+        self.medium.close()
+
+
+class SeriesCacheMachine(RuleBasedStateMachine):
+    @initialize(
+        disk_limit=st.sampled_from([None, 600, 1]),
+        poll_in_retention=st.booleans(),
+        mid=st.integers(350, 2_000),
+    )
+    def start(self, disk_limit, poll_in_retention, mid) -> None:
+        self.retention = Retention(ttl_ms=TTL, max_disk_bytes=disk_limit)
+        self.poll_in_retention = poll_in_retention
+        self.root = Path(tempfile.mkdtemp(prefix="series-cache-"))
+        self.data = self.root / "data"
+        self.data.mkdir()
+        self.clock = Clock(1_000)
+        self.store = None
+        self.lsns: list[int] = [0]
+        # LSNs at which a series lived only briefly (defined, then dropped
+        # right away): asked for at every step after, as its segment rolls,
+        # leaves the hot tail and is deleted, and the catalog forgets it.
+        self.brief: list[int] = []
+        self.windows: list[tuple[int, int]] = [(0, 10**6)]
+        self.live = Cached(self.data, 256 << 20)
+        self.tiny = Cached(self.data, 0)
+        # From one series' entry (about 320 bytes here) to a few, below most
+        # segments' bytes (about 440 and up, as the snapshot grows): .seg
+        # segments read in part, several kept at once, and met by
+        # compaction, retention and refolds.
+        self.mid = Cached(self.data, mid)
+        self._open()
+
+    def teardown(self) -> None:
+        if getattr(self, "root", None) is None:
+            return
+        if self.store is not None:
+            self.store.close()
+        self.live.close()
+        self.tiny.close()
+        self.mid.close()
+        shutil.rmtree(self.root)
+
+    def _open(self):
+        if self.store is None:
+            self.store = open_disk_store(
+                self.data,
+                [],
+                None,
+                self.clock,
+                segment_size=SIZE,
+                retention=self.retention,
+            )
+            if self.poll_in_retention:
+                retain = self.store._retain
+
+                def polled(settings, retain=retain):
+                    # Inside the writer: its roll is written, its retention not yet.
+                    self.live.cache.poll()
+                    return retain(settings)
+
+                self.store._retain = polled
+        return self.store
+
+    @rule(
+        hosts=st.lists(st.sampled_from(HOSTS), min_size=1, max_size=3, unique=True),
+        step=st.integers(1, 400),
+        scrapes=st.integers(1, 6),
+    )
+    def write(self, hosts, step, scrapes) -> None:
+        store = self._open()
+        for _ in range(scrapes):
+            self.clock.now += step
+            t = self.clock.now
+            store.append_batch(
+                [(dict(_labels(h).pairs), t, t / 7 + i) for i, h in enumerate(hosts)]
+            )
+        self.lsns.append(store._log.segments()[-1].end)
+
+    @rule(steps=st.integers(5, 30), host=st.sampled_from(HOSTS))
+    def sleep(self, steps, host) -> None:
+        # Many scrapes while the live cache doesn't poll: the segment it
+        # followed may be gone by the next poll, which folds again.
+        store = self._open()
+        for _ in range(steps):
+            self.clock.now += 97
+            store.append_batch([(dict(_labels(host).pairs), self.clock.now, 1.0)])
+        self.lsns.append(store._log.segments()[-1].end)
+
+    @rule(host=st.sampled_from(HOSTS))
+    def live_briefly(self, host) -> None:
+        store = self._open()
+        self.clock.now += 1
+        store.append_batch([(dict(_labels(host).pairs), self.clock.now, 2.0)])
+        self.brief.append(store._log.segments()[-1].end)
+        store.drop_series({"host": host}, "machine")
+        self.lsns.append(store._log.segments()[-1].end)
+
+    @rule(all_of_them=st.booleans())
+    def compact(self, all_of_them) -> None:
+        store = self._open()
+        while compact_inline(store) is not None and all_of_them:
+            pass
+
+    @rule(host=st.sampled_from(HOSTS))
+    def drop(self, host) -> None:
+        store = self._open()
+        store.drop_series({"host": host}, "machine")
+        self.lsns.append(store._log.segments()[-1].end)
+
+    @precondition(lambda self: self.store is not None)
+    @rule()
+    def restart(self) -> None:
+        self.store.close()
+        self.store = None
+        self._open()
+
+    @precondition(lambda self: self.store is not None)
+    @rule(garbage=st.binary(min_size=1, max_size=20), catalog=st.booleans())
+    def crash_with_a_torn_tail(self, garbage, catalog) -> None:
+        # The writer stops mid-append: bytes of a record that never completed.
+        # The next rule that writes restarts it, and its start cuts them.
+        log = self.store._log
+        name = (
+            next(n for n in sorted(self.data.iterdir()) if n.name.endswith(".catalog")).name
+            if catalog
+            else log.segments()[-1].name
+        )
+        self.store.close()
+        self.store = None
+        with open(self.data / name, "ab") as tail:
+            tail.write(b"\x00" + garbage)
+
+    @rule(start=st.integers(-100, 40_000), width=st.integers(-3_000, 6_000), at=st.integers(0, 3))
+    def window(self, start, width, at) -> None:
+        # Around now too, where the hot tail is.
+        if at == 0:
+            start = self.clock.now - width
+        self.windows = [(start, start + width), (0, 10**6)]
+
+    @invariant()
+    def the_cache_answers_as_a_fresh_read(self) -> None:
+        before = self.live.cache._state
+        self.live.cache.poll()
+        event(
+            f"live folded again: {before.active is not None and self.live.cache._state is not before}"
+        )
+        self.tiny.cache.poll()
+        self.mid.cache.poll()
+        assert self.live.cache.problem is None
+        assert self.tiny.cache.cold_bytes == 0
+        restarted = Cached(self.data, 256 << 20)
+        try:
+            restarted.cache.poll()
+            with open_series_log(self.data) as log:
+                # The newest LSNs too: a series defined and dropped in the
+                # segments just rolled or retained is asked for there.
+                as_of = [None, self.lsns[len(self.lsns) // 2], *self.lsns[-3:], *self.brief[-2:]]
+                # Window by window, each for every selector: one series after
+                # another in the same segments, as charts of a group come.
+                for start, end in self.windows:
+                    for selector in SELECTORS:
+                        for lsn in as_of:
+                            oracle = series_window(log, selector, start, end, as_of_lsn=lsn)
+                            for cache in (
+                                self.live.cache,
+                                restarted.cache,
+                                self.tiny.cache,
+                                self.mid.cache,
+                            ):
+                                got = series_window(cache, selector, start, end, as_of_lsn=lsn)
+                                assert got == oracle, (selector, start, end, lsn)
+            # The mid cache ends on the drawn window's first series, so the
+            # next step (a compaction, a retention, a refold) meets the
+            # segments it holds in part, the next read asking for others.
+            series_window(self.mid.cache, SELECTORS[0], *self.windows[0])
+            held = self.mid.cache._state.cold.values()
+            event(f"part-read .seg held: {any(not e.whole for e in held)}")
+            layout = self.live.cache.layout()
+            assert restarted.cache.layout() == layout
+            # What the history reached, for --hypothesis-show-statistics.
+            event(f"segments deleted: {bool(layout.entries) and layout.entries[0][0] > 0}")
+            event(f"compacted: {any(c for _, c in layout.entries)}")
+        finally:
+            restarted.close()
+
+
+# 25 in the fast gate, where a unit test guards each race found at more
+# examples; the deep run (tests/hypothesis_profiles.py) runs 300 or more.
+SeriesCacheMachine.TestCase.settings = settings(
+    max_examples=examples(25),
+    stateful_step_count=40,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large],
+)
+test_the_series_cache_is_the_oracle_at_every_step = SeriesCacheMachine.TestCase

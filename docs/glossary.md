@@ -1,9 +1,11 @@
 # Glossary
 
-gregoreo's own terms, in plain words, each with where it is decided or
-lives. Names in `code` are the names the code uses, so you can grep for
-them. The ADRs carry the reasoning; this page only says what a word means
-here, and what it doesn't.
+gregoreo's ubiquitous language: one name for each domain term, the same in
+code, docs, ADRs, HTTP answers, the page and commits, with no synonyms
+([ADR 0048](adr/0048-domain-driven-design.md)). Each term is said in plain
+words, with where it is decided or lives. Names in `code` are the names
+the code uses, so you can grep for them. The ADRs carry the reasoning;
+this page only says what a word means here, and what it doesn't.
 
 New terms are added in the same change that introduces them, as for
 [docs/gotchas.md](gotchas.md). A reviewer who meets a term of ours missing
@@ -74,6 +76,14 @@ Where a chunk closes (with each segment roll, or by size or time) is open.
 Today `audit.log` is one file with a CRC per record and no hashes.
 → [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-the-audit-log-is-chunks-linked-by-hashes-planned)
 
+**Audit follower (`AuditFollower`).** The reader of `audit.log` from a
+process that never writes it (`query`, `gregoreo explain`): read-only,
+by offset, returning the entries of whole audit writes only (a write cut
+by `ingest`'s next start would be entries the audit never held). Damage or
+an `OSError` is believed on the second poll that meets it at the same
+place, then `problem`, sticky. → `infrastructure/audit_follower.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Audit log (`audit.log`).** A second file beside the segments, holding
 every domain fact except raw data (samples, definitions), each decision
 with the sample that caused it. Written after the WAL, never deleted by
@@ -90,6 +100,15 @@ sample into labels, value and time, so entries still read on their own.
 Its progress comes back to `ingest` as a fact, and retention waits for it.
 Today `ingest` writes `audit.log` itself, and decisions are not in the WAL.
 → [ADR 0031](adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)
+
+**Axis tick (`chart_text.axis_ticks`, `g.x-tick`).** A label on an
+alert chart's time axis: at the chart's start, at its end, and under each
+decision's dot. It says one time on the chart's clock (HH:MM:SS; the last
+tick's ends in "data"), at that time's place, with its date on the first
+tick and on a tick where the day changes; its title lists every time it
+stands for (ISO, `data-times` in ms). Ticks whose labels would overprint
+each other merge into one, which says its earliest decision, else the
+start, else the end. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-layout)
 
 **Backlog (compaction).** The closed segments, older than the newest closed
 one, that are still `.seg`: waiting to be compacted, oldest first. Normal
@@ -110,6 +129,11 @@ packed into `COL_BLOCK` records, so a record holds many blocks; a block
 read decodes only its own bytes. Its times strictly increase, which every
 reader of a block checks (`read_block`). Not a record.
 → [ADR 0040](adr/0040-compacted-segments.md)
+
+**Bucketed strip (`row_strips.columns`, `COLUMNS`).** A row strip cut into at
+most 63 columns of whole LSNs, each drawn in the worst state of its LSNs
+(`SEVERITY`: FROZEN, FIRING, OK, dead), neighbours of one state joined: a
+row is at most 64 segments however long its history.
 
 **Build (compaction).** Making a `.col`'s records from a closed `.seg`, and
 proving them lossless by expanding them back and comparing byte for byte.
@@ -331,6 +355,13 @@ struct-of-arrays in an entity-component-system style, not a map of objects
 per series. Not how the Python version is written: that one is for human
 readers. → [ADR 0036](adr/0036-target-language-rust.md), amendment
 
+**Dead check.** A check name that existed once and is in no current config:
+some `ConfigApplied` listed an identity of it and the newest lists none
+(or only a fact outside any config named it). It stays listed, in the
+`dead` section, with its whole history, since the audit outlives
+retention. Not a removed *version*: a name with a newer version live is a
+live check. → `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Debounce (`debounce`, `resolve_debounce`; `Samples`, `Duration`).** How
 long a `threshold` check's condition must hold before the series fires
 (`debounce`) or resolves (`resolve_debounce`). Meanwhile the series is
@@ -350,6 +381,14 @@ snapshot state), so `Samples(n)` and the config refuse a larger n, and a
 [`checks/debounce.py`](../gregoreo/domain/checks/debounce.py),
 [`checks/threshold.py`](../gregoreo/domain/checks/threshold.py)
 
+**Decision word (`svg.DECISION_WORDS`).** The word beside a decision's
+dot on an alert's chart, since a dot is an event: FIRED, RESOLVED,
+PENDING ENTERED or RESOLVING ENTERED. It is looked up by the state the
+decision enters, so it names the edge in the past tense for every edge
+recorded today (OK to FIRING and back); a RESOLVING to FIRING dot would
+read FIRED. A state word (FIRING, OK; `STATE_LABELS`) names what lasts, a
+strip's segment. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+
 **`Delivered`.** The domain fact a delivery round writes: each notification
 sent, to whom, how, where and when, and the LSN up to which everything
 went out. A restart resumes delivery after it.
@@ -366,6 +405,13 @@ when delivery starts failing (the first failed round after a good one) and
 when it works again; only the transitions, not every failed round. Shown
 at `/status`. → [ADR 0038](adr/0038-problems-are-facts.md)
 
+**Derived claim.** A claim in an evidence answer computed from facts
+rather than read from one: an object with `"derived": true` and `"fact"`,
+the LSN of the fact it rests on, so a reader can check it. Two exist:
+`frozen_since` (a quarantine of the episode's identity: nothing evaluates
+it from the failed LSN on) and `blocked_by` (its decisions owed behind an
+open delivery problem). → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Diagnostic (planned).** One finding of the config analyzer: a stable
 code (for example `GRG0102`), a severity (error, warning, info), a
 location (the file and a JSON pointer), a message, a hint and a link to
@@ -377,6 +423,22 @@ disk. Over it, the oldest closed segment is deleted even within its TTL,
 recorded first as a `RetentionForced`. A target, not a quota: the active
 segment is never deleted. Off by default.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
+
+**Doubt (`SecondLook`, `doubt`).** A failure a follower's poll stopped
+short on and does not believe: the *second look*'s DOUBTING state, with
+its verdict (damage, an OSError) and the place it was met. A poll returns
+what is whole before the verdict, and a clean poll clears it. Damage met
+again at the same place becomes the follower's sticky `problem`
+(`audit_problem`, `series_problem`); an OSError never does. A failure is
+a doubt or a problem, never both. `doubt` is a member of the follower
+port (`LogFeed`); the reader says each one (`audit_doubt`,
+`series_doubt`: the header's "retrying" and a banner). While the series
+follower doubts, a chart whose selection finds no series says `the series
+log could not be read on the last poll (<the error>); it is read again on
+the next one` (`LogInDoubt`), not "no series", and a series held answers
+its points with the note `…; the chart may end short`.
+→ `infrastructure/second_look.py`, `application/series_cache.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Downsampling (`downsample`, planned).** Aggregating raw samples into
 tiers (for example 5 min and 1 h) of min, max, sum, count and last per
@@ -398,6 +460,23 @@ writer is stuck (a notifier blocking a delivery round).
 → [ADR 0038](adr/0038-problems-are-facts.md),
 [`problems.py`](../gregoreo/domain/problems.py)
 
+**Episode (`Episode`).** One alert of a check, (check name, group), from
+the FIRING that opens it to the transition or removal that closes it
+(`closed_by`: `sample`, `drop` or `removed`), addressed by (check,
+`group_key`, opening LSN). A version change while it is open (the old
+identity removed, the new one announcing FIRING at the config's LSN)
+continues it. `group_key` is the first 16 hex digits of the sha256 of the
+group's labels. → `domain/episodes.py`, `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Episode timeline (`alert_cards.episode_timeline`).** An alert page's list of
+its episode's facts in audit order (`#episode-timeline`), each row with
+its id (a decision's `d-<lsn>`, any other fact's `f-<lsn>-<index>`, the
+Fact id), beside the
+definitions of the versions the episode ran under. What the shard
+timeline is to the status page, this is to one episode. Headed "timeline"
+on the alert page, where "episode" says nothing the page does not. →
+`application/alert_cards.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Equivalence machine.** A Hypothesis state machine (`RuleBasedStateMachine`)
 that runs random sequences of operations on two things that must agree,
 and checks they do after every step: a store and the same store
@@ -406,6 +485,22 @@ the whole log (`SnapshotEquivalence`, `RetentionEquivalence`), merged and
 sequential batches (`MergedEqualsSequential`), a local start, a full-read
 start and the live store (`LocalEqualsFullRead`).
 → [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0042](adr/0042-local-recovery.md)
+
+**Evidence (the evidence contract).** An episode explained from its facts,
+as JSON: what opened and closed it (each decision with its `cause` and
+`inputs`), every fact joined to it with its *role* and position, its
+deliveries, the `definitions` of every identity it names, and its
+*derived claims*. The one shape `gregoreo explain`, `query`'s API and page,
+and the planned MCP server all show, and the shape every future check
+operator's facts must read as. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Evidence line (`alert_cards._evidence`).** The last line of an alert page's
+card that states a fact (why, status once closed, who knows when
+someone was told or a failing delivery holds the decisions): `LSN n`, the
+fact's LSN, linked to its row in the episode timeline; a delivery, which
+has no row there, to the time strip; a fact older than the episode to the
+status page's shard timeline. The same in every card.
+→ `application/alert_cards.py`
 
 **Eviction by position (`SeriesRegistry.roll`).** What keeps memory at the
 hot tail: at every roll each series drops its samples older than the new
@@ -423,6 +518,18 @@ builder to prove its output and by the full read (`gregoreo verify`); a
 local start expands no `.col`. Strict: any deviation is
 `WalCorrupted`. → [ADR 0040](adr/0040-compacted-segments.md), "Lossless, proven by the builder"
 
+**Explain (`gregoreo explain`).** `python -m gregoreo explain CHECK --data
+DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`: a check's
+episodes, or one episode's evidence, from the audit, read-only, beside
+`ingest`; as text, or with `--json` the answer `query`'s API serves. GROUP
+is a group key or the group's labels. → `gregoreo/explain_cli.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Explorer (`Explorer`).** The shard as a reader holds it: an *audit
+follower* folded into a `ShardView`, plus the definitions a config gives
+(`definition(identity)`). `gregoreo explain` and `query` each hold one;
+`gregoreo.open_explorer` builds it over a read-only medium.
+→ `application/explorer.py`
+
 **Expression tree (planned).** The operators of one check as nested JSON
 objects: the canonical form of a definition, and what is hashed into the
 check's identity. A text syntax, if one comes, compiles to it.
@@ -434,6 +541,16 @@ happened and stays true, which replay must find, such as `ConfigApplied`,
 transition: those are derived, not written. Every fact but raw data is
 also audited. → [ADR 0001](adr/0001-wal-is-the-source-of-truth.md),
 [ADR 0038](adr/0038-problems-are-facts.md)
+
+**Fact id (`page_parts.fact_id`).** A fact row's id on every page:
+`f-<lsn>-<index>`, its record's LSN and its place in that record (the
+audit's `position.index`). One record may hold several facts (a config
+change: the new version's `config_applied` and the old one's
+`check_removed`). A problem banner links to its fact's real place
+(`board._fact_place`: a quarantine may be index 1 or more); an alert
+card's link to the shard timeline targets index 0; the live timeline's
+trim deletes by the full id. On an alert page a decision's row is `d-<lsn>`. →
+[ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Fail-stop.** What `ingest` does when the log fails at runtime (a failed
 write or sync): it stops accepting, answers what waits with 503, and exits
@@ -447,6 +564,15 @@ repairs (torn tails cut, superseded catalog generations and a settled
 compaction's other form deleted) happen here, so a refused start leaves
 the medium exactly as found. The log takes writes only after it.
 → [ADR 0024](adr/0024-tested-like-sqlite.md), [ADR 0040](adr/0040-compacted-segments.md), "Recovery"
+
+**Flapping run (`timeline_html.blocks`, `TIMELINE_RUN`).** On the shard timeline, four
+or more rows alternating `delivery_failing` and `delivery_restored`,
+collapsed into one line (`delivery failing ↔ restored ×N`, N the failures,
+from when to when) that opens to every one of its facts. On a check's
+page, three or more resolved episodes of one series next to each other
+in the newest-first list are collapsed the same way (`pages.EPISODE_RUN`), saying how long each lasted (`each 15s`). A delta that would group the live timeline
+otherwise than a fresh render re-sends the whole list.
+→ [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **Form (of a segment).** Which file holds a closed segment: a `.seg` (WAL
 records) or the `.col` it was compacted into; the same records either way.
@@ -475,6 +601,16 @@ warms up. Its opposite is a *local start*. → [ADR 0042](adr/0042-local-recover
 as one WAL record with one sync; a batch over 64 KiB is cut into several
 records. Each sample still has its own LSN.
 → [ADR 0013](adr/0013-group-commit-one-record-per-batch.md)
+
+**History strip (`row_strips.row_strip`, `row_strips.shared_axis`, `strips.history_spans`).** A check's
+state by LSN (audit order, no clock): FROZEN where a quarantine held it,
+FIRING where an alert was open, OK where a config ran it, else dead. The
+status page draws one per check row, a check's page one per series row;
+every row strip of a page shares one axis (`data-from`, `data-to`; the
+status page's to just past the checks' newest fact, so an entry of no
+check moves nothing) and is a bucketed strip ending in a now cap; a
+column's title counts the row's transitions inside it. A row's badge is
+its strip's last segment.
 
 **HA pair.** Two (or more) scrapers sending the same targets, the
 *replicas* of one *cluster*. gregoreo keeps the samples of one replica, the
@@ -569,6 +705,12 @@ never rolls. Tested at every checkpoint of the time-lapse tests and at
 every step of `LocalEqualsFullRead`.
 → [ADR 0029](adr/0029-retention-ttl-per-tenant.md), amendment
 
+**Live shard (`LiveShard`).** `query`'s state: one `Explorer` and one
+`SeriesCache`, polled by one thread (`tick`: read the audit, poll the
+series, apply the audit read) and read by many; it keeps the live deltas
+the stream resumes from and the *reader state*.
+→ `application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Local start.** How a start reads the log by default: the catalog, the
 hot tail and its snapshots, and every older segment checked against the
 manifest by name, form and size without being read (they are *unread
@@ -617,7 +759,14 @@ the diagram claims something the check does not do. →
 [checks.md](checks.md#the-phase-machine-drawn),
 [ADR 0043](adr/0043-one-check-type.md),
 [`tests/marble.py`](../tests/marble.py),
-[`tests/test_marble_docs.py`](../tests/test_marble_docs.py)
+[`tests/test_marble_docs.py`](../tests/test_marble_docs.py).
+The same rows are drawn on an alert's page around each edge (its opening,
+and its resolving when a sample closed it), folded from the check's own
+`evaluate` over the chart's samples (`application/marbles.py`); `✗` there
+is a decision not sent. Each edge's diagram comes in two layouts: the wide
+one (at most 12 columns, `MAX_COLUMNS`) and the **phone diagram**
+(`data-phone`, at most 5, `PHONE_COLUMNS`), whose text is 11 px on a
+phone. → [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **`MAX_BLOCK_SAMPLES`.** At most 4096 samples per block; a block that would
 still be over `COL_RECORD_TARGET` is halved until it fits. A format bound,
@@ -641,6 +790,20 @@ directory, every append synced. The core sees only the protocol.
 → [ADR 0023](adr/0023-core-first-over-a-storage-medium.md),
 [ADR 0039](adr/0039-the-disk-medium.md)
 
+**Newer facts indicator (`#newer-facts`, `alert_page.episode_page`).** On an
+open episode's alert page, a hidden link in the header, "newer facts ·
+reload", to the page itself, a polite live region (`role="status"`). The
+page listens to the status page's stream (`/events`) from the position it
+was rendered at, by `hx-trigger="sse:delta"`, which swaps nothing;
+`static/shard.js` shows the link once a `delta` names a fact of the
+page's episode: its check (`data-fact-check`, beside the indicator's
+`data-check`) and its group key (`data-fact-group`, beside `data-group`),
+or no group key for a fact of every episode of the check (a removal, a
+quarantine; `fragments._fact_marker`). Nothing else is swapped: the page
+stays the evidence as of the LSN its header names. A closed episode's
+page opens no stream. → `application/alert_page.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Newest sample (`Snapshot.newest_samples`).** Each series' newest held
 sample and the LSN it was written at, in every snapshot (since codec
 version 4, about 17 bytes per series), so `latest` answers after a start
@@ -660,6 +823,21 @@ nothing; `absent` is what turns silence into a value.
 `AlertTransition` or a `CheckRemoved`. Not the delivery itself, which is
 recorded as `Delivered`. → [`checks/base.py`](../gregoreo/domain/checks/base.py)
 
+**Now cap (`row_strips.NOW_CAP`).** A row strip's last segment, 12 units wide,
+in the state now: always visible after any length of history, and the
+same state as the row's badge.
+→ [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
+
+**Owed (`ShardView.owed`, `owed_episodes`).** A notification owed: one
+at or after a failing delivery's LSN that no delivery has acknowledged,
+in an open or a closed episode, counted by `ingest`'s rule: a removed
+identity's single closing notice supersedes its earlier decisions. The
+view keeps them as it folds (cleared by `DeliveryRestored`); the failing
+delivery's banner counts them (`N notifications owed`, `data-owed`), a
+check page's episode one tells of says "not sent ✗". It equals `ingest`'s
+own pending count, not the sum of the episodes' `blocked_by`.
+→ `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **One alert per check (`independent_by`).** A check evaluates each series on
 its own, but reports one alert: FIRING when its first series fires,
 resolved when its last stops. `independent_by: ["cluster"]` makes one
@@ -678,6 +856,27 @@ of what a definition may name: each operator with its version and its
 status, `planned` or `implemented`. An operator enters the language only
 through it. → [docs/check-language.md](check-language.md), Section 17
 
+**Pager (`page_parts.pager`, `nav.pager`).** Under each of a check
+page's lists that grow with history, its series, its episodes and its
+facts (not its definitions): a link to the previous
+page, `page P of Q`, the rows shown (`1–50 of 51`, or `0 rows`) and a
+link to the next one, each link ending with its list's section
+(`#series`, `#episodes`, `#audit`). Always shown, `page 1 of 1`
+included; an end with nowhere to go is a `<span aria-disabled="true">`. A page holds
+`PAGE_ROWS` rows; the page is in the URL (`series_page`,
+`episodes_page`, `facts_page`, from 1). → [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Path (`page_parts.path`, `.crumbs`).** The heading of every page:
+`status › <check> › <group> › <opening> <state>` on an alert's page (no
+group crumb for a check that groups nothing), `status › <check>` on a
+check's, and `status` alone on the status page. 16 px on a phone up to
+22 px from about 1440 px; it wraps between crumbs, never inside one.
+Each crumb above the page is muted, a link where there is a page to go to
+(`status` to `/`, the check to its page); the last crumb is the page
+itself (`aria-current="page"`) and its one h1. "status" is lowercase, as
+the rest of the path is. Its markup is ARIA's breadcrumb navigation
+(`nav aria-label="breadcrumb"`). → `application/page_parts.py`
+
 **Pending (`store.pending`).** Notifications decided but not yet accepted by
 the notifier, in LSN order. Kept in every snapshot, so a restart still owes
 them. Not the PENDING series state of a check (a series waiting out its
@@ -689,6 +888,23 @@ not authentication, and not reproducible by another writer. Not the chain
 hash, which is over the logical records and stays the same through
 compaction. → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Placed (wall-clock fact).** A fact without data time (a config, a delivery,
+a removal) drawn on a data-time axis: at the data time of the last
+data-clocked fact before it in audit order, with a dashed tick, and
+"placed …" in its title next to its own time and clock. A quarantine is
+placed at its failing sample's time, or at the place before it when that is
+later (never back along the axis), and its title names that sample.
+→ `application/strips.py`
+
+**Point readout (`static/chart.js`, `[data-readout-dot]`,
+`[data-readout-label]`).** What the alert page's chart shows at the point
+pointed at or picked by the arrow keys: a dot on it in its series' colour
+and a label beside it on a backing (`[data-readout-backing]`), inside the
+plot and off the dot, saying its series
+(`data-series`), value and moment in the zone chosen, and at a decision's
+sample its transition, cause and LSN (the marker's `data-decision`).
+→ [ADR 0045](adr/0045-query-process-and-explain.md), "The chart's point readout"
+
 **Posted item (`Writer.post`).** Work queued to the writer thread from any
 thread, run in order between batches. How compaction's slices and commit
 reach the log without a lock. Never refused for a full queue; dropped once
@@ -699,6 +915,16 @@ the writer stopped. → [ADR 0040](adr/0040-compacted-segments.md), [`writer.py`
 last (no hash for the log's first segment): the oldest link of the chain,
 anchored though the segment before it is gone or not read.
 → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md), amendment
+
+**Problem banner (`fragments.problems_section`).** The status page's first
+section, under its path: one banner per open problem, with its impact
+counted from the rows the page lists below it (`data-not-notified`: open alerts a failing
+delivery left not notified; `data-frozen`: alerts a quarantine froze),
+its age with its clock, its error, and a link that lands on its fact. A
+log the reader can't read is a banner too (`fragments.log_banner`,
+`data-problem="log_unreadable"`), after them, carried by the `reader`
+event.
+→ [ADR 0045](adr/0045-query-process-and-explain.md#the-pages-are-a-status-board-one-question-each)
 
 **Problem (`/status`).** Something that keeps gregoreo from doing its job,
 recorded as a fact: a quarantined check (`check_quarantined`) or a
@@ -715,9 +941,12 @@ out of dispatch at that LSN, by a fact, so a restart quarantines it at the
 same place; its open alerts stay open, frozen. Other checks and ingestion
 carry on. → [ADR 0007](adr/0007-quarantine.md), [ADR 0038](adr/0038-problems-are-facts.md)
 
-**Query process.** A planned process (`gregoreo query`): dashboards
-and the Prometheus query API, read-only over the segments, with a looser
-SLA than `ingest`. Not built yet. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md)
+**Query process (`gregoreo query`).** `python -m gregoreo query --data DIR
+[--config DIR] [--host 127.0.0.1] [--port 9091] [--cache-bytes N]`: the
+shard explorer's API, its page and its live stream, read-only over the
+audit and the segments, without a lock, with a looser SLA than `ingest`
+(`LiveShard`, `query_http.py`). The Prometheus query API is planned there
+too. → [ADR 0032](adr/0032-serve-and-query-are-separate-processes.md), [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Range read.** Reading the samples of some series within a time range,
 `start_ts <= timestamp < end_ts`: what `read_series` does. From a `.col`
@@ -744,6 +973,20 @@ says whether a size figure is lossless or lossy storage. NaN payloads and
 the sign of -0.0 are unchecked (the export writes `null` and `0`).
 → [ADR 0041](adr/0041-codec-corpus.md)
 
+**Reader event.** A stream event holding the reader state (caught up, and
+why following stopped). Every stream gets one on connect, after its
+catch-up, and one at each change of the state after that. A browser's own
+reconnect carries only the last event's id, so the state can't be named in
+the URL: it is re-sent on every connect. → `application/live_shard.py`
+(`follow`)
+
+**Reader state (`reader`).** How `query` follows the shard, in
+`/api/shard` and in every *reader event*: `caught_up` (the audit read to
+its end), `audit_problem` and `series_problem` (the followers' sticky
+problems), `audit_doubt` and `series_doubt` (their *doubts*: "retrying"),
+`poller_failure` (a bug in a tick; the answers stay those of
+the last good fold). → `application/live_shard.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **`read_series`.** The range read: samples of some series within a time
 range. `TenantLog.read_series` takes series ids and is lazy (not held
 across a write); `TimeSeriesStore.read_series` takes labels, returns a
@@ -754,6 +997,12 @@ by scanning. Not `latest`. → [ADR 0040](adr/0040-compacted-segments.md), "The 
 seeded with the LSN and type) and a payload of at most 64 KiB. Every file of a tenant (`.seg`,
 `.col`, catalog, audit) is a sequence of records.
 → [ADR 0002](adr/0002-wal-record-format.md)
+
+**Replay (marble diagram, `static/chart.js`).** On an alert's page, the
+button under a marble diagram that reveals its columns (`data-step`) one
+at a time, the count, phase and notify rows with their value; a second
+click starts again, and under `prefers-reduced-motion` nothing hides.
+Not the log's replay (below).
 
 **Replay (`TenantLog.replay(start)`, `replay_starts()`, `replayed_to()`).**
 The catalog's definitions and drops below `start`, then every event from
@@ -801,6 +1050,13 @@ may be tried again, checked at the next trigger. Compaction goes oldest
 first, so newer segments wait behind it (head-of-line blocking).
 → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Role (`"cause"`, `"context"`).** Why an episode's fact is in its
+evidence: `"cause"`, it is about this alert (it names it, or ends a
+problem that named it); `"context"`, it happened while the alert was open
+and is about none of them (an HA leader change joins every open episode).
+Not the decision's `cause` key (`sample`, `config`, `series_dropped`,
+`removed`), which says what decided. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Roll.** Closing the active segment when it is full and starting a new
 one, whose first records are a header and a snapshot. Retention and
 compaction run after a roll. → [ADR 0027](adr/0027-snapshot-at-the-start-of-each-segment.md)
@@ -816,6 +1072,14 @@ series about 26. The corpus comparison sweeps it by segment size (targets
 never the target, as the figure: over the full segments (every one but the
 last, which the corpus' end cuts short) and over all of them. → [ADR 0041](adr/0041-codec-corpus.md),
 [ADR 0040](adr/0040-compacted-segments.md)
+
+**Second look (`SecondLook`, `judge`, `TRANSITIONS`).** The machine both
+`query` followers judge each poll with: FOLLOWING, DOUBTING (a *doubt*)
+and STOPPED (a `problem`), its edges in one table, a look from STOPPED
+refused (`IllegalLook`). Damage is believed on the second look at the
+same place; an OSError is never believed; another log, rewritten bytes
+or a shorter file is believed at once.
+→ `infrastructure/second_look.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
 
 **Seal (`seal_compaction`).** A check before a compaction commits: the `.col`
 ends in `COL_END`, the hash it carries matches what the log wrote and
@@ -850,6 +1114,15 @@ records either way. → [ADR 0025](adr/0025-segments-and-series-catalog.md)
 audited (audit kind 12) before the `.seg` is deleted; at recovery it
 decides which form holds. → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Series cache (`SeriesCache`, `LogFollower`).** `query`'s long-lived
+copy of the WAL's series for charts: the hot tail always in memory
+(`hot_bytes`, outside the budget), older segments in an LRU bounded by
+`--cache-bytes` (`cold_bytes`), followed by a `LogFollower` at O(new
+records) per poll. Answers exactly what a fresh read (`LogSeries`) of the
+same files answers. The fold of the log's changes into the state it
+holds is `application/series_state.py`. → `application/series_cache.py`,
+`infrastructure/series_follower.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
 **Series id (`SeriesId`).** A series' number, given once by its definition
 (`SeriesDefined`); samples carry it instead of their labels. Never reused,
 not even after a drop. → [ADR 0004](adr/0004-series-definitions-and-ids.md)
@@ -859,6 +1132,37 @@ samples, the hot tail's and each series' newest (eviction by position):
 `record` decides which events a command produces, `apply` is the only
 place state changes, live and at recovery alike.
 → [ADR 0004](adr/0004-series-definitions-and-ids.md), [ADR 0042](adr/0042-local-recovery.md)
+
+**Shard.** One WAL and its one writer, `ingest`: the unit that orders
+facts. Every page of the shard explorer is one shard's. Today a shard is
+one *tenant*, one to one; the two words stay apart because a tenant is the
+unit of config and retention, and a shard the unit of the log. → [ADR
+0032](adr/0032-serve-and-query-are-separate-processes.md)
+
+**Shard timeline.** The status page's list of facts that belong to no one
+check or alert: HA leader changes, delivery failing and restored, drops,
+retention, compaction, and configs that change no check. A check's facts
+are on its own page; an episode's in its *episode timeline*. The newest
+page of it is on the status page; `/timeline?before=LSN`, its own page,
+lists it from below an LSN down (`timeline_html.timeline_from`), where a
+failing delivery's banner links once its row left the status page
+(`page_parts.timeline_place`), and an alert's who knows card always (a
+permalink: the log below an LSN never changes).
+→ `application/fragments.py`
+
+**`ShardView`.** The shard as its audit tells it: checks by name (live,
+quarantined, dead), alert *episodes*, deliveries, problems (through
+`Problems` itself) and the shard timeline, each entry with its position in
+`audit.log`. A pure fold of the audit entries applied so far: no clock, no
+file, no store, so a view followed live and one folded at a restart are
+equal. Derived and rebuilt at every start of `query`.
+→ `domain/shard_view.py`, [ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Stale older page.** An older page of the shard timeline
+(`/fragments/timeline?before=N`) whose `before` (carried as `data-before`)
+is no longer what the page's "older facts" button asks for: new rows
+trimmed the live list while it was in flight. The page drops it.
+→ `application/fragments.py` (`timeline_page`), `infrastructure/static/shard.js`
 
 **Single writer.** `ingest` is the only process that writes the WAL. The
 others (`compact`, `deliver`, `audit`, a cold-storage adapter; planned) report
@@ -913,6 +1217,33 @@ exceeds it. A parameter each check states, not an implicit lookback; the
 drop is processed as tenant time advances, so it replays the same, and the
 evidence names it. → [ADR 0044](adr/0044-the-check-language-and-the-config-compiler.md)
 
+**Status board.** What the explorer's pages are: each answers one question
+at first glance (the status page: is anything wrong, and does anyone know?;
+a check's: how is it behaving?; an alert's: why, and who knows?), problems
+first with their impact, every state a colour, an icon and a word, every
+time with its clock. → `application/fragments.py`, `application/pages.py`,
+`application/alert_page.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md)
+
+**Status card (`alert_cards.status`, `data-card="status"`).** The alert page's
+card of the episode's state, as the h1's badges say it, one of its three
+cards (why, status, who knows). Headed "current status" while the episode
+is open (how long it has fired so far), and "status" once it is closed
+(when, how long it lasted, and the closing's evidence line): its state
+will not change again.
+→ `application/alert_cards.py`
+
+**Status page (`fragments.status_page`).** (named Shard page until
+2026-12-15) The explorer's page: open alerts, problems, checks by section,
+the timeline. Server-rendered HTML; its
+sections carry stable ids, and a `delta` event re-sends only the sections
+its entries can change (`delta_fragments`), swapped by htmx out of band,
+new timeline rows prepended. The live timeline holds the newest
+`PAGE_ROWS` (50) rows; a delta deletes, by id (`f-<lsn>-<index>`), the rows it pushes
+out. Rendered at a position its stream starts from (`/events?after=`); its
+own script (`static/shard.js`) moves that URL to each event's id. The
+header counts the open problems. → `application/fragments.py`
+
 **Stream (of the check language, planned).** What an operator produces:
 updates `(key, time, value or none)`, with a key schema and a *clock*.
 Not the `.col` *stream* below, which is a storage term.
@@ -923,11 +1254,24 @@ one zstd frame cut into `COL_RECORD_TARGET`-sized records: RECORDS holds
 every record that isn't samples, FRAME says how to interleave them with
 samples to rebuild the segment. → [ADR 0040](adr/0040-compacted-segments.md)
 
+**Stretched plot (`svg_parts.stretched`, `svg_parts.share`).** The inner SVG
+of a chart or a time strip: the layout's viewBox drawn across the whole
+picture, `preserveAspectRatio="none"`, its strokes non-scaling. It holds
+what lies on the data's axes (rects, lines, the series); every word, icon
+and dot, and whatever is hatched, is in the outer SVG, at the page's size,
+its x a share (%) of the width (an icon's plus an offset in px, so its
+centre stays on its fact). A wider screen draws the picture wider, never
+taller. → `application/svg_parts.py`,
+[gotcha](gotchas.md#an-svg-with-a-viewbox-scales-its-text-with-the-screen)
+
 **Tenant.** One log, one config, one TTL: a data directory and the config
-repo that goes with it. One `ingest` per tenant. Two retention policies mean
-two tenants. Later, not decided: several tenants behind one endpoint, one
-directory each, the tenant chosen at ingestion by an HTTP path or a header
-such as `X-Scope-OrgID`. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
+repo that goes with it. One `ingest` per tenant. Two retention policies
+mean two tenants. A tenant is also the namespace of check names: a check's
+name is unique within its tenant. Today it has exactly one *shard*. Later,
+not decided: several tenants behind one endpoint, one directory each, the
+tenant chosen at ingestion by an HTTP path or a header such as
+`X-Scope-OrgID`.
+→ [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md),
 [ADR 0029](adr/0029-retention-ttl-per-tenant.md)
 
 **Tenant time (planned).** How far a tenant's clock has reached, by facts
@@ -942,6 +1286,19 @@ Tiered retention is a per-tenant option, not the default: raw data kept
 for a replay window of N days, the tiers longer. Past the window what is
 lost is replaying old samples through other rules; the audit log still
 holds every past decision. → [ADR 0019](adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)
+
+**Time strip (`strips.episode_strip`).** An episode's lanes
+under its chart, on the chart's data-time axis: versions (neutral hues,
+hatched when the definition is not recorded), state (OK green, FIRING red,
+FROZEN yellow; PENDING and RESOLVING hatched once their facts exist), and
+events, each the sprite's icon for its kind (*placed* ones over a dashed
+tick). No legend: each segment and each event icon is an image of its own
+(`role="img"`) whose title names its state or its fact. A check's
+*history strip* is by LSN instead. Never colour alone: every segment carries a title with
+its state, its LSN and its clock, and a word or a glyph where one fits; a
+narrower segment, and every row strip's column, says its state in its title
+(a row strip's also in its height). → `application/strips.py`,
+`application/row_strips.py`
 
 **Time-lapse (test).** A scenario test that drives a store through
 simulated days on a fake clock (scrapes, rolls, compactions, retention,
@@ -1041,3 +1398,13 @@ same two forms as a debounce, whose window is `Window` in the code.
 HTTP requests into batches and runs posted items (compaction steps) between
 them. Only it changes the medium. → [ADR 0033](adr/0033-remote-write-ingestion.md),
 [`writer.py`](../gregoreo/infrastructure/writer.py)
+
+**Zone toggle (`page_parts.ZONE_TOGGLE`, `static/zone.js`).** The `local |
+UTC` pair of buttons at the end of every page's header bar: which zone the
+page's times are said in. The server renders every time in UTC, labelled
+(`10:40:00 UTC data`), and the toggle `hidden`; `zone.js` shows it and says
+each time again in the zone chosen, local by default, a local time labelled
+by its offset at that moment (`UTC+01:00`), the other zone in its tooltip.
+The choice is kept in localStorage (`gregoreo.zone`; only `utc` means UTC).
+The chart's axis ticks (`data-said`), its zone line (`data-zone-at`) and
+its point readout follow it. → [ADR 0055](adr/0055-times-in-the-readers-zone.md)

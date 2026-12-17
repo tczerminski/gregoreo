@@ -1,0 +1,4 @@
+# Vendored files are pinned by sha256 (gregoreo/infrastructure/static_files.py):
+# no line-ending conversion may change their bytes.
+gregoreo/infrastructure/static/htmx.min.js -text
+gregoreo/infrastructure/static/sse.js -text

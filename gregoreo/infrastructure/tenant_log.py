@@ -1454,6 +1454,54 @@ class TenantLog:
             raise RuntimeError("recover first")
         return self._first
 
+    def catalog_entries(self) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
+        """Once recover was called: every entry the catalog's generation holds,
+        (LSN, definition or drop), in LSN order, the dropped series' included.
+
+        For a reader that selects series by their labels at an LSN of its own
+        (application/chart.py, `series_selected`): a series dropped and
+        written again has two definitions of the same labels, and an old
+        episode means the first. Not `replay`, which gives only the series
+        alive below the first segment it replays (_below). The catalog keeps
+        a dropped series' definition until its drop's segment is gone
+        (docs/adr/0030), as long as any sample of it is retained. As recovery
+        read it: it may lag the WAL by the last write (the WAL is written
+        first), so a reader adds the replay's own definitions and drops.
+        Ready before the replay is read: the catalog is opened by `recover`
+        itself, so a reader can know which series it wants as it drains.
+        """
+        if self._catalog is None:
+            raise RuntimeError("recover first")
+        return _generation_entries(self._catalog.read())
+
+    def snapshot_of(self, start: int) -> Snapshot:
+        """Once recover was called: retained segment `start`'s snapshot, its whole
+        head decoded; WalCorrupted, naming the segment, if it has none.
+
+        What a reader asks of the oldest retained segment to know what
+        retention deleted: its `last_timestamps` is each series' newest
+        sample time before it (application/chart.py, `lost_up_to`).
+
+        Through `read`, never a second `recover`: a recover resets the file's
+        end until it is read to the end, and a hot-tail segment is read
+        again by `read_series`. A segment a local start skipped is recovered
+        first (_file), strictly, as any first read of it is. A `.col`'s head
+        is its segment's, verbatim, after its COL_HEADER (_read_head), read
+        without expanding the rest.
+        """
+        if self._first is None:
+            raise RuntimeError("recover first")
+        with _in_segment(start):
+            file = self._file(start)
+            records = (
+                itertools.islice(file.read(), 1, None) if start in self._cols else file.read(start)
+            )
+            reader = SegmentReader(records)
+            if not reader.read_head():
+                raise WalCorrupted(f"segment {start} has no complete snapshot")
+            assert reader.snapshot is not None
+            return snapshot_codec.decode(reader.snapshot)
+
     def replay_starts(self) -> list[int]:
         """Once recover was called: the starts of the segments the store's replay
         crosses, oldest first: [H, A] in a local start ([A] with no closed
@@ -1528,7 +1576,7 @@ class TenantLog:
             for lsn in generations:
                 self._medium.delete(catalog_name(lsn))
             return {}
-        header, catalog = _read_generation(lsn, records)
+        header, catalog = read_generation(lsn, records)
         self._log_id = header.log_id
         # The stale older ones too, read only for their header: those are
         # deleted at the end of _replay as well. Only the header, not to the
@@ -2196,38 +2244,51 @@ class TenantLog:
         write: a roll's retention may delete a segment it has yet to reach
         (KeyError); TimeSeriesStore.read_series returns a list for that reason.
         """
+        for start in list(self._files):
+            yield from self.segment_series(start, series_ids, start_ts, end_ts)
+
+    def segment_series(
+        self, start: int, series_ids: Collection[int], start_ts: int, end_ts: int
+    ) -> Iterator[tuple[int, int, float]]:
+        """`read_series` of one retained segment, `start`: (series_id, timestamp,
+        value) by series id, each series in log order; empty when the segment
+        is skipped by its newest time, or the range or the IDs are empty.
+
+        For a reader that picks which segments to read (application/chart.py's
+        adapter: the hot tail it already decoded is not read again, and a
+        segment a snapshot says the series is past is not read at all).
+        """
         wanted = frozenset(series_ids)
         if not wanted or start_ts >= end_ts:
             return
-        for start in list(self._files):
-            # A segment whose newest sample is older than the range, or that
-            # has none, is skipped unread, whatever its form: `_newest` is
-            # kept for retention anyway, and for a `.col` it is its index's
-            # max_ts (see segments()), so this is the index's segment range
-            # without reading the index. Only the upper end: a segment's
-            # oldest sample time is kept nowhere, and a segment after the
-            # range is found by its index (a `.col`, no block decoded) or
-            # scanned (a `.seg`). Options were keeping each segment's oldest
-            # time too (one more int per segment, kept by append and by
-            # recovery, for the hot tail's two scans) or this.
-            newest = self._newest[start]
-            if newest is None or newest < start_ts:
-                continue
-            if start in self._cols:
-                file = self._file(start)
-                index = compacted.read_tail(file.read, file.end)
-                yield from compacted.select(index.blocks, file.read, wanted, start_ts, end_ts)
-                continue
-            found: dict[int, list[tuple[int, float]]] = {}
-            for r in _decode_all(self._logical(start)):
-                event = r.event
-                if isinstance(event, SampleAppended) and event.series_id in wanted:
-                    t = event.sample.timestamp
-                    if start_ts <= t < end_ts:
-                        found.setdefault(event.series_id, []).append((t, event.sample.value))
-            for series_id in sorted(found):
-                for t, value in found[series_id]:
-                    yield series_id, t, value
+        # A segment whose newest sample is older than the range, or that
+        # has none, is skipped unread, whatever its form: `_newest` is
+        # kept for retention anyway, and for a `.col` it is its index's
+        # max_ts (see segments()), so this is the index's segment range
+        # without reading the index. Only the upper end: a segment's
+        # oldest sample time is kept nowhere, and a segment after the
+        # range is found by its index (a `.col`, no block decoded) or
+        # scanned (a `.seg`). Options were keeping each segment's oldest
+        # time too (one more int per segment, kept by append and by
+        # recovery, for the hot tail's two scans) or this.
+        newest = self._newest[start]
+        if newest is None or newest < start_ts:
+            return
+        if start in self._cols:
+            file = self._file(start)
+            index = compacted.read_tail(file.read, file.end)
+            yield from compacted.select(index.blocks, file.read, wanted, start_ts, end_ts)
+            return
+        found: dict[int, list[tuple[int, float]]] = {}
+        for r in _decode_all(self._logical(start)):
+            event = r.event
+            if isinstance(event, SampleAppended) and event.series_id in wanted:
+                t = event.sample.timestamp
+                if start_ts <= t < end_ts:
+                    found.setdefault(event.series_id, []).append((t, event.sample.value))
+        for series_id in sorted(found):
+            for t, value in found[series_id]:
+                yield series_id, t, value
 
     def close(self) -> None:
         for file in self._files.values():
@@ -2529,10 +2590,14 @@ def _stray(lsn: int, entry: SeriesDefined | CatalogDrop) -> WalCorrupted:
     return WalCorrupted(f"catalog holds {kind} the log doesn't (LSN {lsn})")
 
 
-def _read_generation(
+def read_generation(
     lsn: int, records: Sequence[tuple[int, int, bytes]]
 ) -> tuple[CatalogHeader, dict[int, SeriesDefined | CatalogDrop]]:
-    """A complete generation's header and entries, checked (docs/adr/0030).
+    """A complete generation's header and entries, checked (docs/adr/0030):
+    `records` read whole from its header on, its CATALOG_END among them.
+
+    Public for a reader beside the log (series_follower.py), so a generation
+    is decoded and checked by one function whoever reads it.
 
     Its end must count and hash the base records exactly, and its header's
     next ID must be above every ID the base holds. Only the base: entries
@@ -2557,7 +2622,7 @@ def _read_generation(
     for index, (_, rtype, payload) in enumerate(records):
         if index in (0, end):
             continue
-        for entry_lsn, entry in _catalog_entries(rtype, payload):
+        for entry_lsn, entry in catalog_record_entries(rtype, payload):
             if entry_lsn in catalog:
                 raise WalCorrupted(f"catalog defines LSN {entry_lsn} twice")
             catalog[entry_lsn] = entry
@@ -2581,7 +2646,7 @@ def _generation_entries(
             (lsn, entry)
             for _, rtype, payload in rest
             if rtype != RecordType.CATALOG_END
-            for lsn, entry in _catalog_entries(rtype, payload)
+            for lsn, entry in catalog_record_entries(rtype, payload)
         ),
         key=lambda e: e[0],
     )
@@ -2694,8 +2759,12 @@ def _decode_all(records: Iterable[tuple[int, int, bytes]]) -> Iterator[Recorded[
             yield from decode_record(lsn, rtype, payload)
 
 
-def _catalog_entries(rtype: int, payload: bytes) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
-    """The (LSN, event) entries of one catalog record, definitions or a drop."""
+def catalog_record_entries(
+    rtype: int, payload: bytes
+) -> list[tuple[int, SeriesDefined | CatalogDrop]]:
+    """The (LSN, event) entries of one catalog record, definitions or a drop;
+    WalCorrupted for a record of another type or one that doesn't decode.
+    Public for a reader that follows the catalog by offset (series_follower.py)."""
     if rtype == RecordType.CATALOG_DROPS:
         lsn, series_ids = decode_catalog_drops(rtype, payload)
         return [(lsn, CatalogDrop(series_ids))]

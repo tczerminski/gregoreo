@@ -17,29 +17,55 @@
 
 **Alerting you can replay and explain, to people and to agents.**
 
-A typical monitoring stack stores metrics in one system and alerts from
-another, a rule engine that queries the database every N seconds. An alert
-is the result of a stateless query, and nothing records *why* it fired. A
-week later the data and the rules have both changed, and no one can say why
-it did or didn't fire.
+A typical monitoring stack is assembled from independent parts: a database
+for metrics, a rule engine that queries it, and a chain that routes,
+groups, silences and pages, often split between a router and a paging
+service from another vendor, each with its own rules. Each part keeps its
+own state, its own log and its own retention. That costs money and moving
+parts, and the failures live at the seams: an alert lost between two parts
+is in neither part's log. Finding out why something did or didn't fire
+means reading several systems, often owned by different people and
+different companies, and waiting on their answers; a week later the data
+and the rules have changed, and no one can say.
 
-gregoreo is a time-series database in Python that runs the checks inside
-the write path instead. Every check is a materialized view over the stream
-of samples, updated the moment a sample arrives: no timer, no polling. Every
-decision is recorded with the sample that caused it, the version of the
-check and its position in the log; when and to whom it was delivered is a
-fact in the log. Replaying the log rebuilds every decision exactly, and an
-audit log derived from it keeps each one past retention. Recording the
-decisions in the log itself is planned
-([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
+gregoreo is a time-series database in Python that puts the whole chain in
+one system with one log: it runs the checks inside the write path. Every
+check is a materialized view over the stream of samples, updated the
+moment a sample arrives: no timer, no polling. Every decision is recorded
+with the sample that caused it, the version of the check and its position
+in the log; when and to whom it was delivered is a fact in the log.
+Replaying the log rebuilds every decision exactly, and an audit log
+derived from it keeps each one past retention. Recording the decisions in
+the log itself is planned ([ADR
+0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)).
 
 > An alert is a materialized view over metrics, so let the database compute it.
 
-That history is what makes an alert explainable. A person on call, or an AI
-agent working for them, can ask "why did this fire?" or "why did nobody get
-paged?" and get facts to cite, not a guess. An agent with no evidence makes
-one up, so the history is built to be read by agents too: first through a
-planned MCP server that explains alerts, operating the system later.
+That history is what makes an alert explainable, in one place. "Why did
+this fire?" or "why did nobody get paged?" is one command, `gregoreo
+explain`, or one page in the shard explorer, and the answer is facts to
+cite, not a guess. The `query` process answers it from its own
+read-optimized structures in memory, built from the log and checked
+against a fresh read of it: an answer is a lookup, not a scan of the
+history. Building them is the cost, paid once at start, and it grows with
+the history. The shard explorer shows the chain end to end on one page: the
+samples, the check's decision with its position in the log, the group and
+the delivery. Each tool in a typical
+stack shows only its own part, and none shows what never left it, such as
+a decision that was never delivered. The same history is built to be read
+by agents: an agent with no evidence makes one up, so a support bot or an
+on-call agent gets the same facts, through a planned MCP server, and
+operates the system later.
+
+**One log, open to extension.** Everything gregoreo knows is a fact in
+that log, so a new part of the monitoring chain is a plugin that reads it,
+not another system to integrate. This is mostly planned: output adapters
+(notifiers, cold storage) as optional parts named in config
+([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md)),
+process plugins over the log and the audit
+([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md)),
+and sandboxed plugins at a check's decision points. Each one reads the same
+versioned facts, and its work is explained by the same history.
 
 The name comes from the Greek γρηγορέω, "to keep watch". This is an
 experiment and a showcase, not a product: the goal is to measure the idea
@@ -163,6 +189,64 @@ or vmagent with
 Configuration, exit codes, `verify` and the library API:
 [docs/features.md](docs/features.md#operating-it).
 
+## Explain an alert
+
+The quick start's check fired, and nothing was delivered. Ask why, from
+the audit, read-only, with `ingest` still running or not:
+
+```sh
+uv run python -m gregoreo explain cpu_high --data data
+```
+
+```
+check cpu_high (live), audit read to LSN 300
+e3b0c44298fc1c14  {}  opened at LSN 275 by sample, open
+```
+
+Each line is an alert (an *episode*): its group's key, its group, what
+opened it. Explain one, with the config for the check's definition:
+
+```sh
+uv run python -m gregoreo explain cpu_high --data data --config config --group e3b0c44298fc1c14
+```
+
+```
+alert cpu_high{}, opened at LSN 275, open
+identity    cpu_high@b49bfe4c4e84064d
+group key   e3b0c44298fc1c14
+audit       read to LSN 300
+opened      LSN 275, data time 2026-12-14T13:36:22.000Z, by sample cpu{host="a"} = 0.95
+            under cpu_high@b49bfe4c4e84064d: {"type": "threshold", "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
+closed      not yet
+blocked     decisions at LSN 275 wait behind the failing delivery (derived from the fact at LSN 300)
+definitions
+  cpu_high@b49bfe4c4e84064d  {"type": "threshold", "name": "cpu_high", "matcher": {"__name__": "cpu"}, "threshold": 0.9, "debounce": null, "resolve_debounce": null, "max_gap": null}
+facts
+  LSN 275  transition (cause)  data time 2026-12-14T13:36:22.000Z  identity="cpu_high@b49bfe4c4e84064d" from="ok" to="firing" cause="sample" inputs=[{"labels": {"__name__": "cpu", "host": "a"}, "value": 0.95, "timestamp": 1797255382000}] drop=null
+  LSN 300  delivery_failing (cause)  wall time 2026-12-14T13:36:22.162Z  notification={"identity": "cpu_high@b49bfe4c4e84064d", "group": {}, "lsn": 275} error="NotifierUnavailable: no notifier is configured"
+deliveries  none
+pending     recorded from the next release
+```
+
+Every line is a fact from the audit, with its LSN, or a claim derived
+from one that names it ("blocked … derived from the fact at LSN 300").
+`--json` prints the same answer as JSON. The same answers, live in a
+browser, as a status board: the shard's problems first with how many
+alerts they left unnotified, each check's state and history, and per
+alert why it fired, who knows, a chart of the series that decided, and
+the check's machine sample by sample:
+
+```sh
+uv run python -m gregoreo query --data data --config config   # http://127.0.0.1:9091
+```
+
+<!-- SCREENSHOT: the shard explorer's alert page for cpu_high, to be added -->
+
+The page, the API (`/api/shard`, `/api/alerts/…`) and `explain` show one
+answer, built once from the facts, which is the shape a planned MCP server
+will give agents ([ADR 0045](docs/adr/0045-query-process-and-explain.md);
+[docs/features.md](docs/features.md#the-shard-explorer-query-and-explain)).
+
 ## Architecture
 
 One repository, several processes, each with its own job and its own SLA
@@ -175,7 +259,7 @@ rebuilt.
 | `ingest` | writes, runs the checks; the only WAL writer, recording the events other processes report | a command (it also delivers today) |
 | `verify` | reads every retained segment and checks it, read-only, beside `ingest` | a command |
 | `compact` | rewrites closed segments as `.col` | runs in a child of `ingest`; its own process is planned |
-| `query` | dashboards and the Prometheus query API, from its own read-optimized indexes | planned |
+| `query` | the shard explorer: explains alerts from the audit, with charts, as a page, an API and a live stream; later dashboards and the Prometheus query API, from its own read-optimized indexes | a command, read-only beside `ingest` ([ADR 0045](docs/adr/0045-query-process-and-explain.md)); PromQL planned |
 | `downsample` | reads closed `.col`, writes derived tiers (5 min, 1 h) that `query` reads | planned ([ADR 0019](docs/adr/0019-retention-wal-truth-within-retention-history-to-plugins.md#amendment-2026-12-13-downsampling-is-derived-data-on-the-read-side)) |
 | `audit` | copies the WAL's events (no samples) into hash-linked audit chunks | `ingest` writes `audit.log` today; its own process is planned ([ADR 0031](docs/adr/0031-audit-log.md#amendment-2026-12-13-every-event-goes-into-the-wal-the-audit-is-built-by-its-own-process-planned)) |
 | `deliver` | notifiers, routing, later schedules, escalations, acknowledgements; reports wall-clock ticks as facts; the wall clock decides only which facts are written, never inside a check | inside `ingest` today; its own process is planned ([ADR 0032](docs/adr/0032-serve-and-query-are-separate-processes.md#amendment-2026-12-13-ingest-is-the-single-writer-and-the-other-processes-report-events-to-it-planned)) |
@@ -207,16 +291,21 @@ flowchart LR
     ds{{"aggregate closed .col into tiers"}}:::planned --> tiers[derived tiers]:::planned
   end
   wal -.->|closed .col| ds
-  subgraph query [query: dashboards + API, looser SLA, planned process]
+  subgraph query [query: the shard explorer, later dashboards + API, looser SLA]
+    view[ShardView: the audit folded]:::read --> evidence[evidence: why each alert]:::read
+    series[SeriesCache: the WAL's series, for charts]:::read --> evidence
     reader[segment reader]:::planned --> promql[PromQL engine]:::planned
-    explain[MCP: explain an alert]:::planned
+    mcp[MCP: explain an alert]:::planned
   end
+  auditlog -->|read-only, no lock| view
+  wal -->|read-only, no lock| series
   wal -.->|read-only| reader
   tiers -.-> promql
   cold[(cold storage)]:::planned -.-> reader
-  auditlog -.->|read-only| explain
+  evidence --> page([operator: page, API, gregoreo explain]):::actor
+  evidence -.-> mcp
   promql --> grafana([Grafana]):::actor
-  explain --> agent([AI agent]):::actor
+  mcp --> agent([AI agent]):::actor
   classDef event fill:#ff9f43,stroke:#b35900,color:#000
   classDef command fill:#54a0ff,stroke:#1e5fa8,color:#000
   classDef policy fill:#c8a2ff,stroke:#6a3fb0,color:#000
@@ -260,6 +349,10 @@ Each line in detail in [docs/features.md](docs/features.md).
   ([ADR 0042](docs/adr/0042-local-recovery.md)).
 - **Problems as facts**: a quarantined check or a failing delivery shows
   in `GET /status` ([ADR 0038](docs/adr/0038-problems-are-facts.md)).
+- **Explain an alert**: `gregoreo explain` in a terminal, and `gregoreo
+  query`'s page, API and live stream, read-only beside `ingest`: every
+  alert with the facts that decided it and a chart of its series
+  ([ADR 0045](docs/adr/0045-query-process-and-explain.md)).
 
 ## How it is tested
 
@@ -308,7 +401,7 @@ per sample, from committed node_exporter corpora):
   and how to run it.
 - [docs/adr](docs/adr/README.md): why gregoreo is shaped this way, one
   record per decision, with the options not taken.
-- [docs/glossary.md](docs/glossary.md): gregoreo's own terms.
+- [docs/glossary.md](docs/glossary.md): gregoreo's ubiquitous language.
 - [docs/gotchas.md](docs/gotchas.md): behaviour that is deliberate but
   likely to surprise you.
 - [docs/event-storming.md](docs/event-storming.md): the domain model, one

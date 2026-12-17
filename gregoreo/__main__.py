@@ -1,5 +1,7 @@
-"""`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`
-and `python -m gregoreo verify --data <dir> [--config <dir>]`.
+"""`python -m gregoreo ingest --config <dir> --data <dir> [--host 127.0.0.1] [--port 8428]`,
+`python -m gregoreo verify --data <dir> [--config <dir>]`,
+`python -m gregoreo explain <check> --data <dir> [...]` and
+`python -m gregoreo query --data <dir> [--config <dir>] [--host 127.0.0.1] [--port 9091]`.
 
 The process's composition (docs/adr/0039, "`python -m gregoreo ingest`"): the
 tenant's config from `--config` (`load_config`), its log on a `DiskMedium` in
@@ -57,6 +59,48 @@ the codec level only, and the line says so. Exit codes:
 - 70 for any other OSError (EIO), as for `ingest`.
 - 1, with Python's traceback, for anything else, as for `ingest`: a bug,
   whose traceback is what a fix needs.
+
+`explain CHECK --data DIR [--group GROUP [--opened LSN]] [--config DIR] [--json]`
+explains a check's alerts from the audit in `--data` (Explorer, the evidence
+contract in gregoreo/application/evidence.py), read-only and without a
+lock, as `verify` reads: it runs beside `ingest`. Without `--group` it lists
+the check's episodes, newest first, one line each with its group key; with
+`--group` it explains that group's newest episode, or the one that opened
+at `--opened`; GROUP is the key the listing shows or the group's labels
+(`host=a,job=api`, `{host="a"}`). `--json` prints the answer the query API serves (the check,
+or the episode's evidence) instead of text. `--config` gives definitions:
+the answer's `definitions` map has an entry per identity its decisions
+name, the config's definition when the config defines exactly that
+identity, else a note saying it is not recorded. Exit codes:
+- 0, and the answer on stdout.
+- 1 for a check no fact names, or a group or opening LSN with no episode,
+  or an audit with no facts yet (no audit.log at all, or only its header):
+  one line on stderr. A label set with no episode also names the labels
+  the check groups by, every one of which a group gives. Not 2: the
+  arguments are well formed, the audit just holds no such thing (yet).
+- 2 for unusable arguments: a `--group` that is neither a key nor a label set, `--opened`
+  without `--group`, a `--data` that is missing or not a directory, a bad
+  `--config`. One line on stderr.
+- 65 when audit.log can't be followed (damage, another log, a file that
+  shrank): one line on stderr, nothing on stdout, since an answer from the
+  part before the damage could miss what closed an alert.
+- 70 for any other OSError opening the data (EIO), as for `ingest`.
+
+`query --data DIR [--config DIR] [--host 127.0.0.1] [--port 9091]
+[--cache-bytes N]` serves the shard explorer's API and live stream
+(infrastructure/query_http.py) from the audit and the log in `--data`,
+read-only and without a lock, as `explain` and `verify` read: it starts
+whether `ingest` runs or not, and before `ingest` ever wrote. `--config`
+gives definitions, as for `explain`; `--cache-bytes` bounds the decoded
+cold segments the series cache keeps (256 MiB by default). It prints
+`gregoreo listening on HOST:PORT` once bound, as `ingest` does. Exit codes:
+- 0 after SIGTERM or SIGINT.
+- 2 for unusable arguments: a `--data` missing or not a directory, a bad
+  `--config`, a negative `--cache-bytes`, a port that can't be had.
+- 70 for any other OSError opening the data (EIO), as for `ingest`.
+- 1, with Python's traceback, for anything else.
+A damaged audit or log is not an exit: `query` keeps what it folded and
+says why it stopped following in `/api/shard`'s `reader`.
 """
 
 import argparse
@@ -65,16 +109,35 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from http.server import HTTPServer
 from pathlib import Path
 from typing import Any
 
-from gregoreo import LogKeptMoving, LogNotCreated, open_tenant_store, verify_log
+from gregoreo import (
+    LogKeptMoving,
+    LogNotCreated,
+    open_explorer,
+    open_live_shard,
+    open_tenant_store,
+    verify_log,
+)
+from gregoreo import explain_cli as explain_text
 from gregoreo.application.delivery import Refusing
+from gregoreo.application.evidence import check as check_answer
+from gregoreo.application.evidence import evidence
+from gregoreo.application.explorer import Explorer, config_definitions
+from gregoreo.application.fragments import page_renderers
+from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES
+from gregoreo.application.status_json import series_text
 from gregoreo.config import Config, load_config
+from gregoreo.domain.episodes import Episode
+from gregoreo.domain.labels import Labels
+from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium
 from gregoreo.infrastructure.http_ingest import serve
+from gregoreo.infrastructure.query_http import DEFAULT_PORT, serve_query
 from gregoreo.infrastructure.tenant_log import base_of
 from gregoreo.infrastructure.wal import WalCorrupted
 
@@ -113,11 +176,35 @@ def main(
     check = commands.add_parser("verify", help="read the whole log and check it, read-only")
     check.add_argument("--data", required=True, help="the data directory")
     check.add_argument("--config", help="the tenant's config: its checks' sections are checked")
+    why = commands.add_parser("explain", help="explain a check's alerts from the audit, read-only")
+    why.add_argument("check", help="the check's name")
+    why.add_argument(
+        "--group", help='a group: its key, as the listing shows, or labels (host=a or {host="a"})'
+    )
+    why.add_argument("--opened", type=int, help="with --group: the LSN the episode opened at")
+    why.add_argument("--data", required=True, help="the data directory")
+    why.add_argument("--config", help="the tenant's config: definitions of what runs")
+    why.add_argument("--json", action="store_true", help="print the answer as JSON")
+    query = commands.add_parser("query", help="serve the shard explorer's API, read-only")
+    query.add_argument("--data", required=True, help="the data directory")
+    query.add_argument("--config", help="the tenant's config: definitions of what runs")
+    query.add_argument("--host", default="127.0.0.1")
+    query.add_argument("--port", type=int, default=DEFAULT_PORT, help="0 for any free port")
+    query.add_argument(
+        "--cache-bytes",
+        type=_byte_count,
+        default=DEFAULT_CACHE_BYTES,
+        help="decoded cold segments kept in memory, in bytes (default 256 MiB)",
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "verify":
             config = None if args.config is None else Path(args.config)
             print(_verify(Path(args.data), config))
+        elif args.command == "explain":
+            print(_explain(args))
+        elif args.command == "query":
+            _query(args, on_signal)
         else:
             _ingest(Path(args.config), Path(args.data), args.host, args.port, on_signal)
     except _Refused as refusal:
@@ -172,6 +259,150 @@ def _verify(data: Path, config_dir: Path | None) -> str:
     # the tenant's repo, on a host that has only the data), saying nothing
     # (a silent gap), or saying so (this).
     return f"{line}; check sections checked at the codec level only (no --config)"
+
+
+def _explain(args: argparse.Namespace) -> str:
+    """What `explain` prints, or a refusal: 1 for an unknown check or episode,
+    2 for unusable arguments, 65 for an audit that can't be followed, 70 for
+    any other OSError opening the data."""
+    if args.opened is not None and args.group is None:
+        raise _Refused("--opened needs --group: it picks one of a group's episodes")
+    group: tuple[str, Labels | None] | None = None
+    if args.group is not None:
+        try:
+            group = explain_text.parse_group(args.group)
+        except ValueError as error:
+            raise _Refused(str(error)) from None
+    config = None if args.config is None else _config(Path(args.config))
+    data = Path(args.data)
+    try:
+        with open_explorer(data, config) as explorer:
+            # Twice: the follower calls damage only when two reads agree (a
+            # writer's restart can show a passing one; audit_follower.py), so
+            # one read could print a prefix as if it were the whole audit. The
+            # second also takes what `ingest` appended meanwhile. Options were
+            # one read (fast, and damage read as "no more facts"), reading
+            # until nothing is new (it may never end beside a busy `ingest`),
+            # or two.
+            explorer.refresh()
+            explorer.refresh()
+            if explorer.problem is not None:
+                raise _Refused(
+                    f"data directory {data}: audit.log can't be followed: {explorer.problem}",
+                    EXIT_CORRUPTED,
+                )
+            if explorer.view.lsn == -1:
+                # Nothing to explain anywhere, which "no check named ..." would
+                # hide: a data directory `ingest` hasn't started in yet, or one
+                # whose audit holds its header and nothing after it.
+                held = "holds none" if (data / AUDIT).exists() else None
+                where = f"audit.log in {data} {held}" if held else f"no audit.log in {data}"
+                raise _Refused(f"the audit holds no facts yet ({where})", 1)
+            return _answer(explorer, data, args.check, group, args.opened, args.json)
+    except OSError as error:
+        # Opening the medium (missing, not a directory, EACCES: 2), or a
+        # read failing under it (EIO: 70). The follower turns its own read
+        # errors into `problem`, so this is mostly the open.
+        raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+
+
+def _answer(
+    explorer: Explorer,
+    data: Path,
+    name: str,
+    group: tuple[str, Labels | None] | None,
+    opened: int | None,
+    as_json: bool,
+) -> str:
+    view = explorer.view
+    found = check_answer(view, name, explorer.definition)
+    if found is None:
+        raise _Refused(
+            f"no check named {name!r} in the audit of {data} (read to LSN {view.lsn})", 1
+        )
+    if group is None:
+        return explain_text.as_json(found) if as_json else explain_text.listing(found)
+    key, labels = group
+    # Named as it was given: the labels when given as labels, else the key.
+    shown = key if labels is None else series_text(labels)
+    # The newest episode of the group, or the one that opened at --opened.
+    lsns = [e.opening_lsn for e in view.episodes(name) if e.group_key == key]
+    if not lsns:
+        hint = "" if labels is None else _grouping(view.episodes(name))
+        raise _Refused(
+            f"check {name!r} has no episode of group {shown} in the audit of {data}{hint}", 1
+        )
+    lsn = lsns[-1] if opened is None else opened
+    answer = evidence(view, name, key, lsn, explorer.definition)
+    if answer is None:
+        raise _Refused(
+            f"check {name!r} has no episode of group {shown} opened at LSN {opened}"
+            f" in the audit of {data}",
+            1,
+        )
+    return explain_text.as_json(answer) if as_json else explain_text.episode(answer)
+
+
+def _byte_count(text: str) -> int:
+    """`--cache-bytes`: a count of bytes, 0 or more (argparse's error otherwise)."""
+    count = int(text)  # a ValueError is argparse's "invalid _byte_count value"
+    if count < 0:
+        raise argparse.ArgumentTypeError(f"{text} is negative")
+    return count
+
+
+def _query(args: argparse.Namespace, on_signal: Callable[[int, Any], object]) -> None:
+    """Serve the shard in `--data` until a signal; or a refusal before binding."""
+    config = None if args.config is None else _config(Path(args.config))
+    data = Path(args.data)
+    with ExitStack() as opened:
+        try:
+            # The page's cards read the config's thresholds, as its API does;
+            # its open alerts' FIRING ends at the live shard's newest sample,
+            # asked at each render (after `live` is bound: no render runs
+            # before a stream follows it).
+            renderers = page_renderers(config_definitions(config).get, lambda: live.newest())
+            live = opened.enter_context(
+                open_live_shard(data, config, args.cache_bytes, **renderers)
+            )
+        except OSError as error:
+            # Opening the media (missing, not a directory, EACCES: 2) or the
+            # series cache's first fold failing under them (EIO: 70); the
+            # followers turn their own read errors into a problem, not this.
+            raise _Refused(f"data directory {data}: {_reason(error)}", _code(error)) from None
+        bound = False
+
+        def ready(server: HTTPServer) -> None:
+            nonlocal bound
+            bound = True
+            _ready(server, on_signal)
+
+        try:
+            serve_query(live, args.host, args.port, ready)
+        except OSError as error:
+            if bound:
+                raise
+            raise _Refused(f"cannot listen on {args.host}:{args.port}: {_reason(error)}") from None
+
+
+def _grouping(episodes: Sequence[Episode]) -> str:
+    """What a label set must give to name one of the check's groups: every label
+    it groups by (its `independent_by`), `name=` for one a series lacks.
+
+    Learned from the episodes' groups, which hold every grouping label (a
+    missing one as ""): the audit records no definition, and `--config` may
+    be absent or drifted. Each version's labels when versions differ; nothing
+    when the check never fired, as there is no group to learn them from.
+    Options were saying only "no episode" (a reader who wrote `host=a` for a
+    check grouping by host and job is left guessing) or the labels (this).
+    """
+    sets = sorted({tuple(name for name, _ in e.group.pairs) for e in episodes})
+    if not sets:
+        return ""
+    named = " or ".join(", ".join(names) or "none: its one group is {}" for names in sets)
+    return (
+        f"; a group gives every label the check groups by ({named}), name= for one a series lacks"
+    )
 
 
 def _ingest(

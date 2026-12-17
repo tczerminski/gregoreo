@@ -10,16 +10,23 @@ import dataclasses
 import functools
 import hashlib
 import itertools
+import json
 import random
+import re
+import socket
 import struct
+import urllib.parse
 import zlib
 from compression import zstd
 from email.message import Message
 
+import pytest
 import zstandard
 from hypothesis import assume, event, example, given, settings
 from hypothesis import strategies as st
 
+from gregoreo import open_live_shard
+from gregoreo.application.live_shard import event_id, parse_event_id
 from gregoreo.domain import (
     CheckQuarantined,
     ConfigApplied,
@@ -69,10 +76,12 @@ from gregoreo.domain.checks import (
     Samples,
     ThresholdCheck,
 )
+from gregoreo.domain.episodes import group_key
 from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.open_alerts import OpenAlertsState
 from gregoreo.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.explain_cli import parse_group
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.audit_log import (
     AuditKind,
@@ -130,9 +139,11 @@ from gregoreo.infrastructure.event_log import (
 from gregoreo.infrastructure.http_ingest import Refused, TextParser, normalize_labels
 from gregoreo.infrastructure.http_ingest import decode_write_request as decode_request
 from gregoreo.infrastructure.medium import MemoryMedium
+from gregoreo.infrastructure.query_http import Stream, respond
 from gregoreo.infrastructure.remote_write import ProtobufError, TimeSeries
 from gregoreo.infrastructure.remote_write import decode as decode_write_request
 from gregoreo.infrastructure.snappy import SnappyError, decompress
+from gregoreo.infrastructure.status import series_text
 from gregoreo.infrastructure.tenant_log import (
     FRAMING,
     CatalogHeader,
@@ -157,7 +168,9 @@ from gregoreo.infrastructure.wal import (
     encode_record,
     parse_records,
 )
+from tests.explain_store import WALL, A, Receipts, hot
 from tests.rw_reference import encode_write_request
+from tests.stores import open_disk_store
 from tests.test_compacted import (
     LOG,
     _closed_segment,
@@ -168,6 +181,7 @@ from tests.test_compacted import (
     _sample,
     _seal,
 )
+from tests.test_query_http import serving
 
 _LSN = 4096
 _RECORD_TYPES = st.sampled_from(list(RecordType)) | st.integers(0, 255)
@@ -2157,3 +2171,288 @@ def test_a_col_reads_selectively_as_it_expands(col, ids, read_range):
     # Undamaged: the selective read against the whole file's expansion, for
     # any series and range (the damaged files above mostly refuse).
     _selected_exactly_or_refused(col, ids, *read_range)
+
+
+# `gregoreo explain --group`: the one argument the command parses itself.
+
+_HEX = set("0123456789abcdef")
+_LABEL_NAMES = st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,6}", fullmatch=True)
+
+
+@given(
+    st.one_of(
+        st.text(),
+        st.text(alphabet="0123456789abcdefABCDEF \n_+-xX٠", min_size=14, max_size=18),
+        st.text(alphabet='{}=,"\\ \nahost_1', max_size=24),
+    )
+)
+@example("0" * 16)
+@example('{a="\\q"}')
+@example("{")
+@example("}")
+@example('{a="b"}}')
+def test_a_group_argument_parses_exactly_or_is_refused(text):
+    """Any text: a key exactly when it is 16 lowercase ASCII hex characters, a
+    label set whose key is that set's, or ValueError naming the text; never
+    another exception."""
+    try:
+        key, labels = parse_group(text)
+    except ValueError as error:
+        assert repr(text) in str(error)
+        assert not (len(text) == 16 and set(text) <= _HEX)
+    else:
+        if labels is None:
+            assert key == text and len(key) == 16 and set(key) <= _HEX
+        else:
+            assert key == group_key(labels)
+
+
+@given(st.dictionaries(_LABEL_NAMES, st.text(), max_size=4))
+def test_a_group_written_as_prometheus_writes_it_parses_back(pairs):
+    """The braces form round-trips: any labels, any values (quotes, backslashes,
+    newlines, commas, braces), written as /status writes a series."""
+    labels = Labels.of(pairs)
+    assert parse_group(series_text(labels)) == (group_key(labels), labels)
+
+
+# `query`'s URLs: a path and a query string from anyone. Every target is
+# answered 200, 400, 404 or 405, never 500 and never an exception: the
+# parser is the first thing a request meets, and a bug in it would be a 500
+# for a typo. The body is JSON, but for a page: HTML, 200, or a page route's
+# 400 or 404 with a way back (a page's wrong address is a page); never for
+# an API route (the stream route aside).
+
+_ROUTE_WORDS = st.sampled_from(
+    ["", "api", "shard", "checks", "alerts", "timeline", "series", "events", "hot", "cold"]
+    + ["%", "%2F", "%zz", "%C5", "%C5%BC", "+", "ż", "1", "01", "-1", "1-0", "?", "#", "."]
+)
+_PARAM_NAMES = st.sampled_from(
+    ["before", "limit", "check", "group_key", "opening_lsn", "after", "x", "", "%zz", "lim%69t"]
+)
+_PARAM_VALUES = st.one_of(
+    st.integers(-5, 2_000).map(str),
+    st.sampled_from(["", "hot", "%", "%zz", "+", "1-0", "9" * 25, "0123456789abcdef"]),
+    st.text(max_size=8),
+)
+
+
+@pytest.fixture(scope="module")
+def query_live(tmp_path_factory):
+    """A LiveShard over a store with an open alert, folded."""
+    data = tmp_path_factory.mktemp("query") / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with open_live_shard(data, None) as live:
+        live.tick()
+        yield live
+
+
+@st.composite
+def _targets(draw) -> str:
+    """A target shaped like the routes: words, keys and LSNs, odd escapes, params."""
+    segments = draw(st.lists(st.one_of(_ROUTE_WORDS, st.text(max_size=6)), max_size=6))
+    target = draw(st.sampled_from(["/", "", "//"])) + "/".join(segments)
+    if draw(st.booleans()):
+        pairs = draw(st.lists(st.tuples(_PARAM_NAMES, _PARAM_VALUES), max_size=4))
+        target += "?" + "&".join(
+            name + draw(st.sampled_from(["=", "", "=="])) + value for name, value in pairs
+        )
+    return target
+
+
+def _a_page_answer(status: int, target: str, body: bytes) -> None:
+    """An HTML answer: the page (200), or a page route's refusal (400, 404)
+    with a link back to the status page; never an API route's."""
+    assert not target.startswith("/api/"), (target, status)
+    if status != 200:
+        assert status in (400, 404), (target, status)
+        assert re.search(rb'<a\s[^>]*href="/', body), (target, body[:200])
+
+
+# A static file's type by its suffix: the standard media types, written
+# here, not read from the server's table.
+_STATIC_TYPES = {
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+}
+
+
+def _a_static_answer(method: str, status: int, target: str, content_type: str) -> bool:
+    """Whether the answer is one of the page's static files: a GET of a
+    `/static/` path answered 200, of its suffix's type. Neither JSON nor
+    HTML: a favicon is an icon. Any other answer there is not a file and
+    is checked as the API's: another method's 405, a missing file's 404."""
+    path = urllib.parse.urlsplit(target).path
+    suffix = "." + path.rpartition(".")[2]
+    if not (method == "GET" and status == 200 and path.startswith("/static/")):
+        return False
+    assert suffix in _STATIC_TYPES, (target, content_type)
+    assert content_type.split(";")[0] == _STATIC_TYPES[suffix], (target, content_type)
+    return True
+
+
+def _answered_within_the_four(live, method: str, target: str, last_event_id) -> None:
+    answer = respond(live, method, target, last_event_id)
+    if isinstance(answer, Stream):
+        assert method == "GET"
+        return
+    assert answer.status in (200, 400, 404, 405)
+    if answer.content_type.startswith("application/json"):
+        body = json.loads(answer.body)
+        assert ("error" in body) == (answer.status != 200)
+    elif _a_static_answer(method, answer.status, target, answer.content_type):
+        return
+    else:
+        assert answer.content_type.startswith("text/html"), answer.content_type
+        _a_page_answer(answer.status, target, answer.body)
+
+
+@given(st.text(), st.one_of(st.none(), st.text()))
+@example("/api/checks/%", None)
+@example("/api/timeline?limit=99999999999999999999999999", None)
+@example("/events", "1-0\n")
+@example("/checks/", None)  # an empty check name: a page route's 404, HTML
+@example("/static/favicon.ico", None)  # an icon: neither JSON nor HTML
+def test_any_target_is_answered_200_400_404_or_405(query_live, target, last_event_id):
+    _answered_within_the_four(query_live, "GET", target, last_event_id)
+
+
+@given(
+    _targets(),
+    st.sampled_from(["GET", "GET", "GET", "POST", "HEAD", "DELETE"]),
+    st.one_of(
+        st.none(), st.text(max_size=12), st.from_regex(r"[0-9]{1,4}-[0-9]{1,3}", fullmatch=True)
+    ),
+)
+@example("/checks/", "GET", None)
+@example("/static/favicon.ico", "GET", None)
+@example("/static/.svg", "POST", None)  # not GET: a 405, JSON
+@example("/static/missing.svg", "GET", None)  # no such file: a 404, JSON
+def test_any_route_shaped_target_is_answered_200_400_404_or_405(
+    query_live, target, method, last_event_id
+):
+    _answered_within_the_four(query_live, method, target, last_event_id)
+
+
+@given(st.text())
+@example("0-0")
+@example("12-3")
+def test_an_event_id_parses_to_the_position_it_writes_or_is_none(text):
+    position = parse_event_id(text)
+    if position is not None:
+        assert event_id(position) == text
+
+
+# The same through a real socket: any method token and any target, sent as
+# bytes, answered with JSON and a documented status (the stream aside).
+
+_ANSWERED = {200, 400, 404, 405, 414, 431, 505}
+_TOKEN = st.text(
+    alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'*+-.^_`|~",
+    min_size=1,
+    max_size=10,
+)
+_RAW_TARGET = st.one_of(
+    _targets().filter(lambda t: t and t.isascii() and not any(c.isspace() for c in t)),
+    st.text(
+        alphabet=st.characters(min_codepoint=0x21, max_codepoint=0xFF), min_size=1, max_size=40
+    ),
+)
+
+
+@pytest.fixture(scope="module")
+def query_url(tmp_path_factory):
+    """A real `serve_query` over a store with an open alert: its base URL."""
+    data = tmp_path_factory.mktemp("socket") / "data"
+    with open_disk_store(data, [hot()], Receipts(), lambda: WALL) as store:
+        store.append(A, 1_000, 0.95)
+    with serving(data) as (url, _):
+        yield url
+
+
+@settings(max_examples=60, deadline=None)
+@given(_TOKEN, _RAW_TARGET)
+@example("GET", "/checks/")
+@example("GET", "/static/favicon.ico")
+@example("0", "/static/.svg")  # not GET: a 405, JSON
+@example("GET", "/static/missing.svg")  # no such file: a 404, JSON
+def test_any_method_and_target_through_a_socket_is_answered_json(query_url, method, target):
+    parsed = urllib.parse.urlsplit(query_url)
+    request = f"{method} {target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+    with socket.create_connection((parsed.hostname, parsed.port), timeout=10) as connection:
+        connection.sendall(request.encode("latin-1"))
+        answer = b""
+        while b"\r\n\r\n" not in answer and (chunk := connection.recv(65536)):
+            answer += chunk
+        head, _, body = answer.partition(b"\r\n\r\n")
+        lines = head.decode("latin-1").split("\r\n")
+        status = int(lines[0].split()[1])
+        headers = dict(line.split(": ", 1) for line in lines[1:])
+        if headers["Content-Type"].startswith("text/event-stream"):
+            assert (method, status) == ("GET", 200)
+            return
+        while chunk := connection.recv(65536):
+            body += chunk
+    assert status in _ANSWERED
+    if _a_static_answer(method, status, target, headers["Content-Type"]):
+        return
+    if headers["Content-Type"].startswith("text/html"):
+        _a_page_answer(status, target, body)
+        return
+    assert headers["Content-Type"] == "application/json; charset=utf-8"
+    assert ("error" in json.loads(body)) == (status != 200)
+
+
+# The request line's separators: a biased generator of `METHOD target
+# VERSION` lines whose gaps are SP or the other whitespace `str.split()`
+# splits on (HTAB, NBSP and NEL as latin-1 bytes, 0x1c-0x1f, VT, FF), with
+# trailing separators. No line here is a real HTTP/0.9 GET (tests/
+# test_query_http.py, `http_0_9`): every one is refused, and every refusal,
+# a two-word one of HTTP/0.9's shape (`BAD /`) included, goes out with a
+# status line and JSON `{"error"}`, whatever the standard library's patch
+# version leaves in `request_version` (3.14.5 left HTTP/0.9 for `BAD /`,
+# a bare body; 3.14.11 clears it).
+
+_SEPARATOR = st.sampled_from(
+    [" ", " ", " ", "\t", "\xa0", "\x85", "\x1c", "\x1d", "\x1e", "\x1f", "\x0b", "\x0c"]
+)
+"""SP, three times as likely as each other: a line of SPs alone is HTTP/1.x."""
+_GAP = st.lists(_SEPARATOR, min_size=1, max_size=2).map("".join)
+_METHOD = st.sampled_from(["POST", "BAD", "X", "0", "FOO"])
+_LINE_TARGET = st.sampled_from(["/", "/api/shard", "\xa0", "/a"])
+_VERSION = st.sampled_from([None, "HTTP/1.1", "HTTP/1.0", "HTTP/2.0", "HTTP/x", "HTTP/1.x"])
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    _METHOD,
+    _GAP,
+    _LINE_TARGET,
+    _GAP,
+    _VERSION,
+    st.one_of(st.just(""), _GAP),
+)
+@example("GET", " ", "/", "\t", "HTTP/2.0", "")
+@example("GET", " ", "/", "\xa0", "HTTP/2.0", "")
+@example("GET", " ", "/", "\xa0", "HTTP/x", "")
+@example("X", " ", "\xa0", " ", "HTTP/1.1", "")
+@example("BAD", "\t", "/", "", None, "")
+@example("BAD", " ", "/", "", None, " ")
+@example("BAD", " ", "/", "", None, "")
+def test_every_refused_request_line_gets_a_status_line(
+    query_url, method, gap, target, gap2, version, trailing
+):
+    from tests.test_query_http import assert_status_line_and_json, http_0_9, raw_answer
+
+    # GET only in the examples, each refused by its version: a two-word GET is
+    # answered, not refused, and its bare page is HTTP/0.9's success.
+    line = f"{method}{gap}{target}{'' if version is None else gap2 + version}{trailing}"
+    request = (line + "\r\nConnection: close\r\n\r\n").encode("latin-1")
+    assert not http_0_9(request), line
+    two = len(line.split()) == 2 and len(line.split(" ")) == 2
+    event("two words both ways, HTTP/0.9's shape" if two else "other words")
+    for separator in sorted({c for c in line if c.isspace()}):
+        event(f"separator {separator!r}")
+    assert_status_line_and_json(raw_answer(query_url, request))

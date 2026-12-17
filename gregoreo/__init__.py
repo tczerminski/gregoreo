@@ -1,14 +1,24 @@
 import copy
-from collections.abc import Callable, Iterable
+import os
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from gregoreo.application import Notifier, TimeSeriesStore
+from gregoreo.application.chart import Layout, went
+from gregoreo.application.explorer import Explorer
+from gregoreo.application.live_shard import LiveShard
+from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
 from gregoreo.config import Config, Retention
 from gregoreo.domain import Projection
 from gregoreo.domain.checks import MalformedState
 from gregoreo.domain.ha import HaConfig
+from gregoreo.infrastructure.audit_follower import AuditFollower
+from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import Medium, MemoryMedium
-from gregoreo.infrastructure.tenant_log import LogNotCreated, TenantLog
+from gregoreo.infrastructure.series_follower import LogFollower
+from gregoreo.infrastructure.series_log import LogSeries, read_layout
+from gregoreo.infrastructure.tenant_log import LogNotCreated, TenantLog, base_of
 from gregoreo.infrastructure.wal import WalCorrupted
 
 
@@ -136,6 +146,78 @@ def _open(
         raise
 
 
+@contextmanager
+def open_explorer(data: str | os.PathLike, config: Config | None) -> Iterator[Explorer]:
+    """An `Explorer` of the shard in `data`: its audit followed read-only, beside
+    the `ingest` that writes it or without one.
+
+    A read-only `DiskMedium` (no lock, nothing created or synced, as `verify`
+    opens it) under an `AuditFollower`; the medium is closed when the block
+    ends. Nothing is read until the first `refresh`. `data` must be a
+    directory: missing, or not one, raises the OSError a start would (the
+    medium refuses to create one); a directory with no audit.log yet is an
+    empty shard, which the next refresh may fill.
+    """
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        yield Explorer(AuditFollower(medium), config)
+
+
+@contextmanager
+def open_series_log(data: str | os.PathLike) -> Iterator[LogSeries]:
+    """The series of the shard in `data`, read read-only, beside the `ingest` that
+    writes it or without one: what an alert's chart reads through
+    (application/chart.py, `series_window` and `episode_chart`).
+
+    A read-only `DiskMedium`, as `open_explorer` opens it (no lock, nothing
+    created, written or synced), closed when the block ends; each read is a
+    fresh read-only log over it (infrastructure/series_log.py). `data` must
+    be a directory: missing, or not one, raises the OSError a start would.
+    """
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        yield LogSeries(medium)
+
+
+@contextmanager
+def open_series_cache(
+    data: str | os.PathLike, cache_bytes: int = DEFAULT_CACHE_BYTES
+) -> Iterator[SeriesCache]:
+    """The series of the shard in `data`, kept in memory and followed: the
+    `SeriesCache` a `query` process holds (application/series_cache.py), over
+    a `LogFollower` on a read-only `DiskMedium` (no lock, nothing created,
+    written or synced), closed when the block ends.
+
+    Folded once before it is given (the hot tail read whole, as a local start
+    reads it); after that, `poll` folds what was appended. `cache_bytes`
+    bounds the decoded cold segments (`--cache-bytes`). `data` must be a
+    directory, as for `open_series_log`; one with no log yet is an empty
+    shard, which a later poll may fill.
+    """
+    with DiskMedium(data, base_of, read_only=True) as medium:
+        cache = SeriesCache(LogFollower(medium), cache_bytes)
+        cache.poll()
+        yield cache
+
+
+@contextmanager
+def open_live_shard(
+    data: str | os.PathLike,
+    config: Config | None,
+    cache_bytes: int = DEFAULT_CACHE_BYTES,
+    **options,
+) -> Iterator[LiveShard]:
+    """The `LiveShard` a `query` process serves (application/live_shard.py): an
+    `open_explorer` and an `open_series_cache` of `data`, both read-only and
+    without a lock, closed when the block ends.
+
+    The series cache is folded before it is given; the audit is folded by
+    the first `tick`s, a bounded chunk each (live_shard.py says why the two
+    differ). `options` are LiveShard's (`writes_per_poll`, `kept_deltas`,
+    the renderers). `data` must be a directory, as for both.
+    """
+    with open_explorer(data, config) as explorer, open_series_cache(data, cache_bytes) as cache:
+        yield LiveShard(explorer, cache, **options)
+
+
 class LogKeptMoving(Exception):
     """`verify_log` gave up: the log moved under every pass it made, so none of
     them could finish, and none found damage it could pin on the log as it
@@ -259,7 +341,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
             after = _layout(medium)
             first = gone[min(gone)][0]
             if after is not _MOVING:
-                if isinstance(after, _Layout) and _went(gone, after):
+                if isinstance(after, Layout) and went(_forms(gone), after):
                     return report
                 raise WalCorrupted(f"{first}: read, then gone, and no fact says it went")
             # A deletion in progress as the manifest was read again: no
@@ -308,23 +390,12 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
     )
 
 
-def _went(gone: dict[int, tuple[str, bool]], layout: _Layout) -> bool:
-    """Whether the log as it is now (`layout`) explains every file a pass read
-    and then found gone: the segment lies below every segment retained now
-    (retention deletes the oldest, by a RetentionForced), or the pass read
-    its `.seg` and it is listed compacted now (a SegmentCompacted, then the
-    retire).
-
-    Below, not merely unlisted: the active segment is in no manifest, and
-    one removed by hand leaves a log that ends before it, whose manifest
-    doesn't list it either. Options were "not listed" (what this was: such
-    a loss would pass as retention) or this."""
-    listed = dict(layout.entries)
-    oldest = min([*listed, layout.active])
-    return all(
-        start < oldest or (listed.get(start, False) and not read_col)
-        for start, (_, read_col) in gone.items()
-    )
+def _forms(gone: dict[int, tuple[str, bool]]) -> dict[int, bool]:
+    """A pass's `gone` (start to name and form) as `went` takes it: start to
+    whether the pass read the segment's `.col`. `went` (application/chart.py)
+    is the one copy of the rule, which an alert's chart holds its reads to
+    as well."""
+    return {start: read_col for start, (_, read_col) in gone.items()}
 
 
 # A local read that met a file listed and then gone: a deletion in progress,
@@ -332,37 +403,20 @@ def _went(gone: dict[int, tuple[str, bool]], layout: _Layout) -> bool:
 _MOVING = object()
 
 
-@dataclass(frozen=True)
-class _Layout:
-    """The log as a local start reads it now: the manifest's segments (start,
-    compacted), and where the active segment starts (what `_went` measures
-    "below every retained segment" against; a roll changes both, by the
-    entry it adds)."""
-
-    entries: tuple[tuple[int, bool], ...]
-    active: int
-
-
-def _layout(medium: Medium) -> _Layout | object | None:
-    """The log as a local start reads it now (`_Layout`); `_MOVING` if a file
-    went while it read; None if it refuses the log.
+def _layout(medium: Medium) -> Layout | object | None:
+    """The log as a local start reads it now (`Layout`, read_layout); `_MOVING`
+    if a file went while it read; None if it refuses the log.
 
     A local read (the hot tail, every older segment checked by name, form
     and size), not a full one: it is what the facts in the hot tail say, and
     it costs what a start costs, twice per pass at most.
     """
-    log = TenantLog(medium, read_only=True)
     try:
-        for _ in log.recover()[1]:
-            pass
-        entries = tuple((e.start, e.compacted) for e in log.manifest())
-        return _Layout(entries, log.replay_starts()[-1])
+        return read_layout(TenantLog(medium, read_only=True))
     except FileNotFoundError:
         return _MOVING
     except WalCorrupted:
         return None
-    finally:
-        log.close()
 
 
 def _verify_pass(
@@ -396,7 +450,10 @@ __all__ = [
     "Notifier",
     "TimeSeriesStore",
     "VerifyReport",
+    "open_explorer",
     "open_memory_store",
+    "open_series_cache",
+    "open_series_log",
     "open_tenant_store",
     "verify_log",
 ]

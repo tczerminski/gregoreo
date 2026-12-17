@@ -1,9 +1,11 @@
 # 32. Writes and alerting, and queries, are separate processes with separate SLAs
 
-- Status: Accepted (direction; the query process is not built yet);
-  refined by [0040](0040-compacted-segments.md) (the format and read API
-  it will read); amended 2026-12-13: `serve` is now `ingest`, and the
-  split goes down to the data structures (planned)
+- Status: Accepted (direction); refined by
+  [0040](0040-compacted-segments.md) (the format and read API it will
+  read); amended 2026-12-13: `serve` is now `ingest`, and the split goes
+  down to the data structures (planned); amended 2026-12-14: the query
+  process exists, and explains alerts
+  ([0045](0045-query-process-and-explain.md)); PromQL is still planned
 - Date: 2026-12-11
 - Refines: [0020](0020-sharding-kubernetes-native-operator.md) (a shard
   runs two roles), [0022](0022-python-prototype-correctness-first-rust-later.md)
@@ -348,3 +350,38 @@ Options were:
   equals restart" covers all of it. The cost is a local channel (a socket
   or an admin endpoint), and that `ingest` knows the preconditions of the
   others' events.
+
+## Amendment (2026-12-14): the query process exists, and its first job is explaining alerts
+
+ADR [0045](0045-query-process-and-explain.md). `python -m gregoreo query
+--data DIR [--config DIR] [--host 127.0.0.1] [--port 9091]
+[--cache-bytes N]` runs, read-only, beside `ingest`: it opens every file
+with `DiskMedium(..., read_only=True)`, writes nothing, takes no lock, and
+starts whether `ingest` runs or not. Its first job is not PromQL but
+explaining the shard: it folds `audit.log` into a `ShardView` (checks,
+alert episodes, deliveries, problems, a timeline), follows the WAL's
+series in memory for charts (`SeriesCache`), and serves the evidence
+contract as a JSON API, a server-rendered page and a live stream (SSE).
+`gregoreo explain` is the same fold in-process, for a terminal.
+
+What this decision's design said, and what holds now:
+
+- **"The reader is one more projection of the log", "no lock and no
+  request to `ingest`"**: built. Both followers read by offset and believe
+  damage or an `OSError` only on a second look at the same place; a
+  reader that slept past a retention folds the log again from the files.
+- **"It reads through a port"**: built for charts (`SeriesLog`: a
+  selector, an LSN, a window), with the local disk as the first
+  implementation. The PromQL engine, the Prometheus query API and cold
+  storage behind the port are still planned.
+- **The SLA table**: the query side may be stale by a poll (200 ms) and
+  says when it is behind (`reader.caught_up`); a damaged file stops its
+  following, never `ingest`.
+- **Two logs in, derived files out**: `query` reads the audit and the WAL
+  (segments, `.col`, the catalog) and produces only answers. Its memory
+  (the view, the series cache's hot tail and LRU) is derived and rebuilt
+  at every start.
+
+The rest of this ADR's direction (the writer's RAM without samples,
+`compact`, `downsample`, `audit` and `deliver` as processes) is unchanged
+and still planned.

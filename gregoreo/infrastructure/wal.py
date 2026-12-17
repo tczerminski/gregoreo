@@ -372,12 +372,7 @@ class WriteAheadLog:
         except _InvalidRecord as invalid:
             if strict:
                 raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
-            # Every append is synced before the next one starts, so a torn
-            # write is always the last thing in the file. If any valid record
-            # follows the invalid one, this was not a torn write: it is
-            # corruption of acknowledged data, and truncating would lose it.
-            if self._valid_record_after(invalid.lsn, end):
-                raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
+            self._refuse_unless_torn(invalid.lsn, end)
             if not cut:
                 self._torn_at = invalid.lsn
                 return
@@ -462,6 +457,46 @@ class WriteAheadLog:
             yield from self._scan(start, stop)
         except _InvalidRecord as invalid:
             raise WalCorrupted(f"WAL corrupted at LSN {invalid.lsn}") from None
+
+    def follow(self, start: int) -> Iterator[tuple[int, int, bytes]]:
+        """Yield (lsn, rtype, payload) of the records from `start` to the file's end
+        as it is now, for a reader beside the writer; changes nothing.
+
+        `start` is a record's LSN or the end. The records before it are not
+        read, so damage there is not seen: following costs what is new. A torn
+        tail ends it quietly (the writer's write in flight, or a crash the
+        writer's next start will cut); WalCorrupted for a valid record after an
+        invalid one (the verdict `recover` gives) and for a `start` before the
+        base or past the end, which names no record.
+
+        Why a method of its own and not `recover(start=)`: recover sets the
+        write position and unlocks append and read, and a suffix checked is not
+        a file recovered; one handle would then write on the strength of a
+        partial check. A reader holds no write state at all, which is also the
+        shape a port with a reader type separate from the writer wants. The
+        torn-tail rule is the one piece of code both call (_refuse_unless_torn).
+        """
+        self._check_open()
+        end = self._base + self._ops.fstat_size(self._fd)
+        if not self._base <= start <= end:
+            raise WalCorrupted(f"WAL has no record at LSN {start}")
+        try:
+            yield from self._scan(start, end)
+        except _InvalidRecord as invalid:
+            self._refuse_unless_torn(invalid.lsn, end)
+
+    def _refuse_unless_torn(self, lsn: int, end: int) -> None:
+        """WalCorrupted unless the invalid record at `lsn` is a torn tail.
+
+        Every append is synced before the next one starts, so a torn write is
+        always the last thing in the file. If any valid record follows the
+        invalid one, this was not a torn write: it is corruption of
+        acknowledged data, and truncating would lose it. Read by `recover` and
+        `follow` alike: one rule, so a reader and the writer agree on what
+        damage is.
+        """
+        if self._valid_record_after(lsn, end):
+            raise WalCorrupted(f"WAL corrupted at LSN {lsn}") from None
 
     def _valid_record_after(self, lsn: int, end: int) -> bool:
         """Whether any valid record starts after `lsn`.

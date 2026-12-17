@@ -37,7 +37,7 @@ from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import pytest
-from hypothesis import HealthCheck, event, given, settings
+from hypothesis import HealthCheck, event, example, given, settings
 
 from gregoreo.config import Retention
 from gregoreo.infrastructure import compacted
@@ -58,10 +58,12 @@ from tests import builds
 from tests.ingest_process import ROOT, write
 from tests.stores import compact_inline, open_disk_store, read_segment
 from tests.test_compaction_store import (
+    _HOT_DEBOUNCES,
     _SEGMENT_SIZE,
     DEBOUNCES,
     LIMITS,
     LOG,
+    Hour,
     TimeLapse,
     _batch,
     _drawn,
@@ -1246,13 +1248,25 @@ def test_time_lapse_through_the_writer():
     # the writer, or never deleted a segment, would pass while testing
     # neither. Asserted over the run, not per example: a drawn script may
     # scrape nothing, or so little that retention deletes each segment
-    # before a newer one makes it compactable (6 of 40 drawn in a probe
-    # never compacted, 3 never deleted). Options were a floor on what each
-    # hour scrapes (every example then reaches both, but the drawing no
-    # longer reaches the idle and near-idle tenants) or this.
+    # before a newer one makes it compactable. Measured over 100 seeded runs
+    # of 15 examples: 695 of 1500 examples compacted (46%), 1290 deleted
+    # (86%), so a run reaches neither by luck alone with a small but real
+    # chance (about 0.54^15 if the examples were independent), and the fast
+    # gate once failed on "no example compacted". So one example is pinned:
+    # all six hosts every hour, no gap, no drop, a check added at hour 1, no
+    # disk limit; it compacts 19 times and deletes, on every run (Hypothesis
+    # runs explicit examples before the drawn ones). Options were a floor on
+    # what each hour scrapes (every example then reaches both, but the
+    # drawing no longer reaches the idle and near-idle tenants), more
+    # examples (rarer, never gone, and slower) or this.
     reached: list[tuple[int, bool]] = []
 
     @given(hours=hours_drawn(), limit=LIMITS, debounces=DEBOUNCES)
+    @example(
+        hours=[Hour(tuple(range(6)), add_check=i == 1) for i in range(8)],
+        limit=None,
+        debounces=_HOT_DEBOUNCES,
+    )
     @settings(max_examples=15, deadline=None, suppress_health_check=[HealthCheck.too_slow])
     def run(hours, limit, debounces):
         lapse = _drawn(hours, limit, _WriterLapse, debounces)

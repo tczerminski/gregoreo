@@ -21,12 +21,15 @@ testpaths = ["tests"]
 # And the long time-lapses (`-m timelapse`, tests/test_compaction_store.py):
 # minutes of simulated weeks, run nightly; every line they reach the short
 # ones reach too, so the gate needs none of them.
-addopts = '--cov --cov-report=term-missing -m "not containers and not process and not lazyfs and not timelapse"'
+# And the page script's node harness (`-m js`, tests/test_shard_js.py): it
+# needs node, which the gate's environment doesn't have; skipped without it.
+addopts = '--cov --cov-report=term-missing -m "not containers and not process and not lazyfs and not timelapse and not js"'
 markers = [
     "containers: real Prometheus and vmagent in containers (docs/adr/0024, Real senders)",
     "process: starts and kills a real `python -m gregoreo ingest` (tests/test_main.py, test_kill9.py)",
     "lazyfs: power cuts over LazyFS in a Linux container (tests/lazyfs)",
     "timelapse: long time-lapses of compaction and retention (tests/test_compaction_store.py), nightly",
+    "js: the page script under node (tests/test_shard_js.py); skipped where node is absent",
 ]
 
 [tool.coverage.run]
