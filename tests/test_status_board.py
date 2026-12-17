@@ -1113,7 +1113,7 @@ def test_every_event_mark_is_an_icon_at_the_strips_type_size(board):
                 drawn.add(symbol)
             assert drawn == expected, (alert["check"], drawn, expected)
             seen |= drawn
-    assert {"bell-off", "mail", "snowflake"} <= seen, seen
+    assert {"bell-off", "mail", "circle-pause"} <= seen, seen
     banner = one(tree(board.status_html).having("data-problem", "delivery_failing"), "banners")
     assert [symbol_of(u) for u in banner.tagged("use")][:1] == ["bell-off"]
 
@@ -1229,7 +1229,7 @@ def test_overprinting_event_marks_stand_an_icon_apart_in_audit_order(board):
     x1, x2 = (plot_x(t, start, end, CHART_WIDTH) for t in (t1, t2))
     decision = fact_symbol(e["facts"][0])
     w = float(strip.attrs["font-size"])
-    expected = {decision: x1 - w / 2, "mail": x1 + w / 2, "snowflake": x2 - w / 2}
+    expected = {decision: x1 - w / 2, "mail": x1 + w / 2, "circle-pause": x2 - w / 2}
     assert at.keys() == expected.keys(), at
     for symbol, x in expected.items():
         assert abs(at[symbol][0] - x) <= 0.05 and at[symbol][1] == w, (symbol, at[symbol], x)

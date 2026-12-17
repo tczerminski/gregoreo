@@ -965,7 +965,7 @@ def test_an_event_icon_is_centred_on_its_fact_at_every_width(board):  # noqa: F8
             symbol: left + width / 2
             for symbol, left, width, _ in (mark_box(m, scale) for m in event_marks(strip))
         }
-        expected = {decision: x1 * scale, "mail": x1 * scale + w, "snowflake": x2 * scale}
+        expected = {decision: x1 * scale, "mail": x1 * scale + w, "circle-pause": x2 * scale}
         assert centres.keys() == expected.keys(), centres
         for symbol, x in expected.items():
             assert abs(centres[symbol] - x) <= CENTRED, (scale, symbol, centres[symbol], x)
