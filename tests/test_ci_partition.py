@@ -26,9 +26,12 @@ Why a parser of its own and not a YAML library: the tests depend only on
 the standard library, pytest and hypothesis. The workflows use a small,
 regular part of YAML (block mappings and lists, `|` and `>-` scalars, flow
 lists of plain strings, comments), and that is all `_parse` reads.
-Constructs a run's job set depends on and this test does not model (a
-job-level `if:`, a `matrix`, `paths-ignore`) fail the test instead of being
-misread; extend the test with them.
+Constructs a run's job set depends on and this test does not model fail
+the test instead of being misread; extend the test with them. They are: an
+`if:` on a job or a step that runs pytest, `continue-on-error` there (a
+failing replay would pass the run), a `matrix`, `paths-ignore`, and
+`PYTEST_ADDOPTS` in any `env` (workflow, job or step), which changes what
+the command line selects without showing in it.
 """
 
 import functools
@@ -45,15 +48,32 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 REPLAY = "tests/containers/test_codec_corpus.py::test_the_committed_corpora_replay_completely"
 
-# Files whose change must run the replay on a pull request: the codec, the
-# WAL, compaction, the replay's own test and the corpora it replays.
+# Files whose change must run the replay on a pull request: everything it
+# runs through. The replay (bench.corpus_compare.compare) drives the store on
+# a DiskMedium through remote write, so in gregoreo/infrastructure/ it reaches
+# the codec, the WAL (wal, event_log, tenant_log, disk_medium), compaction
+# and the ingest path; in bench/ the corpora, their reader, the remote-write
+# client and the pinned VictoriaMetrics image; in tests/ its own test and the
+# one it imports; and the workflow that runs it. One file of each, so a
+# filter that lists only the codec, the WAL file and compaction fails here.
 REPLAY_PATHS = [
     "gregoreo/infrastructure/column_codec.py",
     "gregoreo/infrastructure/wal.py",
+    "gregoreo/infrastructure/event_log.py",
+    "gregoreo/infrastructure/tenant_log.py",
+    "gregoreo/infrastructure/disk_medium.py",
     "gregoreo/infrastructure/compactor.py",
     "gregoreo/infrastructure/compacted.py",
-    "tests/containers/test_codec_corpus.py",
+    "gregoreo/infrastructure/remote_write.py",
+    "gregoreo/infrastructure/http_ingest.py",
     "bench/corpus/node-15s.jsonl.zst",
+    "bench/corpus.py",
+    "bench/corpus_compare.py",
+    "bench/remote_write_client.py",
+    "bench/images.py",
+    "tests/containers/test_codec_corpus.py",
+    "tests/test_corpus_compare.py",
+    ".github/workflows/corpus-replay.yml",
 ]
 # Files whose change must not: the replay would cost a runner its 16 to 23
 # minutes for a change that cannot move it.
@@ -284,14 +304,26 @@ def _pytest_arguments(command: str) -> list[list[str]]:
 
 def _jobs(workflow: dict) -> dict[str, list[list[str]]]:
     """Each job of `workflow`, with the arguments of each pytest it runs."""
+    assert "PYTEST_ADDOPTS" not in (workflow.get("env") or {}), "PYTEST_ADDOPTS is not modelled"
     jobs = {}
     for name, job in workflow["jobs"].items():
-        runs = [step["run"] for step in job.get("steps") or [] if "run" in step]
-        commands = [arguments for run in runs for arguments in _pytest_arguments(run)]
+        assert "PYTEST_ADDOPTS" not in (job.get("env") or {}), f"job {name}: PYTEST_ADDOPTS"
+        commands = []
+        for step in job.get("steps") or []:
+            assert "PYTEST_ADDOPTS" not in (step.get("env") or {}), f"job {name}: PYTEST_ADDOPTS"
+            found = _pytest_arguments(step.get("run") or "")
+            if found:
+                # Which runs a step runs in is read from `on` alone; a
+                # condition of its own changes the count, and
+                # continue-on-error hides the failure the count is for.
+                assert "if" not in step, f"job {name}: a step-level `if` is not modelled"
+                assert "continue-on-error" not in step, f"job {name}: continue-on-error"
+            commands += found
         if commands:
-            # Which runs a job runs in is read from `on` alone; a condition
-            # of its own, or a matrix that repeats it, would change the count.
+            # The same for the job: a condition, continue-on-error, or a
+            # matrix that repeats it.
             assert "if" not in job, f"job {name}: a job-level `if` is not modelled"
+            assert "continue-on-error" not in job, f"job {name}: continue-on-error"
             assert "matrix" not in (job.get("strategy") or {}), f"job {name}: a matrix"
         jobs[name] = commands
     return jobs
