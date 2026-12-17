@@ -1,13 +1,17 @@
-"""A fact's id on a page: `f-<lsn>-<index>`, its record's LSN and its place
-in that record.
+"""A fact's id on a page: `f-<lsn>-<index>`, its SOURCE_LSN and its place in
+the audit write that holds it (its position's index).
 
-One record may hold several facts: a config change writes the new
+One LSN may hold several facts: a config change writes the new
 definition's `config_applied` and the old one's `check_removed` at one
 LSN. With ids by LSN alone the page held two `id="f-<lsn>"`: invalid HTML,
 a link to that id reached the first only, and the timeline's trim, which
-deletes the rows it pushes out by id, left the second behind. A link to
-"the fact at an LSN" (a banner's, an alert card's) targets its first fact,
-index 0.
+deletes the rows it pushes out by id, left the second behind.
+
+The index counts every entry of the write, a series' lifecycle edges
+(PhaseEntry) included, which are no fact rows. So it is not a fact's place
+among the rows a page shows, and a link to a fact (a banner's, an alert
+card's) names the index its entry has in its write, read here from the file
+where a test needs it.
 
 Expected values come from the boards and entries built here.
 """
@@ -24,13 +28,14 @@ from gregoreo.application.delivery import NotifierUnavailable
 from gregoreo.application.fragments import delta_fragments, page_renderers
 from gregoreo.application.page_parts import PAGE_ROWS
 from gregoreo.domain import CheckQuarantined, DeliveryFailing, SampleAppended
+from gregoreo.domain.audit import CheckQuarantinedEntry
 from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.infrastructure.query_http import respond
 from tests.audit_entries import config, fold, leader
 from tests.board_tools import tree
 from tests.explain_store import TEMP, WALL, A, B, Receipts, Switch, hot, warm
 from tests.page_tools import apply_swaps, shown
-from tests.stores import open_disk_store
+from tests.stores import audit_writes, open_disk_store
 from tests.test_deltas import rows_after
 from tests.test_fragments import folded, page_of
 from tests.test_status_board import board  # noqa: F401  (the module's fixture)
@@ -162,12 +167,13 @@ class HalfBuggy(ThresholdCheck):
 
 def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_path):
     """hot and nanny on one series: 0.95 to 0.98 fire hot, then 0.5 resolves
-    hot and crashes nanny. The batch's audit entry holds three facts: hot's
-    lifecycle edge and then its transition (both at the sample's LSN) first,
-    nanny's quarantine (at its own record's LSN, read here from the WAL)
-    last, at index 2. The quarantine banner links to the quarantine,
-    `/checks/nanny#f-<lsn>-2`, and the nanny page holds that row; a link to
-    index 0 named an id the page does not hold."""
+    hot and crashes nanny. That sample's audit write holds hot's lifecycle
+    edge and then its transition (both at the sample's LSN), and nanny's
+    quarantine (at its own record's LSN, read here from the WAL) last: its
+    index is read back from the file, and is not 0. The quarantine banner
+    links to the quarantine, `/checks/nanny#f-<lsn>-<index>`, and the nanny
+    page holds that row and no row of that LSN at a smaller index: a link
+    to index 0 named an id the page does not hold."""
     data = tmp_path / "data"
     with open_disk_store(data, [hot(), HalfBuggy()], Receipts(), lambda: WALL) as store:
         for i, value in enumerate((0.95, 0.96, 0.97, 0.98)):
@@ -176,6 +182,13 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
         quarantined = next(
             r.lsn for r in store._log.replay(0) if isinstance(r.event, CheckQuarantined)
         )
+    [index] = [
+        i
+        for written in audit_writes(data).values()
+        for i, entry in enumerate(written)
+        if isinstance(entry, CheckQuarantinedEntry)
+    ]
+    assert index > 0, "the quarantine is its write's first entry: nothing to prove"
     with open_live_shard(data, None) as live:
         while live.tick():
             pass
@@ -189,11 +202,13 @@ def test_a_banner_links_to_its_fact_when_the_fact_is_not_its_records_first(tmp_p
         if b.attrs["data-problem"] == "check_quarantined"
     ]
     [href] = [a.attrs["href"] for a in banner.all(lambda n: n.tag == "a" and "act" in n.classes())]
-    assert href == f"/checks/nanny#f-{quarantined}-2", href
+    assert href == f"/checks/nanny#f-{quarantined}-{index}", href
     rows = {n.attrs["id"]: n for n in tree(nanny_page).walk() if "id" in n.attrs}
     fragment = href.partition("#")[2]
     assert fragment in rows, (href, sorted(i for i in rows if i.startswith("f-")))
     assert "quarantine" in rows[fragment].text(), rows[fragment].text()
+    for earlier in range(index):
+        assert f"f-{quarantined}-{earlier}" not in rows, earlier
 
 
 @contextlib.contextmanager

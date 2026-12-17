@@ -18,10 +18,13 @@ from gregoreo.domain import (
     RetentionForced,
     SegmentCompacted,
 )
+from gregoreo.domain.audit import AuditEntry
 from gregoreo.domain.checks.base import MalformedState
 from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.snapshot import ManifestEntry
 from gregoreo.infrastructure import compacted
+from gregoreo.infrastructure.audit_codec import decode_audit_record, decode_write
+from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.event_log import RecordType, hash_record
 from gregoreo.infrastructure.medium import Medium, MemoryMedium, _File
@@ -118,6 +121,31 @@ def events_from(log, lsn: int = 0) -> Iterator[Recorded[DomainEvent]]:
     retained history (`replay(0)`): the catalog's definitions and drops of
     deleted segments, then every segment's events."""
     return (r for r in log.replay(0) if r.lsn >= lsn)
+
+
+def audit_writes(directory: str | os.PathLike) -> dict[int, list[AuditEntry]]:
+    """audit.log in `directory` read back write by write: each write's entries,
+    in order, by the offset of its first record. Through the record framing
+    and the entry codec only, not through a reader of the view's (no
+    follower, no scanner), so a position the view gives can be checked
+    against the file itself."""
+    writes: dict[int, list[AuditEntry]] = {}
+    start, parts = None, []
+    with DiskMedium(directory, read_only=True) as medium:
+        file = medium.open(AUDIT)
+        try:
+            for offset, _, payload in file.follow(0):
+                if offset == 0:
+                    continue  # the header
+                more, part = decode_audit_record(payload)
+                start = offset if start is None else start
+                parts.append(part)
+                if not more:
+                    writes[start] = decode_write(b"".join(parts))
+                    start, parts = None, []
+        finally:
+            file.close()
+    return writes
 
 
 def log_bytes(directory: str | os.PathLike) -> int:
