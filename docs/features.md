@@ -300,7 +300,7 @@ still stores NaN samples; this only concerns checks.
 alert: it fires when its first series fires and resolves when its last
 firing series stops.
 `independent_by: ["cluster"]` makes it one alert per value of the listed
-labels. Explained with marble diagrams in [docs/checks.md](checks.md) (ADR
+labels. Explained with marble diagrams in [gregoreo/facts/docs/checks.md](../gregoreo/facts/docs/checks.md) (ADR
 [0028](adr/0028-a-check-is-one-alert.md)).
 
 **Unique check names.** Decisions identify a check by name, so a second
@@ -657,7 +657,7 @@ import time
 
 from gregoreo import open_tenant_store
 from gregoreo.config import load_config
-from gregoreo.domain import Receipt
+from gregoreo.facts.domain import Receipt
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.tenant_log import base_of
 

@@ -28,8 +28,8 @@ The rules every row keeps:
   whose `cause` is that sample.
 """
 
-from gregoreo.application.status_json import error_text, number
-from gregoreo.domain.audit import (
+from gregoreo.domain.episodes import ClosedBy, Position
+from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
@@ -48,11 +48,11 @@ from gregoreo.domain.audit import (
     TransitionEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks.base import Cause
-from gregoreo.domain.delivery import Delivery
-from gregoreo.domain.episodes import ClosedBy, Position
-from gregoreo.domain.events import QuarantineCause
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.checks.base import Cause
+from gregoreo.facts.domain.delivery import Delivery
+from gregoreo.facts.domain.events import QuarantineCause
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.status_json import error_text, number
 
 type Json = dict[str, object]
 

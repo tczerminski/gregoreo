@@ -11,11 +11,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from gregoreo.domain import DomainEvent, Labels, OutOfOrderSample, Sample
-from gregoreo.domain.audit import DecidingSample
-from gregoreo.domain.checks.decisions import Decision
-from gregoreo.domain.ha import HaBatch
-from gregoreo.domain.registry import RecordBatch
+from gregoreo.facts.domain import DomainEvent, Labels, OutOfOrderSample, Sample
+from gregoreo.facts.domain.audit import DecidingSample
+from gregoreo.facts.domain.checks.decisions import Decision
+from gregoreo.facts.domain.ha import HaBatch
+from gregoreo.ingest.domain.registry import RecordBatch
 
 
 @dataclass(frozen=True)

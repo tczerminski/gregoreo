@@ -11,7 +11,7 @@ import struct
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -29,10 +29,10 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.audit import Audited, AuditEntry
-from gregoreo.domain.ha import HaLeaders
-from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.ha import HaLeaders
+from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.infrastructure.compacted import CompactionFailed

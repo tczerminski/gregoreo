@@ -25,7 +25,7 @@ import pytest
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.application.deciding import DecisionMismatch, Mismatch, mismatched
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     ErrorValue,
@@ -37,8 +37,8 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.audit import CheckQuarantinedEntry, PhaseEntry, TransitionEntry
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.audit import CheckQuarantinedEntry, PhaseEntry, TransitionEntry
+from gregoreo.facts.domain.checks import (
     AlertChanged,
     CheckState,
     Samples,
@@ -46,8 +46,8 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
     ThresholdPhase,
 )
-from gregoreo.domain.checks.batch import CheckBatch
-from gregoreo.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.batch import CheckBatch
+from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog

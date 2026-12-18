@@ -1,15 +1,15 @@
 import struct
 from collections.abc import Mapping
 
-from gregoreo.domain.events import (
+from gregoreo.facts.domain.events import (
     DomainEvent,
     RetentionForced,
     SampleAppended,
     SeriesDefined,
     SeriesDropped,
 )
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.series import (
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.series import (
     OutOfOrderSample,
     Sample,
     SampleConflict,

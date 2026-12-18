@@ -11,8 +11,8 @@ import pytest
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import SegmentCompacted
-from gregoreo.domain.audit import OperatorDropEntry
+from gregoreo.facts.domain import SegmentCompacted
+from gregoreo.facts.domain.audit import OperatorDropEntry
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps

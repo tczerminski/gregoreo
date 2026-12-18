@@ -28,7 +28,7 @@ from bench.poll import PollingEvaluator
 from bench.rules import REFERENCE_CHECK, make_rules
 from bench.runner import Detection, _Recorder, _series, _store, run_poll, run_push
 from bench.workload import Workload
-from gregoreo.domain.checks import CheckState
+from gregoreo.facts.domain.checks import CheckState
 
 N, K, DURATION, SEED, INTERVAL = 300, 1, 30, 11, 5
 TOLERANCE_MS = 20.0

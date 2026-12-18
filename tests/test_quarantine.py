@@ -12,7 +12,7 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -26,8 +26,8 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.audit import CheckQuarantinedEntry
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.audit import CheckQuarantinedEntry
+from gregoreo.facts.domain.checks import (
     AlertTransition,
     CheckRemoved,
     CheckState,
@@ -35,10 +35,10 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
     ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import Window
-from gregoreo.domain.open_alerts import OpenAlerts
-from gregoreo.domain.problems import Problem
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.open_alerts import OpenAlerts
+from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium, SimulatedCrash, _File
 from gregoreo.infrastructure.tenant_log import TenantLog

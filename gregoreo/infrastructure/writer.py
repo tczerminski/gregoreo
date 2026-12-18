@@ -106,7 +106,7 @@ from typing import Any
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.application.store import BatchResult
-from gregoreo.domain.problems import StatusView
+from gregoreo.facts.domain.problems import StatusView
 
 logger = logging.getLogger(__name__)
 

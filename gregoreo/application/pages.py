@@ -62,10 +62,10 @@ from gregoreo.application.page_parts import (
     time_html,
 )
 from gregoreo.application.row_strips import reach, row_strip
-from gregoreo.application.status_json import series_text
 from gregoreo.application.strips import groups, history_spans
 from gregoreo.application.svg import esc
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.status_json import series_text
 
 ROW_STRIP = 240
 """A series row's history strip, in its own units: stretched to its cell's width."""

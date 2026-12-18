@@ -18,8 +18,8 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from gregoreo.config import Config
-from gregoreo.domain.audit import AuditEntry
 from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain.audit import AuditEntry
 
 
 class AuditSource(Protocol):

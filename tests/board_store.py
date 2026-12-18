@@ -37,8 +37,8 @@ import math
 from pathlib import Path
 
 from gregoreo.application.delivery import NotifierUnavailable
-from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.checks.debounce import Duration, Samples
+from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks.debounce import Duration, Samples
 from tests.explain_store import TEMP, WALL, NanBuggy, Receipts, hot, nanny, tenant, warm
 from tests.stores import open_disk_store
 

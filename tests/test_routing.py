@@ -1,6 +1,6 @@
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
     DeliveryRestored,
@@ -9,14 +9,14 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesDefined,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertChanged,
     CheckState,
     SeriesPhaseChanged,
     ThresholdCheck,
     ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.phases import Window
 from tests.stores import disk_events, open_disk_store
 
 FIRING = CheckState.FIRING

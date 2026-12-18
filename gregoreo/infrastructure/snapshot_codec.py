@@ -32,7 +32,7 @@ import struct
 import zlib
 from collections.abc import Callable, Sequence
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     DeliveryFailing,
@@ -41,7 +41,7 @@ from gregoreo.domain import (
     Sample,
     SeriesId,
 )
-from gregoreo.domain.checks.base import (
+from gregoreo.facts.domain.checks.base import (
     CAUSE_CODE,
     CODE_CAUSE,
     CODE_STATE,
@@ -51,8 +51,8 @@ from gregoreo.domain.checks.base import (
     CheckState,
     Notification,
 )
-from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.infrastructure.event_log import (
     RecordType,
     _decode_str,

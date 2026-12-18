@@ -24,9 +24,9 @@ from hypothesis import strategies as st
 from gregoreo import LogKeptMoving, LogNotCreated, VerifyReport, _verify_pass, verify_log
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Config, Retention
-from gregoreo.domain import Delivered, ErrorValue, Labels, SeriesDefined
-from gregoreo.domain.audit import Audited
-from gregoreo.domain.checks import ThresholdCheck
+from gregoreo.facts.domain import Delivered, ErrorValue, Labels, SeriesDefined
+from gregoreo.facts.domain.audit import Audited
+from gregoreo.facts.domain.checks import ThresholdCheck
 from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps

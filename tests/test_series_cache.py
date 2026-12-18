@@ -30,7 +30,7 @@ from gregoreo.application.series_cache import (
     SeriesCache,
 )
 from gregoreo.config import Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Labels,
 )
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
@@ -228,14 +228,14 @@ def test_series_cache_ignores_decisions(data):
     # followed in the active segment, read in a closed `.seg`, and read from
     # a `.col` that holds them in its RECORDS, it answers as a fresh read
     # answers, with exactly the samples written.
-    from gregoreo.domain import Sample, SampleAppended, SeriesDefined, SeriesId
-    from gregoreo.domain.checks import (
+    from gregoreo.facts.domain import Sample, SampleAppended, SeriesDefined, SeriesId
+    from gregoreo.facts.domain.checks import (
         AlertChanged,
         CheckState,
         SeriesPhaseChanged,
         ThresholdPhase,
     )
-    from gregoreo.domain.checks.phases import Window
+    from gregoreo.facts.domain.checks.phases import Window
     from gregoreo.infrastructure.tenant_log import TenantLog
 
     series, version = SeriesId(1_000), "0123456789abcdef"

@@ -61,7 +61,7 @@ from dataclasses import dataclass
 # here too, where it is raised: the store cancels a compaction on it
 # (TimeSeriesStore.compaction_commit), and the application layer imports
 # nothing from infrastructure. See its docstring for the options.
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CompactionFailed,
     DomainEvent,
     Recorded,

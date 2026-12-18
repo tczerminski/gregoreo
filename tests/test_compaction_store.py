@@ -26,7 +26,7 @@ from hypothesis import strategies as st
 
 from gregoreo import open_memory_store, open_tenant_store, verify_log
 from gregoreo.config import Config, Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Labels,
     RetentionForced,
     Sample,
@@ -35,7 +35,7 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertChanged,
     CheckState,
     Debounce,
@@ -45,7 +45,7 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
     ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import (
     AUDIT,

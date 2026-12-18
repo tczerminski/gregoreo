@@ -26,7 +26,7 @@ import pytest
 
 from gregoreo import open_live_shard
 from gregoreo.application.page_parts import PAGE_ROWS
-from gregoreo.domain import SeriesDropped
+from gregoreo.facts.domain import SeriesDropped
 from gregoreo.infrastructure.query_http import respond
 from tests.board_tools import tree
 from tests.explain_store import WALL, Receipts, hot

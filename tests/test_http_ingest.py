@@ -14,8 +14,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from gregoreo import open_memory_store
-from gregoreo.domain import Labels, SeriesDefined
-from gregoreo.domain.checks import CheckState, ThresholdCheck
+from gregoreo.facts.domain import Labels, SeriesDefined
+from gregoreo.facts.domain.checks import CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.http_ingest import (
     MAX_BODY,

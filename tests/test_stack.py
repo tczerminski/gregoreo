@@ -11,7 +11,7 @@ from bench.stack import (
     run_plan,
 )
 from bench.workload import Anomaly, Workload
-from gregoreo.domain.checks import Duration, Samples, ThresholdCheck
+from gregoreo.facts.domain.checks import Duration, Samples, ThresholdCheck
 
 
 def test_threshold_rule_carries_for_and_keep_firing_for_in_seconds():

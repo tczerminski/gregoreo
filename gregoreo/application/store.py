@@ -19,7 +19,7 @@ from gregoreo.application.deciding import (
 )
 from gregoreo.application.delivery import Notifier, Silent, delivery_order, identity_of
 from gregoreo.config import Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     CompactionFailed,
     ConfigApplied,
@@ -43,11 +43,9 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
-    SeriesRegistry,
-    UnknownSeries,
 )
-from gregoreo.domain.audit import DATA_EVENTS, Audited, AuditEntry, DecidingSample
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.audit import DATA_EVENTS, Audited, AuditEntry, DecidingSample
+from gregoreo.facts.domain.checks import (
     AlertChanged,
     AlertTransition,
     Cause,
@@ -58,10 +56,11 @@ from gregoreo.domain.checks import (
     SeriesCheck,
     SeriesPhaseChanged,
 )
-from gregoreo.domain.ha import HaConfig, HaLeaders
-from gregoreo.domain.open_alerts import OpenAlerts
-from gregoreo.domain.problems import Problem, Problems, StatusView
-from gregoreo.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.domain.ha import HaConfig, HaLeaders
+from gregoreo.facts.domain.open_alerts import OpenAlerts
+from gregoreo.facts.domain.problems import Problem, Problems, StatusView
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 
 logger = logging.getLogger(__name__)
 

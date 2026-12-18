@@ -1,7 +1,7 @@
 from typing import Protocol
 
-from gregoreo.domain.events import Recorded
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.events import Recorded
+from gregoreo.facts.domain.labels import Labels
 
 
 class Projection(Protocol):

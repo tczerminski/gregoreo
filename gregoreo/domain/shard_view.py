@@ -60,7 +60,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-from gregoreo.domain.audit import (
+from gregoreo.domain.episodes import ClosedBy, Episode, EpisodeRecord, Held, Position, group_key
+from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
@@ -72,12 +73,11 @@ from gregoreo.domain.audit import (
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.domain.checks.base import Cause, CheckState
-from gregoreo.domain.delivery import Delivered, Delivery
-from gregoreo.domain.episodes import ClosedBy, Episode, EpisodeRecord, Held, Position, group_key
-from gregoreo.domain.events import Recorded
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.problems import Problem, Problems
+from gregoreo.facts.domain.checks.base import Cause, CheckState
+from gregoreo.facts.domain.delivery import Delivered, Delivery
+from gregoreo.facts.domain.events import Recorded
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.problems import Problem, Problems
 
 # Episode, Position and group_key are part of the view's answers: importable
 # from here, where the view is.

@@ -56,7 +56,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 
 from gregoreo.application.chart import LogMoved, LogRefused
 from gregoreo.application.series_feed import Block, Cataloged, Change, Columns, Reset, Rolled
-from gregoreo.domain import SampleAppended, SeriesDefined
+from gregoreo.facts.domain import SampleAppended, SeriesDefined
 from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType, SegmentHeader, decode_record
 from gregoreo.infrastructure.medium import Medium

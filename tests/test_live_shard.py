@@ -27,9 +27,9 @@ from gregoreo.application.live_shard import (
     LiveShard,
 )
 from gregoreo.application.series_cache import SeriesCache
-from gregoreo.domain import DeliveryRestored, Labels
-from gregoreo.domain.audit import Audited
 from gregoreo.domain.episodes import group_key
+from gregoreo.facts.domain import DeliveryRestored, Labels
+from gregoreo.facts.domain.audit import Audited
 from gregoreo.infrastructure.audit_follower import AuditFollower
 from gregoreo.infrastructure.audit_log import AUDIT, AuditLog
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps

@@ -13,11 +13,11 @@ from dataclasses import replace
 import pytest
 
 from gregoreo.application import series_state
-from gregoreo.application.chart import Layout, LogMoved, LogRefused, Selector, series_window
+from gregoreo.application.chart import LogMoved, LogRefused, Selector, series_window
 from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
 from gregoreo.application.series_feed import Block, Cataloged, Reset, Rolled
 from gregoreo.application.single_flight import Flights
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     Labels,
     Recorded,
@@ -29,8 +29,9 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.events import DropReason
-from gregoreo.domain.snapshot import ManifestEntry
+from gregoreo.facts.domain.events import DropReason
+from gregoreo.facts.domain.layout import Layout
+from gregoreo.facts.domain.snapshot import ManifestEntry
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}

@@ -1,5 +1,5 @@
-from gregoreo.domain.delivery import Delivered, Delivery, Receipt
-from gregoreo.domain.events import (
+from gregoreo.facts.domain.delivery import Delivered, Delivery, Receipt
+from gregoreo.facts.domain.events import (
     CheckQuarantined,
     CompactionFailed,
     ConfigApplied,
@@ -18,10 +18,9 @@ from gregoreo.domain.events import (
     SeriesDefined,
     SeriesDropped,
 )
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.projection import Observer, Projection
-from gregoreo.domain.registry import DuplicateSeries, SeriesRegistry, UnknownSeries
-from gregoreo.domain.series import (
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.projection import Observer, Projection
+from gregoreo.facts.domain.series import (
     OutOfOrderSample,
     Sample,
     SampleConflict,
@@ -41,7 +40,6 @@ __all__ = [
     "DeliveryRestored",
     "DomainEvent",
     "DropReason",
-    "DuplicateSeries",
     "ErrorValue",
     "HaConfigApplied",
     "HaLeaderChanged",
@@ -61,8 +59,6 @@ __all__ = [
     "SeriesDefined",
     "SeriesDropped",
     "SeriesId",
-    "SeriesRegistry",
     "TooFarInFuture",
     "TooOld",
-    "UnknownSeries",
 ]

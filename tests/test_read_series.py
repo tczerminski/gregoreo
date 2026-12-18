@@ -26,7 +26,7 @@ from hypothesis import strategies as st
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import Labels, Sample
+from gregoreo.facts.domain import Labels, Sample
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium

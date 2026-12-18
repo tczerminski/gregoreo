@@ -12,8 +12,8 @@ from gregoreo.application.evidence import timeline
 from gregoreo.application.fragments import delta_fragments, problem_count
 from gregoreo.application.page_parts import alert_href, check_href
 from gregoreo.application.timeline_html import timeline_page
-from gregoreo.domain import DeliveryFailing, DeliveryRestored
-from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
+from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
 from tests.audit_entries import (
     DOWN,
     WEB,

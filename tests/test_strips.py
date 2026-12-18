@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from gregoreo.application.evidence import check, evidence
-from gregoreo.application.status_json import iso_time
 from gregoreo.application.strips import (
     episode_strip,
     history_spans,
@@ -20,7 +19,8 @@ from gregoreo.application.strips import (
     when,
 )
 from gregoreo.application.svg import GLYPH_WIDTH
-from gregoreo.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.status_json import iso_time
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant
 from tests.page_tools import segments
 from tests.stores import open_disk_store

@@ -46,7 +46,6 @@ Every segment and marker has a `<title>` with its LSN and its clock.
 from dataclasses import dataclass
 
 from gregoreo.application.page_parts import ICONS, KIND_ICONS, STATE_ICONS
-from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg import (
     BACKGROUND,
     LEAST_SCALE,
@@ -65,6 +64,7 @@ from gregoreo.application.svg import (
     share,
     stretched,
 )
+from gregoreo.facts.domain.status_json import iso_time
 
 LANE = 18
 FONT = 11

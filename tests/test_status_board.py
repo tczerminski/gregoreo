@@ -34,8 +34,8 @@ from gregoreo import open_live_shard
 from gregoreo.application.delivery import NotifierUnavailable
 from gregoreo.application.fragments import delta_fragments
 from gregoreo.application.page_parts import alert_href, check_href
-from gregoreo.domain import DeliveryFailing, DeliveryRestored
-from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored
+from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
 from gregoreo.infrastructure.query_http import ASSETS, respond
 from gregoreo.infrastructure.static_files import COPIED, DIRECTORY, VENDORED
 from tests.audit_entries import DOWN, WEB, config, firing, quarantined, resolved
@@ -2849,7 +2849,7 @@ def test_the_status_card_says_the_episodes_state_now_and_says_the_end_once(board
     the page holds one firing span, in the status card; and of the cards
     that state the episode (all but who knows) only the status card holds
     the closing's time."""
-    from gregoreo.application.status_json import iso_time
+    from gregoreo.facts.domain.status_json import iso_time
 
     seen = {"open": 0, "closed": 0}
     for alert in board.alerts:

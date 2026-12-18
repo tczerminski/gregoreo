@@ -4,7 +4,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -27,10 +27,10 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.checks import CheckState
-from gregoreo.domain.checks.base import CODE_STATE, STATE_CODE
-from gregoreo.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
-from gregoreo.domain.ha import HaConfig
+from gregoreo.facts.domain.checks import CheckState
+from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
+from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.infrastructure import decision_codec
 from gregoreo.infrastructure.wal import HEADER_SIZE, MAX_PAYLOAD_SIZE, WalCorrupted
 

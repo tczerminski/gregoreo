@@ -42,7 +42,7 @@ returns to `ok` on its first sample at or below).
 ## Debounce: a count of samples or a duration
 
 `threshold` is the only check type
-([ADR 0043](adr/0043-one-check-type.md)). It waits before firing
+([ADR 0043](../../../docs/adr/0043-one-check-type.md)). It waits before firing
 (`debounce`) and before resolving (`resolve_debounce`), each in one of two
 forms, or not at all when the key is left out:
 
@@ -73,7 +73,7 @@ section are marble diagrams that a test runs: it feeds the `value:` row to
 a real `ThresholdCheck`, through the same entry point the store uses
 (`SeriesCheck.apply`), and compares what the diagram claims with what the
 check does. A diagram that no longer matches the code fails the build
-(`tests/test_marble_docs.py`, [ADR 0043](adr/0043-one-check-type.md)).
+(`tests/test_marble_docs.py`, [ADR 0043](../../../docs/adr/0043-one-check-type.md)).
 
 ### Reading the marble diagrams
 

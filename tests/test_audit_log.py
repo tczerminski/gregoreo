@@ -13,7 +13,7 @@ import pytest
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -30,7 +30,7 @@ from gregoreo.domain import (
     SeriesId,
     events,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     Audited,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
@@ -48,7 +48,7 @@ from gregoreo.domain.audit import (
     TransitionEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertChanged,
     AlertTransition,
     Cause,
@@ -59,9 +59,9 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
     ThresholdPhase,
 )
-from gregoreo.domain.checks.base import STATE_CODE
-from gregoreo.domain.checks.phases import Window
-from gregoreo.domain.ha import HaConfig
+from gregoreo.facts.domain.checks.base import STATE_CODE
+from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.infrastructure.audit_codec import (
     CHUNK,
     AuditKind,
@@ -701,13 +701,13 @@ def test_a_segment_the_audit_has_not_reached_is_not_deleted():
 
 
 def _defined(t: int) -> list:
-    from gregoreo.domain import SeriesDefined
+    from gregoreo.facts.domain import SeriesDefined
 
     return [SeriesDefined(SeriesId(t), Labels.of(host(str(t))))]
 
 
 def _sampled(t: int) -> list:
-    from gregoreo.domain import Sample, SampleAppended
+    from gregoreo.facts.domain import Sample, SampleAppended
 
     return [SampleAppended(SeriesId(t), Sample(t, 1.0))]
 
@@ -778,7 +778,7 @@ def test_a_second_fact_at_one_lsn_is_refused():
 
 
 def _forced():
-    from gregoreo.domain import RetentionForced
+    from gregoreo.facts.domain import RetentionForced
 
     return RetentionForced(0, 1, "max_disk_bytes", 0)
 
@@ -1245,7 +1245,7 @@ def test_an_ha_change_handed_over_without_its_sample_is_not_encoded():
 
 
 def test_leader_change_reads_on_its_own_in_the_audit():
-    from gregoreo.domain.audit import PhaseEntry
+    from gregoreo.facts.domain.audit import PhaseEntry
 
     # Written by the store: the change at its own LSN, before the sample it
     # let in and what that sample decided; the HA config applied at the
@@ -1369,7 +1369,7 @@ def test_a_log_holding_problem_facts_recovers_with_their_audit_entries():
 
 
 def test_a_segment_compacted_is_audited_whole_and_read_back():
-    from gregoreo.domain import SegmentCompacted
+    from gregoreo.facts.domain import SegmentCompacted
 
     fact = SegmentCompacted(0, 10, bytes(range(32)), 4321)
     entry = encode_entry(Audited(4096, fact))
@@ -1451,7 +1451,7 @@ _DROP_BODY = bytes.fromhex(
 
 def _phase_entry(**changes):
     """The PhaseEntry _SAMPLE_BODY holds at SOURCE_LSN 4096, with `changes`."""
-    from gregoreo.domain.audit import PhaseEntry
+    from gregoreo.facts.domain.audit import PhaseEntry
 
     entry = PhaseEntry(
         lsn=4096,
@@ -1484,7 +1484,7 @@ def _drop_entry(**changes):
 
 
 def test_the_phase_entry_kind_and_fields_are_the_ones_the_spec_fixes():
-    from gregoreo.domain.audit import PhaseEntry
+    from gregoreo.facts.domain.audit import PhaseEntry
 
     # A stored code: changing it would change what an existing audit means.
     assert AuditKind.SERIES_PHASE_CHANGED == 13
@@ -1701,7 +1701,7 @@ OK_PHASE, PENDING_PHASE, FIRING_PHASE = (
 def _sampled_phase(lsn: int, frm, to, value: float):
     """A sample's edge of series WEB of cpu@v1 at `lsn`, time `lsn * 10`; the
     window the table asks for: opened, or no wait (that sample alone)."""
-    from gregoreo.domain.audit import PhaseEntry
+    from gregoreo.facts.domain.audit import PhaseEntry
 
     t = lsn * 10
     sample = DecidingSample(ae.WEB, value)

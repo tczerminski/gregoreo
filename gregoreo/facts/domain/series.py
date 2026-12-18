@@ -2,7 +2,7 @@ from bisect import bisect_left
 from dataclasses import dataclass, field
 from typing import NewType
 
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.labels import Labels
 
 SeriesId = NewType("SeriesId", int)
 

@@ -40,9 +40,9 @@ import pytest
 
 from gregoreo.application.fragments import PAGE_ROWS, delta_fragments
 from gregoreo.application.timeline_html import timeline_page
-from gregoreo.domain import DeliveryFailing, Labels
-from gregoreo.domain.audit import DeliveryFailingEntry
 from gregoreo.domain.episodes import group_key
+from gregoreo.facts.domain import DeliveryFailing, Labels
+from gregoreo.facts.domain.audit import DeliveryFailingEntry
 from tests.audit_entries import DOWN, WEB, config, firing, removed
 from tests.board_tools import Node, as_json, tree
 from tests.page_tools import arrive_older

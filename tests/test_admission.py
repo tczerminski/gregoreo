@@ -17,7 +17,7 @@ Imports of `gregoreo.application.admission` sit inside the helpers, so this
 file collects before the module exists.
 """
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     HaLeaderChanged,
     Labels,
     OutOfOrderSample,
@@ -26,12 +26,12 @@ from gregoreo.domain import (
     SampleConflict,
     SeriesDefined,
     SeriesId,
-    SeriesRegistry,
     TooOld,
 )
-from gregoreo.domain.audit import DecidingSample
-from gregoreo.domain.ha import HaConfig, HaLeaders, MissingClusterLabel, MissingReplicaLabel
+from gregoreo.facts.domain.audit import DecidingSample
+from gregoreo.facts.domain.ha import HaConfig, HaLeaders, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.infrastructure.tenant_log import TenantLog
+from gregoreo.ingest.domain.registry import SeriesRegistry
 
 CPU = {"__name__": "cpu"}
 CPU_A = {"__name__": "cpu", "host": "a"}

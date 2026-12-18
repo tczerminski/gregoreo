@@ -53,11 +53,11 @@ import struct
 from collections.abc import Mapping
 from typing import NoReturn
 
-from gregoreo.domain import SampleAppended, SeriesId
-from gregoreo.domain.checks import AlertChanged, Cause, CheckState, SeriesPhaseChanged
-from gregoreo.domain.checks.base import CODE_STATE, STATE_CODE
-from gregoreo.domain.checks.decisions import Decision
-from gregoreo.domain.checks.phases import CODE_PHASE, PHASE_CODE, PhaseEdge, Window
+from gregoreo.facts.domain import SampleAppended, SeriesId
+from gregoreo.facts.domain.checks import AlertChanged, Cause, CheckState, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.base import CODE_STATE, STATE_CODE
+from gregoreo.facts.domain.checks.decisions import Decision
+from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, PhaseEdge, Window
 from gregoreo.infrastructure.wal import WalCorrupted
 from gregoreo.infrastructure.wire import (
     EntryType,

@@ -5,14 +5,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from gregoreo.application import Notifier, TimeSeriesStore
-from gregoreo.application.chart import Layout, went
 from gregoreo.application.explorer import Explorer
 from gregoreo.application.live_shard import LiveShard
 from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES, SeriesCache
 from gregoreo.config import Config, Retention
-from gregoreo.domain import Projection
-from gregoreo.domain.checks import MalformedState
-from gregoreo.domain.ha import HaConfig
+from gregoreo.facts.domain import Projection
+from gregoreo.facts.domain.checks import MalformedState
+from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.layout import Layout, went
 from gregoreo.infrastructure.audit_follower import AuditFollower
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import Medium, MemoryMedium
@@ -399,7 +399,7 @@ def verify_log(medium: Medium, config: Config | None, *, retries: int = 3) -> Ve
 
 def _forms(gone: dict[int, tuple[str, bool]]) -> dict[int, bool]:
     """A pass's `gone` (start to name and form) as `went` takes it: start to
-    whether the pass read the segment's `.col`. `went` (application/chart.py)
+    whether the pass read the segment's `.col`. `went` (facts/domain/layout.py)
     is the one copy of the rule, which an alert's chart holds its reads to
     as well."""
     return {start: read_col for start, (_, read_col) in gone.items()}

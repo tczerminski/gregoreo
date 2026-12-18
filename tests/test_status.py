@@ -23,7 +23,7 @@ import pytest
 
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
     ErrorValue,
@@ -31,8 +31,8 @@ from gregoreo.domain import (
     QuarantineCause,
     SampleAppended,
 )
-from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.problems import Problem
+from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.problems import Problem
 from gregoreo.infrastructure.http_ingest import PATH, serve
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.status import StatusView, render_status, series_text

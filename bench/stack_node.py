@@ -26,8 +26,8 @@ from bench.rules import REFERENCE_CHECK, Rule, make_rules
 from bench.workload import Workload
 from gregoreo import open_tenant_store
 from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
-from gregoreo.domain.checks import CheckState, Debounce, Duration, ThresholdCheck
-from gregoreo.domain.ha import HaConfig
+from gregoreo.facts.domain.checks import CheckState, Debounce, Duration, ThresholdCheck
+from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.http_ingest import serve

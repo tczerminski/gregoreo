@@ -12,7 +12,7 @@ import pytest
 
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     ConfigApplied,
     Delivered,
     Delivery,
@@ -22,7 +22,7 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     CheckRemoved,
@@ -30,7 +30,7 @@ from gregoreo.domain.checks import (
     Notification,
     ThresholdCheck,
 )
-from gregoreo.domain.open_alerts import OpenAlerts
+from gregoreo.facts.domain.open_alerts import OpenAlerts
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
 from gregoreo.infrastructure.wal import MAX_PAYLOAD_SIZE

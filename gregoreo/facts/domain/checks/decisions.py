@@ -23,16 +23,16 @@ log is `Recorded.lsn`, and the sample that caused it `Recorded.cause`.
 
 from dataclasses import dataclass
 
-from gregoreo.domain.checks.kinds import Cause, CheckState
-from gregoreo.domain.checks.phases import (
+from gregoreo.facts.domain.checks.kinds import Cause, CheckState
+from gregoreo.facts.domain.checks.phases import (
     PhaseEdge,
     ThresholdPhase,
     Window,
     check_window,
     edge_of,
 )
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.series import SeriesId
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.series import SeriesId
 
 __all__ = ["AlertChanged", "Decision", "SeriesPhaseChanged"]
 

@@ -32,8 +32,8 @@ from dataclasses import dataclass
 
 from gregoreo.application.fact_text import CLOCKS, glyph, parts, title, words
 from gregoreo.application.facts import Json
-from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg import esc
+from gregoreo.facts.domain.status_json import iso_time
 
 ICONS = "/static/icons.svg?v=1.91.0"
 """The icon sprite's URL (static/icons.svg, Lucide 1.91.0).

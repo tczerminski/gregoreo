@@ -16,7 +16,7 @@ import pytest
 from bench.memlog import MemoryEventLog
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     HaConfigApplied,
     HaLeaderChanged,
     Labels,
@@ -25,9 +25,9 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesDefined,
 )
-from gregoreo.domain.audit import HaConfigEntry, HaLeaderEntry
-from gregoreo.domain.checks import CheckState, Samples, ThresholdCheck
-from gregoreo.domain.ha import HaConfig, MissingClusterLabel, MissingReplicaLabel
+from gregoreo.facts.domain.audit import HaConfigEntry, HaLeaderEntry
+from gregoreo.facts.domain.checks import CheckState, Samples, ThresholdCheck
+from gregoreo.facts.domain.ha import HaConfig, MissingClusterLabel, MissingReplicaLabel
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.event_log import RecordType, decode_record
 from gregoreo.infrastructure.http_ingest import TextParser, answer, to_samples

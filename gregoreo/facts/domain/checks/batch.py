@@ -20,14 +20,14 @@ them. Both paths decide through the check's one pure step
 
 from typing import TYPE_CHECKING
 
-from gregoreo.domain.checks.decisions import Decision
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.series import Sample, SeriesId
+from gregoreo.facts.domain.checks.decisions import Decision
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.series import Sample, SeriesId
 
 if TYPE_CHECKING:
     # Only for annotations: base.py builds a CheckBatch, so a runtime
     # import of base here would be a cycle.
-    from gregoreo.domain.checks.base import SeriesCheck
+    from gregoreo.facts.domain.checks.base import SeriesCheck
 
 # A key the overlay did not hold before a write, so undo deletes it.
 _ABSENT = object()

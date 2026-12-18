@@ -3,7 +3,7 @@
 The domain model of gregoreo as an event storm: who does what, which
 facts that leaves in the log, and which rules react to those facts. One
 diagram per process, read left to right. The names are the code's names:
-events from `gregoreo/domain/events.py` and `gregoreo/domain/checks/base.py`,
+events from `gregoreo/facts/domain/events.py` and `gregoreo/facts/domain/checks/base.py`,
 commands from `TimeSeriesStore`.
 
 | Colour | Sticky | Here |

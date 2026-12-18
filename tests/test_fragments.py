@@ -29,11 +29,11 @@ from gregoreo.application.fragments import (
 from gregoreo.application.page_parts import fact_row
 from gregoreo.application.pages import check_page, episode_page
 from gregoreo.application.timeline_html import timeline_page, timeline_rows
-from gregoreo.domain import DeliveryFailing, DeliveryRestored, SampleAppended
-from gregoreo.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
-from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.domain.episodes import Position
 from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain import DeliveryFailing, DeliveryRestored, SampleAppended
+from gregoreo.facts.domain.audit import DeliveryFailingEntry, DeliveryRestoredEntry
+from gregoreo.facts.domain.checks import ThresholdCheck
 from tests.audit_entries import DOWN, WEB, config, firing, fold, leader, quarantined, writes
 from tests.board_tools import one, segment_states, strips, tree
 from tests.explain_store import TEMP, WALL, A, B, NanBuggy, Receipts, Switch, hot, nanny, tenant

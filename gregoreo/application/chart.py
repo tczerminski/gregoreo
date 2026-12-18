@@ -71,7 +71,8 @@ Why the log is a protocol here and not a TenantLog: the application layer
 imports nothing from infrastructure. The adapter (infrastructure/
 series_log.py, `LogSeries`) does each pass over a read-only TenantLog and
 translates its errors into the two below; the rule that judges them is
-here, one copy, which `verify_log` shares (`Layout`, `went`).
+one copy, which `verify_log` shares (`Layout`, `went`, in
+gregoreo/facts/domain/layout.py).
 
 Two logs implement it: `LogSeries`, a fresh local start per pass (the
 oracle), and `SeriesCache` (application/series_cache.py), the log kept in
@@ -85,8 +86,9 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from gregoreo.application.facts import Json, labels_object
-from gregoreo.application.status_json import number
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.layout import Layout, went
+from gregoreo.facts.domain.status_json import number
 
 DEFAULT_SPAN_MS = 5 * 60 * 1000
 """How far a chart reaches before an opening whose debounce has no span in
@@ -95,17 +97,6 @@ time, and past a closing: 5 minutes, enough to see the series cross."""
 RETRIES = 3
 """Passes before a read the log keeps moving under is answered with a note,
 as `verify_log`'s default."""
-
-
-@dataclass(frozen=True)
-class Layout:
-    """The log as a local start reads it now: its manifest, each closed segment
-    retained as (start, compacted), oldest first, and where the active
-    segment starts (what "below every retained segment" is measured
-    against; a roll changes both, by the entry it adds)."""
-
-    entries: tuple[tuple[int, bool], ...]
-    active: int
 
 
 class LogMoved(Exception):
@@ -191,26 +182,6 @@ class SeriesLog(Protocol):
         (`series_selected`), and, when there is one, its samples with
         start <= timestamp < end; LogMoved or LogRefused."""
         ...
-
-
-def went(gone: Mapping[int, bool], layout: Layout) -> bool:
-    """Whether the log as it is now (`layout`) explains every segment a pass
-    read and then found gone (start to whether it read the `.col`): it lies
-    below every segment retained now (retention deletes the oldest, by a
-    RetentionForced), or the pass read its `.seg` and it is listed compacted
-    now (a SegmentCompacted, then the retire).
-
-    Below, not merely unlisted: the active segment is in no manifest, and
-    one removed by hand leaves a log that ends before it, whose manifest
-    doesn't list it either. Options were "not listed" (such a loss would
-    pass as retention) or this. `verify_log` holds its passes to it too.
-    """
-    listed = dict(layout.entries)
-    oldest = min([*listed, layout.active])
-    return all(
-        start < oldest or (listed.get(start, False) and not read_col)
-        for start, read_col in gone.items()
-    )
 
 
 def series_selected(

@@ -38,7 +38,7 @@ had) or both under one record (the audit would then age out with it).
 
 from collections.abc import Callable, Iterator, Sequence
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -51,7 +51,7 @@ from gregoreo.domain import (
     SegmentCompacted,
     SeriesDropped,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     DATA_EVENTS,
     Audited,
     AuditEntry,
@@ -71,12 +71,12 @@ from gregoreo.domain.audit import (
     TransitionEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks.base import (
+from gregoreo.facts.domain.checks.base import (
     AlertTransition,
     Cause,
     CheckRemoved,
 )
-from gregoreo.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 from gregoreo.infrastructure.audit_codec import (
     decode_audit_header,
     encode_audit_header,

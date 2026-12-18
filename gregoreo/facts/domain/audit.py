@@ -18,10 +18,10 @@ delivers them: per check identity, its series' lifecycle edges
 import math
 from dataclasses import dataclass, field
 
-from gregoreo.domain.checks.base import AlertTransition, Cause, CheckRemoved, CheckState
-from gregoreo.domain.checks.phases import ThresholdPhase, Window, check_window, edge_of
-from gregoreo.domain.delivery import Delivered
-from gregoreo.domain.events import (
+from gregoreo.facts.domain.checks.base import AlertTransition, Cause, CheckRemoved, CheckState
+from gregoreo.facts.domain.checks.phases import ThresholdPhase, Window, check_window, edge_of
+from gregoreo.facts.domain.delivery import Delivered
+from gregoreo.facts.domain.events import (
     CheckQuarantined,
     ConfigApplied,
     DeliveryFailing,
@@ -36,8 +36,8 @@ from gregoreo.domain.events import (
     SeriesDefined,
     SeriesDropped,
 )
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.series import SeriesId
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.series import SeriesId
 
 # Raw data: what the audit leaves out. Everything else is in, by default.
 #

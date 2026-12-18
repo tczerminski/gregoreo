@@ -132,10 +132,10 @@ from gregoreo.application.evidence import evidence
 from gregoreo.application.explorer import Explorer, config_definitions
 from gregoreo.application.fragments import page_renderers
 from gregoreo.application.series_cache import DEFAULT_CACHE_BYTES
-from gregoreo.application.status_json import series_text
 from gregoreo.config import Config, load_config
 from gregoreo.domain.episodes import Episode
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.status_json import series_text
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium

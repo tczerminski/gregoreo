@@ -25,8 +25,8 @@ alike.
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from gregoreo.domain.events import HaConfigApplied, HaLeaderChanged
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.events import HaConfigApplied, HaLeaderChanged
+from gregoreo.facts.domain.labels import Labels
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,7 +170,7 @@ class HaBatch:
     A batch is written as a whole before anything is applied, so a decision
     must already see the earlier decisions of its batch: a leader elected by
     its first sample, a `last_seen` moved by its second. They are kept here,
-    on the side, as RecordBatch keeps definitions (domain/registry.py).
+    on the side, as RecordBatch keeps definitions (ingest/domain/registry.py).
     """
 
     def __init__(self, leaders: HaLeaders) -> None:

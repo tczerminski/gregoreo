@@ -18,12 +18,19 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from gregoreo.domain import Labels, Projection, Recorded, SampleAppended, SeriesDefined, SeriesId
-from gregoreo.domain.audit import Audited, DecidingSample
-from gregoreo.domain.checks import AlertTransition, Cause, Check, CheckRemoved, Notification
-from gregoreo.domain.checks.batch import CheckBatch
-from gregoreo.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
-from gregoreo.domain.events import DomainEvent, ErrorValue, SeriesDropped
+from gregoreo.facts.domain import (
+    Labels,
+    Projection,
+    Recorded,
+    SampleAppended,
+    SeriesDefined,
+    SeriesId,
+)
+from gregoreo.facts.domain.audit import Audited, DecidingSample
+from gregoreo.facts.domain.checks import AlertTransition, Cause, Check, CheckRemoved, Notification
+from gregoreo.facts.domain.checks.batch import CheckBatch
+from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.facts.domain.events import DomainEvent, ErrorValue, SeriesDropped
 
 
 class Deciding:

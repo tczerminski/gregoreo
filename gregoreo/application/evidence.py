@@ -82,8 +82,9 @@ from gregoreo.application.facts import (
     transition_clock,
 )
 from gregoreo.application.facts import identity as identity_of
-from gregoreo.application.status_json import problem_object
-from gregoreo.domain.audit import (
+from gregoreo.domain.episodes import Episode, Position
+from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
@@ -93,9 +94,8 @@ from gregoreo.domain.audit import (
     HaLeaderEntry,
     TransitionEntry,
 )
-from gregoreo.domain.episodes import Episode, Position
-from gregoreo.domain.problems import Problem
-from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain.problems import Problem
+from gregoreo.facts.domain.status_json import problem_object
 
 PENDING = "recorded from the next release"
 """What `pending` says, in every answer: no fact records a series that is over

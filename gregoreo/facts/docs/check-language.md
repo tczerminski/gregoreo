@@ -3659,7 +3659,7 @@ the canonical form (Sections 7.5 and 7.6).
   },
   "message": "a window of increase holds at least 2 samples, not 1",
   "hint": "one point has no growth to measure; use 2 or more",
-  "reference": "docs/check-language.md#94-increase-and-rate"
+  "reference": "gregoreo/facts/docs/check-language.md#94-increase-and-rate"
 }
 ```
 
@@ -5620,7 +5620,7 @@ Rules for a new entry:
 
 This document is the input to the tests of every implementation of the
 language. The **conformance corpus** is extracted from this file,
-`docs/check-language.md`, by a program (the extractor); it is not a
+`gregoreo/facts/docs/check-language.md`, by a program (the extractor); it is not a
 second copy kept beside it.
 
 The corpus tests three things. The evaluation of a config over events
@@ -5974,7 +5974,7 @@ or a changed fence cannot make the corpus quietly empty.
 
 The `marble` blocks of this file are collected today by the
 repository's marble test, which runs every `marble` block under
-`docs/`. The `marble` blocks of `docs/checks.md` are run by the same
+`docs/`. The `marble` blocks of `gregoreo/facts/docs/checks.md` are run by the same
 test and are cases of `phase-machine` too; they predate case ids, and
 are named by file and line until they are given ids.
 

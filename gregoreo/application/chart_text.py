@@ -6,8 +6,8 @@ limit: the chart draws, this places its words.
 
 from collections.abc import Callable, Sequence
 
-from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg_parts import MUTED, esc, share
+from gregoreo.facts.domain.status_json import iso_time
 
 LEAST_SCALE = 672 / 800
 """The least a picture is stretched, its width shown over its own: a wide one's

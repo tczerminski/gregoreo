@@ -13,8 +13,8 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from gregoreo.domain import HaConfigApplied, HaLeaderChanged, Labels
-from gregoreo.domain.ha import (
+from gregoreo.facts.domain import HaConfigApplied, HaLeaderChanged, Labels
+from gregoreo.facts.domain.ha import (
     HaConfig,
     HaLeaders,
     MissingClusterLabel,

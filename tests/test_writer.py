@@ -31,9 +31,9 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 import gregoreo.infrastructure.wal as wal_module
 from gregoreo import open_memory_store
 from gregoreo.application.store import BatchResult
-from gregoreo.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
-from gregoreo.domain.checks import Samples, ThresholdCheck
-from gregoreo.domain.ha import HaConfig
+from gregoreo.facts.domain import HaConfigApplied, HaLeaderChanged, SampleAppended, SeriesDefined
+from gregoreo.facts.domain.checks import Samples, ThresholdCheck
+from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.infrastructure.http_ingest import PATH, TextParser, _Server, handler, serve
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.writer import (

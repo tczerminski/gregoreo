@@ -14,7 +14,7 @@ import pytest
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import load_config
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     Labels,
     Receipt,
@@ -24,7 +24,7 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     CheckRemoved,

@@ -2,22 +2,22 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.series import Sample, SeriesId
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.series import Sample, SeriesId
 
 if TYPE_CHECKING:
     # Only for the alias, as Delivered below: a check's decisions are domain
     # events recorded in their sample's WAL record (docs/adr/0049), and
     # checks/base.py imports this module, so a run-time import is a cycle.
-    from gregoreo.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
+    from gregoreo.facts.domain.checks.decisions import AlertChanged, SeriesPhaseChanged
 
     # Only for the alias: Delivered refers to check states, and checks
     # import this module. A `type` alias is evaluated lazily, so this is enough.
-    from gregoreo.domain.delivery import Delivered
+    from gregoreo.facts.domain.delivery import Delivered
 
     # Only for HaConfigApplied's annotation, which Python 3.14 evaluates
-    # lazily too: domain/ha.py imports the HA events from here.
-    from gregoreo.domain.ha import HaConfig
+    # lazily too: facts/domain/ha.py imports the HA events from here.
+    from gregoreo.facts.domain.ha import HaConfig
 
 
 @dataclass(frozen=True, slots=True)

@@ -14,9 +14,9 @@ import.
 import math
 from datetime import UTC, datetime
 
-from gregoreo.domain.events import ErrorValue
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.problems import Problem
+from gregoreo.facts.domain.events import ErrorValue
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.problems import Problem
 
 
 def problem_object(problem: Problem) -> dict[str, object]:

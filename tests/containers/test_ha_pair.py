@@ -13,9 +13,9 @@ election is known: `p0` leads until it stops.
 
 import pytest
 
-from gregoreo.domain import HaLeaderChanged
-from gregoreo.domain.checks import CheckState
-from gregoreo.domain.delivery import Delivered
+from gregoreo.facts.domain import HaLeaderChanged
+from gregoreo.facts.domain.checks import CheckState
+from gregoreo.facts.domain.delivery import Delivered
 from tests.containers.conftest import (
     JOB,
     Gregoreo,

@@ -4,7 +4,7 @@ from collections import Counter
 import pytest
 
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Labels,
     OutOfOrderSample,
     Recorded,

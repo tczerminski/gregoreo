@@ -346,7 +346,7 @@ Each line in detail in [docs/features.md](docs/features.md).
   a duration in data time, never the wall clock
   ([ADR 0043](docs/adr/0043-one-check-type.md),
   [0005](docs/adr/0005-data-time-in-checks.md),
-  [docs/checks.md](docs/checks.md)). Rates, aggregation across series and
+  [gregoreo/facts/docs/checks.md](gregoreo/facts/docs/checks.md)). Rates, aggregation across series and
   absence are planned as a check language
   ([ADR 0044](docs/adr/0044-the-check-language-and-the-config-compiler.md)).
 - **HA pairs of scrapers**: one leader per cluster, failover in data time

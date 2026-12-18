@@ -74,8 +74,8 @@ from hypothesis import strategies as st
 from gregoreo.application.fragments import delta_fragments
 from gregoreo.application.pages import CHART_HEIGHT, CHART_WIDTH, PHONE_HEIGHT, PHONE_WIDTH
 from gregoreo.application.svg import chart_svg
-from gregoreo.domain import DeliveryFailing
-from gregoreo.domain.audit import DeliveryFailingEntry
+from gregoreo.facts.domain import DeliveryFailing
+from gregoreo.facts.domain.audit import DeliveryFailingEntry
 from gregoreo.infrastructure.query_http import ASSETS
 from gregoreo.infrastructure.static_files import DIRECTORY, FILES
 from tests.audit_entries import DOWN, WEB, config, firing

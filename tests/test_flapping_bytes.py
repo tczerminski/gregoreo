@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.domain import SampleAppended
-from gregoreo.domain.checks import Samples, SeriesPhaseChanged, ThresholdCheck
-from gregoreo.domain.checks.phases import PhaseEdge
+from gregoreo.facts.domain import SampleAppended
+from gregoreo.facts.domain.checks import Samples, SeriesPhaseChanged, ThresholdCheck
+from gregoreo.facts.domain.checks.phases import PhaseEdge
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import MemoryMedium

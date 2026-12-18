@@ -76,7 +76,9 @@ from gregoreo.application.timeline_html import (
     timeline_page,
     timeline_section,
 )
-from gregoreo.domain.audit import (
+from gregoreo.domain.episodes import Position, group_key
+from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
@@ -86,9 +88,7 @@ from gregoreo.domain.audit import (
     DeliveryRestoredEntry,
     TransitionEntry,
 )
-from gregoreo.domain.episodes import Position, group_key
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain.labels import Labels
 
 __all__ = [
     "PAGE_ROWS",

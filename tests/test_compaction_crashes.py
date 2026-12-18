@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 import pytest
 
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import SegmentCompacted
+from gregoreo.facts.domain import SegmentCompacted
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.event_log import Recorded, RecordType

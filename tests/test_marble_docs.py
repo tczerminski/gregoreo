@@ -1,4 +1,4 @@
-"""Every ```marble block in docs/**/*.md is run against the real check.
+"""Every ```marble block in docs/ and gregoreo/*/docs/ is run against the real check.
 
 A diagram in the docs is a claim about the code. Written by hand it drifts
 the first time the code changes; run by a test it can't. So this collects
@@ -19,7 +19,10 @@ import pytest
 
 from tests.marble import verify
 
-DOCS = Path(__file__).resolve().parent.parent / "docs"
+ROOT = Path(__file__).resolve().parent.parent
+DOCS = ROOT / "docs"
+DOC_ROOTS = [DOCS, *sorted(ROOT.glob("gregoreo/*/docs"))]
+CHECKS_MD = ROOT / "gregoreo" / "facts" / "docs" / "checks.md"
 _OPEN = re.compile(r"^ {0,3}```marble\s*$")
 _CLOSE = re.compile(r"^ {0,3}```\s*$")
 
@@ -43,20 +46,21 @@ def blocks(path: Path) -> list[tuple[int, str]]:
 
 
 DIAGRAMS = [
-    pytest.param(path, line, text, id=f"{path.relative_to(DOCS)}:{line}")
-    for path in sorted(DOCS.rglob("*.md"))
+    pytest.param(path, line, text, id=f"{path.relative_to(root)}:{line}")
+    for root in DOC_ROOTS
+    for path in sorted(root.rglob("*.md"))
     for line, text in blocks(path)
 ]
 
 
 @pytest.mark.parametrize(("path", "line", "text"), DIAGRAMS)
 def test_the_diagram_is_what_the_check_does(path: Path, line: int, text: str) -> None:
-    verify(text, origin=str(path.relative_to(DOCS.parent)), first_line=line)
+    verify(text, origin=str(path.relative_to(ROOT)), first_line=line)
 
 
 def test_the_threshold_check_is_drawn_in_docs_checks_md() -> None:
-    # Seven diagrams, one per rule of the phase machine (docs/checks.md).
-    assert len(blocks(DOCS / "checks.md")) >= 7
+    # Seven diagrams, one per rule of the phase machine (gregoreo/facts/docs/checks.md).
+    assert len(blocks(CHECKS_MD)) >= 7
 
 
 def test_the_collector_finds_blocks_and_their_first_row(tmp_path: Path) -> None:

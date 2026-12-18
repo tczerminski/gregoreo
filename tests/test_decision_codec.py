@@ -27,15 +27,15 @@ from hypothesis import event, find, given, settings
 from hypothesis import strategies as st
 from hypothesis.errors import NoSuchExample
 
-from gregoreo.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain import Labels, Recorded, Sample, SampleAppended, SeriesDefined, SeriesId
+from gregoreo.facts.domain.checks import (
     AlertChanged,
     Cause,
     CheckState,
     SeriesPhaseChanged,
     ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.phases import Window
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_events
 from gregoreo.infrastructure.wal import HEADER_SIZE, WalCorrupted
 from tests.hypothesis_profiles import examples

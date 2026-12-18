@@ -2,11 +2,11 @@
 
 from dataclasses import dataclass, field
 
-from gregoreo.domain.checks.base import Notification
-from gregoreo.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailing, Recorded
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.series import Sample, SeriesId
+from gregoreo.facts.domain.checks.base import Notification
+from gregoreo.facts.domain.events import CheckQuarantined, ConfigApplied, DeliveryFailing, Recorded
+from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.series import Sample, SeriesId
 
 
 @dataclass(frozen=True)

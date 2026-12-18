@@ -5,7 +5,7 @@ closes on a DeliveryRestored or on a ConfigApplied that no longer lists the
 quarantined identity. Nothing else moves it.
 """
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -21,7 +21,7 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.problems import Problem, Problems
+from gregoreo.facts.domain.problems import Problem, Problems
 
 BOOM = ErrorValue("ZeroDivisionError", "float division by zero")
 DOWN = ErrorValue("RuntimeError", "notifier is down")

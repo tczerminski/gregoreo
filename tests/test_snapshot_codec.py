@@ -7,7 +7,7 @@ import zlib
 
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivery,
@@ -21,7 +21,7 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     CheckRemoved,
@@ -32,10 +32,10 @@ from gregoreo.domain.checks import (
     ThresholdPhase,
     ThresholdState,
 )
-from gregoreo.domain.checks.base import MalformedState
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.open_alerts import OpenAlerts
-from gregoreo.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.open_alerts import OpenAlerts
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.event_log import (
     RecordType,

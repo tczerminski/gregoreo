@@ -1,6 +1,6 @@
 from collections.abc import Callable, Iterator, Sequence
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -10,8 +10,8 @@ from gregoreo.domain import (
     HaConfigApplied,
     Recorded,
 )
-from gregoreo.domain.audit import Audited, AuditEntry
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.facts.domain.audit import Audited, AuditEntry
+from gregoreo.facts.domain.snapshot import Snapshot
 
 
 class MemoryEventLog:

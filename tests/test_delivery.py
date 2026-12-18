@@ -4,7 +4,7 @@ import pytest
 
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     Delivery,
     DeliveryFailing,
@@ -14,7 +14,7 @@ from gregoreo.domain import (
     Receipt,
     SampleAppended,
 )
-from gregoreo.domain.checks import AlertTransition, CheckRemoved, CheckState, ThresholdCheck
+from gregoreo.facts.domain.checks import AlertTransition, CheckRemoved, CheckState, ThresholdCheck
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
 from tests.faults import for_each_failure

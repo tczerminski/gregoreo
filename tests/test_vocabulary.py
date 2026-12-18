@@ -48,10 +48,10 @@ import pytest
 
 from gregoreo import open_live_shard
 from gregoreo.application.page_parts import alert_href, check_href
-from gregoreo.domain.checks import ThresholdPhase
-from gregoreo.domain.checks.base import Cause, CheckState
 from gregoreo.domain.episodes import ClosedBy
 from gregoreo.domain.shard_view import Section
+from gregoreo.facts.domain.checks import ThresholdPhase
+from gregoreo.facts.domain.checks.base import Cause, CheckState
 from gregoreo.infrastructure.query_http import respond
 from gregoreo.infrastructure.static_files import DIRECTORY
 from tests.board_tools import Node, badges, css_blocks, one, tree

@@ -12,8 +12,8 @@ written when the problem opened could not say for later.
 
 import json
 
-from gregoreo.application.status_json import problem_object, series_text
-from gregoreo.domain.problems import Problem, StatusView
+from gregoreo.facts.domain.problems import Problem, StatusView
+from gregoreo.facts.domain.status_json import problem_object, series_text
 
 __all__ = ["StatusView", "render_status", "series_text"]
 
@@ -65,7 +65,7 @@ def _problem(problem: Problem, view: StatusView) -> dict[str, object]:
         # never skips), so there is nothing to run, only something to fix.
         remedy = {"text": _DELIVERY_REMEDY, "actions": []}
     # The fact's part from the one serializer the shard answer uses too
-    # (application/status_json.py), then what only the store's state now says.
+    # (facts/domain/status_json.py), then what only the store's state now says.
     return {**problem_object(problem), "impact": impact, "remedy": remedy}
 
 

@@ -46,9 +46,9 @@ import time
 
 import pytest
 
-from gregoreo.domain import CheckQuarantined, SampleAppended, SeriesDefined
-from gregoreo.domain.checks import SeriesPhaseChanged, ThresholdPhase
-from gregoreo.domain.checks.phases import Window
+from gregoreo.facts.domain import CheckQuarantined, SampleAppended, SeriesDefined
+from gregoreo.facts.domain.checks import SeriesPhaseChanged, ThresholdPhase
+from gregoreo.facts.domain.checks.phases import Window
 from tests.ingest_process import IngestProcess
 from tests.kill_rule import CHECK, check, recovered, sent_batches, write_config
 from tests.stores import disk_events

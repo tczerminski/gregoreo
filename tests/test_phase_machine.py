@@ -41,7 +41,7 @@ from hypothesis import HealthCheck, event, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, rule
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DropReason,
     Labels,
     Recorded,
@@ -51,7 +51,7 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     MAX_SAMPLES,
     AlertChanged,
     Cause,
@@ -64,7 +64,7 @@ from gregoreo.domain.checks import (
     ThresholdPhase,
     ThresholdState,
 )
-from gregoreo.domain.checks.phases import Window
+from gregoreo.facts.domain.checks.phases import Window
 from tests.hypothesis_profiles import examples
 
 P = ThresholdPhase

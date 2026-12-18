@@ -27,7 +27,7 @@ import pytest
 
 from gregoreo import open_live_shard
 from gregoreo.application.page_parts import PAGE_ROWS
-from gregoreo.domain import DeliveryFailing, SeriesDropped
+from gregoreo.facts.domain import DeliveryFailing, SeriesDropped
 from tests.explain_store import WALL, A, Switch, hot
 from tests.stores import open_disk_store
 from tests.test_page_boxes import (  # noqa: F401  (pytestmark: js, skipped without a browser)

@@ -64,7 +64,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from gregoreo.config import _parse_debounce, _parse_duration
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Labels,
     Recorded,
     Sample,
@@ -72,8 +72,8 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.checks import CheckState, ThresholdCheck, ThresholdPhase
-from gregoreo.domain.checks.debounce import Debounce
+from gregoreo.facts.domain.checks import CheckState, ThresholdCheck, ThresholdPhase
+from gregoreo.facts.domain.checks.debounce import Debounce
 
 # The order rows are drawn in: inputs, then what the check is expected to do.
 ROWS = ("check", "series", "t", "value", "count", "phase", "fact", "notify")
@@ -324,7 +324,7 @@ def run(m: Marble) -> Marble:
         apply(SeriesDefined(series_id, Labels.of({"__name__": "m", "series": name})))
     if "fact" in m.rows:
         # Imported here, not at the top: the other rows run without it.
-        from gregoreo.domain.checks import SeriesPhaseChanged
+        from gregoreo.facts.domain.checks import SeriesPhaseChanged
     counts, phases, facts, notes = [], [], [], []
     for name, seconds, value in zip(names, times, values, strict=True):
         series_id = ids[name]

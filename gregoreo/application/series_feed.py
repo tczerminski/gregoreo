@@ -13,8 +13,8 @@ from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from gregoreo.domain import DomainEvent, Labels, Recorded
-from gregoreo.domain.snapshot import ManifestEntry
+from gregoreo.facts.domain import DomainEvent, Labels, Recorded
+from gregoreo.facts.domain.snapshot import ManifestEntry
 
 type Columns = tuple[array, array]
 """A series' samples in one segment: timestamps ("Q", the WAL's u64) and values

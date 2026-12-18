@@ -383,9 +383,9 @@ def test_verify_reports_each_quarantine_its_replay_finds(capsys, config, data):
     # one line per check after the range: identity, LSN, error type and
     # message. It writes nothing, and exits 0: a check that does not
     # reproduce its record is a check's problem, not damage to the log.
-    from gregoreo.domain import SeriesId
-    from gregoreo.domain.checks import SeriesPhaseChanged, ThresholdCheck, ThresholdPhase
-    from gregoreo.domain.checks.phases import Window
+    from gregoreo.facts.domain import SeriesId
+    from gregoreo.facts.domain.checks import SeriesPhaseChanged, ThresholdCheck, ThresholdPhase
+    from gregoreo.facts.domain.checks.phases import Window
 
     class Numb(ThresholdCheck):
         def evaluate(self, current, sample):
@@ -418,8 +418,8 @@ def test_verify_reports_each_quarantine_its_replay_finds(capsys, config, data):
 def test_verify_reports_a_quarantine_its_facts_say_too(capsys, config, data):
     # A check of hot's identity that raised live on 0.5: its CheckQuarantined
     # is in the log, the replay obeys it, and verify reports it the same way.
-    from gregoreo.domain import SampleAppended
-    from gregoreo.domain.checks import ThresholdCheck
+    from gregoreo.facts.domain import SampleAppended
+    from gregoreo.facts.domain.checks import ThresholdCheck
 
     class Buggy(ThresholdCheck):
         def apply(self, entry):

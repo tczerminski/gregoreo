@@ -21,7 +21,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from bench.workload import JOBS, METRICS, THRESHOLD, Workload
-from gregoreo.domain.checks import Duration, Samples, SeriesCheck, ThresholdCheck
+from gregoreo.facts.domain.checks import Duration, Samples, SeriesCheck, ThresholdCheck
 
 MATCHER = {"job": "bench"}
 REFERENCE_CHECK = "c000"

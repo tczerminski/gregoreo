@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Literal
 
-from gregoreo.domain.audit import AuditEntry, DeliveredEntry
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.audit import AuditEntry, DeliveredEntry
+from gregoreo.facts.domain.labels import Labels
 
 type ClosedBy = Literal["sample", "drop", "removed"]
 

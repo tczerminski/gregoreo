@@ -26,17 +26,11 @@ log) or a fresh local read per chart (this): the reader's memory is a
 pass's, and each chart is the log as a start would read it now.
 """
 
-from gregoreo.application.chart import (
-    Layout,
-    LogMoved,
-    LogRefused,
-    Selector,
-    SeriesPass,
-    series_selected,
-)
-from gregoreo.domain import SampleAppended, SeriesDefined, SeriesDropped
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.application.chart import LogMoved, LogRefused, Selector, SeriesPass, series_selected
+from gregoreo.facts.domain import SampleAppended, SeriesDefined, SeriesDropped
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.layout import Layout
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.infrastructure.medium import Medium
 from gregoreo.infrastructure.tenant_log import (
     CatalogDrop,

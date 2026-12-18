@@ -50,11 +50,11 @@ from gregoreo.application.evidence import shard
 from gregoreo.application.explorer import Explorer
 from gregoreo.application.live_shard import LiveShard
 from gregoreo.application.series_cache import SeriesCache
-from gregoreo.domain import Delivered
-from gregoreo.domain.audit import HaLeaderEntry, TransitionEntry
-from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.ha import HaConfig
 from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain import Delivered
+from gregoreo.facts.domain.audit import HaLeaderEntry, TransitionEntry
+from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.infrastructure.audit_follower import AuditFollower
 from gregoreo.infrastructure.disk_medium import DiskMedium, FileOps
 from gregoreo.infrastructure.series_follower import LogFollower

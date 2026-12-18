@@ -1,8 +1,7 @@
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DropReason,
-    DuplicateSeries,
     Labels,
     OutOfOrderSample,
     Sample,
@@ -11,9 +10,8 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
-    SeriesRegistry,
-    UnknownSeries,
 )
+from gregoreo.ingest.domain.registry import DuplicateSeries, SeriesRegistry, UnknownSeries
 
 
 def test_labels_ignore_insertion_order():

@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass
 
-from gregoreo.domain.checks.base import AlertTransition, CheckState
-from gregoreo.domain.delivery import Delivery
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.checks.base import AlertTransition, CheckState
+from gregoreo.facts.domain.delivery import Delivery
+from gregoreo.facts.domain.labels import Labels
 
 
 @dataclass(frozen=True, slots=True)

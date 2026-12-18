@@ -9,7 +9,8 @@ scanner's ordering rule or the test that builds it fails at once.
 
 from collections.abc import Sequence
 
-from gregoreo.domain import (
+from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -20,7 +21,7 @@ from gregoreo.domain import (
     Labels,
     QuarantineCause,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
@@ -32,9 +33,8 @@ from gregoreo.domain.audit import (
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.domain.checks.base import Cause, CheckState
-from gregoreo.domain.checks.phases import ThresholdPhase, Window
-from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain.checks.base import Cause, CheckState
+from gregoreo.facts.domain.checks.phases import ThresholdPhase, Window
 from gregoreo.infrastructure.audit_log import AuditScanner
 
 WEB = Labels.of({"instance": "web-1"})
@@ -84,7 +84,7 @@ def phase(
     # Imported here, not above: every test module that builds entries imports
     # this one, and a name the code does not have yet must fail only the
     # tests that use it.
-    from gregoreo.domain.audit import PhaseEntry
+    from gregoreo.facts.domain.audit import PhaseEntry
 
     ok, fired = ThresholdPhase.OK, ThresholdPhase.FIRING
     if dropped is None:

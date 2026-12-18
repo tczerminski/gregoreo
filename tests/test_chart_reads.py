@@ -22,17 +22,12 @@ from hypothesis import strategies as st
 
 from gregoreo import open_explorer, open_series_log, verify_log
 from gregoreo.application import TimeSeriesStore
-from gregoreo.application.chart import (
-    DEFAULT_SPAN_MS,
-    RETRIES,
-    Layout,
-    episode_chart,
-    series_window,
-)
+from gregoreo.application.chart import DEFAULT_SPAN_MS, RETRIES, episode_chart, series_window
 from gregoreo.application.evidence import evidence
 from gregoreo.application.facts import number
 from gregoreo.config import Retention
-from gregoreo.domain import Labels
+from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain.layout import Layout
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.disk_medium import DirectoryLocked, DiskMedium, FileOps
 from gregoreo.infrastructure.medium import MemoryMedium

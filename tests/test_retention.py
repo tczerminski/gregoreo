@@ -18,7 +18,7 @@ from hypothesis.stateful import invariant, rule
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DropReason,
     HaLeaderChanged,
     Labels,
@@ -29,17 +29,17 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesDropped,
     SeriesId,
-    SeriesRegistry,
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.domain.checks import Cause, CheckState, ThresholdCheck
-from gregoreo.domain.series import Series
+from gregoreo.facts.domain.checks import Cause, CheckState, ThresholdCheck
+from gregoreo.facts.domain.series import Series
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType, decode_record, encode_retention_forced
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import CatalogDrop, SegmentInfo, TenantLog
 from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.ingest.domain.registry import SeriesRegistry
 from tests import test_snapshots as snap
 from tests.faults import for_each_failure
 from tests.test_quarantine import _copy

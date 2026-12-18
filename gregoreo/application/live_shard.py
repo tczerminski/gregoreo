@@ -96,9 +96,9 @@ from gregoreo.application.chart import SeriesLog, episode_chart, lead_window
 from gregoreo.application.evidence import check, evidence, shard, timeline
 from gregoreo.application.explorer import Explorer
 from gregoreo.application.facts import NOT_FACT_ROWS, Json, fact
-from gregoreo.domain.audit import AuditEntry
 from gregoreo.domain.episodes import Position as Place
 from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain.audit import AuditEntry
 
 logger = logging.getLogger(__name__)
 

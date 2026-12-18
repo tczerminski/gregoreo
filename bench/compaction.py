@@ -38,7 +38,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from gregoreo.domain import SampleAppended
+from gregoreo.facts.domain import SampleAppended
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure import wal as wal_module
 from gregoreo.infrastructure.disk_medium import DiskMedium

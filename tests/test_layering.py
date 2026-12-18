@@ -37,7 +37,12 @@ import pytest
 from tests.test_check_purity import imports
 
 ROOT = Path(__file__).resolve().parent.parent
-LAYERS = ("gregoreo/application", "gregoreo/domain")
+LAYERS = (
+    "gregoreo/application",
+    "gregoreo/domain",
+    "gregoreo/facts/domain",
+    "gregoreo/ingest/domain",
+)
 
 # What each layer must not reach: a module named so, or under it.
 FORBIDDEN = {
@@ -49,6 +54,20 @@ FORBIDDEN = {
     ),
     "gregoreo.application": (
         "gregoreo.infrastructure",
+        "gregoreo.__main__",
+        "gregoreo.explain_cli",
+    ),
+    "gregoreo.facts.domain": (
+        "gregoreo.application",
+        "gregoreo.infrastructure",
+        "gregoreo.facts.infrastructure",
+        "gregoreo.__main__",
+        "gregoreo.explain_cli",
+    ),
+    "gregoreo.ingest.domain": (
+        "gregoreo.application",
+        "gregoreo.infrastructure",
+        "gregoreo.facts.infrastructure",
         "gregoreo.__main__",
         "gregoreo.explain_cli",
     ),
@@ -127,7 +146,7 @@ def test_every_module_of_both_layers_is_scanned():
     }
     assert "gregoreo.application.live_shard" in names
     assert "gregoreo.domain.shard_view" in names
-    assert "gregoreo.domain.checks.threshold" in names
+    assert "gregoreo.facts.domain.checks.threshold" in names
 
 
 # --- the scanner on its own, over fake trees -------------------------------------------

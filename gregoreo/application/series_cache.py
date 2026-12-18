@@ -94,17 +94,11 @@ from array import array
 from bisect import bisect_left
 from collections.abc import Callable, Mapping
 
-from gregoreo.application.chart import (
-    Layout,
-    LogInDoubt,
-    LogRefused,
-    Selector,
-    SeriesPass,
-    series_selected,
-)
+from gregoreo.application.chart import LogInDoubt, LogRefused, Selector, SeriesPass, series_selected
 from gregoreo.application.series_feed import Block, Change, Columns, LogFeed, Reset
 from gregoreo.application.series_state import Cold, State, block_bytes, columns_bytes
 from gregoreo.application.single_flight import Flights
+from gregoreo.facts.domain.layout import Layout
 
 DEFAULT_CACHE_BYTES = 256 << 20
 """The budget for decoded cold segments when none is given (`--cache-bytes`):

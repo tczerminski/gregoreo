@@ -31,16 +31,16 @@ import pytest
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
-from gregoreo.domain.checks import Duration, ThresholdCheck
-from gregoreo.domain.series import (
+from gregoreo.facts.domain import Labels, RetentionForced, SegmentCompacted, SeriesId
+from gregoreo.facts.domain.checks import Duration, ThresholdCheck
+from gregoreo.facts.domain.series import (
     OutOfOrderSample,
     Sample,
     SampleConflict,
     TooFarInFuture,
     TooOld,
 )
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog, base_of, segment_name

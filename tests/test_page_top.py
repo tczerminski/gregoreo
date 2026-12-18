@@ -447,7 +447,7 @@ def test_an_alert_pages_h1_names_the_episode_by_its_opening_and_state(board):  #
     just named. It names the episode: its opening time (a `<time>` of the
     opening's moment) and its state chip, never the check. Above the chart
     the check is named once, in the breadcrumb."""
-    from gregoreo.application.status_json import iso_time
+    from gregoreo.facts.domain.status_json import iso_time
 
     for alert in board.alerts:
         page = tree(alert["html"])

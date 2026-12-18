@@ -47,8 +47,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import SampleAppended
-from gregoreo.domain.checks import AlertChanged, Samples, SeriesPhaseChanged, ThresholdCheck
+from gregoreo.facts.domain import SampleAppended
+from gregoreo.facts.domain.checks import AlertChanged, Samples, SeriesPhaseChanged, ThresholdCheck
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.disk_medium import DiskMedium

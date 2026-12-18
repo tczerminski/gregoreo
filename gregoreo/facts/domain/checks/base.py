@@ -7,9 +7,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from gregoreo.domain.checks.batch import CheckBatch
-from gregoreo.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
-from gregoreo.domain.checks.kinds import (
+from gregoreo.facts.domain.checks.batch import CheckBatch
+from gregoreo.facts.domain.checks.decisions import AlertChanged, Decision, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.kinds import (
     CAUSE_CODE,
     CODE_CAUSE,
     CODE_STATE,
@@ -17,10 +17,10 @@ from gregoreo.domain.checks.kinds import (
     Cause,
     CheckState,
 )
-from gregoreo.domain.events import Recorded, SampleAppended, SeriesDefined, SeriesDropped
-from gregoreo.domain.labels import Labels
-from gregoreo.domain.projection import Projection
-from gregoreo.domain.series import Sample, SeriesId
+from gregoreo.facts.domain.events import Recorded, SampleAppended, SeriesDefined, SeriesDropped
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.projection import Projection
+from gregoreo.facts.domain.series import Sample, SeriesId
 
 __all__ = [
     # Defined in kinds.py and decisions.py, re-exported here: every module
@@ -231,7 +231,7 @@ class SeriesCheck[S: SeriesState](ABC):
     check type only says what a series starts as (`initial`) and how one
     sample moves it (`evaluate`).
 
-    Two levels (docs/checks.md, docs/adr/0028). Evaluation is per series:
+    Two levels (gregoreo/facts/docs/checks.md, docs/adr/0028). Evaluation is per series:
     state, the for/resolve clocks and warm-up are facts about one series'
     history; a state shared by the series would add up samples of different
     series into a duration no series held. The alert is per group of

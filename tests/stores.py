@@ -11,17 +11,17 @@ from collections.abc import Callable, Iterable, Iterator
 from gregoreo import _open
 from gregoreo.application import Notifier, TimeSeriesStore
 from gregoreo.config import Config, Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DomainEvent,
     Projection,
     Recorded,
     RetentionForced,
     SegmentCompacted,
 )
-from gregoreo.domain.audit import AuditEntry
-from gregoreo.domain.checks.base import MalformedState
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.snapshot import ManifestEntry
+from gregoreo.facts.domain.audit import AuditEntry
+from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.snapshot import ManifestEntry
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_codec import decode_audit_record, decode_write
 from gregoreo.infrastructure.audit_log import AUDIT

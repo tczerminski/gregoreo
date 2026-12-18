@@ -4,7 +4,7 @@ import pytest
 
 from bench.runner import run_poll, run_push
 from bench.workload import SPIKE_FACTOR, THRESHOLD, Anomaly, Workload
-from gregoreo.domain.checks import Samples
+from gregoreo.facts.domain.checks import Samples
 from tests.stores import fd_path
 
 

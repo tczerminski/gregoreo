@@ -27,7 +27,9 @@ from hypothesis import strategies as st
 
 from gregoreo import open_live_shard
 from gregoreo.application.live_shard import event_id, parse_event_id
-from gregoreo.domain import (
+from gregoreo.domain.episodes import group_key
+from gregoreo.explain_cli import parse_group
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -49,7 +51,7 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     CheckQuarantinedEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -66,7 +68,7 @@ from gregoreo.domain.audit import (
     TransitionEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertChanged,
     AlertTransition,
     Cause,
@@ -78,12 +80,10 @@ from gregoreo.domain.checks import (
     SeriesPhaseChanged,
     ThresholdCheck,
 )
-from gregoreo.domain.episodes import group_key
-from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.open_alerts import OpenAlertsState
-from gregoreo.domain.snapshot import ManifestEntry, Snapshot
-from gregoreo.explain_cli import parse_group
+from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
+from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.open_alerts import OpenAlertsState
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.audit_codec import (
     AuditKind,
@@ -1982,9 +1982,9 @@ _PHASES = dict(enumerate(["OK", "PENDING", "FIRING", "RESOLVING"]))
 def _phase_entries(draw):
     """A valid PhaseEntry: any edge of the table, a sample's or a drop's, with
     the window its edge has."""
-    from gregoreo.domain.audit import PhaseEntry
-    from gregoreo.domain.checks import ThresholdPhase
-    from gregoreo.domain.checks.phases import Window
+    from gregoreo.facts.domain.audit import PhaseEntry
+    from gregoreo.facts.domain.checks import ThresholdPhase
+    from gregoreo.facts.domain.checks.phases import Window
 
     lsn, check, version, timestamp = draw(_U64), draw(_TEXT), draw(_TEXT), draw(_U64)
     if draw(st.booleans()):

@@ -22,7 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 
-from gregoreo.domain.checks.kinds import Cause
+from gregoreo.facts.domain.checks.kinds import Cause
 
 
 class ThresholdPhase(Enum):

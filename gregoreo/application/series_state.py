@@ -20,7 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 from gregoreo.application.series_feed import Block, Cataloged, Change, Columns, Rolled
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DomainEvent,
     Labels,
     Recorded,
@@ -30,7 +30,7 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesDropped,
 )
-from gregoreo.domain.snapshot import ManifestEntry
+from gregoreo.facts.domain.snapshot import ManifestEntry
 
 # What a series' entry costs beside its two arrays' own (sys.getsizeof counts
 # their buffers): the tuple that pairs them, and its slot and key in the

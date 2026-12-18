@@ -58,8 +58,8 @@ from gregoreo.application.fragments import delta_fragments
 from gregoreo.application.page_parts import time_html
 from gregoreo.application.pages import CHART_HEIGHT, CHART_WIDTH
 from gregoreo.application.svg import chart_svg
-from gregoreo.domain import DeliveryFailing
-from gregoreo.domain.audit import DeliveryFailingEntry
+from gregoreo.facts.domain import DeliveryFailing
+from gregoreo.facts.domain.audit import DeliveryFailingEntry
 from tests.audit_entries import DOWN, WEB, config, firing
 from tests.board_tools import Node, as_json, charts, plotted, series_lines, tree, view_box
 from tests.test_chart_axis import MIDNIGHT, over_midnight  # noqa: F401  (its fixture)

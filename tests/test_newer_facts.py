@@ -47,10 +47,10 @@ is tests/test_shard_js.py's, under node.
 import re
 
 from gregoreo.application.fragments import delta_fragments
-from gregoreo.domain import DeliveryFailing
-from gregoreo.domain.audit import DeliveryFailingEntry
-from gregoreo.domain.checks.base import CheckState
 from gregoreo.domain.episodes import group_key
+from gregoreo.facts.domain import DeliveryFailing
+from gregoreo.facts.domain.audit import DeliveryFailingEntry
+from gregoreo.facts.domain.checks.base import CheckState
 from tests.audit_entries import (
     DB,
     DOWN,

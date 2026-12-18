@@ -1,5 +1,5 @@
 """The marble diagram on an alert's page: why it opened (and why it resolved),
-sample by sample, in the notation docs/checks.md draws its diagrams in
+sample by sample, in the notation gregoreo/facts/docs/checks.md draws its diagrams in
 (tests/marble.py runs those), and in the RxJS marble style: an input stream
 of samples, the check as an operator, and the streams it makes.
 
@@ -14,7 +14,7 @@ of samples, the check as an operator, and the streams it makes.
 - **notify**: ● the alert went firing, ○ it went ok, ✗ a decision not sent
   (it waits behind a failing delivery), `.` nothing.
 
-The phase codes are the docs' notation, shared with docs/checks.md, whose
+The phase codes are the docs' notation, shared with gregoreo/facts/docs/checks.md, whose
 diagrams run as tests; they are the one place a phase is not spelled as
 the domain spells it (`ThresholdPhase`'s values, docs/adr/0061). So every
 diagram carries a legend that says each code it uses and its domain word
@@ -32,7 +32,7 @@ middle elided as one marble that says how many it skips; a gap past the
 check's `max_gap` breaks the input line (`_stream`).
 
 The rows are the check's own machine, not a picture of it: `fold` runs the
-check's `evaluate` (domain/checks/threshold.py), built from the recorded
+check's `evaluate` (facts/domain/checks/threshold.py), built from the recorded
 definition, over the chart's samples, exactly as the check folded them
 (a NaN is no sample: SeriesCheck.apply drops it). A test holds them equal
 to the docs' marble engine over the series' every sample. The fold starts
@@ -62,12 +62,12 @@ from collections.abc import Mapping
 
 from gregoreo.application.facts import Json
 from gregoreo.application.page_parts import alert_href, icon
-from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg import BACKGROUND, GREEN, MUTED, PANEL, PROBLEM, RED, TEXT, esc, px
-from gregoreo.domain.checks.base import CheckState
-from gregoreo.domain.checks.debounce import Duration, Samples
-from gregoreo.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
-from gregoreo.domain.series import Sample
+from gregoreo.facts.domain.checks.base import CheckState
+from gregoreo.facts.domain.checks.debounce import Duration, Samples
+from gregoreo.facts.domain.checks.threshold import ThresholdCheck, ThresholdPhase, ThresholdState
+from gregoreo.facts.domain.series import Sample
+from gregoreo.facts.domain.status_json import iso_time
 
 MAX_COLUMNS = 12
 """Value columns a wide diagram shows at most, the elided marble aside: the
@@ -399,7 +399,7 @@ def _svg(ident, name, check, folded, shown, cut, edge, after, spec, phone) -> st
 def _stream(check: ThresholdCheck, folded, shown, x_of, width: int) -> list[str]:
     """The input stream's line, broken between two neighbouring samples further
     apart than the check's `max_gap`: there the machine forgot its window
-    (domain/checks/threshold.py), and a line drawn through would say the
+    (facts/domain/checks/threshold.py), and a line drawn through would say the
     samples ran on. Neighbours with an elided stretch between them are not
     a gap: the elided marble says what lies there."""
     gap = check.max_gap

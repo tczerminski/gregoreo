@@ -46,7 +46,9 @@ from gregoreo.application.facts import (
 )
 from gregoreo.application.live_shard import delta_text
 from gregoreo.config import Config
-from gregoreo.domain import (
+from gregoreo.domain.episodes import ClosedBy, Position, group_key
+from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain import (
     Delivered,
     DeliveryFailing,
     DeliveryRestored,
@@ -58,7 +60,7 @@ from gregoreo.domain import (
     SegmentCompacted,
     SeriesId,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     AuditEntry,
     DeliveredEntry,
     DeliveryFailingEntry,
@@ -70,11 +72,9 @@ from gregoreo.domain.audit import (
     SegmentCompactedEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks import Samples, ThresholdCheck
-from gregoreo.domain.checks.base import Cause
-from gregoreo.domain.episodes import ClosedBy, Position, group_key
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain.checks import Samples, ThresholdCheck
+from gregoreo.facts.domain.checks.base import Cause
+from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.infrastructure.audit_follower import AuditFollower
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.disk_medium import DiskMedium

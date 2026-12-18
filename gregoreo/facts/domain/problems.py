@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from gregoreo.domain.events import (
+from gregoreo.facts.domain.events import (
     CheckQuarantined,
     ConfigApplied,
     DeliveryFailing,

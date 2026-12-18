@@ -32,7 +32,7 @@ from gregoreo import open_tenant_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.application.delivery import Silent
 from gregoreo.config import DEFAULT_SEGMENT_SIZE, DEFAULT_TTL_MS, Config, Retention
-from gregoreo.domain.checks import AlertTransition, CheckState
+from gregoreo.facts.domain.checks import AlertTransition, CheckState
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.tenant_log import base_of
 

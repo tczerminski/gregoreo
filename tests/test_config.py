@@ -6,10 +6,10 @@ import pytest
 
 from gregoreo import open_memory_store
 from gregoreo.config import Config, Retention, load_config
-from gregoreo.domain import Delivered
-from gregoreo.domain.checks import Duration, Samples, ThresholdCheck
-from gregoreo.domain.delivery import Receipt
-from gregoreo.domain.ha import HaConfig
+from gregoreo.facts.domain import Delivered
+from gregoreo.facts.domain.checks import Duration, Samples, ThresholdCheck
+from gregoreo.facts.domain.delivery import Receipt
+from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
 

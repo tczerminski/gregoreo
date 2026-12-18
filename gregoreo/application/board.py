@@ -15,9 +15,9 @@ from gregoreo.application.facts import Json
 from gregoreo.application.page_parts import PAGE_ROWS, check_href, timeline_place
 from gregoreo.application.row_strips import shared_axis
 from gregoreo.application.strips import history_spans
-from gregoreo.domain.audit import CheckQuarantinedEntry
-from gregoreo.domain.problems import Problem
 from gregoreo.domain.shard_view import ShardView
+from gregoreo.facts.domain.audit import CheckQuarantinedEntry
+from gregoreo.facts.domain.problems import Problem
 
 type Definition = Callable[[str], Mapping[str, object] | None]
 """An identity's definition, None when not recorded (Explorer.definition)."""

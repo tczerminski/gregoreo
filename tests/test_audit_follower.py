@@ -9,8 +9,8 @@ import os
 
 import pytest
 
-from gregoreo.domain import DeliveryRestored
-from gregoreo.domain.audit import Audited
+from gregoreo.facts.domain import DeliveryRestored
+from gregoreo.facts.domain.audit import Audited
 from gregoreo.infrastructure.audit_codec import CHUNK
 from gregoreo.infrastructure.audit_follower import AuditFollower
 from gregoreo.infrastructure.audit_log import AUDIT, AuditLog, encode_entry, write_records

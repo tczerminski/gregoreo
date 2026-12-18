@@ -21,7 +21,7 @@ from hypothesis import strategies as st
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Labels,
     OutOfOrderSample,
     RetentionForced,
@@ -30,14 +30,13 @@ from gregoreo.domain import (
     SampleConflict,
     SeriesDefined,
     SeriesId,
-    SeriesRegistry,
-    UnknownSeries,
 )
-from gregoreo.domain.checks.base import MalformedState
-from gregoreo.domain.snapshot import Snapshot
+from gregoreo.facts.domain.checks.base import MalformedState
+from gregoreo.facts.domain.snapshot import Snapshot
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import TenantLog
 from gregoreo.infrastructure.wal import WalCorrupted
+from gregoreo.ingest.domain.registry import SeriesRegistry, UnknownSeries
 from tests.test_manifest import _head
 from tests.test_snapshots import _files
 

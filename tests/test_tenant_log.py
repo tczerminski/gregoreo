@@ -10,7 +10,7 @@ import pytest
 
 from gregoreo import open_memory_store, verify_log
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     Delivery,
     Labels,
@@ -21,8 +21,8 @@ from gregoreo.domain import (
     SeriesDefined,
     SeriesId,
 )
-from gregoreo.domain.checks import CheckState, ThresholdCheck
-from gregoreo.domain.delivery import Receipt
+from gregoreo.facts.domain.checks import CheckState, ThresholdCheck
+from gregoreo.facts.domain.delivery import Receipt
 from gregoreo.infrastructure import compacted
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.compacted import CompactionFailed

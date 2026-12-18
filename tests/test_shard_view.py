@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
+from gregoreo.facts.domain import (
     Delivered,
     Delivery,
     DeliveryFailing,
@@ -23,7 +24,7 @@ from gregoreo.domain import (
     SegmentCompacted,
     SeriesId,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
@@ -33,9 +34,8 @@ from gregoreo.domain.audit import (
     SegmentCompactedEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks.base import Cause, CheckState
-from gregoreo.domain.problems import Problem
-from gregoreo.domain.shard_view import CheckSummary, Episode, Position, ShardView, group_key
+from gregoreo.facts.domain.checks.base import Cause, CheckState
+from gregoreo.facts.domain.problems import Problem
 from gregoreo.infrastructure.wal import WalCorrupted
 from tests.audit_entries import (
     BOOM,
@@ -687,7 +687,9 @@ def test_the_fold_imports_only_pure_modules():
         else:
             continue
         for name in names:
-            assert name in allowed or name.startswith("gregoreo.domain."), name
+            assert name in allowed or name.startswith(
+                ("gregoreo.domain.", "gregoreo.facts.domain.")
+            ), name
 
 
 # Evidence: the facts that explain an episode are in it.

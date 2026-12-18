@@ -29,11 +29,17 @@ labels are written once, in its cause (PhaseEntry checks they are its
 
 import struct
 
-from gregoreo.domain.audit import Audited, DecidingSample, DropCause, PhaseEntry, TransitionEntry
-from gregoreo.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
-from gregoreo.domain.checks.base import CAUSE_CODE, CODE_CAUSE
-from gregoreo.domain.checks.phases import CODE_PHASE, PHASE_CODE, Window
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.audit import (
+    Audited,
+    DecidingSample,
+    DropCause,
+    PhaseEntry,
+    TransitionEntry,
+)
+from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
+from gregoreo.facts.domain.checks.base import CAUSE_CODE, CODE_CAUSE
+from gregoreo.facts.domain.checks.phases import CODE_PHASE, PHASE_CODE, Window
+from gregoreo.facts.domain.labels import Labels
 from gregoreo.infrastructure.decision_codec import _code
 from gregoreo.infrastructure.event_log import _CODE_REASON, _REASON_CODE
 from gregoreo.infrastructure.wal import WalCorrupted

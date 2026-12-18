@@ -29,7 +29,7 @@ from pathlib import Path
 import pytest
 
 from gregoreo import verify_log
-from gregoreo.domain.checks import Samples, ThresholdCheck
+from gregoreo.facts.domain.checks import Samples, ThresholdCheck
 from gregoreo.infrastructure.audit_follower import AuditFollower
 from gregoreo.infrastructure.audit_log import AUDIT, decode_audit_header, encode_audit_header
 from gregoreo.infrastructure.disk_medium import DiskMedium

@@ -17,7 +17,7 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo import open_memory_store
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -33,7 +33,7 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertChanged,
     Cause,
     CheckState,
@@ -41,7 +41,7 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
     ThresholdPhase,
 )
-from gregoreo.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
+from gregoreo.facts.domain.checks.phases import TRANSITIONS, PhaseEdge, Window
 from gregoreo.infrastructure import compacted, decision_codec
 from gregoreo.infrastructure.column_codec import encode_block, read_varint, varint
 from gregoreo.infrastructure.compacted import (

@@ -23,7 +23,7 @@ from hypothesis import event, given, settings
 from hypothesis import strategies as st
 
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     ConfigApplied,
     Delivered,
@@ -39,14 +39,14 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     DecidingSample,
     DropCause,
     OperatorDropEntry,
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertChanged,
     Cause,
     CheckState,
@@ -56,9 +56,9 @@ from gregoreo.domain.checks import (
     ThresholdCheck,
     ThresholdPhase,
 )
-from gregoreo.domain.checks.batch import CheckBatch
-from gregoreo.domain.checks.phases import Window
-from gregoreo.domain.ha import HaConfig
+from gregoreo.facts.domain.checks.batch import CheckBatch
+from gregoreo.facts.domain.checks.phases import Window
+from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
@@ -1194,7 +1194,7 @@ def test_the_decisions_outbox_stays_empty_between_writes():
 
 
 def test_decided_is_part_of_the_check_protocol():
-    from gregoreo.domain.checks import Check
+    from gregoreo.facts.domain.checks import Check
 
     class Without:
         name, version, identity = "plain", "v", "plain@v"

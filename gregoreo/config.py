@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeIs
 
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     MAX_SAMPLES,
     Check,
     Debounce,
@@ -47,7 +47,7 @@ from gregoreo.domain.checks import (
     Samples,
     ThresholdCheck,
 )
-from gregoreo.domain.ha import HaConfig
+from gregoreo.facts.domain.ha import HaConfig
 
 DEFAULT_TTL_MS = 15 * 24 * 3600 * 1000
 DEFAULT_SEGMENT_SIZE = 64 << 20

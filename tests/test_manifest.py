@@ -20,10 +20,10 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Retention
-from gregoreo.domain import RetentionForced, SegmentCompacted, SeriesId
-from gregoreo.domain.audit import RetentionEntry
-from gregoreo.domain.series import Sample
-from gregoreo.domain.snapshot import ManifestEntry, Snapshot
+from gregoreo.facts.domain import RetentionForced, SegmentCompacted, SeriesId
+from gregoreo.facts.domain.audit import RetentionEntry
+from gregoreo.facts.domain.series import Sample
+from gregoreo.facts.domain.snapshot import ManifestEntry, Snapshot
 from gregoreo.infrastructure import snapshot_codec
 from gregoreo.infrastructure.event_log import (
     RecordType,

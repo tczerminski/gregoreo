@@ -10,8 +10,8 @@ import itertools
 import pytest
 
 from gregoreo import open_memory_store
-from gregoreo.domain import CheckQuarantined, Sample
-from gregoreo.domain.checks import Cause, ThresholdCheck, ThresholdPhase, ThresholdState
+from gregoreo.facts.domain import CheckQuarantined, Sample
+from gregoreo.facts.domain.checks import Cause, ThresholdCheck, ThresholdPhase, ThresholdState
 from gregoreo.infrastructure.medium import MemoryMedium
 from tests.stores import memory_events
 
@@ -20,7 +20,7 @@ P = ThresholdPhase
 
 def _phases():
     """The module under test, imported here so that collection never fails on it."""
-    from gregoreo.domain.checks import phases
+    from gregoreo.facts.domain.checks import phases
 
     return phases
 
@@ -183,7 +183,7 @@ def test_phase_codes_are_pinned():
 
 
 def test_the_phase_is_one_enum_wherever_it_is_imported_from():
-    from gregoreo.domain.checks import threshold
+    from gregoreo.facts.domain.checks import threshold
 
     assert _phases().ThresholdPhase is P
     assert threshold.ThresholdPhase is P

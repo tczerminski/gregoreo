@@ -8,10 +8,10 @@ import struct
 from collections.abc import Sequence
 from enum import IntEnum
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     SeriesId,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckQuarantinedEntry,
     CheckRemovedEntry,
@@ -30,7 +30,7 @@ from gregoreo.domain.audit import (
     TransitionEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks.base import (
+from gregoreo.facts.domain.checks.base import (
     CAUSE_CODE,
     CODE_CAUSE,
     CODE_STATE,

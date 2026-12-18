@@ -8,8 +8,8 @@ counter, one more per scrape, is the oracle that needs no sender API.
 
 import pytest
 
-from gregoreo.domain.checks import CheckState
-from gregoreo.domain.delivery import Delivered
+from gregoreo.facts.domain.checks import CheckState
+from gregoreo.facts.domain.delivery import Delivered
 from tests.containers.conftest import (
     JOB,
     Gregoreo,

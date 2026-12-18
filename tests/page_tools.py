@@ -11,7 +11,7 @@ import re
 from html.parser import HTMLParser
 from pathlib import Path
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     DeliveryFailing,
     DeliveryRestored,
@@ -19,7 +19,7 @@ from gregoreo.domain import (
     RetentionForced,
     SegmentCompacted,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     DeliveredEntry,
     DeliveryFailingEntry,
     DeliveryRestoredEntry,
@@ -29,9 +29,9 @@ from gregoreo.domain.audit import (
     SegmentCompactedEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks.base import Cause
-from gregoreo.domain.ha import HaConfig
-from gregoreo.domain.series import SeriesId
+from gregoreo.facts.domain.checks.base import Cause
+from gregoreo.facts.domain.ha import HaConfig
+from gregoreo.facts.domain.series import SeriesId
 from tests.audit_entries import (
     DOWN,
     WEB,

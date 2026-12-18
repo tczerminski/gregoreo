@@ -12,7 +12,7 @@ import struct
 
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     Delivered,
     Delivery,
@@ -32,9 +32,9 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.checks import CheckState
-from gregoreo.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
-from gregoreo.domain.ha import HaConfig
+from gregoreo.facts.domain.checks import CheckState
+from gregoreo.facts.domain.events import MAX_ERROR_MESSAGE, MAX_ERROR_TYPE
+from gregoreo.facts.domain.ha import HaConfig
 from gregoreo.infrastructure.event_log import (
     HASH_SIZE,
     EntryType,

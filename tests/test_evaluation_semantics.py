@@ -1,7 +1,7 @@
 """The evaluation-semantics number in a threshold check's definition.
 
 A release that changes what `evaluate` decides, for the same parameters,
-bumps `gregoreo.domain.checks.threshold.EVALUATION_SEMANTICS`. The number is
+bumps `gregoreo.facts.domain.checks.threshold.EVALUATION_SEMANTICS`. The number is
 in `definition()`, as `"semantics": <int>` right after `"type"`, so it is
 hashed into the version: every check gets a new identity, warms up and is
 announced as a new check, instead of meeting its own recorded decisions and
@@ -22,8 +22,8 @@ import sys
 
 import pytest
 
-from gregoreo.domain import CheckQuarantined, ConfigApplied
-from gregoreo.domain.checks import Duration, ThresholdCheck
+from gregoreo.facts.domain import CheckQuarantined, ConfigApplied
+from gregoreo.facts.domain.checks import Duration, ThresholdCheck
 from gregoreo.infrastructure.medium import MemoryMedium
 from tests.test_decision_mismatch import CPU, Eager33, _log, _open, double, host
 
@@ -54,14 +54,14 @@ CPU_HIGH = {
 
 
 def _semantics(monkeypatch, number: int) -> None:
-    from gregoreo.domain.checks import threshold
+    from gregoreo.facts.domain.checks import threshold
 
     assert isinstance(threshold.EVALUATION_SEMANTICS, int)
     monkeypatch.setattr(threshold, "EVALUATION_SEMANTICS", number)
 
 
 def test_the_semantics_number_is_in_the_definition_right_after_its_type():
-    from gregoreo.domain.checks.threshold import EVALUATION_SEMANTICS
+    from gregoreo.facts.domain.checks.threshold import EVALUATION_SEMANTICS
 
     assert EVALUATION_SEMANTICS == 1
     definition = _cpu_high().definition()
@@ -93,7 +93,7 @@ def test_the_identity_holds_no_clock_and_no_environment():
     # The same code in two processes, with another hash seed, time zone and
     # working directory, gives the identity derived by hand here.
     code = (
-        "from gregoreo.domain.checks import Duration, ThresholdCheck;"
+        "from gregoreo.facts.domain.checks import Duration, ThresholdCheck;"
         "print(ThresholdCheck('cpu_high', {'job': 'api'}, 90,"
         " debounce=Duration(10_000)).identity)"
     )

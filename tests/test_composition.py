@@ -10,8 +10,8 @@ import pytest
 from gregoreo import open_tenant_store
 from gregoreo.application.delivery import NotifierUnavailable, Refusing
 from gregoreo.config import Config, Retention
-from gregoreo.domain import ConfigApplied, Delivered, DeliveryFailing, SampleAppended, TooOld
-from gregoreo.domain.checks import AlertTransition, CheckState, ThresholdCheck
+from gregoreo.facts.domain import ConfigApplied, Delivered, DeliveryFailing, SampleAppended, TooOld
+from gregoreo.facts.domain.checks import AlertTransition, CheckState, ThresholdCheck
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.status import render_status

@@ -21,7 +21,6 @@ from gregoreo.application.chart_text import (
     stands_clear,
     text_box,
 )
-from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg_parts import (
     BACKGROUND,
     GLYPH_WIDTH,
@@ -49,6 +48,7 @@ from gregoreo.application.svg_parts import (
     state_fill,
     stretched,
 )
+from gregoreo.facts.domain.status_json import iso_time
 
 # The pictures' one import: the parts, as the page's modules know them, and the
 # chart's own.

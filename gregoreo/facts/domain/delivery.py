@@ -13,8 +13,8 @@ today. The log has to record it when it happens.
 
 from dataclasses import dataclass
 
-from gregoreo.domain.checks.base import CheckRemoved, CheckState, Notification
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.checks.base import CheckRemoved, CheckState, Notification
+from gregoreo.facts.domain.labels import Labels
 
 
 @dataclass(frozen=True, slots=True)

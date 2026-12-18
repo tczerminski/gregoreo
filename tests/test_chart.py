@@ -20,7 +20,6 @@ import pytest
 from gregoreo.application.chart import (
     DEFAULT_SPAN_MS,
     RETRIES,
-    Layout,
     LogMoved,
     LogRefused,
     Selector,
@@ -29,11 +28,11 @@ from gregoreo.application.chart import (
     chart_window,
     series_selected,
     series_window,
-    went,
 )
-from gregoreo.domain import Labels
-from gregoreo.domain.checks import ThresholdCheck
-from gregoreo.domain.checks.debounce import Duration, Samples
+from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain.checks import ThresholdCheck
+from gregoreo.facts.domain.checks.debounce import Duration, Samples
+from gregoreo.facts.domain.layout import Layout, went
 
 CPU = {"__name__": "cpu"}
 A = {**CPU, "host": "a"}

@@ -53,7 +53,7 @@ from testcontainers.core.container import DockerContainer
 
 from gregoreo import open_tenant_store
 from gregoreo.config import Config, load_config
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     CheckQuarantined,
     DeliveryFailing,
     DeliveryRestored,
@@ -62,7 +62,7 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesDefined,
 )
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain.audit import (
     CheckQuarantinedEntry,
     ConfigEntry,
     DeliveredEntry,
@@ -73,9 +73,9 @@ from gregoreo.domain.audit import (
     PhaseEntry,
     TransitionEntry,
 )
-from gregoreo.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
-from gregoreo.domain.delivery import Delivered, Receipt
-from gregoreo.domain.events import ConfigApplied, Recorded
+from gregoreo.facts.domain.checks import AlertChanged, Cause, SeriesPhaseChanged
+from gregoreo.facts.domain.delivery import Delivered, Receipt
+from gregoreo.facts.domain.events import ConfigApplied, Recorded
 from gregoreo.infrastructure.compactor import disk_compactor
 from gregoreo.infrastructure.disk_medium import DiskMedium
 from gregoreo.infrastructure.http_ingest import WRITE_PATH, decode_write_request, serve

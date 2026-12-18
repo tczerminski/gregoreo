@@ -6,8 +6,8 @@ audit_log.py imports it back, so `AuditScanner` is still importable from
 there.
 """
 
-from gregoreo.domain import DropReason
-from gregoreo.domain.audit import (
+from gregoreo.facts.domain import DropReason
+from gregoreo.facts.domain.audit import (
     AuditEntry,
     CheckRemovedEntry,
     ConfigEntry,
@@ -16,8 +16,8 @@ from gregoreo.domain.audit import (
     TransitionEntry,
     TtlDropEntry,
 )
-from gregoreo.domain.checks.base import Cause
-from gregoreo.domain.checks.phases import edge_of
+from gregoreo.facts.domain.checks.base import Cause
+from gregoreo.facts.domain.checks.phases import edge_of
 from gregoreo.infrastructure.audit_codec import CHUNK, decode_audit_record, decode_write
 from gregoreo.infrastructure.decision_codec import CROSSING
 from gregoreo.infrastructure.event_log import RecordType

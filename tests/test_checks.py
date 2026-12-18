@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DropReason,
     Labels,
     Recorded,
@@ -13,7 +13,7 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     AlertTransition,
     Cause,
     CheckState,
@@ -762,7 +762,7 @@ def test_transition_is_built_from_the_alert_change():
         )
     )
 
-    from gregoreo.domain.checks import AlertChanged
+    from gregoreo.facts.domain.checks import AlertChanged
 
     seen = {Cause.SAMPLE: 0, Cause.SERIES_DROPPED: 0}
     for entry in entries:

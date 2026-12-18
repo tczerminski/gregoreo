@@ -1,8 +1,8 @@
 from collections.abc import Sequence
 from typing import Protocol
 
-from gregoreo.domain.checks import AlertTransition, CheckRemoved, Notification
-from gregoreo.domain.delivery import Receipt
+from gregoreo.facts.domain.checks import AlertTransition, CheckRemoved, Notification
+from gregoreo.facts.domain.delivery import Receipt
 
 
 class Notifier(Protocol):

@@ -15,9 +15,9 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 
-from gregoreo.application.status_json import series_text
 from gregoreo.domain.episodes import group_key
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.labels import Labels
+from gregoreo.facts.domain.status_json import series_text
 
 _GROUP_KEY = re.compile(r"[0-9a-f]{16}")
 

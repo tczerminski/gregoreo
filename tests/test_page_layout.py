@@ -629,7 +629,7 @@ def _alert_path(alert) -> tuple[list[Node], list[tuple[str, str | None, bool]]]:
     check's page), and last the current page, the page's one h1, with the
     opening's time (a `<time>` of its moment) and the state's badges."""
     from gregoreo.application.page_parts import check_href
-    from gregoreo.application.status_json import iso_time
+    from gregoreo.facts.domain.status_json import iso_time
 
     e = alert["evidence"]
     page = tree(alert["html"])
@@ -670,7 +670,7 @@ def one_group(tmp_path_factory) -> list[dict]:
     `independent_by`), as `query` serves them: an episode it resolved and
     one still open. The board's checks all group by host."""
     from gregoreo import open_live_shard
-    from gregoreo.domain.checks import ThresholdCheck
+    from gregoreo.facts.domain.checks import ThresholdCheck
     from tests.explain_store import TEMP, WALL, Receipts, tenant
     from tests.stores import open_disk_store
     from tests.test_status_board import Board

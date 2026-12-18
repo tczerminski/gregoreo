@@ -68,7 +68,7 @@ and changes an older one is not caught, which `verify` is for).
 
 import copy
 
-from gregoreo.domain.audit import AuditEntry
+from gregoreo.facts.domain.audit import AuditEntry
 from gregoreo.infrastructure.audit_log import AUDIT, AuditScanner, decode_audit_header
 from gregoreo.infrastructure.medium import Medium
 from gregoreo.infrastructure.second_look import Look, Outcome, SecondLook, judge

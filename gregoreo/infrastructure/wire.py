@@ -18,7 +18,7 @@ from the log keep doing so.
 import struct
 from enum import IntEnum
 
-from gregoreo.domain.labels import Labels
+from gregoreo.facts.domain.labels import Labels
 from gregoreo.infrastructure.wal import WalCorrupted
 
 _U16 = struct.Struct("<H")

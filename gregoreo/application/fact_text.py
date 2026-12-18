@@ -10,8 +10,8 @@ it can't word would hide evidence.
 
 from collections.abc import Callable
 
-from gregoreo.application.status_json import iso_time
 from gregoreo.application.svg import STATE_GLYPHS
+from gregoreo.facts.domain.status_json import iso_time
 
 GLYPHS: dict[str, tuple[str, str]] = {
     "transition": ("◆", "state"),

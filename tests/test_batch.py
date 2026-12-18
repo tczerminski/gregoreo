@@ -6,7 +6,7 @@ import pytest
 import gregoreo.infrastructure.wal as wal_module
 from gregoreo import open_memory_store
 from gregoreo.application import TimeSeriesStore
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     Delivered,
     Labels,
     OutOfOrderSample,
@@ -15,7 +15,7 @@ from gregoreo.domain import (
     SampleConflict,
     SeriesDefined,
 )
-from gregoreo.domain.checks import CheckState, Duration, Samples, ThresholdCheck
+from gregoreo.facts.domain.checks import CheckState, Duration, Samples, ThresholdCheck
 from gregoreo.infrastructure.event_log import RecordType
 from gregoreo.infrastructure.medium import MemoryMedium
 from gregoreo.infrastructure.tenant_log import catalog_name, segment_name

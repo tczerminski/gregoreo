@@ -28,9 +28,9 @@ from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, 
 from gregoreo import open_tenant_store, verify_log
 from gregoreo.application import TimeSeriesStore
 from gregoreo.config import Config, Retention
-from gregoreo.domain import Labels, Sample, SeriesDefined
-from gregoreo.domain.checks import Duration, ThresholdCheck
-from gregoreo.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
+from gregoreo.facts.domain import Labels, Sample, SeriesDefined
+from gregoreo.facts.domain.checks import Duration, ThresholdCheck
+from gregoreo.facts.domain.series import OutOfOrderSample, SampleConflict, TooFarInFuture, TooOld
 from gregoreo.infrastructure import compacted, snapshot_codec
 from gregoreo.infrastructure.audit_log import AUDIT
 from gregoreo.infrastructure.disk_medium import DiskMedium

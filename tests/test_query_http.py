@@ -22,9 +22,9 @@ import pytest
 
 from gregoreo import open_live_shard
 from gregoreo.application.live_shard import UNKNOWN, Event, event_id
-from gregoreo.domain import Labels
-from gregoreo.domain.checks import ThresholdCheck
 from gregoreo.domain.episodes import group_key
+from gregoreo.facts.domain import Labels
+from gregoreo.facts.domain.checks import ThresholdCheck
 from gregoreo.infrastructure.query_http import (
     Reply,
     Stream,

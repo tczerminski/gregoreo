@@ -18,7 +18,7 @@ The window an event carries, by edge:
 
 import pytest
 
-from gregoreo.domain import (
+from gregoreo.facts.domain import (
     DropReason,
     Labels,
     Recorded,
@@ -28,7 +28,7 @@ from gregoreo.domain import (
     SeriesDropped,
     SeriesId,
 )
-from gregoreo.domain.checks import (
+from gregoreo.facts.domain.checks import (
     Cause,
     CheckState,
     Samples,
@@ -44,7 +44,7 @@ NAN = float("nan")
 
 def _d():
     """The module under test, imported here so that collection never fails on it."""
-    from gregoreo.domain.checks import decisions, phases
+    from gregoreo.facts.domain.checks import decisions, phases
 
     return decisions, phases
 

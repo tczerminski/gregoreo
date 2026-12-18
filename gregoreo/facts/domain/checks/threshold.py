@@ -2,16 +2,16 @@ import struct
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from gregoreo.domain.checks.base import (
+from gregoreo.facts.domain.checks.base import (
     Cause,
     CheckState,
     MalformedState,
     SeriesCheck,
     finite_threshold,
 )
-from gregoreo.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration
-from gregoreo.domain.checks.decisions import SeriesPhaseChanged
-from gregoreo.domain.checks.phases import (
+from gregoreo.facts.domain.checks.debounce import MAX_SAMPLES, Debounce, Duration
+from gregoreo.facts.domain.checks.decisions import SeriesPhaseChanged
+from gregoreo.facts.domain.checks.phases import (
     CODE_PHASE,
     PHASE_CODE,
     PhaseEdge,
@@ -19,7 +19,7 @@ from gregoreo.domain.checks.phases import (
     Window,
     edge_of,
 )
-from gregoreo.domain.series import Sample, SeriesId
+from gregoreo.facts.domain.series import Sample, SeriesId
 
 # Why a number for what `evaluate` decides, kept in the definition: a
 # check's version is a hash of its parameters, so a release that changes
