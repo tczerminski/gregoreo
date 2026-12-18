@@ -9,8 +9,15 @@ from gregoreo.domain import (
     SampleAppended,
     SeriesDefined,
 )
-from gregoreo.domain.checks import CheckState, ThresholdCheck
-from tests.stores import open_disk_store
+from gregoreo.domain.checks import (
+    AlertChanged,
+    CheckState,
+    SeriesPhaseChanged,
+    ThresholdCheck,
+    ThresholdPhase,
+)
+from gregoreo.domain.checks.phases import Window
+from tests.stores import disk_events, open_disk_store
 
 FIRING = CheckState.FIRING
 CPU_A = {"__name__": "cpu", "host": "a"}
@@ -254,3 +261,121 @@ def test_problem_facts_reach_no_check_even_one_that_is_no_observer(path):
         store.subscribe(subscribed)  # warm-up
         assert configured.facts == subscribed.facts == []
         assert store.quarantined == ()
+
+
+# The cost of routing a sample, in identity work: a check's identity is
+# name@version, the version a hash of `definition()`, so computing it costs a
+# dict, a JSON dump and a SHA-256. A sample's work must grow with the checks
+# it is routed to, never with every check configured: a store of K checks
+# with one of them on series `a` does as much per sample of `a` as a store
+# of that one check alone. Counted, not timed.
+
+
+class IdentityCounting(ThresholdCheck):
+    """A threshold check counting its `definition()` computations and its
+    `version` and `identity` reads (the base computes the version from the
+    definition, and the identity from the version)."""
+
+    def __init__(self, name: str, matcher) -> None:
+        super().__init__(name, matcher, threshold=0.9)
+        self.definitions = self.versions = self.identities = 0
+
+    def definition(self) -> dict[str, object]:
+        self.definitions += 1
+        return super().definition()
+
+    @property
+    def version(self) -> str:
+        self.versions += 1
+        return super().version
+
+    @property
+    def identity(self) -> str:
+        self.identities += 1
+        return super().identity
+
+    def counts(self) -> tuple[int, int, int]:
+        return self.definitions, self.versions, self.identities
+
+
+# One sample per batch, as the push model writes them: it fires, resolves and
+# fires again, so the routed check decides at three of them.
+VALUES = [1.0, 1.0, 0.1, 0.1, 1.0, 1.0]
+
+
+def _run(directory, configured: int):
+    """`configured` checks, the last one on series `a` (CPU_A), the others on
+    host b, which no sample has; each check's counts after the store opened
+    and after the first sample (which defines `a`), and the routed check's."""
+    others = [IdentityCounting(f"other{i}", {"host": "b"}) for i in range(configured - 1)]
+    routed = IdentityCounting("cpu_a", CPU_A)
+    checks = [*others, routed]
+    with open_disk_store(directory, projections=checks) as store:
+        store.append(CPU_A, timestamp=0, value=VALUES[0])
+        set_up = [c.counts() for c in checks]
+        for ts, value in enumerate(VALUES[1:], start=1):
+            store.append(CPU_A, timestamp=ts, value=value)
+    return others, routed, set_up
+
+
+@pytest.mark.parametrize("configured", [2, 50])
+def test_a_sample_computes_no_identity_of_a_check_it_is_not_routed_to(tmp_path, configured):
+    # Series `a` is defined at the first sample, and a definition goes to
+    # every projection (wants): that is setup. Every later sample of `a`
+    # reaches the routed check only.
+    others, _, set_up = _run(tmp_path / "data", configured)
+    after = [c.counts() for c in others]
+    assert after == set_up[:-1]
+
+
+def test_a_sample_s_identity_work_does_not_grow_with_the_checks_configured(tmp_path):
+    one = _run(tmp_path / "one", 1)
+    fifty = _run(tmp_path / "fifty", 50)
+    # The routed check alike, whatever is configured beside it.
+    assert one[1].counts() == fifty[1].counts()
+
+    # And the whole store's, past setup: the same with 1 check or 50.
+    def per_samples(run) -> tuple[int, ...]:
+        others, routed, set_up = run
+        after = [c.counts() for c in [*others, routed]]
+        return tuple(sum(a[i] - b[i] for a, b in zip(after, set_up, strict=True)) for i in range(3))
+
+    assert per_samples(one) == per_samples(fifty)
+
+
+def test_a_routed_check_computes_its_definition_once(tmp_path):
+    # At most once over the whole run, the store's start included, whatever
+    # the number of samples: a check's definition is fixed when it is built
+    # (its name, matcher and parameters, and the release's evaluation
+    # semantics), so its version never changes, and every computation after
+    # the first hashes the same bytes again.
+    _, routed, _ = _run(tmp_path / "data", 50)
+    assert routed.definitions <= 1
+
+
+@pytest.mark.parametrize("configured", [1, 50])
+def test_the_routed_series_decisions_do_not_depend_on_the_checks_configured(
+    tmp_path, configured
+):
+    _run(tmp_path / "data", configured)
+    events = disk_events(tmp_path / "data")
+    at = {e.lsn: e.event.sample.timestamp for e in events if isinstance(e.event, SampleAppended)}
+    recorded = [
+        (at[e.cause], e.event)
+        for e in events
+        if isinstance(e.event, SeriesPhaseChanged | AlertChanged)
+    ]
+    # By hand, from the transition table: no debounce, so each crossing of
+    # 0.9 is one edge with a window of its sample alone, and the alert
+    # (one group: no independent_by) follows the series' only FIRING.
+    version = ThresholdCheck("cpu_a", CPU_A, threshold=0.9).version
+    a, group = 1, Labels(())
+    ok, firing = ThresholdPhase.OK, ThresholdPhase.FIRING
+    assert recorded == [
+        (0, SeriesPhaseChanged("cpu_a", version, a, ok, firing, Window(0, 1))),
+        (0, AlertChanged("cpu_a", version, group, a, CheckState.OK, FIRING)),
+        (2, SeriesPhaseChanged("cpu_a", version, a, firing, ok, Window(2, 1))),
+        (2, AlertChanged("cpu_a", version, group, a, FIRING, CheckState.OK)),
+        (4, SeriesPhaseChanged("cpu_a", version, a, ok, firing, Window(4, 1))),
+        (4, AlertChanged("cpu_a", version, group, a, CheckState.OK, FIRING)),
+    ]

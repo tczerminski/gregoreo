@@ -24,12 +24,14 @@ from dataclasses import replace
 import pytest
 
 from gregoreo.application import TimeSeriesStore
+from gregoreo.application.deciding import DecisionMismatch, Mismatch, mismatched
 from gregoreo.domain import (
     CheckQuarantined,
     ConfigApplied,
     ErrorValue,
     Labels,
     QuarantineCause,
+    Recorded,
     Sample,
     SampleAppended,
     SeriesDropped,
@@ -54,6 +56,7 @@ from tests.stores import compact_inline, copied, memory_events
 from tests.test_drop_series import _store
 from tests.test_quarantine import _files
 from tests.test_retention import Clock
+from tests.test_routing import IdentityCounting
 
 CPU = {"__name__": "cpu"}
 OK, PENDING, FIRING = ThresholdPhase.OK, ThresholdPhase.PENDING, ThresholdPhase.FIRING
@@ -657,3 +660,34 @@ def test_a_clean_log_quarantines_nothing(tmp_path):
             assert store.quarantined == ()
         finally:
             store.close()
+
+
+# `mismatched` runs at every dispatched entry and every batch's end, and
+# almost always finds nothing: then it must ask no check for its identity,
+# which costs a hash of its definition (tests/test_routing.py says why per
+# sample work must not grow with the checks configured).
+
+
+@pytest.mark.parametrize("found", [[], [None]], ids=["none", "equal"])
+def test_nothing_found_asks_no_check_for_its_identity(found):
+    checks = [IdentityCounting(f"check{i}", CPU) for i in range(3)]
+    before = [c.counts() for c in checks]
+    quarantined = []
+    mismatched(found, checks, lambda *args: quarantined.append(args))
+    assert [c.counts() for c in checks] == before
+    assert quarantined == []
+
+
+def test_a_mismatch_quarantines_the_check_it_names_once():
+    checks = [ThresholdCheck(name, CPU, 50.0) for name in ("a", "b", "c")]
+    b = checks[1]
+    sample = Recorded(7, SampleAppended(SeriesId(1), Sample(0, 90.0)))
+    fired = SeriesPhaseChanged("b", b.version, SeriesId(1), OK, FIRING, Window(0, 1))
+    alert = AlertChanged("b", b.version, Labels(()), SeriesId(1), ALERT_OK, ALERT_FIRING)
+    found = [None, Mismatch(b.identity, sample, None, fired), Mismatch(b.identity, sample, None, alert)]
+    quarantined = []
+    mismatched(found, checks, lambda *args: quarantined.append(args))
+    [(check, at, error)] = quarantined  # its first difference only
+    assert check is b and at == sample
+    assert isinstance(error, DecisionMismatch)
+    assert str(error) == f"recorded nothing / recomputed {fired}"
