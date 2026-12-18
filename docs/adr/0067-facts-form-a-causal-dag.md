@@ -171,12 +171,31 @@ are signature tags; `Recorded.cause` and `BACK` are the trigger;
 `QuarantineCause`, `DecidingSample` and `DropCause` are the audit's
 readable copies of a cited fact (Decision 9).
 
-In answers, the `cause` key stays what it is today, the signature tag, a
-word. A kind's cited LSNs go under a separate key, `causes`: a list in
-the signature's order (the trigger first, where the fact is derived),
-each item with its role name. One key never has two shapes, so a reader
-of today's answers keeps working when the first kind with context
-arrives.
+Decided: in answers the `cause` key is an object that is exactly a
+fact's cause, `signature` (the tag) and `roles`, a list in the
+signature's order (the trigger first, where the fact is derived), each
+item a role name and an LSN. There is no second key for the LSNs, so
+one name means one thing everywhere. A sample's closing of an episode
+reads:
+
+```json
+{
+  "cause": {
+    "signature": "sample",
+    "roles": [
+      {
+        "role": "trigger",
+        "lsn": 1000
+      }
+    ]
+  }
+}
+```
+
+Today the answers' `cause` key is a string, the signature tag; that
+string is the code name until those answers next change, together with
+the relation's rename (below) and the cause words of the glossary. The
+page still reads "closed by <signature>", from `cause.signature`.
 
 ### 5. What is not a cause
 
@@ -245,12 +264,12 @@ found.
   LSN, the aggregate's state holds the LSNs it will cite, and so snapshots
   carry them (a snapshot format change for each kind that needs it).
 - A **reported** fact is admitted through the ingest port with no
-  trigger and context the reporter claims (`Delivered` naming its notification, an acknowledgement
-  naming its alert). Replay cannot recompute a claim; `ingest` validates
-  it at admission and replay validates it again. A claim may name only a
-  fact the aggregate still holds open (a pending notification, an open
-  escalation), which keeps the check O(1) and inside the static state
-  bound.
+  trigger and context the reporter claims (`Delivered` naming its
+  notification, an acknowledgement naming its alert). Replay cannot
+  recompute a claim; `ingest` validates it at admission and replay
+  validates it again. A claim may name only a fact the aggregate still
+  holds open (a pending notification, an open escalation), which keeps
+  the check O(1) and inside the static state bound.
 
 Nothing outside the WAL is a cause: what another process knows becomes
 citable when `ingest` admits it as a fact. External identifiers (a
@@ -332,19 +351,19 @@ escalation is derived):
 {
   "lsn": 9120,
   "fact": "escalated",
-  "cause": "timeout",
-  "causes": [
-    {
-      "role": "tick",
-      "lsn": 9104,
-      "beyond_retention": false
-    },
-    {
-      "role": "awaited_since",
-      "lsn": 5388,
-      "beyond_retention": true
-    }
-  ],
+  "cause": {
+    "signature": "timeout",
+    "roles": [
+      {
+        "role": "tick",
+        "lsn": 9104
+      },
+      {
+        "role": "awaited_since",
+        "lsn": 5388
+      }
+    ]
+  },
   "claims": [
     {
       "derived": true,
@@ -354,10 +373,12 @@ escalation is derived):
 }
 ```
 
-"Why" walks trigger and context back to roots; the depth is bounded by
-the model (page, escalation, delivery, alert change, phase change,
-sample). "What did this cause" needs a reverse index, derived in `query`
-from the audit and never stored (ADR 0018).
+Whether a cited fact is beyond retention is said where the reader
+follows its LSN, by that fact's own answer (from the audit's copy), not
+inside the cause. "Why" walks trigger and context back to roots; the
+depth is bounded by the model (page, escalation, delivery, alert change,
+phase change, sample). "What did this cause" needs a reverse index,
+derived in `query` from the audit and never stored (ADR 0018).
 
 ## Consequences
 
@@ -366,10 +387,11 @@ from the audit and never stored (ADR 0018).
   table, not a new encoding.
 - Nothing changes in the code today. `BACK`, `Recorded.cause`, the
   `Cause` enum, `closed_by`, `QuarantineCause`, `DecidingSample` and
-  `DropCause` keep their names and bytes, and the answers' `cause` key
-  keeps its shape; the glossary states which part of a cause each one is. The
-  answers' `"role"` field is renamed `"relation"`, with the values
-  `"about"` and `"during"`, when those answers next change.
+  `DropCause` keep their names and bytes; the glossary states which
+  part of a cause each one is. When the explorer's answers next change,
+  three renames land together: the `cause` string becomes the `cause`
+  object, the `"role"` field becomes `"relation"` with the values
+  `"about"` and `"during"`, and the cause words follow the glossary.
 - Each kind with context changes the snapshot format (its state holds the
   LSNs it will cite), and the full-replay versus snapshot machine compares
   causes too.

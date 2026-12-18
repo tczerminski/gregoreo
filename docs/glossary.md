@@ -316,27 +316,27 @@ a config no longer lists, at the LSN of that `ConfigApplied`. A receiver
 closes whatever it holds open for it. A check added back later is a new
 check. → [ADR 0026](adr/0026-config-from-the-repo-identity-and-config-applied.md)
 
-**Cause (`causes`, planned).** What caused a *fact*: one *signature* tag
-from the closed list its kind declares, and one ordered tuple of 0..n
-LSNs of earlier facts, its *roles*: the *trigger* first, where the fact
-is derived (decided while another fact was applied), then the *context*;
-a reported fact (submitted through the ingest port) has context only.
-In answers the tag stays under `cause` and the LSNs go under `causes`,
-one item per role in order. Exactly one per fact, the one that obtained,
-never alternatives; an empty signature makes a *root fact*. Every cause
-LSN is smaller than the fact's and names a fact of the kind its role
-requires, or the fact is refused; below the retention floor it is
-"beyond retention", not corruption. Not a cause: evidence (the debounce
-window), the definition in force (`check@version`), actors. A
-non-occurrence has no LSN: it is a *derived claim* over the interval
-between the trigger and a context fact. Today's names are parts of one
-cause, their code names kept: the `Cause` enum, `closed_by` and the
-answers' `cause` key are *signature* tags; `Recorded.cause` and `BACK`
-are the *trigger*; `QuarantineCause`, *`DecidingSample`* and
+**Cause (today none; planned: the `cause` object in answers).** What
+caused a *fact*: one *signature* tag from the closed list its kind
+declares, and one ordered tuple of 0..n LSNs of earlier facts, its
+*roles*: the *trigger* first, where the fact is derived (decided while
+another fact was applied), then the *context*; a reported fact
+(submitted through the ingest port) has context only. In answers it is
+the `cause` object, `signature` and `roles` (each a `role` and an
+`lsn`), from when those answers next change. Exactly one per fact, the
+one that obtained, never alternatives; an empty signature makes a *root
+fact*. Every cause LSN is smaller than the fact's and names a fact of
+the kind its role requires, or the fact is refused; below the retention
+floor it is "beyond retention", not corruption. Not a cause: evidence
+(the debounce window), the definition in force (`check@version`),
+actors. A non-occurrence has no LSN: it is a *derived claim* over the
+interval between the trigger and a context fact. Today's names are parts
+of one cause, their code names kept: the `Cause` enum, `closed_by` and
+the answers' string `cause` key are *signature* tags; `Recorded.cause`
+and `BACK` are the *trigger*; `QuarantineCause`, *`DecidingSample`* and
 *`DropCause`* are the audit's readable copies of a cited fact. The audit
 copies, one hop, each cited fact whose kind it does not hold (a sample,
-a wall-clock tick).
-→ [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
+a wall-clock tick). → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Clock (of a stream, planned; `"clock"` in evidence).** Which time a
 *stream* of the check language runs on: `data` (sample timestamps and the
@@ -1365,9 +1365,11 @@ episode), not of the fact: it exists only in an episode's fact list, the
 read model the timeline, the debugger and the lanes render, never in the
 WAL or the audit. The field and its values are renamed together when
 those answers next change, because a *role* is a position of a *cause*
-and the old values collide with *cause* and *context*. Not the decision's `cause` key (`sample`,
-`config`, `series_dropped`, `removed`), which says what decided, and not
-a cause's *context*. → `application/evidence.py`, [ADR 0045](adr/0045-query-process-and-explain.md),
+and the old values collide with *cause* and *context*. Not the
+decision's `cause` key (`sample`, `config`, `series_dropped`,
+`removed`), which says what decided, and not a cause's *context*.
+→ `application/evidence.py`,
+[ADR 0045](adr/0045-query-process-and-explain.md),
 [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Replay (marble diagram, `static/chart.js`).** On an alert's page, the
@@ -1428,7 +1430,8 @@ may be tried again, checked at the next trigger. Compaction goes oldest
 first, so newer segments wait behind it (head-of-line blocking).
 → [ADR 0040](adr/0040-compacted-segments.md)
 
-**Role (of a cause).** One position of a *cause*'s tuple, named by its
+**Role (of a cause; planned `cause.roles[].role` in answers).** One
+position of a *cause*'s tuple, named by its
 kind's *signature* table, `(tag, [(role name, required kind)])`: the
 *trigger* or one *context* role, such as `tick` or `awaited_since`. On
 the wire a role is its position; answers use its name, never an index.
@@ -1579,15 +1582,18 @@ is no longer what the page's "older facts" button asks for: new rows
 trimmed the live list while it was in flight. The page drops it.
 → `application/fragments.py` (`timeline_page`), `infrastructure/static/shard.js`
 
-**Signature (of a cause; `Cause`, `closed_by`, `cause` in answers).** One shape a fact kind's *cause* may take: a
-tag with an explicit code and a fixed list of *roles*, each with the kind
-of fact it requires. A kind declares a closed list of them in one table,
-which sits on its state machine's transition rows; a fact carries exactly
-one tag, and the tag fixes the count, and whether the first role is a
-*trigger*. The `Cause` enum (`sample`, `config`, `series_dropped`) and
-`closed_by` are today's signature tags, under their kept code names, and
-the answers' `cause` key carries the tag as a word, a shape it keeps
-when kinds with context arrive.
+**Signature (of a cause; today `Cause`, `closed_by`, the answers' string
+`cause` key; planned `cause.signature`).** One shape a fact kind's
+*cause* may take: a tag with an explicit code and a fixed list of
+*roles*, each with the kind of fact it requires. A kind declares a
+closed list of them in one table, which sits on its state machine's
+transition rows; a fact carries exactly one tag, and the tag fixes the
+count, and whether the first role is a *trigger*. The `Cause` enum
+(`sample`, `config`, `series_dropped`) and `closed_by` are today's
+signature tags, under their kept code names; the answers' string
+`cause` key carries the tag until those answers next change, when it
+becomes `cause.signature`. The page reads "closed by <signature>" from
+it either way.
 → [ADR 0067](adr/0067-facts-form-a-causal-dag.md)
 
 **Single writer.** `ingest` is the only process that writes the WAL. The
