@@ -1478,6 +1478,19 @@ def _problems(draw, below: int):
     return tuple(sorted(problems, key=lambda entry: entry.lsn))
 
 
+@pytest.mark.parametrize("below", [2, 3, 4])
+@settings(derandomize=True, max_examples=300, deadline=None)
+@given(st.data())
+def test_problems_never_ask_for_more_lsns_than_the_range_holds(below, data):
+    """A small snapshot LSN leaves few distinct LSNs below it: the strategy
+    must draw as many problems as fit, never fail with InvalidArgument.
+    Derandomized, so the narrow ranges are always exercised."""
+    problems = data.draw(_problems(below))
+    lsns = [entry.lsn for entry in problems]
+    assert len(set(lsns)) == len(lsns)
+    assert all(1 <= lsn < below for lsn in lsns)
+
+
 _HASHES = st.binary(min_size=32, max_size=32)
 
 
